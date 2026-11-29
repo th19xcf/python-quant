@@ -315,6 +315,41 @@ def rule_placeholder_bar(frame: pl.DataFrame, ctx: RuleContext) -> pl.DataFrame:
                '（不可修，见 placeholder_quote_codes.csv）'))
 
 
+#: 复权因子允许的最小值（严格大于 0）；上限只做有限性检查，不设业务上限。
+FACTOR_MIN_POSITIVE = 0.0
+
+
+def rule_qfq_factor_invalid(frame: pl.DataFrame, ctx: RuleContext) -> pl.DataFrame:
+    """复权因子（qfq_factor / hfq_factor）必须为有限正数。
+
+    因子是乘性权重：0 会把复权价压成 0，负值会翻转涨跌方向，NaN/inf 会污染
+    下游全部复权序列。缺失（空值）允许——指数/部分基金本就无因子；但一旦有值
+    就必须 >0。阈值 ``FACTOR_MIN_POSITIVE`` 即「正数下界」，不设业务上限。
+    """
+    del ctx
+    columns = [column for column in ('qfq_factor', 'hfq_factor')
+               if column in frame.columns]
+    outputs: list[pl.DataFrame] = []
+    for column in columns:
+        mask = (
+            pl.col(column).is_not_null()
+            & ((~pl.col(column).is_finite())
+               | (pl.col(column) <= FACTOR_MIN_POSITIVE))
+        )
+        bad = frame.filter(mask)
+        if bad.is_empty():
+            continue
+        outputs.append(_build_violations(
+            bad, column, pl.col(column),
+            pl.concat_str([
+                pl.lit(f'{column}='), pl.col(column).cast(pl.Utf8),
+            ], separator=''),
+        ))
+    if not outputs:
+        return empty_violations()
+    return pl.concat(outputs, how='vertical_relaxed')
+
+
 def rule_future_trade_date(frame: pl.DataFrame, ctx: RuleContext) -> pl.DataFrame:
     """交易日不得晚于最新交易日。"""
     if ctx.latest_trade_date is None or 'date' not in frame.columns:
@@ -474,6 +509,10 @@ RULES: tuple[QualityRule, ...] = (
                 price_semantics=False),
     QualityRule('duplicate_key', '(ts_code, trade_date) 无重复', 'error',
                 ('stock', 'index'), rule_duplicate_key,
+                price_semantics=False),
+    # 复权因子是乘性权重，非正/非有限会污染全部复权序列，按 error 处理
+    QualityRule('qfq_factor_invalid', '复权因子为非零有限正数', 'error',
+                ('stock', 'index', 'fund'), rule_qfq_factor_invalid,
                 price_semantics=False),
     # 价格语义规则：OHLC 必须是价格，涨跌/停板家数序列跳过
     QualityRule('high_lt_open_close', 'high >= max(open, close)', 'error',

@@ -37,6 +37,12 @@ from src.utils.code_converter import is_fund_code, is_index_code
 EXACT_REL_TOL = 1e-6
 #: 独立复算（不同累乘顺序）允许的浮点相对误差
 NAIVE_REL_TOL = 1e-9
+#: qfq 价链「不一致」的判定阈值：相对误差 > 1e-6。
+#: 依据：复权价由 `close × qfq_factor` 得到，再除以事件重算因子还原原始价；
+#: 中间经历 Float64 乘除与历史 Float32 存储，累计相对误差上界约 5e-7。
+#: 取 1e-6 留一倍余量；真实的因子错位/事件漏算至少是 1e-3 量级，相差三个
+#: 数量级，阈值既能吸收浮点噪声又不会掩盖真实偏差。
+QFQ_CHAIN_REL_TOL = 1e-6
 #: 快照按代码分批读取，避免一次性载入 1,700 万行进内存
 BATCH_CODES = 400
 
@@ -67,6 +73,13 @@ class _ScanStats:
     events_after_last: int = 0
     invalid_events: int = 0
     jump_codes_checked: int = 0
+    #: qfq 价链：qfq_close=close×快照因子，再除以事件重算因子还原原始价
+    chain_rows: int = 0
+    chain_rows_over_tol: int = 0
+    chain_codes_over_tol: int = 0
+    chain_max_rel: float = 0.0
+    chain_anchor_codes: int = 0
+    chain_ratio_codes: int = 0
 
 
 def _quote_files(root: Path, data_type: str) -> list[Path]:
@@ -265,17 +278,91 @@ def _coverage_section(root: Path, factor_path: Path,
     return coverage, factor_codes
 
 
+def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
+                    stats: _ScanStats) -> None:
+    """qfq 价链自洽：价格列与因子列必须能互相推导。
+
+    三个不变量：
+
+    1. **价链还原**：``qfq_close = close × 快照 qfq_factor``，再除以
+       「事件重算因子」应还原出原始 close；相对误差 > ``QFQ_CHAIN_REL_TOL``
+       记为价链不一致（快照因子与事件表导出的因子对不上）。
+    2. **归一锚点**：qfq 因子以「快照末日 = 1.0」为基准；末行不等于 1 说明整段
+       前复权价没有落在最新价格基准上。
+    3. **单链一致**：``hfq_factor / qfq_factor`` 逐票恒定（本实现 hfq 是 qfq 除以
+       全历史因子乘积），比值漂移说明 qfq/hfq 两列不是同一条链。
+    """
+    chain = joined.filter(
+        pl.col('close').is_not_null()
+        & pl.col('close').is_finite() & (pl.col('close') > 0)
+        & pl.col('qfq_factor').is_not_null()
+        & pl.col('qfq_factor_exp').is_not_null()
+        & (pl.col('qfq_factor_exp') > 0)
+    )
+    if not chain.is_empty():
+        restored = (chain['close'] * chain['qfq_factor']
+                    / chain['qfq_factor_exp'])
+        rel = ((restored - chain['close']).abs() / chain['close'].abs())
+        rel_values = rel.to_numpy().astype(np.float64, copy=False)
+        rel_values = rel_values[np.isfinite(rel_values)]
+        row_max = float(rel_values.max()) if rel_values.size else 0.0
+        over = int((rel_values > QFQ_CHAIN_REL_TOL).sum())
+        stats.chain_rows += chain.height
+        stats.chain_rows_over_tol += over
+        stats.chain_max_rel = max(stats.chain_max_rel, row_max)
+        stats.chain_codes_over_tol += int(row_max > QFQ_CHAIN_REL_TOL)
+        if row_max > QFQ_CHAIN_REL_TOL and len(stats.gap_rows) < 400:
+            stats.gap_rows.append({
+                'kind': 'qfq_chain_mismatch',
+                'ts_code': ts_code,
+                'trade_date': str(chain['trade_date'][-1]),
+                'detail': f'max_rel={row_max:.3e} rows_over_tol={over}',
+            })
+
+    qfq_values = snap['qfq_factor'].to_numpy()
+    last_qfq = qfq_values[-1] if qfq_values.size else None
+    if last_qfq is not None and np.isfinite(last_qfq) \
+            and abs(last_qfq - 1.0) > QFQ_CHAIN_REL_TOL:
+        stats.chain_anchor_codes += 1
+        if len(stats.gap_rows) < 400:
+            stats.gap_rows.append({
+                'kind': 'qfq_anchor_not_one',
+                'ts_code': ts_code,
+                'trade_date': str(snap['trade_date'][-1]),
+                'detail': f'末行 qfq_factor={last_qfq}',
+            })
+
+    ratio = (snap.filter(
+        pl.col('qfq_factor').is_not_null() & (pl.col('qfq_factor') > 0)
+        & pl.col('hfq_factor').is_not_null() & (pl.col('hfq_factor') > 0))
+        .select((pl.col('hfq_factor') / pl.col('qfq_factor')).alias('r'))['r'])
+    ratio_values = ratio.to_numpy().astype(np.float64, copy=False)
+    finite_ratio = ratio_values[np.isfinite(ratio_values)]
+    if finite_ratio.size > 1:
+        spread = float(finite_ratio.max() / finite_ratio.min() - 1)
+        if spread > NAIVE_REL_TOL:
+            stats.chain_ratio_codes += 1
+            if len(stats.gap_rows) < 400:
+                stats.gap_rows.append({
+                    'kind': 'qfq_hfq_ratio_drift',
+                    'ts_code': ts_code,
+                    'trade_date': str(snap['trade_date'][-1]),
+                    'detail': f'hfq/qfq 相对漂移={spread:.3e}',
+                })
+
+
 def _scan_symbol(ts_code: str, snap: pl.DataFrame, quote: pl.DataFrame,
                  div: pl.DataFrame | None, stats: _ScanStats) -> None:
     """单票：重算对比 + 跳变↔分红事件双向反查。"""
     expected = _expected_frame(quote, div).select(
-        ['trade_date', 'qfq_factor', 'hfq_factor'])
+        ['trade_date', 'qfq_factor', 'hfq_factor', 'close'])
     joined = snap.join(expected, on='trade_date', how='full',
                        suffix='_exp', coalesce=True)
     qfq_rel = _max_rel(joined['qfq_factor'], joined['qfq_factor_exp'])
     hfq_rel = _max_rel(joined['hfq_factor'], joined['hfq_factor_exp'])
     stats.max_rel_qfq = max(stats.max_rel_qfq, qfq_rel)
     stats.max_rel_hfq = max(stats.max_rel_hfq, hfq_rel)
+    _scan_qfq_chain(ts_code, snap, joined, stats)
     is_exact = qfq_rel <= EXACT_REL_TOL and hfq_rel <= EXACT_REL_TOL
     stats.codes_exact += int(is_exact)
     stats.codes_diff += int(not is_exact)
@@ -512,7 +599,8 @@ def _boundary_section(factor_codes: set[str],
 
 def _conclusions(*, coverage: dict[str, Any], recompute: dict[str, Any],
                  jumps: dict[str, Any], boundary: dict[str, Any],
-                 dividends: dict[str, Any]) -> list[str]:
+                 dividends: dict[str, Any],
+                 qfq_chain: dict[str, Any] | None = None) -> list[str]:
     lines: list[str] = []
     if coverage['stock_count_without_factor'] == 0 \
             and coverage['factor_code_count_not_in_stock'] == 0:
@@ -548,6 +636,21 @@ def _conclusions(*, coverage: dict[str, Any], recompute: dict[str, Any],
         lines.append(
             '基金未写入因子，取数时因子为 1.0 并会触发复权降级告警，'
             '不会静默返回伪复权价。')
+    if qfq_chain is not None:
+        if (qfq_chain['rows_over_tolerance'] == 0
+                and qfq_chain['anchor_not_one_codes'] == 0
+                and qfq_chain['hfq_qfq_ratio_drift_codes'] == 0):
+            lines.append(
+                f"qfq 价链自洽：{qfq_chain['rows_checked']:,} 行全部可还原"
+                f"（阈值 {qfq_chain['tolerance']:.0e}），末日因子均归一为 1，"
+                'hfq/qfq 逐票恒定。')
+        else:
+            lines.append(
+                f"qfq 价链：{qfq_chain['rows_over_tolerance']} 行超容差"
+                f"（{qfq_chain['codes_over_tolerance']} 只），最大相对误差 "
+                f"{qfq_chain['max_relative_error']:.3e}；末日因子未归一 "
+                f"{qfq_chain['anchor_not_one_codes']} 只；hfq/qfq 漂移 "
+                f"{qfq_chain['hfq_qfq_ratio_drift_codes']} 只，见 gaps.csv。")
     lines.append(
         f"分红快照 {dividends['rows']} 行中 ex_date 为空 {dividends['null_ex_date']} 行，"
         '计算前已被过滤，不参与因子。')
@@ -612,6 +715,18 @@ def audit_factors(store: Any, factor_store: Any, output_dir: Path | str = 'logs'
         'events_after_last_row': stats.events_after_last,
         'invalid_events': stats.invalid_events,
     }
+    qfq_chain = {
+        'rows_checked': stats.chain_rows,
+        'rows_over_tolerance': stats.chain_rows_over_tol,
+        'codes_over_tolerance': stats.chain_codes_over_tol,
+        'max_relative_error': stats.chain_max_rel,
+        'anchor_not_one_codes': stats.chain_anchor_codes,
+        'hfq_qfq_ratio_drift_codes': stats.chain_ratio_codes,
+        'tolerance': QFQ_CHAIN_REL_TOL,
+        'definition': (
+            'qfq_close=close×快照qfq_factor，再除以事件重算因子还原原始close；'
+            '相对误差>1e-6 记为不一致。另校验末日因子归一为1、hfq/qfq 逐票恒定'),
+    }
 
     sample_codes = _select_sample(
         sorted(factor_codes & stock_codes), dividends, root, sample_size, seed)
@@ -631,17 +746,19 @@ def audit_factors(store: Any, factor_store: Any, output_dir: Path | str = 'logs'
     boundary = _boundary_section(factor_codes, fund_files)
     conclusions = _conclusions(
         coverage=coverage, recompute=recompute, jumps=jumps,
-        boundary=boundary, dividends=dividend_info)
+        boundary=boundary, dividends=dividend_info, qfq_chain=qfq_chain)
 
     elapsed = time.perf_counter() - started
     payload: dict[str, Any] = {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'elapsed_s': round(elapsed, 3),
-        'tolerances': {'exact_rel': EXACT_REL_TOL, 'naive_rel': NAIVE_REL_TOL},
+        'tolerances': {'exact_rel': EXACT_REL_TOL, 'naive_rel': NAIVE_REL_TOL,
+                       'qfq_chain_rel': QFQ_CHAIN_REL_TOL},
         'coverage': coverage,
         'recompute': recompute,
         'sample': sample,
         'jumps': jumps,
+        'qfq_chain': qfq_chain,
         'dividends': dividend_info,
         'boundary': boundary,
         'conclusions': conclusions,

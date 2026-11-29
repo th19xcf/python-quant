@@ -1611,11 +1611,21 @@ def _step_limit_daily(plan: _Plan, args: argparse.Namespace,
     seconds = time.perf_counter() - started
     limit_end = _panel_end(plan.root, 'meta/limit/daily', 'limit_daily_')
     ok = code == 0 and limit_end is not None and limit_end >= quote_end
+    # 涨跌停价契约：重建后立即校验「价格 == round(前收×(1±pct),2)」全量不变量，
+    # 违规即阻断本步（0 基线下任何一分钱错位都视为重建失败）。
+    contract = ''
+    if ok:
+        check_code = _run_module(
+            [sys.executable, '-m', 'src.data.quality', 'limit-check'],
+            '涨跌停价契约校验')
+        contract = f' | 契约校验 rc={check_code}'
+        if check_code != 0:
+            ok = False
     if not ok:
         logger.warning('[daily] 涨跌停逐日未推进到行情末日（表 {} / 行情 {}）',
                        limit_end, quote_end)
     return ok, (f'{mode} since {since} | 表末日 {limit_end} / 行情末日 {quote_end}'
-                f' | {seconds:.1f}s rc={code}')
+                f' | {seconds:.1f}s rc={code}{contract}')
 
 
 def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:

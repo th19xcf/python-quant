@@ -7,7 +7,9 @@
     baseline    把当前 error 级违规登记为已知基线（需显式确认）
     anomalies   查询已知异常台账
     cross-check 跨源抽样对拍（BaoStock / AkShare，只读）
-    factor-check 复权因子全市场准确性核验（只读）
+    factor-check 复权因子全市场准确性核验（只读，含 qfq 价链自洽）
+    limit-check 涨跌停价契约校验（只读）
+    jump-scan   单日 ±50%% 跳空扫描与归因（只读）
 """
 
 from __future__ import annotations
@@ -146,6 +148,19 @@ def _build_parser() -> argparse.ArgumentParser:
     factor.add_argument('--seed', type=int, default=42)
     factor.add_argument('--dry-run', action='store_true', help='只计算不写报告')
     factor.add_argument('--output-dir', default='logs')
+
+    limit = sub.add_parser('limit-check', help='涨跌停价契约校验（只读）')
+    limit.add_argument('--root', default=None,
+                       help='列存根目录，缺省按配置解析')
+    limit.add_argument('--month', default=None,
+                       help='只查指定月分区 YYYYMM，缺省扫描全部月分区')
+    limit.add_argument('--output-dir', default='logs')
+    limit.add_argument('--dry-run', action='store_true', help='只计算不写报告')
+
+    jumps = sub.add_parser('jump-scan', help='单日 ±50%% 跳空扫描与归因（只读）')
+    jumps.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
+    jumps.add_argument('--output-dir', default='work')
+    jumps.add_argument('--dry-run', action='store_true', help='只计算不写报告')
     return parser
 
 
@@ -360,6 +375,13 @@ def _run_factor_check(args: argparse.Namespace) -> int:
                 f'max_rel={payload["sample"]["max_rel_vs_snapshot"]:.3e}，'
                 f'可逆 max_rel={payload["sample"]["reversible_max_rel"]:.3e}')
     logger.info(f'跳变反查: {payload["jumps"]}')
+    chain = payload['qfq_chain']
+    logger.info(
+        f'qfq 价链: 校验 {chain["rows_checked"]} 行，超容差 '
+        f'{chain["rows_over_tolerance"]} 行 / {chain["codes_over_tolerance"]} 只，'
+        f'max_rel={chain["max_relative_error"]:.3e}；末日未归一 '
+        f'{chain["anchor_not_one_codes"]} 只；hfq/qfq 漂移 '
+        f'{chain["hfq_qfq_ratio_drift_codes"]} 只')
     for line in payload['conclusions']:
         logger.info(f'结论: {line}')
     if payload.get('report_files'):
@@ -367,6 +389,47 @@ def _run_factor_check(args: argparse.Namespace) -> int:
             logger.info(f'  报告 {name}: {path}')
     else:
         logger.info('  dry-run：未写报告')
+    return 0
+
+
+def _resolve_root(args: argparse.Namespace) -> Path:
+    """--root 优先；缺省按配置解析列存根目录。"""
+    if getattr(args, 'root', None):
+        return Path(args.root)
+    from src.utils.config import Config  # noqa: PLC0415
+
+    return Path(resolve_store_root(Config()))
+
+
+def _run_limit_check(args: argparse.Namespace) -> int:
+    from src.data.quality.limit_bounds import scan_limit_bounds, write_report  # noqa: PLC0415
+
+    months = [args.month] if args.month else None
+    report = scan_limit_bounds(_resolve_root(args), months=months)
+    logger.info(f'涨跌停价契约: {report.summary()}')
+    if not args.dry_run and report.total_violations:
+        for name, path in write_report(report, args.output_dir).items():
+            logger.info(f'  报告 {name}: {path}')
+    if report.total_violations:
+        logger.error(f'涨跌停价契约违规 {report.total_violations} 行')
+        return 1
+    return 0
+
+
+def _run_jump_scan(args: argparse.Namespace) -> int:
+    from src.data.quality.price_jumps import scan_price_jumps, write_report  # noqa: PLC0415
+
+    report = scan_price_jumps(_resolve_root(args))
+    logger.info(f'跳空扫描: {report.summary()}')
+    if not args.dry_run:
+        stamp = datetime.now().strftime('%Y%m%d')
+        for name, path in write_report(report, args.output_dir, stamp).items():
+            logger.info(f'  报告 {name}: {path}')
+    for row in report.unexplained.head(10).iter_rows(named=True):
+        logger.warning(
+            f'未归因跳空: {row["ts_code"]} {row["trade_date"]} '
+            f'{row["prev_close"]}->{row["close"]} '
+            f'({row["pct_chg"]:+.2%})')
     return 0
 
 
@@ -384,6 +447,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_cross_check(args)
         if args.command == 'factor-check':
             return _run_factor_check(args)
+        if args.command == 'limit-check':
+            return _run_limit_check(args)
+        if args.command == 'jump-scan':
+            return _run_jump_scan(args)
     except ValueError as exc:
         logger.error(str(exc))
         return 2
