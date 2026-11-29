@@ -59,3 +59,20 @@ def test_valuation_budget_matches_measured_throughput():
 
 def test_quotes_manifest_registered_as_side_output():
     assert 'quotes/manifest.json' in SIDE_OUTPUTS
+
+
+def test_split_known_unserved_only_exact_local_end(tmp_path):
+    from tools.daily_update import UNSERVED_REL, _split_known_unserved
+    path = tmp_path / UNSERVED_REL
+    path.parent.mkdir(parents=True)
+    path.write_text('{"A": {"local_end": "2026-11-27", "reason": "no_bar"}}',
+                    encoding='utf-8')
+    gaps = [
+        {'ts_code': 'A', 'local_end': '2026-11-27'},
+        {'ts_code': 'A', 'local_end': '2026-11-26'},
+        {'ts_code': 'B', 'local_end': '2026-11-27'},
+    ]
+    known, rest = _split_known_unserved(tmp_path, gaps)
+    assert len(known) == 1 and known[0]['reason'] == 'no_bar'
+    # 同一代码出现新的断裂必须重新计入真缺口，不能被旧登记掩盖
+    assert len(rest) == 2

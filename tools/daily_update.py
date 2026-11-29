@@ -673,6 +673,29 @@ def _walk(root: Path, marker_ts: float) -> dict[str, int]:
 # ----------------------------------------------------------------------
 # 计划：缺口定位 + 输入集合哈希（落 _staging/<批次>/）
 # ----------------------------------------------------------------------
+#: 源端未服务的已定性缺口（代码级）：`{ts_code: {local_end, reason, evidence}}`。
+#: 只有 local_end 与登记值完全一致才豁免；标的再出现新的断裂会重新计入缺口。
+UNSERVED_REL = 'meta/registry/unserved_sources.json'
+
+
+def _split_known_unserved(root: Path, gaps: list[dict[str, Any]]
+                          ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把已登记「源端未服务/长期停牌」的缺口与真缺口分开。"""
+    path = root / UNSERVED_REL
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return [], gaps
+    known, rest = [], []
+    for item in gaps:
+        entry = payload.get(item['ts_code'])
+        if entry and str(entry.get('local_end')) == str(item.get('local_end')):
+            known.append({**item, 'reason': entry.get('reason', '')})
+        else:
+            rest.append(item)
+    return known, rest
+
+
 def _plan_gaps(coverage: dict[tuple[str, str], dict[str, Any]], latest: date,
                data_types: Sequence[str], codes: set[str] | None,
                max_gap_days: int | None = DEFAULT_MAX_GAP_DAYS
@@ -2637,6 +2660,10 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
         logger.warning('[daily] 未登记（manifest 无该件条目）：{}', rel)
     remaining, _ = _plan_gaps(_coverage(root), plan.latest, plan.data_types,
                               plan.codes, args.max_gap_days)
+    known_unserved, remaining = _split_known_unserved(root, remaining)
+    if known_unserved:
+        logger.info('[daily] 已知源端未服务缺口 {} 个（不计缺口，登记见 {}）',
+                    len(known_unserved), UNSERVED_REL)
     if remaining:
         logger.warning('[daily] 仍有缺口 {} 个（采集侧无新增/未服务，按 DG-35 不再复跑，'
                        '需补请另开批次）', len(remaining))
