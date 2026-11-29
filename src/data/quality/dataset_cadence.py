@@ -52,17 +52,18 @@ class StaleEntry:
 CADENCE: dict[str, CadenceEntry] = {
     e.key: e for e in [
         CadenceEntry(
-            'fund_corporate_actions', '场内基金除权事件清单', 'event', 'manual',
-            'python tools/build_fund_corporate_actions.py --no-write  # 对拍后加 --promote 落盘',
-            '人工（按季核对 fund_adj_factor 跳变）',
-            '本地派生表，非源端直采；scope 沿用旧表 193 只非 ETF 标的。'),
+            'fund_corporate_actions', '场内基金除权事件清单', 'monthly', 'iso_month',
+            'python tools/build_fund_corporate_actions.py --no-write && '
+            'python tools/build_fund_corporate_actions.py --promote',
+            '月更（每月首个交易日；先对拍再替换）',
+            '本地派生表；范围沿用旧表 193 只非 ETF（对拍需要），全市场 755 只有 2,646 事件，扩围属另一次口径决策。'),
         CadenceEntry(
-            'etf_fee', 'ETF 管理费/托管费/销售服务费', 'monthly', 'manual',
-            'python tools/fetch_etf_fee.py --apply',
-            '人工（每月首个周末）',
-            '东财 fundf10/jbgk + jjfl 页面抓取，518 只约 1000 次请求，需节流。'),
+            'etf_fee', 'ETF 管理费/托管费/销售服务费', 'monthly', 'iso_month',
+            'python tools/fetch_etf_fee.py --stage apply',
+            '月更（每月首个交易日；东财抓取，需节流）',
+            '东财 fundf10/jbgk + jjfl 页面抓取，518 只约 1000 次请求。'),
         CadenceEntry(
-            'index_weight_monthly', '指数月末权重', 'monthly', 'iso_month',
+            'index_weight_monthly', '指数月末权重', 'monthly', 'manual',
             'python tools/pull_index_weight.py --apply',
             '月末日更（可接 STEP_PLAN）',
             '月末快照，11 月末未到，10-30 为最近一期。'),
@@ -77,10 +78,10 @@ CADENCE: dict[str, CadenceEntry] = {
             '周批（st 步骤前）',
             '备用原始源；派生 st_intervals 已到最新，原始表滞后不影响下游。'),
         CadenceEntry(
-            'fund_share_change', '基金份额变动/拆分', 'event', 'manual',
-            'python tools/refresh_dividend_daily.py --apply',
+            'fund_share_change', '基金份额变动/拆分', 'daily', 'auto',
+            'python tools/refresh_dividend_daily.py --skip-stock',
             '日更 dividend 步骤内产出',
-            '仅在有拆分/份额变动时新增；末日 2026-11-05，30 天兜底内。'),
+            '已由 dividend 步骤每日产出；末日 2026-11-05 是因之后无新拆分事件，非漏跑。'),
         CadenceEntry(
             'new_share', '新股发行价', 'weekly', 'iso_week',
             'python tools/build_new_share.py --apply --refresh',
@@ -92,19 +93,19 @@ CADENCE: dict[str, CadenceEntry] = {
             '周更（与 layers 同步）',
             '作为 L0–L5 输入，须与 layers 同批重建。'),
         CadenceEntry(
-            'cn_bond_index', '中债债券指数', 'weekly', 'iso_week',
+            'cn_bond_index', '中债债券指数', 'weekly', 'manual',
             'python tools/fetch_cn_bond_data.py --since <staging_max+1> && '
             'python tools/build_cn_bond_tables.py --apply',
             '周更（两段式：先采 staging 再构建）',
             '构建只读 staging，漏跑 fetch 会造成“构建成功但数据不动”。'),
         CadenceEntry(
-            'cn_treasury_yield_curve', '中债国债收益率曲线', 'weekly', 'iso_week',
+            'cn_treasury_yield_curve', '中债国债收益率曲线', 'weekly', 'manual',
             'python tools/fetch_cn_bond_data.py --since <staging_max+1> && '
             'python tools/build_cn_bond_tables.py --apply',
             '周更（同 cn_bond_index，一次构建两张表）',
             ''),
         CadenceEntry(
-            'cn_treasury_yield_10y', '10Y 国债收益率', 'weekly', 'iso_week',
+            'cn_treasury_yield_10y', '10Y 国债收益率', 'weekly', 'manual',
             'python tools/treasury_yield.py collect --years <yyyy> --refresh-current && '
             'python tools/treasury_yield.py build && python tools/treasury_yield.py publish --yes',
             '周更（collect→build→publish 三段，缺一不可）',
@@ -115,9 +116,9 @@ CADENCE: dict[str, CadenceEntry] = {
             '周更（源端恢复后）',
             '2026-11-13 起接口返回空，暂按停更登记。'),
         CadenceEntry(
-            'stock_shares', '股本变动', 'weekly', 'manual',
-            'python tools/fill_free_float_shares.py --apply',
-            '周批手工（standalone 2026-11-28）',
+            'stock_shares', '股本变动', 'weekly', 'iso_week',
+            'python tools/fill_free_float_shares.py --fetch',
+            '周更（每周首个交易日，联网重抓）',
             '不定期事件表，周批足够；30 天兜底。'),
         CadenceEntry(
             'trading_calendar', '官方未来交易日历', 'monthly', 'manual',

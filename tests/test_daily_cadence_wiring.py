@@ -3,7 +3,7 @@
 from datetime import date
 from types import SimpleNamespace
 
-from tools.daily_update import STEP_PLAN, _due_not_automated, _weekly_gate
+from tools.daily_update import STEP_PLAN, _due_not_automated, _period_gate, _weekly_gate
 
 
 def _plan(tmp_path, latest):
@@ -12,7 +12,19 @@ def _plan(tmp_path, latest):
 
 def test_new_steps_registered():
     keys = {key for key, _, _ in STEP_PLAN}
-    assert {'new_share_weekly', 'exclusions_weekly'} <= keys
+    assert {'new_share_weekly', 'exclusions_weekly', 'fund_corporate_actions_monthly',
+            'etf_fee_monthly', 'stock_shares_weekly'} <= keys
+
+
+def test_month_gate_once_per_month(tmp_path):
+    plan = _plan(tmp_path, date(2026, 11, 27))
+    skip, period = _period_gate(plan, 'etf_fee_monthly', 'monthly')
+    assert not skip and period == '2026-11'
+    (tmp_path / 'meta' / 'registry').mkdir(parents=True)
+    (tmp_path / 'meta' / 'registry' / 'weekly_steps.json').write_text(
+        '{"etf_fee_monthly": "2026-11"}', encoding='utf-8')
+    skip, why = _period_gate(plan, 'etf_fee_monthly', 'monthly')
+    assert skip and '本周期已执行' in why
 
 
 def test_weekly_gate_skips_weekend(tmp_path):
@@ -34,8 +46,11 @@ def test_weekly_gate_once_per_iso_week(tmp_path):
 def test_due_list_covers_manual_tables_once(tmp_path):
     plan = _plan(tmp_path, date(2026, 11, 27))
     first = _due_not_automated(plan)
-    assert any('etf_fee' in line for line in first)
-    assert any('stock_shares' in line for line in first)
+    assert any('index_weight_monthly' in line for line in first)
+    assert any('trading_calendar' in line for line in first)
     assert all(line.startswith('[到期未自动]') for line in first)
+    # 已接线的 4 张不再出现
+    for key in ('fund_corporate_actions', 'etf_fee', 'stock_shares', 'fund_share_change'):
+        assert not any(f' {key}（' in line for line in first)
     # 同一周期内不重复提示
     assert _due_not_automated(plan) == []

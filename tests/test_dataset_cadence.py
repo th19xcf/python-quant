@@ -18,7 +18,7 @@ def test_registry_covers_all_unscheduled_tables():
     assert set(CADENCE) == EXPECTED_KEYS
     for key, entry in CADENCE.items():
         assert entry.cadence in {'daily', 'weekly', 'monthly', 'event'}, key
-        assert entry.gate in {'iso_week', 'iso_month', 'manual'}, key
+        assert entry.gate in {'iso_week', 'iso_month', 'manual', 'auto'}, key
         assert entry.entrypoint.strip(), key
         assert entry.owner.strip(), key
 

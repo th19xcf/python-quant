@@ -388,6 +388,11 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 门控用 meta/registry/weekly_steps.json 记录本 ISO 周是否已执行。
     ('new_share_weekly', '新股发行价（周频，每周首个交易日重抓）', False),
     ('exclusions_weekly', '可交易剔除清单（周频，与 layers 同批重建）', False),
+    # 2026-11-29：以下四张此前只在盘点里登记 cadence，未接任何自动流程。
+    # 基金除权/ETF 费率月频，股本变动周频；基金份额变动由 dividend 步骤每日产出。
+    ('fund_corporate_actions_monthly', '场内基金除权事件（月频，先对拍再替换）', False),
+    ('etf_fee_monthly', 'ETF 费率（月频，东财抓取）', False),
+    ('stock_shares_weekly', '股本变动（周频，联网重抓）', False),
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
@@ -2878,6 +2883,37 @@ def _step_weekly_run(plan: _Plan, key: str, label: str,
     return True, f'本周已重建（{info}）'
 
 
+def _period_gate(plan: _Plan, key: str, cadence: str) -> tuple[bool, str]:
+    """周/月频门控：非交易日，或本周期已执行，则跳过。"""
+    if plan.latest.weekday() >= 5:
+        return True, f'非交易日（{plan.latest}）'
+    iso = plan.latest.isocalendar()
+    period = (f'{iso[0]}-W{iso[1]:02d}' if cadence == 'weekly'
+              else f'{plan.latest.year}-{plan.latest.month:02d}')
+    path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        payload = {}
+    if payload.get(key) == period:
+        return True, f'本周期已执行（{period}）'
+    return False, period
+
+
+def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[str]],
+                       cadence: str, timeout: float = 7200) -> tuple[bool, str]:
+    """按周/月门控串行执行若干命令（非致命）。"""
+    skip, period = _period_gate(plan, key, cadence)
+    if skip:
+        return True, period
+    for cmd in commands:
+        code = _run_module(cmd, label, timeout=timeout)
+        if code != 0:
+            return False, f'rc={code}'
+    _weekly_mark(plan, key, period)
+    return True, f'本周期已重建（{period}）'
+
+
 def _due_not_automated(plan: _Plan) -> list[str]:
     """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
     from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
@@ -2995,6 +3031,23 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
                                / 'build_universe_exclusions.py'),
               '--as-of', plan.latest.isoformat()]]),
+        'fund_corporate_actions_monthly': lambda: _step_periodic_run(
+            plan, 'fund_corporate_actions_monthly', '场内基金除权事件（月更）',
+            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'build_fund_corporate_actions.py'), '--no-write'],
+             [sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'build_fund_corporate_actions.py'), '--promote']],
+            'monthly'),
+        'etf_fee_monthly': lambda: _step_periodic_run(
+            plan, 'etf_fee_monthly', 'ETF 费率（月更）',
+            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'fetch_etf_fee.py'), '--stage', 'apply']],
+            'monthly', timeout=3 * 3600),
+        'stock_shares_weekly': lambda: _step_periodic_run(
+            plan, 'stock_shares_weekly', '股本变动（周更）',
+            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'fill_free_float_shares.py'), '--fetch']],
+            'weekly'),
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
