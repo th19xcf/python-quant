@@ -376,6 +376,11 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日；
     # 只读本地行情派生，放在所有行情/因子写入之后、manifest 之前，非致命。
     ('suspension', '停复牌日表（交易日历 − 实际 bar 日，全量重算）', False),
+    # 2026-11-29：占位 bar 型停牌推断此前 step=None（只在 2026-11-09 手工跑过），
+    # 且判据只认 volume/amount IS NULL；源端 2025-12-05 起改写零量平价 bar，需重扫。
+    ('implied_suspension', '隐含停牌（占位/零量平价 bar 全量重扫）', False),
+    # 2026-11-29：L0–L5 分层此前无调度（as_of 停在 11-11）。周频：每周首个交易日重建。
+    ('universe_layers', '股票池分层 L0–L5（周频，每周首个交易日重建）', False),
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
@@ -2789,6 +2794,59 @@ def _step_suspension(plan: _Plan) -> tuple[bool, str]:
                   f'{int(cov.get("suspended_codes") or 0):,} 只 | rc=0')
 
 
+def _weekly_skip(manifest_path: Path, latest: 'date') -> tuple[bool, str]:
+    """周频门控：非交易日，或同一 ISO 周已建，则跳过重建。"""
+    if latest.weekday() >= 5:
+        return True, f'非交易日（{latest}）'
+    try:
+        payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False, ''
+    raw = str(payload.get('as_of') or '')[:10]
+    try:
+        from datetime import date as _date  # noqa: PLC0415
+        built = _date.fromisoformat(raw)
+    except ValueError:
+        return False, ''
+    if built.isocalendar()[:2] == latest.isocalendar()[:2]:
+        return True, f'本周已建（as_of={built}）'
+    return False, ''
+
+
+def _step_implied_suspension(plan: _Plan) -> tuple[bool, str]:
+    """隐含停牌（非致命）：重扫占位/零量平价 bar，先备份再覆盖正式表。"""
+    root = Path(__file__).resolve().parents[1]
+    backup = root / '_backup' / 'meta' / 'suspension' / f'implied_{plan.latest:%Y%m%d}'
+    code = _run_module(
+        [sys.executable, str(root / 'tools' / 'build_implied_suspension.py'),
+         '--store-root', str(plan.root), '--detected-at', plan.latest.isoformat(),
+         '--apply', '--backup-dir', str(backup)],
+        '隐含停牌推断表', timeout=1800)
+    if code != 0:
+        return False, f'rc={code}'
+    frame = pl.read_parquet(
+        plan.root / 'meta' / 'suspension' / 'implied_suspension.parquet',
+        columns=['trade_date'])
+    return True, f'末日 {frame["trade_date"].max()} | {frame.height:,} 行 | rc=0'
+
+
+def _step_universe_layers(plan: _Plan) -> tuple[bool, str]:
+    """股票池分层 L0–L5（非致命，周频）：每周首个交易日重建一次。"""
+    root = Path(__file__).resolve().parents[1]
+    manifest = plan.root / 'meta' / 'universe' / 'layers' / 'manifest.json'
+    skip, why = _weekly_skip(manifest, plan.latest)
+    if skip:
+        return True, why
+    code = _run_module(
+        [sys.executable, str(root / 'tools' / 'build_universe_layers.py'),
+         '--apply', '--as-of', plan.latest.isoformat()],
+        '股票池分层（周更）', timeout=3600)
+    if code != 0:
+        return False, f'rc={code}'
+    payload = json.loads(manifest.read_text(encoding='utf-8'))
+    return True, f'as_of={payload.get("as_of")} | 已重建 | rc=0'
+
+
 def _step_macro(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     """宏观两融日更：源端补缺 → 合并校验 → 追加发布（需 --allow-remote）。
 
@@ -2847,6 +2905,8 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'limit_daily': lambda: _step_limit_daily(plan, args, state),
         'pool': lambda: _step_pool(plan, args),
         'suspension': lambda: _step_suspension(plan),
+        'implied_suspension': lambda: _step_implied_suspension(plan),
+        'universe_layers': lambda: _step_universe_layers(plan),
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),

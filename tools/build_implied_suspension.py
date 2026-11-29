@@ -61,7 +61,7 @@ DEFAULT_STORE_ROOT = PROJECT_ROOT / 'data' / 'local_store'
 ASSETS: tuple[str, ...] = ('stock', 'index', 'fund')
 FORMAL_REL = Path('meta') / 'suspension' / 'implied_suspension.parquet'
 SUSPENSION_DAILY_REL = Path('meta') / 'suspension' / 'suspension_daily.parquet'
-SOURCE_TAG = 'volume_isnull|amount_isnull|ohlc_flat'
+SOURCE_TAG = 'volume_isnull|amount_isnull|zero_volume_flat|ohlc_flat'
 OUT_COLUMNS = (
     'ts_code', 'trade_date', 'asset_class', 'reason', 'ohlc_flat',
     'in_existing_suspension', 'conflicts_with_existing_suspension',
@@ -88,8 +88,18 @@ def scan_asset(store_root: Path, asset: str) -> pl.DataFrame:
             pl.col('volume').is_null().alias('volume_null'),
             pl.col('amount').is_null().alias('amount_null'),
         )
-        .filter(pl.col('volume_null') | pl.col('amount_null'))
-        .select(['ts_code', 'date', 'volume_null', 'amount_null', 'ohlc_flat'])
+        .with_columns(
+            # 2025-12-05 起源端不再写 NULL 占位 bar，改为 volume=amount=0 的平价 bar；
+            # 零量平价同样等于全天无法成交，纳入推断并以独立 reason 标记。
+            (
+                pl.col('volume').is_not_null() & (pl.col('volume') == 0)
+                & pl.col('amount').is_not_null() & (pl.col('amount') == 0)
+                & pl.col('ohlc_flat')
+            ).alias('zero_volume_flat'),
+        )
+        .filter(pl.col('volume_null') | pl.col('amount_null') | pl.col('zero_volume_flat'))
+        .select(['ts_code', 'date', 'volume_null', 'amount_null',
+                 'zero_volume_flat', 'ohlc_flat'])
         .collect()
     )
     if hits.is_empty():
@@ -99,6 +109,8 @@ def scan_asset(store_root: Path, asset: str) -> pl.DataFrame:
             pl.when(pl.col('volume_null')).then(pl.lit('volume_null'))
             .otherwise(pl.lit('')),
             pl.when(pl.col('amount_null')).then(pl.lit('amount_null'))
+            .otherwise(pl.lit('')),
+            pl.when(pl.col('zero_volume_flat')).then(pl.lit('zero_volume_flat'))
             .otherwise(pl.lit('')),
             pl.when(pl.col('ohlc_flat')).then(pl.lit('ohlc_flat'))
             .otherwise(pl.lit('')),

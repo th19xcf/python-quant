@@ -189,7 +189,8 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-11-22：新增 futures / dividend_monthly / breadth_ma / state_vector / macro /
     # st_daily / limit_daily 与收尾只读闸门 dataset_health；2026-11-24 新增 events 与
     # margin（两融明细，T+1）；2026-11-25 新增 suspension（停复牌日表），共 33 步
-    assert len(keys) == 33
+    # 2026-11-29：新增 implied_suspension（占位/零量平价 bar）与 universe_layers（周频），共 35 步
+    assert len(keys) == 35
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
     assert keys[-3:] == ['backup', 'gate', 'dataset_health']
