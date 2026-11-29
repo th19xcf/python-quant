@@ -188,6 +188,9 @@ SIDE_OUTPUTS = (
     'factors/covered_codes.txt',
     # 目录级登记：本次写盘的 meta 件按磁盘实测回填（见 _refresh）
     'meta/manifest.json',
+    # 行情总账：build 回写后 futures 仍会追加行，manifest 步再回写一次；
+    # 该文件是合法写入方产出，不登记会被报成「预期外改动」（2026-11-27 实测）。
+    'quotes/manifest.json',
     # 受控写入的自动登记 ledger：每次 write_dataset 都会追加，属恒变动件
     'meta/registry/auto_register.json',
     # 同目录第二个 ledger：受控写入以 --allow-standalone 放行时另记一份 JSONL。
@@ -1179,9 +1182,11 @@ def _valuation_last_date(root: Path) -> date | None:
 #: （2026-11-27 首轮跑到 4,800/5,600 即被 1,500s 截断，被迫换批次续跑）。
 #: 实测 ≈0.31 s/只（workers=3），取 0.5 s/只留 60% 余量；基础段覆盖启动、
 #: 名录校验与分片合并；上限防源端卡死时无限拖住后续步骤。
-VALUATION_SECONDS_PER_CODE = 0.5
+#: 实测（2026-11-27）：pending=334 时 1500s 仍未跑完，单只约 4s（含重试与限流），
+#: 原 0.5s/只 把预算估成 467s，导致连续两轮 rc=124。系数按实测上调，上限同步放宽。
+VALUATION_SECONDS_PER_CODE = 4.0
 VALUATION_TIMEOUT_BASE = 300
-VALUATION_TIMEOUT_MAX = 3600
+VALUATION_TIMEOUT_MAX = 7200
 
 
 def _valuation_pending_estimate(root: Path, target: date) -> int | None:

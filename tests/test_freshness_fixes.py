@@ -1,0 +1,61 @@
+"""2026-11-29 三项定性修复的回归测试：池视图容忍度、估值超时预算、manifest 白名单。"""
+
+from datetime import date, timedelta
+
+import polars as pl
+
+from src.data.quality._freshness_tables import (
+    KIND_POOL, POOL_LAG_WARN_MAX, TableSpec, _pool_row,
+)
+from tools.daily_update import (
+    SIDE_OUTPUTS, VALUATION_TIMEOUT_MAX, _valuation_timeout_budget,
+)
+
+
+def _calendar(start: date, end: date) -> list[date]:
+    days, cur = [], start
+    while cur <= end:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+    return days
+
+
+def _store(tmp_path, data_end: date):
+    pool = tmp_path / 'meta' / 'multi_asset' / 'etf_pool.parquet'
+    pool.parent.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['510300.SH'], 'coverage_end': [data_end]}).write_parquet(pool)
+    quote = tmp_path / 'quotes' / 'fund' / 'sh' / '510300.SH.parquet'
+    quote.parent.mkdir(parents=True)
+    pl.DataFrame({'date': [data_end], 'close': [1.0]}).write_parquet(quote)
+    return tmp_path
+
+
+def test_pool_weekly_tolerance_ok_within_week(tmp_path):
+    end = date(2026, 11, 27)
+    cal = _calendar(date(2026, 11, 2), end)
+    spec = TableSpec('多资产 ETF 候选池', 'meta/multi_asset/etf_pool.parquet',
+                     KIND_POOL, 'coverage_end')
+    row = _pool_row(_store(tmp_path, date(2026, 11, 20)), spec, end, cal)
+    assert POOL_LAG_WARN_MAX == 5
+    assert row.verdict == 'ok', row.detail
+
+
+def test_pool_warns_beyond_one_week(tmp_path):
+    end = date(2026, 11, 27)
+    cal = _calendar(date(2026, 11, 2), end)
+    spec = TableSpec('多资产 ETF 候选池', 'meta/multi_asset/etf_pool.parquet',
+                     KIND_POOL, 'coverage_end')
+    row = _pool_row(_store(tmp_path, date(2026, 11, 19)), spec, end, cal)
+    assert row.verdict == 'warning'
+
+
+def test_valuation_budget_matches_measured_throughput():
+    # pending=334 实测 1500s 未完成 → 系数按 4s/只 估算；上限放宽到 7200
+    assert _valuation_timeout_budget(334) == 300 + int(334 * 4.0)
+    assert _valuation_timeout_budget(0) == 300
+    assert _valuation_timeout_budget(None) == VALUATION_TIMEOUT_MAX == 7200
+
+
+def test_quotes_manifest_registered_as_side_output():
+    assert 'quotes/manifest.json' in SIDE_OUTPUTS

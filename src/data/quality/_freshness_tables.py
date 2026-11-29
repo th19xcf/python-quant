@@ -78,6 +78,10 @@ KIND_COVERAGE = 'coverage'
 KIND_BASE_INFO = 'base_info'
 KIND_VALUATION = 'valuation'
 KIND_POOL = 'pool'
+
+#: 候选池按周重建（日更 DEFAULT_POOL_REFRESH_DAYS=7），视图滞后容忍 5 个交易日；
+#: 超过一周才提示刷新视图，避免每周固定报黄，同时不掩盖真滞后。
+POOL_LAG_WARN_MAX = 5
 KIND_ST_WATERMARK = 'st_watermark'
 KIND_UNIVERSE = 'universe'
 
@@ -607,7 +611,7 @@ def _pool_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
                             None, 'error', f'日期列为空或不存在: {spec.date_column}')
     lag = count_lag(calendar, data_end, quotes_end_date) or 0
     # 视图层单独一档：过期只提示刷新视图，绝不升级为 error
-    verdict = 'ok' if lag <= LAG_OK_MAX else 'warning'
+    verdict = 'ok' if lag <= POOL_LAG_WARN_MAX else 'warning'
     detail = f'视图覆盖 {_fmt(data_end)}，滞后 {lag} 个交易日'
 
     in_pool = set(frame['ts_code'].to_list())
