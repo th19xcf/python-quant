@@ -70,10 +70,10 @@ CADENCE: dict[str, CadenceEntry] = {
             '月末日更（可接 STEP_PLAN）',
             '月末快照，11 月末未到，10-30 为最近一期。'),
         CadenceEntry(
-            'session_ledger', '会话/裁定台账', 'event', 'manual',
+            'session_ledger', '会话/裁定台账', 'monthly', 'iso_month',
             'python tools/build_session_ledger.py --apply',
-            '人工（有裁定即更新）',
-            '契约 max_lag_days=35，按台账事件更新。'),
+            '月更（每月首个交易日重建；registry 已归位 meta/anomalies）',
+            '重建结果与 2026-11-13 人工审计版逐行一致（0 字段差异）后已接管。'),
         CadenceEntry(
             'st_namechange_intervals_tushare', 'tushare 更名区间原始表', 'weekly', 'iso_week',
             'python tools/sync_st_name_history.py sync-em && '

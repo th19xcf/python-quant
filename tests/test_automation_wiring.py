@@ -32,7 +32,8 @@ def test_calendar_guard_allows_historical_segment_to_roll_off():
 def test_new_cadence_steps_registered_and_gated():
     keys = {key for key, _, _ in du.STEP_PLAN}
     assert {'index_weight_monthly', 'calendar_monthly', 'st_raw_weekly',
-            'credit_curve_weekly'} <= keys
+            'credit_curve_weekly', 'session_ledger_monthly'} <= keys
+    assert CADENCE['session_ledger'].gate == 'iso_month'
     assert CADENCE['index_weight_monthly'].gate == 'iso_month'
     assert CADENCE['trading_calendar'].gate == 'iso_month'
     assert CADENCE['st_namechange_intervals_tushare'].gate == 'iso_week'
