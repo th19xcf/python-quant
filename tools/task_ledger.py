@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sys
 from datetime import date, datetime, timedelta
@@ -202,8 +203,28 @@ def _parse_day(value: Any) -> date | None:
         return None
 
 
+def resolve_session_id(raw: str | None) -> str:
+    """解析会话 id：显式参数 > ``TRAE_CHAT_SESSION_ID`` > ``ICUBE_CODEMAIN_SESSION``。
+
+    三者都没有时直接报错并给出可照抄的命令，不静默编造默认值（避免跨会话串账）。
+    """
+    text = str(raw or '').strip()
+    if text:
+        return text
+    for name in ('TRAE_CHAT_SESSION_ID', 'ICUBE_CODEMAIN_SESSION'):
+        value = os.environ.get(name, '').strip()
+        if value:
+            return value
+    raise SystemExit(
+        '缺少 session-id：未传 --session-id，且环境变量 TRAE_CHAT_SESSION_ID、'
+        'ICUBE_CODEMAIN_SESSION 均为空。\n'
+        '请改用：python tools/task_ledger.py add --session-id $env:TRAE_CHAT_SESSION_ID ...\n'
+        '或先设环境变量：$env:TRAE_CHAT_SESSION_ID = "<会话id>"')
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     """追加一行 dispatch / done；默认只打印，``--apply`` 才写。"""
+    args.session_id = resolve_session_id(args.session_id)
     ledger = Path(args.ledger)
     rows = _read_rows(ledger)
     same = [r for r in rows if _same_task(r, args.session_id, args.title)]
@@ -477,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     add = sub.add_parser('add', help='追加 dispatch / done 一行')
-    add.add_argument('--session-id', required=True)
+    add.add_argument('--session-id', default=None,
+                     help='会话 id；缺省依次取环境变量 TRAE_CHAT_SESSION_ID、ICUBE_CODEMAIN_SESSION')
     add.add_argument('--title', required=True)
     add.add_argument('--phase', choices=PHASES, default='dispatch')
     add.add_argument('--turns', type=int)
