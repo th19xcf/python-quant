@@ -31,7 +31,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FILE = ROOT / 'docs' / 'ops' / 'task_timing.csv'
+DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
+DEFAULT_PRECHECK = ROOT / 'docs' / 'ops' / 'dispatch_precheck.log'
 DATE_TOKEN = re.compile(r'20\d{2}-?\d{2}-?\d{2}')
+
+
+def _rows(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    with path.open(encoding='utf-8-sig', newline='') as handle:
+        return list(csv.DictReader(handle))
 
 
 def _num(value: object) -> float | None:
@@ -141,17 +150,44 @@ def main(argv: list[str] | None = None) -> int:
         s['rounds_ge5'] = round_ge5[s['week']]
         s['multi_round_calls'] = round_calls.get(s['week'])
 
+    # precheck 覆盖率 / 超轮次派单（R20）：按周比对台账 dispatch 行与 precheck 留痕
+    pre_by_day: dict[tuple[str, str], list[float | None]] = defaultdict(list)
+    for row in _rows(DEFAULT_PRECHECK):
+        day = str(row.get('time') or '')[:10]
+        key = (day, str(row.get('target') or '').strip())
+        pre_by_day[key].append(_num(row.get('rounds')))
+    cover: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for row in _rows(DEFAULT_LEDGER):
+        if str(row.get('phase') or '').strip() != 'dispatch':
+            continue
+        day = str(row.get('dispatched_at') or '')[:10]
+        if not day:
+            continue
+        wk = week_of(day)
+        sid = str(row.get('session_id') or '').strip()
+        cover[wk][1] += 1
+        seen = pre_by_day.get((day, sid), []) + pre_by_day.get((day, 'new'), [])
+        if seen:
+            cover[wk][0] += 1
+            if any(value is not None and value >= 5 for value in seen):
+                cover[wk][2] += 1
+    for s in window:
+        covered, total, over_round = cover[s['week']]
+        s['precheck_coverage'] = None if total == 0 else round(covered / total * 100, 0)
+        s['over_round_dispatches'] = over_round
+
     if args.json:
         print(json.dumps({'weekly': window, 'worsened_top3': top}, ensure_ascii=False, indent=2))
         return 0
 
-    print('周          任务数  平均耗时(s)  平均调用  超阈数  轮次≥5  多轮调用合计')
+    print('周          任务数  平均耗时(s)  平均调用  超阈数  轮次≥5  多轮调用合计  覆盖率  超轮次')
     for s in window:
         dur = '-' if s['avg_duration'] is None else f"{s['avg_duration']:.0f}"
         cal = '-' if s['avg_calls'] is None else f"{s['avg_calls']:.0f}"
         multi = '-' if s['multi_round_calls'] is None else f"{s['multi_round_calls']:.0f}"
+        cov = '-' if s['precheck_coverage'] is None else f"{s['precheck_coverage']:.0f}%"
         print(f"{s['week']:<10}  {s['tasks']:>5}  {dur:>10}  {cal:>7}  {s['over']:>5}  "
-              f"{s['rounds_ge5']:>6}  {multi:>12}")
+              f"{s['rounds_ge5']:>6}  {multi:>12}  {cov:>6}  {s['over_round_dispatches']:>6}")
     print('\n环比恶化 top3（本周 vs 上周，仅列涨幅为正）')
     if not top:
         print('  无同族任务可比或均未恶化。')

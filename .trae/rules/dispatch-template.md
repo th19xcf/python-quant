@@ -3,7 +3,16 @@ description: 派单头模板：A 段为可复制的固定约束引用，B 段为
 ---
 # 派单头模板
 
-配套规则：`token-efficiency.md`（R1 引用化 / R5 预算与回报上限）。本文件只提供可直接复制的文本，不重复讲理由。
+配套规则：`token-efficiency.md`（R1 引用化 / R5 预算与回报上限 / R20 会话轮次上限）。本文件只提供可直接复制的文本，不重复讲理由。
+
+## 第 1 步（强制）：先跑派单前检查
+
+```text
+python tools/dispatch_precheck.py --session-id <目标会话id> --goal "<本单目标>"
+（新会话用 --new 代替 --session-id）
+```
+
+把输出里的「第 N 轮 / 建议预算 / 结论」三项抄进任务书首行；未运行、未抄录或轮次 ≥5 仍派单，均视为任务书不合格，不得派单。检查会自动追加一行到 `docs/ops/dispatch_precheck.log`，周报据此算 precheck 覆盖率。
 
 ## A. 固定约束（每单原样贴这一段，不再逐条复写）
 
