@@ -152,7 +152,7 @@ def build_frame(store_root: Path, assets: tuple[str, ...], detected_at: date) ->
     ).with_columns(
         (~pl.col('in_existing_suspension')).alias('conflicts_with_existing_suspension'),
         pl.lit(SOURCE_TAG).alias('source'),
-        pl.lit(detected_at).cast(pl.Date).alias('detected_at'),
+        pl.lit(detected_at).cast(pl.Datetime('us')).alias('detected_at'),
     ).select(list(OUT_COLUMNS)).sort(['ts_code', 'trade_date'])
     if frame.height != frame.unique(subset=['ts_code', 'trade_date']).height:
         raise RuntimeError('(ts_code, trade_date) 存在重复键，停止落盘')
