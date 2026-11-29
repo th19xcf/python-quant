@@ -770,7 +770,45 @@ def format_report(report: FreshnessReport, *, color: bool = False,
     return '\n'.join(lines)
 
 
-def format_summary(report: FreshnessReport) -> str:
+UNSERVED_REGISTRY_REL = 'meta/registry/unserved_sources.json'
+
+
+def code_gaps(store_root: Path | str, quotes_end_date: date | None,
+              max_gap_days: int = 90) -> tuple[int, int]:
+    """代码级活跃缺口：末根落后行情末日、且在 90 天窗口内、未登记源端未服务。
+
+    返回 ``(缺口数, 涉及代码数)``；两项当前一一对应，分开返回便于以后按代码聚合。
+    """
+    import json  # noqa: PLC0415
+
+    if quotes_end_date is None:
+        return 0, 0
+    path = Path(store_root) / 'meta' / 'daily_index.parquet'
+    if not path.is_file():
+        return 0, 0
+    frame = pl.read_parquet(path, columns=['ts_code', 'end'])
+    unserved: dict[str, dict] = {}
+    registry = Path(store_root) / UNSERVED_REGISTRY_REL
+    if registry.is_file():
+        try:
+            unserved = json.loads(registry.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            unserved = {}
+    codes: set[str] = set()
+    for code, raw in zip(frame['ts_code'].to_list(), frame['end'].to_list()):
+        end = raw if isinstance(raw, date) else None
+        if end is None or end >= quotes_end_date:
+            continue
+        if (quotes_end_date - end).days > max_gap_days:
+            continue
+        entry = unserved.get(code)
+        if entry and str(entry.get('local_end')) == str(end):
+            continue  # 已登记源端未服务，且末根未变
+        codes.add(code)
+    return len(codes), len(codes)
+
+
+def format_summary(report: FreshnessReport, store_root: Path | str | None = None) -> str:
     """一行汇总：正常时只看这一行，异常时点名 error / warning 的表。"""
     parts = [
         '[保鲜]',
@@ -792,6 +830,9 @@ def format_summary(report: FreshnessReport) -> str:
         parts.append('黄: ' + ', '.join(row.label for row in report.warnings))
     else:
         parts.append('全部正常')
+    if store_root is not None:
+        n_gaps, n_codes = code_gaps(store_root, report.quotes_end)
+        parts.append(f'code_gaps {n_gaps}（{n_codes} 个代码）')
     return ' | '.join(parts)
 
 
@@ -826,12 +867,12 @@ def main(argv: list[str] | None = None) -> int:
             'doc_uncovered': report.doc_uncovered,
         }, ensure_ascii=False, indent=2))
     elif args.summary:
-        print(format_summary(report))
+        print(format_summary(report, store_root))
     elif args.detail or report.errors or report.warnings:
         print(format_report(report, color=color, show_uncovered=args.detail))
-        print(format_summary(report))
+        print(format_summary(report, store_root))
     else:
-        print(format_summary(report))
+        print(format_summary(report, store_root))
     return 0 if report.ok else 1
 
 

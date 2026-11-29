@@ -61,8 +61,7 @@ def test_quotes_manifest_registered_as_side_output():
     assert 'quotes/manifest.json' in SIDE_OUTPUTS
 
 
-def test_split_known_unserved_only_exact_local_end(tmp_path):
-    from tools.daily_update import UNSERVED_REL, _split_known_unserved
+def test_split_known_unserved_only_exact_local_end(tmp_path):    from tools.daily_update import UNSERVED_REL, _split_known_unserved
     path = tmp_path / UNSERVED_REL
     path.parent.mkdir(parents=True)
     path.write_text('{"A": {"local_end": "2026-11-27", "reason": "no_bar"}}',
@@ -76,3 +75,22 @@ def test_split_known_unserved_only_exact_local_end(tmp_path):
     assert len(known) == 1 and known[0]['reason'] == 'no_bar'
     # 同一代码出现新的断裂必须重新计入真缺口，不能被旧登记掩盖
     assert len(rest) == 2
+
+
+def test_code_gaps_excludes_registered_and_counts_new(tmp_path):
+    from src.data.quality._freshness_tables import (
+        UNSERVED_REGISTRY_REL, code_gaps,
+    )
+    (tmp_path / 'meta').mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'ts_code': ['A.SH', 'B.SH', 'C.SH'],
+        'end': [date(2026, 11, 20), date(2026, 11, 20), date(2026, 11, 27)],
+    }).write_parquet(tmp_path / 'meta' / 'daily_index.parquet')
+    reg = tmp_path / UNSERVED_REGISTRY_REL
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text('{"A.SH": {"local_end": "2026-11-20"}}', encoding='utf-8')
+    assert code_gaps(tmp_path, date(2026, 11, 27)) == (1, 1)
+    # A 的末根变化后即视为新的活跃缺口
+    reg.write_text('{"A.SH": {"local_end": "2026-11-19"}}', encoding='utf-8')
+    assert code_gaps(tmp_path, date(2026, 11, 27)) == (2, 2)
+    assert code_gaps(tmp_path, None) == (0, 0)
