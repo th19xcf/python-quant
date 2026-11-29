@@ -14,7 +14,8 @@
     python tools/ledger_daily_check.py --date 2026-11-23
     python tools/ledger_daily_check.py --json
 
-退出码：0 = 全部对齐；1 = 存在缺口或快照缺行。可直接挂进体检。
+退出码：0 = 全部对齐，或缺口所在日的快照 anomaly 已显式标记 ``backfill`` / ``commit_gap``
+（视为不可回溯，单列输出、不判红）；1 = 存在未标记的缺口或快照缺行。可直接挂进体检。
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 DEFAULT_DAILY = ROOT / 'docs' / 'token' / 'ledger_daily.csv'
+#: 快照 anomaly 里出现任一标记，即视为该日缺口已显式记为「不可回溯」，不判红。
+ACK_TAGS = ('backfill', 'commit_gap')
 
 
 def _day_range(args: argparse.Namespace) -> list[date]:
@@ -63,8 +66,9 @@ def ledger_done(day: date, path: Path) -> int:
                    and str(row.get('phase') or '').strip() == 'done')
 
 
-def snapshots(path: Path) -> dict[str, int | None]:
-    result: dict[str, int | None] = {}
+def snapshots(path: Path) -> dict[str, dict[str, object]]:
+    """读快照：日期 → {done: done_rows（不可解析为 None）, anomaly: 原始异常标记}。"""
+    result: dict[str, dict[str, object]] = {}
     if not path.is_file():
         return result
     with path.open(encoding='utf-8-sig', newline='') as handle:
@@ -74,9 +78,13 @@ def snapshots(path: Path) -> dict[str, int | None]:
                 continue
             raw = str(row.get('done_rows') or '').strip().lower()
             try:
-                result[key] = int(raw)
+                done: int | None = int(raw)
             except ValueError:
-                result[key] = None
+                done = None
+            result[key] = {
+                'done': done,
+                'anomaly': str(row.get('anomaly') or '').strip(),
+            }
     return result
 
 
@@ -98,7 +106,11 @@ def main(argv: list[str] | None = None) -> int:
         key = day.isoformat()
         commits = git_commits(day, root)
         done = ledger_done(day, ledger_path)
-        snap_done = snap.get(key)
+        entry = snap.get(key) or {}
+        snap_done = entry.get('done')
+        anomaly = str(entry.get('anomaly') or '')
+        # 缺口已在快照 anomaly 里显式标记为不可考（backfill / commit_gap）时不判红
+        acknowledged = any(tag in anomaly for tag in ACK_TAGS)
         gap = None if commits is None else commits - done
         snap_gap = None if snap_done is None else done - snap_done
         rows.append({
@@ -108,11 +120,16 @@ def main(argv: list[str] | None = None) -> int:
             'commit_gap': gap,
             'snapshot_done': snap_done,
             'snapshot_gap': snap_gap,
+            'anomaly': anomaly,
+            'acknowledged': acknowledged,
         })
 
-    bad = [r for r in rows
-           if r['commit_gap'] not in (None, 0)
-           or r['snapshot_gap'] not in (None, 0)]
+    def has_gap(r: dict[str, object]) -> bool:
+        return (r['commit_gap'] not in (None, 0)
+                or r['snapshot_gap'] not in (None, 0))
+
+    bad = [r for r in rows if has_gap(r) and not r['acknowledged']]
+    acked = [r for r in rows if has_gap(r) and r['acknowledged']]
 
     if args.json:
         print(json.dumps({'rows': rows, 'mismatched_days': len(bad)}, ensure_ascii=False, indent=2))
@@ -126,9 +143,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"{fmt(r['snapshot_gap']):>12}")
         if bad:
             print(f'\n不一致 {len(bad)} 天：' + '、'.join(r['date'] for r in bad) +
-                  '（commit缺口 ≠ 0 或快照与台账不等）')
+                  '（commit缺口 ≠ 0 或快照与台账不等，且未标记 backfill/commit_gap）')
         else:
             print('\n全部对齐。')
+        if acked:
+            print(f'已标记不可考 {len(acked)} 天（anomaly 含 backfill/commit_gap，缺口不算失败）：'
+                  + '、'.join(str(r['date']) for r in acked))
 
     return 1 if bad else 0
 

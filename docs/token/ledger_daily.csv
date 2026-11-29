@@ -25,8 +25,8 @@ date,done_rows,total_tool_calls,total_budget_calls,anomaly,note
 2026-11-22,78,unknown,unknown,backfill;calls_unknown(76);budget_unknown(78),事后补录 68 笔缺失提交（session_id=backfill，note 标 backfill，另有原有 10 行）；当日 git commit 78 笔；calls 有值 2/78（合计 68）；budget 有值 0/78；不可回溯部分记 unknown
 2026-11-23,11,unknown,unknown,violated;backfill;calls_unknown(11);budget_unknown(11),事后补录 11 笔缺失提交（session_id=backfill，note 标 backfill，另有原有 0 行）；当日 git commit 11 笔；calls 有值 0/11；budget 有值 0/11；不可回溯部分记 unknown
 2026-11-24,0,unknown,unknown,violated;commit_gap,当日 git commit 5 笔，台账 0 行；未收工，缺口不计入；budget/calls 无记录，不估算
-2026-11-25,13,unknown,unknown,calls_unknown(13);budget_unknown(13),按当日 git commit 13 笔补录；调用/预算不可回溯记 unknown，不估算
-2026-11-26,12,unknown,unknown,calls_unknown(12);budget_unknown(12),按当日 git commit 12 笔补录；调用/预算不可回溯记 unknown，不估算
-2026-11-27,2,unknown,unknown,calls_unknown(2);budget_unknown(2),按当日 git commit 2 笔补录；调用/预算不可回溯记 unknown，不估算
-2026-11-28,13,unknown,unknown,calls_unknown(13);budget_unknown(13),按当日 git commit 13 笔补录；调用/预算不可回溯记 unknown，不估算
-2026-11-29,11,unknown,unknown,calls_unknown(11);budget_unknown(11),按当日 git commit 11 笔补录（含本次收口前已提交数）；调用/预算不可回溯记 unknown，不估算
+2026-11-25,13,unknown,unknown,backfill;calls_unknown(13);budget_unknown(13),按当日 git commit 13 笔补录；调用/预算不可回溯记 unknown，不估算
+2026-11-26,12,unknown,unknown,backfill;calls_unknown(12);budget_unknown(12),按当日 git commit 12 笔补录；调用/预算不可回溯记 unknown，不估算
+2026-11-27,2,unknown,unknown,backfill;calls_unknown(2);budget_unknown(2),按当日 git commit 2 笔补录；调用/预算不可回溯记 unknown，不估算
+2026-11-28,13,unknown,unknown,backfill;calls_unknown(13);budget_unknown(13),按当日 git commit 13 笔补录；调用/预算不可回溯记 unknown，不估算
+2026-11-29,12,unknown,unknown,backfill;calls_unknown(12);budget_unknown(12),按当日 git commit 12 笔补录（含本次收口提交）；调用/预算不可回溯记 unknown，不估算
