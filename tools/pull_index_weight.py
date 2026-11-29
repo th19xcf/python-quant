@@ -18,9 +18,10 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -53,7 +54,14 @@ INDICES = {
     "000688.SH": {"name": "科创50", "size": 50, "from": "202001"},
     "399006.SZ": {"name": "创业板指", "size": 100, "from": "201001"},
 }
-END_MONTH = "202611"
+def _default_end_month(today: date | None = None) -> str:
+    """默认取上月：月末快照次月才发布；可用环境变量覆盖以便补齐历史。"""
+    today = today or date.today()
+    prev = today.replace(day=1) - timedelta(days=1)
+    return f"{prev.year}{prev.month:02d}"
+
+
+END_MONTH = os.environ.get("INDEX_WEIGHT_END_MONTH") or _default_end_month()
 INTERVAL = 0.32  # 秒；约 187 次/分钟，低于 200 次/分钟上限
 
 SOURCE = "tushare.index_weight"

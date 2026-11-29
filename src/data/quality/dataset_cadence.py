@@ -63,8 +63,10 @@ CADENCE: dict[str, CadenceEntry] = {
             '月更（每月首个交易日；东财抓取，需节流）',
             '东财 fundf10/jbgk + jjfl 页面抓取，518 只约 1000 次请求。'),
         CadenceEntry(
-            'index_weight_monthly', '指数月末权重', 'monthly', 'manual',
-            'python tools/pull_index_weight.py --apply',
+            'index_weight_monthly', '指数月末权重', 'monthly', 'iso_month',
+            'python tools/pull_index_weight.py --phase fetch && '
+            'python tools/pull_index_weight.py --phase build && '
+            'python tools/pull_index_weight.py --phase validate',
             '月末日更（可接 STEP_PLAN）',
             '月末快照，11 月末未到，10-30 为最近一期。'),
         CadenceEntry(
@@ -73,8 +75,11 @@ CADENCE: dict[str, CadenceEntry] = {
             '人工（有裁定即更新）',
             '契约 max_lag_days=35，按台账事件更新。'),
         CadenceEntry(
-            'st_namechange_intervals_tushare', 'tushare 更名区间原始表', 'weekly', 'manual',
-            'python tools/sync_st_name_history.py --apply',
+            'st_namechange_intervals_tushare', 'tushare 更名区间原始表', 'weekly', 'iso_week',
+            'python tools/sync_st_name_history.py sync-em && '
+            'python tools/sync_st_name_history.py sync-candidates && '
+            'python tools/sync_st_name_history.py apply && '
+            'python tools/sync_st_name_history.py verify',
             '周批（st 步骤前）',
             '备用原始源；派生 st_intervals 已到最新，原始表滞后不影响下游。'),
         CadenceEntry(
@@ -121,9 +126,9 @@ CADENCE: dict[str, CadenceEntry] = {
             '周更（每周首个交易日，联网重抓）',
             '不定期事件表，周批足够；30 天兜底。'),
         CadenceEntry(
-            'trading_calendar', '官方未来交易日历', 'monthly', 'manual',
+            'trading_calendar', '官方未来交易日历', 'monthly', 'iso_month',
             'python tools/build_trading_calendar.py --apply',
-            '按需（年末/交易所公告后）',
+            '月更（每月首个交易日；超集守卫：仅追加，不改历史）',
             '末日 2026-12-31，覆盖到年末即可。'),
     ]
 }

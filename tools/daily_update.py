@@ -396,6 +396,11 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('fund_corporate_actions_monthly', '场内基金除权事件（月频，先对拍再替换）', False),
     ('etf_fee_monthly', 'ETF 费率（月频，东财抓取）', False),
     ('stock_shares_weekly', '股本变动（周频，联网重抓）', False),
+    # 2026-11-29：以下四张此前登记为手工，入口更正后接入。
+    ('index_weight_monthly', '指数成分权重（月频，fetch→build→validate）', False),
+    ('calendar_monthly', '官方未来交易日历（月频，超集守卫）', False),
+    ('st_raw_weekly', 'ST 更名原始表（周频，EM 四段）', False),
+    ('credit_curve_weekly', '中债信用收益率（周频探测，空只记 info）', False),
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
@@ -2946,6 +2951,59 @@ def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[st
     return True, f'本周期已重建（{period}）'
 
 
+def _tool(name: str) -> str:
+    return str(Path(__file__).resolve().parents[1] / 'tools' / name)
+
+
+def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
+    """信用债曲线周频探测：EMPTY（rc=3）视为正常，只记录不失败。"""
+    skip, period = _period_gate(plan, 'credit_curve_weekly', 'weekly')
+    if skip:
+        return True, period
+    code = _run_module([sys.executable, _tool('build_credit_yield_curve.py'), '--fetch'],
+                       '信用债曲线（周更探测）', timeout=1800)
+    if code == 3:
+        _weekly_mark(plan, 'credit_curve_weekly', period)
+        return True, '源端返回 EMPTY，本周期跳过'
+    if code != 0:
+        return False, f'rc={code}'
+    _weekly_mark(plan, 'credit_curve_weekly', period)
+    return True, f'本周期已更新（{period}）'
+
+
+def _check_entrypoint(entrypoint: str) -> list[str]:
+    """校验登记入口里每个 .py 脚本存在且 `--help` 可跑（不求值副作用）。"""
+    import subprocess  # noqa: PLC0415
+
+    root = Path(__file__).resolve().parents[1]
+    issues: list[str] = []
+    for segment in entrypoint.split('&&'):
+        scripts = [tok for tok in segment.split() if tok.endswith('.py')]
+        for token in scripts:
+            path = (root / token).resolve()
+            if not path.is_file():
+                issues.append(f'脚本不存在 {token}')
+                continue
+            try:
+                proc = subprocess.run([sys.executable, str(path), '--help'],
+                                      capture_output=True, timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                issues.append(f'--help 执行失败 {token}: {exc}')
+                continue
+            if proc.returncode != 0:
+                issues.append(f'--help 退出码 {proc.returncode}（{token}）')
+    return issues
+
+
+def _entrypoint_issues() -> list[str]:
+    from src.data.quality.dataset_cadence import CADENCE  # noqa: PLC0415
+    lines: list[str] = []
+    for key, entry in CADENCE.items():
+        for issue in _check_entrypoint(entry.entrypoint):
+            lines.append(f'{key}: {issue}')
+    return lines
+
+
 def _due_not_automated(plan: _Plan) -> list[str]:
     """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
     from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
@@ -3080,6 +3138,21 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
                                / 'fill_free_float_shares.py'), '--fetch']],
             'weekly'),
+        'index_weight_monthly': lambda: _step_periodic_run(
+            plan, 'index_weight_monthly', '指数成分权重（月更）',
+            [[sys.executable, _tool('pull_index_weight.py'), '--phase', phase]
+             for phase in ('fetch', 'build', 'validate')],
+            'monthly', timeout=4 * 3600),
+        'calendar_monthly': lambda: _step_periodic_run(
+            plan, 'calendar_monthly', '官方未来交易日历（月更）',
+            [[sys.executable, _tool('build_trading_calendar.py'), '--apply']],
+            'monthly', timeout=1800),
+        'st_raw_weekly': lambda: _step_periodic_run(
+            plan, 'st_raw_weekly', 'ST 更名原始表（周更）',
+            [[sys.executable, _tool('sync_st_name_history.py'), sub]
+             for sub in ('sync-em', 'sync-candidates', 'apply', 'verify')],
+            'weekly', timeout=5400),
+        'credit_curve_weekly': lambda: _step_credit_probe(plan),
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
@@ -3113,6 +3186,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
             print(f'[失败] {item.name}（{mark}）| {item.detail}')
     for line in _due_not_automated(plan):
         print(line)
+    for line in _entrypoint_issues():
+        print(f'[入口不可执行] {line}')
     return 1 if any(item.critical and not item.ok for item in outcomes) else 0
 
 

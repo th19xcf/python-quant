@@ -205,6 +205,16 @@ def _backup(path: Path) -> Path:
     return backup
 
 
+def _superset_gap(existing: list[date], new: list[date]) -> list[date]:
+    """新日历相对旧日历缺失的交易日；非空即拒绝写入（防回溯改历史）。"""
+    return sorted(set(existing) - set(new))
+
+
+def _future_after(dates: list[date], boundary: date) -> list[date]:
+    """只保留边界之后的日期；边界及以前的日期已由历史日历接管。"""
+    return [d for d in dates if d > boundary]
+
+
 def write_outputs(
     frame: pl.DataFrame,
     coverage: dict[str, Any],
@@ -217,6 +227,17 @@ def write_outputs(
     text = json.dumps(coverage, ensure_ascii=False, indent=2) + '\n'
 
     existing_dates = _read_existing_dates(parquet_path)
+    if existing_dates is not None:
+        boundary = date.fromisoformat(coverage['quote_authoritative_end'])
+        old_future = _future_after(existing_dates, boundary)
+        if len(old_future) < len(existing_dates):
+            logger.info('[calendar] 旧文件有 %d 天已落入历史区间（≤%s），本次不再保留',
+                        len(existing_dates) - len(old_future), boundary)
+        missing = _superset_gap(old_future, frame['trade_date'].to_list())
+        if missing:
+            raise SystemExit(
+                f'[calendar] 新日历不是旧日历的超集：缺 {len(missing)} 天，'
+                f'首个 {missing[0]}；疑似源端回溯改历史，拒绝写入')
     same_parquet = existing_dates == frame['trade_date'].to_list()
     same_coverage = (
         coverage_path.is_file()
