@@ -70,6 +70,8 @@ def main() -> None:
     list_dates = e.load_list_dates(data)
     all_days = e.load_trading_days()
     val = fv.load_valuation()
+    # 显式复核：2015–2017 主表 pb 整段为空时停止，BP 最贵 20% 剔除不得静默空跑
+    fv.assert_pb_coverage(val)
 
     out: Dict[str, Any] = {}
     for freq, months in FREQS.items():

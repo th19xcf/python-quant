@@ -62,6 +62,29 @@ SELL_COST = 0.00115        # 11.5bp（佣金 1.5 + 印花税 10，沿用股票�
 SWITCH_COST = 0.00065      # 袖套之间调仓按单边 6.5bp
 FULL = (date(2015, 1, 1), date(2026, 10, 31))
 COMMON = (date(2017, 1, 1), date(2026, 10, 31))   # 四只 ETF 都有行情的共同窗口
+#: ``valuation_daily.pb`` 整段为空的区间（实测：1,948,774 行 100% NULL）
+EMPTY_PB_SEGMENT = (date(2015, 1, 5), date(2017, 12, 29))
+#: 空段 PB 检查结果，由 :func:`build_index_valuation` 写入、``summary.json`` 读出
+PB_SEGMENT_STATUS: Dict = {}
+
+
+def check_pb_empty_segment(val: pl.DataFrame) -> Dict:
+    """检查成分股估值帧在 2015–2017 的 PB 是否有值；整段为空时明确标注不可用。
+
+    ``valuation_daily.pb`` 该段 100% NULL，指数 PB 与 ``pb_pct_*`` 在该段只能为
+    None。此处不静默：告警并在 ``summary.json`` 里标注 PB 口径自 2018 起可用。
+    """
+    lo, hi = EMPTY_PB_SEGMENT
+    seg = val.filter((pl.col('trade_date') >= lo) & (pl.col('trade_date') <= hi))
+    rows = seg.height
+    pb_nonnull = int(seg['pb'].is_not_null().sum()) if rows else 0
+    status = {'segment': f'{lo}~{hi}', 'rows': rows, 'pb_nonnull': pb_nonnull,
+              'pb_usable_from': '2018-01-01' if rows and pb_nonnull == 0 else None}
+    if status['pb_usable_from']:
+        print(f'WARNING: {lo}~{hi} 成分股 pb 整段为空（{rows} 行），'
+              '指数 PB 与 pb_pct_* 该段不可用；本脚本所有 metric=pb 的择时结论只对 2018 起成立')
+    return status
+
 
 ETFS = [
     ('510300.SH', '沪深300ETF华泰柏瑞', '沪深300', '000300.SH'),
@@ -252,6 +275,8 @@ def build_index_valuation(a: date, b: date) -> pl.DataFrame:
     val = pl.scan_parquet(VAL_PATH).filter(
         pl.col('ts_code').is_in(codes) & (pl.col('trade_date') >= date(2004, 12, 1))
     ).select(['ts_code', 'trade_date', 'pe', 'pb']).collect()
+    pb_status = check_pb_empty_segment(val)
+    PB_SEGMENT_STATUS.update(pb_status)
 
     # 估值日取全 A 交易日（用 510300 的日历），只在月末计算
     cal = _daily_dates(load_etf('510300.SH'))
@@ -637,6 +662,7 @@ def main() -> int:
         return x.row(0, named=True) if x.height else None
 
     summary = {
+        'pb_empty_segment': PB_SEGMENT_STATUS,
         'coverage': cov.to_dicts(),
         'beta_full': bm.filter(pl.col('window') == 'full').to_dicts(),
         'timing_best_vs_control': cmp_rows,

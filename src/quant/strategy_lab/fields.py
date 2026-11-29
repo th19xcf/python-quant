@@ -84,11 +84,15 @@ FIELDS: Dict[str, FieldSpec] = {
     'pe': FieldSpec('pe', '市盈率 PE', '估值', 'meta/financials/valuation_daily.parquet',
                     'asof_trade_date', '倍', '不晚于信号日的最近一条快照；负值保留原样'),
     'pb': FieldSpec('pb', '市净率 PB', '估值', 'meta/financials/valuation_daily.parquet',
-                    'asof_trade_date', '倍', '不晚于信号日的最近一条快照'),
+                    'asof_trade_date', '倍',
+                    '不晚于信号日的最近一条快照；2015-01-05~2017-12-29 主表整段为空，'
+                    '该段回退 valuation_pre2018_patch 的 bp 倒数（2018 起逐值不变）'),
     'ps': FieldSpec('ps', '市销率 PS', '估值', 'meta/financials/valuation_daily.parquet',
                     'asof_trade_date', '倍', '不晚于信号日的最近一条快照'),
     'dv_ratio': FieldSpec('dv_ratio', '股息率', '估值', 'meta/financials/valuation_daily.parquet',
-                          'asof_trade_date', '%', '不晚于信号日的最近一条快照'),
+                          'asof_trade_date', '%',
+                          '不晚于信号日的最近一条快照；2015-01-05~2017-12-29 主表整段为空，'
+                          '该段回退 valuation_pre2018_patch 的 dp（2018 起逐值不变）'),
     'total_mv': FieldSpec('total_mv', '总市值', '估值', 'meta/financials/valuation_daily.parquet',
                           'asof_trade_date', '万元', '不晚于信号日的最近一条快照'),
     'circ_mv': FieldSpec('circ_mv', '流通市值', '估值', 'meta/financials/valuation_daily.parquet',
@@ -96,7 +100,9 @@ FIELDS: Dict[str, FieldSpec] = {
     'ep': FieldSpec('ep', 'EP（1/PE）', '估值', 'meta/financials/valuation_daily.parquet',
                     'asof_trade_date', '1/倍', '仅 PE>0 的标的入截面'),
     'bp': FieldSpec('bp', 'BP（1/PB）', '估值', 'meta/financials/valuation_daily.parquet',
-                    'asof_trade_date', '1/倍', '仅 PB>0 的标的入截面'),
+                    'asof_trade_date', '1/倍',
+                    '仅 PB>0 的标的入截面；2015-01-05~2017-12-29 主表 PB 整段为空，'
+                    '该段回退 valuation_pre2018_patch 的 bp（2018 起逐值不变）'),
     # ---- 综合（因子面板合成，申万一级行业内分位）----
     'ff_bp': FieldSpec('ff_bp', 'BP（因子面板）', '估值',
                        'data/local_store/factors/factor_panel.parquet',

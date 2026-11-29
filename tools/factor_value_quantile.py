@@ -64,6 +64,35 @@ MIN_NAMES = 50
 FREQS: Dict[str, List[int]] = {'monthly': list(range(1, 13)), 'semi': [6, 12]}
 VALUATION = ROOT / 'data/local_store/meta/financials/valuation_daily.parquet'
 BASELINE_JSON = ROOT / 'docs/基线_价量估值等权_2026-11-13.json'
+#: ``valuation_daily.pb`` 整段为空的区间（实测：1,948,774 行 100% NULL）
+EMPTY_PB_SEGMENT = (date(2015, 1, 5), date(2017, 12, 29))
+
+
+def assert_pb_coverage(val: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]],
+                       segment: Tuple[date, date] = EMPTY_PB_SEGMENT) -> Dict[str, int]:
+    """检查估值空段内 PB 是否有值；整段无值即报错，不静默算空价值腿。
+
+    ``valuation_daily.pb`` 在 2015-01-05~2017-12-29 为 100% NULL，若照旧按
+    ``1/pb`` 建 BP 截面，这 3 年价值腿没有任何候选，分位/剔除结果会被误读成
+    「该段无价值溢价」。此处显式拦截；需要覆盖该段时改读
+    ``factors/factor_panel.parquet`` 的 ``bp`` 或
+    ``meta/financials/valuation_pre2018_patch.parquet`` 的 ``bp``。
+    """
+    lo, hi = segment
+    rows = nonnull = 0
+    for dts, _pe, pb in val.values():
+        mask = (dts >= np.datetime64(lo)) & (dts <= np.datetime64(hi))
+        rows += int(mask.sum())
+        nonnull += int(np.isfinite(pb[mask]).sum())
+    if rows and nonnull == 0:
+        raise RuntimeError(
+            f'{lo}~{hi} 的 pb 整段为空（{rows} 行全缺）：valuation_daily.pb 该段 100% NULL，'
+            '价值腿（BP 分位/剔除）在此段无候选，结果不可用。'
+            '修法：改读 factor_panel.bp 或 valuation_pre2018_patch.parquet 的 bp，'
+            '或把研究窗口限定在 2018-01-01 之后。')
+    logger.info('PB 空段检查：{}~{} 共 {} 行，有值 {} 行', lo, hi, rows, nonnull)
+    return {'rows': rows, 'pb_nonnull': nonnull}
+
 
 
 def load_valuation() -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
@@ -82,6 +111,7 @@ def load_valuation() -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     out: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for a, b in zip(starts, ends):
         out[str(codes[a])] = (dts[a:b], pe[a:b], pb[a:b])
+    assert_pb_coverage(out)
     logger.info('估值表：{} 只 / {} 行', len(out), df.height)
     return out
 

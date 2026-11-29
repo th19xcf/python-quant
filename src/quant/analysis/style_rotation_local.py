@@ -22,6 +22,11 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
+from src.data.financials.pre2018_backfill import (
+    coverage_gap,
+    load_pre2018_patch,
+    merge_patch,
+)
 from src.data.local_store.store import resolve_store_root
 from src.quant.analysis.style_rotation_state import (
     evaluate_style_rotation,
@@ -117,17 +122,27 @@ def _load_shares(base: Path) -> pl.DataFrame:
 
 
 def _load_valuation(base: Path) -> pl.DataFrame:
-    """当日 PB（<=0 视为缺失）。"""
-    return (
+    """当日 PB（<=0 视为缺失）；2015–2017 主表空段回退 ``valuation_pre2018_patch``。
+
+    ``valuation_daily.pb`` 在 2015-01-05~2017-12-29 整段为空，若直接按 PB 分位分
+    价值/成长，这 3 年的 ``ret_value``/``ret_growth``/``vg_pb_gap`` 会全空。这里
+    只在主表为空处用补丁 ``bp`` 倒数回填；2018 起主表有值、补丁无对应行，逐值
+    不变。补丁整段拿不到时告警并保持缺失，由上层显式呈现，不当作 0。
+    """
+    frame = (
         pl.read_parquet(
             base / 'meta' / 'financials' / 'valuation_daily.parquet',
             columns=['ts_code', 'trade_date', 'pb'],
         )
         .filter(pl.col('trade_date') >= pl.lit(LOOKBACK_BUFFER).str.to_date())
-        .rename({'trade_date': 'date'})
-        .with_columns(
-            pl.when(pl.col('pb') > 0).then(pl.col('pb')).otherwise(None).alias('pb'),
-        )
+    )
+    frame = merge_patch(frame, load_pre2018_patch(base), columns=('pb',))
+    gap = coverage_gap(frame, columns=('pb',))
+    if gap['pb']:
+        logger.warning('2015–2017 个股 PB 仍缺 {} 个（补丁 bp 不可得），按缺失参与排名',
+                       gap['pb'])
+    return frame.rename({'trade_date': 'date'}).with_columns(
+        pl.when(pl.col('pb') > 0).then(pl.col('pb')).otherwise(None).alias('pb'),
     )
 
 

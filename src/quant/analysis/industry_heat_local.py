@@ -21,6 +21,11 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
+from src.data.financials.pre2018_backfill import (
+    coverage_gap,
+    load_pre2018_patch,
+    merge_patch,
+)
 from src.data.local_store.store import resolve_store_root
 from src.quant.analysis.industry_heat_state import (
     evaluate_industry_heat,
@@ -204,18 +209,28 @@ def _attach_turnover(
 
 
 def _valuation_daily(base: Path, pit: pl.DataFrame) -> pl.DataFrame:
-    """行业 PE/PB 中位数与全 A PE 中位数（亏损样本剔除）。"""
+    """行业 PE/PB 中位数与全 A PE 中位数（亏损样本剔除）。
+
+    ``valuation_daily.pb`` 在 2015-01-05~2017-12-29 整段为空，直接 groupby 取中位数
+    会让那 3 年的 ``pb_med`` 全空。这里只在主表为空处用 ``valuation_pre2018_patch``
+    的 ``bp`` 倒数回填；2018 起主表有值、补丁无对应行，逐值不变。补丁整段拿不到
+    时保留缺失并告警（上层按缺失展示），不当作 0。
+    """
     valuation = (
         pl.read_parquet(
             base / 'meta' / 'financials' / 'valuation_daily.parquet',
             columns=['ts_code', 'trade_date', 'pe', 'pb'],
         )
         .filter(pl.col('trade_date') >= pl.lit(LOOKBACK_BUFFER).str.to_date())
-        .rename({'trade_date': 'date'})
-        .with_columns(
-            pl.when(pl.col('pe') > 0).then(pl.col('pe')).otherwise(None).alias('pe'),
-            pl.when(pl.col('pb') > 0).then(pl.col('pb')).otherwise(None).alias('pb'),
-        )
+    )
+    valuation = merge_patch(valuation, load_pre2018_patch(base), columns=('pb',))
+    gap = coverage_gap(valuation, columns=('pb',))
+    if gap['pb']:
+        logger.warning('2015–2017 个股 PB 仍缺 {} 个（补丁 bp 不可得），行业 PB 中位数按缺失计',
+                       gap['pb'])
+    valuation = valuation.rename({'trade_date': 'date'}).with_columns(
+        pl.when(pl.col('pe') > 0).then(pl.col('pe')).otherwise(None).alias('pe'),
+        pl.when(pl.col('pb') > 0).then(pl.col('pb')).otherwise(None).alias('pb'),
     )
     market_pe = (
         valuation.group_by('date')

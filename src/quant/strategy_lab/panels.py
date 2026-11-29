@@ -22,6 +22,11 @@ import polars as pl
 from loguru import logger
 
 from src.backtest.runner.compute import Context
+from src.data.financials.pre2018_backfill import (
+    coverage_gap,
+    load_pre2018_patch,
+    merge_patch,
+)
 from src.tech_analysis.indicators.formulas import supertrend as supertrend_frame
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -313,6 +318,14 @@ class FieldPanels:
             df = pl.scan_parquet(VALUATION).select(
                 ['ts_code', 'trade_date', *VALUATION_COLUMNS]).filter(
                 (pl.col('trade_date') >= lo) & (pl.col('trade_date') <= hi)).collect()
+            # 2015-01-05~2017-12-29 主表 pb/dv_ratio 整段为空：只在空处回退补丁
+            # （bp 倒数 → pb，dp → dv_ratio），2018 起主表有值、补丁无行，逐值不变。
+            patch = load_pre2018_patch(ROOT / 'data' / 'local_store', start=lo, end=hi)
+            df = merge_patch(df, patch, columns=('pb', 'dv_ratio'))
+            gap = coverage_gap(df, columns=('pb', 'dv_ratio'))
+            if any(gap.values()):
+                logger.warning('2015–2017 估值空段仍有缺失 {}（补丁不可得），相关选股条件按不入选处理',
+                               gap)
             df = df.sort(['ts_code', 'trade_date'])
             codes = df['ts_code'].to_numpy()
             starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])

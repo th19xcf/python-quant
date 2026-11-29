@@ -53,6 +53,7 @@ from loguru import logger
 
 import factor_lowvol_quantile as f
 import factor_lowvol_variants as v
+import factor_value_quantile as fv
 
 WARMUP_START = '2009-08-01'
 FIRST_SIGNAL = date(2009, 9, 1)
@@ -175,6 +176,8 @@ def load_valuation() -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     out: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for a, b in zip(starts, ends):
         out[str(codes[a])] = (dts[a:b], pe[a:b], pb[a:b])
+    # 2015–2017 主表 pb 整段为空：命中即报错，避免把「无候选」当成「PB 覆盖率低」
+    fv.assert_pb_coverage(out)
     logger.info('估值表：{} 只 / {} 行（2008 起）', len(out), df.height)
     return out
 

@@ -22,6 +22,11 @@ import numpy as np
 import polars as pl
 from loguru import logger
 
+from src.data.financials.pre2018_backfill import (
+    coverage_gap,
+    load_pre2018_patch,
+    merge_patch,
+)
 from src.data.managers.data_fetcher import DataFetcher
 from src.utils.config import Config
 
@@ -176,9 +181,20 @@ class Context:
     def valuation(self) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         if self._valuation is None:
             df = pl.scan_parquet(VALUATION).select(
-                ['ts_code', 'trade_date', 'pe', 'pb']).filter(
-                pl.col('pe').is_not_null() | pl.col('pb').is_not_null()).collect()
-            df = df.sort(['ts_code', 'trade_date'])
+                ['ts_code', 'trade_date', 'pe', 'pb']).collect()
+            # 2015-01-05~2017-12-29 主表 pb 整段为空，bp 因子在该段无截面、价值组合
+            # 空仓且无报错。只在主表为空处回退补丁 bp 倒数（口径
+            # equity_basis=total_equity_incl_minority），2018 起主表有值、补丁无行，
+            # 逐值不变；补丁整段不可得时告警并保持空，不当作 0。
+            patch = load_pre2018_patch(ROOT / 'data' / 'local_store')
+            df = merge_patch(df, patch, columns=('pb',))
+            gap = coverage_gap(df, columns=('pb',))
+            if gap['pb']:
+                logger.warning('2015–2017 个股 PB 仍缺 {} 个（补丁 bp 不可得），bp 因子该段按缺失处理',
+                               gap['pb'])
+            df = df.filter(
+                pl.col('pe').is_not_null() | pl.col('pb').is_not_null()).sort(
+                ['ts_code', 'trade_date'])
             codes = df['ts_code'].to_numpy()
             starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
             ends = np.r_[starts[1:], len(codes)]
