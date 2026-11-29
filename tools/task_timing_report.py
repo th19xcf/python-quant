@@ -121,15 +121,37 @@ def main(argv: list[str] | None = None) -> int:
     ranked.sort(key=lambda x: x['score'], reverse=True)
     top = ranked[:3]
 
+    # 会话轮次代价（R20）：按周聚合后补进统计行，不改动既有耗时/调用均值口径
+    round_ge5: dict[str, int] = defaultdict(int)
+    round_calls: dict[str, float] = defaultdict(float)
+    for row in rows:
+        raw_day = str(row.get('date') or '').strip()
+        if not raw_day:
+            continue
+        rnd = _num(row.get('round_seq'))
+        if rnd is None:
+            continue
+        wk = week_of(raw_day)
+        if rnd >= 5:
+            round_ge5[wk] += 1
+        calls = _num(row.get('tool_calls'))
+        if rnd >= 2 and calls is not None:
+            round_calls[wk] += calls
+    for s in window:
+        s['rounds_ge5'] = round_ge5[s['week']]
+        s['multi_round_calls'] = round_calls.get(s['week'])
+
     if args.json:
         print(json.dumps({'weekly': window, 'worsened_top3': top}, ensure_ascii=False, indent=2))
         return 0
 
-    print('周          任务数  平均耗时(s)  平均调用  超阈数')
+    print('周          任务数  平均耗时(s)  平均调用  超阈数  轮次≥5  多轮调用合计')
     for s in window:
         dur = '-' if s['avg_duration'] is None else f"{s['avg_duration']:.0f}"
         cal = '-' if s['avg_calls'] is None else f"{s['avg_calls']:.0f}"
-        print(f"{s['week']:<10}  {s['tasks']:>5}  {dur:>10}  {cal:>7}  {s['over']:>5}")
+        multi = '-' if s['multi_round_calls'] is None else f"{s['multi_round_calls']:.0f}"
+        print(f"{s['week']:<10}  {s['tasks']:>5}  {dur:>10}  {cal:>7}  {s['over']:>5}  "
+              f"{s['rounds_ge5']:>6}  {multi:>12}")
     print('\n环比恶化 top3（本周 vs 上周，仅列涨幅为正）')
     if not top:
         print('  无同族任务可比或均未恶化。')
