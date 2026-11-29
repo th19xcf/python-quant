@@ -32,6 +32,8 @@
     11. ST 快照与区间表  src.data.risk_flags refresh + src.data.st_history build
     12. 名录每日检查    src.main --update-fund / --update-index（有变更才落盘）
     13. 估值增量        tools/collect_financials.py --only valuation --since auto
+                       --until <目标日>（终点显式取 plan.latest，不交给 auto 推算；
+                       次日补跑时避免名录新鲜度守卫误拒）
      13.1 两融明细      tools/fetch_margin_detail.py --end <目标日>（T+1 发布：只补
                        已开的往日交易日，源端 0 行记 [SKIP] 跳过而不失败，下一轮重试；
                        非致命，失败只告警）
