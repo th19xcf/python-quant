@@ -402,6 +402,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('st_raw_weekly', 'ST 更名原始表（周频，EM 四段）', False),
     ('credit_curve_weekly', '中债信用收益率（周频探测，空只记 info）', False),
     ('session_ledger_monthly', '交易日 session 台账（月频，重建后原子替换）', False),
+    # 2026-11-29：中债三张（指数 + 国债曲线 + 10Y）接周频，空响应记 info。
+    ('cn_bond_weekly', '中债指数/国债曲线（周频，fetch→build）', False),
+    ('treasury_10y_weekly', '10Y 国债收益率（周频，collect→build→publish）', False),
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
@@ -3005,6 +3008,49 @@ def _entrypoint_issues() -> list[str]:
     return lines
 
 
+def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[str]],
+                         cadence: str, timeout: float = 3600) -> tuple[bool, str]:
+    """按周/月门控执行；rc=3（源端 EMPTY）视为正常并标记本周期。"""
+    skip, period = _period_gate(plan, key, cadence)
+    if skip:
+        return True, period
+    for cmd in commands:
+        code = _run_module(cmd, label, timeout=timeout)
+        if code == 3:
+            _weekly_mark(plan, key, period)
+            return True, '源端返回 EMPTY，本周期跳过'
+        if code != 0:
+            return False, f'rc={code}'
+    _weekly_mark(plan, key, period)
+    return True, f'本周期已重建（{period}）'
+
+
+def _cn_bond_since(root: Path) -> str:
+    """中债 staging 现有末日的次日；用于增量抓取，缺省则全量。"""
+    import polars as pl  # noqa: PLC0415
+    from datetime import timedelta  # noqa: PLC0415
+
+    staging = root / '_staging' / 'multi_asset_tier2_20261110' / 'cbond'
+    ends = []
+    for pattern in ('index_*.parquet', 'yield_curve_*.parquet'):
+        for path in staging.glob(pattern):
+            try:
+                ends.append(pl.read_parquet(path, columns=['date'])['date'].max())
+            except Exception:  # noqa: BLE001 - 跳过损坏/旧 schema 文件
+                continue
+    if not ends:
+        return ''
+    return (max(ends) + timedelta(days=1)).isoformat()
+
+
+def _cn_bond_commands(plan: _Plan) -> list[list[str]]:
+    fetch = [sys.executable, _tool('fetch_cn_bond_data.py')]
+    since = _cn_bond_since(plan.root)
+    if since:
+        fetch += ['--since', since]
+    return [fetch, [sys.executable, _tool('build_cn_bond_tables.py'), '--apply']]
+
+
 def _due_not_automated(plan: _Plan) -> list[str]:
     """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
     from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
@@ -3158,6 +3204,16 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             plan, 'session_ledger_monthly', '交易日 session 台账（月更）',
             [[sys.executable, _tool('build_session_ledger.py'), '--apply']],
             'monthly', timeout=1800),
+        'cn_bond_weekly': lambda: _step_periodic_probe(
+            plan, 'cn_bond_weekly', '中债指数/国债曲线（周更）',
+            _cn_bond_commands(plan), 'weekly', timeout=3600),
+        'treasury_10y_weekly': lambda: _step_periodic_probe(
+            plan, 'treasury_10y_weekly', '10Y 国债收益率（周更）',
+            [[sys.executable, _tool('treasury_yield.py'), 'collect',
+              '--years', str(plan.latest.year), '--refresh-current'],
+             [sys.executable, _tool('treasury_yield.py'), 'build'],
+             [sys.executable, _tool('treasury_yield.py'), 'publish', '--yes']],
+            'weekly', timeout=3600),
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),

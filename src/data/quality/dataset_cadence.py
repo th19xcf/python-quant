@@ -98,19 +98,19 @@ CADENCE: dict[str, CadenceEntry] = {
             '周更（与 layers 同步）',
             '作为 L0–L5 输入，须与 layers 同批重建。'),
         CadenceEntry(
-            'cn_bond_index', '中债债券指数', 'weekly', 'manual',
-            'python tools/fetch_cn_bond_data.py --since <staging_max+1> && '
+            'cn_bond_index', '中债债券指数', 'weekly', 'iso_week',
+            'python tools/fetch_cn_bond_data.py --since <自动推导> && '
             'python tools/build_cn_bond_tables.py --apply',
-            '周更（两段式：先采 staging 再构建）',
-            '构建只读 staging，漏跑 fetch 会造成“构建成功但数据不动”。'),
+            '周更（每周首个交易日；EMPTY 只记 info）',
+            '与国债曲线共用 fetch+build；--since 由日更按 staging 末日自动推导。'),
         CadenceEntry(
-            'cn_treasury_yield_curve', '中债国债收益率曲线', 'weekly', 'manual',
-            'python tools/fetch_cn_bond_data.py --since <staging_max+1> && '
+            'cn_treasury_yield_curve', '中债国债收益率曲线', 'weekly', 'iso_week',
+            'python tools/fetch_cn_bond_data.py --since <自动推导> && '
             'python tools/build_cn_bond_tables.py --apply',
             '周更（同 cn_bond_index，一次构建两张表）',
             ''),
         CadenceEntry(
-            'cn_treasury_yield_10y', '10Y 国债收益率', 'weekly', 'manual',
+            'cn_treasury_yield_10y', '10Y 国债收益率', 'weekly', 'iso_week',
             'python tools/treasury_yield.py collect --years <yyyy> --refresh-current && '
             'python tools/treasury_yield.py build && python tools/treasury_yield.py publish --yes',
             '周更（collect→build→publish 三段，缺一不可）',
