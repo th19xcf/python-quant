@@ -279,6 +279,7 @@ def append_finalize_row(
     duration_min: float | None = None,
     rounds: int | None = None,
     budget_calls: int | str | None = None,
+    anomaly: str = '',
     when: str | None = None,
 ) -> str:
     """收口自动记账：追加一行 done；同一提交已记过则返回 ``duplicate`` 不重复写。
@@ -329,7 +330,7 @@ def append_finalize_row(
         'rounds': rounds_text,
         'tool_calls': UNKNOWN if tool_calls is None else str(tool_calls),
         'duration_min': '' if duration_min is None else str(duration_min),
-        'note': marker,
+        'note': marker if not anomaly else f'{marker}; anomaly={anomaly}',
         'budget_calls': budget_text,
     }
     _append_rows(ledger, [row])

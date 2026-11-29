@@ -473,6 +473,12 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
         calls = int(raw) if raw.isdigit() else None
     if calls is None:
         print('warning：调用数取不到，账本写 unknown', file=sys.stderr)
+    budget = getattr(args, 'budget_calls', None)
+    anomaly = ''
+    if calls is not None and budget and calls > budget * 1.2:
+        anomaly = f'overspend(calls={calls},budget={budget})'
+        print(f'warning：调用数 {calls} 超预算 {budget} 的 120%，账本记 overspend',
+              file=sys.stderr)
     try:
         state = append_finalize_row(
             DEFAULT_LEDGER,
@@ -480,7 +486,8 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
             task_id=title,
             tool_calls=calls,
             duration_min=args.duration_min,
-            budget_calls=getattr(args, 'budget_calls', None),
+            budget_calls=budget,
+            anomaly=anomaly,
         )
     except (OSError, RuntimeError, csv.Error) as exc:  # 账本异常不回滚已完成的提交与备份
         print(f'记账失败：{exc}', file=sys.stderr)

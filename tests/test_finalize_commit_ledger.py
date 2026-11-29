@@ -76,3 +76,35 @@ def test_ledger_failure_returns_false_and_prints(captured, monkeypatch, capsys):
     assert ok is False
     err = capsys.readouterr().err
     assert '记账失败' in err
+
+
+def test_overspend_marks_anomaly(monkeypatch):
+    seen: dict = {}
+
+    def fake_append(ledger, **kwargs):
+        seen.update(kwargs)
+        return 'written'
+
+    monkeypatch.setattr(fc, 'append_finalize_row', fake_append)
+    ok = fc.record_ledger('0263a78abcdef0123456789',
+                          _args(title='超支单', tool_calls=13, budget_calls=10),
+                          'chore(x): y')
+
+    assert ok is True
+    assert seen['anomaly'] == 'overspend(calls=13,budget=10)'
+
+
+def test_within_budget_writes_no_anomaly(monkeypatch):
+    seen: dict = {}
+
+    def fake_append(ledger, **kwargs):
+        seen.update(kwargs)
+        return 'written'
+
+    monkeypatch.setattr(fc, 'append_finalize_row', fake_append)
+    ok = fc.record_ledger('0263a78abcdef0123456789',
+                          _args(title='正常单', tool_calls=11, budget_calls=10),
+                          'chore(x): y')
+
+    assert ok is True
+    assert seen['anomaly'] == ''
