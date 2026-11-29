@@ -61,7 +61,9 @@ def test_quotes_manifest_registered_as_side_output():
     assert 'quotes/manifest.json' in SIDE_OUTPUTS
 
 
-def test_split_known_unserved_only_exact_local_end(tmp_path):    from tools.daily_update import UNSERVED_REL, _split_known_unserved
+def test_split_known_unserved_only_exact_local_end(tmp_path):
+    from tools.daily_update import UNSERVED_REL, _split_known_unserved
+
     path = tmp_path / UNSERVED_REL
     path.parent.mkdir(parents=True)
     path.write_text('{"A": {"local_end": "2026-11-27", "reason": "no_bar"}}',
