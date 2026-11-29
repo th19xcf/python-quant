@@ -46,12 +46,11 @@ def test_weekly_gate_once_per_iso_week(tmp_path):
 def test_due_list_covers_manual_tables_once(tmp_path):
     plan = _plan(tmp_path, date(2026, 11, 27))
     first = _due_not_automated(plan)
-    assert any('cn_bond_index' in line for line in first)
-    assert any('cn_treasury_yield_10y' in line for line in first)
     assert all(line.startswith('[到期未自动]') for line in first)
-    # 已接线/已停更登记的表不再出现
+    # 已接线/已停更登记的表不再出现（手工表已清零）
     for key in ('fund_corporate_actions', 'etf_fee', 'stock_shares', 'fund_share_change',
-                'index_weight_monthly', 'trading_calendar', 'etf_pool'):
+                'index_weight_monthly', 'trading_calendar', 'cn_bond_index',
+                'cn_treasury_yield_curve', 'cn_treasury_yield_10y'):
         assert not any(f' {key}（' in line for line in first)
     # 同一周期内不重复提示
     assert _due_not_automated(plan) == []
