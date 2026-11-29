@@ -150,12 +150,9 @@ def main(argv: list[str] | None = None) -> int:
         s['rounds_ge5'] = round_ge5[s['week']]
         s['multi_round_calls'] = round_calls.get(s['week'])
 
-    # precheck 覆盖率 / 超轮次派单（R20）：按周比对台账 dispatch 行与 precheck 留痕
-    pre_by_day: dict[tuple[str, str], list[float | None]] = defaultdict(list)
-    for row in _rows(DEFAULT_PRECHECK):
-        day = str(row.get('time') or '')[:10]
-        key = (day, str(row.get('target') or '').strip())
-        pre_by_day[key].append(_num(row.get('rounds')))
+    # precheck 覆盖率 / 超轮次派单：取数来源为台账 dispatch 行的 note 首行标记
+    # 约定 `precheck:第N轮|预算B|结论X`；缺失即未覆盖，不事后估算
+    precheck_note = re.compile(r'precheck[:：].*?第\s*(\d+)\s*轮.*?预算.*?结论')
     cover: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     for row in _rows(DEFAULT_LEDGER):
         if str(row.get('phase') or '').strip() != 'dispatch':
@@ -164,12 +161,11 @@ def main(argv: list[str] | None = None) -> int:
         if not day:
             continue
         wk = week_of(day)
-        sid = str(row.get('session_id') or '').strip()
         cover[wk][1] += 1
-        seen = pre_by_day.get((day, sid), []) + pre_by_day.get((day, 'new'), [])
-        if seen:
+        match = precheck_note.search(str(row.get('note') or ''))
+        if match:
             cover[wk][0] += 1
-            if any(value is not None and value >= 5 for value in seen):
+            if int(match.group(1)) >= 5:
                 cover[wk][2] += 1
     for s in window:
         covered, total, over_round = cover[s['week']]

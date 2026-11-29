@@ -239,3 +239,6 @@ _external_inputs/
 /scripts/smoke_risk_filters.py
 /scripts/verify_advice_backtest.py
 /scripts/correct_stock_basic.py
+
+# 派单前检查留痕（审计线索需入库，覆盖上面的 *.log 忽略；2026-11-29）
+!docs/ops/dispatch_precheck.log
