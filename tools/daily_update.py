@@ -371,6 +371,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('state_vector', '市场状态向量（state_vector_daily，依赖 breadth_ma）', False),
     ('macro', '宏观两融日更（源端缺口补齐，需 --allow-remote）', False),
     ('st_daily', 'ST 逐日面板增量（最近 N 个交易日所在月分区）', False),
+    # TODO(2026-11-29): 周日运行时 ST 日更被交易日门控跳过，limit_daily 按设计阻断
+    # （拒绝用旧 ST 面板）。下一交易日须复跑 `--only st,limit_daily`，确认
+    # meta/limit/daily/limit_daily_*.parquet 的 trade_date 到 2026-11-27。
     ('limit_daily', '涨跌停逐日增量（依赖 ST 逐日当日结果）', False),
     ('pool', '候选池周更', False),
     # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日；
@@ -381,6 +384,10 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('implied_suspension', '隐含停牌（占位/零量平价 bar 全量重扫）', False),
     # 2026-11-29：L0–L5 分层此前无调度（as_of 停在 11-11）。周频：每周首个交易日重建。
     ('universe_layers', '股票池分层 L0–L5（周频，每周首个交易日重建）', False),
+    # 2026-11-29：新股发行价与剔除清单此前无调度（均停在 11-11）。周频接入，
+    # 门控用 meta/registry/weekly_steps.json 记录本 ISO 周是否已执行。
+    ('new_share_weekly', '新股发行价（周频，每周首个交易日重抓）', False),
+    ('exclusions_weekly', '可交易剔除清单（周频，与 layers 同批重建）', False),
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
@@ -2830,6 +2837,78 @@ def _step_implied_suspension(plan: _Plan) -> tuple[bool, str]:
     return True, f'末日 {frame["trade_date"].max()} | {frame.height:,} 行 | rc=0'
 
 
+def _weekly_gate(plan: _Plan, key: str) -> tuple[bool, str]:
+    """通用周频门控：非交易日，或本 ISO 周已执行，则跳过。"""
+    if plan.latest.weekday() >= 5:
+        return True, f'非交易日（{plan.latest}）'
+    iso = plan.latest.isocalendar()
+    week = f'{iso[0]}-W{iso[1]:02d}'
+    path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        payload = {}
+    if payload.get(key) == week:
+        return True, f'本周已执行（{week}）'
+    return False, week
+
+
+def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
+    path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        payload = {}
+    payload[key] = week
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def _step_weekly_run(plan: _Plan, key: str, label: str,
+                     commands: list[list[str]], timeout: float = 7200) -> tuple[bool, str]:
+    """按周门控串行执行若干命令（非致命）。"""
+    skip, info = _weekly_gate(plan, key)
+    if skip:
+        return True, info
+    for cmd in commands:
+        code = _run_module(cmd, label, timeout=timeout)
+        if code != 0:
+            return False, f'rc={code}'
+    _weekly_mark(plan, key, info)
+    return True, f'本周已重建（{info}）'
+
+
+def _due_not_automated(plan: _Plan) -> list[str]:
+    """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
+    from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
+    path = plan.root / 'meta' / 'registry' / 'cadence_reminded.json'
+    try:
+        reminded = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        reminded = {}
+    iso = plan.latest.isocalendar()
+    lines: list[str] = []
+    for key, entry in CADENCE.items():
+        if entry.gate != 'manual':
+            continue
+        if entry.cadence == 'weekly':
+            period = f'{iso[0]}-W{iso[1]:02d}'
+        elif entry.cadence == 'monthly':
+            period = f'{plan.latest.year}-{plan.latest.month:02d}'
+        elif key in STALE:
+            period = f'{plan.latest.year}-{plan.latest.month:02d}'
+        else:
+            continue
+        if reminded.get(key) == period:
+            continue
+        reminded[key] = period
+        lines.append(f'[到期未自动] {key}（{entry.cadence}）→ {entry.entrypoint}')
+    if lines:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(reminded, ensure_ascii=False, indent=1), encoding='utf-8')
+    return lines
+
+
 def _step_universe_layers(plan: _Plan) -> tuple[bool, str]:
     """股票池分层 L0–L5（非致命，周频）：每周首个交易日重建一次。"""
     root = Path(__file__).resolve().parents[1]
@@ -2907,6 +2986,15 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'suspension': lambda: _step_suspension(plan),
         'implied_suspension': lambda: _step_implied_suspension(plan),
         'universe_layers': lambda: _step_universe_layers(plan),
+        'new_share_weekly': lambda: _step_weekly_run(
+            plan, 'new_share_weekly', '新股发行价（周更）',
+            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'build_new_share.py'), '--apply', '--refresh']]),
+        'exclusions_weekly': lambda: _step_weekly_run(
+            plan, 'exclusions_weekly', '可交易剔除清单（周更）',
+            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                               / 'build_universe_exclusions.py'),
+              '--as-of', plan.latest.isoformat()]]),
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
@@ -2938,6 +3026,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         if not item.ok:
             mark = '致命' if item.critical else '只记录'
             print(f'[失败] {item.name}（{mark}）| {item.detail}')
+    for line in _due_not_automated(plan):
+        print(line)
     return 1 if any(item.critical and not item.ok for item in outcomes) else 0
 
 
