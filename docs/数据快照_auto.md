@@ -1,7 +1,7 @@
 # 数据资产快照（自动生成）
 
 > 本文件自动生成，勿手改（`python tools/data_asset_snapshot.py`，日更 `data_snapshot` 步骤按交易日刷新）。
-> 生成时间：2026-11-30T10:17:27；数据根：`E:\code\python\quant\data\local_store`；滞后锚点：`2026-11-27`（行情末日）。
+> 生成时间：2026-11-30T11:21:53；数据根：`E:\code\python\quant\data\local_store`；滞后锚点：`2026-11-27`（行情末日）。
 > 口径：契约表 47 张，每表一行；最新日期优先取 `src.data.quality.freshness` 的权威字段（未登记的表按契约日期列实测）；行数为磁盘 parquet 汇总；滞后交易日 = 最新日期到锚点的交易日数。
 
 | 表名 | 最新日期 | 行数 | 滞后交易日数 | cadence | 是否登记缺口/停更 |

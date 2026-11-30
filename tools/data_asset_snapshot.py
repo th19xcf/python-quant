@@ -50,7 +50,7 @@ from src.data.quality import freshness as fq  # noqa: E402
 from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: E402
 
 #: 默认快照文件（与数据资产报告同目录）。
-DEFAULT_OUTPUT = ROOT / 'docs' / '数据资产报告_2026-11-29' / '00_数据快照_auto.md'
+DEFAULT_OUTPUT = ROOT / 'docs' / '数据快照_auto.md'
 
 #: 契约键与 freshness 键不同名时的显式映射（其余按同名匹配）。
 FRESHNESS_ALIASES: dict[str, str] = {

@@ -13,6 +13,10 @@ def _rows():
     return snap.build_snapshot(STORE, as_of=date(2026, 11, 27))
 
 
+def test_default_output_is_fixed_docs_path():
+    assert snap.DEFAULT_OUTPUT == snap.ROOT / 'docs' / '数据快照_auto.md'
+
+
 def test_snapshot_rows_equal_contract_tables():
     rows = _rows()
     assert len(rows) == len(CONTRACTS) == 47

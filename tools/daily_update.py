@@ -1672,7 +1672,7 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
 def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
     """数据资产快照（非致命）：每个交易日生成一次，失败只告警。
 
-    只读 ``data/``、只写 ``docs/数据资产报告_2026-11-29/00_数据快照_auto.md``；
+    只读 ``data/``、只写 ``docs/数据快照_auto.md``；
     已生成过同一交易日的快照则跳过，避免每次重跑都重写 docs。
     """
     try:
