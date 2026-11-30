@@ -1,0 +1,40 @@
+{
+  "spec_version": "backtest_spec/v1",
+  "name": "l1_rights4_equal_weight",
+  "description": "L1 配股分支逐笔手算对账：4 只窗口内发生配股（并含现金分红）的标的等权、月频调仓、T+1 开盘成交、现有 CostModel 口径",
+  "period": {
+    "warmup_start": "2021-11-01",
+    "start": "2022-01-04",
+    "end": "2023-12-29"
+  },
+  "universe": {
+    "mode": "explicit",
+    "codes": ["000049.SZ", "300475.SZ", "600081.SH", "601916.SH"]
+  },
+  "factor": null,
+  "exclusions": [],
+  "rebalance": {
+    "frequency": "monthly",
+    "first_date": "2022-01-04"
+  },
+  "portfolio": {
+    "initial_capital": 1000000,
+    "lot_size": 100,
+    "cash_buffer": 0.01,
+    "pooled_cash": true,
+    "cash_annual_rate": 0.0
+  },
+  "cost": {
+    "slippage_bps": 10,
+    "impact_coef": 0.0,
+    "commission_rate": 0.00025,
+    "min_commission": 5.0,
+    "stamp_tax_basis": "historical"
+  },
+  "dividend_tax": {
+    "mode": "flat",
+    "flat_rate": 0.0
+  },
+  "experimental": false,
+  "random_seed": 20261130
+}

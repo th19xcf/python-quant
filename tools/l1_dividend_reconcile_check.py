@@ -1,15 +1,18 @@
-#!/usr/bin/env python
-"""L1 除权除息分支逐笔手算对账（现金分红 / 送转 / 除权前后价格）。
+﻿#!/usr/bin/env python
+"""L1 除权除息分支逐笔手算对账（现金分红 / 送转 / 配股 / 除权前后价格）。
 
 与 ``tools/l1_toy_manual_check.py`` 同一套独立手算口径，但样本换成窗口内
-确实发生除权除息的 3 只标的，并把除权事件账本纳入独立重算：
+确实发生除权除息的标的，并把除权事件账本纳入独立重算：
 
 - 成交：T+1 开盘成交、原始价口径、整手向下取整、逐手回退、费用与滑点同前；
 - 现金分红：在**除权日**（撮合前）按 ``每股派息 × 持仓股数`` 计入现金（税率 0）；
 - 送转：在**除权日**（撮合前）按 ``floor(每股送转 × 持仓股数)`` 增加股数，成本不变；
+- 配股：在**除权日**（撮合前）按 ``floor(配股比例 × 持仓股数)`` 得到应配股数，
+  再按除权日撮合前现金池可承受股数部分认购（与引擎默认 ``rights_policy='partial'``
+  一致），认购成本从现金扣减；
 - 同标的同除权日多条记录按经济口径加总（与引擎一致）；
 - 对账判据：成交价差 ≤1e-9、股数差 0、费用/现金差 ≤0.01 元；分红金额差 ≤0.01 元、
-  送转股数与除权后股数完全一致、入账日与除权日一致。
+  送转/配股股数与除权后股数完全一致、配股成本差 ≤0.01 元、入账日与除权日一致。
 
 手算侧只读本地原始行情与分红快照，不 import 引擎账本/撮合/成本模型代码。
 
@@ -41,6 +44,8 @@ COMMISSION_RATE = 0.00025
 MIN_COMMISSION = 5.0
 TRANSFER_RATE = 0.00002
 STAMP_SELL_RATE = 0.0005      # 2023-08-28 起卖出印花税 0.05%
+STAMP_SELL_RATE_PRE = 0.001   # 2023-08-28 之前卖出印花税 0.1%
+STAMP_SWITCH = date(2023, 8, 28)
 SLIP_RATE = 0.001             # 规格滑点 10bp/边
 LOT = 100
 BUY_COST_RATE = COMMISSION_RATE + TRANSFER_RATE + SLIP_RATE
@@ -88,8 +93,10 @@ def load_manual_events(codes, path: Path):
         pl.when(pl.col('no_ex_rights').fill_null(False)).then(1).otherwise(0).alias('_no'),
         pl.coalesce([pl.col('cash_div_fix'), pl.col('cash_div')]).alias('_cash'),
         pl.coalesce([pl.col('share_div_fix'), pl.col('share_div')]).alias('_share'),
+        pl.col('rights_issue_ratio').cast(pl.Float64).alias('_rights_ratio'),
+        pl.col('rights_issue_price').cast(pl.Float64).alias('_rights_price'),
     ])
-    events: dict[str, dict[date, tuple[float, float]]] = {}
+    events: dict[str, dict[date, tuple[float, float, float, float]]] = {}
     for row in frame.iter_rows(named=True):
         if row['_no']:
             continue
@@ -98,18 +105,29 @@ def load_manual_events(codes, path: Path):
             continue
         cash = _finite_positive(row['_cash'])
         share = _finite_positive(row['_share'])
-        if cash <= 0 and share <= 0:
+        rights_ratio = _finite_positive(row['_rights_ratio'])
+        rights_price = _finite_positive(row['_rights_price'])
+        if cash <= 0 and share <= 0 and rights_ratio <= 0:
             continue
         bucket = events.setdefault(row['ts_code'], {})
-        old_cash, old_share = bucket.get(ex_date, (0.0, 0.0))
-        bucket[ex_date] = (old_cash + cash, old_share + share)
+        old_cash, old_share, old_rr, old_rp = bucket.get(
+            ex_date, (0.0, 0.0, 0.0, 0.0))
+        # 同日多笔按经济口径加总，配股价按配股比例加权（与引擎一致）
+        total_rr = old_rr + rights_ratio
+        weighted_rp = (old_rr * old_rp + rights_ratio * rights_price) / total_rr \
+            if total_rr > 0 else 0.0
+        bucket[ex_date] = (old_cash + cash, old_share + share, total_rr, weighted_rp)
     return events
 
 
-def fees(amount: float, *, sell: bool) -> tuple[float, dict]:
+def stamp_rate(trade_date: date) -> float:
+    return STAMP_SELL_RATE if trade_date >= STAMP_SWITCH else STAMP_SELL_RATE_PRE
+
+
+def fees(amount: float, *, sell: bool, trade_date: date) -> tuple[float, dict]:
     commission = max(amount * COMMISSION_RATE, MIN_COMMISSION)
     transfer = amount * TRANSFER_RATE
-    stamp = amount * STAMP_SELL_RATE if sell else 0.0
+    stamp = amount * stamp_rate(trade_date) if sell else 0.0
     slip = amount * SLIP_RATE
     return commission + transfer + stamp + slip, {
         'commission': commission, 'transfer': transfer,
@@ -118,24 +136,36 @@ def fees(amount: float, *, sell: bool) -> tuple[float, dict]:
 
 
 def simulate(quotes, codes, events, warm_start: date, trade_start: date,
-             end: date):
-    """独立重算：月频两腿调仓 + 除权日撮合前记账（现金分红 / 送转）。
+             end: date, path: dict, cash_buffer: float = CASH_BUFFER):
+    """独立重算：月频两腿调仓 + 除权日撮合前记账（现金分红 / 送转 / 配股）。
 
-    ``warm_start`` 只用于预热日历（与引擎读入区间一致），``trade_start``
-    之前的月末不产生调仓，避免手算侧提前建仓。
+    ``warm_start`` 只用于预热日历（与引擎读入区间一致）；调仓日与当日成分
+    取自引擎实际成分路径 ``path``（只由「当日是否有行情行」决定，不是策略
+    选择），避免手算侧把停牌标的按全成分等权重复计入。
     """
     calendar = sorted({d for series in quotes.values() for d in series
                        if warm_start <= d <= end})
-    month_end: dict[tuple[int, int], date] = {}
-    for day in calendar:
-        month_end[(day.year, day.month)] = day
-    month_ends = sorted(month_end.values())
     prev_day = {day: calendar[i - 1] for i, day in enumerate(calendar) if i}
-    rebalance_days = [d for d in month_ends if d >= trade_start]
-    weight = (1.0 - CASH_BUFFER) / len(codes)
-
-    sell_signal_days = {prev_day[d]: d for d in rebalance_days if d in prev_day}
-    buy_signal_days = set(rebalance_days)
+    # 用引擎实际成分路径（按当日是否有行情行决定）构造两腿信号：
+    # 停牌标的当日不进入成分，权重按实际成分数重算，避免手算侧把停牌标的
+    # 仍按「全成分等权」计入目标权重。语义与 build_schedules 一致。
+    schedules: dict[str, dict[date, tuple[str, float]]] = {}
+    prev_members: set[str] = set()
+    for day in sorted(path):
+        members = set(path[day])
+        if not members:
+            continue
+        weight = (1.0 - cash_buffer) / len(members)
+        sell_day = prev_day.get(day)
+        for code in members:
+            sig = schedules.setdefault(code, {})
+            if sell_day is not None:
+                sig[sell_day] = ('sell', weight)
+            sig[day] = ('buy', weight)
+        for code in prev_members - members:
+            if sell_day is not None:
+                schedules.setdefault(code, {})[sell_day] = ('sell', 0.0)
+        prev_members = members
 
     cash = INITIAL_CAPITAL
     positions = {c: 0 for c in codes}
@@ -149,11 +179,11 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
     def prices_of(day):
         return {c: quotes[c][day] for c in codes if day in quotes[c]}
 
-    def buy_shares(budget: float, open_price: float) -> int:
+    def buy_shares(budget: float, open_price: float, day: date) -> int:
         affordable = max(budget / (open_price * (1 + BUY_COST_RATE)), 0.0)
         shares = int(affordable // LOT) * LOT
         while shares > 0:
-            cost, _parts = fees(shares * open_price, sell=False)
+            cost, _parts = fees(shares * open_price, sell=False, trade_date=day)
             if shares * open_price + cost <= cash + CASH_EPS:
                 break
             shares -= LOT
@@ -173,33 +203,53 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
                 pos = positions[code]
                 if pos <= 0:
                     continue
-                cash_per_share, share_ratio = events[code][ex_date]
+                cash_per_share, share_ratio, rights_ratio, rights_price = \
+                    events[code][ex_date]
                 dividend = cash_per_share * pos * (1.0 - DIVIDEND_TAX_RATE)
                 bonus = int(math.floor(share_ratio * pos + 1e-6))
                 bonus = max(bonus, 0)
                 baseline = last_close.get(code)
                 cash += dividend
-                positions[code] = pos + bonus
+                # 配股：应配股数 floor(比例 × 持仓)，按撮合前现金池可承受股数部分认购
+                rights_entitled = max(0, int(math.floor(rights_ratio * pos + CASH_EPS)))
+                rights_shares = 0
+                rights_cost = 0.0
+                if rights_entitled > 0:
+                    available_cash = max(0.0, cash)
+                    affordable = (
+                        int(math.floor(available_cash / rights_price + CASH_EPS))
+                        if rights_price > 0 else rights_entitled)
+                    rights_shares = min(rights_entitled, max(0, affordable))
+                    rights_cost = rights_shares * rights_price
+                    cash -= rights_cost
+                positions[code] = pos + bonus + rights_shares
                 if baseline is not None:
-                    equity += dividend + bonus * baseline
+                    equity += dividend + bonus * baseline \
+                        + rights_shares * baseline - rights_cost
                 else:
-                    equity += dividend
+                    equity += dividend - rights_cost
                 ca_log.append({
                     'date': day, 'ex_date': ex_date, 'code': code,
                     'shares_before': pos, 'cash_per_share': cash_per_share,
-                    'share_ratio': share_ratio, 'cash_dividend': dividend,
-                    'bonus_shares': bonus, 'shares_after': positions[code],
+                    'share_ratio': share_ratio, 'rights_ratio': rights_ratio,
+                    'rights_price': rights_price, 'cash_dividend': dividend,
+                    'bonus_shares': bonus, 'rights_entitled': rights_entitled,
+                    'rights_shares': rights_shares, 'rights_cost': rights_cost,
+                    'rights_abandoned_shares': rights_entitled - rights_shares,
+                    'shares_after': positions[code],
                 })
 
         equity_open = equity
-        desired: dict[str, float] = {}
-        for code in codes:
+        # 上一交易日挂单先于当日撮合执行；标的当日无行情行时按引擎
+        # pending_ttl_days=1 直接作废（不把停牌前的信号拖到复牌日成交）
+        for code in list(pending):
             if code not in today:
+                pending.pop(code, None)
+        desired: dict[str, float] = {}
+        for code, (side, target) in pending.items():
+            if side != 'buy' or code not in today:
                 continue
-            intent = pending.get(code)
-            if intent is None or intent[0] != 'buy':
-                continue
-            gap = equity_open * weight - positions[code] * opens[code]
+            gap = equity_open * target - positions[code] * opens[code]
             if gap > 0:
                 desired[code] = gap
         deferred: list[str] = []
@@ -207,19 +257,23 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
             if code not in today:
                 continue
             open_price, close_price = today[code]['open'], today[code]['close']
-            intent = pending.get(code)
-            if intent is not None and intent[0] == 'buy' and code in desired:
+            entry = pending.get(code)
+            if entry is not None and entry[0] == 'buy' and code in desired:
                 deferred.append(code)
             else:
-                if intent is not None and intent[0] == 'sell':
+                if entry is not None and entry[0] == 'sell':
                     pending.pop(code, None)
+                    target = entry[1]
                     pos = positions[code]
-                    excess = pos * open_price - equity * weight
-                    shares = (int(math.floor(excess / open_price / LOT + CASH_EPS)) * LOT
-                              if excess > 0 else 0)
-                    shares = min(shares, pos)
+                    if target <= 0:
+                        shares = pos
+                    else:
+                        excess = pos * open_price - equity * target
+                        shares = (int(math.floor(excess / open_price / LOT + CASH_EPS)) * LOT
+                                  if excess > 0 else 0)
+                        shares = min(shares, pos)
                     if shares > 0:
-                        cost, parts = fees(shares * open_price, sell=True)
+                        cost, parts = fees(shares * open_price, sell=True, trade_date=day)
                         baseline = last_close.get(code, open_price)
                         cash += shares * open_price - cost
                         positions[code] = pos - shares
@@ -228,12 +282,12 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
                                        'price': open_price, 'shares': shares,
                                        'cost': cost, 'capital': cash,
                                        'fees': parts})
-                elif intent is not None and intent[0] == 'buy':
+                elif entry is not None and entry[0] == 'buy':
                     pending.pop(code, None)
-                    budget = min(equity * weight - positions[code] * open_price, cash)
-                    shares = buy_shares(max(budget, 0.0), open_price)
+                    budget = min(equity * entry[1] - positions[code] * open_price, cash)
+                    shares = buy_shares(max(budget, 0.0), open_price, day)
                     if shares > 0:
-                        cost, parts = fees(shares * open_price, sell=False)
+                        cost, parts = fees(shares * open_price, sell=False, trade_date=day)
                         baseline = last_close.get(code, open_price)
                         cash -= shares * open_price + cost
                         positions[code] += shares
@@ -242,10 +296,10 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
                                        'price': open_price, 'shares': shares,
                                        'cost': cost, 'capital': cash,
                                        'fees': parts})
-                if day in sell_signal_days and positions[code] > 0:
-                    pending[code] = ('sell', weight)
-                if day in buy_signal_days:
-                    pending[code] = ('buy', weight)
+            # 收盘后登记当日信号，次日开盘撮合（与引擎 T+1 一致）
+            signal = schedules.get(code, {}).get(day)
+            if signal is not None:
+                pending[code] = signal
             baseline = last_close.get(code)
             if baseline is not None:
                 equity += positions[code] * (close_price - baseline)
@@ -257,9 +311,9 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
             pending.pop(code, None)
             open_price = opens[code]
             budget = min(desired[code] * scale, cash)
-            shares = buy_shares(budget, open_price)
+            shares = buy_shares(budget, open_price, day)
             if shares > 0:
-                cost, parts = fees(shares * open_price, sell=False)
+                cost, parts = fees(shares * open_price, sell=False, trade_date=day)
                 baseline = last_close.get(code, open_price)
                 cash -= shares * open_price + cost
                 positions[code] += shares
@@ -267,10 +321,9 @@ def simulate(quotes, codes, events, warm_start: date, trade_start: date,
                 trades.append({'date': day, 'code': code, 'side': 'buy',
                                'price': open_price, 'shares': shares,
                                'cost': cost, 'capital': cash, 'fees': parts})
-            if day in sell_signal_days and positions[code] > 0:
-                pending[code] = ('sell', weight)
-            if day in buy_signal_days:
-                pending[code] = ('buy', weight)
+            signal = schedules.get(code, {}).get(day)
+            if signal is not None:
+                pending[code] = signal
         curve.append((day, equity))
     return trades, ca_log, curve, cash, positions
 
@@ -329,8 +382,13 @@ def main() -> int:
         'shares_before': int(r['shares_before']),
         'cash_per_share': float(r['cash_per_share']),
         'share_ratio': float(r['share_ratio']),
+        'rights_ratio': float(r['rights_ratio']),
+        'rights_price': float(r['rights_price']),
         'cash_dividend': float(r['cash_dividend']),
         'bonus_shares': int(r['bonus_shares']),
+        'rights_shares': int(r['rights_shares']),
+        'rights_cost': float(r['rights_cost']),
+        'rights_abandoned_shares': int(r['rights_abandoned_shares']),
         'shares_after': int(r['shares_after']),
     } for r in result['corporate_actions']]
     trades = [{
@@ -343,7 +401,8 @@ def main() -> int:
     quotes = load_quotes(codes, warm_start, end)
     events = load_manual_events(codes, DIVIDENDS)
     man_trades, man_ca, man_curve, man_cash, man_pos = simulate(
-        quotes, codes, events, warm_start, start, end)
+        quotes, codes, events, warm_start, start, end, path,
+        cash_buffer=float(spec['_resolved']['portfolio']['cash_buffer']))
 
     # ---------------- 落引擎原始输出 ----------------
     with open(out_dir / 'engine_trades.csv', 'w', encoding='utf-8', newline='') as fh:
@@ -356,12 +415,16 @@ def main() -> int:
     with open(out_dir / 'engine_corporate_actions.csv', 'w', encoding='utf-8', newline='') as fh:
         w = csv.writer(fh)
         w.writerow(['date', 'ex_date', 'code', 'shares_before', 'cash_per_share',
-                    'share_ratio', 'cash_dividend', 'bonus_shares', 'shares_after'])
+                    'share_ratio', 'rights_ratio', 'rights_price', 'cash_dividend',
+                    'bonus_shares', 'rights_shares', 'rights_cost',
+                    'rights_abandoned_shares', 'shares_after'])
         for r in ca_engine:
             w.writerow([r['date'], r['ex_date'], r['code'], r['shares_before'],
                         repr(r['cash_per_share']), repr(r['share_ratio']),
+                        repr(r['rights_ratio']), repr(r['rights_price']),
                         repr(r['cash_dividend']), r['bonus_shares'],
-                        r['shares_after']])
+                        r['rights_shares'], repr(r['rights_cost']),
+                        r['rights_abandoned_shares'], r['shares_after']])
     curve_engine = [(r['date'], float(r['equity'])) for r in result['equity_curve']]
     with open(out_dir / 'engine_nav.csv', 'w', encoding='utf-8', newline='') as fh:
         w = csv.writer(fh)
@@ -428,43 +491,66 @@ def main() -> int:
     man_ca_map = {ca_key(r): r for r in man_ca}
     ca_keys = sorted(set(eng_ca_map) | set(man_ca_map))
     max_div = 0.0
+    max_rights_cost = 0.0
+    rights_events = full_subscription = partial_subscription = 0
     ca_bad = 0
     with open(out_dir / 'reconcile_corporate_actions.csv', 'w', encoding='utf-8', newline='') as fh:
         w = csv.writer(fh)
         w.writerow(['seq', 'booking_date', 'ex_date', 'code', 'eng_shares_before',
                     'man_shares_before', 'eng_cash_per_share', 'man_cash_per_share',
-                    'eng_share_ratio', 'man_share_ratio', 'eng_cash_dividend',
-                    'man_cash_dividend', 'cash_diff', 'eng_bonus_shares',
-                    'man_bonus_shares', 'eng_shares_after', 'man_shares_after', 'status'])
+                    'eng_share_ratio', 'man_share_ratio', 'eng_rights_ratio',
+                    'man_rights_ratio', 'eng_rights_price', 'man_rights_price',
+                    'eng_cash_dividend', 'man_cash_dividend', 'cash_diff',
+                    'eng_bonus_shares', 'man_bonus_shares', 'eng_rights_entitled',
+                    'man_rights_entitled', 'eng_rights_shares', 'man_rights_shares',
+                    'eng_rights_cost', 'man_rights_cost', 'rights_cost_diff',
+                    'eng_shares_after', 'man_shares_after', 'status'])
         for i, key in enumerate(ca_keys, 1):
             eng = eng_ca_map.get(key)
             man = man_ca_map.get(key)
             if eng is None or man is None:
                 ca_bad += 1
-                w.writerow([i, key[0], '', key[1]] + [''] * 13 + ['MISSING'])
+                w.writerow([i, key[0], '', key[1]] + [''] * 24 + ['MISSING'])
                 continue
             div_diff = abs(eng['cash_dividend'] - man['cash_dividend'])
+            rights_cost_diff = abs(eng['rights_cost'] - man['rights_cost'])
             max_div = max(max_div, div_diff)
+            max_rights_cost = max(max_rights_cost, rights_cost_diff)
+            eng_entitled = eng['rights_shares'] + eng['rights_abandoned_shares']
+            man_entitled = man['rights_shares'] + man['rights_abandoned_shares']
+            if eng_entitled > 0:
+                rights_events += 1
+                if eng['rights_shares'] == eng_entitled:
+                    full_subscription += 1
+                elif eng['rights_shares'] > 0:
+                    partial_subscription += 1
             ok = (eng['shares_before'] == man['shares_before']
                   and eng['bonus_shares'] == man['bonus_shares']
+                  and eng['rights_shares'] == man['rights_shares']
                   and eng['shares_after'] == man['shares_after']
                   and div_diff <= 0.01
+                  and rights_cost_diff <= 0.01
                   and eng['ex_date'] == man['ex_date'])
             if not ok:
                 ca_bad += 1
             w.writerow([i, key[0], eng['ex_date'], key[1], eng['shares_before'],
                         man['shares_before'], repr(eng['cash_per_share']),
                         repr(man['cash_per_share']), repr(eng['share_ratio']),
-                        repr(man['share_ratio']), repr(eng['cash_dividend']),
+                        repr(man['share_ratio']), repr(eng['rights_ratio']),
+                        repr(man['rights_ratio']), repr(eng['rights_price']),
+                        repr(man['rights_price']), repr(eng['cash_dividend']),
                         repr(man['cash_dividend']), f'{div_diff:.10f}',
-                        eng['bonus_shares'], man['bonus_shares'], eng['shares_after'],
+                        eng['bonus_shares'], man['bonus_shares'], eng_entitled,
+                        man_entitled, eng['rights_shares'], man['rights_shares'],
+                        repr(eng['rights_cost']), repr(man['rights_cost']),
+                        f'{rights_cost_diff:.10f}', eng['shares_after'],
                         man['shares_after'], 'PASS' if ok else 'MISMATCH'])
 
     # ---------------- 除权前后价格手算校验 ----------------
     price_rows = []
     for code in codes:
         for ex_date in sorted(events.get(code, {})):
-            cash_ps, ratio = events[code][ex_date]
+            cash_ps, ratio, rights_ratio, rights_price = events[code][ex_date]
             series = quotes[code]
             if ex_date not in series:
                 continue
@@ -473,7 +559,9 @@ def main() -> int:
                 continue
             prev_day = max(prev_days)
             prev_close = series[prev_day]['close']
-            theoretical = (prev_close - cash_ps) / (1.0 + ratio)
+            # 含配股的除权参考价：(前收 - 派息 + 配股比例 × 配股价) / (1 + 送转 + 配股)
+            theoretical = ((prev_close - cash_ps + rights_ratio * rights_price)
+                           / (1.0 + ratio + rights_ratio))
             actual_pre_close = series[ex_date]['pre_close']
             gap = abs(theoretical - actual_pre_close)
             before = [t for t in man_trades
@@ -483,7 +571,9 @@ def main() -> int:
             price_rows.append({
                 'code': code, 'ex_date': ex_date, 'prev_date': prev_day,
                 'prev_close': prev_close, 'cash_per_share': cash_ps,
-                'share_ratio': ratio, 'theoretical_ex_price': theoretical,
+                'share_ratio': ratio, 'rights_ratio': rights_ratio,
+                'rights_price': rights_price,
+                'theoretical_ex_price': theoretical,
                 'exchange_pre_close': actual_pre_close, 'price_gap': gap,
                 'open': series[ex_date]['open'], 'close': series[ex_date]['close'],
                 'last_trade_before': (before[-1]['date'].isoformat()
@@ -534,6 +624,10 @@ def main() -> int:
         'corporate_actions_reconcile': {
             'checked': len(ca_keys), 'mismatched': ca_bad,
             'max_cash_dividend_diff': max_div,
+            'rights_events': rights_events,
+            'rights_full_subscription': full_subscription,
+            'rights_partial_subscription': partial_subscription,
+            'max_rights_cost_diff': max_rights_cost,
         },
         'ex_rights_price_check': {
             'events': len(price_rows), 'max_theoretical_vs_exchange_gap': max_price_gap,

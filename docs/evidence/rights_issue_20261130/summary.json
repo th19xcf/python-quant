@@ -1,0 +1,58 @@
+{
+  "spec": "docs\\evidence\\rights_issue_20261130\\spec_rights4.json",
+  "codes": [
+    "000049.SZ",
+    "300475.SZ",
+    "600081.SH",
+    "601916.SH"
+  ],
+  "period": {
+    "start": "2022-01-04",
+    "end": "2023-12-29",
+    "trading_days": 484
+  },
+  "engine": {
+    "trades": 96,
+    "corporate_actions": 11,
+    "final_equity": 977570.1863100004,
+    "rebalance_days": 24,
+    "skipped": {},
+    "contract_violations": [],
+    "engine_seconds": 0.02
+  },
+  "manual": {
+    "trades": 96,
+    "corporate_actions": 11,
+    "final_equity": 977570.1863100001,
+    "final_cash": 49284.35631000011,
+    "final_positions": {
+      "000049.SZ": 7600,
+      "300475.SZ": 7375,
+      "600081.SH": 20858,
+      "601916.SH": 94737
+    }
+  },
+  "trades_reconcile": {
+    "checked": 96,
+    "mismatched": 0,
+    "max_price_diff": 0.0,
+    "max_shares_diff": 0.0,
+    "max_cost_diff": 7.105427357601002e-15,
+    "max_capital_diff": 0.0
+  },
+  "corporate_actions_reconcile": {
+    "checked": 11,
+    "mismatched": 0,
+    "max_cash_dividend_diff": 0.0,
+    "rights_events": 4,
+    "rights_full_subscription": 0,
+    "rights_partial_subscription": 4,
+    "max_rights_cost_diff": 0.0
+  },
+  "ex_rights_price_check": {
+    "events": 11,
+    "max_theoretical_vs_exchange_gap": 7.105427357601002e-15
+  },
+  "final_equity_diff": 2.3283064365386963e-10,
+  "verdict": "PASS"
+}

@@ -300,9 +300,32 @@ class BaseBacktestEngine:
 
         return param_combinations
 
+    @staticmethod
+    def _params_sort_key(params: Mapping[str, Any] | None) -> tuple:
+        """参数组合的确定性排序键（选参与平局兜底共用）。
+
+        并行回测用 ``as_completed`` 收集结果，完成顺序随进程调度变化。若选参
+        只看「谁先到」，同一批参数的最优结果会随调度漂移。这里按参数名与取值
+        构造全序键：数值用浮点比较，其余按字符串比较，布尔单独成档。
+        """
+        items = []
+        for name in sorted(params or {}):
+            value = (params or {})[name]
+            if isinstance(value, bool):
+                items.append((str(name), 1, float(value), ''))
+            elif isinstance(value, (int, float)):
+                items.append((str(name), 0, float(value), ''))
+            else:
+                items.append((str(name), 1, 0.0, str(value)))
+        return tuple(items)
+
     def _select_best_params(self, results: List[Dict[str, Any]], objective: str) -> tuple:
         """
         选择最佳参数
+
+        先用 :meth:`_params_sort_key` 对结果全排序，再按目标值扫描；目标值
+        平局时保留排序后最先出现的组合（参数名/取值全序），因此选出的
+        ``best_params`` 与并行完成顺序无关，同一批参数重复运行结果一致。
 
         Args:
             results: 回测结果列表
@@ -314,31 +337,34 @@ class BaseBacktestEngine:
         if not results:
             return {}, 0
 
+        ordered = sorted(
+            results, key=lambda item: self._params_sort_key(item.get('params')))
+
         best_params = {}
         if objective == 'total_return':
             best_value = -float('inf')
-            for result in results:
+            for result in ordered:
                 value = result.get('total_return', -float('inf'))
                 if value > best_value:
                     best_value = value
                     best_params = result.get('params', {})
         elif objective == 'sharpe_ratio':
             best_value = -float('inf')
-            for result in results:
+            for result in ordered:
                 sharpe = result.get('performance', {}).get('sharpe_ratio', -float('inf'))
                 if sharpe > best_value:
                     best_value = sharpe
                     best_params = result.get('params', {})
         elif objective == 'max_drawdown':
             best_value = float('inf')
-            for result in results:
+            for result in ordered:
                 drawdown = result.get('performance', {}).get('max_drawdown', float('inf'))
                 if drawdown < best_value:
                     best_value = drawdown
                     best_params = result.get('params', {})
         else:
             best_value = -float('inf')
-            for result in results:
+            for result in ordered:
                 value = result.get('total_return', -float('inf'))
                 if value > best_value:
                     best_value = value

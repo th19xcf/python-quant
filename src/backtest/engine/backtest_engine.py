@@ -552,12 +552,17 @@ class BacktestEngine(BaseBacktestEngine):
         self._optimization_attempts += len(param_combinations)
 
         if self._should_use_process_pool(frame, param_combinations):
-            return self._run_process_pool_backtests(
+            results = self._run_process_pool_backtests(
                 frame, param_combinations, initial_capital, max_workers, context
             )
-        return self._run_thread_pool_backtests(
-            frame, param_combinations, initial_capital, max_workers, context
-        )
+        else:
+            results = self._run_thread_pool_backtests(
+                frame, param_combinations, initial_capital, max_workers, context
+            )
+        # as_completed 的收集顺序随调度变化；统一按参数全序重排后再交给选参，
+        # 保证同一批参数两次运行的「最优参数」与结果列表顺序完全一致。
+        results.sort(key=lambda item: self._params_sort_key(item.get('params')))
+        return results
 
     def _run_single_backtest(self, params: Dict[str, float], initial_capital: float,
                              context: Dict[str, Any] | None, data: Any) -> Dict[str, Any]:

@@ -9,11 +9,16 @@
 没有用例盯着时改成 ``max`` 也不会有人发现。
 """
 
+import itertools
+import random
+
 import pandas as pd
 import polars as pl
 import pytest
 
+from src.backtest.engine.backtest_engine import BacktestEngine
 from src.backtest.engine.base_engine import BaseBacktestEngine
+from src.backtest.strategies.ma_strategy import MAStrategy
 
 
 def _engine() -> BaseBacktestEngine:
@@ -173,6 +178,87 @@ class TestSelectBestParams:
         best_params, best_value = _engine()._select_best_params(results, 'total_return')
         assert best_params == {}
         assert best_value == 0.2
+
+    def test_ties_resolve_by_param_order_not_input_order(self):
+        """目标值平局时必须按参数全序取最优，不能受 as_completed 完成顺序影响"""
+        results = [
+            {'params': {'n': 10}, 'total_return': 0.3},
+            {'params': {'n': 5}, 'total_return': 0.3},
+            {'params': {'n': 20}, 'total_return': 0.3},
+        ]
+        picks = {
+            tuple(sorted(_engine()._select_best_params(list(order), 'total_return')[0].items()))
+            for order in itertools.permutations(results)
+        }
+        assert picks == {(('n', 5),)}
+
+    def test_shuffled_results_select_same_best(self):
+        results = [
+            {'params': {'n': 5, 'm': 2}, 'total_return': 0.1},
+            {'params': {'n': 10, 'm': 2}, 'total_return': 0.4},
+            {'params': {'n': 10, 'm': 4}, 'total_return': 0.4},
+            {'params': {'n': 20, 'm': 4}, 'total_return': 0.2},
+        ]
+        expected = _engine()._select_best_params(results, 'total_return')
+        for seed in range(5):
+            shuffled = list(results)
+            random.Random(seed).shuffle(shuffled)
+            assert _engine()._select_best_params(shuffled, 'total_return') == expected
+
+    def test_max_drawdown_ties_resolve_by_param_order(self):
+        results = [
+            {'params': {'n': 20}, 'performance': {'max_drawdown': 0.05}},
+            {'params': {'n': 5}, 'performance': {'max_drawdown': 0.05}},
+        ]
+        picks = {
+            tuple(sorted(_engine()._select_best_params(list(order), 'max_drawdown')[0].items()))
+            for order in itertools.permutations(results)
+        }
+        assert picks == {(('n', 5),)}
+
+
+class TestOptimizeDeterminism:
+    """同一批参数重复运行必须选出完全相同的最优参数（与并行完成顺序无关）"""
+
+    @staticmethod
+    def _frame() -> pl.DataFrame:
+        import numpy as np
+
+        n = 180
+        idx = np.arange(n, dtype=float)
+        close = 100.0 + 8.0 * np.sin(idx / 9.0) + 0.05 * idx
+        dates = pd.date_range('2023-01-02', periods=n, freq='B')
+        return pl.DataFrame({
+            'date': dates,
+            'open': close * 0.999,
+            'high': close * 1.005,
+            'low': close * 0.995,
+            'close': close,
+            'volume': np.full(n, 1_000_000),
+        })
+
+    @staticmethod
+    def _optimize() -> dict:
+        engine = BacktestEngine(TestOptimizeDeterminism._frame())
+        engine.set_strategy(MAStrategy(short_window=5, long_window=20))
+        return engine.optimize_strategy(
+            {'short_window': [3, 5, 8], 'long_window': [15, 20, 30]},
+            validation='none', max_workers=2)
+
+    def test_two_runs_select_identical_best_params(self):
+        first = self._optimize()
+        second = self._optimize()
+
+        assert first['best_params'] == second['best_params']
+        assert first['best_value'] == second['best_value']
+        assert ([item['params'] for item in first['optimization_results']]
+                == [item['params'] for item in second['optimization_results']])
+
+    def test_result_list_is_sorted_by_params(self):
+        result = self._optimize()
+        keys = [_engine()._params_sort_key(item['params'])
+                for item in result['optimization_results']]
+        assert keys == sorted(keys)
 
 
 class TestObjectiveValue:
