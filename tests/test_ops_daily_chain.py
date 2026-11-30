@@ -1,0 +1,136 @@
+"""每日收盘链（tools/ops_daily_chain.py）的回归测试。
+
+覆盖：
+1. 四种门控分支的步骤选取（工作日 / 周六 / 每月 1 日 / 周一）；
+2. critical（日更）失败后跳过依赖步骤、独立步骤照跑、汇总标红；
+3. 非 critical 失败只记录并继续；
+4. dry-run 只打印、不执行。
+"""
+
+from datetime import date
+
+from tools import ops_daily_chain as oc
+
+
+class FakeRunner:
+    """按命令所属步骤返回预设退出码，并记录实际调用。"""
+
+    def __init__(self, codes: dict[str, int] | None = None):
+        self.codes = codes or {}
+        self.calls: list[list[str]] = []
+
+    @staticmethod
+    def _key(cmd: list[str]) -> str:
+        joined = ' '.join(cmd)
+        if 'maintenance_entry.py' in joined:
+            return 'weekly' if '--force weekly' in joined else 'daily'
+        for name, key in (
+            ('daily_data_gate.py', 'gate'),
+            ('source_drift_probe.py', 'drift'),
+            ('mirror_backup.py', 'backup'),
+            ('sync_work_backup.py', 'backup'),
+            ('settle.py', 'paper'),
+            ('scan.py', 'paper'),
+            ('refresh_dividend_monthly.py', 'dividend'),
+            ('oos_forward_monthly.py', 'oos'),
+            ('dispatch_cost_report.py', 'token'),
+        ):
+            if name in joined:
+                return key
+        raise AssertionError(f'未识别的命令：{cmd}')
+
+    def __call__(self, cmd, cwd=None, check=False):
+        self.calls.append(list(cmd))
+        rc = self.codes.get(self._key(cmd), 0)
+        return type('Completed', (), {'returncode': rc})()
+
+
+def _keys(plan: oc.Plan) -> list[str]:
+    return [step.key for step in plan.steps]
+
+
+def _status(results: list[oc.StepResult]) -> dict[str, str]:
+    return {item.step.key: item.status for item in results}
+
+
+def test_plan_weekday_runs_all_base_steps():
+    plan = oc.build_plan(date(2026, 11, 24))  # 周二
+    assert _keys(plan) == ['daily', 'gate', 'drift', 'backup', 'paper']
+    assert plan.steps[0].critical
+    assert not any('周一' in gate or '周六' in gate for gate in plan.gates)
+
+
+def test_plan_saturday_weekly_only():
+    plan = oc.build_plan(date(2026, 11, 28))  # 周六
+    assert _keys(plan) == ['weekly']
+    assert plan.steps[0].critical
+    assert any(gate.startswith('周六') for gate in plan.gates)
+
+
+def test_plan_month_first_appends_monthly_steps():
+    plan = oc.build_plan(date(2026, 12, 1))  # 周二且月初
+    assert _keys(plan) == [
+        'daily', 'gate', 'drift', 'backup', 'paper', 'dividend', 'oos']
+    assert any(gate.startswith('每月 1 日') for gate in plan.gates)
+
+
+def test_plan_monday_appends_token_review():
+    plan = oc.build_plan(date(2026, 11, 30))  # 周一
+    assert _keys(plan) == ['daily', 'gate', 'drift', 'backup', 'paper', 'token']
+    assert any(gate.startswith('周一') for gate in plan.gates)
+
+
+def test_critical_failure_skips_dependents_and_marks_red(tmp_path):
+    plan = oc.build_plan(date(2026, 11, 24))
+    runner = FakeRunner({'daily': 1})
+    log_path = tmp_path / 'ops_chain.log'
+
+    rc, results = oc.run_plan(plan, log_path=log_path, runner=runner)
+
+    status = _status(results)
+    assert rc == 1
+    assert status['daily'] == 'failed'
+    assert status['gate'] == 'skipped'
+    assert status['drift'] == 'skipped'
+    assert status['paper'] == 'skipped'
+    assert status['backup'] == 'ok'  # 不依赖当日数据的步骤照跑
+
+    lines = oc.summarize(plan, results, log_path)
+    assert len(lines) <= 6
+    assert any('红：daily' in line for line in lines)
+
+    text = log_path.read_text(encoding='utf-8')
+    assert '[start] 01 daily' in text
+    assert '[red] 01 daily' in text
+    assert 'rc=1' in text and 'elapsed=' in text
+
+
+def test_noncritical_failure_continues(tmp_path):
+    plan = oc.build_plan(date(2026, 11, 24))
+    runner = FakeRunner({'gate': 2})
+    log_path = tmp_path / 'ops_chain.log'
+
+    rc, results = oc.run_plan(plan, log_path=log_path, runner=runner)
+
+    status = _status(results)
+    assert rc == 1
+    assert status['gate'] == 'failed'
+    assert status['drift'] == 'ok'
+    assert status['backup'] == 'ok'
+    assert status['paper'] == 'ok'
+
+    lines = oc.summarize(plan, results, log_path)
+    assert any('失败：gate(rc=2)' in line for line in lines)
+    assert not any('红：' in line for line in lines)
+
+
+def test_dry_run_prints_without_executing(capsys, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError('dry-run 不应执行任何命令')
+
+    monkeypatch.setattr(oc.subprocess, 'run', boom)
+    assert oc.main(['--date', '2026-12-01', '--dry-run']) == 0
+    out = capsys.readouterr().out
+    assert 'daily' in out
+    assert 'dividend' in out and 'oos' in out
+    assert 'dry-run，不执行' in out
