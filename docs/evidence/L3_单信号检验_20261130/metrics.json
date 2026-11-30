@@ -1,0 +1,229 @@
+{
+  "generated_at": "2026-11-30 20:54:36",
+  "script": "tools\\l3_single_signal_check.py",
+  "script_sha256": "cf22aa06e785e5dc0068f9cd7eed79a6b2460876c9011f0746bd47af637951d9",
+  "data_basis": {
+    "valuation_csv": "work\\宽基beta_2026-11-21\\official_valuation_monthly.csv",
+    "valuation_sha256": "293f0c941aee466bc328eeab22c6d3e00fcb43f402611fc95de6165b2f7de93b",
+    "index": "000015.SH",
+    "index_rows": 178,
+    "first_month": "2012-01-31",
+    "last_month": "2026-10-30",
+    "pct60_first_month": "2014-12-31",
+    "pct60_nonnull": 143,
+    "etf": "510880.SH",
+    "etf_parquet": "data\\local_store\\quotes\\fund\\sh\\510880.SH.parquet",
+    "etf_sha256": "50d2a0aefe07870ba27c8c132ade4ca539b9b8c77042533005f45e2730142363",
+    "paper_csv": "work\\纸面验证_2日_2026-11-22\\forward\\signals.csv",
+    "paper_sha256": "8230baeea8247197ff320ef520cf1560326df6435c57ec9fa780755b431cab32"
+  },
+  "object_A_pb_timing": {
+    "sample": {
+      "start": "2017-01",
+      "end": "2026-09",
+      "n_pairs": 117,
+      "independent_windows": 117,
+      "holding_days_approx": 21
+    },
+    "rank_ic": 0.24797626792147992,
+    "icir": 2.4769166129337186,
+    "nw_t": 2.90776971465171,
+    "nw_lag": 3,
+    "rolling_ic": {
+      "window": 36,
+      "n": 82,
+      "mean": 0.3373805301322023,
+      "std": 0.13620988626363195
+    },
+    "groups": {
+      "n_groups": 5,
+      "counts": [
+        24,
+        23,
+        23,
+        23,
+        24
+      ],
+      "mean_next_ret": [
+        -0.0017394070988768495,
+        -0.011559339623110418,
+        -0.0020075820237916357,
+        0.02238086638028712,
+        0.024954379974604007
+      ],
+      "spearman": 0.7
+    },
+    "ic_by_horizon": {
+      "1": 0.2600048691935049,
+      "2": 0.29686889029339075,
+      "3": 0.24025494916220666,
+      "4": 0.29612359216481177,
+      "5": 0.3923642004105652,
+      "6": 0.14499143657134203
+    },
+    "half_life_months": 6.0,
+    "by_year_ic": {
+      "2017": 0.41624193401743165,
+      "2018": 0.612691249227479,
+      "2019": 0.24561554703787639,
+      "2020": 0.20287909460930725,
+      "2021": 0.4664573052085449,
+      "2022": 0.13428316362064172,
+      "2023": 0.7255773338672296,
+      "2024": 0.7438642281718542,
+      "2025": 0.45263436525551504,
+      "2026": 0.48333333333333334
+    },
+    "year_positive_share": 1.0,
+    "segments_ic": {
+      "2017-01~2021-12": 0.15124802721101382,
+      "2022-01~2026-09": 0.38701203048323396
+    },
+    "placebo": {
+      "n": 200,
+      "seed": 20261130,
+      "actual_ic": 0.24797626792147992,
+      "p95": 0.13972283064200625,
+      "percentile": 0.995
+    },
+    "corr_existing": {
+      "mom12_1": -0.3539837676946959,
+      "mom3": -0.48446954708916173,
+      "rev1": -0.39693614981102676,
+      "ma200_dev": -0.6705727697254711
+    },
+    "max_abs_corr": 0.6705727697254711,
+    "criteria": {
+      "rank_ic": {
+        "value": 0.24797626792147992,
+        "threshold": 0.02,
+        "pass": true
+      },
+      "icir": {
+        "value": 2.4769166129337186,
+        "threshold": 0.3,
+        "pass": true
+      },
+      "nw_t": {
+        "value": 2.90776971465171,
+        "threshold": 2.0,
+        "pass": true
+      },
+      "mono": {
+        "value": 0.7,
+        "threshold": 0.8,
+        "pass": false
+      },
+      "half_life": {
+        "value": 6.0,
+        "threshold": 1.0,
+        "pass": true
+      },
+      "year_pos": {
+        "value": 1.0,
+        "threshold": 0.6,
+        "pass": true
+      },
+      "segments_same_sign": {
+        "value": {
+          "2017-01~2021-12": 0.15124802721101382,
+          "2022-01~2026-09": 0.38701203048323396
+        },
+        "pass": true
+      },
+      "placebo_pct": {
+        "value": 0.995,
+        "threshold": 0.95,
+        "pass": true
+      },
+      "max_corr": {
+        "value": 0.6705727697254711,
+        "threshold": 0.7,
+        "pass": true
+      },
+      "windows": {
+        "value": 117,
+        "threshold": 30,
+        "pass": true
+      }
+    },
+    "overall_pass": false
+  },
+  "object_B_paper_2d": {
+    "applicable": true,
+    "source": "work\\纸面验证_2日_2026-11-22\\forward\\signals.csv",
+    "as_of": "2026-11-30",
+    "window_note": "持有期 2 个交易日 ≤20，不触发 RD-6 的独立窗口 ≥30 强制门槛；独立窗口数仅报告。",
+    "paper_metrics": {
+      "n_trades": 32,
+      "n_signal_days": 3,
+      "independent_windows": 2,
+      "mean_net": 0.040792156249999996,
+      "median_net": 0.029636500000000003,
+      "hit_rate_net_ge_2pct": 0.59375,
+      "sum_net": 1.3053489999999999,
+      "max_day_share": 1.2322214212444333,
+      "max_stock_share": 0.1642556894746156
+    },
+    "rule_card_criteria": {
+      "hit_rate_ge_37pct": true,
+      "mean_net_gt_0": true,
+      "max_day_share_le_25pct": false,
+      "max_stock_share_le_25pct": true
+    },
+    "criteria": {
+      "rank_ic": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "icir": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "nw_t": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "mono": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "half_life": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "year_pos": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "segments_same_sign": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "placebo_pct": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      },
+      "corr_existing": {
+        "value": null,
+        "pass": false,
+        "reason": "纸面记录只登记选中标的，无逐日横截面与非选中对照，不可计算"
+      }
+    },
+    "overall_pass": false,
+    "historical_closed_evidence": "RD-4：上涨启动拐点与拐点后 2 日持有 + vol20/rs20 组合已关闭；5% 档 5/10/20 日超额均值 −0.43%/−0.40%/−0.56%，逐年正比例 0%/8%/0%，三段全负，安慰剂分位 0.00（docs/上涨启动拐点_2026-11-22.md）。"
+  },
+  "object_C_fixed_weight_etf": {
+    "applicable": false,
+    "object": "固定权重 ETF 底仓（510300.SH/511010.SH/518880.SH 各 1/3，月频调回等权）",
+    "reason": "静态权重配置，无随时间变化的信号值、无排序、无信号→次期收益的预测关系；RankIC/ICIR/分组单调性/半衰期/安慰剂均以可排序信号为前提，静态权重下无定义。底仓是基准/风险预算载体，不属于单信号 alpha 候选，L3 判据不适用。"
+  }
+}
