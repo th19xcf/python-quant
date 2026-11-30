@@ -11,6 +11,7 @@ EXPECTED_KEYS = {
     'st_namechange_intervals_tushare', 'fund_share_change', 'new_share',
     'universe_exclusions', 'cn_bond_index', 'cn_treasury_yield_curve',
     'cn_treasury_yield_10y', 'cn_credit_yield_curve', 'stock_shares', 'trading_calendar',
+    'source_drift_probe',
 }
 
 

@@ -130,6 +130,11 @@ CADENCE: dict[str, CadenceEntry] = {
             '周更（每周首个交易日，联网重抓）',
             '不定期事件表，周批足够；30 天兜底。'),
         CadenceEntry(
+            'source_drift_probe', '源端字段级行为漂移探针', 'monthly', 'manual',
+            'python tools/source_drift_probe.py --month <YYYY-MM>',
+            '月更（每月首个交易日；单连接串行，限流即停）',
+            '各接口取一日样本比上月基线：非空率降 >5pp、零值占比升 >10pp、量级 ×10/×0.1 才报警。'),
+        CadenceEntry(
             'trading_calendar', '官方未来交易日历', 'monthly', 'iso_month',
             'python tools/build_trading_calendar.py --apply',
             '月更（每月首个交易日；超集守卫：仅追加，不改历史）',
