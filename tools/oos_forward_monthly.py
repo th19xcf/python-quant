@@ -8,7 +8,8 @@
 
 输出：work/oos_forward/records.csv
 字段：沿用 date/ts_code/weight/actual_return/benchmark_return/diff，
-      追加 sleeve（etf_base / dividend），不改动既有六列的名称与语义。
+      追加 sleeve（etf_base / dividend）与 sleeve_version（v1 旧构造 / v2 断点后），
+      不改动既有六列的名称与语义。
 """
 from __future__ import annotations
 
@@ -29,6 +30,9 @@ BASE_CODES = ['510300.SH', '511010.SH', '518880.SH']
 DIV_CODE = '510880.SH'
 ROUND_TRIP_COST = 0.00165  # 16.5bp 往返（含冲击）
 CASH_ANNUAL = 0.015
+# 2026-11-30 L3 判决：PB 五年分位择时淘汰（五分位单调性 0.700 < 0.80），
+# 红利 sleeve 自该决策日起权重归零；records.csv 用 sleeve_version 显式编码口径断点。
+DIVIDEND_DISABLED_FROM = pd.Timestamp('2026-11-30')
 
 
 def _load_fund(code: str) -> pd.DataFrame:
@@ -63,6 +67,9 @@ def _next_trading_day(day: pd.Timestamp) -> pd.Timestamp:
 
 
 def _dividend_position(decision: pd.Timestamp) -> float:
+    # 2026-11-30 起规则 disabled：目标权重 0；此前逻辑保留，供历史重建/复核。
+    if decision >= DIVIDEND_DISABLED_FROM:
+        return 0.0
     iv = pd.read_parquet(STORE / 'meta/index_valuation/index_valuation.parquet')
     iv['trade_date'] = pd.to_datetime(iv['trade_date'])
     iv = iv[(iv.index_code == '000015.SH') & (iv.trade_date <= decision)].dropna(subset=['pb'])
@@ -82,7 +89,8 @@ def _dividend_position(decision: pd.Timestamp) -> float:
 
 
 def _read_records() -> pd.DataFrame:
-    cols = ['date', 'ts_code', 'weight', 'actual_return', 'benchmark_return', 'diff', 'sleeve']
+    cols = ['date', 'ts_code', 'weight', 'actual_return', 'benchmark_return', 'diff',
+            'sleeve', 'sleeve_version']
     if not RECORD.exists():
         return pd.DataFrame(columns=cols)
     df = pd.read_csv(RECORD, dtype=str, encoding='utf-8')
@@ -112,12 +120,14 @@ def _append(df: pd.DataFrame, rows: list[dict], dry: bool) -> int:
 def write_signal(month: str, dry: bool) -> int:
     decision = _last_trading_day(month)
     rows = [dict(date=decision.date().isoformat(), ts_code=c, weight=f'{1/3:.6f}',
-                 actual_return='', benchmark_return='', diff='', sleeve='etf_base')
+                 actual_return='', benchmark_return='', diff='', sleeve='etf_base',
+                 sleeve_version='v1')
             for c in BASE_CODES]
     pos = _dividend_position(decision)
+    div_version = 'v2' if decision >= DIVIDEND_DISABLED_FROM else 'v1'
     rows.append(dict(date=decision.date().isoformat(), ts_code=DIV_CODE,
                      weight=f'{pos:.6f}', actual_return='', benchmark_return='',
-                     diff='', sleeve='dividend'))
+                     diff='', sleeve='dividend', sleeve_version=div_version))
     n = _append(_read_records(), rows, dry)
     print(f'[signal] {month} 决策日 {decision.date()} 新增 {n} 行'
           + ('（dry-run）' if dry else ''))

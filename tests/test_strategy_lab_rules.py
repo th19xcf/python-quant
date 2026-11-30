@@ -63,7 +63,10 @@ def test_live_dividend_rule_cost_and_start():
     # 信号未独立验证：标记 weak_evidence/unverified，仓位系数按原值减半。
     assert 'weak_evidence' in rule['description']
     assert 'unverified' in rule['description']
-    assert [level['position'] for level in rule['levels']] == [0.5, 0.25]
+    # 2026-11-30 L3 判决：五分位单调性 0.700 < 0.80，规则淘汰、权重归零（配置保留备查）。
+    assert 'disabled' in rule['description']
+    assert '0.700' in rule['description']
+    assert [level['position'] for level in rule['levels']] == [0.0, 0.0]
 
 
 def test_unknown_field_rejected():

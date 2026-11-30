@@ -1,6 +1,7 @@
 {
   "schema": "oos_forward/live_config_monthly",
   "frozen_at": "2026-11-22",
+  "amended_at": "2026-11-30",
   "status": "frozen",
   "scope": "实盘配置：ETF 等权底仓（510300/511010/518880）+ 510880 红利择时独立 sleeve",
   "replaces": "frozen_spec_closed_2026-11-22.json",
@@ -22,13 +23,18 @@
     },
     {
       "item": "红利 sleeve",
-      "value": "510880.SH 独立记账：000015.SH PB 滚动 60 月分位（最少 36 期）≤50% 满仓、>50% 半仓，空余现金年化 1.5%；单独一行记录，不与底仓合并；研究/前向起点 2017-01（000015.SH PB 现表 2012-01 起、178 个唯一月，60 月窗最早 2017-01）",
-      "source": "docs/实盘配置_2026-11-22.md §5"
+      "value": "510880.SH 独立记账。原构造：000015.SH PB 滚动 60 月分位（最少 36 期）≤50% 满仓、>50% 半仓，空余现金年化 1.5%。【2026-11-30 L3 判决：淘汰，权重归零（disabled）；配置保留备查，不删除】自 2026-11-30 决策日（2026-12-01 执行）起目标权重 0，此后记录 sleeve_version=v2",
+      "source": "docs/实盘配置_2026-11-22.md §5；docs/evidence/L3_单信号检验_20261130/verdict.md"
     },
     {
       "item": "信号状态（PB 60 月分位）",
-      "value": "weak_evidence / unverified；按待验证降权执行，仓位系数减半（满仓 0.5、半仓 0.25），其他信号权重不变",
-      "source": "docs/evidence/PB60分位_2026-11-30/verdict.md"
+      "value": "disabled / 已淘汰（2026-11-30）：L3 判五分位单调性 Spearman 0.700 < 0.80（Q1~Q5 次月收益 −0.17% / −1.16% / −0.20% / +2.24% / +2.50%），未通过；不得以降权/观察仓/半仓当通过，不参与仓位决策。淘汰不等于删除证据，配置与历史记录保留",
+      "source": "docs/evidence/L3_单信号检验_20261130/verdict.md"
+    },
+    {
+      "item": "口径断点（红利 sleeve）",
+      "value": "2026-11-30 决策日：此前 sleeve_version=v1（PB 分位 0.5/0.25 旧构造），当日起 v2（权重 0）；断点前后不可直接拼接比较；历史行只补 sleeve_version 列、不改原值",
+      "source": "work/oos_forward/README.md；work/oos_forward/records.csv"
     },
     {
       "item": "基准",
@@ -37,7 +43,7 @@
     },
     {
       "item": "记录字段",
-      "value": "date/ts_code/weight/actual_return/benchmark_return/diff + sleeve（etf_base / dividend）",
+      "value": "date/ts_code/weight/actual_return/benchmark_return/diff + sleeve（etf_base / dividend）+ sleeve_version（v1 旧构造 / v2 断点后）",
       "source": "work/oos_forward/README.md"
     },
     {
