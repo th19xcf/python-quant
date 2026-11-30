@@ -32,7 +32,7 @@ import hashlib
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
@@ -340,6 +340,14 @@ class DatasetContract:
     #: 数据更新频率（daily / weekly / monthly / quarterly），决定 ``max_lag_days``
     #: 取哪一档：daily=5、weekly=10、monthly=35、quarterly=200；未知频率按 daily
     update_frequency: str = 'daily'
+    #: 列 -> 单位（元/千元/万元/亿元/手/股/倍/%）；None 表示**未声明**，不得当作已声明
+    units: dict[str, str] | None = None
+    #: 列 -> 允许空值比例上限；None 表示未声明
+    max_null_ratio: dict[str, float] | None = None
+    #: 未结束区间使用的哨兵值；None 表示未声明（NULL 不自动等同哨兵）
+    open_ended_sentinel: str | None = None
+    #: 是否可用作回测输入（PIT 语义）；None 表示未声明
+    pit_usable: bool | None = None
 
 
 def _quote_contract(kind: str, label: str) -> DatasetContract:
@@ -507,15 +515,18 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         pattern='meta/st/st_intervals.parquet',
         date_column='start_date',
         columns=('ts_code', 'start_date', 'end_date', 'flag', 'source',
-                 'precision', 'fetched_at', 'evidence', 'raw_fetched_at'),
+                 'precision', 'fetched_at', 'evidence', 'raw_fetched_at',
+                 'is_open_ended'),
         dtypes={'ts_code': 'String', 'start_date': 'Date', 'end_date': 'Date',
                 'flag': 'String', 'source': 'String', 'precision': 'String',
                 'fetched_at': "Datetime(time_unit='us', time_zone=None)", 'evidence': 'String',
-                'raw_fetched_at': "Datetime(time_unit='us', time_zone=None)"},
+                'raw_fetched_at': "Datetime(time_unit='us', time_zone=None)",
+                'is_open_ended': 'Boolean'},
         partition='single',
-        non_nullable=('ts_code', 'start_date'),
+        non_nullable=('ts_code', 'start_date', 'end_date', 'is_open_ended'),
         max_lag_days=None,
-        note='区间事件表；end_date 为空表示开区间',
+        note=('区间事件表；is_open_ended=True 表示仍未结束，end_date 固定写'
+              '哨兵 9999-12-31（不得为 NULL）'),
     ),
     DatasetContract(
         key='st_coverage',
@@ -538,14 +549,16 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         pattern='meta/st/supplement/supplement_intervals.parquet',
         date_column='start_date',
         columns=('ts_code', 'start_date', 'end_date', 'flag', 'source',
-                 'precision', 'fetched_at'),
+                 'precision', 'fetched_at', 'is_open_ended'),
         dtypes={'ts_code': 'String', 'start_date': 'Date', 'end_date': 'Date',
                 'flag': 'String', 'source': 'String', 'precision': 'String',
-                'fetched_at': "Datetime(time_unit='us', time_zone=None)"},
+                'fetched_at': "Datetime(time_unit='us', time_zone=None)",
+                'is_open_ended': 'Boolean'},
         partition='single',
-        non_nullable=('ts_code', 'start_date'),
+        non_nullable=('ts_code', 'start_date', 'end_date', 'is_open_ended'),
         max_lag_days=None,
-        note='补充覆盖层区间；由 st_name_history 重建',
+        note=('补充覆盖层区间；由 st_name_history 重建，未结束行 end_date 写'
+              '哨兵 9999-12-31'),
     ),
     DatasetContract(
         key='st_supplement_coverage',
@@ -1000,6 +1013,300 @@ CONTRACTS: tuple[DatasetContract, ...] = (
 )
 
 _BY_KEY: dict[str, DatasetContract] = {c.key: c for c in CONTRACTS}
+
+# ---------------------------------------------------------------------------
+# 表级语义契约
+# ---------------------------------------------------------------------------
+# 列类型只说明「能存什么」，不说明「数值是什么口径」。以下规则补充单位、
+# 空值上限、未结束区间哨兵、更新频率、PIT 可用性与主键组合。未登记的列
+# 一律视为**未声明**（None/缺省），不得当作已声明。
+#
+# 覆盖范围：高风险 12 组表（quotes_*、valuation_daily、财务三表、st_daily/
+# st_intervals、margin_detail、implied_suspension、stock_dividend、
+# index_weight_monthly、universe layers、factor_panel、state_vector_daily、
+# trading_calendar）。其余契约表保留扩展位，由 :func:`semantic_inventory`
+# 显式列出「未声明」，不静默补空。
+
+
+@dataclass(frozen=True)
+class SemanticRule:
+    """一张表的语义契约（与 :class:`DatasetContract` 按 ``table_key`` 关联）。"""
+
+    key: str
+    label: str
+    pattern: str
+    date_column: str
+    units: dict[str, str]
+    max_null_ratio: dict[str, float]
+    update_frequency: str
+    pit_usable: bool
+    primary_key: tuple[str, ...]
+    #: 未结束区间的哨兵值；None 表示本表无区间语义或未声明
+    open_ended_sentinel: str | None = None
+    #: 关联的 DatasetContract.key；None 表示仅登记语义、表契约待补
+    table_key: str | None = None
+    declared: bool = True
+
+
+def _semantic_rules() -> tuple[SemanticRule, ...]:
+    equity_units = {'open': '元', 'high': '元', 'low': '元', 'close': '元',
+                    'volume': '手', 'amount': '元'}
+    equity_null = {'ts_code': 0.0, 'open': 0.01, 'high': 0.01, 'low': 0.01,
+                   'close': 0.01, 'volume': 0.02, 'amount': 0.02, 'date': 0.0}
+    futures_units = {'open': '元', 'high': '元', 'low': '元', 'close': '元',
+                     'settle': '元', 'vol': '手'}
+    futures_null = {'ts_code': 0.0, 'trade_date': 0.0, 'open': 0.6,
+                    'high': 0.6, 'low': 0.6, 'close': 0.6, 'vol': 0.05}
+    quote_rules = tuple(
+        SemanticRule(
+            key=f'quotes_{kind}', label=f'{label}（语义）',
+            pattern=f'quotes/{kind}/*/*.parquet',
+            date_column=('trade_date' if kind == 'futures' else 'date'),
+            units=(futures_units if kind == 'futures' else equity_units),
+            max_null_ratio=(futures_null if kind == 'futures' else equity_null),
+            update_frequency='daily', pit_usable=True,
+            primary_key=(('ts_code', 'trade_date') if kind == 'futures'
+                         else ('ts_code', 'date')),
+            table_key=f'quotes_{kind}',
+        )
+        for kind, label in (('stock', 'A股日线'), ('fund', '基金日线'),
+                            ('index', '指数日线'), ('futures', '期货日线')))
+    financial_rules = tuple(
+        SemanticRule(
+            key=f'financials_{table}', label=f'财务{table}（语义）',
+            pattern=f'meta/financials/{table}.parquet',
+            date_column='end_date',
+            units={c: '元' for c in (
+                'revenue', 'operating_cost', 'gross_profit', 'selling_expense',
+                'admin_expense', 'finance_expense', 'operate_profit',
+                'net_profit', 'parent_net_profit', 'monetary_funds',
+                'accounts_receivable', 'inventory', 'total_assets',
+                'accounts_payable', 'advance_receipts', 'total_liab',
+                'net_cash_flow', 'operating_cf', 'investing_cf', 'financing_cf')},
+            max_null_ratio={'ts_code': 0.0, 'end_date': 0.0, 'ann_date': 0.05},
+            update_frequency='quarterly', pit_usable=True,
+            primary_key=('ts_code', 'end_date', 'ann_date'),
+            table_key=f'financials_{table}',
+        )
+        for table in ('income', 'balance', 'cashflow'))
+    return quote_rules + financial_rules + (
+        SemanticRule(
+            key='valuation_daily', label='个股估值（语义）',
+            pattern='meta/financials/valuation_daily.parquet',
+            date_column='trade_date',
+            units={'close': '元', 'pe': '倍', 'pe_static': '倍', 'pb': '倍',
+                   'ps': '倍', 'dv_ratio': '%', 'total_mv': '万元',
+                   'circ_mv': '万元'},
+            max_null_ratio={'ts_code': 0.0, 'trade_date': 0.0, 'close': 0.02,
+                            'pe': 0.35, 'pb': 0.05, 'total_mv': 0.02,
+                            'circ_mv': 0.02},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('ts_code', 'trade_date'), table_key='valuation_daily',
+        ),
+        SemanticRule(
+            key='st_daily', label='ST 日状态（语义）',
+            pattern='meta/st/daily/st_daily_[0-9]*.parquet',
+            date_column='trade_date', units={},
+            max_null_ratio={'trade_date': 0.0, 'ts_code': 0.0, 'status': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('trade_date', 'ts_code'), table_key='st_daily',
+        ),
+        SemanticRule(
+            key='st_intervals', label='ST 区间（语义）',
+            pattern='meta/st/st_intervals.parquet', date_column='start_date',
+            units={},
+            max_null_ratio={'ts_code': 0.0, 'start_date': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('ts_code', 'start_date'),
+            open_ended_sentinel='NULL', table_key='st_intervals',
+        ),
+        SemanticRule(
+            key='margin_detail', label='两融明细（语义）',
+            pattern='meta/margin_detail/margin_detail_[0-9]*.parquet',
+            date_column='trade_date',
+            units={c: '元' for c in (
+                'rzye', 'rzmre', 'rzche', 'rqye', 'rqmcl', 'rqchl',
+                'rzrqye', 'rqyl')},
+            max_null_ratio={'trade_date': 0.0, 'ts_code': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('trade_date', 'ts_code'), table_key='margin_detail',
+        ),
+        SemanticRule(
+            key='implied_suspension', label='隐含停牌（语义）',
+            pattern='meta/suspension/implied_suspension.parquet',
+            date_column='trade_date', units={},
+            max_null_ratio={'ts_code': 0.0, 'trade_date': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('ts_code', 'trade_date'),
+            table_key='implied_suspension',
+        ),
+        SemanticRule(
+            key='stock_dividend', label='个股分红（语义）',
+            pattern='factors/stock_dividend.parquet', date_column='ex_date',
+            units={'cash_div': '元/股', 'share_div': '股/股'},
+            max_null_ratio={'ts_code': 0.0, 'ex_date': 0.35},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('ts_code', 'ex_date', 'dividend_year'),
+            table_key='stock_dividend',
+        ),
+        SemanticRule(
+            key='index_weight_monthly', label='指数成分权重（语义）',
+            pattern='meta/index_members/index_weight_monthly.parquet',
+            date_column='trade_date', units={'weight': '%'},
+            max_null_ratio={'index_code': 0.0, 'ts_code': 0.0,
+                            'trade_date': 0.0, 'weight': 0.0},
+            update_frequency='monthly', pit_usable=True,
+            primary_key=('index_code', 'ts_code', 'trade_date'),
+            table_key='index_weight_monthly',
+        ),
+        SemanticRule(
+            key='state_vector_daily', label='状态向量（语义）',
+            pattern='meta/state/state_vector_daily.parquet', date_column='date',
+            units={}, max_null_ratio={'date': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('date',), table_key='state_vector_daily',
+        ),
+        SemanticRule(
+            key='trading_calendar', label='交易日历（语义）',
+            pattern='meta/trading_calendar/official_future.parquet',
+            date_column='trade_date', units={},
+            max_null_ratio={'trade_date': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('trade_date',), table_key='trading_calendar',
+        ),
+        # 以下两张表尚无 DatasetContract，只登记语义，标记为待补表契约。
+        SemanticRule(
+            key='universe_layers', label='L0-L5 分层（语义）',
+            pattern='meta/universe/layers/l0_all_history.parquet',
+            date_column='date', units={},
+            max_null_ratio={'date': 0.0, 'ts_code': 0.0, 'in_layer': 0.0},
+            update_frequency='weekly', pit_usable=True,
+            primary_key=('date', 'ts_code'), table_key=None,
+        ),
+        SemanticRule(
+            key='factor_panel', label='因子面板（语义）',
+            pattern='factors/factor_panel.parquet', date_column='signal_date',
+            units={}, max_null_ratio={'signal_date': 0.0, 'ts_code': 0.0},
+            update_frequency='daily', pit_usable=True,
+            primary_key=('ts_code', 'signal_date'), table_key=None,
+        ),
+    )
+
+
+SEMANTIC_RULES: dict[str, SemanticRule] = {r.key: r for r in _semantic_rules()}
+
+
+def _apply_semantic_rules(contracts: tuple[DatasetContract, ...]
+                          ) -> tuple[DatasetContract, ...]:
+    """把语义规则合并进表级契约（未登记的列保持 None = 未声明）。"""
+    patched: list[DatasetContract] = []
+    for contract in contracts:
+        rule = SEMANTIC_RULES.get(contract.key)
+        if rule is None or not rule.declared:
+            patched.append(contract)
+            continue
+        patched.append(replace(
+            contract,
+            units=dict(rule.units),
+            max_null_ratio=dict(rule.max_null_ratio),
+            open_ended_sentinel=rule.open_ended_sentinel,
+            pit_usable=rule.pit_usable,
+        ))
+    return tuple(patched)
+
+
+CONTRACTS = _apply_semantic_rules(CONTRACTS)
+_BY_KEY = {c.key: c for c in CONTRACTS}
+
+
+def semantic_inventory() -> dict[str, list[str]]:
+    """语义契约覆盖清单：已声明 / 未声明 / 仅有语义无表契约。"""
+    declared = sorted(r.key for r in SEMANTIC_RULES.values() if r.declared)
+    undeclared = sorted(c.key for c in CONTRACTS
+                        if c.key not in SEMANTIC_RULES)
+    without_contract = sorted(r.key for r in SEMANTIC_RULES.values()
+                              if r.table_key is None)
+    return {'declared': declared, 'undeclared': undeclared,
+            'semantic_only': without_contract, 'total': len(CONTRACTS)}
+
+
+def _incremental_files(rule: SemanticRule, root: Path) -> list[Path]:
+    """只取增量分区：分片表取最新 mtime 的一份，分区/单文件表取最新一期。"""
+    files = sorted(root.glob(rule.pattern))
+    if not files:
+        return []
+    if '*/*.parquet' in rule.pattern:
+        return [max(files, key=lambda p: p.stat().st_mtime)]
+    return [max(files, key=lambda p: p.name)]
+
+
+_UNIT_COLUMNS = ('元', '千元', '万元', '亿元', '手', '股', '倍', '%')
+
+
+def validate_semantics_incremental(
+    key: str, root: Path | str | None = None,
+) -> dict[str, Any]:
+    """对单表最新增量分区校验空值比例与单位量级（不重扫历史）。"""
+    rule = SEMANTIC_RULES.get(key)
+    if rule is None:
+        raise KeyError(f'未登记语义契约: {key!r}')
+    base = Path(root) if root is not None else default_store_root()
+    files = _incremental_files(rule, base)
+    findings: list[dict[str, Any]] = []
+    if not files:
+        return {'key': key, 'files': [], 'rows': 0, 'errors': 0,
+                'warnings': 0,
+                'findings': [{'kind': 'missing', 'severity': 'warning',
+                              'message': f'未找到增量分区：{rule.pattern}'}]}
+    path = files[0]
+    schema = pl.read_parquet_schema(path)
+    rows = int(pl.scan_parquet(path).select(pl.len()).collect().item())
+
+    checked = [c for c in rule.max_null_ratio if c in schema]
+    if checked:
+        frame = pl.read_parquet(path, columns=checked)
+        total = frame.height or 1
+        for column, limit in rule.max_null_ratio.items():
+            if column not in frame.columns:
+                findings.append({'kind': 'missing_column', 'column': column,
+                                 'severity': 'error',
+                                 'message': f'契约声明的列 {column} 不存在'})
+                continue
+            ratio = frame[column].null_count() / total
+            if ratio > limit:
+                severity = 'error' if ratio > max(limit * 3, limit + 0.2) else 'warning'
+                findings.append({
+                    'kind': 'null_ratio', 'column': column,
+                    'ratio': round(ratio, 6), 'limit': limit,
+                    'severity': severity,
+                    'message': f'{column} 空值率 {ratio:.4f} > {limit:.4f}'})
+
+    for column, unit in rule.units.items():
+        if unit not in _UNIT_COLUMNS or column not in schema:
+            continue
+        dtype = str(schema[column])
+        if dtype not in ('Float32', 'Float64', 'Int32', 'Int64'):
+            continue
+        series = pl.read_parquet(path, columns=[column])[column].drop_nulls()
+        if series.is_empty():
+            findings.append({'kind': 'unit_magnitude', 'column': column,
+                             'severity': 'warning',
+                             'message': f'{column}（{unit}）全为空，无法校验量级'})
+            continue
+        median = float(series.abs().median() or 0.0)
+        if median == 0.0:
+            findings.append({'kind': 'unit_magnitude', 'column': column,
+                             'severity': 'warning',
+                             'message': f'{column}（{unit}）中位数恒为 0'})
+        elif median < 1e-6:
+            findings.append({'kind': 'unit_magnitude', 'column': column,
+                             'severity': 'warning',
+                             'message': f'{column}（{unit}）中位数量级异常小：{median:.3e}'})
+
+    return {'key': key, 'files': [p.as_posix() for p in files], 'rows': rows,
+            'errors': sum(f['severity'] == 'error' for f in findings),
+            'warnings': sum(f['severity'] == 'warning' for f in findings),
+            'findings': findings}
 
 #: 扩展位：后续要纳管的数据集（按同样字段补一条即可），当前不参与校验。
 EXTENSION_SLOTS: tuple[str, ...] = (

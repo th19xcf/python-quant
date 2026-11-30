@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""L0 数据体检（A1–A10，只读）。
+"""L0 数据体检（A1–A14，只读）。
 
 把「数据是否足以进入回测」的十项结构检查固化为可重复执行的体检，而不是
 一次性报告。各项的判据、白名单与证据路径同时写入 ``summary.json`` 与
@@ -29,6 +29,8 @@ from typing import Any, Sequence
 import numpy as np
 import polars as pl
 from loguru import logger
+
+from src.data.interval_semantics import OPEN_END_SENTINEL_WHITELIST
 
 #: 收盘价与涨跌停价的容差（元），与 limit_bounds 的半分口径一致
 _PRICE_TOL = 0.005
@@ -500,18 +502,57 @@ def _check_a9(root: Path, cutoff: date | None) -> Item:
         violations += bad.height
         details.append(f'事件表 {events.height} 行，晚于截止日 {bad.height} 行')
     interval_tables = {
-        'st_intervals': root / 'meta' / 'st' / 'st_intervals.parquet',
-        'name_history': root / 'meta' / 'name_history.parquet',
-        'listing_intervals': root / 'meta' / 'universe' / 'listing_intervals.parquet',
+        # name: (path, 结束日列, 显式开闭标记列, 标记是否取反)
+        'st_intervals': (
+            root / 'meta' / 'st' / 'st_intervals.parquet',
+            'end_date', 'is_open_ended', False),
+        'st_supplement_intervals': (
+            root / 'meta' / 'st' / 'supplement' / 'supplement_intervals.parquet',
+            'end_date', 'is_open_ended', False),
+        'industry_pit_sw': (
+            root / 'meta' / 'industry_pit' / 'industry_pit_sw.parquet',
+            'out_date', 'is_open_ended', False),
+        'membership_intervals': (
+            root / 'meta' / 'index_members' / 'membership_intervals.parquet',
+            'out_date', 'out_date_known', True),
     }
-    missing_flag = []
-    for name, path in interval_tables.items():
+    # 非「未结束 PIT 区间」语义，只登记不按区间表判 error
+    registered_tables = {
+        'name_history': (
+            root / 'meta' / 'name_history.parquet', 'end_date',
+            '名称变更时间线，空结束日=当前简称'),
+        'listing_intervals': (
+            root / 'meta' / 'universe' / 'listing_intervals.parquet',
+            'last_quote_date', '上市行情覆盖区间，结束日=最后行情日'),
+    }
+    sentinels = sorted(OPEN_END_SENTINEL_WHITELIST)
+    interval_errors: list[str] = []
+    for name, (path, end_col, flag_col, inverted) in interval_tables.items():
         frame = pl.read_parquet(path)
-        has_flag = 'is_open_ended' in frame.columns
-        null_end = (int(frame['end_date'].null_count())
-                    if 'end_date' in frame.columns else 0)
-        if not has_flag:
-            missing_flag.append(f'{name}(无 is_open_ended，空 end_date {null_end} 行)')
+        if flag_col not in frame.columns:
+            interval_errors.append(f'{name} 缺显式标记 {flag_col}')
+            continue
+        if end_col not in frame.columns:
+            interval_errors.append(f'{name} 缺结束日列 {end_col}')
+            continue
+        null_end = int(frame[end_col].null_count())
+        if null_end:
+            interval_errors.append(f'{name} 结束日 {end_col} 仍有 {null_end} 行 NULL')
+        flag = pl.col(flag_col).fill_null(False)
+        open_expr = ~flag if inverted else flag
+        open_bad = frame.filter(open_expr & ~pl.col(end_col).is_in(sentinels))
+        if open_bad.height:
+            interval_errors.append(
+                f'{name} {open_bad.height} 行未结束但结束日不在哨兵白名单')
+        closed_bad = frame.filter(~open_expr & pl.col(end_col).is_in(sentinels))
+        if closed_bad.height:
+            interval_errors.append(
+                f'{name} {closed_bad.height} 行已结束却使用哨兵结束日')
+    registered_notes = []
+    for name, (path, end_col, reason) in registered_tables.items():
+        frame = pl.read_parquet(path, columns=[end_col])
+        registered_notes.append(
+            f'{name}（{reason}，空值 {int(frame[end_col].null_count())} 行）')
     snapshot_tables = {
         'st_status_history': (root / 'meta' / 'st_status' / 'st_status_history.parquet',
                              'as_of'),
@@ -525,18 +566,24 @@ def _check_a9(root: Path, cutoff: date | None) -> Item:
         frame = pl.read_parquet(path, columns=[col])
         snap_notes.append(f'{name} 记录 {col}（{frame[col].n_unique()} 个快照日）')
     detail = ('；'.join(details) + '；区间表：'
-              + ('全部带 is_open_ended' if not missing_flag
-                 else '缺显式 is_open_ended —— ' + '、'.join(missing_flag)
-                 + '；未结束区间用 NULL 而非哨兵值，哨兵白名单无法建立')
+              + ('全部带显式开闭标记，结束日无 NULL 且哨兵在白名单'
+                 if not interval_errors
+                 else 'error —— ' + '；'.join(interval_errors))
+              + '；登记为不同类：' + '、'.join(registered_notes)
               + '；快照表：' + '、'.join(snap_notes)
               + '；快照表不得当历史序列使用')
-    status = 'degraded' if missing_flag else ('violations' if violations else 'pass')
+    total_violations = violations + len(interval_errors)
+    status = 'violations' if total_violations else 'pass'
     return Item(
         key='A9', title='时间字段',
-        status=status, violations=violations, detail=detail,
-        criteria=('事件表日期 ≤ 数据截止日；区间表必须有显式 is_open_ended 且未结束'
-                  '区间用白名单哨兵；快照表必须记录快照日且不得当历史序列'),
+        status=status, violations=total_violations, detail=detail,
+        criteria=('事件表日期 ≤ 数据截止日；区间表必须有显式 is_open_ended'
+                  '（或已声明等价标记）且结束日不得为 NULL，未结束区间用白名单'
+                  '哨兵 9999-12-31；快照表必须记录快照日且不得当历史序列'),
         whitelist=('事件表按 ann_date/publish_time 的自然日比较；'
+                   '区间表哨兵白名单仅 9999-12-31；'
+                   'membership_intervals 复用 out_date_known（取反）；'
+                   'name_history/listing_intervals 登记为不同类，不作区间表判据；'
                    '快照表只作当日截面'),
         evidence=[_rel(root / 'meta' / 'events' / 'manifest.json'),
                   _rel(root / 'meta' / 'st' / 'st_intervals.parquet'),
@@ -618,6 +665,246 @@ def _check_a10(root: Path, out: Path) -> Item:
     )
 
 
+#: 首批不变量默认按 info 级接入：baseline 确认误报率后再逐条升 error
+_INVARIANT_SEVERITY: dict[str, str] = {
+    'A11': 'info', 'A12': 'info', 'A13': 'info', 'A14': 'info'}
+
+
+def _invariant_status(key: str, violations: int) -> str:
+    if violations == 0:
+        return 'pass'
+    return 'violations' if _INVARIANT_SEVERITY.get(key) == 'error' else 'degraded'
+
+
+def _check_a11(root: Path, out: Path) -> Item:
+    """A11 复权因子变化日 ⊆ 公司行为日（除权除息 / 股本变动）。"""
+    factor_path = root / 'factors' / 'stock_adj_factor.parquet'
+    if not factor_path.is_file():
+        return Item('A11', '因子-公司行为', 'degraded', None,
+                    'factors/stock_adj_factor.parquet 缺失，无法核验',
+                    '因子变化日必须落在公司行为日集合内', evidence=[])
+    schema = pl.read_parquet_schema(factor_path)
+    fcol = next((c for c in ('hfq_factor', 'qfq_factor', 'adj_factor', 'factor')
+                 if c in schema), None)
+    dcol = 'trade_date' if 'trade_date' in schema else 'date'
+    if fcol is None or dcol not in schema:
+        return Item('A11', '因子-公司行为', 'degraded', None,
+                    f'因子表缺可用列（schema={list(schema)[:8]}）',
+                    '因子变化日必须落在公司行为日集合内', evidence=[])
+
+    changes = (pl.scan_parquet(factor_path)
+               .select('ts_code', pl.col(dcol).alias('date'),
+                       pl.col(fcol).alias('factor'))
+               .sort(['ts_code', 'date'])
+               .with_columns(pl.col('factor').diff().over('ts_code').alias('delta'))
+               .filter(pl.col('delta').is_not_null()
+                       & (pl.col('delta').abs() > 1e-9))
+               .select('ts_code', 'date').collect())
+
+    allowed: set[tuple[str, Any]] = set()
+    div = root / 'factors' / 'stock_dividend.parquet'
+    if div.is_file():
+        cols = pl.read_parquet_schema(div)
+        if {'ts_code', 'ex_date'} <= set(cols):
+            allowed |= set(pl.read_parquet(div, columns=['ts_code', 'ex_date'])
+                           .drop_nulls().iter_rows())
+    shares = root / 'meta' / 'factors' / 'stock_shares.parquet'
+    if shares.is_file():
+        scols = pl.read_parquet_schema(shares)
+        sdcol = ('trade_date' if 'trade_date' in scols
+                 else 'date' if 'date' in scols else None)
+        vcol = next((c for c in ('total_shares', 'total_share', 'share_total')
+                     if c in scols), None)
+        if sdcol and vcol:
+            sh = (pl.read_parquet(shares, columns=['ts_code', sdcol, vcol])
+                  .sort(['ts_code', sdcol])
+                  .with_columns(pl.col(vcol).diff().over('ts_code').alias('d'))
+                  .filter(pl.col('d').is_not_null() & (pl.col('d').abs() > 0)))
+            allowed |= set(sh.select('ts_code', pl.col(sdcol).alias('ex_date'))
+                           .iter_rows())
+
+    unmatched = [row for row in changes.iter_rows()
+                 if (row[0], row[1]) not in allowed]
+    detail = (f'因子变化日 {changes.height} 行（{changes["ts_code"].n_unique()} 只）；'
+              f'有对应公司行为 {changes.height - len(unmatched)} 行，'
+              f'无对应除权/股本变动 {len(unmatched)} 行')
+    frame = pl.DataFrame(unmatched, schema=['ts_code', 'date'], orient='row')
+    path = _write_csv(out / 'a11_factor_without_action.csv', frame)
+    return Item(
+        key='A11', title='因子-公司行为',
+        status=_invariant_status('A11', len(unmatched)),
+        violations=len(unmatched), detail=detail,
+        criteria=('后复权因子只在除权除息日（stock_dividend.ex_date）或'
+                  '股本变动日变化；其余变化日计违规'),
+        whitelist='首批以 info 级接入；未匹配项先人工复核事件源覆盖',
+        evidence=[path])
+
+
+#: 应逐交易日完整的日频表（事件式/低频表不在内）
+_DAILY_FULL_TABLES: dict[str, tuple[str, str]] = {
+    'quotes_stock': ('quotes/stock/*/*.parquet', 'date'),
+    'quotes_fund': ('quotes/fund/*/*.parquet', 'date'),
+    'quotes_index': ('quotes/index/*/*.parquet', 'date'),
+    'quotes_futures': ('quotes/futures/*/*.parquet', 'trade_date'),
+    'st_daily': ('meta/st/daily/st_daily_[0-9]*.parquet', 'trade_date'),
+    'margin_detail': ('meta/margin_detail/margin_detail_[0-9]*.parquet',
+                      'trade_date'),
+    'valuation_daily': ('meta/financials/valuation_daily.parquet', 'trade_date'),
+    'state_vector_daily': ('meta/state/state_vector_daily.parquet', 'date'),
+    'trading_calendar': ('meta/trading_calendar/official_future.parquet',
+                         'trade_date'),
+}
+
+
+def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
+    """A12 日期覆盖无洞：日频表交易日集合与行情日历差集为 0。"""
+    calendar = set(cal)
+    ledger_path = (root / 'meta' / 'trading_calendar' / 'session_ledger.parquet')
+    explained: set[date] = set()
+    if ledger_path.is_file():
+        ledger = pl.read_parquet(ledger_path, columns=['date', 'status', 'kind'])
+        explained = {row['date'] for row in ledger.iter_rows(named=True)
+                     if row['status'] == 'session' and row['kind']
+                     and ('weekend' in row['kind'] or 'special' in row['kind'])}
+    rows: list[dict[str, Any]] = []
+    total_missing = 0
+    unexplained_total = 0
+    for name, (pattern, dcol) in _DAILY_FULL_TABLES.items():
+        files = sorted(root.glob(pattern))
+        if not files:
+            rows.append({'table': name, 'status': 'missing', 'missing': 0,
+                         'unexplained': 0, 'sample': ''})
+            continue
+        try:
+            dtype = str(pl.read_parquet_schema(files[0]).get(dcol))
+            if dtype == 'Date':
+                expr = pl.col(dcol)
+            else:
+                expr = pl.coalesce(
+                    pl.col(dcol).str.to_date('%Y%m%d', strict=False),
+                    pl.col(dcol).str.to_date('%Y-%m-%d', strict=False))
+            dates = set(pl.scan_parquet(str(root / pattern))
+                        .select(expr.alias('date'))
+                        .unique().collect()['date'].drop_nulls().to_list())
+        except Exception as exc:  # pragma: no cover - 单个表不可读不影响其余
+            rows.append({'table': name, 'status': f'error:{exc}', 'missing': 0,
+                         'unexplained': 0, 'sample': ''})
+            continue
+        if not dates:
+            rows.append({'table': name, 'status': 'empty', 'missing': 0,
+                         'unexplained': 0, 'sample': ''})
+            continue
+        lo, hi = min(dates), max(dates)
+        window = {d for d in calendar if lo <= d <= hi}
+        missing = sorted(window - dates)
+        unexplained = [d for d in missing if d not in explained]
+        total_missing += len(missing)
+        unexplained_total += len(unexplained)
+        rows.append({'table': name, 'status': 'ok', 'window': len(window),
+                     'missing': len(missing), 'unexplained': len(unexplained),
+                     'sample': ','.join(str(d) for d in unexplained[:10])})
+    path = _write_csv(out / 'a12_date_coverage.csv', pl.DataFrame(rows))
+    return Item(
+        key='A12', title='日期覆盖',
+        status=_invariant_status('A12', unexplained_total),
+        violations=unexplained_total,
+        detail=(f'日频表 {len(_DAILY_FULL_TABLES)} 张与行情日历求差集：'
+                f'缺交易日 {total_missing} 个，其中 session_ledger 可解释 '
+                f'{total_missing - unexplained_total} 个，未解释 {unexplained_total} 个'),
+        criteria=('每张日频表在其首末日期窗口内，交易日集合必须覆盖行情日历；'
+                  '缺失日必须有 session_ledger 解释登记'),
+        whitelist='session_ledger 中 weekend/special session 差异日；首批 info 级',
+        evidence=[path])
+
+
+def _check_a13(root: Path, out: Path) -> Item:
+    """A13 字段非空率下限：按语义契约声明的 max_null_ratio 全量校验。"""
+    from src.data.dataset_contracts import SEMANTIC_RULES  # noqa: PLC0415
+
+    rows: list[dict[str, Any]] = []
+    violations = 0
+    for rule in SEMANTIC_RULES.values():
+        if not rule.declared or not rule.max_null_ratio:
+            continue
+        files = sorted(root.glob(rule.pattern))
+        if not files:
+            rows.append({'table': rule.key, 'column': '-', 'ratio': None,
+                         'limit': None, 'severity': 'missing'})
+            continue
+        schema = pl.read_parquet_schema(files[0])
+        checked = [c for c in rule.max_null_ratio if c in schema]
+        if not checked:
+            continue
+        frame = (pl.scan_parquet(str(root / rule.pattern))
+                 .select([pl.col(c) for c in checked]).collect())
+        total = frame.height or 1
+        for column, limit in rule.max_null_ratio.items():
+            if column not in frame.columns:
+                rows.append({'table': rule.key, 'column': column, 'ratio': None,
+                             'limit': limit, 'severity': 'missing_column'})
+                violations += 1
+                continue
+            ratio = frame[column].null_count() / total
+            if ratio > limit:
+                violations += 1
+                rows.append({'table': rule.key, 'column': column,
+                             'ratio': round(ratio, 6), 'limit': limit,
+                             'severity': 'error' if ratio > max(limit * 3, limit + 0.2)
+                             else 'warning'})
+    path = _write_csv(out / 'a13_null_ratio.csv', pl.DataFrame(rows))
+    return Item(
+        key='A13', title='非空率',
+        status=_invariant_status('A13', violations),
+        violations=violations,
+        detail=f'按语义契约逐列校验，超上限 {violations} 个列-表组合（明细见 CSV）',
+        criteria='每列实际空值率 ≤ 表级语义契约声明的 max_null_ratio',
+        whitelist='未声明 max_null_ratio 的表不校验；首批 info 级',
+        evidence=[path])
+
+
+def _check_a14(root: Path, out: Path) -> Item:
+    """A14 主键唯一：按语义契约声明的主键组合，重复即违规。"""
+    from src.data.dataset_contracts import SEMANTIC_RULES  # noqa: PLC0415
+
+    rows: list[dict[str, Any]] = []
+    violations = 0
+    for rule in SEMANTIC_RULES.values():
+        if not rule.declared or not rule.primary_key:
+            continue
+        files = sorted(root.glob(rule.pattern))
+        if not files:
+            rows.append({'table': rule.key, 'duplicate_groups': None,
+                         'duplicate_rows': None, 'status': 'missing'})
+            continue
+        schema = pl.read_parquet_schema(files[0])
+        keys = [c for c in rule.primary_key if c in schema]
+        if not keys:
+            rows.append({'table': rule.key, 'duplicate_groups': None,
+                         'duplicate_rows': None, 'status': 'pk_missing'})
+            violations += 1
+            continue
+        dups = (pl.scan_parquet(str(root / rule.pattern))
+                .group_by(keys).agg(pl.len().alias('n'))
+                .filter(pl.col('n') > 1)
+                .select(pl.len().alias('groups'),
+                        (pl.col('n') - 1).sum().alias('extra'))
+                .collect())
+        groups = int(dups['groups'][0] or 0)
+        extra = int(dups['extra'][0] or 0)
+        violations += extra
+        rows.append({'table': rule.key, 'duplicate_groups': groups,
+                     'duplicate_rows': extra, 'status': 'ok'})
+    path = _write_csv(out / 'a14_pk_duplicates.csv', pl.DataFrame(rows))
+    return Item(
+        key='A14', title='主键唯一',
+        status=_invariant_status('A14', violations),
+        violations=violations,
+        detail=f'按语义契约主键组合校验，重复行 {violations} 行（明细见 CSV）',
+        criteria='每张表按其声明的 primary_key 组合分组，组内行数必须为 1',
+        whitelist='未声明主键的表不校验；首批 info 级',
+        evidence=[path])
+
+
 def _write_docs_report(report: L0Report, docs_dir: Path, root: Path,
                        work_dir: Path) -> str:
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -685,6 +972,10 @@ def run_l0_health(root: Path | str, output_dir: Path | str | None = None,
         _check_a8(root),
         _check_a9(root, cutoff),
         _check_a10(root, work_dir),
+        _check_a11(root, work_dir),
+        _check_a12(root, cal, work_dir),
+        _check_a13(root, work_dir),
+        _check_a14(root, work_dir),
     ]
     elapsed = round(time.perf_counter() - started, 3)
     summary = {

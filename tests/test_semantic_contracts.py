@@ -1,0 +1,124 @@
+"""语义契约与 A11–A14 不变量测试。"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+from src.data.dataset_contracts import (
+    SEMANTIC_RULES,
+    contract_for_key,
+    semantic_inventory,
+    validate_semantics_incremental,
+)
+from src.data.quality.l0_health import (
+    _check_a11,
+    _check_a12,
+    _check_a13,
+    _check_a14,
+)
+
+
+def test_semantic_inventory_covers_high_risk_tables():
+    inv = semantic_inventory()
+    for key in ('quotes_stock', 'valuation_daily', 'financials_income',
+                'st_daily', 'st_intervals', 'margin_detail',
+                'implied_suspension', 'stock_dividend', 'index_weight_monthly',
+                'state_vector_daily', 'trading_calendar',
+                'universe_layers', 'factor_panel'):
+        assert key in inv['declared'], key
+    assert 'limit_daily' in inv['undeclared']
+    assert set(inv['semantic_only']) == {'factor_panel', 'universe_layers'}
+
+
+def test_semantic_fields_merged_into_dataset_contract():
+    valuation = contract_for_key('valuation_daily')
+    assert valuation.units['pb'] == '倍'
+    assert valuation.max_null_ratio['pb'] == pytest.approx(0.05)
+    assert valuation.pit_usable is True
+    st_intervals = contract_for_key('st_intervals')
+    assert st_intervals.open_ended_sentinel == 'NULL'
+    # 未声明的表保持 None，不假装已声明
+    assert contract_for_key('limit_daily').units is None
+
+
+def test_incremental_semantics_flags_null_ratio_and_unit(tmp_path: Path):
+    target = tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['a', 'b', 'c', 'd'],
+        'trade_date': [date(2026, 1, 5)] * 4,
+        'close': [10.0] * 4,
+        'pe': [None] * 4,
+        'pe_static': [None] * 4,
+        'pb': [None, None, None, 2.0],
+        'ps': [None] * 4,
+        'dv_ratio': [None] * 4,
+        'total_mv': [0.0, 0.0, 0.0, 0.0],
+        'circ_mv': [1.0] * 4,
+    }).write_parquet(target)
+    result = validate_semantics_incremental('valuation_daily', tmp_path)
+    kinds = {(f['kind'], f.get('column')) for f in result['findings']}
+    assert ('null_ratio', 'pb') in kinds
+    assert ('unit_magnitude', 'total_mv') in kinds
+    assert result['rows'] == 4
+
+
+def test_a11_factor_change_without_action(tmp_path: Path):
+    (tmp_path / 'factors').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['x', 'x', 'x'],
+        'trade_date': [date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7)],
+        'hfq_factor': [1.0, 1.1, 1.2],
+    }).write_parquet(tmp_path / 'factors' / 'stock_adj_factor.parquet')
+    pl.DataFrame({
+        'ts_code': ['x'],
+        'ex_date': [date(2026, 1, 6)],
+    }).write_parquet(tmp_path / 'factors' / 'stock_dividend.parquet')
+    item = _check_a11(tmp_path, tmp_path / 'work')
+    assert item.violations == 1  # 01-07 无公司行为
+
+
+def test_a12_date_coverage_gap(tmp_path: Path):
+    cal = [date(2026, 1, d) for d in (5, 6, 7)]
+    q = tmp_path / 'quotes' / 'stock' / '000001.SZ'
+    q.mkdir(parents=True)
+    pl.DataFrame({'date': [cal[0], cal[2]], 'ts_code': ['000001.SZ'] * 2}
+                 ).write_parquet(q / '000001.SZ.parquet')
+    item = _check_a12(tmp_path, cal, tmp_path / 'work')
+    assert item.violations == 1  # 缺 01-06
+    detail = (tmp_path / 'work' / 'a12_date_coverage.csv').read_text(encoding='utf-8')
+    assert 'quotes_stock' in detail
+
+
+def test_a13_null_ratio_violation(tmp_path: Path):
+    target = tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['a', 'b', 'c', 'd'],
+        'trade_date': [date(2026, 1, 5)] * 4,
+        'close': [10.0] * 4,
+        'pe': [15.0] * 4,
+        'pe_static': [None] * 4,
+        'pb': [None, None, None, None],
+        'ps': [None] * 4,
+        'dv_ratio': [None] * 4,
+        'total_mv': [1.0] * 4,
+        'circ_mv': [1.0] * 4,
+    }).write_parquet(target)
+    item = _check_a13(tmp_path, tmp_path / 'work')
+    assert item.violations == 1
+
+
+def test_a14_primary_key_duplicate(tmp_path: Path):
+    target = tmp_path / 'meta' / 'state' / 'state_vector_daily.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({
+        'date': [date(2026, 1, 5)] * 2,
+        'val_earn_yield': [1.0, 2.0],
+    }).write_parquet(target)
+    item = _check_a14(tmp_path, tmp_path / 'work')
+    assert item.violations == 1
