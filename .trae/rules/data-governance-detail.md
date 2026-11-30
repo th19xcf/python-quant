@@ -1,5 +1,5 @@
 ---
-description: 数据治理 DG-1~DG-37 判定、三层归属、候选隔离、原子替换、审计防误报与留证口径；改正式数据、补数、重建派生表、替换正式文件、写审计判据前必读
+description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原子替换、审计防误报与留证口径、审查维度矩阵与入库准入；改正式数据、补数、重建派生表、替换正式文件、新表上线、写审计判据前必读
 ---
 # 数据处理红线（按需）
 
@@ -102,3 +102,124 @@ description: 数据治理 DG-1~DG-37 判定、三层归属、候选隔离、原�
 
 - **DG-29** 只有三类必须停手请示：不可逆操作（删除 `data/`、重写 Git 历史、清空备份）、外部条件不具备（源端无数据、限流封禁、无权限）、改变既定口径且无实测证据。其余自行决策并事后记账。判定与记账格式见 `00-core.md`「决策授权规则（带建议即执行）」。
   - 数据侧对「改变口径」的补充枚举：把推导管径改为外部源、调整 `strict` 名单、改前复权 / 后复权口径、放宽对拍容差、变更准入阈值。以上任一发生且无实测证据，即落入必须停手的一类。
+
+## 九、审查维度矩阵与入库准入（DG-39~DG-41）
+
+> 目的：把所有已暴露的数据问题反推成固定维度，新表 / 新分区上线前逐维度过一遍，不再依赖「这次想到了就查」。
+> 落点只写 2026-11-30 实测存在的脚本或步骤；没有落点的一律标「待建」，不得写成已有能力。
+
+### DG-39 维度定义（D1–D10）
+
+| 编号 | 维度 | 判定标准（是 / 否） | 漏审后果 |
+|---|---|---|---|
+| D1 | 结构 | 列集 / 类型 / 主键 / 分区布局与 `dataset_contracts` 契约逐项一致，主键组合零重复 | 同表两种读法、重复行静默进入回测 |
+| D2 | 语义 | 单位、精度、空值上限、哨兵、开闭区间、PIT 可见日、更新频率已显式声明且可机检 | 量级错 1000 倍、NULL 被当 0、前视 |
+| D3 | 值域与合法区间 | OHLC 包络、非负、涨跌停带、单日涨跌幅、成交额量级均在制度与历史包络内 | 坏值直接进因子 |
+| D4 | 跨表一致性 | 名录 / 行情 / 日历 / 事件 / 复权 / 涨跌停互证，差集可解释 | 同一事实两张表不同值 |
+| D5 | 时效与覆盖 | 日历内应有 bar 缺失为 0，`max_date` 滞后不超该数据集分档阈值 | 回测末尾静默截断 |
+| D6 | 元数据 | manifest / ledger / 写入方登记 / 权威路径 / 哈希五项齐全且与磁盘一致 | 不知道谁写的、改了没留痕 |
+| D7 | 历史一致性 | 复权链自洽、除权事件齐、财务重述与口径跳变已分段标注 | 跨年不可比、结论不可复现 |
+| D8 | 外部变更与源端漂移 | 源端字段口径 / 空值语义 / 交易规则变更已被探针捕捉并登记 | 规则一变，旧判据全部失效 |
+| D9 | 判据自检 | 审计判据本身满足对齐存在性过滤、事件公式复算、反例自测（DG-36），且与相邻检查无口径错位 | 误报淹没真问题、真问题被误报掩盖 |
+| D10 | 准入与登记完整性 | 新表上线同时满足 DG-40 三条件；号段 / 代码族 / 豁免均已登记 | 「没审到的项」系统性存在 |
+
+### 检查项登记表（DP 系列）
+
+| 编号 | 维度 | 检查内容 | 判定标准 | 落点 | 级别 | 频率 |
+|---|---|---|---|---|---|---|
+| DP-01 | D1 | 契约列集 / 类型 | 与 `dataset_contracts` 逐列一致，缺列 / 多列 = 0 | `python -m src.data.quality check` | error | 每交易日 |
+| DP-02 | D1 | 主键组合唯一 | 重复主键行 = 0 | `l0-health` A14 | error | 每交易日 |
+| DP-03 | D1 | 分区 / 分片布局 | 分区清单条数 = 磁盘分片数 | `manifest` 步骤（`tools/daily_update.py:410`）+ `tools/build_partition_manifest.py` | error | 每交易日 |
+| DP-04 | D1 | 新表契约登记 | `semantic_inventory()['without_contract']` 为空 | `tools/check_dataset_admission.py` | error | 上线时 |
+| DP-05 | D1 | 号段 / 代码族登记 | 未登记前缀数 = 0，`unknown_board` 单独计数 | `l0-health` A10 | error | 每交易日 |
+| DP-06 | D2 | 语义声明完整性 | 47 表 `undeclared` = 0，`unit_unknown` 为空 | `src/data/dataset_contracts.py:1384 semantic_inventory()` | error | 上线时 / 每周 |
+| DP-07 | D2 | 列空值率上限 | 实测空值率 ≤ 契约 `max_null_ratio`（可按年分段） | `l0-health` A13 | error | 每交易日 |
+| DP-08 | D2 | 单位量级 | `amount/(close×volume)` 中位数 ≈100（元 / 手），量级漂移 ×10 / ×0.1 即报 | `src/data/dataset_contracts.py:1411 validate_semantics_incremental` | warning | 每增量 |
+| DP-09 | D2 | 开区间哨兵 | 开区间 `end_date` 只允许 NULL 且命中 `OPEN_END_SENTINEL_WHITELIST` | `l0-health` A9（`src/data/interval_semantics.py`） | error | 每交易日 |
+| DP-10 | D2 | PIT 可见日 | 财务 / 事件只按 `ann_date` 可见；`end_date` 不得当可见日 | `l0-health` A6 + A9 | error | 每交易日 |
+| DP-11 | D3 | OHLC 包络与非负 | `low ≤ min(open,close) ≤ max(open,close) ≤ high`，价格 > 0 | `l0-health` A3 + `check` | error | 每交易日 |
+| DP-12 | D3 | 涨跌停带 | `close == round(pre_close×(1±pct), 2)`，违规 = 0 | `limit-check` + `l0-health` A5 | error | 每交易日 |
+| DP-13 | D3 | 单日 ±50% 跳空 | 命中项全部归因，`unexplained` ≤ 已知 1 条（000556） | `jump-scan`（A3 附带） | info | 每交易日 |
+| DP-14 | D3 | 成交额 / 成交量量级 | 命中 `amount_dimension` / `vwap_out_of_range` 的行只在豁免台账内 | `check` + `meta/anomalies/quality_exemptions.csv` | warning | 每交易日 |
+| DP-15 | D3 | qfq 价链恒等 | `close×adj_factor` 链超容差行数有登记，不新增 | `factor-check`（`qfq_chain`，`QFQ_CHAIN_REL_TOL=1e-6`） | info | 每交易日 |
+| DP-16 | D4 | 名录-行情匹配 | 退市名单 340/340 能在行情中匹配到 | `l0-health` A7 | error | 每交易日 |
+| DP-17 | D4 | 交易日历交叉 | 行情自建日历 vs 主要指数交易日差集可解释 | `l0-health` A2 | warning | 每交易日 |
+| DP-18 | D4 | 因子变化日 ⊆ 公司行为日 | 未匹配行全部登记（当前 1,183，其中 976 已登记） | `l0-health` A11 | info | 每交易日 |
+| DP-19 | D4 | 日频表日期覆盖无洞 | 未解释日期洞 = 0（解释落 `date_coverage_explanations.json`） | `l0-health` A12 | error | 每交易日 |
+| DP-20 | D4 | 跨表同日同码一致性 | 估值 / 因子 / 分层 / 涨跌停同日同码差集可解释 | `l0-health` 综合（A4 / A5 / A12） | warning | 每交易日 |
+| DP-21 | D5 | 覆盖缺口 | 非停牌缺 bar = 0（源端缺口须在 `unserved_sources.json` 登记） | `l0-health` A1 | warning | 每交易日 |
+| DP-22 | D5 | 时效滞后 | `today - max_date` ≤ `LAG_TIERS` 分档（日 5 / 周 10 / 月 35 / 季 200） | `freshness --summary` + `dataset_health_check.py` | warning / critical | 每交易日 |
+| DP-23 | D5 | 数据截止日一致 | `data_version.as_of`、快照文档、体检报告三者同日 | `dataset_health_check.py` + `docs/数据快照_auto.md` | warning | 每交易日 |
+| DP-24 | D6 | manifest 对账 | 行数 / 字节 / sha256 预期差集 = 0 | `manifest`（`daily_update.py:410`） | error | 每交易日 |
+| DP-25 | D6 | ledger 登记一致 | 47/47 `rows` / `max_date` / `sha256` 与磁盘全等 | `dataset_health_check.py`（`registration_summary`） | error | 每交易日 |
+| DP-26 | D6 | 写入方登记 | 「未登记写数据脚本」为空，裸写 delta ≤ 0 | `dataset_health_check.py` 治理项 | error | 每交易日 |
+| DP-27 | D6 | 权威路径登记 | 每个正式路径在清单内有语义 / 消费者 / 被取代项 | `docs/数据权威路径清单.md`（人工比对） | error | 上线时 |
+| DP-28 | D6 | 运行时字段不计入 SHA 等价 | 改数后按业务键 join 逐值对拍，既有非空改动 = 0 | DG-34 + DG-20（修数时人工触发） | error | 修数时 |
+| DP-29 | D7 | 复权 / 估值口径分段 | 2015–2017 PB 补丁、2018 后主表按 `calc_version` / `equity_basis` 分段，不混用 | 语义契约 + 主文档 §5 / §6.2 | info | 读用时 |
+| DP-30 | D7 | 财务重述与版本 | 以 `ann_date` 对齐；无版本表时输出带 `pit_lag_unknown` 标记 | `l0-health` A6 | info | 每周 |
+| DP-31 | D7 | 历史缺口登记 | 缺口已分类 / 封存于主文档 §6.8，不补值不猜值 | 主文档 §6.8 + DG-38 | 人工 | 每月 |
+| DP-32 | D7 | 口径跳变登记 | 每次口径变更（如 2026-07-06 ST 放宽）有变更条目与生效日 | 待建（口径变更登记表） | error | 变更时 |
+| DP-33 | D8 | 源端分布漂移 | 非空率环比降 > 5pp / 零值占比升 > 10pp / 量级 ×10 即报 | `tools/source_drift_probe.py`（基线 6/8，缺 `index_daily`、`lof_daily`） | warning | 每月 |
+| DP-34 | D8 | 源端恢复探测 | `unserved_sources.json` 登记项按周复探，恢复即销号 | `src/data/quality/source_recovery.py`（日更 `freshness` 收尾调用，`--probe --apply`）+ `unserved_sources.json` | info | 每周 |
+| DP-35 | D8 | 外部规则变更 | 交易所 / 源端规则调整（ST 幅度、停牌空值语义、接口下线）有登记与影响面 | 待建（外部变更登记表） | error | 变更时 |
+| DP-36 | D9 | 判据自检 | 对齐先做存在性过滤；幅度按事件公式复算误差 ≤ 1e-12；判据带反例自测 | DG-36 + `tests/test_semantic_contracts.py` | error | 写判据时 |
+| DP-37 | D9 | 相邻检查口径不重叠 | A5（涨跌停价 vs 收盘）与 `limit-check`（涨跌停价自身契约）分工不串味、结论一致 | `l0-health` 各项 `criteria` 字段（定期人工比对**待建**） | info | 每季度 |
+| DP-38 | D10 | 入库准入三条件 | 语义已声明 + 已登记维度检查 + 至少一条不变量，缺一即 error | `tools/check_dataset_admission.py` | error | 上线时 |
+
+统计：38 项，已落地 35 项，待建 3 项（DP-32 口径变更登记、DP-35 外部规则变更、DP-37 定期比对）。
+
+### 已发生问题 → 维度映射（证据列）
+
+| 已发生问题 | 维度 | 检查项 | 发现于 | 现由谁挡住 |
+|---|---|---|---|---|
+| 302 号段未登记 | D1 | DP-05 | `l0-health` A10 首跑 | A10（未登记前缀 = 0） |
+| `pb` 2015–2017 全空 | D2 | DP-07 | 估值审计 / A13 | A13 分段上限（≤2017: 100%）+ 主文档 §6.2 |
+| ST 开区间 `end_date` NULL 被判缺 | D2 | DP-09 | A9 首跑误报 | A9 + `OPEN_END_SENTINEL_WHITELIST` |
+| A5 与 `limit-check` 口径错位 | D9 | DP-37 | 体检复核 | A5 只对拍收盘，`limit-check` 管契约自身 |
+| 2026-07-06 ST 幅度放宽 | D8 | DP-35 | 涨跌停核验 | 待建变更登记（当前仅文档留痕） |
+| `stock_dividend` 46 组主键重复 | D1 | DP-02 | A14 首跑 | A14（2026-11-30 修至 0） |
+| `st_intervals` 25 组同起点双记录 | D1 | DP-02 | A14 首跑 | A14（2026-11-30 修至 0） |
+| 1,183 行因子变动无公司行为 | D4 | DP-18 | A11 首跑 | A11 info + 976 行缺口登记 |
+| 37 个日期洞 | D4 | DP-19 | A12 首跑 | A12（解释登记后 error 0） |
+| 2006-07-13 成交额千元坏值 51 行 | D2 / D3 | DP-08 / DP-14 | `check` 巡检 | `quality_exemptions.csv` 逐行豁免 |
+| 1993 年 6 个周六 bar | D4 | DP-17 | `l0-health` A2 | 主文档 §6.8 封存 + `drop` 判定 |
+| 2025-12-05 停牌日 `volume=amount=0` | D8 | DP-33 | 源端行为变异 | 漂移探针（刚建，基线 6/8） |
+| 信用债接口持续 EMPTY | D8 | DP-34 | 周频 info 日志 | `unserved_sources.json`（`source_recovery` 待建） |
+| 6 列单位 unknown（`futures_continuous` 价格 3、`futures_roll_events` 价格 3） | D2 | DP-06 | 第 4 轮语义声明 + 第 5 轮单位实测 | `unit_unknown` 显式列出；随品种变化无法给单一单位，附 `quote_unit` 映射待人工确认 |
+| `universe_exclusions` 24 组、`st_daily_intervals` 1,930 组重复 | D1 | DP-02 | 第 4 轮主键实测 + 第 5 轮归因 | 判定为多事件/多来源（非写重复），改主键定义、0 删行，已纳入 A14 且 0 重复 |
+| `index_basic.base_point` 全 NULL | D2 | DP-07 | 指数 PB 核验 | 主文档 §6.8 封存（PB 不经点位） |
+| 10 只早期标的缺 1 行 `amount` | D2 | DP-07 | 退市分片回补 | 主文档 §4 不可达清单 |
+| `300646.SZ` 发行价不可达 | D8 | DP-34 | 发行价核对 | 主文档 §4 不可达清单 |
+| 2011 年 `pe` 缺 29.8% | D2 / D7 | DP-07 / DP-10 | 估值审计 | 主文档 §6.1 接受偏差 + `quality_flags` |
+| 财务三表无版本快照 | D7 | DP-30 | 财务 PIT 核查 | A6 degraded + `pit_lag_unknown` |
+
+### DG-40 入库准入清单（强制）
+
+任何新表 / 新数据集 / 新分区上线，必须**同时**满足以下三条；缺任一项即判配置缺陷，按 **error** 报出，不允许「先入库、以后再补审」。
+
+| 条件 | 判定标准 | 机检方式 |
+|---|---|---|
+| ① 语义契约已声明 | 单位、空值上限、哨兵、主键、频率、PIT 六项全部有值，不得留空声明 | `semantic_inventory()['undeclared']` 不含该 key，且 `unit_unknown` 为空 |
+| ② 已登记到审查维度 | 至少命中 D1（契约列 / 主键）、D2（空值上限 + 单位）、D6（manifest + ledger）三条落点 | 本矩阵 DP 表中三处均有该 key 的判据；`SEMANTIC_RULES[key]` 存在 |
+| ③ 至少一条不变量覆盖 | 主键唯一（DP-02）或空值率（DP-07）或该表专项判据，首次全量跑出违规 = 0 | `l0-health` A13 / A14 在该 key 上为 pass，或专项判据报告附证据 |
+
+- 判定命令（当前可执行，2026-11-30 实测可用）：`python -c "from src.data.dataset_contracts import semantic_inventory; print(semantic_inventory())"` 检条件①；`python -m src.data.quality l0-health --root data/local_store` 检条件③。
+- 三条件的自动化判定已落地：`python tools/check_dataset_admission.py --root data/local_store`（默认只报告；`--strict` 缺项即非零退出），日更非致命步骤 `dataset_admission` 在 `freshness` 之后运行。
+- 违反后果：`write_dataset()` 前置于上线流程；已发现缺项必须当轮补齐，不得以「后续迭代」为由放行。
+
+### DG-41 当前覆盖率（2026-11-30 契约 / 体检口径）
+
+| 维度 | 已覆盖（表数 / 47） | 未覆盖 / 不适用 | 依据 |
+|---|---|---|---|
+| D1 结构 | 47 | 主键未定 2（`universe_exclusions`、`st_daily_intervals`） | 契约列 47/47；A14 主键 45/47 |
+| D2 语义 | 47 | 单位未决 5 表 9 列 | `semantic_inventory()` 声明 47/47 |
+| D3 值域 | 10 | 37 不适用（非价格类无 OHLC / 涨跌停判据） | A3 / A5 / `limit-check` / `jump-scan` 只覆盖行情族 |
+| D4 跨表一致性 | 18 | 29 未纳入语义不变量 | A11 / A12 / A14 覆盖的语义表 |
+| D5 时效与覆盖 | 47 | 0 | `LAG_TIERS` 全表分档 + A1 / A12 |
+| D6 元数据 | 47 | 0 | manifest / ledger 47/47 |
+| D7 历史一致性 | 8 | 39 不适用 | 复权 / 财务 / 估值 / 分红专项 |
+| D8 外部变更 | 0 | 47（按接口不按表） | `source_drift_probe.py` 覆盖 8 接口、基线 6/8 |
+| D9 判据自检 | — | 元层面（不可按表计） | DG-36 + 单测 |
+| D10 准入 | 47 | 0（自动化脚本待建） | 契约登记 47/47 |
+
+缺口最大的两项：**D8 外部变更（0 表结构化、探针仅 6/8）**、**D7 历史一致性（仅 8/47 有专项判据）**。

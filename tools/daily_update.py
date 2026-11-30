@@ -410,6 +410,8 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
+    # 2026-11-30：入库准入检查（DP-04 / DP-38），默认只报告、缺项不阻断当日门禁。
+    ('dataset_admission', '数据入库准入检查（非致命，只报告）', False),
     # 2026-11-30：数据资产报告的事实部分改为自动快照，按交易日刷新一次即可；
     # 只读 data/、只写 docs/，失败只记 warning、不改退出码。
     ('data_snapshot', '数据资产快照（docs 机读表，每交易日一次）', False),
@@ -1681,6 +1683,19 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
     line = (proc.stdout or '').strip().splitlines()
     summary = line[-1] if line else '无输出'
     return proc.returncode == 0, f'{summary} | {_run_source_recovery(root)}'
+
+
+def _run_dataset_admission(root: Path) -> tuple[bool, str]:
+    """数据入库准入检查（非致命）：默认 report 模式，缺项只记录、不改退出码。"""
+    cmd = [sys.executable, _tool('check_dataset_admission.py'), '--root', str(root)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=600)
+    except Exception as exc:  # noqa: BLE001 - 准入检查失败不能反噬日更
+        return False, f'准入检查跳过（{type(exc).__name__}）'
+    lines = [line for line in (proc.stdout or '').strip().splitlines() if line]
+    summary = lines[0] if lines else '无输出'
+    return proc.returncode in (0, 1), f'{summary}（rc={proc.returncode}）'
 
 
 def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
@@ -3266,6 +3281,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
+        'dataset_admission': lambda: _run_dataset_admission(plan.root),
         'data_snapshot': lambda: _step_data_snapshot(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
