@@ -826,6 +826,24 @@ def _close_snapshot_rows(rows: list[dict[str, Any]], code: str, snap_day: date,
     return closed, dropped
 
 
+def _close_open_intervals(frame: pl.DataFrame,
+                          closure: pl.DataFrame) -> tuple[pl.DataFrame, int]:
+    """按 ``closure_evidence`` 闭合仍未结束的区间，兼容 NULL 与 9999-12-31。"""
+    if not closure.height or not frame.height:
+        return frame, 0
+    mapping = {row['ts_code']: row['close_date'] for row in closure.to_dicts()}
+    rows = frame.to_dicts()
+    fixed = 0
+    for row in rows:
+        close_day = mapping.get(row['ts_code'])
+        if (row['end_date'] is None or row['end_date'] >= OPEN_END_SENTINEL) \
+                and close_day and close_day > row['start_date']:
+            row['end_date'] = close_day - timedelta(days=1)
+            row['precision'] = PRECISION_INFERRED
+            fixed += 1
+    return pl.DataFrame(rows, schema=frame.schema), fixed
+
+
 def _merge_snapshot(interval_frame: pl.DataFrame, coverage_frame: pl.DataFrame,
                     snapshot: pl.DataFrame, snap_day: date,
                     today: date) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Any]]:
@@ -1418,27 +1436,21 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
     interval_frame = pl.DataFrame(intervals, schema=_INTERVAL_SCHEMA)
     coverage_frame = pl.DataFrame(coverage, schema=_COVERAGE_SCHEMA)
 
-    # 开区间闭合：用个股全量公告找到的摘帽/更名证据
-    closure = _load_frame(rdir / 'closure_evidence.parquet', _CLOSURE_SCHEMA)
-    closure_fixed = 0
-    if closure.height:
-        mapping = {row['ts_code']: row['close_date'] for row in closure.to_dicts()}
-        rows = interval_frame.to_dicts()
-        for row in rows:
-            close_day = mapping.get(row['ts_code'])
-            if row['end_date'] is None and close_day and close_day > row['start_date']:
-                row['end_date'] = close_day - timedelta(days=1)
-                row['precision'] = PRECISION_INFERRED
-                closure_fixed += 1
-        interval_frame = pl.DataFrame(rows, schema=_INTERVAL_SCHEMA)
-
     # 合并名称登记册补充覆盖（src.data.st_name_history）：只补原表没有的标的
     supp_intervals, supp_coverage = _load_supplement(root)
     if supp_coverage.height:
         coverage_frame = pl.concat([coverage_frame, supp_coverage], how='vertical_relaxed') \
             .unique(subset=['ts_code'], keep='first')
     if supp_intervals.height:
-        interval_frame = pl.concat([interval_frame, supp_intervals], how='vertical_relaxed')
+        # supplement 可能带额外列（如 is_open_ended），用 diagonal_relaxed 按列名
+        # 对齐；vertical_relaxed 在 Polars 2.x 对列数不同的帧会报 schema lengths differ。
+        interval_frame = pl.concat([interval_frame, supp_intervals], how='diagonal_relaxed')
+
+    # 先闭合历史开区间，再合并快照：否则旧的开区间会“覆盖”今天，使快照不再补
+    # 当日锚点（600745.SH 的 2026 *ST 段曾因此丢失）。reviewed_conflicts 之后还会
+    # 再闭合一次，处理人工裁定层补回的开区间。
+    closure = _load_frame(rdir / 'closure_evidence.parquet', _CLOSURE_SCHEMA)
+    interval_frame, closure_fixed = _close_open_intervals(interval_frame, closure)
 
     # 合并快照：当日真值锚点，防止公告缺失导致历史/当前状态错判。
     # 必须按快照日期升序逐日合并：某一天的状态只能由不晚于该日的快照决定，
@@ -1461,6 +1473,11 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
     ).sort(['ts_code', 'start_date'])
     # 人工裁定覆盖层必须在汇总之后套用：只补冲突段，不动源端已产出的区间值
     frame = apply_reviewed_conflicts(frame, root)
+
+    # 开区间闭合：reviewed_conflicts 可能补回开区间，收口后再闭合一次。
+    # 兼容 NULL 与 9999-12-31 两种未结束写法。
+    frame, extra_fixed = _close_open_intervals(frame, closure)
+    closure_fixed += extra_fixed
     coverage_frame = coverage_frame.unique(subset=['ts_code'], keep='last') \
         .sort('ts_code')
     # 裁定补回的早期 ST 段若早于沪市/北交所可信起点，把 coverage 下延到上市证据，
