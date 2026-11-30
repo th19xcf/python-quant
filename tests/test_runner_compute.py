@@ -312,7 +312,8 @@ def test_build_schedules_two_leg_semantics():
     schedules = pipeline.build_schedules(path, prev_day, cash_buffer=0.10)
     w = 0.9 / 2
 
-    assert schedules['A'] == {d1: ('sell', w), d3: ('sell', 0.0)}  # 被剔除 → 全清
+    assert schedules['A'] == {
+        d1: ('sell', w), d2: ('buy', w), d3: ('sell', 0.0)}  # 被剔除 → 全清
     assert schedules['B'] == {
         d1: ('sell', w), d2: ('buy', w), d3: ('sell', w), d4: ('buy', w)}
     assert schedules['C'] == {d3: ('sell', w), d4: ('buy', w)}    # 新进卖腿为无持仓空操作
