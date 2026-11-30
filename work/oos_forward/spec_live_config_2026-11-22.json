@@ -26,6 +26,11 @@
       "source": "docs/实盘配置_2026-11-22.md §5"
     },
     {
+      "item": "信号状态（PB 60 月分位）",
+      "value": "weak_evidence / unverified；按待验证降权执行，仓位系数减半（满仓 0.5、半仓 0.25），其他信号权重不变",
+      "source": "docs/evidence/PB60分位_2026-11-30/verdict.md"
+    },
+    {
       "item": "基准",
       "value": "510300.SH 同窗口买入持有（仅作对照列，不参与决策）",
       "source": "work/成本16.5bp重跑_2026-11-22/"

@@ -60,6 +60,10 @@ def test_live_dividend_rule_cost_and_start():
     round_trip = (cost['commission_rate'] * 1e4 + cost['slippage_bps']) * 2
     assert round_trip == pytest.approx(16.5)
     assert rule['period']['start'] == '2017-01-01'
+    # 信号未独立验证：标记 weak_evidence/unverified，仓位系数按原值减半。
+    assert 'weak_evidence' in rule['description']
+    assert 'unverified' in rule['description']
+    assert [level['position'] for level in rule['levels']] == [0.5, 0.25]
 
 
 def test_unknown_field_rejected():
