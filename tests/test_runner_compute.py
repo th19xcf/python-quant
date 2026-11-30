@@ -296,3 +296,141 @@ def test_context_caches_factor_valuation_and_arrays(tmp_path, monkeypatch):
     assert ctx.trading_days() is ctx.trading_days()
     assert ctx.amount_arrays() is ctx.amount_arrays()
     assert compute.load_trading_days() == [d1]
+
+
+# ---------------------------------------------------------------------------
+# 两腿信号语义 / 行业映射 / pooled_cash 默认值（TODO-0012/0013/0014）
+# ---------------------------------------------------------------------------
+def test_build_schedules_two_leg_semantics():
+    """卖腿只把保留成分减到目标权重，被剔除成分才 target_weight=0 全清。"""
+    from src.backtest.runner import pipeline
+
+    d1, d2, d3, d4 = (date(2023, 1, 3), date(2023, 1, 31),
+                      date(2023, 2, 27), date(2023, 2, 28))
+    path = {d2: ['A', 'B'], d4: ['B', 'C']}
+    prev_day = {d2: d1, d4: d3}
+    schedules = pipeline.build_schedules(path, prev_day, cash_buffer=0.10)
+    w = 0.9 / 2
+
+    assert schedules['A'] == {d1: ('sell', w), d3: ('sell', 0.0)}  # 被剔除 → 全清
+    assert schedules['B'] == {
+        d1: ('sell', w), d2: ('buy', w), d3: ('sell', w), d4: ('buy', w)}
+    assert schedules['C'] == {d3: ('sell', w), d4: ('buy', w)}    # 新进卖腿为无持仓空操作
+
+
+def _write_industry_pit(tmp_path):
+    path = tmp_path / 'industry_pit_sw.parquet'
+    pl.DataFrame(
+        [
+            ('A', '银行', date(2020, 1, 1), None),
+            ('B', '电子', date(2021, 6, 1), None),
+            ('C', '化工', date(2023, 1, 1), None),
+        ],
+        schema={'ts_code': pl.Utf8, 'industry_l1_name': pl.Utf8,
+                'in_date': pl.Date, 'out_date': pl.Date},
+        orient='row',
+    ).write_parquet(path)
+    return path
+
+
+def test_load_industry_map_uses_asof_intervals(tmp_path, monkeypatch):
+    """行业映射只取 as_of 当时有效的 PIT 区间，不把未来行业回填历史。"""
+    monkeypatch.setattr(compute, 'INDUSTRY_PIT', _write_industry_pit(tmp_path))
+    assert compute.load_industry_map(['A', 'B', 'C'], '2021-12-31') == {
+        'A': '银行', 'B': '电子'}                      # C 尚未进入区间
+    assert compute.load_industry_map(['A', 'B', 'C'], date(2023, 6, 1)) == {
+        'A': '银行', 'B': '电子', 'C': '化工'}
+    assert compute.load_industry_map([], '2021-12-31') == {}
+
+
+def test_load_industry_map_missing_table_returns_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(compute, 'INDUSTRY_PIT', tmp_path / 'missing.parquet')
+    assert compute.load_industry_map(['A'], '2021-12-31') == {}
+
+
+def test_industry_rules_require_full_industry_map():
+    """装配了行业类风控却不给行业标签时必须显式报错，不能静默空跑。"""
+    from src.backtest.runner import pipeline
+    from src.risk import MaxIndustryWeight, NoSuspendedTrade, RiskEngine
+
+    pipeline._assert_industry_rules_ready(
+        RiskEngine([NoSuspendedTrade()]), {}, ['A'])     # 规则不依赖行业 → 放行
+    industry_engine = RiskEngine([MaxIndustryWeight(0.30)])
+    with pytest.raises(RuntimeError, match='行业映射'):
+        pipeline._assert_industry_rules_ready(industry_engine, {}, ['A'])
+    with pytest.raises(RuntimeError, match='未覆盖'):
+        pipeline._assert_industry_rules_ready(industry_engine, {'A': '银行'}, ['A', 'B'])
+    pipeline._assert_industry_rules_ready(industry_engine, {'A': '银行'}, ['A'])
+
+
+class _StubEngine:
+    """只记录 run_backtest 入参，验证 pipeline 到引擎的接线。"""
+
+    def __init__(self, data):
+        self.data = data
+        self.calls = None
+
+    def set_strategies(self, strategies):
+        self.strategies = strategies
+
+    def set_cost_model(self, cost_model):
+        self.cost_model = cost_model
+
+    def run_backtest(self, **kwargs):
+        self.calls = kwargs
+        return {'trades': [], 'equity_curve': []}
+
+
+def test_run_engine_passes_industry_map_and_pooled_cash(monkeypatch):
+    from src.backtest.runner import pipeline
+
+    captured = {}
+
+    class _Recording(_StubEngine):
+        def run_backtest(self, **kwargs):
+            captured.update(kwargs)
+            return super().run_backtest(**kwargs)
+
+    module_engine = _Recording
+    monkeypatch.setattr(pipeline, 'PortfolioBacktestEngine', module_engine)
+    monkeypatch.setattr(pipeline, 'limit_table_enabled', lambda: False)
+    spec = {
+        '_resolved': {
+            'portfolio': {'initial_capital': 100000.0, 'lot_size': 100,
+                          'pooled_cash': True, 'cash_annual_rate': 0.0},
+            'cost': {'slippage_bps': 10.0, 'impact_coef': 0.0,
+                     'commission_rate': 0.00025, 'min_commission': 5.0,
+                     'stamp_tax_basis': 'historical'},
+        },
+    }
+    schedules = {'A': {date(2023, 1, 5): ('buy', 0.5)}}
+    pipeline.run_engine({'A': object()}, schedules, spec, {}, {},
+                        {'A': '银行'})
+
+    assert captured['industry_map'] == {'A': '银行'}
+    assert captured['pooled_cash'] is True
+
+
+def test_spec_pooled_cash_default_matches_engine():
+    """spec 缺省值必须与引擎默认一致（False），不再一真一假。"""
+    from src.backtest.runner.spec import validate_spec
+
+    def _spec(portfolio):
+        return {
+            'spec_version': 'backtest_spec/v1',
+            'name': 't',
+            'period': {'warmup_start': '2023-01-01', 'start': '2023-01-03',
+                       'end': '2023-01-31'},
+            'universe': {'mode': 'explicit', 'codes': ['600000.SH']},
+            'factor': None,
+            'exclusions': [],
+            'rebalance': {'frequency': 'monthly', 'first_date': '2023-01-03'},
+            'portfolio': portfolio,
+            'cost': {'slippage_bps': 10, 'stamp_tax_basis': 'historical'},
+            'random_seed': None,
+        }
+
+    base = {'initial_capital': 100000, 'lot_size': 100}
+    assert validate_spec(_spec(base))['_resolved']['portfolio']['pooled_cash'] is False
+    assert validate_spec(_spec({**base, 'pooled_cash': True}))[
+        '_resolved']['portfolio']['pooled_cash'] is True

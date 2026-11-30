@@ -188,7 +188,21 @@ def build_path(ctx: compute.Context, spec: Dict[str, Any],  # noqa: C901 - 待�
 
 def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
                     cash_buffer: float) -> Dict[str, Dict[date, Tuple[str, float]]]:
-    """把成分路径转成两腿信号表：前一日收盘卖、调仓日收盘买（引擎次日开盘撮合）。"""
+    """把成分路径转成两腿信号表：前一日收盘卖、调仓日收盘买（引擎次日开盘撮合）。
+
+    语义已定案（2026-11-30，不在运行期再分支）：
+
+    - **调仓日买腿**：当日全部成分按 ``weight=(1-cash_buffer)/N`` 下
+      ``target_weight`` 买单，把不足目标权重的部分补到目标；
+    - **前一日卖腿**：同一批成分按同一 ``weight`` 下 ``target_weight`` 卖单，
+      只把**超出**新目标权重的部分减到目标（缩量，不是全清）；新进成分当日
+      无持仓，这笔卖单是空操作；
+    - **被剔除成分**才在卖腿日给 ``target_weight=0`` 全清。
+
+    卖腿比买腿早一个交易日，目的是让卖出现金在买入腿执行前入账；保留成分
+    因此可能短暂低于目标权重，由次日买腿补回。需要「调仓日一次性换仓」
+    的调用方应自行改信号，不在本函数加开关。
+    """
     schedules: Dict[str, Dict[date, Tuple[str, float]]] = {}
     prev: Set[str] = set()
     for day in sorted(path):
@@ -214,9 +228,30 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
 # 引擎调用
 # ---------------------------------------------------------------------------
 
+def _assert_industry_rules_ready(risk_engine: Any, industry_map: Dict[str, str],
+                                 codes: List[str]) -> None:
+    """行业类风控已装配时，行业映射必须覆盖全部待撮合标的。
+
+    规则在 ``order.industry`` 为空时会静默放行（视为无行业约束），这会让
+    「装了行业风控但拿不到标签」变成空跑。这里改为显式报错，把接线缺口
+    暴露在回测开始前，而不是产出看似正常的结果。
+    """
+    rules = list(getattr(risk_engine, 'rules', []) or [])
+    needs = [getattr(rule, 'name', type(rule).__name__) for rule in rules
+             if getattr(rule, 'requires_industry', False)]
+    if not needs:
+        return
+    missing = sorted(code for code in codes if not industry_map.get(code))
+    if not industry_map or missing:
+        raise RuntimeError(
+            f'行业类风控规则已装配（{needs}），但行业映射为空或未覆盖 {len(missing)} 只'
+            f'（{missing[:10]}）；拒绝静默按空行业放行，请先补齐行业映射')
+
+
 def run_engine(data: Dict[str, pl.DataFrame],
                schedules: Dict[str, Dict[date, Any]],
-               spec: Dict[str, Any], dividends: Any, st_status: Any
+               spec: Dict[str, Any], dividends: Any, st_status: Any,
+               industry_map: Dict[str, str] | None = None
                ) -> Tuple[Dict[str, Any], int, float]:
     used = {code: data[code] for code in schedules if code in data}
     strategies: Dict[str, BaseStrategy] = {
@@ -239,11 +274,13 @@ def run_engine(data: Dict[str, pl.DataFrame],
     engine.risk_gate_policy = 'adv_gate'
     engine.set_strategies(strategies)
     engine.set_cost_model(SpecCostModel(spec['_resolved']['cost']))
+    resolved_industry = dict(industry_map or {})
+    _assert_industry_rules_ready(engine.risk_engine, resolved_industry, list(used))
     t0 = time.perf_counter()
     result = engine.run_backtest(
         initial_capital=portfolio['initial_capital'],
         lot_size=portfolio['lot_size'],
-        industry_map={},
+        industry_map=resolved_industry,
         st_status=st_status,
         dividends=dividends,
         pooled_cash=portfolio['pooled_cash'],
@@ -265,6 +302,17 @@ def to_date(value: Any) -> date | None:
 
 def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
                         path_sizes: List[int]) -> Dict[str, Any]:
+    """runner 口径指标——**对外报告与 run 记录的唯一口径**。
+
+    区间裁剪到 ``period.start~end``，年化与最大回撤直接调用
+    ``PerformanceAnalyzer`` 模块级唯一实现（365.25 日历天），单位小数；
+    内核 ``result['performance']`` 是全样本内部诊断（百分数），不得对外引用。
+    """
+    from src.backtest.performance.performance_analyzer import (
+        annualized_return,
+        max_drawdown_curve,
+    )
+
     period = spec['_resolved']['period']
     a = date.fromisoformat(period['start'])
     b = date.fromisoformat(period['end'])
@@ -276,14 +324,9 @@ def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
     start_day, start_eq = curve[0]
     end_day, end_eq = curve[-1]
     years = (end_day - start_day).days / 365.25
-    annual = (end_eq / start_eq) ** (1.0 / years) - 1.0 if years > 0 else 0.0
+    annual = annualized_return(start_eq, end_eq, (end_day - start_day).days)
 
-    peak, max_dd, dd_day = start_eq, 0.0, start_day
-    for day, eq in curve:
-        peak = max(peak, eq)
-        dd = eq / peak - 1.0
-        if dd < max_dd:
-            max_dd, dd_day = dd, day
+    max_dd, dd_day = max_drawdown_curve(curve)
 
     trades = [t for t in (result.get('trades') or [])
               if (d := to_date(t.get('date'))) is not None and a <= d <= b]
@@ -305,7 +348,7 @@ def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
         'final_equity': round(end_eq, 2),
         'annual': round(annual, 6),
         'max_drawdown': round(max_dd, 6),
-        'max_dd_date': dd_day.isoformat(),
+        'max_dd_date': (dd_day or start_day).isoformat(),
         'trades': len(trades),
         'buy_notional': round(buy, 2),
         'sell_notional': round(sell, 2),
@@ -373,14 +416,17 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     schedules = build_schedules(path, prev_day,
                                 resolved['portfolio']['cash_buffer'])
     dividends = load_local_dividends(list(data), None, None)
+    # 行业映射按回测起点可见的申万 PIT 区间取值（不做前视）；当前装配的
+    # 风控规则不依赖行业，映射只影响「行业类规则一旦装配」时的可用性。
+    industry_map = compute.load_industry_map(list(data), period['start'])
     if reporter is not None:
         from .progress import progress_scope
         with progress_scope(reporter):
             result, _used, engine_seconds = run_engine(
-                data, schedules, spec, dividends, st_status)
+                data, schedules, spec, dividends, st_status, industry_map)
     else:
         result, _used, engine_seconds = run_engine(
-            data, schedules, spec, dividends, st_status)
+            data, schedules, spec, dividends, st_status, industry_map)
 
     curve = [(d.isoformat(), float(e)) for d, e in
              ((to_date(r['date']), r['equity']) for r in result['equity_curve'])
@@ -394,6 +440,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'metrics': metrics,
         'timing': timing,
         'nav': curve,
+        # 逐笔成交：供「引擎可复现」哈希与手算对账直接消费，不额外落盘
+        'trades': result.get('trades') or [],
         # 记录层：成交日收盘持仓快照，供 records 落 positions.parquet
         'position_snapshots': result.get('position_snapshots') or [],
         'skipped': skipped,

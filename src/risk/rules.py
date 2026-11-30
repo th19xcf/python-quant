@@ -364,6 +364,9 @@ class Rule(ABC):
     """风控规则基类。子类实现 check(order, portfolio) -> RuleResult"""
 
     name: str = 'generic_rule'
+    #: 是否依赖 ``order.industry`` 标签；装配层据此校验行业映射是否接线，
+    #: 避免「装了行业规则但 industry_map 为空」时静默按空行业放行。
+    requires_industry: bool = False
 
     @abstractmethod
     def check(self, order: Order, portfolio: Portfolio) -> RuleResult: ...
@@ -406,6 +409,7 @@ class MaxIndustryWeight(Rule):
     """行业集中度上限（默认见 ``DEFAULT_RISK_LIMITS['max_industry_weight']``）。buy 时审查。"""
 
     name = 'max_industry_weight'
+    requires_industry = True
 
     def __init__(self, limit: float | None = None):
         self.limit = (DEFAULT_RISK_LIMITS['max_industry_weight']
@@ -514,6 +518,7 @@ class MaxIndustryHHI(Rule):
     """
 
     name = 'max_industry_hhi'
+    requires_industry = True
 
     def __init__(self, limit: float | None = None):
         self.limit = (DEFAULT_RISK_LIMITS['max_industry_hhi']

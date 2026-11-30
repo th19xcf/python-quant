@@ -68,13 +68,19 @@ def test_annual_return_uses_calendar_span():
     """一年翻倍应按日历跨度折算为 100%，而非按 bar 数复利。"""
     from datetime import date
 
+    from src.backtest.performance.performance_analyzer import CALENDAR_DAYS_PER_YEAR
+
     analyzer = PerformanceAnalyzer()
     curve = [
         {'date': date(2024, 1, 1), 'equity': 100.0},
         {'date': date(2024, 12, 31), 'equity': 200.0},
     ]
     result = analyzer.analyze(curve, [])
-    assert abs(result['annual_return'] - 100.0) < 1e-6
+    days = (date(2024, 12, 31) - date(2024, 1, 1)).days
+    expected = (2 ** (CALENDAR_DAYS_PER_YEAR / days) - 1) * 100
+    assert abs(result['annual_return'] - expected) < 1e-6
+    assert result['scope'] == 'full_sample'
+    assert result['units'] == 'percent'
 
 
 def test_annual_return_falls_back_when_dates_missing():

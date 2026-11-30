@@ -6,7 +6,7 @@
 
 from collections import defaultdict, deque
 from datetime import date, datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List
 
 import numpy as np
 
@@ -27,10 +27,55 @@ _FREQUENCY_ALIASES = {
     '月': 'monthly', '月线': 'monthly', 'm': 'monthly', '1m': 'monthly',
 }
 
+# 年化收益的唯一折算基数：日历天数 / 365.25。runner 口径与内核口径共用，
+# 避免 365 与 365.25 两个基数在两条链路里各算一遍。
+CALENDAR_DAYS_PER_YEAR = 365.25
+
+
+def annualized_return(start_equity: float, end_equity: float, days: int) -> float:
+    """按日历天数折算的年化收益（小数口径）。
+
+    这是年化收益的**唯一实现**：内核 ``analyze`` 与 runner
+    ``pipeline.performance_metrics`` 都调用它，只是传入的区间不同。
+    净值非正或天数非正时返回 0。
+    """
+    if start_equity <= 0 or end_equity <= 0 or days <= 0:
+        return 0.0
+    return pow(end_equity / start_equity, CALENDAR_DAYS_PER_YEAR / days) - 1.0
+
+
+def max_drawdown_curve(points: Iterable[tuple[Any, float]]
+                       ) -> tuple[float, Any | None]:
+    """权益曲线最大回撤的**唯一实现**。
+
+    Args:
+        points: ``(日期, 权益)`` 序列；日期仅用于回传谷值所在点。
+    Returns:
+        ``(最大回撤, 谷值日期)``，回撤为 ``<= 0`` 的小数口径；空序列返回 ``(0.0, None)``。
+    """
+    peak: float | None = None
+    worst = 0.0
+    worst_day = None
+    for day, equity in points:
+        equity = float(equity)
+        if peak is None or equity > peak:
+            peak = equity
+        if peak and peak > 0:
+            drawdown = equity / peak - 1.0
+            if drawdown < worst:
+                worst, worst_day = drawdown, day
+    return worst, worst_day
+
 
 class PerformanceAnalyzer:
     """
     绩效分析器类，提供回测绩效指标计算功能
+
+    口径定位（2026-11-30 定案）：``analyze`` 是**全样本内部诊断**口径，
+    区间含预热段、指标以百分数返回；对外报告与 run 记录只认
+    ``pipeline.performance_metrics``（裁剪到 ``period.start~end``、小数口径）。
+    两边的年化与最大回撤公式已收敛到模块级 ``annualized_return`` /
+    ``max_drawdown_curve``，不再各写一套。
     """
 
     def analyze(self, equity_curve: List[Dict[str, Any]], trades: List[Dict[str, Any]],
@@ -62,15 +107,14 @@ class PerformanceAnalyzer:
         total_return = (final_equity - initial_equity) / initial_equity * 100
 
         # 年化收益率：优先按真实日历跨度折算；日期缺失时退回 bar 数口径。
-        # 原实现用 252/bar 数，在停牌、周线或缺失交易日场景会系统性高估年化。
+        # 与 runner 共用 ``annualized_return``，口径统一为 365.25 日历天。
         days = self._calendar_span_days(equity_curve)
-        if initial_equity > 0 and final_equity > 0:
-            if days:
-                annual_return = (pow(final_equity / initial_equity, 365 / days) - 1) * 100
-            else:
-                annual_return = (
-                    pow(final_equity / initial_equity, periods_per_year / len(equities)) - 1
-                ) * 100
+        if days:
+            annual_return = annualized_return(initial_equity, final_equity, days) * 100
+        elif initial_equity > 0 and final_equity > 0:
+            annual_return = (
+                pow(final_equity / initial_equity, periods_per_year / len(equities)) - 1
+            ) * 100
         else:
             annual_return = 0
 
@@ -116,6 +160,9 @@ class PerformanceAnalyzer:
             'frequency': resolved_frequency,
             'annualization_factor': periods_per_year,
             'frequency_fallback': fallback,
+            # 口径可观测性：内核口径=全样本、百分数；对外报告见 runner metrics
+            'scope': 'full_sample',
+            'units': 'percent',
         }
 
     @staticmethod
@@ -182,22 +229,14 @@ class PerformanceAnalyzer:
             equities: 权益序列
 
         Returns:
-            float: 最大回撤（百分比）
+            float: 最大回撤（百分比，正数）
+
+        与 runner 共用 ``max_drawdown_curve``，这里只把小数负数取反成百分数。
         """
         if not equities:
             return 0
-
-        max_drawdown = 0.0
-        peak = equities[0]
-
-        for equity in equities:
-            if equity > peak:
-                peak = equity
-            drawdown = (peak - equity) / peak * 100
-            if drawdown > max_drawdown:
-                max_drawdown = drawdown
-
-        return max_drawdown
+        worst, _ = max_drawdown_curve((None, equity) for equity in equities)
+        return -worst * 100
 
     def calculate_longest_underwater_months(
             self, equity_curve: List[Dict[str, Any]]) -> int:

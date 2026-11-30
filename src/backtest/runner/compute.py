@@ -16,7 +16,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import numpy as np
 import polars as pl
@@ -29,6 +29,7 @@ from src.data.financials.pre2018_backfill import (
 )
 from src.data.managers.data_fetcher import DataFetcher
 from src.utils.config import Config
+from src.utils.dates import as_date
 
 from .errors import SpecError
 
@@ -36,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[3]
 STOCK_QUOTES_GLOB = 'data/local_store/quotes/stock/**/*.parquet'
 VALUATION = ROOT / 'data/local_store/meta/financials/valuation_daily.parquet'
 STOCK_BASIC = ROOT / 'data/local_store/meta/stock_basic.parquet'
+INDUSTRY_PIT = ROOT / 'data/local_store/meta/industry_pit/industry_pit_sw.parquet'
 
 FREQUENCY_MONTHS: Dict[str, Tuple[int, ...]] = {
     'monthly': tuple(range(1, 13)),
@@ -150,6 +152,31 @@ def load_trading_days() -> List[date]:
     """全历史 A 股交易日（估值表 trade_date 即交易日），供上市天数与预热换算。"""
     df = pl.scan_parquet(VALUATION).select('trade_date').unique().collect()
     return sorted(df['trade_date'].to_list())
+
+
+def load_industry_map(codes: Iterable[str], as_of: Any) -> Dict[str, str]:
+    """按申万 PIT 区间表取 ``as_of`` 当日的一级行业名称。
+
+    只使用 ``as_of`` 当时已生效的区间（``in_date <= as_of < out_date``），
+    不把后续行业归属回填到历史；PIT 表缺失或标的未覆盖时如实返回空/部分
+    映射，是否允许缺标签由调用方决定（行业类风控会显式报错）。
+    """
+    day = as_date(as_of)
+    codes = list(codes)
+    if not codes or day is None or not INDUSTRY_PIT.is_file():
+        return {}
+    frame = (
+        pl.read_parquet(
+            INDUSTRY_PIT,
+            columns=['ts_code', 'industry_l1_name', 'in_date', 'out_date'])
+        .filter(pl.col('ts_code').is_in(codes))
+        .filter(pl.col('in_date') <= day)
+        .filter(pl.col('out_date').is_null() | (pl.col('out_date') > day))
+        .filter(pl.col('industry_l1_name').is_not_null())
+        .unique(subset=['ts_code'], keep='last')
+    )
+    return dict(zip(frame['ts_code'].to_list(),
+                    frame['industry_l1_name'].to_list(), strict=False))
 
 
 # ---------------------------------------------------------------------------
