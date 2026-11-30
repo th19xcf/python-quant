@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date
 from pathlib import Path
@@ -23,6 +24,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / 'data' / 'local_store'
 RECORD = ROOT / 'work' / 'oos_forward' / 'records.csv'
+DIV_RULE = ROOT / 'config' / 'strategy_lab' / 'rules' / '红利择时_上证红利PB五年分位.json'
 BASE_CODES = ['510300.SH', '511010.SH', '518880.SH']
 DIV_CODE = '510880.SH'
 ROUND_TRIP_COST = 0.00165  # 16.5bp 往返（含冲击）
@@ -69,7 +71,14 @@ def _dividend_position(decision: pd.Timestamp) -> float:
         raise SystemExit('000015.SH PB 历史不足 36 期，拒绝外推')
     win = iv['pb'].tail(60)
     pct = (win.iloc[-1] >= win).mean()
-    return 1.0 if pct <= 0.5 else 0.5
+    # 仓位档位以规则 JSON 为准（2026-11-30 降权后为 0.5 / 0.25），避免代码与配置各写一套
+    levels = json.loads(DIV_RULE.read_text(encoding='utf-8'))['levels']
+    levels = sorted(levels, key=lambda lv: float(lv['threshold']))
+    position = float(levels[0]['position'])
+    for lv in levels:
+        if pct > float(lv['threshold']):
+            position = float(lv['position'])
+    return position
 
 
 def _read_records() -> pd.DataFrame:
