@@ -58,6 +58,7 @@ if str(ROOT) not in sys.path:
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
 from src.data.dataset_contracts import write_dataset  # noqa: E402
+from src.data.interval_semantics import OPEN_END_SENTINEL_WHITELIST  # noqa: E402
 from src.data.trading_calendar import trading_dates  # noqa: E402
 from src.data.dataset_contracts import write_dataset_at
 
@@ -141,7 +142,12 @@ def _official_evidence(intervals: pl.DataFrame | None) -> pl.DataFrame:
         pl.col('ts_code'),
         pl.lit(None, dtype=pl.Utf8).alias('name'),
         pl.col('start_date'),
-        pl.col('end_date'),
+        # 未结束区间在生产表里是哨兵 9999-12-31；证据表内部统一还原成 NULL
+        # 表示开放，后续 `_hits`/`_covered` 的 is_null 判断才不会把仍存续
+        # 的区间误判为已结束。
+        pl.when(pl.col('end_date').is_in(
+            sorted(OPEN_END_SENTINEL_WHITELIST)))
+        .then(None).otherwise(pl.col('end_date')).alias('end_date'),
         pl.lit(None, dtype=pl.Date).alias('ann_date'),
         pl.when(pl.col('flag') == '*st').then(pl.lit('*st'))
         .otherwise(pl.lit('st')).alias('flag'),

@@ -102,10 +102,13 @@ CONTRACTS: tuple[ContractSpec, ...] = (
         label='指数成分进出区间表',
         # 唯一权威表示：由 ``meta/index_members/index_weight_monthly.parquet``
         # （tushare 月末成分快照，6 指数，2009 起）按月差分派生，带真实 out_date。
+        # 开闭语义复用 ``out_date_known``（false=未出册/开放），未结束行的
+        # out_date 写哨兵 9999-12-31，不再用 NULL。
         # 旧 ``meta/index_membership/membership_intervals.parquet`` 是「仅 2 天
         # 官方快照差分」的残件（out_date 全空），不再被本契约读取。
         path='meta/index_members/membership_intervals.parquet',
-        required_columns=('index_code', 'ts_code', 'in_date', 'out_date'),
+        required_columns=('index_code', 'ts_code', 'in_date', 'out_date',
+                          'out_date_known'),
         grain='(index_code, ts_code, in_date)',
         coverage_path='meta/index_members/coverage.json',
         source_candidates=('中证指数官网', '沪深交易所指数成分公告'),

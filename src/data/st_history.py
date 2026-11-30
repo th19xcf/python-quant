@@ -56,6 +56,10 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
+from src.data.interval_semantics import (
+    OPEN_END_SENTINEL,
+    finalize_open_ends,
+)
 from src.data.staging import staging_dir_for_store
 from src.utils.dataframe_columns import resolve_date_column
 from src.utils.dates import as_date
@@ -1268,7 +1272,11 @@ def _manifest_entry(path: Path, rel: str) -> dict[str, Any]:
     if date_cols:
         parts = []
         for col in date_cols:
-            low, high = str(frame[col].min()), str(frame[col].max())
+            series = frame[col].drop_nulls()
+            if col == 'end_date':
+                # 哨兵只表示「未结束」，不能拉高实测结束日上界
+                series = series.filter(series < OPEN_END_SENTINEL)
+            low, high = str(series.min()), str(series.max())
             parts.append(f"'{col}': ['{low}', '{high}']")
         entry['date_range_note'] = (
             '区间/多时间列，无单一日期列，不登记 date_range；'
@@ -1470,6 +1478,9 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
     # 来源信息保留在 source 列里，不靠时间戳区分。
     coverage_frame = coverage_frame.with_columns(
         pl.lit(run_at).alias('fetched_at')).sort('ts_code')
+
+    # 未结束区间：显式 is_open_ended + 哨兵结束日（NULL 不再落盘）
+    frame = finalize_open_ends(frame, 'end_date', 'is_open_ended')
 
     write_dataset('st_intervals', frame,
                   rel_path=intervals_path(out_root).relative_to(out_root).as_posix(),

@@ -55,6 +55,7 @@ from loguru import logger
 from polars.exceptions import PolarsError
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.interval_semantics import finalize_open_ends
 from src.data.local_store.paths import default_store_root
 from src.data.quality.extended_contracts import CONTRACTS
 from src.data.staging import staging_dir_for_store
@@ -608,9 +609,14 @@ def build_index_membership(
         rows.extend(_intervals_for_index(index_code, timeline))
 
     frame = _frame(rows, _MEMBERSHIP_SCHEMA)
+    # 复用 out_date_known 作为显式开闭标记（false=仍未出册），只把 NULL
+    # out_date 换成哨兵；不新增重复的 is_open_ended 列。
+    frame = finalize_open_ends(
+        frame, 'out_date', None,
+        open_mask=~pl.col('out_date_known').fill_null(False))
     all_days = [day for timeline in panels.values() for day, _m in timeline]
     first_day, last_day = min(all_days), max(all_days)
-    open_intervals = (int(frame.filter(pl.col('out_date').is_null()).height)
+    open_intervals = (int(frame.filter(~pl.col('out_date_known')).height)
                       if frame.height else 0)
     censored = (int(frame.filter(~pl.col('in_date_known')).height)
                 if frame.height else 0)
@@ -657,7 +663,8 @@ def build_index_membership(
             '首个不在册快照日，真实调仓日落在相邻两个快照日之间',
             'in_date_known=false 表示该票在面板首期已在册，真实纳入日不晚于该期'
             '（左截断），下游据此判断是否可用于早期 PIT 查询',
-            'out_date 为空表示截至 coverage.end 仍在成分内，不等于永不退出',
+            'out_date 为哨兵 9999-12-31（out_date_known=false）表示截至 '
+            'coverage.end 仍在成分内，不等于永不退出',
             '旧表 meta/index_membership/membership_intervals.parquet 由 2 天官方'
             '快照差分得到、out_date 全空，已废弃，不再被契约读取',
         ],

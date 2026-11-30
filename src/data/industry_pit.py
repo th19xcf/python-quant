@@ -27,7 +27,8 @@ r"""申万官方行业分类历史 → 个股行业 PIT 区间表。
 - ``industry_l1`` / ``industry_l2`` 为**代码**（前 2 位 + ``0000``、前 4 位 + ``00``）；
 - ``industry_l1_name`` / ``industry_l2_name`` / ``industry_l3_name`` 为名称，
   两套分类树（SW2021/SW2014）都查不到的代码（申万 2003 版独有）留 null，不猜；
-- ``in_date`` 生效日，``out_date`` = 同标的下一条 ``in_date`` 前一日，最后一条为 null；
+- ``in_date`` 生效日，``out_date`` = 同标的下一条 ``in_date`` 前一日；最后一条
+  ``is_open_ended=true``，``out_date`` 写哨兵 ``9999-12-31``；
 - ``name_tree`` 只标明名称取自哪套树，不代表区间所属的标准版本。
 
 用法::
@@ -52,6 +53,7 @@ import requests
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.interval_semantics import finalize_open_ends
 
 SW_URL = (
     'https://www.swsresearch.com/swindex/pdf/SwClass2021/'
@@ -469,10 +471,13 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
         'industry_l1_name', 'industry_l2_name', 'industry_l3_name',
         'name_tree', 'in_date', 'out_date', 'record_updated_at', 'source',
     ]).sort(['ts_code', 'in_date'])
+    # 最后一条 out_date 原本为 NULL（开放区间）：改为显式 is_open_ended +
+    # 哨兵 9999-12-31，避免下游把「仍生效」误读成「已结束」。
+    frame = finalize_open_ends(frame, 'out_date', 'is_open_ended')
     target = pit_path(store_root)
     _write_atomic(frame, target)
 
-    open_rows = frame.filter(pl.col('out_date').is_null()).height
+    open_rows = frame.filter(pl.col('is_open_ended')).height
     per_code_counts = frame.group_by('ts_code').len()['len']
     relative = Path(target).resolve().relative_to(Path(store_root).resolve()).as_posix()
     manifest: dict[str, Any] = {
@@ -501,7 +506,8 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
         'granularity': 'daily_effective_date',
         'granularity_note': (
             'in_date 为申万公布生效日；out_date=同标的下一条 in_date-1 日，'
-            '最后一条为 null（开放区间，不代表已确认持续至今）'
+            '最后一条 is_open_ended=true 且 out_date 写哨兵 9999-12-31'
+            '（开放区间，不代表已确认持续至今）'
         ),
         'hierarchy': {
             'industry_l1': '2 位一级代码补 0000，如 480000',

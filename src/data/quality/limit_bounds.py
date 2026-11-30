@@ -42,6 +42,7 @@ from typing import Any, Iterable, Sequence
 import polars as pl
 
 from src.core.market_rules import ExecutionRules
+from src.data.interval_semantics import is_open_end_value
 
 #: 涨跌停价允许偏差（元）；0.005 = 半分，见模块文档
 LIMIT_PRICE_TOLERANCE = 0.005
@@ -310,7 +311,7 @@ def _close_whitelists(base: Path) -> dict[str, Any]:
     for row in sti.iter_rows(named=True):
         if row['start_date']:
             st_switch.add((row['ts_code'], row['start_date']))
-        if row['end_date']:
+        if row['end_date'] and not is_open_end_value(row['end_date']):
             st_switch.add((row['ts_code'], row['end_date']))
     basic = pl.read_parquet(base / 'meta' / 'stock_basic.parquet',
                             columns=['ts_code', 'delist_date'])

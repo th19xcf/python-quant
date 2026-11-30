@@ -30,13 +30,14 @@ IN = dt.date(2024, 1, 2)
 OUT = dt.date(2024, 6, 28)          # 首个不在册日（半开区间的右端，不含）
 BEFORE = dt.date(2024, 6, 27)
 AFTER = dt.date(2024, 7, 31)
+OPEN_SENTINEL = dt.date(9999, 12, 31)
 
 INTERVALS = pl.DataFrame({
     'index_code': ['000300', '000300', '000905'],
     'ts_code': ['600000.SH', '000001.SZ', '600519.SH'],
-    # 第三只 out_date 为 null：一旦纳入，永不出册
+    # 第三只 out_date 为哨兵：一旦纳入，永不出册（仍是开放区间）
     'in_date': [IN, IN, IN],
-    'out_date': [OUT, OUT, None],
+    'out_date': [OUT, OUT, OPEN_SENTINEL],
 }, schema_overrides={'in_date': pl.Date, 'out_date': pl.Date})
 
 
@@ -75,7 +76,7 @@ class TestIndexLongHalfOpen:
     def test_out_date_excluded_at_boundary(self, l1):
         """`out_date` 当日必须判为不在册（改回 `>=` 时本行必然红）。
 
-        `600519.SH` 的 `out_date` 为 null，仍应在册，故只比对其余两只。
+        `600519.SH` 的 `out_date` 为哨兵 9999-12-31，仍应在册，故只比对其余两只。
         """
         got = l1.index_long([OUT])
         assert got['ts_code'].to_list() == ['600519.SH']
@@ -88,7 +89,7 @@ class TestIndexLongHalfOpen:
         got = l1.index_long([AFTER]).sort('ts_code')
         assert got['ts_code'].to_list() == ['600519.SH']
 
-    def test_null_out_date_never_expires(self, l1):
+    def test_open_sentinel_never_expires(self, l1):
         got = l1.index_long([dt.date(2030, 1, 2)])
         assert got['ts_code'].to_list() == ['600519.SH']
 
@@ -97,7 +98,7 @@ class TestDomainMembersHalfOpen:
     def test_out_date_excluded_at_boundary(self, domain):
         got = domain.domain_members([OUT])
         assert got['沪深300'].height == 0, '沪深300 在 out_date 当日仍纳入成分'
-        # 000905 只含 out_date 为 null 的那只，应保留且仅此一只
+        # 000905 只含 out_date 为哨兵的那只，应保留且仅此一只
         assert got['中证500']['ts_code'].to_list() == ['600519.SH']
 
     def test_day_before_out_still_member(self, domain):

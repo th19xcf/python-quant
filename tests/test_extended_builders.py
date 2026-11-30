@@ -205,14 +205,16 @@ def test_membership_monthly_diff_marks_entry_and_exit(tmp_path: Path) -> None:
     assert closed['in_date_known'] is False
 
     opened = frame.filter(pl.col('ts_code') == '600000.SH').row(0, named=True)
-    assert opened['out_date'] is None
+    assert opened['out_date'] == date(9999, 12, 31)
+    assert opened['out_date_known'] is False
     assert opened['in_date'] == day1
     assert opened['in_date_known'] is False
 
     entered = frame.filter(pl.col('ts_code') == '600002.SH').row(0, named=True)
     assert entered['in_date'] == day2
     assert entered['in_date_known'] is True
-    assert entered['out_date'] is None
+    assert entered['out_date'] == date(9999, 12, 31)
+    assert entered['out_date_known'] is False
 
     coverage = json.loads(
         (tmp_path / 'meta' / 'index_members' / 'coverage.json').read_text('utf-8'))

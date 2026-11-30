@@ -75,6 +75,7 @@ from loguru import logger
 from src.data import st_history
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
+from src.data.interval_semantics import finalize_open_ends
 from src.data.staging import staging_dir_for_store
 
 EM_URL = 'https://datacenter.eastmoney.com/securities/api/data/v1/get'
@@ -859,6 +860,8 @@ def build_supplement(store_root: Path | str, *,
                unresolved_path(root), manifest_path(root)], 'st_supplement')
     if snapshot_dir is not None:
         logger.info(f'[st-names] 覆盖前已快照旧版 supplement：{snapshot_dir}')
+    interval_frame = finalize_open_ends(
+        interval_frame, 'end_date', 'is_open_ended')
     write_dataset('st_supplement_intervals', interval_frame,
                   rel_path=supplement_intervals_path(root).relative_to(root).as_posix(),
                   root=root, writer='src/data/st_name_history.py')

@@ -30,6 +30,8 @@ from pathlib import Path
 
 import polars as pl
 
+from src.data.interval_semantics import open_end_expr
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -67,7 +69,7 @@ def main() -> int:
     raw = pl.read_parquet(RAW / 'tushare_namechange_intervals.parquet')
     raw_by_code = {key[0]: rows.sort('start_date') for key, rows
                    in raw.partition_by('ts_code', as_dict=True).items()}
-    open_rows = intervals.filter(pl.col('end_date').is_null())
+    open_rows = intervals.filter(open_end_expr('end_date'))
 
     closures: list[dict] = []
     added: list[dict] = []
