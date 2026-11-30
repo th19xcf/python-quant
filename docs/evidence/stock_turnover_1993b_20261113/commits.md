@@ -37,9 +37,9 @@ docs(evidence): 数据体与 _staging 脚本按规定不入 Git
 |---|---|---|
 | **A** | `docs/evidence/stock_turnover_1993b_20261113/README.md` | +188 |
 | **A** | `docs/evidence/stock_turnover_1993b_20261113/apply_report.json` | +101 |
-| **A** | `docs/evidence/stock_turnover_1993b_20261113/changed_64_rows.csv` | +65 |
+| **A** | `work/docs_迁移_2026-11-29/明细表/evidence/stock_turnover_1993b_20261113/changed_64_rows.csv` | +65 |
 | **A** | `docs/evidence/stock_turnover_1993b_20261113/dg23_e2e.json` | +172 |
-| **A** | `docs/evidence/stock_turnover_1993b_20261113/g125_rows64.csv` | +65 |
+| **A** | `work/docs_迁移_2026-11-29/明细表/evidence/stock_turnover_1993b_20261113/g125_rows64.csv` | +65 |
 | **A** | `docs/evidence/stock_turnover_1993b_20261113/postfix_check.json` | +65 |
 | **A** | `docs/evidence/stock_turnover_1993b_20261113/probe3_summary.json` | +62 |
 

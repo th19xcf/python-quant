@@ -49,7 +49,7 @@
 - 展开件数 6,925、字节 2,066,297,061 B（`build_whitelist.py` 打印值，已按实际路径去重）
 - `unresolved` 由 59 条降至 **2 条**：`_probe_e_www.txt`、`dividend_reconcile_20261110\inspect.py`
 - 已知差异 30 件 / 733,707,444 B，清单见
-  `docs/evidence/www_tmp_whitelist_20261113/known_dst_only_baseline.csv`
+  `work/docs_迁移_2026-11-29/明细表/evidence/www_tmp_whitelist_20261113/known_dst_only_baseline.csv`
   （20 件 `impact_amihud\*` = brace_expansion 剔除；3 件 `baostock_val_pre2018\progress_w*` = truncated_no_ext 剔除；
   7 件根级索引临时文件与 `pytest_out.txt` 仅被仓库内 `tmp/` 脚本副本引用，权威口径 `EXCLUDE_DIRS` 含 `tmp`）
 

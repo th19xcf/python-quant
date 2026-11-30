@@ -3,7 +3,7 @@
 > 日期：2026-11-13　执行范围：`meta/st_status/` 与 `meta/industry/` 两族共 14 个带日期正式路径
 > 目标：每族只保留一条无日期路径（DG-1 / DG-4），数据体逐值不变，旧路径按 DG-13 移入仓库根 `_backup/`
 > 工具：`tools/migrate_snapshot_history.py`（可重跑，命令见 §6）
-> 机器可读回执：[assertions.json](file:///e:/code/python/quant/docs/evidence/g098_snapshot_history_20261113/assertions.json)；验收脚本：[verify_refactor.py](file:///e:/code/python/quant/docs/evidence/g098_snapshot_history_20261113/verify_refactor.py)
+> 机器可读回执：[assertions.json](file:///e:/code/python/quant/docs/evidence/g098_snapshot_history_20261113/assertions.json)；验收脚本：[verify_refactor.py](file:///e:/code/python/quant/work/docs_迁移_2026-11-29/脚本/evidence/g098_snapshot_history_20261113/verify_refactor.py)
 > 断点：`_staging/g098_snapshot_history_20261113/progress.json`（applied=true，4 步全记录）、`failed.csv`（空，仅表头）
 
 ## 结论

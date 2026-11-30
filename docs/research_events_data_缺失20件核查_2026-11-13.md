@@ -138,7 +138,7 @@ $root='e:\code\python\quant\research\events\data'
 $cur = Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length+1).Replace('\','/') }
 Compare-Object $j.PSObject.Properties.Name $cur
 # 3 证据 11 件：新老 blob 相等
-git hash-object docs/evidence/research_events_20261103/macro_events.csv
+git hash-object work/docs_迁移_2026-11-29/明细表/evidence/research_events_20261103/macro_events.csv
 git rev-parse 5de8618^:research/events/data/macro_events.csv
 # 4 中转 9 件：SHA256 与审计记录相等
 (Get-FileHash '_staging\events_announcements\announcements_partial.parquet' -Algorithm SHA256).Hash.ToLower()

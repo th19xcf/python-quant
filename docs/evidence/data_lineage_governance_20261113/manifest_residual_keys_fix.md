@@ -22,7 +22,7 @@
 
 | 已迁出文件 | 实际落点 | 字节 / SHA256 | Git 跟踪 |
 |---|---|---|---|
-| `no_ex_rights_events.csv` | `docs/evidence/no_ex_rights_events/no_ex_rights_events.csv` | 1,945 B / `4ac34477b74d7f6d67e9d4eeaa9d9f34021be25c40e1f5ce8610e4815fc93e2f` | 是（`git ls-files` 命中） |
+| `no_ex_rights_events.csv` | `work/docs_迁移_2026-11-29/明细表/evidence/no_ex_rights_events/no_ex_rights_events.csv` | 1,945 B / `4ac34477b74d7f6d67e9d4eeaa9d9f34021be25c40e1f5ce8610e4815fc93e2f` | 是（`git ls-files` 命中） |
 | `placeholder_codes.parquet` | `_backup/anomalies_placeholder_codes_20261112/`（本次已按 DG-13 移到 `_backup/meta/…`） | 3,331 B / `4f2fdf7ddab4a1188106d7d80291587041bac98ac76c5c93005f01c8aa3af7ca` | 否（`_backup/` 不入库） |
 | `summary.json` | `docs/evidence/summary/summary.json` | 1,777 B / `bb110e5c17e7f99c59c8ec92073d9a8bbb4a8b62cf413c6c93072a28fa5d7ec9` | 是 |
 | `st_snapshot_vs_interval.json` | `docs/evidence/st_snapshot_vs_interval/st_snapshot_vs_interval.json` | 3,315 B / `d9f3a3ae16053858cdfc2420fc0fb29980089f42dfde5cfeed6b812701dfba2e` | 是 |

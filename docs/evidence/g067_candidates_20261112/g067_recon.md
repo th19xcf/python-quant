@@ -179,7 +179,7 @@
 - 列含义：`score` 为原始打分（仅 2022 段有值，该片用改后工具复跑；其余 7 片在改工具前跑完，留空不补造）；`score_percentile` 为当日横截面分位；`buy_percentile_threshold=0.9`；`above_threshold` 全部为 yes（进清单即已过阈）；`intent_status` ∈ filled / intent_unfilled / candidate_only；`blocked_reason` 仅对 `intent_unfilled` 有值。
 - 状态计数：candidate_only 477、filled 157、intent_unfilled 98
 - 每片 `candidates.csv` 的 SHA256 见 §2 末列，可按片独立核对。
-- **此后对账一律逐行比，不再比总数**：基线 `h20` 没有逐码清单，是 G-067 反复出现的根因；自本清单起，任何新 run 都必须与`docs/evidence/g067_candidates_20261112/g067_candidates_detail.csv` 按 (trade_date, ts_code) 逐行对齐，计数差只能作为线索，不能作为结论。
+- **此后对账一律逐行比，不再比总数**：基线 `h20` 没有逐码清单，是 G-067 反复出现的根因；自本清单起，任何新 run 都必须与`work/docs_迁移_2026-11-29/明细表/evidence/g067_candidates_20261112/g067_candidates_detail.csv` 按 (trade_date, ts_code) 逐行对齐，计数差只能作为线索，不能作为结论。
 
 ## 10. 候选清单落盘字段缺 `score`：已在本轮补齐（G-067 病根）
 
@@ -187,7 +187,7 @@
 - 改动工具：`tools/advice_stateful_backtest.py`。
 - 新增列：`CANDIDATE_COLUMNS` → `(trade_date, ts_code, score, score_percentile, reason)`，`score` 为原始打分（6 位小数，缺失写空）；另新增诊断产物 `signal_eval.csv`（`EVAL_COLUMNS` 10 列：`trade_date, ts_code, score, score_percentile, pct_ok, soft_pass, eligibility_ok, entry_ok, selected, reject_reason`），由新参数 `--dump-eval` 控制，不进撮合链路。
 - 兼容性：`_read_chunk_candidates` / `_write_csv` 均按列名取值，旧 CSV 缺 `score` 列不会报错；`_merge_chunks` 只用 `candidates.csv` 核对行数、不写合并候选表，多一列不影响合并；旧 run 的 8 片产物无需重跑。新列只在下一轮写盘时出现。
-- 本轮验收：2022 单片复跑 70 行与 8 片版 2022 片逐行相同，`score` 非空 70/70；`docs/evidence/g067_candidates_20261112/g067_candidates_detail.csv` 已加 `score` 列，2022 段有值、其余 7 片留空（那些片在改工具前跑完，按设计无 score，不补造数值）。
+- 本轮验收：2022 单片复跑 70 行与 8 片版 2022 片逐行相同，`score` 非空 70/70；`work/docs_迁移_2026-11-29/明细表/evidence/g067_candidates_20261112/g067_candidates_detail.csv` 已加 `score` 列，2022 段有值、其余 7 片留空（那些片在改工具前跑完，按设计无 score，不补造数值）。
 - 建议下一步（未实施）：把 `buy_percentile_threshold` 与当日截面样本数写进 `stateful.stats`，这样即使只看 `chunk_state.json` 也能复算阈值判据。
 
 ## 11. 结论与限制

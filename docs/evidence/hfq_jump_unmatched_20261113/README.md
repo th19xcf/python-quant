@@ -32,7 +32,7 @@
 ```
 
 输出：`_staging/hfq_jump_20261113/unmatched.parquet`、`summary.json`；明细另存
-`docs/evidence/hfq_jump_unmatched_20261113/unmatched_1171.csv`（1,171 行 / 176,474 B /
+`work/docs_迁移_2026-11-29/明细表/evidence/hfq_jump_unmatched_20261113/unmatched_1171.csv`（1,171 行 / 176,474 B /
 SHA256 `786DF7783C5E7FFF1A0B03B844950E8CF7F5FBAEC5B918199F73E522CD41124D`，列：标的、步长日、前一根 bar、停牌跨度、`hfq_ratio`、跳变幅度%、归因、隐含比率、相对误差、命中事件串）。
 
 ## 2. 分类结果（1 类，两个子型）
