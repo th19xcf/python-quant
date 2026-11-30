@@ -595,7 +595,8 @@ def run_probe(store_root: Path | str, registry: dict[str, Any], *,
                 continue
 
             urls_ok += 1
-            current = {_norm_url(item['url']): {'title': item['title'],
+            current = {_norm_url(item['url']): {'url': item['url'],
+                                                'title': item['title'],
                                                 'date': item.get('date')}
                        for item in items}
             previous_page = entry['pages'].get(url)
