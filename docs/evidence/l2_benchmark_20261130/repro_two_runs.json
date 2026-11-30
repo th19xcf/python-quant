@@ -1,0 +1,35 @@
+{
+  "run_a": {
+    "with_delisted": {
+      "annual": 0.057466,
+      "max_drawdown": -0.644105,
+      "trades": 569801,
+      "final_equity": 1927904913.59,
+      "rebalances_executed": 141
+    },
+    "without_delisted": {
+      "annual": 0.063962,
+      "max_drawdown": -0.638395,
+      "trades": 569736,
+      "final_equity": 2071722730.17,
+      "rebalances_executed": 141
+    }
+  },
+  "run_b": {
+    "with_delisted": {
+      "annual": 0.057466,
+      "max_drawdown": -0.644105,
+      "trades": 569801,
+      "final_equity": 1927904913.59,
+      "rebalances_executed": 141
+    },
+    "without_delisted": {
+      "annual": 0.063962,
+      "max_drawdown": -0.638395,
+      "trades": 569736,
+      "final_equity": 2071722730.17,
+      "rebalances_executed": 141
+    }
+  },
+  "identical": true
+}

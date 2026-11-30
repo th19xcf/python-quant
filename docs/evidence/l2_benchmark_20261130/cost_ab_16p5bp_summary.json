@@ -1,0 +1,73 @@
+{
+  "registered_annual": 0.058,
+  "registered_window": "2015-01-30 ~ 2026-10-30",
+  "cost_bps_round_trip": 16.5,
+  "tolerance_pp": 1.0,
+  "variants": {
+    "with_delisted": {
+      "start": "2015-01-30",
+      "end": "2026-10-30",
+      "years": 11.7481,
+      "annual": 0.057313,
+      "max_drawdown": -0.644206,
+      "initial_equity": 1000000000.0,
+      "final_equity": 1924628904.44,
+      "signal_months": 142,
+      "rebalances_executed": 141,
+      "rebalances_expected": 140.98,
+      "buy_execution_days": 188,
+      "trades": 569599,
+      "buy_notional": 7547898808.0,
+      "sell_notional": 6483260139.78,
+      "cost_total": 12809948.39,
+      "cost_bps_of_notional": 9.13,
+      "turnover_2way_annual": 0.8313,
+      "slippage_rates": [
+        0.000425
+      ],
+      "variant": "with_delisted",
+      "cost_bps_round_trip": 16.5
+    }
+  },
+  "annual_diff_with_minus_without": null,
+  "annual_diff_pp": null,
+  "acceptance": {
+    "annual_within_1pp": true,
+    "rebalances_within_1": true,
+    "delisted_diff_reported": false
+  },
+  "diag": [
+    {
+      "with_delisted": true,
+      "codes_loaded": 5679,
+      "delisted_in_basic": 340,
+      "delisted_with_local_quote": 340,
+      "delisted_loaded": 247,
+      "contract_violations": 161,
+      "contract_violation_codes": [
+        "000024.SZ",
+        "000033.SZ",
+        "000418.SZ",
+        "000693.SZ",
+        "000916.SZ",
+        "000979.SZ",
+        "001239.SZ",
+        "001246.SZ",
+        "001248.SZ",
+        "001330.SZ",
+        "001365.SZ",
+        "001393.SZ",
+        "002070.SZ",
+        "301292.SZ",
+        "301531.SZ",
+        "301565.SZ",
+        "301569.SZ",
+        "301583.SZ",
+        "301655.SZ",
+        "301660.SZ"
+      ],
+      "signal_months": 142,
+      "avg_holdings": 3910.9
+    }
+  ]
+}

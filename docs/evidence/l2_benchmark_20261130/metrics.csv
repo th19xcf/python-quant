@@ -1,0 +1,3 @@
+start,end,years,annual,max_drawdown,initial_equity,final_equity,signal_months,rebalances_executed,rebalances_expected,buy_execution_days,trades,variant
+2015-01-30,2026-10-30,11.7481,0.057466,-0.644105,1000000000.0,1927904913.59,142,141,140.98,188,569801,with_delisted
+2015-01-30,2026-10-30,11.7481,0.063962,-0.638395,1000000000.0,2071722730.17,142,141,140.98,181,569736,without_delisted
