@@ -43,8 +43,16 @@ def test_semantic_fields_merged_into_dataset_contract():
     assert valuation.pit_usable is True
     st_intervals = contract_for_key('st_intervals')
     assert st_intervals.open_ended_sentinel == 'NULL'
-    # 重复键未通过实测的表不写主键；单位推不出的列进 unknown，不猜
-    assert SEMANTIC_RULES['universe_exclusions'].primary_key == ()
+    # 重复键经实测确认是「多版本/多来源」而非写重复：改主键定义，不删行
+    assert SEMANTIC_RULES['universe_exclusions'].primary_key == (
+        'ts_code', 'asset_class', 'reason_code', 'last_trade_date')
+    assert SEMANTIC_RULES['st_daily_intervals'].primary_key == (
+        'ts_code', 'start_date', 'name', 'end_date', 'source')
+    # 已实测判定的单位写入契约
+    assert contract_for_key('fund_dividend').units['cash_amount'] == '元/份'
+    assert contract_for_key('cn_bond_index').units['value'] == '指数点'
+    assert contract_for_key('futures_contracts').units['multiplier'] == '合约乘数'
+    # 随品种变化的期货价格列无法给单一单位，仍保留 unknown，不猜
     assert contract_for_key('futures_continuous').unit_unknown == (
         'close_raw', 'settle_raw', 'close_adj')
 
