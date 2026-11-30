@@ -31,10 +31,6 @@
     "min_commission": 5.0,
     "stamp_tax_basis": "historical"
   },
-  "dividend_tax": {
-    "mode": "flat",
-    "flat_rate": 0.0
-  },
   "experimental": false,
   "random_seed": 20261130
 }

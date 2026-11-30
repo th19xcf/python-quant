@@ -370,6 +370,11 @@ def main() -> int:
     out_dir = args.out_dir if args.out_dir.is_absolute() else ROOT / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     spec = spec_mod.load_spec(spec_path)
+    # 配股对账只关心配股分支，用 flat 0 隔离分红税口径：分红税分档是并行
+    # 会话的另一条改动，且尚未进入 main。这里在运行时注入到 _resolved，
+    # spec 文件本身不写该字段，保证在「有/无 dividend_tax 支持」的两种
+    # runner 上都能复跑（无支持时引擎默认税率即 0）。
+    spec['_resolved']['dividend_tax'] = {'mode': 'flat', 'flat_rate': 0.0}
     codes = list(spec['_resolved']['universe']['codes'])
     period = spec['_resolved']['period']
     warm_start = date.fromisoformat(period['warmup_start'])

@@ -66,10 +66,11 @@
 ## 四、口径边界与冲突
 
 1. **分红税冲突（并行会话）**：`src/backtest` 当前默认按持股期限分档计征
-   红利税（20%/10%/0%），会让「0 税」手算口径失配。本 spec 显式设置
-   `"dividend_tax": {"mode": "flat", "flat_rate": 0.0}` 隔离配股分支，
+   红利税（20%/10%/0%），会让「0 税」手算口径失配。对账工具在运行时向
+   `spec['_resolved']` 注入 `dividend_tax={'mode':'flat','flat_rate':0.0}`，
+   **spec 文件本身不写该字段**：在已支持分档的 runner 上走 flat 0，在尚未
+   支持该字段的 HEAD runner 上引擎默认税率即 0，两种状态都能复跑。
    **未修改** 分红税代码、费用路径与 `pipeline`/`execution_core`。
-   若分红税会话回退 `dividend_tax` 字段，本 spec 需同步调整。
 2. 本报告的 0 税口径只用于配股账务对照；**不能**作为分红税结论引用。
    `docs/evidence/engine_dividend_20261130/report.md` 的「税率固定 0」表述
    在默认分档下已不成立，归分红税会话更新。
