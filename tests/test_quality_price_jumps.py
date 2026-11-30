@@ -62,12 +62,26 @@ def test_new_listing_unlimited_attributed():
 
 
 def test_pre_1996_jump_attributed_to_regime():
-    """1996 年前无统一涨跌幅制度，该段跳空按制度性原因归因。"""
+    """1996-12-16 前无统一涨跌幅制度，该段跳空按制度性原因归因。"""
     ctx = JumpContext()
     label, evidence = attribute_jump(
         ctx, date(1992, 5, 20), date(1992, 5, 21))
-    assert label == 'pre_limit_era'
-    assert '1996' in evidence
+    assert label == 'pre_limit_regime'
+    assert '1996-12-16' in evidence
+
+
+def test_1996_early_jump_attributed_to_regime():
+    """1996 年内、制度落地(12-16)前的跳空同属制度性无涨跌幅，不应落入 unexplained。"""
+    ctx = JumpContext()
+    label, _ = attribute_jump(ctx, date(1996, 4, 25), date(1996, 4, 26))
+    assert label == 'pre_limit_regime'
+
+
+def test_delisting_period_first_day_attributed():
+    ctx = JumpContext(delisting_dates={DAY: 'XX退'})
+    label, evidence = attribute_jump(ctx, PREV, DAY)
+    assert label == 'delisting_period_first_day'
+    assert 'XX退' in evidence
 
 
 def test_plain_jump_is_unexplained():

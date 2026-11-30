@@ -22,10 +22,13 @@ ST 5%），交易所制度内**不存在**单日 50% 以上的正常波动。因
    制度性不限价，科创板/创业板前 5 日、北交所首日、全面注册制主板前 5 日）；
 4. ``trading_gap``：相邻两根日线相隔 >10 个自然日（长假最多 9 天，>10 必为
    停牌），用于 implied_suspension 漏登时兜底；
-5. ``pre_limit_era``：交易日早于 1996-01-01（沪深统一涨跌幅制度前，报价口径与
-   制度变更会造成 >50% 跳空）；
-6. ``st_change``：``trade_date`` 是 ST/摘帽区间生效日（制度切换，弱证据）；
-7. ``unexplained``：以上都不成立，必须人工复核。
+5. ``delisting_period_first_day``：``trade_date`` 是「退市整理期」简称生效日
+   （``meta/name_history`` 的 ``change_reason=退市整理期``），整理期首日不设
+   涨跌幅限制，-50%~-96% 属于制度性重估；
+6. ``pre_limit_regime``：交易日早于 1996-12-16（沪深统一 ±10% 涨跌幅起点，
+   此前报价口径与制度变更会造成 >50% 跳空）；
+7. ``st_change``：``trade_date`` 是 ST/摘帽区间生效日（制度切换，弱证据）；
+8. ``unexplained``：以上都不成立，必须人工复核。
 
 未命中事件的不做删除、不改数据；结果落 ``work/price_jumps_<date>.csv``。
 """
@@ -44,9 +47,10 @@ import polars as pl
 JUMP_THRESHOLD = 0.5
 #: 相邻日线自然日差超过该值即视为停牌缺口（春节最长约 9 天）
 GAP_DAYS_THRESHOLD = 10
-#: 沪深统一涨跌幅制度起点；此前的报价口径/无涨跌幅制度会造成制度性跳空，
-#: 与 ``src/data/quality/rules.py`` 的 ``HISTORICAL_RULE_START`` 同源。
-PRE_LIMIT_ERA_END = date(1996, 1, 1)
+#: 沪深统一 ±10% 涨跌幅制度起点（1996-12-16 起实施）；此前不设涨跌幅，
+#: 该段 >50% 跳空属制度性波动。注意与 ``rules.py`` 的 ``HISTORICAL_RULE_START``
+#: （1996-01-01，管量纲/周末交易口径）不是同一口径，勿混用。
+PRE_LIMIT_REGIME_START = date(1996, 12, 16)
 #: 文件分批读取，控制峰值内存
 FILE_BATCH = 400
 
@@ -65,6 +69,8 @@ class JumpContext:
     st_starts: list[date] = field(default_factory=list)
     #: 上市初期不限价日（limit_basis=new_stock_exempt，制度性无涨跌幅限制）
     unlimited_dates: list[date] = field(default_factory=list)
+    #: 退市整理期首日 -> 当日简称（``change_reason=退市整理期`` 的生效日）
+    delisting_dates: dict[date, str] = field(default_factory=dict)
     first_date: date | None = None
 
 
@@ -106,6 +112,11 @@ def attribute_jump(context: JumpContext, prev_date: date, trade_date: date
     if hits:
         return 'ex_rights', f'ex_date={min(hits)}'
 
+    if trade_date in context.delisting_dates:
+        return 'delisting_period_first_day', (
+            f'name={context.delisting_dates[trade_date]}'
+            f' 整理期首日={trade_date}（不设涨跌幅）')
+
     suspended = [day for day in context.suspension_dates
                  if _in_open_interval(day, prev_date, trade_date)]
     if suspended:
@@ -119,8 +130,8 @@ def attribute_jump(context: JumpContext, prev_date: date, trade_date: date
     if gap_days > GAP_DAYS_THRESHOLD:
         return 'trading_gap', f'gap_days={gap_days}'
 
-    if trade_date < PRE_LIMIT_ERA_END:
-        return 'pre_limit_era', 'date<1996-01-01（沪深统一涨跌幅制度前）'
+    if trade_date < PRE_LIMIT_REGIME_START:
+        return 'pre_limit_regime', 'date<1996-12-16（沪深统一涨跌幅制度前）'
 
     if trade_date in context.st_starts:
         return 'st_change', f'st_start={trade_date}'
@@ -156,6 +167,17 @@ def _event_contexts(root: Path) -> dict[str, JumpContext]:
         st = pl.read_parquet(st_path, columns=['ts_code', 'start_date'])
         for code, start_date in st.filter(pl.col('start_date').is_not_null()).iter_rows():
             _context(str(code)).st_starts.append(start_date)
+
+    name_path = root / 'meta' / 'name_history.parquet'
+    if name_path.is_file():
+        nm = pl.read_parquet(
+            name_path, columns=['ts_code', 'name', 'start_date', 'change_reason'])
+        nm = nm.filter(pl.col('change_reason').is_not_null()
+                       & pl.col('change_reason').str.contains('退市整理')
+                       & pl.col('start_date').is_not_null())
+        for code, name, start_date in nm.select(
+                ['ts_code', 'name', 'start_date']).iter_rows():
+            _context(str(code)).delisting_dates[start_date] = str(name)
 
     limit_files = sorted(
         (root / 'meta' / 'limit' / 'daily').glob('limit_daily_[0-9]*.parquet'))
