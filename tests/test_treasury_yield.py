@@ -214,3 +214,60 @@ def test_publish_dry_run_writes_nothing(tmp_path):
     assert rep['dry_run'] is True
     assert target.read_bytes() == before, 'dry-run 不得写任何文件'
     assert not (tmp_path / 'bk').exists()
+
+
+# ------------------------------------------------ 被拒写入不得让 live 消失
+def _publish_fixture(tmp_path):
+    old = pl.DataFrame({'date': [date(2024, 1, 2), date(2024, 1, 3)],
+                        'y10': [2.0, 2.1], 'source': [T.CB_SOURCE] * 2})
+    cand = pl.concat([old, pl.DataFrame({'date': [date(2024, 1, 4)], 'y10': [2.2],
+                                        'source': [T.CB_SOURCE]})])
+    target = tmp_path / 't.parquet'
+    target_csv = tmp_path / 't.csv'
+    manifest_path = tmp_path / 'manifest.json'
+    old.write_parquet(target)
+    old.write_csv(target_csv)
+    manifest_path.write_text(json.dumps(_manifest()), encoding='utf-8')
+    return cand, target, target_csv, manifest_path
+
+
+def test_publish_rejected_write_keeps_live_files(tmp_path, monkeypatch):
+    """契约/落盘拒绝时 live 三件套必须原样留着（旧写法先 move 会让它们消失）。"""
+    from src.data.dataset_contracts import ContractViolation
+
+    cand, target, target_csv, manifest_path = _publish_fixture(tmp_path)
+    before = {p: p.read_bytes() for p in (target, target_csv, manifest_path)}
+
+    def reject(*_args, **_kwargs):
+        raise ContractViolation('模拟契约校验拒绝')
+
+    monkeypatch.setattr(T, 'write_parquet_atomic', reject)
+    with pytest.raises(ContractViolation):
+        T.publish(cand, yes=True, stamp='reject', target=target, target_csv=target_csv,
+                  manifest_path=manifest_path, backup_root=tmp_path / 'bk')
+
+    for p in (target, target_csv, manifest_path):
+        assert p.is_file(), f'{p.name} 被拒写入后消失'
+        assert p.read_bytes() == before[p], f'{p.name} 内容被改动'
+    assert (tmp_path / 'bk' / 'meta' / 'macro_treasury_reject' / 't.parquet').is_file(), (
+        '旧文件副本应留在备份目录')
+
+
+def test_publish_rollback_after_partial_write(tmp_path, monkeypatch):
+    """parquet 已替换、CSV 落盘失败时，回滚把 live 全部恢复成写前内容。"""
+    cand, target, target_csv, manifest_path = _publish_fixture(tmp_path)
+    before = {p: p.read_bytes() for p in (target, target_csv, manifest_path)}
+    real = T.write_text_atomic
+
+    def fail_csv(text, path, **kwargs):
+        if path == target_csv:
+            raise RuntimeError('模拟磁盘满')
+        return real(text, path, **kwargs)
+
+    monkeypatch.setattr(T, 'write_text_atomic', fail_csv)
+    with pytest.raises(RuntimeError, match='模拟磁盘满'):
+        T.publish(cand, yes=True, stamp='partial', target=target, target_csv=target_csv,
+                  manifest_path=manifest_path, backup_root=tmp_path / 'bk')
+
+    for p in (target, target_csv, manifest_path):
+        assert p.read_bytes() == before[p], f'{p.name} 未回滚到写前内容'

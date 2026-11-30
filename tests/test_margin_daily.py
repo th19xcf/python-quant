@@ -12,6 +12,7 @@
 用旧规则跑同一份 fixture，并对「刷新后应覆盖末个交易日」的同一断言取反，
 证明该断言在旧行为下**会失败**（DG-31：断言必须能失败）。
 """
+import json
 from datetime import date
 
 import polars as pl
@@ -198,3 +199,48 @@ def test_patches_leave_uncovered_sz_row_null(tmp_path):
 def test_patches_missing_input_raises(tmp_path):
     with pytest.raises(FileNotFoundError, match='不可重建'):
         M.apply_official_patches(_margin_rows(), tmp_path / 'nope.jsonl')
+
+
+# ------------------------------------------------ 被拒写入不得让 live 消失
+def _publish_manifest():
+    return {
+        'as_of': 'x', 'generated_at': 'x', 'produced_by': 'x',
+        'files': {'cn_market_margin_daily.parquet': {'rows': 0, 'sha256': '',
+                                                     'bytes': 0}},
+        'tables': {'cn_market_margin_daily': {
+            'source_segments': {'sh': [{'rows': 0}], 'sz': [{'rows': 0}, {'rows': 0}]},
+            'known_limits': []}},
+    }
+
+
+def test_publish_rejected_write_keeps_live_files(tmp_path, monkeypatch):
+    """契约/落盘拒绝时 live 三件套必须原样留着（旧写法先 move 会让它们消失）。"""
+    from src.data.dataset_contracts import ContractViolation
+
+    old = _margin_rows()
+    cand = pl.concat([old, pl.DataFrame({
+        'date': [date(2026, 11, 12)], 'market': ['sh'],
+        'source': ['sse:stock_margin_sse'],
+        'fin_buy': [1.0e10], 'fin_balance': [1.0e10], 'sec_sell_qty': [1.0],
+        'sec_qty': [1.0], 'sec_balance': [1.0], 'total_balance': [1.0e10]})])
+    target = tmp_path / 't.parquet'
+    target_csv = tmp_path / 't.csv'
+    manifest_path = tmp_path / 'manifest.json'
+    old.write_parquet(target)
+    old.write_csv(target_csv)
+    manifest_path.write_text(json.dumps(_publish_manifest()), encoding='utf-8')
+    before = {p: p.read_bytes() for p in (target, target_csv, manifest_path)}
+
+    def reject(*_args, **_kwargs):
+        raise ContractViolation('模拟契约校验拒绝')
+
+    monkeypatch.setattr(M, 'write_parquet_atomic', reject)
+    with pytest.raises(ContractViolation):
+        M.publish(cand, yes=True, stamp='reject', target=target, target_csv=target_csv,
+                  manifest_path=manifest_path, backup_root=tmp_path / 'bk')
+
+    for p in (target, target_csv, manifest_path):
+        assert p.is_file(), f'{p.name} 被拒写入后消失'
+        assert p.read_bytes() == before[p], f'{p.name} 内容被改动'
+    assert (tmp_path / 'bk' / 'meta' / 'macro_margin_reject' / 't.parquet').is_file(), (
+        '旧文件副本应留在备份目录')

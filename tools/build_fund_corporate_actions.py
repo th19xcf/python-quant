@@ -243,13 +243,18 @@ def write_diff(new: pl.DataFrame, old: pl.DataFrame, stage: Path) -> Path:
 def promote(store_root: Path, candidate: pl.DataFrame, stage: Path,
             excluded: dict[str, Any] | None = None,
             codes: list[str] | None = None) -> dict[str, Any]:
-    """把旧表整体移入 ``_backup/`` 后原子写入新表（DG-11）。"""
+    """备份旧表副本 → 原子写入新表 → 刷新 manifest（失败即回滚 live）。
+
+    DG-11 的「备份」用复制实现：写成功前正式文件保持原样，契约校验/落盘任一步
+    失败都只回滚 live，不会出现「先删旧表、再被拒」导致正式表消失。
+    """
     target = store_root / REL_PATH
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     backup_dir = ROOT / '_backup' / f'fund_corporate_actions_20190918plus_{stamp}'
     backup_dir.mkdir(parents=True, exist_ok=True)
 
     proof: dict[str, Any] = {'backup_dir': str(backup_dir.relative_to(ROOT))}
+    backup: Path | None = None
     if target.is_file():
         before = sha256_of(target)
         backup = backup_dir / target.name
@@ -257,63 +262,71 @@ def promote(store_root: Path, candidate: pl.DataFrame, stage: Path,
         after = sha256_of(backup)
         if before != after:
             raise RuntimeError(f'备份副本 SHA256 不一致: {before} != {after}')
-        # 复核备份可用后再删除正式文件（移动而非覆盖）
+        # 备份可用即可写：写成功前正式文件保持原样（不再先删后写，
+        # 否则后续契约校验一拒，live 文件就没了）
         if pl.read_parquet(backup).height != pl.read_parquet(target).height:
             raise RuntimeError('备份副本行数与正式文件不一致，中止替换')
-        target.unlink()
         proof.update({'old_sha256': before, 'backup_sha256': after,
                       'old_rows': pl.read_parquet(backup).height})
 
     try:
-        _rel = Path(target).resolve().relative_to((Path(__file__).resolve().parents[1] / 'data' / 'local_store').resolve()).as_posix()
-    except ValueError:
-        write_parquet_atomic(candidate, target)
-    else:
-        write_dataset('fund_corporate_actions', candidate, rel_path=_rel,
-                      root=Path(__file__).resolve().parents[1] / 'data' / 'local_store', writer='tools/build_fund_corporate_actions.py')
-    proof['new_sha256'] = sha256_of(target)
-    proof['new_rows'] = candidate.height
+        try:
+            _rel = Path(target).resolve().relative_to((Path(__file__).resolve().parents[1] / 'data' / 'local_store').resolve()).as_posix()
+        except ValueError:
+            write_parquet_atomic(candidate, target)
+        else:
+            write_dataset('fund_corporate_actions', candidate, rel_path=_rel,
+                          root=Path(__file__).resolve().parents[1] / 'data' / 'local_store', writer='tools/build_fund_corporate_actions.py')
+        proof['new_sha256'] = sha256_of(target)
+        proof['new_rows'] = candidate.height
 
-    manifest_path = store_root / 'meta' / MANIFEST_NAME
-    manifest = {
-        'path': f'data/local_store/{REL_PATH.as_posix()}',
-        'rows': candidate.height,
-        'codes': int(candidate['ts_code'].n_unique()),
-        'date_range': [str(candidate['date'].min()), str(candidate['date'].max())],
-        'columns': list(SCHEMA),
-        'semantics': ('场内基金除权事件清单，判据为本地复权因子的实际调整日：'
-                      'hfq_factor 在 t 日相对 t-1 日跳变 |rel| >= '
-                      f'{MIN_STEP_REL:g}；gap=adj_prev/adj_now-1（复权后前收/原始前收-1）'),
-        'basis': 'local_adj_factor',
-        'sha256': proof['new_sha256'],
-        'built_at': datetime.now().isoformat(timespec='seconds'),
-        'produced_by': 'tools/build_fund_corporate_actions.py',
-        'criterion': ('本地 fund_adj_factor 的 hfq_factor 相对跳变 '
-                      f'|rel| >= {MIN_STEP_REL:g}，噪声底理由见脚本模块文档'),
-        'scope_start': CA_SCOPE_START.isoformat(),
-        'scope_codes': '沿用旧表 193 只标的范围（不含 ETF）',
-        'scope_codes_list': codes or [],
-        'threshold_excluded': {
-            'rule': (f'|rel| < {MIN_STEP_REL:g} 的跳变不登记：'
-                     '|gap| 最大 0.0036%，低于最小报价单位，属因子末位舍入噪声'),
-            **(excluded or {}),
-            'detail_csv': f'_staging/{stage.name}/excluded_164.csv',
-        },
-        'purpose': ('事件查询/留证表，不是除权完备性清单；下游复权直接读 '
-                    'factors/fund_adj_factor.parquet，不依赖本表'),
-        'reproduce': 'python tools/build_fund_corporate_actions.py --no-write',
-        'superseded': {
-            'criterion': 'tushare fund_daily.pre_close 与本地上一交易日 close 不一致',
-            'backup': proof['backup_dir'],
-            'sha256': proof.get('old_sha256'),
-            'rows': proof.get('old_rows'),
-            'columns': ['ts_code', 'date', 'prev_close', 'pre_close', 'gap',
-                        'adj_prev', 'adj_now', 'source'],
-        },
-    }
-    from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
-    apply_semantics(manifest, 'meta/fund_corporate_actions_2019plus.manifest.json')
-    write_text_atomic(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', manifest_path)
+        manifest_path = store_root / 'meta' / MANIFEST_NAME
+        manifest = {
+            'path': f'data/local_store/{REL_PATH.as_posix()}',
+            'rows': candidate.height,
+            'codes': int(candidate['ts_code'].n_unique()),
+            'date_range': [str(candidate['date'].min()), str(candidate['date'].max())],
+            'columns': list(SCHEMA),
+            'semantics': ('场内基金除权事件清单，判据为本地复权因子的实际调整日：'
+                          'hfq_factor 在 t 日相对 t-1 日跳变 |rel| >= '
+                          f'{MIN_STEP_REL:g}；gap=adj_prev/adj_now-1（复权后前收/原始前收-1）'),
+            'basis': 'local_adj_factor',
+            'sha256': proof['new_sha256'],
+            'built_at': datetime.now().isoformat(timespec='seconds'),
+            'produced_by': 'tools/build_fund_corporate_actions.py',
+            'criterion': ('本地 fund_adj_factor 的 hfq_factor 相对跳变 '
+                          f'|rel| >= {MIN_STEP_REL:g}，噪声底理由见脚本模块文档'),
+            'scope_start': CA_SCOPE_START.isoformat(),
+            'scope_codes': '沿用旧表 193 只标的范围（不含 ETF）',
+            'scope_codes_list': codes or [],
+            'threshold_excluded': {
+                'rule': (f'|rel| < {MIN_STEP_REL:g} 的跳变不登记：'
+                         '|gap| 最大 0.0036%，低于最小报价单位，属因子末位舍入噪声'),
+                **(excluded or {}),
+                'detail_csv': f'_staging/{stage.name}/excluded_164.csv',
+            },
+            'purpose': ('事件查询/留证表，不是除权完备性清单；下游复权直接读 '
+                        'factors/fund_adj_factor.parquet，不依赖本表'),
+            'reproduce': 'python tools/build_fund_corporate_actions.py --no-write',
+            'superseded': {
+                'criterion': 'tushare fund_daily.pre_close 与本地上一交易日 close 不一致',
+                'backup': proof['backup_dir'],
+                'sha256': proof.get('old_sha256'),
+                'rows': proof.get('old_rows'),
+                'columns': ['ts_code', 'date', 'prev_close', 'pre_close', 'gap',
+                            'adj_prev', 'adj_now', 'source'],
+            },
+        }
+        from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+        apply_semantics(manifest, 'meta/fund_corporate_actions_2019plus.manifest.json')
+        write_text_atomic(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', manifest_path)
+    except BaseException:
+        # 失败即回滚：有旧表就回拷，首次发布则删掉这次新写的文件
+        if backup is not None:
+            shutil.copy2(backup, target)
+        elif target.is_file():
+            target.unlink()
+        raise
     return proof
 
 

@@ -450,6 +450,18 @@ def plan_publish(cand: pl.DataFrame, old: pl.DataFrame) -> dict:
     }
 
 
+def _restore_live(backed: dict[Path, Path], absent: list[Path]) -> None:
+    """写入失败时把 live 文件恢复成写前状态：有副本的回拷，原先不存在的删掉。
+
+    备份目录里的副本保留不删：那是这次失败尝试的留证，恢复动作只碰 live 路径。
+    """
+    for live, copy in backed.items():
+        shutil.copy2(copy, live)
+    for live in absent:
+        if live.is_file():
+            live.unlink()
+
+
 def publish(cand: pl.DataFrame, *, yes: bool = False, stamp: str | None = None,
             target: Path = TARGET, target_csv: Path = TARGET_CSV,
             manifest_path: Path = MANIFEST, backup_root: Path = BACKUP_ROOT,
@@ -490,60 +502,68 @@ def publish(cand: pl.DataFrame, *, yes: bool = False, stamp: str | None = None,
         delta = report['nulls_after'][c] - report['nulls_before'][c]
         assert delta == report['added_nulls'][c], f'{c} 空值增量与新增行不符'
 
-    moved = {}
+    # 写前把既有 live 文件复制进备份目录，而不是移走：被契约校验拒绝或落盘失败时，
+    # live 文件必须原样留着。复制 + SHA 复核后即可写，失败走下面的回滚。
+    backed: dict[Path, Path] = {}
     for p in (target, target_csv, manifest_path):
         if not p.exists():
             continue
         before = sha256(p)
-        shutil.move(str(p), backup / p.name)
-        assert sha256(backup / p.name) == before, f'{p.name} 备份后 SHA 不一致'
-        moved[p.name] = before
-    report['dg11_moved_sha256'] = moved
+        copy = backup / p.name
+        shutil.copy2(p, copy)
+        assert sha256(copy) == before, f'{p.name} 备份后 SHA 不一致'
+        backed[p] = copy
+    absent = [p for p in (target, target_csv, manifest_path) if p not in backed]
+    report['dg11_backup_sha256'] = {p.name: sha256(copy) for p, copy in backed.items()}
 
     try:
-        rel = target.resolve().relative_to(STORE.resolve()).as_posix()
-    except ValueError:
-        write_parquet_atomic(final, target)
-    else:
-        write_dataset('macro_market_margin', final, rel_path=rel, root=STORE,
-                      writer='tools/margin_daily.py')
-    write_text_atomic(final.write_csv(), target_csv)
-    report['final_sha256'] = sha256(target)
+        try:
+            rel = target.resolve().relative_to(STORE.resolve()).as_posix()
+        except ValueError:
+            write_parquet_atomic(final, target)
+        else:
+            write_dataset('macro_market_margin', final, rel_path=rel, root=STORE,
+                          writer='tools/margin_daily.py')
+        write_text_atomic(final.write_csv(), target_csv)
+        report['final_sha256'] = sha256(target)
 
-    manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
-    manifest['as_of'] = str(final['date'].max())
-    manifest['generated_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
-    manifest['produced_by'] = 'tools/margin_daily.py（collect / build / publish）'
-    manifest['files']['cn_market_margin_daily.parquet'].update(
-        rows=final.height, coverage_end=str(final['date'].max()),
-        sha256=report['final_sha256'], bytes=target.stat().st_size)
-    meta = manifest['tables']['cn_market_margin_daily']
-    sh_rows = int((final['market'] == 'sh').sum())
-    sz_rows = int((final['market'] == 'sz').sum())
-    meta['source_segments']['sh'][0]['rows'] = sh_rows
-    meta['source_segments']['sz'][0]['rows'] = int(
-        (final['source'] == 'eastmoney:macro_china_market_margin_sz').sum())
-    meta['source_segments']['sz'][1]['rows'] = int(
-        (final['source'] == 'szse:stock_margin_szse').sum())
-    cover = coverage_report(final)
-    meta['coverage_check'] = (
-        f'沪深各 {sh_rows}/{sz_rows} 行，区间 {final["date"].min()}~{final["date"].max()}；'
-        f'相对 000001.SH 交易日历缺失 sh={len(cover["sh"]["missing_vs_calendar"])} 天、'
-        f'sz={len(cover["sz"]["missing_vs_calendar"])} 天')
-    limits = [x for x in meta['known_limits']
-              if not x.startswith('沪深两融最新可得日')]
-    limits.append(f'沪深两融最新可得日 {final["date"].max()}（采集于 '
-                  f'{manifest["generated_at"]}）；该日之后无行表示源端尚未发布或尚未运行 collect')
-    meta['known_limits'] = limits
-    manifest['last_publish'] = {
-        'tool': 'tools/margin_daily.py publish',
-        'stamp': stamp,
-        'before_sha256': moved.get(target.name),
-        'after_sha256': report['final_sha256'],
-        'added_rows': new.height,
-        'backup_dir': str(backup),
-    }
-    write_text_atomic(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', manifest_path)
+        manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
+        manifest['as_of'] = str(final['date'].max())
+        manifest['generated_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+        manifest['produced_by'] = 'tools/margin_daily.py（collect / build / publish）'
+        manifest['files']['cn_market_margin_daily.parquet'].update(
+            rows=final.height, coverage_end=str(final['date'].max()),
+            sha256=report['final_sha256'], bytes=target.stat().st_size)
+        meta = manifest['tables']['cn_market_margin_daily']
+        sh_rows = int((final['market'] == 'sh').sum())
+        sz_rows = int((final['market'] == 'sz').sum())
+        meta['source_segments']['sh'][0]['rows'] = sh_rows
+        meta['source_segments']['sz'][0]['rows'] = int(
+            (final['source'] == 'eastmoney:macro_china_market_margin_sz').sum())
+        meta['source_segments']['sz'][1]['rows'] = int(
+            (final['source'] == 'szse:stock_margin_szse').sum())
+        cover = coverage_report(final)
+        meta['coverage_check'] = (
+            f'沪深各 {sh_rows}/{sz_rows} 行，区间 {final["date"].min()}~{final["date"].max()}；'
+            f'相对 000001.SH 交易日历缺失 sh={len(cover["sh"]["missing_vs_calendar"])} 天、'
+            f'sz={len(cover["sz"]["missing_vs_calendar"])} 天')
+        limits = [x for x in meta['known_limits']
+                  if not x.startswith('沪深两融最新可得日')]
+        limits.append(f'沪深两融最新可得日 {final["date"].max()}（采集于 '
+                      f'{manifest["generated_at"]}）；该日之后无行表示源端尚未发布或尚未运行 collect')
+        meta['known_limits'] = limits
+        manifest['last_publish'] = {
+            'tool': 'tools/margin_daily.py publish',
+            'stamp': stamp,
+            'before_sha256': report['dg11_backup_sha256'].get(target.name),
+            'after_sha256': report['final_sha256'],
+            'added_rows': new.height,
+            'backup_dir': str(backup),
+        }
+        write_text_atomic(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', manifest_path)
+    except BaseException:
+        _restore_live(backed, absent)
+        raise
 
     report['ok'] = True
     if report_path:

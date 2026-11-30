@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from tools import build_fund_corporate_actions as bca
 
@@ -54,3 +55,29 @@ def test_no_write_keeps_file_set_unchanged(tmp_path, monkeypatch):
     assert bca.main(['--no-write']) == 0
     assert _files(tmp_path) == before
     assert not (stage_root / 'ca_rebuild').exists()
+
+
+def test_promote_rejected_write_keeps_target(tmp_path, monkeypatch):
+    """promote 被契约/落盘拒绝时正式表必须仍在且内容不变（旧写法先 unlink 会丢表）。"""
+    from src.data.dataset_contracts import ContractViolation
+
+    store = tmp_path / 'data' / 'local_store'
+    target = store / bca.REL_PATH
+    target.parent.mkdir(parents=True)
+    _table().write_parquet(target)
+    before = target.read_bytes()
+    stage = tmp_path / 'ca_rebuild'
+    stage.mkdir()
+    monkeypatch.setattr(bca, 'ROOT', tmp_path)   # 备份落 tmp，不碰仓库 _backup
+
+    def reject(*_args, **_kwargs):
+        raise ContractViolation('模拟契约校验拒绝')
+
+    monkeypatch.setattr(bca, 'write_parquet_atomic', reject)
+    with pytest.raises(ContractViolation):
+        bca.promote(store, _table(), stage, codes=['150008.SZ'])
+
+    assert target.is_file(), '被拒写入后正式表消失'
+    assert target.read_bytes() == before, '正式表内容被改动'
+    backups = list((tmp_path / '_backup').rglob(target.name))
+    assert backups and backups[0].is_file(), '旧表副本应留在备份目录'
