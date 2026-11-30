@@ -49,11 +49,11 @@ def test_safe_read_blocks_forbidden_paths():
 # - 研究脚本读取自身产出的 _staging 面板（pre_h20、因子面板等）属中间产物读取，
 #   不是未来信息，归为结构性误伤；
 # - label 读取（labels_oo_h20 等）只用于事后评估，未作为因子构造输入，属合规用途；
-# - tools/_oneshot/st_gapfill.py 读 *_backup* 补 ST 缺口，有回灌旧值风险，标待复核；
+# - st_gapfill：2026-11-30 已改为以当前正式表为基座、只追加缺失行，不再读 *_backup*，
+#   该条从白名单移除；
 # - _oneshot 历史回填与 anomalies 事件构建读 _staging 抓取件后落正式表，属合规 ETL。
 FROZEN_WHITELIST = frozenset({
     ('tools/_oneshot/backfill_financials_history_sina.py', '_staging'),
-    ('tools/_oneshot/st_gapfill.py', '_backup'),
     ('tools/anomalies/build_no_ex_rights_events.py', '_staging'),
     ('tools/research/domain_composite/run_domain.py', '_staging'),
     ('tools/research/domain_composite/run_domain.py', 'label'),

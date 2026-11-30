@@ -183,13 +183,32 @@ def audit_segments(code_rows: Dict[str, List[Tuple[date, date]]], files: Dict[st
     return rows, cm, mend, no_data_cm
 
 
+def merge_gaps(local: pl.DataFrame, adds: pl.DataFrame) -> pl.DataFrame:
+    """把缺口行并入当前正式表：同一 ``(ts_code, start_date)`` 以正式表既有值为准。
+
+    只追加缺失行，不覆盖、不删除任何既有行；重复执行不会累积重复行。
+    """
+    if adds.height == 0:
+        return local
+    extra = adds.join(
+        local.select('ts_code', 'start_date'),
+        on=['ts_code', 'start_date'],
+        how='anti',
+    )
+    if extra.height == 0:
+        return local
+    return pl.concat([local, extra], how='vertical_relaxed').sort(['ts_code', 'start_date'])
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     if not BACKUP.exists():
+        # 仅首次运行留审计副本；不再作为读取基座（见下方注释）
         shutil.copy2(LOCAL, BACKUP)
 
-    # 始终从备份重建，保证脚本可重复执行、不会累积重复行
-    local = pl.read_parquet(BACKUP)
+    # 基座必须是当前正式表：2026-11-20 的备份为 2327 行/1105 码，正式表已到
+    # 2331 行/1107 码，从备份重建会把产线新增区间抹掉（回灌旧值）。
+    local = pl.read_parquet(LOCAL)
     ts = pl.read_parquet(TS)
     files = quote_files()
     kinds = ('confirmed', 'confirmed_context', 'ambiguous', 'contradicted', 'unknown')
@@ -232,8 +251,9 @@ def main() -> int:
     ).select(local.columns)
 
     before_rows, before_codes = local.height, local['ts_code'].n_unique()
-    merged = pl.concat([local, adds], how='vertical_relaxed').sort(['ts_code', 'start_date'])
-    write_parquet_atomic(merged, LOCAL)
+    merged = merge_gaps(local, adds)
+    if merged.height != local.height:
+        write_parquet_atomic(merged, LOCAL)
 
     summary = {
         'backup': str(BACKUP.relative_to(ROOT)),
