@@ -63,7 +63,8 @@ class BacktestEngine(BaseBacktestEngine):
                      ts_code: str = '', industry: str = '',
                      is_st: StStatusEntry | None = None,
                      dividends: Mapping[str, pl.DataFrame] | None = None,
-                     dividend_tax_rate: float = 0.0,
+                     dividend_tax_rate: float | None = None,
+                     dividend_tax: Any = None,
                      rights_policy: str = 'partial',
                      **params: Any) -> Dict[str, Any]:
         """
@@ -80,8 +81,11 @@ class BacktestEngine(BaseBacktestEngine):
             dividends: 标的 → 除权除息记录（列同 stock_dividend 表），
                 None/空表表示不记账分红。只在原始价口径下启用，hfq 价格序列
                 不得再传本参数（否则分红双重计入）。
-            dividend_tax_rate: 现金分红税率（0~1），默认 0；未建模持股期限
-                差异化税率，按单一税率近似。
+            dividend_tax_rate: 现金分红税率（0~1），默认 0；仅在未传
+                ``dividend_tax`` 时作为单一税率使用。
+            dividend_tax: 按持股期限分档的分红税策略（``DividendTaxPolicy``）；
+                传入后个股按 FIFO 批次分档、基金分配免税，优先于
+                ``dividend_tax_rate``。
             rights_policy: 配股现金不足时的处置：'partial'（按现金能力部分
                 认购，默认）或 'abandon'（放弃配股）。
             **params: 其他回测参数
@@ -107,6 +111,7 @@ class BacktestEngine(BaseBacktestEngine):
         # 除权除息事件表：按标的构建一次，单标的只取当前代码的记录
         self.dividends = dividends
         self.dividend_tax_rate = dividend_tax_rate
+        self.dividend_tax = dividend_tax
         self.rights_policy = rights_policy
         schedule = CorporateActionSchedule.from_frames(dividends)
 
@@ -129,6 +134,7 @@ class BacktestEngine(BaseBacktestEngine):
             st_status={code: is_st},
             corporate_actions=schedule,
             dividend_tax_rate=dividend_tax_rate,
+            dividend_tax=dividend_tax,
             rights_policy=rights_policy,
         )
 

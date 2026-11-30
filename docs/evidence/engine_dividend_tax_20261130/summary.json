@@ -1,0 +1,43 @@
+{
+  "change_id": "MC-2026-11-30-DIVIDEND-TAX-TIER",
+  "ledger_id": "TODO-0020",
+  "default_mode": "holding_period",
+  "stock_tiers": {"short_20pct_max_months": 1, "mid_10pct_to_years": 1, "long_0pct_after_years": 1},
+  "fund_rate": 0.0,
+  "manual_reconcile": {
+    "spec": "docs/evidence/engine_dividend_tax_20261130/spec_dividend_tax3.json",
+    "codes": ["600036.SH", "601398.SH", "601857.SH"],
+    "period": "2024-05-01~2025-12-31",
+    "trading_days": 407,
+    "trades_checked": 62,
+    "corporate_actions_checked": 10,
+    "dividend_cash_gross_total": 118024.62,
+    "dividend_tax_total": 8082.944,
+    "dividend_cash_total": 109941.676,
+    "max_gross_diff": 0.0,
+    "max_tax_diff": 0.0,
+    "max_net_diff": 0.0,
+    "final_equity_diff": 4.66e-10,
+    "tiers_covered": ["short", "mid", "long"],
+    "verdict": "PASS"
+  },
+  "old_dividend_evidence": {
+    "flat0": {"final_equity": 2412599.52734, "verdict": "PASS"},
+    "tiered": {"final_equity": 2410478.49901, "verdict": "PASS"},
+    "delta": -2121.03
+  },
+  "impact": {
+    "spec_dividend3": {"flat0": 2412599.52734, "tiered": 2410478.49901, "delta": -2121.03, "delta_pct": -0.0879},
+    "spec_toy3": {"flat0": 1071090.11, "tiered": 1071090.11, "delta": 0.0},
+    "v3_monthly": {
+      "flat0": {"final_equity": 4812474759.34, "annual": 0.096138, "max_drawdown": -0.606505, "trades": 602956},
+      "tiered": {"final_equity": 4760228834.23, "annual": 0.095428, "max_drawdown": -0.607062, "trades": 602792},
+      "delta": -52245925.11,
+      "delta_pct": -1.0857,
+      "annual_delta_bp": -7.10
+    },
+    "needs_rerun": ["v3_monthly_cost0.recipe.txt", "lowvol_q1_monthly.recipe.txt"],
+    "unaffected": ["docs/evidence/rights_issue_20261130/spec_rights4.json", "docs/evidence/engine_repro_20261130/spec_toy3.json"]
+  },
+  "tests": "tests/test_dividend_tax.py 12 passed; 相关回测套件 100 passed"
+}

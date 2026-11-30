@@ -108,7 +108,8 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
                      st_status: StStatus | None = None,
                      pending_ttl_days: int = DEFAULT_PENDING_TTL_DAYS,
                      dividends: Mapping[str, pl.DataFrame] | None = None,
-                     dividend_tax_rate: float = 0.0,
+                     dividend_tax_rate: float | None = None,
+                     dividend_tax: Any = None,
                      rights_policy: str = 'partial',
                      pooled_cash: bool = False,
                      cash_annual_rate: float = 0.0,
@@ -128,7 +129,11 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
                 避免停牌标的复牌后仍按数日前的信号成交
             dividends: 标的 → 除权除息记录（列同 stock_dividend 表），
                 None/空表表示不记账分红；只在原始价口径下启用
-            dividend_tax_rate: 现金分红税率（0~1），默认 0
+            dividend_tax_rate: 现金分红税率（0~1），默认 0；仅在未传
+                ``dividend_tax`` 时作为单一税率使用
+            dividend_tax: 按持股期限分档的分红税策略（``DividendTaxPolicy``）；
+                传入后个股按 FIFO 批次分档、基金分配免税，优先于
+                ``dividend_tax_rate``
             rights_policy: 配股现金不足处置，'partial'（默认）或 'abandon'
             pooled_cash: 是否使用组合级共享现金池，默认 False（逐票等额分桶，
                 与既有结果逐位一致）。True 时初始资金一次性入池、卖出回款 /
@@ -155,6 +160,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
 
         self.dividends = dict(dividends) if dividends else None
         self.dividend_tax_rate = dividend_tax_rate
+        self.dividend_tax = dividend_tax
         self.rights_policy = rights_policy
         schedule = CorporateActionSchedule.from_frames(dividends)
 
@@ -183,6 +189,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
             pending_ttl_days=pending_ttl_days,
             corporate_actions=schedule,
             dividend_tax_rate=dividend_tax_rate,
+            dividend_tax=dividend_tax,
             rights_policy=rights_policy,
             pooled_cash=pooled_cash,
             cash_annual_rate=cash_annual_rate,

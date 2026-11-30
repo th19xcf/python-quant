@@ -1,0 +1,50 @@
+{
+  "spec_version": "backtest_spec/v1",
+  "name": "l1_dividend_tax3_equal_weight",
+  "description": "L1 分红税持股期限分档逐笔手算对账：3 只高分红标的（工行/招行/中石油）等权、月频调仓、T+1 开盘成交、现有 CostModel 口径（佣金万2.5/最低5元、历史印花税、过户费0.002%、滑点10bp）；分红税按 FIFO 批次分档，基金分配免税",
+  "period": {
+    "warmup_start": "2024-04-01",
+    "start": "2024-05-01",
+    "end": "2025-12-31"
+  },
+  "universe": {
+    "mode": "explicit",
+    "codes": ["600036.SH", "601398.SH", "601857.SH"]
+  },
+  "factor": null,
+  "exclusions": [],
+  "rebalance": {
+    "frequency": "monthly",
+    "first_date": "2024-05-01"
+  },
+  "portfolio": {
+    "initial_capital": 1000000,
+    "lot_size": 100,
+    "cash_buffer": 0.01,
+    "pooled_cash": true,
+    "cash_annual_rate": 0.0
+  },
+  "cost": {
+    "slippage_bps": 10,
+    "impact_coef": 0.0,
+    "commission_rate": 0.00025,
+    "min_commission": 5.0,
+    "stamp_tax_basis": "historical"
+  },
+  "dividend_tax": {
+    "mode": "holding_period",
+    "flat_rate": 0.0,
+    "stock": {
+      "short_rate": 0.20,
+      "mid_rate": 0.10,
+      "long_rate": 0.0,
+      "short_max_months": 1,
+      "long_min_years": 1
+    },
+    "fund": {
+      "rate": 0.0
+    }
+  },
+  "experimental": false,
+  "random_seed": 20261130
+}

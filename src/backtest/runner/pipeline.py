@@ -259,6 +259,10 @@ def run_engine(data: Dict[str, pl.DataFrame],
         for code, sig in schedules.items() if code in used and sig}
     used = {code: df for code, df in used.items() if code in strategies}
     portfolio = spec['_resolved']['portfolio']
+    from src.backtest.engine.dividend_tax import DividendTaxPolicy
+
+    dividend_tax = DividendTaxPolicy.from_mapping(
+        spec['_resolved'].get('dividend_tax'))
     engine = PortfolioBacktestEngine(used)
     engine.input_contract = BAR_CONTRACT
     engine.price_basis = 'auto'
@@ -283,6 +287,7 @@ def run_engine(data: Dict[str, pl.DataFrame],
         industry_map=resolved_industry,
         st_status=st_status,
         dividends=dividends,
+        dividend_tax=dividend_tax,
         pooled_cash=portfolio['pooled_cash'],
         cash_annual_rate=portfolio['cash_annual_rate'],
     )

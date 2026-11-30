@@ -1,0 +1,40 @@
+{
+  "spec_version": "backtest_spec/v1",
+  "name": "l1_dividend3_flat0",
+  "description": "L1 除权除息分支逐笔手算对账（零税前提）：3 只窗口内含现金分红与送转的标的等权、月频调仓、T+1 开盘成交；显式 dividend_tax=flat/0.0，用于复现 2026-11-30 旧版零税结论",
+  "period": {
+    "warmup_start": "2024-11-01",
+    "start": "2025-01-02",
+    "end": "2026-01-30"
+  },
+  "universe": {
+    "mode": "explicit",
+    "codes": ["002594.SZ", "003010.SZ", "301550.SZ"]
+  },
+  "factor": null,
+  "exclusions": [],
+  "rebalance": {
+    "frequency": "monthly",
+    "first_date": "2025-01-02"
+  },
+  "portfolio": {
+    "initial_capital": 1000000,
+    "lot_size": 100,
+    "cash_buffer": 0.01,
+    "pooled_cash": true,
+    "cash_annual_rate": 0.0
+  },
+  "cost": {
+    "slippage_bps": 10,
+    "impact_coef": 0.0,
+    "commission_rate": 0.00025,
+    "min_commission": 5.0,
+    "stamp_tax_basis": "historical"
+  },
+  "dividend_tax": {
+    "mode": "flat",
+    "flat_rate": 0.0
+  },
+  "experimental": false,
+  "random_seed": 20261130
+}

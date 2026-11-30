@@ -1,0 +1,36 @@
+{
+  "name": "v3_flat0",
+  "policy": {
+    "mode": "flat",
+    "flat_rate": 0.0,
+    "stock": {
+      "short_rate": 0.2,
+      "mid_rate": 0.1,
+      "long_rate": 0.0,
+      "short_max_months": 1,
+      "long_min_years": 1
+    },
+    "fund": {
+      "rate": 0.0
+    },
+    "basis": {
+      "stock": "财税〔2015〕101号：≤1月 20%，1月~1年 10%，>1年免征；FIFO",
+      "fund": "财税〔2002〕128号：个人从基金分配取得收入暂免个税"
+    }
+  },
+  "metrics": {
+    "final_equity": 4812474759.34,
+    "annual": 0.096138,
+    "max_drawdown": -0.606505,
+    "trades": 602956,
+    "cost_total": 239642929.89,
+    "turnover_two_way": 2.0598,
+    "start": "2010-01-04",
+    "end": "2026-11-13"
+  },
+  "timing": {
+    "engine_seconds": 155.5,
+    "elapsed_seconds": 285.6
+  },
+  "nav_rows": 4197
+}

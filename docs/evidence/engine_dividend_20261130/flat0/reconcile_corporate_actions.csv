@@ -1,0 +1,6 @@
+seq,booking_date,ex_date,code,eng_shares_before,man_shares_before,eng_cash_per_share,man_cash_per_share,eng_share_ratio,man_share_ratio,eng_rights_ratio,man_rights_ratio,eng_rights_price,man_rights_price,eng_cash_dividend,man_cash_dividend,cash_diff,eng_bonus_shares,man_bonus_shares,eng_rights_entitled,man_rights_entitled,eng_rights_shares,man_rights_shares,eng_rights_cost,man_rights_cost,rights_cost_diff,eng_shares_after,man_shares_after,status
+1,2025-05-23,2025-05-23,301550.SZ,4300,4300,0.4,0.4,0.45,0.45,0.0,0.0,0.0,0.0,1720.0,1720.0,0.0000000000,1935,1935,0,0,0,0,0.0,0.0,0.0000000000,6235,6235,PASS
+2,2025-06-09,2025-06-09,003010.SZ,9500,9500,0.5,0.5,0.4,0.4,0.0,0.0,0.0,0.0,4750.0,4750.0,0.0000000000,3800,3800,0,0,0,0,0.0,0.0,0.0000000000,13300,13300,PASS
+3,2025-07-29,2025-07-29,002594.SZ,1800,1800,3.974,3.974,2.0,2.0,0.0,0.0,0.0,0.0,7153.200000000001,7153.200000000001,0.0000000000,3600,3600,0,0,0,0,0.0,0.0,0.0000000000,5400,5400,PASS
+4,2025-09-15,2025-09-15,003010.SZ,10600,10600,0.3,0.3,0.4,0.4,0.0,0.0,0.0,0.0,3180.0,3180.0,0.0000000000,4240,4240,0,0,0,0,0.0,0.0,0.0000000000,14840,14840,PASS
+5,2025-11-18,2025-11-18,301550.SZ,5335,5335,0.2,0.2,0.45,0.45,0.0,0.0,0.0,0.0,1067.0,1067.0,0.0000000000,2400,2400,0,0,0,0,0.0,0.0,0.0000000000,7735,7735,PASS

@@ -24,8 +24,13 @@
 
 税率
 ----
-``dividend_tax_rate`` 默认 0（不扣税），可配置。未建模 A 股按持股期限的
-差异化红利税（持股 ≤1 年 20%、1~2 年 10%、>2 年免税），统一按单一税率近似。
+默认按 A 股个人投资者持股期限分档（财税〔2015〕101 号）：持股 ≤1 个月 20%、
+1 个月~1 年 10%、>1 年免征；按买入批次 FIFO 判定，详见
+``src.backtest.engine.dividend_tax``。ETF/LOF 等基金分配走基金免税口径
+（财税〔2002〕128 号），与个股分开处理。旧版统一 0 税可通过
+``dividend_tax={'mode': 'flat', 'flat_rate': 0.0}`` 显式复现。
+基金分红快照 ``fund_dividend.parquet`` 的 ``cash_amount`` 为每份派现，
+无送转/配股，解析时标记 ``is_fund=True``。
 
 送转
 ----
@@ -98,7 +103,7 @@ from src.data.dividend_effective import (
     apply_effective_columns,
     drop_non_ex_rights,
 )
-from src.utils.code_converter import is_index_code
+from src.utils.code_converter import is_fund_code, is_index_code
 from src.utils.dates import as_date
 
 #: 合法的配股现金不足处置策略
@@ -140,6 +145,8 @@ class CorporateAction:
     rights_ratio: float = 0.0
     #: 配股价（同日多笔时按配股比例加权）
     rights_price: float = 0.0
+    #: 基金分配（ETF/LOF/封闭式），走基金免税口径，不参与个股持股期限分档
+    is_fund: bool = False
 
     @property
     def has_cash(self) -> bool:
@@ -188,9 +195,16 @@ class CorporateActionSchedule:
 
     @staticmethod
     def _parse_frame(frame: pl.DataFrame, code: str = '') -> tuple[CorporateAction, ...]:
-        """解析单标的分红记录，按 ex_date 合并同日多笔事件。"""
+        """解析单标的分红记录，按 ex_date 合并同日多笔事件。
+
+        基金分红快照 ``fund_dividend.parquet`` 的列是 ``cash_amount``（每份派现），
+        与个股 ``stock_dividend`` 的 ``cash_div``/``share_div`` 不同源。基金没有
+        送转/配股，也不适用个股持股期限分档，故单独解析并标记 ``is_fund=True``。
+        """
         if 'ex_date' not in frame.columns:
             return ()
+        if 'cash_amount' in frame.columns and 'cash_div' not in frame.columns:
+            return CorporateActionSchedule._parse_fund_frame(frame, code)
         context = f'撮合除权事件[{code}]' if code else '撮合除权事件'
         frame = apply_effective_columns(frame, context=context)
         frame = drop_non_ex_rights(frame, context=context)
@@ -233,8 +247,26 @@ class CorporateActionSchedule:
                 share_ratio=share_by_date.get(ex_date, 0.0),
                 rights_ratio=rights_ratio,
                 rights_price=rights_price,
+                is_fund=is_fund_code(code),
             ))
         return tuple(sorted(events, key=lambda item: item.ex_date))
+
+    @staticmethod
+    def _parse_fund_frame(frame: pl.DataFrame, code: str = '') -> tuple[CorporateAction, ...]:
+        """解析基金分红快照：``cash_amount`` 为每份派现，无送转/配股。"""
+        cash_by_date: Dict[date, float] = {}
+        for row in frame.select(['ex_date', 'cash_amount']).iter_rows(named=True):
+            ex_date = _as_date(row.get('ex_date'))
+            if ex_date is None:
+                continue
+            cash = _non_negative(row.get('cash_amount'))
+            if cash <= 0:
+                continue
+            cash_by_date[ex_date] = cash_by_date.get(ex_date, 0.0) + cash
+        return tuple(
+            CorporateAction(ex_date=ex_date, cash_per_share=cash, is_fund=True)
+            for ex_date, cash in sorted(cash_by_date.items())
+        )
 
     def is_empty(self) -> bool:
         return not self._events

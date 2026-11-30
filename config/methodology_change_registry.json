@@ -219,6 +219,34 @@
       "registered_at": "2026-11-30",
       "status": "monitoring",
       "impact_note": "停牌统计与可交易性判断若只用 volume=0，会在此日期后漏判；须并集 implied_suspension。"
+    },
+    {
+      "change_id": "MC-2026-11-30-DIVIDEND-TAX-TIER",
+      "category": "成本口径",
+      "title": "回测分红税由固定 0 改为按持股期限分档（个股 20/10/0、FIFO；基金分配免税）",
+      "effective_date": "2026-11-30",
+      "effective_date_note": "本库回测口径修订，登记日即引擎生效日；政策依据为财税〔2015〕101 号（个股差别化）与财税〔2002〕128 号（基金分配暂免）。",
+      "affected_tables": [],
+      "affected_scope": "回测现金分红税（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/backtest/engine/dividend_tax.py",
+        "src/backtest/engine/execution_core.py",
+        "src/backtest/engine/corporate_actions.py",
+        "src/backtest/runner/spec.py",
+        "src/backtest/runner/pipeline.py"
+      ],
+      "summary": "个股现金分红按买入批次 FIFO 判定持股期限：≤1 月 20%、1 月~1 年 10%、>1 年 0%；基金分配按 fund.rate（默认 0）单独免税。旧版统一 0 税只能由 dividend_tax={mode:flat,flat_rate:0.0} 显式复现。",
+      "evidence_refs": [
+        "docs/evidence/engine_dividend_tax_20261130/report.md",
+        "docs/evidence/engine_dividend_20261130/report.md",
+        "tests/test_dividend_tax.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "历史结果口径变更：所有含现金分红的回测净值、年化、回撤与换手归因都会变化；引用 2026-11-30 前含分红结果时必须注明零税前提或按新分档口径重跑。"
     }
   ]
 }

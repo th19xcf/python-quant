@@ -32,7 +32,8 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         raise SpecError('规格顶层必须是 JSON 对象')
     _reject_unknown(raw, {'spec_version', 'name', 'description', 'period', 'universe',
                           'factor', 'exclusions', 'tradability', 'rebalance',
-                          'portfolio', 'cost', 'experimental', 'random_seed'}, '规格')
+                          'portfolio', 'cost', 'dividend_tax', 'experimental',
+                          'random_seed'}, '规格')
     if raw.get('spec_version') != SPEC_VERSION:
         raise SpecError(f"spec_version 必须是 '{SPEC_VERSION}'，收到 {raw.get('spec_version')!r}")
 
@@ -59,6 +60,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     if cost['stamp_tax_basis'] == 'fixed_0.0%' and not experimental:
         raise SpecError('印花税固定千0 只允许用于零成本实验（experimental=true）；'
                         '正式 spec 或 formal run 不得使用 0 税率')
+    dividend_tax = _dividend_tax(raw.get('dividend_tax'))
     seed = raw.get('random_seed')
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise SpecError(f'random_seed 必须是整数或 null，收到 {seed!r}')
@@ -75,6 +77,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'rebalance': rebalance,
         'portfolio': portfolio,
         'cost': cost,
+        'dividend_tax': dividend_tax,
         'experimental': experimental,
         'random_seed': seed,
     }
@@ -86,6 +89,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'rebalance': rebalance,
         'portfolio': portfolio,
         'cost': cost,
+        'dividend_tax': dividend_tax,
         'universe': universe,
         'random_seed': seed,
     }
@@ -116,6 +120,7 @@ def summary(spec: Dict[str, Any]) -> Dict[str, Any]:
         'rebalance': resolved['rebalance'],
         'portfolio': resolved['portfolio'],
         'cost': resolved['cost'],
+        'dividend_tax': resolved['dividend_tax'],
         'random_seed': resolved['random_seed'],
         'registry': {'factors': FACTORS.names(), 'conditions': CONDITIONS.names()},
     }
@@ -339,3 +344,40 @@ def _cost(obj: Any) -> Dict[str, Any]:
     return {'slippage_bps': float(slip), 'impact_coef': float(impact),
             'commission_rate': float(commission),
             'min_commission': float(min_commission), 'stamp_tax_basis': basis}
+
+
+def _dividend_tax(obj: Any) -> Dict[str, Any]:
+    """分红税配置：缺省即政策原文默认档（个股按持股期限、基金免税）。
+
+    显式传 ``mode='flat', flat_rate=0`` 可复现旧版「统一 0 税」口径，
+    但正式结论必须使用默认分档口径。
+    """
+    from src.backtest.engine.dividend_tax import DividendTaxPolicy
+
+    if obj is None:
+        policy = DividendTaxPolicy()
+    else:
+        if not isinstance(obj, dict):
+            raise SpecError('dividend_tax 必须是对象或 null')
+        _reject_unknown(obj, {'mode', 'flat_rate', 'stock', 'fund'}, 'dividend_tax')
+        stock = obj.get('stock') or {}
+        fund = obj.get('fund') or {}
+        if not isinstance(stock, dict):
+            raise SpecError('dividend_tax.stock 必须是对象')
+        if not isinstance(fund, dict):
+            raise SpecError('dividend_tax.fund 必须是对象')
+        _reject_unknown(stock, {'short_rate', 'mid_rate', 'long_rate',
+                                'short_max_months', 'long_min_years'},
+                        'dividend_tax.stock')
+        _reject_unknown(fund, {'rate'}, 'dividend_tax.fund')
+        try:
+            policy = DividendTaxPolicy.from_mapping(obj)
+            policy.validate()
+        except (TypeError, ValueError) as exc:
+            raise SpecError(f'dividend_tax 配置非法：{exc}') from exc
+    return {
+        'mode': policy.mode,
+        'flat_rate': float(policy.flat_rate),
+        'stock': policy.stock.describe(),
+        'fund': {'rate': float(policy.fund_rate)},
+    }

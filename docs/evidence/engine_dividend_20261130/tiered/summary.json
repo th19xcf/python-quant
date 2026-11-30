@@ -1,0 +1,64 @@
+{
+  "spec": "docs\\evidence\\engine_dividend_20261130\\spec_dividend3_tiered.json",
+  "codes": [
+    "002594.SZ",
+    "003010.SZ",
+    "301550.SZ"
+  ],
+  "period": {
+    "start": "2025-01-02",
+    "end": "2026-01-30",
+    "trading_days": 263
+  },
+  "engine": {
+    "trades": 36,
+    "corporate_actions": 5,
+    "final_equity": 2410478.4990099994,
+    "dividend_cash_gross_total": 17870.2,
+    "dividend_tax_total": 1866.5000000000002,
+    "dividend_cash_total": 16003.7,
+    "rebalance_days": 13,
+    "skipped": {},
+    "contract_violations": [],
+    "engine_seconds": 0.02
+  },
+  "manual": {
+    "trades": 36,
+    "corporate_actions": 5,
+    "final_equity": 2410478.4990100004,
+    "final_cash": 141165.69900999998,
+    "final_positions": {
+      "002594.SZ": 7400,
+      "003010.SZ": 20640,
+      "301550.SZ": 4835
+    },
+    "dividend_cash_gross_total": 17870.2,
+    "dividend_tax_total": 1866.5000000000002,
+    "dividend_cash_total": 16003.7
+  },
+  "trades_reconcile": {
+    "checked": 36,
+    "mismatched": 0,
+    "max_price_diff": 0.0,
+    "max_shares_diff": 0.0,
+    "max_cost_diff": 2.842170943040401e-14,
+    "max_capital_diff": 0.0
+  },
+  "corporate_actions_reconcile": {
+    "checked": 5,
+    "mismatched": 0,
+    "max_cash_dividend_gross_diff": 0.0,
+    "max_dividend_tax_diff": 0.0,
+    "max_cash_dividend_diff": 0.0,
+    "rights_events": 0,
+    "rights_full_subscription": 0,
+    "rights_partial_subscription": 0,
+    "max_rights_cost_diff": 0.0
+  },
+  "ex_rights_price_check": {
+    "events": 5,
+    "max_theoretical_vs_exchange_gap": 1.4210854715202004e-14
+  },
+  "final_equity_diff": 9.313225746154785e-10,
+  "verdict": "PASS"
+}

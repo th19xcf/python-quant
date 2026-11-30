@@ -40,7 +40,7 @@ from __future__ import annotations
 import bisect
 import heapq
 import math
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -57,6 +57,7 @@ from src.backtest.engine.corporate_actions import (
     CorporateAction,
     CorporateActionSchedule,
 )
+from src.backtest.engine.dividend_tax import DividendTaxPolicy
 from src.backtest.engine.input_contract import (
     BAR_CONTRACT,
     OUT_DATE,
@@ -283,17 +284,22 @@ class AccountBook:
 
     def __init__(self, initial_capital: float, codes: List[str],
                  industry_map: Dict[str, str] | None = None,
-                 pooled_cash: bool = False):
+                 pooled_cash: bool = False,
+                 track_lots: bool = False):
         """
         Args:
             pooled_cash: False（默认）按标的等额切分独立现金桶，行为与此前
                 完全一致；True 时初始资金一次性入池，``cash.get(code)`` 读池，
                 卖出回款 / 分红 / 配股写池，可表达「全市场单账户等权、
                 月度再平衡」这类需要跨标的划转资金的组合策略。
+            track_lots: 是否按 FIFO 记录每笔买入的日期与股数，用于按持股期限
+                分档计提红利税。False（默认）时与旧行为逐位一致，不增加内存。
         """
         self.codes = list(codes)
         self.industry_map = dict(industry_map or {})
         self.pooled_cash = bool(pooled_cash)
+        self.track_lots = bool(track_lots)
+        self.lots: Dict[str, deque] = {code: deque() for code in self.codes}
         if self.pooled_cash:
             self.cash: MutableMapping[str, float] = PooledCash(initial_capital)
             equity = float(initial_capital)
@@ -375,7 +381,8 @@ class AccountBook:
         self._equity += self.position(code) * (number - baseline)
         self.last_prices[code] = number
 
-    def buy(self, code: str, price: float, shares: int, cost: float) -> None:
+    def buy(self, code: str, price: float, shares: int, cost: float,
+            trade_date: Any = None) -> None:
         """买入：现金扣除成交额与买方成本，持仓增加。
 
         A25：账本自身校验资金充足性与股数合法性，不再只依赖调用方保证。
@@ -397,12 +404,16 @@ class AccountBook:
         # 成交价与盯市价之差（滑点/折价）即时体现，成本按笔扣除
         self._equity += shares * (baseline - price) - cost
         self.positions[code] = self.position(code) + shares
+        if self.track_lots:
+            self.lots.setdefault(code, deque()).append([trade_date, int(shares)])
         self._sync_risk_position(code)
 
-    def sell(self, code: str, price: float, shares: int, cost: float) -> None:
+    def sell(self, code: str, price: float, shares: int, cost: float,
+             trade_date: Any = None) -> None:
         """卖出：所得净额叠加回该标的现金桶（不能覆盖买入后剩余现金）。
 
         A25 同时支持部分卖出（A12）：按股数递减持仓，而不是一律清零。
+        启用批次跟踪时按**先进先出**消耗买入批次，与红利税持股期限口径一致。
         """
         position = self.position(code)
         if shares <= 0:
@@ -419,12 +430,74 @@ class AccountBook:
         self._cash_total += shares * price - cost
         self._equity += shares * (price - baseline) - cost
         self.positions[code] = position - shares
+        if self.track_lots:
+            self._consume_lots(code, shares)
         self._sync_risk_position(code)
+
+    def _consume_lots(self, code: str, shares: int) -> None:
+        """按 FIFO 消耗买入批次；批次与持仓不一致时只告警、不中断回测。"""
+        remaining = int(shares)
+        lots = self.lots.setdefault(code, deque())
+        while remaining > 0 and lots:
+            lot = lots[0]
+            take = min(int(lot[1]), remaining)
+            lot[1] = int(lot[1]) - take
+            remaining -= take
+            if lot[1] <= 0:
+                lots.popleft()
+        if remaining > 0:
+            logger.warning(
+                f'{code} 卖出 {shares} 股但批次账本只剩不足股数（缺 {remaining}）；'
+                '持股期限分档可能不完整，请检查账本一致性')
+
+    def _dividend_tax_detail(
+        self, code: str, *, cash_per_share: float, position: int,
+        tax_policy: DividendTaxPolicy | None, tax_rate: float,
+        ex_date: Any, is_fund: bool,
+    ) -> tuple[float, float, Dict[str, int], str]:
+        """计算现金分红税前总额、税额、分档股数与口径标签。
+
+        个股按 FIFO 批次逐批判定持股期限；基金/平税模式整笔按单一税率。
+        批次账本不足时，缺口按最短档（20%）保守计提，不静默免税。
+        """
+        gross = cash_per_share * position
+        if gross <= 0:
+            return 0.0, 0.0, {}, 'none'
+        if tax_policy is None:
+            # 旧版单一税率入口：基金分配仍按免税口径，不随个股税率被误征
+            rate = 0.0 if is_fund else tax_rate
+            return gross, gross * rate, {'fund' if is_fund else 'flat': int(position)}, (
+                'fund' if is_fund else 'flat')
+        if tax_policy.mode == 'flat' or is_fund:
+            rate, basis = tax_policy.rate_for(ex_date=ex_date, is_fund=is_fund)
+            return gross, gross * rate, {basis: int(position)}, basis
+        # 个股按持股期限分档：只按批次走，不再回退到单一税率
+        tax = 0.0
+        tiers: Dict[str, int] = {}
+        remaining = int(position)
+        lots = self.lots.get(code, ()) if self.track_lots else ()
+        for lot in lots:
+            if remaining <= 0:
+                break
+            shares = min(int(lot[1]), remaining)
+            if shares <= 0:
+                continue
+            rate, basis = tax_policy.rate_for(buy_date=lot[0], ex_date=ex_date)
+            tax += cash_per_share * shares * rate
+            tiers[basis] = tiers.get(basis, 0) + shares
+            remaining -= shares
+        if remaining > 0:
+            rate, basis = tax_policy.rate_for(buy_date=None, ex_date=ex_date)
+            tax += cash_per_share * remaining * rate
+            tiers[basis] = tiers.get(basis, 0) + remaining
+        return gross, min(tax, gross), tiers, 'tiered'
 
     def apply_corporate_action(
         self, code: str, *, cash_per_share: float, share_ratio: float,
         rights_ratio: float = 0.0, rights_price: float = 0.0,
         tax_rate: float = 0.0, rights_policy: str = 'partial',
+        tax_policy: DividendTaxPolicy | None = None,
+        ex_date: Any = None, is_fund: bool = False,
     ) -> Dict[str, Any]:
         """按除权除息事件调整现金与股数（成本总额不变）。
 
@@ -447,6 +520,8 @@ class AccountBook:
                 f"rights_policy 必须是 {RIGHTS_POLICIES} 之一，实际 {rights_policy!r}")
         if not 0.0 <= tax_rate <= 1.0:
             raise ValueError(f"dividend_tax_rate 必须在 [0, 1]，实际 {tax_rate}")
+        if tax_policy is not None:
+            tax_policy.validate()
 
         position = self.position(code)
         baseline = self.last_prices.get(code)
@@ -458,6 +533,12 @@ class AccountBook:
             'rights_ratio': rights_ratio,
             'rights_price': rights_price,
             'cash_dividend': 0.0,
+            'cash_dividend_gross': 0.0,
+            'dividend_tax': 0.0,
+            'dividend_tax_rate_effective': 0.0,
+            'dividend_tax_tiers': {},
+            'tax_basis': 'none',
+            'is_fund': bool(is_fund),
             'bonus_shares': 0,
             'rights_shares': 0,
             'rights_cost': 0.0,
@@ -467,13 +548,23 @@ class AccountBook:
         if position <= 0:
             return record
 
-        # 1) 现金分红（按除权日计提应收，税后入账）
-        cash_dividend = cash_per_share * position * (1.0 - tax_rate)
+        # 1) 现金分红（按除权日计提应收；个股按持股期限分档，基金免税）
+        gross_dividend, dividend_tax, tiers, basis = self._dividend_tax_detail(
+            code, cash_per_share=cash_per_share, position=position,
+            tax_policy=tax_policy, tax_rate=tax_rate, ex_date=ex_date,
+            is_fund=is_fund)
+        cash_dividend = max(0.0, gross_dividend - dividend_tax)
         if cash_dividend > 0:
             self.cash[code] = self.cash.get(code, 0.0) + cash_dividend
             self._cash_total += cash_dividend
             self._equity += cash_dividend
         record['cash_dividend'] = cash_dividend
+        record['cash_dividend_gross'] = gross_dividend
+        record['dividend_tax'] = dividend_tax
+        record['dividend_tax_rate_effective'] = (
+            dividend_tax / gross_dividend if gross_dividend > 0 else 0.0)
+        record['dividend_tax_tiers'] = tiers
+        record['tax_basis'] = basis
 
         # 2) 送转：股数增加、成本总额不变
         bonus_shares = int(math.floor(share_ratio * position + CASH_EPS))
@@ -508,6 +599,12 @@ class AccountBook:
         record['rights_cost'] = rights_cost
         record['rights_abandoned_shares'] = rights_entitled - rights_shares
 
+        if self.track_lots:
+            # 送转/配股新增股份按除权日作为新批次（不继承原股份持股期限）
+            if bonus_shares > 0:
+                self.lots.setdefault(code, deque()).append([ex_date, int(bonus_shares)])
+            if rights_shares > 0:
+                self.lots.setdefault(code, deque()).append([ex_date, int(rights_shares)])
         self.positions[code] = position + bonus_shares + rights_shares
         self._sync_risk_position(code)
         record['shares_after'] = self.positions[code]
@@ -674,6 +771,8 @@ class RunContext:
     #: 除权除息事件表（None 表示本次回测不记账分红/送转/配股）
     corporate_actions: CorporateActionSchedule | None
     dividend_tax_rate: float
+    #: 按持股期限分档的分红税策略；None 表示沿用单一 ``dividend_tax_rate``
+    dividend_tax_policy: DividendTaxPolicy | None
     rights_policy: str
     #: 各标的已处理到的除权事件下标（旧游标，保留供兼容；A11 起由堆驱动）
     corporate_action_cursor: Dict[str, int]
@@ -756,7 +855,8 @@ class EventBacktestRunner:
             portfolio_strategy: Any | None = None,
             pending_ttl_days: int = DEFAULT_PENDING_TTL_DAYS,
             corporate_actions: CorporateActionSchedule | None = None,
-            dividend_tax_rate: float = 0.0,
+            dividend_tax_rate: float | None = None,
+            dividend_tax: DividendTaxPolicy | None = None,
             rights_policy: str = 'partial',
             pooled_cash: bool = False,
             cash_annual_rate: float = 0.0) -> Dict[str, Any]:
@@ -809,8 +909,15 @@ class EventBacktestRunner:
         """
         if pending_ttl_days < 0:
             raise ValueError(f"pending_ttl_days 必须 ≥ 0，实际 {pending_ttl_days}")
-        if not 0.0 <= dividend_tax_rate <= 1.0:
+        if dividend_tax_rate is not None and not 0.0 <= dividend_tax_rate <= 1.0:
             raise ValueError(f"dividend_tax_rate 必须在 [0, 1]，实际 {dividend_tax_rate}")
+        if dividend_tax is not None and not isinstance(dividend_tax, DividendTaxPolicy):
+            dividend_tax = DividendTaxPolicy.from_mapping(dividend_tax)
+        if dividend_tax is not None:
+            dividend_tax.validate()
+        elif dividend_tax_rate is None:
+            # 未显式给税率也没给策略：默认按政策原文分档（个股 20/10/0，基金免税）
+            dividend_tax = DividendTaxPolicy()
         if rights_policy not in RIGHTS_POLICIES:
             raise ValueError(f"rights_policy 必须是 {RIGHTS_POLICIES} 之一，实际 {rights_policy!r}")
 
@@ -874,15 +981,18 @@ class EventBacktestRunner:
         rules, book, gate = self._create_execution_context(
             codes, strategies, initial_capital, industry_map, lot_size,
             portfolio_strategy, pooled_cash=pooled_cash,
+            track_lots=bool(dividend_tax is not None
+                            and dividend_tax.mode == 'holding_period'),
         )
         # A1：兜底装配了 ADV 容量规则时，必须确认 ADV 真的可用；否则闸门形同
         # 虚设（每笔都因缺数拒单），与其让回测空跑，不如明确报错。
         self._require_adv_inputs(gate, column_data)
         ctx = self._init_run_context(codes, rules, book, gate, lot_size,
                                      pending_ttl_days, corporate_actions,
-                                     dividend_tax_rate, rights_policy,
+                                     float(dividend_tax_rate or 0.0), rights_policy,
                                      cash_annual_rate=cash_annual_rate,
-                                     code_days=code_days)
+                                     code_days=code_days,
+                                     dividend_tax_policy=dividend_tax)
 
         loop = self._run_trading_loop(
             ctx=ctx, sorted_dates=sorted_dates, day_codes=day_codes,
@@ -996,7 +1106,8 @@ class EventBacktestRunner:
                                   initial_capital: float, industry_map: Any,
                                   lot_size: int,
                                   portfolio_strategy: Any | None,
-                                  pooled_cash: bool = False) -> tuple[ExecutionRules, AccountBook, RiskGate]:
+                                  pooled_cash: bool = False,
+                                  track_lots: bool = False) -> tuple[ExecutionRules, AccountBook, RiskGate]:
         """创建撮合规则、账户账本与风控闸门。"""
         # 生产 pipeline 打开 limit_table 后默认读 meta/limit/daily；表缺失行
         # 由 LimitTableRules 回退 A 侧自算。裸引擎保持 A 侧，避免单测读盘。
@@ -1015,7 +1126,7 @@ class EventBacktestRunner:
         else:
             active_codes = [c for c in codes if c in strategies]
         book = AccountBook(initial_capital, active_codes, industry_map,
-                           pooled_cash=pooled_cash)
+                           pooled_cash=pooled_cash, track_lots=track_lots)
         gate = RiskGate(self.risk_engine, industry_map, self.on_missing_risk)
         return rules, book, gate
 
@@ -1026,7 +1137,8 @@ class EventBacktestRunner:
                           dividend_tax_rate: float = 0.0,
                           rights_policy: str = 'partial',
                           cash_annual_rate: float = 0.0,
-                          code_days: Dict[str, List[int]] | None = None) -> RunContext:
+                          code_days: Dict[str, List[int]] | None = None,
+                          dividend_tax_policy: DividendTaxPolicy | None = None) -> RunContext:
         """初始化挂单、前收盘、成交与权益曲线等可变状态。
 
         A11：同时把除权事件一次性装入按 ex_date 排序的最小堆，主循环每日
@@ -1049,6 +1161,7 @@ class EventBacktestRunner:
             st_unknown_bars=[],
             corporate_actions=corporate_actions if not corporate_actions or not corporate_actions.is_empty() else None,
             dividend_tax_rate=dividend_tax_rate,
+            dividend_tax_policy=dividend_tax_policy,
             rights_policy=rights_policy,
             corporate_action_cursor={},
             corporate_action_log=[],
@@ -1642,6 +1755,9 @@ class EventBacktestRunner:
                 rights_ratio=event.rights_ratio,
                 rights_price=event.rights_price,
                 tax_rate=ctx.dividend_tax_rate,
+                tax_policy=ctx.dividend_tax_policy,
+                ex_date=event.ex_date,
+                is_fund=event.is_fund,
                 rights_policy=ctx.rights_policy,
             )
             record.update({OUT_DATE: trade_day, 'ex_date': event.ex_date})
@@ -1957,6 +2073,19 @@ class EventBacktestRunner:
             'dividend_cash_total': sum(
                 float(item.get('cash_dividend', 0.0)) for item in ctx.corporate_action_log
             ),
+            # 现金分红税前总额与代扣税额（个股分档 / 基金免税口径）
+            'dividend_cash_gross_total': sum(
+                float(item.get('cash_dividend_gross', 0.0))
+                for item in ctx.corporate_action_log
+            ),
+            'dividend_tax_total': sum(
+                float(item.get('dividend_tax', 0.0))
+                for item in ctx.corporate_action_log
+            ),
+            'dividend_tax_policy': (
+                ctx.dividend_tax_policy.describe()
+                if ctx.dividend_tax_policy is not None
+                else {'mode': 'flat', 'flat_rate': ctx.dividend_tax_rate}),
         }
         if ctx.book.pooled_cash:
             # 池模式同日资金预分配的缩量统计。这两个键只在池模式下出现：
@@ -2373,7 +2502,7 @@ class EventBacktestRunner:
             ctx.rejected_orders.append(rejection)
             return
         try:
-            book.buy(code, exec_price, shares, buy_cost)
+            book.buy(code, exec_price, shares, buy_cost, trade_date=date)
         except ValueError as exc:
             # 账本层资金/股数校验失败不应中断整次回测：作废该单并留痕，
             # 否则一次浮点越界会让数千 bar 的结果整体丢失。
@@ -2464,7 +2593,7 @@ class EventBacktestRunner:
             ctx.rejected_orders.append(rejection)
             return
         try:
-            book.sell(code, exec_price, shares, sell_cost)
+            book.sell(code, exec_price, shares, sell_cost, trade_date=date)
         except ValueError as exc:
             logger.warning(f"{code} 卖出记账被账本拒绝: {exc}")
             self._append_expired(

@@ -696,7 +696,8 @@ def run_backtest(
     ts_codes: list[str] | None = None,
     apply_dividends: bool = True,
     exclude_stale: bool = True,
-    dividend_tax_rate: float = 0.0,
+    dividend_tax_rate: float | None = None,
+    dividend_tax: Any = None,
     rights_policy: str = 'partial',
     dividends: Mapping[str, pl.DataFrame] | None = None,
     oos_ratio: float = 0.3,
@@ -734,7 +735,11 @@ def run_backtest(
                        除息事件，按「原始价成交 + 分红入现金」记账，权益口径为
                        现金 + Σ(股数 × 原始收盘价)。只在原始价口径下启用；
                        显式传入的 dividends 优先，不再自动加载。
-        dividend_tax_rate: 现金分红税率（0~1），默认 0；未建模持股期限差异化税率。
+        dividend_tax_rate: 现金分红单一税率（0~1）。None（默认）表示不使用
+                       单一税率，改走 ``dividend_tax`` 的持股期限分档口径；
+                       显式传 0.0 可复现旧版零税结果。
+        dividend_tax:   按持股期限分档的分红税策略（``DividendTaxPolicy``），
+                       默认 None 即政策原文档位（个股 20%/10%/0%，基金免税）。
         rights_policy:  配股现金不足处置：'partial'（按现金能力部分认购）或
                        'abandon'（放弃配股）。
         dividends:      显式指定的除权除息事件表 {ts_code: DataFrame}，
@@ -839,6 +844,8 @@ def run_backtest(
     if dividends:
         kwargs.setdefault('dividends', dividends)
     kwargs.setdefault('dividend_tax_rate', dividend_tax_rate)
+    if dividend_tax is not None:
+        kwargs.setdefault('dividend_tax', dividend_tax)
     kwargs.setdefault('rights_policy', rights_policy)
 
     # ---- 分支：单票 vs 组合 ----

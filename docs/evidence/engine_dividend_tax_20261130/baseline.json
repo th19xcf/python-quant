@@ -1,0 +1,82 @@
+{
+  "spec_dividend3": {
+    "spec_path": "docs/evidence/engine_dividend_20261130/spec_dividend3.json",
+    "metrics": {
+      "start": "2025-01-02",
+      "end": "2026-01-30",
+      "years": 1.08,
+      "final_equity": 2412599.53,
+      "annual": 1.267137,
+      "max_drawdown": -0.207145,
+      "max_dd_date": "2025-04-07",
+      "trades": 36,
+      "buy_notional": 1965408.0,
+      "sell_notional": 1091475.0,
+      "turnover_two_way": 1.6164,
+      "turnover_one_way": 1.0393,
+      "cost_total": 4430.47,
+      "cost_bps": 14.49,
+      "cost_share_of_gross": 0.0031,
+      "commission_est": 766.71,
+      "commission_share_of_cost": 0.1731,
+      "gross_pnl": 1417030.0,
+      "avg_equity": 1757589.14,
+      "rebalances": 13,
+      "members_median": 3,
+      "members_min": 3,
+      "members_max": 3,
+      "expired_orders": 36,
+      "rejected_orders": 0,
+      "blocked_orders": 0,
+      "fill_confidence": "high",
+      "scaled_buy_orders": 12,
+      "avg_buy_scale": 0.8397856241617356
+    },
+    "timing": {
+      "engine_seconds": 0.0,
+      "elapsed_seconds": 0.3
+    },
+    "nav_rows": 306,
+    "trades": 36
+  },
+  "spec_toy3": {
+    "spec_path": "docs/evidence/engine_repro_20261130/spec_toy3.json",
+    "metrics": {
+      "start": "2025-01-02",
+      "end": "2026-01-30",
+      "years": 1.08,
+      "final_equity": 1071090.11,
+      "annual": 0.065909,
+      "max_drawdown": -0.156342,
+      "max_dd_date": "2025-12-04",
+      "trades": 46,
+      "buy_notional": 1283034.0,
+      "sell_notional": 307824.0,
+      "turnover_two_way": 1.3976,
+      "turnover_one_way": 1.1271,
+      "cost_total": 2266.89,
+      "cost_bps": 14.25,
+      "cost_share_of_gross": 0.0309,
+      "commission_est": 490.3,
+      "commission_share_of_cost": 0.2163,
+      "gross_pnl": 73357.0,
+      "avg_equity": 1057931.42,
+      "rebalances": 13,
+      "members_median": 3,
+      "members_min": 3,
+      "members_max": 3,
+      "expired_orders": 26,
+      "rejected_orders": 0,
+      "blocked_orders": 0,
+      "fill_confidence": "high",
+      "scaled_buy_orders": 1,
+      "avg_buy_scale": 0.974167649475543
+    },
+    "timing": {
+      "engine_seconds": 0.0,
+      "elapsed_seconds": 0.2
+    },
+    "nav_rows": 306,
+    "trades": 46
+  }
+}
