@@ -1,5 +1,5 @@
 ---
-description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原子替换、审计防误报与留证口径、审查维度矩阵与入库准入；改正式数据、补数、重建派生表、替换正式文件、新表上线、写审计判据前必读
+description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原子替换、审计防误报与留证口径、审查维度矩阵与入库准入、外部规则变更登记；改正式数据、补数、重建派生表、替换正式文件、新表上线、写审计判据前必读
 ---
 # 数据处理红线（按需）
 
@@ -103,7 +103,7 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 - **DG-29** 只有三类必须停手请示：不可逆操作（删除 `data/`、重写 Git 历史、清空备份）、外部条件不具备（源端无数据、限流封禁、无权限）、改变既定口径且无实测证据。其余自行决策并事后记账。判定与记账格式见 `00-core.md`「决策授权规则（带建议即执行）」。
   - 数据侧对「改变口径」的补充枚举：把推导管径改为外部源、调整 `strict` 名单、改前复权 / 后复权口径、放宽对拍容差、变更准入阈值。以上任一发生且无实测证据，即落入必须停手的一类。
 
-## 九、审查维度矩阵与入库准入（DG-39~DG-41）
+## 九、审查维度矩阵与入库准入（DG-39~DG-42）
 
 > 目的：把所有已暴露的数据问题反推成固定维度，新表 / 新分区上线前逐维度过一遍，不再依赖「这次想到了就查」。
 > 落点只写 2026-11-30 实测存在的脚本或步骤；没有落点的一律标「待建」，不得写成已有能力。
@@ -119,7 +119,7 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 | D5 | 时效与覆盖 | 日历内应有 bar 缺失为 0，`max_date` 滞后不超该数据集分档阈值 | 回测末尾静默截断 |
 | D6 | 元数据 | manifest / ledger / 写入方登记 / 权威路径 / 哈希五项齐全且与磁盘一致 | 不知道谁写的、改了没留痕 |
 | D7 | 历史一致性 | 复权链自洽、除权事件齐、财务重述与口径跳变已分段标注 | 跨年不可比、结论不可复现 |
-| D8 | 外部变更与源端漂移 | 源端字段口径 / 空值语义 / 交易规则变更已被探针捕捉并登记 | 规则一变，旧判据全部失效 |
+| D8 | 外部变更与源端漂移 | 四类外部规则源（沪 / 深 / 北交易规则、中证编制方案）的发布 / 修订条目已探测并按「规则-生效日-影响表-影响判据」登记；源端字段口径 / 空值语义漂移已被探针捕捉 | 规则一变，旧判据全部失效 |
 | D9 | 判据自检 | 审计判据本身满足对齐存在性过滤、事件公式复算、反例自测（DG-36），且与相邻检查无口径错位 | 误报淹没真问题、真问题被误报掩盖 |
 | D10 | 准入与登记完整性 | 新表上线同时满足 DG-40 三条件；号段 / 代码族 / 豁免均已登记 | 「没审到的项」系统性存在 |
 
@@ -161,12 +161,12 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 | DP-32 | D7 | 口径跳变登记 | 每次口径变更（如 2026-07-06 ST 放宽）有变更条目与生效日 | 待建（口径变更登记表） | error | 变更时 |
 | DP-33 | D8 | 源端分布漂移 | 非空率环比降 > 5pp / 零值占比升 > 10pp / 量级 ×10 即报 | `tools/source_drift_probe.py`（基线 6/8，缺 `index_daily`、`lof_daily`） | warning | 每月 |
 | DP-34 | D8 | 源端恢复探测 | `unserved_sources.json` 登记项按周复探，恢复即销号 | `src/data/quality/source_recovery.py`（日更 `freshness` 收尾调用，`--probe --apply`）+ `unserved_sources.json` | info | 每周 |
-| DP-35 | D8 | 外部规则变更 | 交易所 / 源端规则调整（ST 幅度、停牌空值语义、接口下线）有登记与影响面 | 待建（外部变更登记表） | error | 变更时 |
+| DP-35 | D8 | 外部规则变更 | 四源新发布 / 修订条目 100% 登记；登记含规则名、生效日、影响表（契约键）、影响判据；未登记候选 = 0 | `tools/external_rule_monitor.py --check --strict`（离线校验）+ `--probe --strict`（串行探测，基线 `meta/registry/external_rule_watch.json`）+ `config/external_rule_registry.json` | error | 每周 + 变更时 |
 | DP-36 | D9 | 判据自检 | 对齐先做存在性过滤；幅度按事件公式复算误差 ≤ 1e-12；判据带反例自测 | DG-36 + `tests/test_semantic_contracts.py` | error | 写判据时 |
 | DP-37 | D9 | 相邻检查口径不重叠 | A5（涨跌停价 vs 收盘）与 `limit-check`（涨跌停价自身契约）分工不串味、结论一致 | `l0-health` 各项 `criteria` 字段（定期人工比对**待建**） | info | 每季度 |
 | DP-38 | D10 | 入库准入三条件 | 语义已声明 + 已登记维度检查 + 至少一条不变量，缺一即 error | `tools/check_dataset_admission.py` | error | 上线时 |
 
-统计：38 项，已落地 35 项，待建 3 项（DP-32 口径变更登记、DP-35 外部规则变更、DP-37 定期比对）。
+统计：38 项，已落地 36 项，待建 2 项（DP-32 口径变更登记、DP-37 定期比对）。
 
 ### 已发生问题 → 维度映射（证据列）
 
@@ -176,7 +176,7 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 | `pb` 2015–2017 全空 | D2 | DP-07 | 估值审计 / A13 | A13 分段上限（≤2017: 100%）+ 主文档 §6.2 |
 | ST 开区间 `end_date` NULL 被判缺 | D2 | DP-09 | A9 首跑误报 | A9 + `OPEN_END_SENTINEL_WHITELIST` |
 | A5 与 `limit-check` 口径错位 | D9 | DP-37 | 体检复核 | A5 只对拍收盘，`limit-check` 管契约自身 |
-| 2026-07-06 ST 幅度放宽 | D8 | DP-35 | 涨跌停核验 | 待建变更登记（当前仅文档留痕） |
+| 2026-07-06 ST 幅度放宽 | D8 | DP-35 | 涨跌停核验 | `config/external_rule_registry.json`（`EXT-2026-07-06-ST-MAIN-LIMIT`）+ `ST_MAIN_RELAX_DATE` 分段 |
 | `stock_dividend` 46 组主键重复 | D1 | DP-02 | A14 首跑 | A14（2026-11-30 修至 0） |
 | `st_intervals` 25 组同起点双记录 | D1 | DP-02 | A14 首跑 | A14（2026-11-30 修至 0） |
 | 1,183 行因子变动无公司行为 | D4 | DP-18 | A11 首跑 | A11 info + 976 行缺口登记 |
@@ -218,8 +218,53 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 | D5 时效与覆盖 | 47 | 0 | `LAG_TIERS` 全表分档 + A1 / A12 |
 | D6 元数据 | 47 | 0 | manifest / ledger 47/47 |
 | D7 历史一致性 | 8 | 39 不适用 | 复权 / 财务 / 估值 / 分红专项 |
-| D8 外部变更 | 0 | 47（按接口不按表） | `source_drift_probe.py` 覆盖 8 接口、基线 6/8 |
+| D8 外部变更 | 4 源 / 4（非表计） | 0（表影响经 `affected_tables` 逐条登记） | `external_rule_monitor.py` + `config/external_rule_registry.json`（4 条登记）；`source_drift_probe.py` 覆盖 8 接口 |
 | D9 判据自检 | — | 元层面（不可按表计） | DG-36 + 单测 |
 | D10 准入 | 47 | 0（自动化脚本待建） | 契约登记 47/47 |
 
-缺口最大的两项：**D8 外部变更（0 表结构化、探针仅 6/8）**、**D7 历史一致性（仅 8/47 有专项判据）**。
+当前最大缺口：**D7 历史一致性（仅 8/47 有专项判据）**；D8 已由四源外部规则登记（DG-42）与源端漂移探针双轨覆盖。
+
+### DG-42 外部规则变更登记（DP-35 判据细则）
+
+> 监控四源；登记表唯一落点 `config/external_rule_registry.json`，运行基线落 `data/local_store/meta/registry/external_rule_watch.json`（不入库）。只登记与数据表 / 判据有关的外部规则变更，不抄规则全文。
+
+**监控源**
+
+| 源 ID | 名称 | 官方入口 | 监控范围 |
+|---|---|---|---|
+| SSE | 上海证券交易所 | `https://www.sse.com.cn/lawandrules/sselawsrules2025/latest/` | 交易规则及其修订通知 |
+| SZSE | 深圳证券交易所 | `https://www.szse.cn/lawrules/rule/allrules/bussiness/index.html` | 交易规则及其修订通知 |
+| BSE | 北京证券交易所 | `https://www.bse.cn/risk_warn/rules.html`；`https://www.bse.cn/business/jygl_list.html` | 交易规则、交易管理类规则 |
+| CSI | 中证指数有限公司 | `https://www.csindex.com.cn/sseportal/csiportal/gywm/gsdt/20150429_1.html#/about/governance` | 指数管理基本规则、编制方案修订公告 |
+
+**登记字段（必填项由 `--check --strict` 机检）**
+
+| 字段 | 含义 | 机检 |
+|---|---|---|
+| `change_id` | `EXT-YYYY-MM-DD-描述`，唯一 | 格式 + 唯一 |
+| `source` / `related_sources` | 主源 / 关联源，必须在 `sources` 中声明 | 枚举 |
+| `rule_title` / `rule_no` | 规则名 / 文号（无文号可空） | 规则名非空 |
+| `source_url` | 官方原文链接；候选销号按此匹配 | http(s) |
+| `published_at` / `effective_date` | 发布日 / 生效日；缺失须填 `date_note` / `effective_date_note` | 日期可解析，生效日不早于发布日 |
+| `change_type` / `summary` | 变更类型 / 一句话影响 | 非空 |
+| `affected_tables` | 受影响数据集契约键（如 `st_daily`、`index_weight_monthly`） | 必须是 `contract_keys()` 或 `SEMANTIC_RULES` 中的键 |
+| `affected_criteria` | 受影响判据（如 `DP-12`） | 必须在本文件 DP 表中存在 |
+| `affected_code` | 受影响代码位置 `path:line` | 文件必须存在 |
+| `evidence_urls` / `evidence_refs` | 外部证据 / 本地代码或测试证据 | 至少一项，路径 / URL 可解析 |
+| `status` | `applied` / `monitoring` / `verified_no_change` / `superseded` | 枚举 |
+| `registered_at` / `impact_note` | 登记日 / 影响说明（无表无判据时必填） | 日期 / 条件必填 |
+
+**可执行判据**
+
+1. 登记表自检：`python tools/external_rule_monitor.py --check --strict`；任一必填字段、日期、表键、判据、证据不合法即非零退出。
+2. 源端探测：`python tools/external_rule_monitor.py --probe --strict`；四源单连接串行、间隔 ≥2 秒，按「标题 + 链接 + 日期」指纹比对基线。首次只建基线；新增 / 变更条目进入 `open` 候选。候选已登记（`source_url` 命中）或 `--dismiss <id> --reason <理由>` 后才销号；`open` 候选或探测失败在 `--strict` 下非零退出。
+3. 空响应、限流、连接失败一律记失败，不得判「无变更」；命中 403/429 立即停止后续源并保留既有基线；禁止自动重试与并发加压。
+
+**当前登记（2026-11-30）**
+
+| change_id | 源 | 规则 | 生效日 | 影响表 | 判据 | 状态 |
+|---|---|---|---|---|---|---|
+| `EXT-2026-07-06-ST-MAIN-LIMIT` | SSE（+SZSE） | 沪市交易规则 2026 年修订 | 2026-07-06 | `st_daily` / `st_intervals` / `st_daily_intervals` / `limit_daily` | DP-12 / DP-35 | applied |
+| `EXT-2026-07-06-SZSE-TRADING-RULE` | SZSE（+SSE） | 深市交易规则 2026 年修订 | 2026-07-06 | 同上 | DP-12 / DP-35 | applied |
+| `EXT-2026-07-06-BSE-TRADING-RULE` | BSE | 北交所交易规则 | 2026-07-06 | `st_daily` / `limit_daily` | DP-12 / DP-35 | verified_no_change |
+| `EXT-2026-10-26-CSI-WEIGHT-CAP` | CSI | 中证全指等 2 条编制方案修订 | 2026-10-26 | `index_weight_monthly` | DP-35 | monitoring |

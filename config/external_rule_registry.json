@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "scope": "D8 外部规则变更监控（DP-35）：上交所/深交所/北交所交易规则、中证指数编制方案",
+  "updated_at": "2026-11-30",
+  "monitor": {
+    "tool": "tools/external_rule_monitor.py",
+    "watch_rel": "meta/registry/external_rule_watch.json",
+    "cadence": "每周 + 源端发布时",
+    "owner": "数据维护者"
+  },
+  "sources": [
+    {
+      "id": "SSE",
+      "name": "上海证券交易所",
+      "category": "trading_rule",
+      "scope": "交易规则及其修订通知",
+      "list_urls": [
+        "https://www.sse.com.cn/lawandrules/sselawsrules2025/latest/"
+      ]
+    },
+    {
+      "id": "SZSE",
+      "name": "深圳证券交易所",
+      "category": "trading_rule",
+      "scope": "本所业务规则中的交易规则及其修订通知",
+      "list_urls": [
+        "https://www.szse.cn/lawrules/rule/allrules/bussiness/index.html"
+      ]
+    },
+    {
+      "id": "BSE",
+      "name": "北京证券交易所",
+      "category": "trading_rule",
+      "scope": "交易规则、交易管理类业务规则及其修订公告",
+      "list_urls": [
+        "https://www.bse.cn/risk_warn/rules.html",
+        "https://www.bse.cn/business/jygl_list.html"
+      ]
+    },
+    {
+      "id": "CSI",
+      "name": "中证指数有限公司",
+      "category": "index_methodology",
+      "scope": "指数管理基本规则与指数编制方案修订公告",
+      "list_urls": [
+        "https://www.csindex.com.cn/sseportal/csiportal/gywm/gsdt/20150429_1.html#/about/governance"
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "change_id": "EXT-2026-07-06-ST-MAIN-LIMIT",
+      "source": "SSE",
+      "related_sources": [
+        "SZSE"
+      ],
+      "rule_title": "上海证券交易所交易规则（2026年修订）",
+      "source_url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml",
+      "published_at": "2026-04-24",
+      "effective_date": "2026-07-06",
+      "change_type": "涨跌停幅度",
+      "summary": "沪深主板风险警示股票涨跌幅由 5% 调整为 10%；创业板/科创板 ST 仍为 20%，北交所 ST 仍为 30%。",
+      "affected_tables": [
+        "st_daily",
+        "st_intervals",
+        "st_daily_intervals",
+        "limit_daily"
+      ],
+      "affected_criteria": [
+        "DP-12",
+        "DP-35"
+      ],
+      "affected_code": [
+        "src/core/market_rules.py:74-78",
+        "src/core/market_rules.py:296"
+      ],
+      "evidence_urls": [
+        "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml"
+      ],
+      "evidence_refs": [
+        "src/core/market_rules.py:74-78",
+        "tests/test_st_limit_relax_2026.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "涨跌停判据按 ST_MAIN_RELAX_DATE 分段：2026-07-06 起主板 ST 用 10%，此前用 5%。"
+    },
+    {
+      "change_id": "EXT-2026-07-06-SZSE-TRADING-RULE",
+      "source": "SZSE",
+      "related_sources": [
+        "SSE"
+      ],
+      "rule_title": "深圳证券交易所交易规则（2026年修订）",
+      "rule_no": "深证上〔2026〕551号",
+      "source_url": "https://www.szse.cn/lawrules/rule/trade/current/t20260424_620190.html",
+      "published_at": "2026-04-24",
+      "effective_date": "2026-07-06",
+      "effective_date_note": "与上交所同步实施；本库按 src/core/market_rules.py 的 ST_MAIN_RELAX_DATE 分段。",
+      "change_type": "交易规则修订",
+      "summary": "深交所同步修订交易规则，沪深主板风险警示股票涨跌幅由 5% 调整为 10%。",
+      "affected_tables": [
+        "st_daily",
+        "st_intervals",
+        "st_daily_intervals",
+        "limit_daily"
+      ],
+      "affected_criteria": [
+        "DP-12",
+        "DP-35"
+      ],
+      "affected_code": [
+        "src/core/market_rules.py:74-78"
+      ],
+      "evidence_urls": [
+        "https://www.szse.cn/lawrules/rule/trade/current/t20260424_620190.html"
+      ],
+      "evidence_refs": [
+        "src/core/market_rules.py:74-78"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "与 SSE 同一生效日；涨跌停判据共用 ST_MAIN_RELAX_DATE。"
+    },
+    {
+      "change_id": "EXT-2026-07-06-BSE-TRADING-RULE",
+      "source": "BSE",
+      "rule_title": "北京证券交易所交易规则",
+      "rule_no": "北证公告〔2026〕17号",
+      "source_url": "https://www.bse.cn/jygl_list/200028217.html",
+      "published_at": null,
+      "date_note": "公告页未显示发布日期；生效日 2026-07-06 取自公告正文。",
+      "effective_date": "2026-07-06",
+      "change_type": "交易规则修订",
+      "summary": "北交所将《交易规则（试行）》修订并更名为《交易规则》，自 2026-07-06 起施行。",
+      "affected_tables": [
+        "st_daily",
+        "limit_daily"
+      ],
+      "affected_criteria": [
+        "DP-12",
+        "DP-35"
+      ],
+      "affected_code": [
+        "src/core/market_rules.py:255-306"
+      ],
+      "evidence_urls": [
+        "https://www.bse.cn/jygl_list/200028217.html"
+      ],
+      "evidence_refs": [
+        "src/core/market_rules.py:255-306"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "verified_no_change",
+      "impact_note": "复核 resolve_limit_pct：北交所 ST 仍为 30%，本次修订未改变本库判据，仅登记留痕。"
+    },
+    {
+      "change_id": "EXT-2026-10-26-CSI-WEIGHT-CAP",
+      "source": "CSI",
+      "rule_title": "关于修订中证全指指数等2条指数编制方案的公告",
+      "source_url": "https://www.csindex.com.cn/#/about/newsDetail?id=3006250",
+      "published_at": "2026-09-24",
+      "effective_date": "2026-10-26",
+      "change_type": "编制方案修订",
+      "summary": "中证全指指数增加单个样本权重不超过 15% 的权重上限规则，同批另一条指数编制方案同步修订。",
+      "affected_tables": [
+        "index_weight_monthly"
+      ],
+      "affected_criteria": [
+        "DP-35"
+      ],
+      "affected_code": [
+        "tools/rebuild_index_constituents.py"
+      ],
+      "evidence_urls": [
+        "https://www.csindex.com.cn/#/about/newsDetail?id=3006250"
+      ],
+      "evidence_refs": [],
+      "registered_at": "2026-11-30",
+      "status": "monitoring",
+      "impact_note": "权重上限影响指数成分权重口径；下次 index_weight_monthly 重建时按新方案复核。"
+    }
+  ]
+}
