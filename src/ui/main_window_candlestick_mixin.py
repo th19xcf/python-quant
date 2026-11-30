@@ -175,8 +175,10 @@ class MainWindowCandlestickMixin:
         y_min = np.min(lows)
         y_max = np.max(highs)
 
-        # 如果有MA数据，也考虑MA线的范围
-        if hasattr(self, 'ma_data') and self.ma_data:
+        # 主图指标可见时才把 MA 线纳入 Y 轴范围，隐藏后不给均线留空白区
+        ma_visible = (getattr(self, 'show_main_indicators', True)
+                      and getattr(self, 'show_ma_lines', True))
+        if ma_visible and hasattr(self, 'ma_data') and self.ma_data:
             for _ma_name, ma_values in self.ma_data.items():
                 if len(ma_values) > 0:
                     valid_ma = ma_values[~np.isnan(ma_values)]

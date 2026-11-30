@@ -11,6 +11,8 @@ import pyqtgraph as pg
 from loguru import logger
 from PySide6.QtCore import Qt
 
+from src.ui.indicator_parameters import ma_line_specs
+
 from ._arrays import as_f64
 
 
@@ -47,8 +49,10 @@ class TrendRenderMixin:
                 plot_widget.removeItem(point_item)
             self.main_window.ma_points.clear()
 
-            # 检查是否显示MA线
-            if not hasattr(self.main_window, 'show_ma_lines') or not self.main_window.show_ma_lines:
+            # 检查是否显示MA线（「显隐主图指标」关闭时整体不画）
+            if (not hasattr(self.main_window, 'show_ma_lines')
+                    or not self.main_window.show_ma_lines
+                    or not getattr(self.main_window, 'show_main_indicators', True)):
                 logger.debug("MA线显示已关闭，跳过绘制")
                 # 仍然保存MA数据供其他功能使用
                 self._save_ma_data(df)
@@ -58,12 +62,10 @@ class TrendRenderMixin:
             logger.debug(f"render_ma_lines - 数据列: {list(df.columns) if hasattr(df, 'columns') else 'N/A'}")
             logger.debug(f"render_ma_lines - 数据行数: {len(df)}")
 
-            # 定义MA配置
+            # MA 配置随「调整指标参数」中的周期设置动态生成
             ma_configs = [
-                ('ma5', 'MA5', 'w', 'white'),
-                ('ma10', 'MA10', 'c', 'cyan'),
-                ('ma20', 'MA20', 'r', 'red'),
-                ('ma60', 'MA60', pg.mkColor(0, 255, 0), '#00FF00'),
+                (f'ma{period}', label, color, color)
+                for period, label, color in ma_line_specs()
             ]
 
             # 绘制各条MA线
@@ -123,17 +125,15 @@ class TrendRenderMixin:
             logger.warning("_save_ma_data: df is None, skipping")
             return
 
+        has_columns = hasattr(df, 'columns')
+        specs = ma_line_specs()
         self.main_window.ma_data = {
-            'MA5': df['ma5'].to_numpy() if hasattr(df, 'columns') and 'ma5' in df.columns else np.array([]),
-            'MA10': df['ma10'].to_numpy() if hasattr(df, 'columns') and 'ma10' in df.columns else np.array([]),
-            'MA20': df['ma20'].to_numpy() if hasattr(df, 'columns') and 'ma20' in df.columns else np.array([]),
-            'MA60': df['ma60'].to_numpy() if hasattr(df, 'columns') and 'ma60' in df.columns else np.array([]),
+            label: (df[f'ma{period}'].to_numpy()
+                    if has_columns and f'ma{period}' in df.columns else np.array([]))
+            for period, label, _color in specs
         }
-
         self.main_window.ma_colors = {
-            'MA10': 'cyan',
-            'MA20': 'red',
-            'MA60': '#00FF00'
+            label: color for _period, label, color in specs
         }
 
     def render_boll(self, plot_widget: Any, df: Any, x: np.ndarray):

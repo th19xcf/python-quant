@@ -236,6 +236,71 @@ class MainWindowNavigationMixin:
         logger.info(f"Ctrl+U 切换筹码分布 -> {controller.is_visible()}")
         return True
 
+    def _handle_tech_tab_main_indicator_shortcut(self, event) -> bool:
+        """技术分析页主图指标快捷键：Tab 显隐、Alt+R 用法注释、Alt+T 调参数。
+
+        焦点在文本输入控件时让给输入框，与 Ctrl+U 的处理口径一致。
+
+        Returns:
+            bool: 已处理返回 True，调用方应停止继续分发该按键
+        """
+        from PySide6.QtWidgets import (
+            QAbstractSpinBox,
+            QApplication,
+            QLineEdit,
+            QPlainTextEdit,
+            QTextEdit,
+        )
+
+        key = event.key()
+        modifiers = event.modifiers()
+        no_mod = Qt.KeyboardModifier.NoModifier
+        alt = Qt.KeyboardModifier.AltModifier
+        is_tab = key == Qt.Key.Key_Tab and modifiers == no_mod
+        is_notes = key == Qt.Key.Key_R and modifiers == alt
+        is_params = key == Qt.Key.Key_T and modifiers == alt
+        if not (is_tab or is_notes or is_params):
+            return False
+
+        tab_widget = getattr(self, 'tab_widget', None)
+        tech_tab = getattr(self, 'tech_tab', None)
+        if tab_widget is None or tech_tab is None:
+            return False
+        if tab_widget.currentWidget() is not tech_tab:
+            return False
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return False
+
+        from src.ui.chart_context_menu import (
+            MAIN_WINDOW_NUM,
+            can_adjust_indicator,
+            indicator_has_note,
+            open_indicator_notes,
+            open_indicator_params,
+            toggle_indicator_visibility,
+        )
+
+        if is_tab:
+            visible = toggle_indicator_visibility(self)
+            logger.info(f"Tab 切换主图指标显隐 -> {visible}")
+            return True
+
+        # Alt+R / Alt+T 作用于当前选中的图表窗口（默认主图），与右键菜单一致
+        window_num = getattr(self, 'current_selected_window', MAIN_WINDOW_NUM)
+        if window_num not in (MAIN_WINDOW_NUM, 2, 3):
+            window_num = MAIN_WINDOW_NUM
+        if is_notes:
+            if not indicator_has_note(self, window_num):
+                return False
+            open_indicator_notes(self, window_num)
+        else:
+            if not can_adjust_indicator(self, window_num):
+                return False
+            open_indicator_params(self, window_num)
+        return True
+
     def keyPressEvent(self, event):
         """
         Handle key press events
@@ -251,6 +316,10 @@ class MainWindowNavigationMixin:
 
         # 技术分析页 Ctrl+U：切换筹码栏显隐
         if self._handle_tech_tab_chip_shortcut(event):
+            return
+
+        # 技术分析页主图指标快捷键：Tab / Alt+R / Alt+T
+        if self._handle_tech_tab_main_indicator_shortcut(event):
             return
 
         # ESC键：返回行情标签页

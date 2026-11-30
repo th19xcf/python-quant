@@ -86,33 +86,25 @@ class MainWindowIndicatorWindowMixin:
             # 获取最后一个交易日的数据
             last_date = dates[-1]
 
-            # 获取均线数据
-            ma_values = {}
-            ma_columns = {
-                'MA5': ('ma5', 'white'),
-                'MA10': ('ma10', 'cyan'),
-                'MA20': ('ma20', 'red'),
-                'MA60': ('ma60', '#00FF00')
-            }
+            # 均线列与配色随「调整指标参数」动态变化
+            from src.ui.indicator_parameters import ma_line_specs
 
-            for ma_name, (col_name, _color) in ma_columns.items():
-                if col_name in df.columns:
-                    ma_data = df[col_name].to_numpy()
-                    if len(ma_data) > 0 and not np.isnan(ma_data[-1]):
-                        ma_values[ma_name] = f"{ma_data[-1]:.2f}"
-                    else:
-                        ma_values[ma_name] = "--"
+            parts = [f"<font color='#C0C0C0'>日期: {last_date}</font>"]
+            for period, label, color in ma_line_specs():
+                col_name = f'ma{period}'
+                if col_name in df.columns and len(df) > 0:
+                    value = df[col_name].to_numpy()[-1]
+                    text = '--' if np.isnan(value) else f"{value:.2f}"
                 else:
-                    ma_values[ma_name] = "--"
+                    text = '--'
+                parts.append(f"<font color='{color}'>{label}: {text}</font>")
+            ma_text = '  '.join(parts)
 
-            # 构建基础文本（日期和MA值）
-            ma_text = (
-                f"<font color='#C0C0C0'>日期: {last_date}</font>  "
-                f"<font color='white'>MA5: {ma_values['MA5']}</font>  "
-                f"<font color='cyan'>MA10: {ma_values['MA10']}</font>  "
-                f"<font color='red'>MA20: {ma_values['MA20']}</font>  "
-                f"<font color='#00FF00'>MA60: {ma_values['MA60']}</font>"
-            )
+            # 主图指标整体隐藏时，标题栏只保留日期
+            if not getattr(self, 'show_main_indicators', True):
+                self.ma_values_label.setText(
+                    f"<font color='#C0C0C0'>日期: {last_date}</font>")
+                return
 
             # 添加主图指标显示（SAR、BOLL等）
             overlay_text = ""
@@ -148,6 +140,11 @@ class MainWindowIndicatorWindowMixin:
             x: x轴坐标
         """
         try:
+            # 主图指标被整体隐藏时，叠加指标与 MA 线一并跳过（勾选状态保留）
+            if not getattr(self, 'show_main_indicators', True):
+                logger.debug("主图指标整体隐藏，跳过叠加指标渲染")
+                return df_pl
+
             # 检查是否有主图叠加指标被选中
             sar_checked = hasattr(self, 'indicator_buttons') and self.indicator_buttons.get('SAR', {}).isChecked()
             boll_checked = hasattr(self, 'indicator_buttons') and self.indicator_buttons.get('BOLL', {}).isChecked()

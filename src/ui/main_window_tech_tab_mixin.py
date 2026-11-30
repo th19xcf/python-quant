@@ -449,14 +449,15 @@ class MainWindowTechTabMixin:
         # 添加点击事件，用于选中窗口
         self.kdj_container.mousePressEvent = lambda event: self.indicator_interaction_manager.on_window_clicked(3)  # type: ignore[method-assign]  # 运行时替换 Qt 事件回调
 
-        # 副图区域右键菜单（主图不接线，保持既有右键行为）
+        # 主图/副图共用同一套右键菜单：仅按窗口号区分主图指标与副图指标
         for window_num, target in (
+            (1, self.tech_plot_widget), (1, self.tech_container),
             (2, self.volume_plot_widget), (2, self.volume_container),
             (3, self.kdj_plot_widget), (3, self.kdj_container),
         ):
             target.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             target.customContextMenuRequested.connect(
-                lambda pos, num=window_num, w=target: self._show_subchart_context_menu(num, w, pos))
+                lambda pos, num=window_num, w=target: self._show_chart_context_menu(num, w, pos))
 
 
         # 列宽同步：筹码栏自身宽度变化、显隐切换都会驱动副图占位列
@@ -465,11 +466,11 @@ class MainWindowTechTabMixin:
         self.chip_controller.set_layout_callback(self._sync_chip_gutters)
         self._sync_chip_gutters()
 
-    def _show_subchart_context_menu(self, window_num: int, widget: QWidget, pos) -> None:
-        """副图区域右键：弹出「副图指标」子菜单（仅窗口 2/3 已接线）。"""
-        from src.ui.subchart_context_menu import show_subchart_context_menu
+    def _show_chart_context_menu(self, window_num: int, widget: QWidget, pos) -> None:
+        """图表右键：按窗口号弹出「主图指标」/「副图指标」子菜单。"""
+        from src.ui.chart_context_menu import show_chart_context_menu
 
-        show_subchart_context_menu(self, window_num, widget, pos)
+        show_chart_context_menu(self, window_num, widget, pos)
 
     @staticmethod
     def _create_chip_gutter():

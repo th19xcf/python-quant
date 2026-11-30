@@ -48,6 +48,9 @@ class MainWindowDrawingMixin:
         # MA线显示状态（默认显示）
         self.show_ma_lines = True
 
+        # 主图指标整体显隐（MA 线 + SAR/BOLL/SUPERTREND 叠加，默认显示）
+        self.show_main_indicators = True
+
         self.current_kline_index = -1
         self.current_kline_data = {}
         self.current_mouse_pos = None

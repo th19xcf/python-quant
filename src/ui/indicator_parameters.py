@@ -16,6 +16,17 @@ from typing import Any
 logger = None  # 延迟注入，避免模块导入期引入 logging 配置
 
 DEFAULT_PARAMS_PATH = Path(__file__).resolve().parents[2] / 'config' / 'indicator_params.json'
+DEFAULT_MA_PERIODS_PATH = Path(__file__).resolve().parents[2] / 'config' / 'ma_periods.json'
+
+#: 主图 MA 默认周期与可调边界（条数 1~6，周期 1~500）
+MA_DEFAULT_PERIODS: tuple[int, ...] = (5, 10, 20, 60)
+MIN_MA_LINES = 1
+MAX_MA_LINES = 6
+MA_MIN_PERIOD = 1
+MA_MAX_PERIOD = 500
+
+#: MA 线颜色顺序：前四条与改造前默认配色一致（白/青/红/绿）
+MA_COLORS: tuple[str, ...] = ('white', 'cyan', 'red', '#00FF00', '#FFA500', '#FF00FF')
 
 #: 指标名 -> [(参数键, 中文名, 默认值, 最小值, 最大值)]
 PARAM_SPECS: dict[str, list[tuple[str, str, float, float, float]]] = {
@@ -38,6 +49,10 @@ PARAM_SPECS: dict[str, list[tuple[str, str, float, float, float]]] = {
         ('period', 'ATR 周期', 10, 2, 200),
         ('multiplier', 'ATR 倍数', 3.0, 0.5, 10.0),
     ],
+    'SAR': [
+        ('af_step', '加速因子步长', 0.02, 0.001, 0.2),
+        ('max_af', '最大加速因子', 0.2, 0.05, 1.0),
+    ],
 }
 
 #: 参数变化后需要丢弃重算的列（按前缀匹配，覆盖不同周期产生的列名）
@@ -47,6 +62,7 @@ _STALE_PREFIXES: dict[str, tuple[str, ...]] = {
     'BOLL': ('up', 'mb', 'dn'),
     'TRIX': ('trix',),
     'SUPERTREND': ('supertrend', 'st_lower', 'st_upper', 'st_dir'),
+    'SAR': ('sar',),
 }
 
 #: 列名过短、只能精确匹配的指标列（前缀匹配会误伤 date 等基础列）
@@ -61,6 +77,79 @@ def params_path() -> Path:
 
     override = os.environ.get('QUANT_INDICATOR_PARAMS_PATH')
     return Path(override) if override else DEFAULT_PARAMS_PATH
+
+
+def ma_periods_path() -> Path:
+    """MA 周期配置文件路径（可用环境变量覆盖，便于测试隔离）。"""
+    import os
+
+    override = os.environ.get('QUANT_MA_PERIODS_PATH')
+    return Path(override) if override else DEFAULT_MA_PERIODS_PATH
+
+
+def validate_ma_periods(periods: Any) -> list[int]:
+    """校验 MA 周期列表：条数 1~6、周期 1~500、必须为不重复整数。"""
+    if periods is None:
+        raise ValueError('MA 周期不能为空')
+    try:
+        raw = list(periods)
+    except TypeError as exc:
+        raise ValueError('MA 周期格式无效') from exc
+    if not (MIN_MA_LINES <= len(raw) <= MAX_MA_LINES):
+        raise ValueError(f'MA 线条数需在 {MIN_MA_LINES}~{MAX_MA_LINES} 之间')
+    result: list[int] = []
+    for value in raw:
+        if isinstance(value, bool):
+            raise ValueError('MA 周期必须是整数')  # noqa: TRY004 - 对外统一 ValueError
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'MA 周期「{value}」不是数字') from exc
+        if not numeric.is_integer():
+            raise ValueError('MA 周期必须是整数')
+        period = int(numeric)
+        if not (MA_MIN_PERIOD <= period <= MA_MAX_PERIOD):
+            raise ValueError(f'MA 周期需在 {MA_MIN_PERIOD}~{MA_MAX_PERIOD} 之间')
+        result.append(period)
+    if len(set(result)) != len(result):
+        raise ValueError('MA 周期不能重复')
+    return result
+
+
+def load_ma_periods() -> list[int] | None:
+    """读取已保存的 MA 周期；文件缺失或损坏时返回 None（走默认值）。"""
+    path = ma_periods_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return validate_ma_periods(data.get('periods') if isinstance(data, dict) else None)
+    except (OSError, ValueError):
+        return None
+
+
+def save_ma_periods(periods: Any) -> list[int]:
+    """校验并保存 MA 周期列表，返回落盘后的整数列表。"""
+    validated = validate_ma_periods(periods)
+    path = ma_periods_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({'periods': validated}, ensure_ascii=False, indent=2),
+        encoding='utf-8')
+    return validated
+
+
+def effective_ma_periods() -> list[int]:
+    """当前生效的 MA 周期：已保存值优先，否则默认 5/10/20/60。"""
+    saved = load_ma_periods()
+    return list(saved) if saved else list(MA_DEFAULT_PERIODS)
+
+
+def ma_line_specs(periods: Any = None) -> list[tuple[int, str, str]]:
+    """MA 线渲染规格：(周期, 标签, 颜色)；默认取当前生效周期。"""
+    values = validate_ma_periods(periods) if periods is not None else effective_ma_periods()
+    return [(period, f'MA{period}', MA_COLORS[index % len(MA_COLORS)])
+            for index, period in enumerate(values)]
 
 
 def load_overrides() -> dict[str, dict[str, float]]:
@@ -183,6 +272,10 @@ def build_calc_kwargs(overrides: dict[str, dict[str, float]]) -> dict[str, Any]:
     if st:
         kwargs['supertrend_period'] = int(st.get('period', 10))
         kwargs['supertrend_multiplier'] = float(st.get('multiplier', 3.0))
+    sar = overrides.get('SAR')
+    if sar:
+        kwargs['sar_af_step'] = float(sar.get('af_step', 0.02))
+        kwargs['sar_max_af'] = float(sar.get('max_af', 0.2))
     return kwargs
 
 

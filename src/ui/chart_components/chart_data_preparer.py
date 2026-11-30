@@ -23,6 +23,7 @@ from src.tech_analysis.indicators.trend import (
 from src.tech_analysis.indicators.trend import (
     calculate_ma as _calculate_ma_lazy,
 )
+from src.ui.indicator_parameters import effective_ma_periods
 
 
 class ChartDataPreparer:
@@ -117,12 +118,13 @@ class ChartDataPreparer:
             logger.debug(f"计算MA前的数据列: {df.columns}")
             logger.debug(f"计算MA前的数据行数: {len(df)}")
             # 注意：此时close列已经是复权后的价格，MA计算会基于复权价格
-            df = _calculate_ma_lazy(df.lazy(), [5, 10, 20, 60]).collect()
+            periods = effective_ma_periods()
+            df = _calculate_ma_lazy(df.lazy(), periods).collect()
 
             logger.debug(f"计算MA后的数据列: {df.columns}")
 
             # 检查MA列是否存在且有有效值
-            for col in ['ma5', 'ma10', 'ma20', 'ma60']:
+            for col in [f'ma{p}' for p in periods]:
                 if col in df.columns:
                     non_null_count = df[col].drop_nulls().count()
                     logger.debug(f"{col} 非空值数量: {non_null_count}")

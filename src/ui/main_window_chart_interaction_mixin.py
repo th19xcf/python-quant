@@ -200,24 +200,20 @@ class MainWindowChartInteractionMixin:
             current_date = date_val.strftime('%Y-%m-%d')
         else:
             current_date = str(date_val)[:10]
-        ma_values = {}
+        # 均线条数与配色随「调整指标参数」动态变化
+        from src.ui.indicator_parameters import ma_line_specs
 
-        if hasattr(self, 'ma_data'):
-            for ma in ['MA5', 'MA10', 'MA20', 'MA60']:
-                if 0 <= index < len(self.ma_data.get(ma, [])):
-                    val = self.ma_data[ma][index]
-                    ma_values[ma] = f"{val:.2f}" if val and str(val) != 'nan' else "--"
-                else:
-                    ma_values[ma] = "--"
-        else:
-            ma_values = dict.fromkeys(['MA5', 'MA10', 'MA20', 'MA60'], "--")
-
-        ma5_color = 'white'
-        ma10_color = 'cyan'
-        ma20_color = 'red'
-        ma60_color = '#00FF00'
-
-        ma_text = f"<font color='#C0C0C0'>日期: {current_date}</font>  <font color='{ma5_color}'>MA5: {ma_values['MA5']}</font>  <font color='{ma10_color}'>MA10: {ma_values['MA10']}</font>  <font color='{ma20_color}'>MA20: {ma_values['MA20']}</font>  <font color='{ma60_color}'>MA60: {ma_values['MA60']}</font>"
+        ma_series = getattr(self, 'ma_data', None) or {}
+        parts = [f"<font color='#C0C0C0'>日期: {current_date}</font>"]
+        for _period, label, color in ma_line_specs():
+            series = ma_series.get(label, [])
+            if 0 <= index < len(series):
+                val = series[index]
+                text = f"{val:.2f}" if val is not None and str(val) != 'nan' else "--"
+            else:
+                text = "--"
+            parts.append(f"<font color='{color}'>{label}: {text}</font>")
+        ma_text = '  '.join(parts)
 
         # 添加主图叠加指标显示（SAR、BOLL等）
         overlay_text = ""
