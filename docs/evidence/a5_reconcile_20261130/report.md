@@ -47,7 +47,8 @@ limit-check 豁免构成：长停复牌 607、股改复牌 570、除权 141、�
 | **合计** | **1,676** | |
 
 两处改判/修复：
-- `st_label_mismatch` 43 行实为 `*欣泰`/`*金亚` 退市整理期，名称不含 "ST" 被误判，并入退市整理期；再加 2 行退市整理期，共 45。
+- `st_label_mismatch` 43 行实为 `*欣泰`/`*金亚` 退市整理/退市程序（`delist_consolidation`），名称不含 "ST" 被误判，并入退市整理期；再加 2 行退市整理期，共 45。
+  - 口径对齐：这 43 行是 A5 全量违法集口径；limit-check 204 行口径下对应的只有 39 行（另 4 行已被 limit-check 的退市整理/ST 切换/长停白名单豁免）。`delist_consolidation` 含强制退市复牌期与退市整理期，交易所均按 10% 限幅。详见 `docs/evidence/st_pending_20261130/report.md` §2.1。
 - `limit_pct_wrong` 30 行均为 302132.SZ，限价表重建后按 20% 计算，当前不再越界。
 
 ## 四、735 行 unexplained 构成
