@@ -54,6 +54,8 @@
     21. 回写与校验      manifest 回写 → 逐件 rows/bytes/sha256 对账 → 预期差集为 0
     22. 洁净集快照      python -m src.data.quality.clean_set build
     23. 保鲜体检        src.data.quality.freshness --summary
+    23.1 数据资产快照    tools/data_asset_snapshot.py（docs 机读快照；
+                       每个交易日生成一次，已生成则跳过；非致命，失败只告警）
     24. 版本记录        python -m src.data.data_version（失败只告警，不改数据）
     25. 备份            tools/backup_critical_assets.py（必须在所有写 data/ 的步骤之后）
     26. 门禁            tools/daily_data_gate.py（必须在备份之后）
@@ -408,6 +410,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
+    # 2026-11-30：数据资产报告的事实部分改为自动快照，按交易日刷新一次即可；
+    # 只读 data/、只写 docs/，失败只记 warning、不改退出码。
+    ('data_snapshot', '数据资产快照（docs 机读表，每交易日一次）', False),
     ('version', '数据版本记录', False),
     ('backup', '不可重建资产备份', True),
     ('gate', '每日数据门禁', True),
@@ -1662,6 +1667,26 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
         return False, f'体检异常（rc={proc.returncode}）：{(proc.stderr or "").strip()[:200]}'
     line = (proc.stdout or '').strip().splitlines()
     return proc.returncode == 0, (line[-1] if line else '无输出')
+
+
+def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
+    """数据资产快照（非致命）：每个交易日生成一次，失败只告警。
+
+    只读 ``data/``、只写 ``docs/数据资产报告_2026-11-29/00_数据快照_auto.md``；
+    已生成过同一交易日的快照则跳过，避免每次重跑都重写 docs。
+    """
+    try:
+        from src.data.trading_calendar import is_trading_day
+        if not is_trading_day(plan.latest, plan.root):
+            return True, f'{plan.latest} 非交易日，跳过'
+        from tools.data_asset_snapshot import generate_snapshot
+        path, rows, skipped = generate_snapshot(
+            plan.root, as_of=plan.latest, skip_if_generated_on=plan.latest)
+        if skipped:
+            return True, f'{plan.latest} 快照已生成，跳过'
+        return True, f'{len(rows)} 张契约表 → {path.name}'
+    except Exception as exc:  # noqa: BLE001 - 快照失败不能反噬日更
+        return False, f'{type(exc).__name__}: {exc}'
 
 
 def _run_version(root: Path, changed) -> tuple[bool, str]:
@@ -3227,6 +3252,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
+        'data_snapshot': lambda: _step_data_snapshot(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),
