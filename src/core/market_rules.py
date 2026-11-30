@@ -111,7 +111,7 @@ class ExecutionRules:
     #: 判定吞掉，30% 阈值等于取消 B 股的涨跌停约束。
     BOARD_RULES = (
         (('688', '689'), 0.20, 'STAR'),        # 科创板（689 为 CDR 段）
-        (('300', '301'), 0.20, 'CHINEXT'),     # 创业板：注册制后 20%，改革前需按 trade_date 回退 10%
+        (('300', '301', '302'), 0.20, 'CHINEXT'),  # 创业板（302 为新号段）：注册制后 20%，改革前按 trade_date 回退 10%
         (('900',), 0.10, 'SH_B'),              # 沪市 B 股
         (('200',), 0.10, 'SZ_B'),              # 深市 B 股
     )
@@ -184,8 +184,8 @@ class ExecutionRules:
         if code.startswith(ExecutionRules.BJ_PREFIXES):
             return 0.30
 
-        # 创业板注册制改革前按 10%，改革日及之后按 20%
-        if code.startswith(('300', '301')):
+        # 创业板注册制改革前按 10%，改革日及之后按 20%（302 为创业板新号段）
+        if code.startswith(('300', '301', '302')):
             if trade_date is not None and trade_date < ExecutionRules.CHINEXT_REG_DATE:
                 return 0.10
             return 0.20
@@ -367,7 +367,7 @@ class ExecutionRules:
             return ''
         if code.startswith(('688', '689')):
             return '科创板'
-        if code.startswith(('300', '301')):
+        if code.startswith(('300', '301', '302')):
             return '创业板'
         if ts_code.endswith('.BJ') or code.startswith(ExecutionRules.BJ_PREFIXES):
             return '北交所'

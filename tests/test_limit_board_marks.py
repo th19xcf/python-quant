@@ -58,7 +58,7 @@ def test_month_spans_clip_to_year_boundary_and_partial_months():
 
 
 def test_limit_pct_map_follows_board_and_st_rank():
-    mapped = _limit_pct_map(['600000.SH', '300750.SZ', '688981.SH'])
+    mapped = _limit_pct_map(['600000.SH', '300750.SZ', '688981.SH', '302132.SZ'])
     by_key = {(r['ts_code'], r['era'], r['st_rank']): r['pct']
               for r in mapped.iter_rows(named=True)}
     pre = date(2019, 1, 2)
@@ -66,22 +66,35 @@ def test_limit_pct_map_follows_board_and_st_rank():
     assert by_key[('600000.SH', 0, 0)] == 10
     assert by_key[('600000.SH', 0, 1)] == 5
     assert by_key[('300750.SZ', 0, 0)] == 10
-    # 注册制后创业板 20%，科创板两段都是 20%
+    # 302 为创业板新号段，改革前同 10%
+    assert by_key[('302132.SZ', 0, 0)] == 10
+    # 注册制后创业板 20%（302 号段同档），科创板两段都是 20%
     assert by_key[('300750.SZ', 1, 0)] == 20
+    assert by_key[('302132.SZ', 1, 0)] == 20
     assert by_key[('688981.SH', 0, 0)] == 20
     # 创业板的 20% 板块上 ST 不降档，仍按 20%（st_wide 分支由 limit_basis 标注）
     assert by_key[('300750.SZ', 1, 1)] == 20
+    assert by_key[('302132.SZ', 1, 1)] == 20
     assert by_key[('688981.SH', 0, 1)] == 20
     assert ExecutionRules.resolve_limit_pct('600000.SH', is_st=True, trade_date=pre) == 0.05
 
 
+def test_chinext_302_segment_respects_registration_date_boundary():
+    before = date(2020, 8, 21)
+    on = date(2020, 8, 24)
+    assert ExecutionRules.resolve_limit_pct('302132.SZ', trade_date=before) == 0.10
+    assert ExecutionRules.resolve_limit_pct('302132.SZ', trade_date=on) == 0.20
+    assert ExecutionRules.resolve_board_label('302132.SZ') == '创业板'
+
+
 def test_board_expr_falls_back_to_code_prefix_when_board_missing():
     frame = pl.DataFrame({
-        'ts_code': ['600000.SH', '688001.SH', '300750.SZ', '920001.BJ', '830799.BJ'],
-        'board': [None, None, None, None, None],
+        'ts_code': ['600000.SH', '688001.SH', '300750.SZ', '302132.SZ',
+                    '920001.BJ', '830799.BJ'],
+        'board': [None, None, None, None, None, None],
     })
     assert frame.with_columns(_board_expr())['board'].to_list() == [
-        '主板', '科创板', '创业板', '北交所', '北交所']
+        '主板', '科创板', '创业板', '创业板', '北交所', '北交所']
     # stock_basic 有值时以其为准，不被代码段覆盖
     kept = pl.DataFrame({'ts_code': ['300750.SZ'], 'board': ['主板']})
     assert kept.with_columns(_board_expr())['board'].to_list() == ['主板']
