@@ -4,9 +4,10 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 门控（按日期/星期判断，不依赖多个 cron）
 --------------------------------------
 - 工作日（周一~周五）：日更 → 门禁/保鲜复查 → 待办闭环门禁 → 源端漂移补采
-  → 备份仓对账兜底 → 拐点纸面前向记录；
+  → 拐点纸面前向记录；
 - 周六：只跑周批次（每周数据补充）；
-- 周日：无基础步骤；
+- 周日：无基础数据步骤；
+- 每日：备份仓对账兜底（含周六、周日，承接原「每日 23:30 备份」）；
 - 每月 1 日：追加分红全量刷新与前向月度回填；
 - 周一：追加 token 效率复核与 D8 外部规则探测（周频）。
 
@@ -115,13 +116,17 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
         Step('drift', '源端漂移基线补采',
              ((PY, 'tools/source_drift_probe.py'),),
              needs_data=True),
-        Step('backup', '备份仓对账兜底',
-             ((PY, 'tools/mirror_backup.py'), (PY, 'tools/sync_work_backup.py'))),
         Step('paper', '拐点纸面前向记录（结算 + 扫描）',
              ((PY, f'{PAPER_DIR}/settle.py'),
               (PY, f'{PAPER_DIR}/scan.py', '--date', signal_day, '--append')),
              needs_data=True),
     )
+
+
+def _backup_step() -> Step:
+    """每日都跑的备份对账兜底（不依赖当日数据，周六/周日也执行）。"""
+    return Step('backup', '备份仓对账兜底',
+                ((PY, 'tools/mirror_backup.py'), (PY, 'tools/sync_work_backup.py')))
 
 
 def _monthly_steps() -> tuple[Step, ...]:
@@ -146,24 +151,37 @@ def _monday_steps() -> tuple[Step, ...]:
     )
 
 
+def _quarterly_steps() -> tuple[Step, ...]:
+    return (
+        Step('a5_reconcile', 'A5 与 limit-check 定期比对 + 越界归因（季度）',
+             ((PY, 'tools/a5_limit_reconcile.py', '--mode', 'all',
+               '--output-dir', 'work/a5_reconcile/quarterly'),)),
+    )
+
+
 def build_plan(day: date) -> Plan:
     """按日期与星期选出当日步骤；``gates`` 记录命中的每一条依据。"""
     gates: list[str] = []
     steps: list[Step] = []
     weekday = day.weekday()
     if weekday == 5:
-        gates.append('周六：只跑周批次')
+        gates.append('周六：只跑周批次与备份对账')
         steps.append(Step('weekly', '周六周批次（每周数据补充）',
                           ((PY, 'tools/maintenance_entry.py', '--force', 'weekly'),),
                           critical=True))
     elif weekday == 6:
-        gates.append('周日：无基础步骤')
+        gates.append('周日：无基础数据步骤')
     else:
         gates.append('工作日：跑全部基础步骤')
         steps.extend(_daily_steps(day))
+    gates.append('每日：备份仓对账兜底')
+    steps.append(_backup_step())
     if day.day == 1:
         gates.append('每月 1 日：追加分红全量刷新与前向月度回填')
         steps.extend(_monthly_steps())
+    if day.day == 1 and day.month in (1, 4, 7, 10):
+        gates.append('季度首月 1 日：追加 A5 与 limit-check 定期比对')
+        steps.extend(_quarterly_steps())
     if weekday == 0:
         gates.append('周一：追加 token 效率复核与 D8 外部规则探测')
         steps.extend(_monday_steps())

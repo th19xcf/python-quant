@@ -1,7 +1,7 @@
 """每日收盘链（tools/ops_daily_chain.py）的回归测试。
 
 覆盖：
-1. 四种门控分支的步骤选取（工作日 / 周六 / 每月 1 日 / 周一）；
+1. 五种门控分支的步骤选取（工作日 / 周六 / 周日 / 每月 1 日 / 周一）；
 2. critical（日更）失败后跳过依赖步骤、独立步骤照跑、汇总标红；
 3. 非 critical 失败只记录并继续；
 4. dry-run 只打印、不执行。
@@ -26,6 +26,7 @@ class FakeRunner:
             return 'weekly' if '--force weekly' in joined else 'daily'
         for name, key in (
             ('daily_data_gate.py', 'gate'),
+            ('todo_ledger.py', 'todo'),
             ('source_drift_probe.py', 'drift'),
             ('mirror_backup.py', 'backup'),
             ('sync_work_backup.py', 'backup'),
@@ -56,29 +57,37 @@ def _status(results: list[oc.StepResult]) -> dict[str, str]:
 
 def test_plan_weekday_runs_all_base_steps():
     plan = oc.build_plan(date(2026, 11, 24))  # 周二
-    assert _keys(plan) == ['daily', 'gate', 'drift', 'backup', 'paper']
+    assert _keys(plan) == ['daily', 'gate', 'todo', 'drift', 'paper', 'backup']
     assert plan.steps[0].critical
+    assert plan.steps[-1].key == 'backup'  # 每日备份兜底排在最后
     assert not any('周一' in gate or '周六' in gate for gate in plan.gates)
 
 
-def test_plan_saturday_weekly_only():
+def test_plan_saturday_weekly_and_backup():
     plan = oc.build_plan(date(2026, 11, 28))  # 周六
-    assert _keys(plan) == ['weekly']
+    assert _keys(plan) == ['weekly', 'backup']
     assert plan.steps[0].critical
     assert any(gate.startswith('周六') for gate in plan.gates)
+
+
+def test_plan_sunday_backup_only():
+    plan = oc.build_plan(date(2026, 11, 29))  # 周日
+    assert _keys(plan) == ['backup']
+    assert any(gate.startswith('周日') for gate in plan.gates)
 
 
 def test_plan_month_first_appends_monthly_steps():
     plan = oc.build_plan(date(2026, 12, 1))  # 周二且月初
     assert _keys(plan) == [
-        'daily', 'gate', 'drift', 'backup', 'paper', 'dividend', 'oos']
+        'daily', 'gate', 'todo', 'drift', 'paper', 'backup', 'dividend', 'oos']
     assert any(gate.startswith('每月 1 日') for gate in plan.gates)
 
 
 def test_plan_monday_appends_token_review_and_external_rule():
     plan = oc.build_plan(date(2026, 11, 30))  # 周一
     assert _keys(plan) == [
-        'daily', 'gate', 'drift', 'backup', 'paper', 'token', 'external_rule']
+        'daily', 'gate', 'todo', 'drift', 'paper', 'backup',
+        'token', 'external_rule']
     assert any(gate.startswith('周一') for gate in plan.gates)
     external = plan.steps[-1]
     assert len(external.commands) == 2
@@ -96,6 +105,7 @@ def test_critical_failure_skips_dependents_and_marks_red(tmp_path):
     assert rc == 1
     assert status['daily'] == 'failed'
     assert status['gate'] == 'skipped'
+    assert status['todo'] == 'ok'  # 待办门禁不依赖当日数据
     assert status['drift'] == 'skipped'
     assert status['paper'] == 'skipped'
     assert status['backup'] == 'ok'  # 不依赖当日数据的步骤照跑
@@ -120,6 +130,7 @@ def test_noncritical_failure_continues(tmp_path):
     status = _status(results)
     assert rc == 1
     assert status['gate'] == 'failed'
+    assert status['todo'] == 'ok'
     assert status['drift'] == 'ok'
     assert status['backup'] == 'ok'
     assert status['paper'] == 'ok'
