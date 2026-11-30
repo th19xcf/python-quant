@@ -667,7 +667,7 @@ def _check_a10(root: Path, out: Path) -> Item:
 
 #: 首批不变量默认按 info 级接入：baseline 确认误报率后再逐条升 error
 _INVARIANT_SEVERITY: dict[str, str] = {
-    'A11': 'info', 'A12': 'info', 'A13': 'info', 'A14': 'info'}
+    'A11': 'info', 'A12': 'error', 'A13': 'error', 'A14': 'error'}
 
 
 def _invariant_status(key: str, violations: int) -> str:
@@ -766,6 +766,16 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
         explained = {row['date'] for row in ledger.iter_rows(named=True)
                      if row['status'] == 'session' and row['kind']
                      and ('weekend' in row['kind'] or 'special' in row['kind'])}
+    registered: set[tuple[str, str]] = set()
+    reg_path = (root / 'meta' / 'trading_calendar' /
+                'date_coverage_explanations.json')
+    if reg_path.is_file():
+        try:
+            payload = json.loads(reg_path.read_text(encoding='utf-8'))
+            registered = {(e.get('table'), str(e.get('date'))[:10])
+                          for e in payload.get('entries') or []}
+        except (OSError, ValueError):
+            registered = set()
     rows: list[dict[str, Any]] = []
     total_missing = 0
     unexplained_total = 0
@@ -797,7 +807,9 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
         lo, hi = min(dates), max(dates)
         window = {d for d in calendar if lo <= d <= hi}
         missing = sorted(window - dates)
-        unexplained = [d for d in missing if d not in explained]
+        unexplained = [d for d in missing
+                       if d not in explained
+                       and (name, d.isoformat()) not in registered]
         total_missing += len(missing)
         unexplained_total += len(unexplained)
         rows.append({'table': name, 'status': 'ok', 'window': len(window),
@@ -809,11 +821,13 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
         status=_invariant_status('A12', unexplained_total),
         violations=unexplained_total,
         detail=(f'日频表 {len(_DAILY_FULL_TABLES)} 张与行情日历求差集：'
-                f'缺交易日 {total_missing} 个，其中 session_ledger 可解释 '
+                f'缺交易日 {total_missing} 个，其中 session_ledger/解释登记可解释 '
                 f'{total_missing - unexplained_total} 个，未解释 {unexplained_total} 个'),
         criteria=('每张日频表在其首末日期窗口内，交易日集合必须覆盖行情日历；'
                   '缺失日必须有 session_ledger 解释登记'),
-        whitelist='session_ledger 中 weekend/special session 差异日；首批 info 级',
+        whitelist=('session_ledger 中 weekend/special session 差异日；'
+                   'meta/trading_calendar/date_coverage_explanations.json '
+                   '登记的日频表缺口'),
         evidence=[path])
 
 
@@ -824,7 +838,8 @@ def _check_a13(root: Path, out: Path) -> Item:
     rows: list[dict[str, Any]] = []
     violations = 0
     for rule in SEMANTIC_RULES.values():
-        if not rule.declared or not rule.max_null_ratio:
+        if not rule.declared or not (rule.max_null_ratio
+                                     or rule.null_ratio_segments):
             continue
         files = sorted(root.glob(rule.pattern))
         if not files:
@@ -832,11 +847,14 @@ def _check_a13(root: Path, out: Path) -> Item:
                          'limit': None, 'severity': 'missing'})
             continue
         schema = pl.read_parquet_schema(files[0])
+        seg_cols = [c for c in (rule.null_ratio_segments or {}) if c in schema]
         checked = [c for c in rule.max_null_ratio if c in schema]
-        if not checked:
+        needed = sorted(set(checked) | set(seg_cols) | {rule.date_column})
+        needed = [c for c in needed if c in schema]
+        if not needed:
             continue
         frame = (pl.scan_parquet(str(root / rule.pattern))
-                 .select([pl.col(c) for c in checked]).collect())
+                 .select([pl.col(c) for c in needed]).collect())
         total = frame.height or 1
         for column, limit in rule.max_null_ratio.items():
             if column not in frame.columns:
@@ -851,14 +869,35 @@ def _check_a13(root: Path, out: Path) -> Item:
                              'ratio': round(ratio, 6), 'limit': limit,
                              'severity': 'error' if ratio > max(limit * 3, limit + 0.2)
                              else 'warning'})
+        if seg_cols and rule.date_column in frame.columns:
+            years = frame[rule.date_column].cast(pl.Date).dt.year()
+            masks = {'<=2017': years <= 2017,
+                     '2018-2025': (years >= 2018) & (years <= 2025),
+                     '>=2026': years >= 2026}
+            for column, segments in rule.null_ratio_segments.items():
+                if column not in frame.columns:
+                    continue
+                for segment, limit in segments.items():
+                    sub = frame.filter(masks[segment])
+                    if sub.is_empty():
+                        continue
+                    ratio = sub[column].null_count() / sub.height
+                    if ratio > limit:
+                        violations += 1
+                        rows.append({'table': rule.key, 'column': column,
+                                     'segment': segment, 'ratio': round(ratio, 6),
+                                     'limit': limit,
+                                     'severity': 'error' if ratio > max(limit * 3, limit + 0.2)
+                                     else 'warning'})
     path = _write_csv(out / 'a13_null_ratio.csv', pl.DataFrame(rows))
     return Item(
         key='A13', title='非空率',
         status=_invariant_status('A13', violations),
         violations=violations,
-        detail=f'按语义契约逐列校验，超上限 {violations} 个列-表组合（明细见 CSV）',
-        criteria='每列实际空值率 ≤ 表级语义契约声明的 max_null_ratio',
-        whitelist='未声明 max_null_ratio 的表不校验；首批 info 级',
+        detail=f'按语义契约逐列（含年份分段）校验，超上限 {violations} 项（明细见 CSV）',
+        criteria=('每列实际空值率 ≤ 表级语义契约上限；valuation_daily.pb '
+                  '按 <=2017 / 2018-2025 / >=2026 分段'),
+        whitelist='未声明空值上限的表不校验；pb 历史段按实测基线 100% 登记',
         evidence=[path])
 
 

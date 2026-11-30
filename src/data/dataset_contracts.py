@@ -344,6 +344,8 @@ class DatasetContract:
     units: dict[str, str] | None = None
     #: 列 -> 允许空值比例上限；None 表示未声明
     max_null_ratio: dict[str, float] | None = None
+    #: 列 -> 年份分段空值上限（优先于 max_null_ratio）；None 表示未声明
+    null_ratio_segments: dict[str, dict[str, float]] | None = None
     #: 未结束区间使用的哨兵值；None 表示未声明（NULL 不自动等同哨兵）
     open_ended_sentinel: str | None = None
     #: 是否可用作回测输入（PIT 语义）；None 表示未声明
@@ -1046,6 +1048,27 @@ class SemanticRule:
     #: 关联的 DatasetContract.key；None 表示仅登记语义、表契约待补
     table_key: str | None = None
     declared: bool = True
+    #: 列 -> 年份分段空值上限（如 pb：<=2017 / 2018-2025 / >=2026），优先于 max_null_ratio
+    null_ratio_segments: dict[str, dict[str, float]] | None = None
+
+
+_SEGMENT_KEYS = ('<=2017', '2018-2025', '>=2026')
+
+
+def year_segment(year: int) -> str:
+    if year <= 2017:
+        return '<=2017'
+    if year <= 2025:
+        return '2018-2025'
+    return '>=2026'
+
+
+def null_ratio_limit(rule: SemanticRule, column: str, year: int) -> float | None:
+    """取某列在某年份的空值上限：分段优先，否则用统一上限。"""
+    segments = (rule.null_ratio_segments or {}).get(column)
+    if segments:
+        return segments.get(year_segment(year))
+    return rule.max_null_ratio.get(column)
 
 
 def _semantic_rules() -> tuple[SemanticRule, ...]:
@@ -1098,8 +1121,9 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
                    'ps': '倍', 'dv_ratio': '%', 'total_mv': '万元',
                    'circ_mv': '万元'},
             max_null_ratio={'ts_code': 0.0, 'trade_date': 0.0, 'close': 0.02,
-                            'pe': 0.35, 'pb': 0.05, 'total_mv': 0.02,
-                            'circ_mv': 0.02},
+                            'pe': 0.35, 'total_mv': 0.02, 'circ_mv': 0.02},
+            null_ratio_segments={'pb': {'<=2017': 1.0, '2018-2025': 0.02,
+                                        '>=2026': 0.005}},
             update_frequency='daily', pit_usable=True,
             primary_key=('ts_code', 'trade_date'), table_key='valuation_daily',
         ),
@@ -1146,7 +1170,8 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
             units={'cash_div': '元/股', 'share_div': '股/股'},
             max_null_ratio={'ts_code': 0.0, 'ex_date': 0.35},
             update_frequency='daily', pit_usable=True,
-            primary_key=('ts_code', 'ex_date', 'dividend_year'),
+            primary_key=('ts_code', 'ex_date', 'dividend_year', 'report_date',
+                         'source'),
             table_key='stock_dividend',
         ),
         SemanticRule(
@@ -1209,6 +1234,8 @@ def _apply_semantic_rules(contracts: tuple[DatasetContract, ...]
             contract,
             units=dict(rule.units),
             max_null_ratio=dict(rule.max_null_ratio),
+            null_ratio_segments=(dict(rule.null_ratio_segments)
+                                 if rule.null_ratio_segments else None),
             open_ended_sentinel=rule.open_ended_sentinel,
             pit_usable=rule.pit_usable,
         ))
@@ -1302,6 +1329,31 @@ def validate_semantics_incremental(
             findings.append({'kind': 'unit_magnitude', 'column': column,
                              'severity': 'warning',
                              'message': f'{column}（{unit}）中位数量级异常小：{median:.3e}'})
+
+    seg_cols = {c: s for c, s in (rule.null_ratio_segments or {}).items()
+                if c in schema}
+    if seg_cols and rule.date_column in schema:
+        seg_frame = pl.read_parquet(
+            path, columns=[rule.date_column, *seg_cols])
+        years = seg_frame[rule.date_column].cast(pl.Date).dt.year()
+        masks = {'<=2017': years <= 2017,
+                 '2018-2025': (years >= 2018) & (years <= 2025),
+                 '>=2026': years >= 2026}
+        for column, segments in seg_cols.items():
+            for segment, limit in segments.items():
+                sub = seg_frame.filter(masks[segment])
+                if sub.is_empty():
+                    continue
+                ratio = sub[column].null_count() / sub.height
+                if ratio > limit:
+                    severity = ('error' if ratio > max(limit * 3, limit + 0.2)
+                                else 'warning')
+                    findings.append({
+                        'kind': 'null_ratio_segment', 'column': column,
+                        'segment': segment, 'ratio': round(ratio, 6),
+                        'limit': limit, 'severity': severity,
+                        'message': (f'{column}[{segment}] 空值率 {ratio:.4f} '
+                                    f'> {limit:.4f}')})
 
     return {'key': key, 'files': [p.as_posix() for p in files], 'rows': rows,
             'errors': sum(f['severity'] == 'error' for f in findings),

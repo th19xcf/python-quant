@@ -37,7 +37,8 @@ def test_semantic_inventory_covers_high_risk_tables():
 def test_semantic_fields_merged_into_dataset_contract():
     valuation = contract_for_key('valuation_daily')
     assert valuation.units['pb'] == '倍'
-    assert valuation.max_null_ratio['pb'] == pytest.approx(0.05)
+    assert valuation.null_ratio_segments['pb']['2018-2025'] == pytest.approx(0.02)
+    assert 'pb' not in valuation.max_null_ratio
     assert valuation.pit_usable is True
     st_intervals = contract_for_key('st_intervals')
     assert st_intervals.open_ended_sentinel == 'NULL'
@@ -62,7 +63,7 @@ def test_incremental_semantics_flags_null_ratio_and_unit(tmp_path: Path):
     }).write_parquet(target)
     result = validate_semantics_incremental('valuation_daily', tmp_path)
     kinds = {(f['kind'], f.get('column')) for f in result['findings']}
-    assert ('null_ratio', 'pb') in kinds
+    assert ('null_ratio_segment', 'pb') in kinds
     assert ('unit_magnitude', 'total_mv') in kinds
     assert result['rows'] == 4
 
