@@ -21,11 +21,15 @@ r"""数据集更新频率与停更状态登记（唯一真源）。
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 #: 数据根（与 dataset_contracts 一致）
 DEFAULT_ROOT = 'data/local_store'
+#: 源端恢复后自动撤销的停更标记（由 source_recovery 写入）
+STALE_REVOKED_REL = 'meta/registry/stale_revoked.json'
 
 
 @dataclass(frozen=True)
@@ -172,11 +176,29 @@ def cadence_of(key: str) -> CadenceEntry | None:
     return CADENCE.get(key)
 
 
-def stale_of(key: str) -> StaleEntry | None:
+def revoked_keys(store_root: Path | str | None = None) -> set[str]:
+    """已由源端恢复探测撤销的停更键；未给 store_root 时视为空集。"""
+    if store_root is None:
+        return set()
+    path = Path(store_root) / STALE_REVOKED_REL
+    if not path.is_file():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return set()
+    return set(payload) if isinstance(payload, dict) else set()
+
+
+def stale_of(key: str, store_root: Path | str | None = None) -> StaleEntry | None:
+    if store_root is not None and key in revoked_keys(store_root):
+        return None
     return STALE.get(key)
 
 
-def is_stale(key: str) -> bool:
+def is_stale(key: str, store_root: Path | str | None = None) -> bool:
+    if store_root is not None and key in revoked_keys(store_root):
+        return False
     return key in STALE
 
 
@@ -193,5 +215,6 @@ def due(cadence: str, last_built: date | None, latest: date) -> bool:
     return False  # event：不进定时门控
 
 
-__all__ = ['CADENCE', 'STALE', 'SW_INDUSTRY_NOTE', 'CadenceEntry', 'StaleEntry',
-           'cadence_of', 'stale_of', 'is_stale', 'due']
+__all__ = ['CADENCE', 'STALE', 'STALE_REVOKED_REL', 'SW_INDUSTRY_NOTE',
+           'CadenceEntry', 'StaleEntry', 'cadence_of', 'revoked_keys', 'stale_of',
+           'is_stale', 'due']

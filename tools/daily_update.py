@@ -1657,6 +1657,19 @@ def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     return not problems, ' | '.join(done + problems) or '无到期名录'
 
 
+def _run_source_recovery(root: Path) -> str:
+    """源端恢复探测（非致命）：周内已探过的登记项自动跳过，连续两周命中才撤销。"""
+    cmd = [sys.executable, '-m', 'src.data.quality.source_recovery',
+           '--probe', '--apply', '--store-root', str(root)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=1800)
+    except Exception as exc:  # noqa: BLE001 - 探测失败不能反噬日更
+        return f'源端恢复探测跳过（{type(exc).__name__}）'
+    lines = (proc.stdout or '').strip().splitlines()
+    return lines[-1] if lines else f'源端恢复探测无输出（rc={proc.returncode}）'
+
+
 def _run_freshness(root: Path) -> tuple[bool, str]:
     """日更收尾跑一次保鲜体检，返回（是否无 error/warning，单行状态）。"""
     cmd = [sys.executable, '-m', 'src.data.quality.freshness', '--summary',
@@ -1666,7 +1679,8 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
     if proc.returncode not in (0, 1):
         return False, f'体检异常（rc={proc.returncode}）：{(proc.stderr or "").strip()[:200]}'
     line = (proc.stdout or '').strip().splitlines()
-    return proc.returncode == 0, (line[-1] if line else '无输出')
+    summary = line[-1] if line else '无输出'
+    return proc.returncode == 0, f'{summary} | {_run_source_recovery(root)}'
 
 
 def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
