@@ -10,6 +10,7 @@
     factor-check 复权因子全市场准确性核验（只读，含 qfq 价链自洽）
     limit-check 涨跌停价契约校验（只读）
     jump-scan   单日 ±50%% 跳空扫描与归因（只读）
+    l0-health   L0 数据体检 A1–A9（只读，复用上述校验）
 """
 
 from __future__ import annotations
@@ -161,6 +162,17 @@ def _build_parser() -> argparse.ArgumentParser:
     jumps.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
     jumps.add_argument('--output-dir', default='work')
     jumps.add_argument('--dry-run', action='store_true', help='只计算不写报告')
+
+    l0 = sub.add_parser('l0-health', help='L0 数据体检 A1–A9（只读）')
+    l0.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
+    l0.add_argument('--output-dir', default=None,
+                    help='明细目录，缺省 work/l0_health_<截止日>')
+    l0.add_argument('--docs-dir', default='docs/evidence',
+                    help='结论文档根目录，缺省 docs/evidence')
+    l0.add_argument('--sample', type=int, default=20,
+                    help='A6 财务 PIT 抽样条数，默认 20')
+    l0.add_argument('--skip-factor', action='store_true',
+                    help='跳过 A4 全市场因子核验（调试用，结论会标 degraded）')
     return parser
 
 
@@ -433,6 +445,21 @@ def _run_jump_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_l0_health(args: argparse.Namespace) -> int:
+    from src.data.quality.l0_health import run_l0_health  # noqa: PLC0415
+
+    report = run_l0_health(
+        _resolve_root(args),
+        output_dir=args.output_dir,
+        docs_dir=args.docs_dir,
+        sample_size=args.sample,
+        skip_factor=args.skip_factor,
+    )
+    for name, path in report.report_files.items():
+        logger.info(f'  报告 {name}: {path}')
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -451,6 +478,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_limit_check(args)
         if args.command == 'jump-scan':
             return _run_jump_scan(args)
+        if args.command == 'l0-health':
+            return _run_l0_health(args)
     except ValueError as exc:
         logger.error(str(exc))
         return 2
