@@ -1,0 +1,41 @@
+# 实验结论（verdict.md 模板）
+
+> 模板位置：`src/backtest/runner/verdict_template.md`。
+> 仓库暂无 spec/verdict 生成器（`records.py` 只自动写 `spec.json`、`recipe.txt`、
+> `metrics.json`、`daily_nav.csv`）。跑完一次 run 后，把本文件复制为
+> `data/local_store/backtest_runs/<run_id>/verdict.md` 并逐项填写。
+> 结论只能是「通过 / 不通过 / 有条件通过」三选一，其余写法视为无效。
+
+- run_id：
+- 配方 / 脚本：
+- 填写人 / 日期：
+
+## 1. 四要素位置（缺一项即不通过）
+
+- [ ] spec：`data/local_store/backtest_runs/<run_id>/spec.json`（`spec.py` 严格校验通过）
+- [ ] recipe：`data/local_store/backtest_runs/<run_id>/recipe.txt`（与 `spec._resolved` 一致）
+- [ ] metrics：`data/local_store/backtest_runs/<run_id>/metrics.json`
+- [ ] data_basis：`metrics.json` 的 `data_basis` 字段，或人工绑定侧车 `data_basis.json`
+
+## 2. 验收项（逐条打勾，未达标不勾）
+
+- [ ] 分段与 `RD-3` 固定三段一致，未按结果切换分段
+- [ ] 成本口径写明：佣金 / 印花税 / 过户费 / 滑点；零成本实验不得出正式结论
+- [ ] 核验基准为唯一权威 5.80%（月频等权、T+1 开盘、剔 ST/上市不足 60 日、0.13% 往返）
+- [ ] `metrics.json` 中 `contract_violations` = 0
+- [ ] 预注册判据在揭盲前已冻结（判据、事件定义、持有期未事后改动）
+- [ ] 数据版本可疑或缺失时，`data_basis.status` 已如实标注（不得填 unknown 后照常放行）
+
+## 3. 未达标项：原因与影响
+
+-
+
+## 4. 结论
+
+- 结论（三选一）：**通过 / 不通过 / 有条件通过**
+- 依据（对应上面勾选项）：
+
+## 5. 放行判断
+
+- 进入下一阶段 / 退回第 X 阶段：
+- 后续动作与负责人：
