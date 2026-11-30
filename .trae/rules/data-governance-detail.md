@@ -158,7 +158,7 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | DP-29 | D7 | 复权 / 估值口径分段 | 2015–2017 PB 补丁、2018 后主表按 `calc_version` / `equity_basis` 分段，不混用 | 语义契约 + 主文档 §5 / §6.2 | info | 读用时 |
 | DP-30 | D7 | 财务重述与版本 | 以 `ann_date` 对齐；无版本表时输出带 `pit_lag_unknown` 标记 | `l0-health` A6 | info | 每周 |
 | DP-31 | D7 | 历史缺口登记 | 缺口已分类 / 封存于主文档 §6.8，不补值不猜值 | 主文档 §6.8 + DG-38 | 人工 | 每月 |
-| DP-32 | D7 | 口径跳变登记 | 每次口径变更（如 2026-07-06 ST 放宽）有变更条目与生效日 | 待建（口径变更登记表） | error | 变更时 |
+| DP-32 | D7 | 口径跳变登记 | 每条口径变更（如 2026-07-06 ST 放宽）有唯一 `change_id`、生效日、影响表 / 判据与证据；本地证据路径有效 | `config/methodology_change_registry.json` + `tools/methodology_change_check.py --check --strict` | error | 变更时 + 每周 |
 | DP-33 | D8 | 源端分布漂移 | 非空率环比降 > 5pp / 零值占比升 > 10pp / 量级 ×10 即报 | `tools/source_drift_probe.py`（基线 6/8，缺 `index_daily`、`lof_daily`） | warning | 每月 |
 | DP-34 | D8 | 源端恢复探测 | `unserved_sources.json` 登记项按周复探，恢复即销号 | `src/data/quality/source_recovery.py`（日更 `freshness` 收尾调用，`--probe --apply`）+ `unserved_sources.json` | info | 每周 |
 | DP-35 | D8 | 外部规则变更 | 四源新发布 / 修订条目 100% 登记；登记含规则名、生效日、影响表（契约键）、影响判据；未登记候选 = 0 | `tools/external_rule_monitor.py --check --strict`（离线校验）+ `--probe --strict`（串行探测，基线 `meta/registry/external_rule_watch.json`）+ `config/external_rule_registry.json` | error | 每周 + 变更时 |
@@ -166,7 +166,7 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | DP-37 | D9 | 相邻检查口径不重叠 | A5（涨跌停价 vs 收盘）与 `limit-check`（涨跌停价自身契约）分工不串味、结论一致 | `l0-health` 各项 `criteria` 字段（定期人工比对**待建**） | info | 每季度 |
 | DP-38 | D10 | 入库准入三条件 | 语义已声明 + 已登记维度检查 + 至少一条不变量，缺一即 error | `tools/check_dataset_admission.py` | error | 上线时 |
 
-统计：38 项，已落地 36 项，待建 2 项（DP-32 口径变更登记、DP-37 定期比对）。
+统计：38 项，已落地 37 项，待建 1 项（DP-37 定期比对）。
 
 ### 已发生问题 → 维度映射（证据列）
 
@@ -217,12 +217,12 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | D4 跨表一致性 | 18 | 29 未纳入语义不变量 | A11 / A12 / A14 覆盖的语义表 |
 | D5 时效与覆盖 | 47 | 0 | `LAG_TIERS` 全表分档 + A1 / A12 |
 | D6 元数据 | 47 | 0 | manifest / ledger 47/47 |
-| D7 历史一致性 | 8 | 39 不适用 | 复权 / 财务 / 估值 / 分红专项 |
+| D7 历史一致性 | 23 | 24 不适用（逐表理由见 `config/d7_coverage.json`） | 基线 8（复权 / 财务 / 估值 / 分红）+ 新增 15（`tools/d7_history_check.py` 判据） |
 | D8 外部变更 | 4 源 / 4（非表计） | 0（表影响经 `affected_tables` 逐条登记） | `external_rule_monitor.py` + `config/external_rule_registry.json`（4 条登记）；`source_drift_probe.py` 覆盖 8 接口 |
 | D9 判据自检 | — | 元层面（不可按表计） | DG-36 + 单测 |
 | D10 准入 | 47 | 0（自动化脚本待建） | 契约登记 47/47 |
 
-当前最大缺口：**D7 历史一致性（仅 8/47 有专项判据）**；D8 已由四源外部规则登记（DG-42）与源端漂移探针双轨覆盖。
+D7 历史一致性 8/47 → 23/47，剩余 24 表均为逐表登记的不适用项；当前最大缺口转为 **D4 跨表一致性（18/47）**。D8 已由四源外部规则登记（DG-42）与源端漂移探针双轨覆盖。
 
 ### DG-42 外部规则变更登记（DP-35 判据细则）
 
@@ -270,3 +270,56 @@ CSI 规则页是 SPA，探针走其公告 API（`adapter=csi_announcement`），
 | `EXT-2026-07-06-SZSE-TRADING-RULE` | SZSE（+SSE） | 深市交易规则 2026 年修订 | 2026-07-06 | 同上 | DP-12 / DP-35 | applied |
 | `EXT-2026-07-06-BSE-TRADING-RULE` | BSE | 北交所交易规则 | 2026-07-06 | `st_daily` / `limit_daily` | DP-12 / DP-35 | verified_no_change |
 | `EXT-2026-10-26-CSI-WEIGHT-CAP` | CSI | 中证全指等 2 条编制方案修订 | 2026-10-26 | `index_weight_monthly` | DP-35 | monitoring |
+
+### DG-43 口径变更登记（DP-32 判据细则）
+
+> 登记表唯一落点 `config/methodology_change_registry.json`。与 DG-42 分工：DG-42 管源端规则发布 / 修订；DG-43 管本库已吸收、会改变历史可比性的口径变更（含内部重建与成本口径）。
+
+**必填字段（`tools/methodology_change_check.py --check --strict` 机检）**
+
+| 字段 | 含义 | 机检 |
+|---|---|---|
+| `change_id` | `MC-YYYY-MM-DD-描述`，唯一 | 格式 + 唯一 |
+| `category` / `title` | 变更类别 / 一句话标题 | 非空 |
+| `effective_date` / `effective_date_note` | 生效日 / 边界说明 | 日期可解析；边界不清须写 note |
+| `affected_tables` | 受影响契约表键；无表时改填 `affected_scope` | 必须是 47 张契约表键 |
+| `affected_criteria` | 受影响判据（如 `DP-12`） | 必须在本文件 DP 表中存在 |
+| `affected_code` | 受影响代码 `path:line` | 文件必须存在 |
+| `evidence_refs` | 本地证据（doc / test / 外部规则登记项） | 本地路径必须存在 |
+| `status` / `registered_at` / `impact_note` | 状态 / 登记日 / 影响说明 | 枚举 / 日期 / 非空 |
+
+**可执行判据**
+
+1. 登记表自检：`python tools/methodology_change_check.py --check --strict`；字段、日期、表键、DP 判据、证据路径任一不合法即非零退出。
+2. 与 DG-42 交叉：引用 `config/external_rule_registry.json#EXT-...` 的条目，生效日必须与外部登记一致。
+3. 与代码交叉：`MC-2026-07-06-ST-MAIN-LIMIT` 的生效日必须等于 `ExecutionRules.ST_MAIN_RELAX_DATE`，防止代码分段与登记脱节。
+
+**当前登记（2026-11-30，8 条）**
+
+| change_id | 类别 | 生效日 | 影响表 | 判据 | 状态 |
+|---|---|---|---|---|---|
+| `MC-2026-07-06-ST-MAIN-LIMIT` | 交易规则 | 2026-07-06 | `st_daily` / `st_intervals` / `st_daily_intervals` / `limit_daily` | DP-12 / DP-32 | applied |
+| `MC-2026-10-26-CSI-WEIGHT-CAP` | 指数编制 | 2026-10-26 | `index_weight_monthly` | DP-35 / DP-32 | monitoring |
+| `MC-2018-01-01-VALUATION-CALC-VERSION` | 估值口径 | 2018-01-01 | `valuation_daily` | DP-29 / DP-32 | applied |
+| `MC-2015-01-05-PRE2018-PB-PATCH` | 数据重建 | 2015-01-05 | `valuation_daily` | DP-29 / DP-32 | applied |
+| `MC-2010-01-01-FIN-ANN-DATE-SOURCE` | 财务披露口径 | 2010-01-01 | `financials_income` / `financials_balance` / `financials_cashflow` | DP-30 / DP-32 | applied |
+| `MC-2023-08-28-STAMP-DUTY` | 成本口径 | 2023-08-28 | 回测成本（无表） | DP-32 | applied |
+| `MC-2026-11-30-FUTURES-QUOTE-UNIT` | 单位口径 | 2026-11-30 | `futures_contracts` / `futures_continuous` / `futures_roll_events` | DP-06 / DP-32 | applied |
+| `MC-2025-12-05-SUSPEND-ZERO-VOLUME` | 源端行为 | 2025-12-05 | `suspension_daily` / `implied_suspension` | DP-33 / DP-32 | monitoring |
+
+### DG-44 D7 覆盖矩阵（DP-29～DP-32 落地清单）
+
+> 逐表唯一落点 `config/d7_coverage.json`；判据执行 `python tools/d7_history_check.py --check --run --strict`（覆盖自检 + 只读数据体检）。基线 8 表按原文「复权 / 财务 / 估值 / 分红专项」拆解；本轮新增 15 表判据，覆盖 8/47 → 23/47，其余 24 表逐表写明不适用理由。
+
+| 覆盖组 | 表 | 判据落点 |
+|---|---|---|
+| 复权 | `quotes_stock` / `fund_adj_factor` | A4 价链；基金因子非空 / 正 / 末行 qfq=1 |
+| 财务 | `financials_income` / `financials_balance` / `financials_cashflow` | PIT：ann_date 非空且 ≥ end_date ≤ fetched_at；主键唯一 |
+| 估值 | `valuation_daily` / `index_valuation` | pb 分段 2015–2017=100% / 2018+≤2%；指数估值非空≥99%、非正=0 |
+| 分红 | `stock_dividend` / `fund_dividend` / `fund_share_change` | A11 事件对齐；基金事件 ex_date / 金额 / 比例非空 |
+| 口径分段 | `limit_daily` / `index_weight_monthly` | ST 主板 5%→10% 分段；2026-10-26 后单样本 ≤15% |
+| 历史区间 | `st_intervals` / `st_supplement_intervals` / `st_namechange_intervals_tushare` / `st_coverage` / `st_supplement_coverage` / `stock_shares` / `name_history` / `suspension_daily` | 区间顺序 / 重叠、覆盖段、股本日期、名称区间、停牌 run 一致性 |
+| 期货 | `futures_continuous` / `futures_contracts` / `futures_roll_events` | 移仓计数、ret 复算、上市≤退市、quote_unit 非空 |
+
+- `name_history` 现有 11 组同一代码名称区间重叠，按 info 级登记待核，不做存量修复。
+- 不适用 24 表的理由逐条写在 `config/d7_coverage.json` 的 `reason` 字段，禁止只写「不适用」不写依据。

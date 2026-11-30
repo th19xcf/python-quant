@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
+  "updated_at": "2026-11-30",
+  "owner": "数据维护者",
+  "cadence": "变更时登记；每周复核一次",
+  "checker": {
+    "tool": "tools/methodology_change_check.py",
+    "command": "python tools/methodology_change_check.py --check --strict",
+    "policy": "必填字段缺失、change_id 重复、日期不可解析、影响表不在 47 张契约表内、影响判据不在 DP 表内、本地证据路径不存在、ST 生效日与 ExecutionRules.ST_MAIN_RELAX_DATE 不一致，任一命中即非零退出"
+  },
+  "changes": [
+    {
+      "change_id": "MC-2026-07-06-ST-MAIN-LIMIT",
+      "category": "交易规则",
+      "title": "沪深主板风险警示股票涨跌幅由 5% 调整为 10%",
+      "effective_date": "2026-07-06",
+      "effective_date_note": "上交所 2026-04-24 修订、2026-07-06 实施；深交所同步；创业板/科创板 ST 仍为 20%，北交所 ST 仍为 30%。",
+      "affected_tables": [
+        "st_daily",
+        "st_intervals",
+        "st_daily_intervals",
+        "limit_daily"
+      ],
+      "affected_criteria": [
+        "DP-12",
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/core/market_rules.py:74-78",
+        "src/core/market_rules.py:296"
+      ],
+      "summary": "涨跌停判据按 ST_MAIN_RELAX_DATE 分段：2026-07-06 起主板 ST 用 10%，此前用 5%。",
+      "evidence_refs": [
+        "config/external_rule_registry.json#EXT-2026-07-06-ST-MAIN-LIMIT",
+        "tests/test_st_limit_relax_2026.py",
+        "docs/数据资产主文档.md"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "跨 2026-07-06 的 ST 涨跌停核验必须按日期分段，不得用统一 5% 或 10% 回算全历史。"
+    },
+    {
+      "change_id": "MC-2026-10-26-CSI-WEIGHT-CAP",
+      "category": "指数编制",
+      "title": "中证全指等 2 条指数编制方案增加单样本 15% 权重上限",
+      "effective_date": "2026-10-26",
+      "effective_date_note": "中证指数 2026-09-24 公告、2026-10-26 生效。",
+      "affected_tables": [
+        "index_weight_monthly"
+      ],
+      "affected_criteria": [
+        "DP-35",
+        "DP-32"
+      ],
+      "affected_code": [
+        "tools/rebuild_index_constituents.py"
+      ],
+      "summary": "指数权重口径新增单样本 15% 上限；2026-10-26 起的权重不得再按无上限口径解释。",
+      "evidence_refs": [
+        "config/external_rule_registry.json#EXT-2026-10-26-CSI-WEIGHT-CAP",
+        "tools/d7_history_check.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "monitoring",
+      "impact_note": "下一次 index_weight_monthly 重建时按新方案复核；当前 2026-10-30 快照最大权重 14.46%，未越 15% 上限。"
+    },
+    {
+      "change_id": "MC-2018-01-01-VALUATION-CALC-VERSION",
+      "category": "估值口径",
+      "title": "跨 2018 年估值按 calc_version / equity_basis 分段",
+      "effective_date": "2018-01-01",
+      "effective_date_note": "分段边界：2018 年起主表估值口径与 2015–2017 补丁段不同，跨年比较必须显式标注。",
+      "affected_tables": [
+        "valuation_daily"
+      ],
+      "affected_criteria": [
+        "DP-29",
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/data/financials/pre2018_backfill.py"
+      ],
+      "summary": "2018 年前后估值（尤其 pb / bp）不可直接混比，须按 calc_version / equity_basis 分段读取。",
+      "evidence_refs": [
+        "docs/数据资产主文档.md",
+        "tests/test_pre2018_valuation_backfill.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "跨 2018 年的估值分位、选股回测须带分段标签；不得把两段拼成一条连续序列后直接取分位。"
+    },
+    {
+      "change_id": "MC-2015-01-05-PRE2018-PB-PATCH",
+      "category": "数据重建",
+      "title": "2015-01-05 至 2017-12-29 源表 pb 全空，改用 valuation_pre2018_patch 重建",
+      "effective_date": "2015-01-05",
+      "effective_date_note": "断点区间 2015-01-05 ~ 2017-12-29；patch 公式 pb = total_mv / total_equity（含少数股东权益，偏低约 1.6%）。",
+      "affected_tables": [
+        "valuation_daily"
+      ],
+      "affected_criteria": [
+        "DP-29",
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/data/financials/pre2018_backfill.py"
+      ],
+      "summary": "2015–2017 年 pb 不能直接读源表；必须使用 pre2018 patch，且该段 pb 与 2018 后主表不同源。",
+      "evidence_refs": [
+        "docs/数据资产主文档.md",
+        "tests/test_pre2018_valuation_backfill.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "凡使用 2015–2017 pb/bp 的回测须注明 patch 来源与偏低约 1.6% 的口径差。"
+    },
+    {
+      "change_id": "MC-2010-01-01-FIN-ANN-DATE-SOURCE",
+      "category": "财务披露口径",
+      "title": "财务 ann_date 由 sina_publish 代理切换为 em_notice 真实公告日",
+      "effective_date": "2010-01-01",
+      "effective_date_note": "2010 前 ann_date 全为 sina_publish 代理（滞后中位 income 394 / balance 47 / cashflow 384 天）；2010 起为 em_notice 真实公告日（中位 51/48/51 天）。",
+      "affected_tables": [
+        "financials_income",
+        "financials_balance",
+        "financials_cashflow"
+      ],
+      "affected_criteria": [
+        "DP-30",
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/data/financials/store.py"
+      ],
+      "summary": "2010 年前财务表不可用于点时回测；跨 2010 年的 PIT 研究必须按 ann_date 来源分段并标 pit_lag_unknown。",
+      "evidence_refs": [
+        "docs/数据资产主文档.md",
+        "docs/财务PIT口径一致性_2026-11-12.md",
+        "tests/test_fundamental_pit_consistency.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "任何『当时可见』的财务声明在 2010 年前不成立；必须按 ann_date 做 asof join。"
+    },
+    {
+      "change_id": "MC-2023-08-28-STAMP-DUTY",
+      "category": "成本口径",
+      "title": "A 股卖出印花税由 0.1% 降至 0.05%",
+      "effective_date": "2023-08-28",
+      "effective_date_note": "历史时间表：2005-01-24 起双边 0.1%，2008-09-19 起卖方单边 0.1%，2023-08-28 起卖方单边 0.05%。",
+      "affected_tables": [],
+      "affected_scope": "回测交易成本（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/backtest/costs/cost_model.py:23-31"
+      ],
+      "summary": "跨 2023-08-28 的回测必须按 trade_date 取历史印花税率，不得统一用现行 0.05%。",
+      "evidence_refs": [
+        "docs/数据资产主文档.md",
+        "src/backtest/costs/cost_model.py"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "不传 trade_date 的成本计算会退回现行费率，跨期回测结论失真；往返 0.13% 基准仅适用于 2023-08-28 后。"
+    },
+    {
+      "change_id": "MC-2026-11-30-FUTURES-QUOTE-UNIT",
+      "category": "单位口径",
+      "title": "期货价格列接入品种级 quote_unit 映射，6 列由 unknown 改为『随品种』声明",
+      "effective_date": "2026-11-30",
+      "effective_date_note": "本库内部口径修订，登记日即生效日。",
+      "affected_tables": [
+        "futures_contracts",
+        "futures_continuous",
+        "futures_roll_events"
+      ],
+      "affected_criteria": [
+        "DP-06",
+        "DP-32"
+      ],
+      "affected_code": [
+        "config/futures_quote_units.json",
+        "src/data/dataset_contracts.py"
+      ],
+      "summary": "futures_continuous / futures_roll_events 共 6 个价格列不再标 unknown，按 config/futures_quote_units.json 的六交易所品种级 quote_unit 声明；准入缺项 2→0。",
+      "evidence_refs": [
+        "config/futures_quote_units.json",
+        "docs/evidence/semantic_contracts_20261130/round6_report.md"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "跨交易所比较期货价格前必须先按品种 quote_unit 统一单位；不得把元/吨与元/桶直接相加。"
+    },
+    {
+      "change_id": "MC-2025-12-05-SUSPEND-ZERO-VOLUME",
+      "category": "源端行为",
+      "title": "停牌日 volume=amount=0 的源端行为变异",
+      "effective_date": "2025-12-05",
+      "effective_date_note": "源端行为变化日；本地以 implied_suspension / suspension_daily 并集口径吸收。",
+      "affected_tables": [
+        "suspension_daily",
+        "implied_suspension"
+      ],
+      "affected_criteria": [
+        "DP-33",
+        "DP-32"
+      ],
+      "affected_code": [
+        "tools/build_implied_suspension.py"
+      ],
+      "summary": "2025-12-05 起部分停牌日出现 volume=amount=0；停牌判定必须用 suspension_daily ∪ implied_suspension，不能只看 volume。",
+      "evidence_refs": [
+        ".trae/rules/data-governance-detail.md",
+        "docs/数据资产主文档.md"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "monitoring",
+      "impact_note": "停牌统计与可交易性判断若只用 volume=0，会在此日期后漏判；须并集 implied_suspension。"
+    }
+  ]
+}
