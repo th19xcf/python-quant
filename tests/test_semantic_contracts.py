@@ -30,8 +30,9 @@ def test_semantic_inventory_covers_high_risk_tables():
                 'state_vector_daily', 'trading_calendar',
                 'universe_layers', 'factor_panel'):
         assert key in inv['declared'], key
-    assert 'limit_daily' in inv['undeclared']
+    assert inv['undeclared'] == []
     assert set(inv['semantic_only']) == {'factor_panel', 'universe_layers'}
+    assert 'futures_continuous' in inv['unit_unknown']
 
 
 def test_semantic_fields_merged_into_dataset_contract():
@@ -42,8 +43,10 @@ def test_semantic_fields_merged_into_dataset_contract():
     assert valuation.pit_usable is True
     st_intervals = contract_for_key('st_intervals')
     assert st_intervals.open_ended_sentinel == 'NULL'
-    # 未声明的表保持 None，不假装已声明
-    assert contract_for_key('limit_daily').units is None
+    # 重复键未通过实测的表不写主键；单位推不出的列进 unknown，不猜
+    assert SEMANTIC_RULES['universe_exclusions'].primary_key == ()
+    assert contract_for_key('futures_continuous').unit_unknown == (
+        'close_raw', 'settle_raw', 'close_adj')
 
 
 def test_incremental_semantics_flags_null_ratio_and_unit(tmp_path: Path):

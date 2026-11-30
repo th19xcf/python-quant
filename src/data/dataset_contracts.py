@@ -346,6 +346,8 @@ class DatasetContract:
     max_null_ratio: dict[str, float] | None = None
     #: 列 -> 年份分段空值上限（优先于 max_null_ratio）；None 表示未声明
     null_ratio_segments: dict[str, dict[str, float]] | None = None
+    #: 无法从数据判定单位的列（unit=unknown），不得猜；需人工确认
+    unit_unknown: tuple[str, ...] = ()
     #: 未结束区间使用的哨兵值；None 表示未声明（NULL 不自动等同哨兵）
     open_ended_sentinel: str | None = None
     #: 是否可用作回测输入（PIT 语义）；None 表示未声明
@@ -1050,6 +1052,8 @@ class SemanticRule:
     declared: bool = True
     #: 列 -> 年份分段空值上限（如 pb：<=2017 / 2018-2025 / >=2026），优先于 max_null_ratio
     null_ratio_segments: dict[str, dict[str, float]] | None = None
+    #: 无法从数据判定单位的列（unit=unknown），需人工确认
+    unit_unknown: tuple[str, ...] = ()
 
 
 _SEGMENT_KEYS = ('<=2017', '2018-2025', '>=2026')
@@ -1218,7 +1222,137 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
     )
 
 
-SEMANTIC_RULES: dict[str, SemanticRule] = {r.key: r for r in _semantic_rules()}
+def _round4_rules() -> tuple[SemanticRule, ...]:
+    """剩余表语义声明：仅写入实测可确定的单位/空值/主键；推不出的列进 unit_unknown。"""
+    contracts = {c.key: c for c in CONTRACTS}
+    specs = (
+        # key, units, null_limits, primary_key, pit, sentinel, unit_unknown
+        ('limit_daily', {'prev_close': '元', 'limit_up_price': '元',
+                         'limit_down_price': '元', 'limit_pct': '小数'},
+         {'trade_date': 0.0, 'ts_code': 0.0, 'prev_close': 0.001,
+          'limit_pct': 0.001, 'limit_up_price': 0.002,
+          'limit_down_price': 0.002, 'touch_up': 0.002, 'touch_down': 0.002,
+          'close_at_up': 0.002, 'close_at_down': 0.002, 'one_word_up': 0.002,
+          'one_word_down': 0.002},
+         ('trade_date', 'ts_code'), True, None, ()),
+        ('macro_market_margin', {'fin_buy': '元', 'fin_balance': '元',
+                                 'sec_sell_qty': '股', 'sec_qty': '股',
+                                 'sec_balance': '元', 'total_balance': '元'},
+         {'date': 0.0, 'market': 0.0}, ('date', 'market'), True, None, ()),
+        ('st_coverage', {}, {'ts_code': 0.0, 'coverage_start': 0.0,
+                             'coverage_end': 0.0}, ('ts_code',), True, None, ()),
+        ('st_supplement_intervals', {}, {'ts_code': 0.0, 'start_date': 0.0,
+                                         'end_date': 0.0},
+         ('ts_code', 'start_date'), True, None, ()),
+        ('st_supplement_coverage', {}, {'ts_code': 0.0, 'coverage_start': 0.0,
+                                        'coverage_end': 0.0},
+         ('ts_code',), True, None, ()),
+        ('fund_dividend', {}, {'ts_code': 0.0, 'ex_date': 0.0},
+         ('ts_code', 'ex_date'), True, None, ('cash_amount',)),
+        ('events', {'report_period': '日期'},
+         {'event_id': 0.0, 'ts_code': 0.0, 'ann_date': 0.0,
+          'report_period': 1.0}, ('event_id',), True, None, ()),
+        ('stock_shares', {'total_share': '股', 'float_share': '股',
+                          'free_float_share': '股',
+                          'free_float_share_filled': '股'},
+         {'ts_code': 0.0, 'effective_date': 0.0, 'float_share': 0.057,
+          'free_float_share': 0.164, 'free_float_share_filled': 0.15},
+         ('ts_code', 'effective_date'), True, None, ()),
+        ('suspension_daily', {}, {'ts_code': 0.0, 'trade_date': 0.0},
+         ('ts_code', 'trade_date'), True, None, ()),
+        ('new_share', {'price': '元'}, {'ts_code': 0.0, 'ipo_date': 0.0,
+                                        'issue_date': 0.002},
+         ('ts_code',), True, None, ()),
+        ('name_history', {}, {'ts_code': 0.0, 'start_date': 0.0,
+                              'end_date': 0.65, 'ann_date': 0.001},
+         ('ts_code', 'start_date'), True, 'NULL', ()),
+        ('fund_corporate_actions', {'prev_close': '元', 'close': '元',
+                                    'gap': '小数', 'adj_prev': '倍',
+                                    'adj_now': '倍'},
+         {'ts_code': 0.0, 'date': 0.0}, ('ts_code', 'date'), True, None, ()),
+        ('universe_exclusions', {'expected_rows': '股', 'actual_rows': '股',
+                                 'missing_rows': '股'},
+         {'ts_code': 0.0, 'asset_class': 0.0, 'reason_code': 0.0,
+          'detected_at': 0.0, 'last_trade_date': 0.184},
+         (), False, None, ()),
+        ('etf_pool', {'adv_20d': '元', 'adv_60d': '元', 'adv_120d': '元',
+                      'adv_all': '元', 'amount_unit_ratio': '倍'},
+         {'ts_code': 0.0, 'list_date': 0.0, 'delist_date': 1.0,
+          'ca_last_date': 1.0}, ('ts_code',), False, None, ()),
+        ('stock_basic', {}, {'ts_code': 0.0, 'list_date': 0.0,
+                             'delist_date': 1.0}, ('ts_code',), False, None, ()),
+        ('cn_bond_index', {}, {'date': 0.0, 'index_name': 0.0},
+         ('date', 'index_name'), True, None, ('value',)),
+        ('cn_credit_yield_curve', {'tenor_years': '年', 'ytm_pct': '%'},
+         {'date': 0.0, 'tenor': 0.0, 'curve': 0.0},
+         ('date', 'tenor', 'curve'), True, None, ()),
+        ('cn_treasury_yield_curve', {'tenor_years': '年', 'ytm_pct': '%'},
+         {'date': 0.0, 'tenor': 0.0, 'curve': 0.0},
+         ('date', 'tenor', 'curve'), True, None, ()),
+        ('cn_treasury_yield_10y', {'y10': '%'}, {'date': 0.0},
+         ('date',), True, None, ()),
+        ('futures_continuous', {'volume': '手', 'oi': '手', 'ret': '小数'},
+         {'variety': 0.0, 'trade_date': 0.0, 'ret': 0.001},
+         ('variety', 'trade_date'), True, None,
+         ('close_raw', 'settle_raw', 'close_adj')),
+        ('futures_contracts', {}, {'ts_code': 0.0, 'list_date': 0.0,
+                                   'multiplier': 0.46},
+         ('ts_code',), True, None, ('multiplier',)),
+        ('futures_roll_events', {'from_oi': '手', 'to_oi': '手',
+                                 'return_pct': '%', 'roll_gap_pct': '%'},
+         {'variety': 0.0, 'trade_date': 0.0}, ('variety', 'trade_date'),
+         True, None, ('from_close_prev_day', 'to_close',
+                      'from_close_same_day')),
+        ('breadth_ma_daily', {'sample_size': '股', 'above_ma20': '股',
+                              'above_ma60': '股', 'above_ma120': '股',
+                              'pct_above_ma20': '%', 'pct_above_ma60': '%',
+                              'pct_above_ma120': '%'},
+         {'date': 0.0}, ('date',), True, None, ()),
+        ('session_ledger', {}, {'date': 0.0, 'status': 0.0, 'note': 1.0},
+         ('date',), True, None, ()),
+        ('index_valuation', {'pe': '倍', 'pe_ttm': '倍', 'pb': '倍',
+                             'dividend_yield': '%', 'pe_cov': '小数'},
+         {'index_code': 0.0, 'trade_date': 0.0},
+         ('index_code', 'trade_date'), True, None, ()),
+        ('etf_fee', {'mgmt_fee_pct': '%', 'custody_fee_pct': '%',
+                     'sales_service_fee_pct': '%', 'burden_current_pct': '%',
+                     'burden_segmented_pct': '%'},
+         {'ts_code': 0.0, 'delist_date': 1.0, 'sales_service_fee_pct': 1.0,
+          'sales_source': 1.0, 'missing_reason': 1.0,
+          'fee_history_segments': 0.084, 'history_precision': 0.084,
+          'mgmt_diff_pct': 0.047, 'custody_diff_pct': 0.047},
+         ('ts_code',), False, None, ()),
+        ('fund_share_change', {'share_ratio': '倍'},
+         {'ts_code': 0.0, 'ex_date': 0.0}, ('ts_code', 'ex_date'),
+         True, None, ()),
+        ('fund_adj_factor', {'qfq_factor': '倍', 'hfq_factor': '倍'},
+         {'ts_code': 0.0, 'trade_date': 0.0}, ('ts_code', 'trade_date'),
+         True, None, ()),
+        ('fund_basic', {}, {'ts_code': 0.0, 'delist_date': 1.0,
+                            'tradable_reason': 1.0},
+         ('ts_code',), False, None, ()),
+        ('st_namechange_intervals_tushare', {},
+         {'ts_code': 0.0, 'start_date': 0.0, 'end_date': 0.2},
+         ('ts_code', 'start_date'), True, 'NULL', ()),
+        ('st_daily_intervals', {},
+         {'ts_code': 0.0, 'start_date': 0.0, 'name': 0.22, 'end_date': 0.57,
+          'ann_date': 0.22, 'flag': 1.0},
+         (), True, 'NULL', ()),
+    )
+    out = []
+    for key, units, nulls, pk, pit, sentinel, unknown in specs:
+        c = contracts[key]
+        out.append(SemanticRule(
+            key=key, label=f'{c.label}（语义）', pattern=c.pattern,
+            date_column=c.date_column, units=dict(units),
+            max_null_ratio=dict(nulls), update_frequency=c.update_frequency,
+            pit_usable=pit, primary_key=pk, open_ended_sentinel=sentinel,
+            table_key=key, declared=True, unit_unknown=tuple(unknown)))
+    return tuple(out)
+
+
+SEMANTIC_RULES: dict[str, SemanticRule] = {
+    r.key: r for r in (*_semantic_rules(), *_round4_rules())}
 
 
 def _apply_semantic_rules(contracts: tuple[DatasetContract, ...]
@@ -1236,6 +1370,7 @@ def _apply_semantic_rules(contracts: tuple[DatasetContract, ...]
             max_null_ratio=dict(rule.max_null_ratio),
             null_ratio_segments=(dict(rule.null_ratio_segments)
                                  if rule.null_ratio_segments else None),
+            unit_unknown=tuple(rule.unit_unknown),
             open_ended_sentinel=rule.open_ended_sentinel,
             pit_usable=rule.pit_usable,
         ))
@@ -1253,8 +1388,11 @@ def semantic_inventory() -> dict[str, list[str]]:
                         if c.key not in SEMANTIC_RULES)
     without_contract = sorted(r.key for r in SEMANTIC_RULES.values()
                               if r.table_key is None)
+    unknown = {k: list(r.unit_unknown) for k, r in SEMANTIC_RULES.items()
+               if r.unit_unknown}
     return {'declared': declared, 'undeclared': undeclared,
-            'semantic_only': without_contract, 'total': len(CONTRACTS)}
+            'semantic_only': without_contract, 'unit_unknown': unknown,
+            'total': len(CONTRACTS)}
 
 
 def _incremental_files(rule: SemanticRule, root: Path) -> list[Path]:
