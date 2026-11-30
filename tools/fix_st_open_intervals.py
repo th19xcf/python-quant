@@ -109,6 +109,40 @@ def main() -> int:
 
     print(f'open={open_rows.height} closable={len(closures)} '
           f'extra_intervals={len(added)} pending={len(pending)}')
+    # 第二遍：tushare 未覆盖/起点不匹配的，用行情名称变更历史闭合。
+    nh = pl.read_parquet(STORE / 'meta' / 'name_history.parquet',
+                         columns=['ts_code', 'name', 'start_date', 'end_date'])
+    nh = nh.filter(pl.col('start_date').is_not_null())
+    nh_by: dict[str, list[dict]] = {}
+    for row in nh.iter_rows(named=True):
+        nh_by.setdefault(row['ts_code'], []).append(row)
+    for rows in nh_by.values():
+        rows.sort(key=lambda r: r['start_date'])
+
+    def is_st(name: str | None) -> bool:
+        text = str(name or '').upper()
+        body = text[1:] if text.startswith('G') else text
+        return 'ST' in body or body.startswith('PT') or text.startswith('*')
+
+    still: list[dict] = []
+    name_closed = 0
+    for item in pending:
+        code, start = item['ts_code'], date.fromisoformat(item['start_date'])
+        rows = nh_by.get(code, [])
+        seg = [r for r in rows if r['start_date'] <= start
+               and (r['end_date'] is None or start <= r['end_date'])]
+        later = [r for r in rows if r['start_date'] > start and not is_st(r['name'])]
+        if seg and is_st(seg[0]['name']) and later:
+            closures.append({
+                'ts_code': code, 'close_date': later[0]['start_date'],
+                'evidence': f"name_history:{seg[0]['name']} -> {later[0]['name']} "
+                            f"@{later[0]['start_date']}",
+            })
+            name_closed += 1
+        else:
+            still.append(item)
+    pending = still
+    print(f'name_history 闭合 {name_closed}，剩余待证 {len(pending)}')
     for row in closures[:5]:
         print('  close', row['ts_code'], row['close_date'])
     print('  600086:',

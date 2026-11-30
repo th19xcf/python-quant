@@ -66,6 +66,7 @@ OUT_DIR = STORE / 'meta' / 'st' / 'daily'
 NAME_HISTORY = STORE / 'meta' / 'name_history.parquet'
 ST_INTERVALS = STORE / 'meta' / 'st' / 'st_intervals.parquet'
 ST_COVERAGE = STORE / 'meta' / 'st' / 'st_coverage.parquet'
+OPEN_PENDING = STORE / 'meta' / 'st' / 'open_intervals_pending.csv'
 DAILY_INDEX = STORE / 'meta' / 'daily_index.parquet'
 
 SOURCE_NAME = 'tushare_namechange'
@@ -203,14 +204,24 @@ def _status_frame(pairs: pl.DataFrame, name_ev: pl.DataFrame,
            .join(off_hit, on=['ts_code', 'trade_date'], how='left')
            .join(name_any, on=['ts_code', 'trade_date'], how='left')
            .join(off_cov, on=['ts_code', 'trade_date'], how='left'))
+    pending_codes: list[str] = []
+    if OPEN_PENDING.is_file():
+        pending_codes = pl.read_csv(OPEN_PENDING)['ts_code'].to_list()
+    open_pending = pl.col('ts_code').is_in(pending_codes) if pending_codes else pl.lit(False)
+    # 名称段是逐日证据，优先于「公告摘帽缺失导致的开区间」；开区间待证的
+    # 标的在无可证名称时标 unknown，由涨跌停模块按板块默认限幅，不默认 5%。
     status = (pl.when(pl.col('nh_flag').is_not_null()).then(pl.col('nh_flag'))
-              .when(pl.col('off_flag').is_not_null()).then(pl.col('off_flag'))
               .when(pl.col('nh_seg').fill_null(False)).then(pl.lit('non_st'))
+              .when(pl.col('off_flag').is_not_null() & open_pending)
+              .then(pl.lit('unknown'))
+              .when(pl.col('off_flag').is_not_null()).then(pl.col('off_flag'))
               .when(pl.col('off_cov').fill_null(False)).then(pl.lit('non_st'))
               .otherwise(pl.lit('unknown')))
     source = (pl.when(pl.col('nh_flag').is_not_null()).then(pl.col('nh_source'))
-              .when(pl.col('off_flag').is_not_null()).then(pl.col('off_source'))
               .when(pl.col('nh_seg').fill_null(False)).then(pl.lit(SOURCE_NAME))
+              .when(pl.col('off_flag').is_not_null() & open_pending)
+              .then(pl.lit('open_pending_uncertain'))
+              .when(pl.col('off_flag').is_not_null()).then(pl.col('off_source'))
               .when(pl.col('off_cov').fill_null(False)).then(pl.lit('st_coverage'))
               .otherwise(pl.lit('')))
     return out.with_columns(status.alias('status'),

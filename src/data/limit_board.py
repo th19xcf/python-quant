@@ -214,8 +214,9 @@ def _limit_pct_map(codes: Iterable[str]) -> pl.DataFrame:
     rows: list[tuple[str, int, int, int]] = []
     pre = ExecutionRules.CHINEXT_REG_DATE - timedelta(days=1)
     post = ExecutionRules.CHINEXT_REG_DATE
+    relax = ExecutionRules.ST_MAIN_RELAX_DATE
     for code in sorted(set(codes)):
-        for era, sample in ((0, pre), (1, post)):
+        for era, sample in ((0, pre), (1, post), (2, relax)):
             for rank, is_st in ((0, False), (1, True), (2, None)):
                 pct = ExecutionRules.resolve_limit_pct(
                     code, is_st=is_st, trade_date=sample)
@@ -297,7 +298,9 @@ def _prepare(root: Path, start: date, end: date) -> tuple[pl.DataFrame, dict[str
         pl.when(status.is_in(['st', '*st'])).then(1)
         .when(status.is_null() | (status == 'unknown')).then(2)
         .otherwise(0).cast(pl.Int8).alias('st_rank'),
-        pl.when(pl.col('date') >= _date_lit(ExecutionRules.CHINEXT_REG_DATE))
+        pl.when(pl.col('date') >= _date_lit(ExecutionRules.ST_MAIN_RELAX_DATE))
+        .then(2)
+        .when(pl.col('date') >= _date_lit(ExecutionRules.CHINEXT_REG_DATE))
         .then(1).otherwise(0).cast(pl.Int8).alias('era'),
     ])
     counters['st_panel_missing'] = int((frame['st_rank'] == 2).sum())

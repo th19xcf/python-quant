@@ -71,6 +71,12 @@ class ExecutionRules:
     #: ST/*ST 及"ST 状态未知"时的涨跌停幅度
     ST_LIMIT_PCT = 0.05
 
+    #: 沪深主板风险警示股票涨跌幅由 5% 调整为 10% 的生效日（2026-07-06）。
+    #: 依据：上交所《交易规则》2026-04-24 修订、2026-07-06 实施；
+    #: 新华网 2026-07-06「A股交易新规今起落地」；创业板/科创板 ST 仍为 20%、
+    #: 北交所 ST 仍为 30%，不收窄，故本日期只影响常规幅度 10% 的主板 ST。
+    ST_MAIN_RELAX_DATE = date(2026, 7, 6)
+
     #: 无法从证券代码推导时的兜底涨跌停幅度（主板默认）
     DEFAULT_LIMIT_PCT = 0.10
 
@@ -222,20 +228,24 @@ class ExecutionRules:
 
         regular = ExecutionRules._resolve_board_limit_pct(ts_code, trade_date)
         return ExecutionRules._apply_st(
-            regular, is_st=is_st, is_fund=ExecutionRules.is_fund(ts_code))
+            regular, is_st=is_st, is_fund=ExecutionRules.is_fund(ts_code),
+            trade_date=trade_date)
 
     @staticmethod
     def _apply_st(regular: float, *, is_st: bool | None,
-                  is_fund: bool = False) -> float:
+                  is_fund: bool = False,
+                  trade_date: date | None = None) -> float:
         """在板块常规幅度上叠加 ST 收窄（唯一真源的最后一层）。
 
         只有常规幅度为 10% 的板块（主板、B 股、改革前创业板）的 ST 股票才
-        收窄到 5%；20%/30% 板块的 ST 与普通股同幅度；场内基金无 ST 概念。
-        所有按代码、按 board 的入口都必须经过本函数，避免两处各自写一遍
-        收窄条件而漂移。
+        收窄到 5%；2026-07-06 起沪深主板 ST 改为 10%（与普通股一致），
+        20%/30% 板块的 ST 与普通股同幅度；场内基金无 ST 概念。
         """
         if (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
                 and not is_fund):
+            if (trade_date is not None
+                    and trade_date >= ExecutionRules.ST_MAIN_RELAX_DATE):
+                return regular
             return ExecutionRules.ST_LIMIT_PCT
         return regular
 
@@ -267,7 +277,8 @@ class ExecutionRules:
         if probe is None:
             return None
         regular = ExecutionRules._resolve_board_limit_pct(probe, trade_date)
-        return ExecutionRules._apply_st(regular, is_st=is_st, is_fund=False)
+        return ExecutionRules._apply_st(regular, is_st=is_st, is_fund=False,
+                                        trade_date=trade_date)
 
     @staticmethod
     def resolve_sector(ts_code: str = '', is_st: bool | None = None,
