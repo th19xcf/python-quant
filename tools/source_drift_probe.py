@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-r"""源端行为漂移探针（字段级口径监控）。
+r"""源端行为漂移探针（字段级口径监控 + 当月补采）。
 
 背景：2025-12-05 交易源把空值悄悄改写成 ``volume=amount=0``，信用债接口
 持续返回 EMPTY——两者都「不报错」，靠现有缺口/时效检查发现不了。本工具
@@ -14,14 +14,19 @@ r"""源端行为漂移探针（字段级口径监控）。
 重复运行覆盖当月条目、不累加；单连接串行 + 节流，命中限流立即停手并保留
 已有基线（不清状态），口径参照 :mod:`src.data.quality.source_recovery`。
 
+当月补采：``--fill-missing`` 只采本月尚无基线的接口，已成功的跳过、不重采
+也不覆盖；按工作日 20:00 的定时任务应始终带此参数。月末最后一个交易日若
+仍缺接口，升级为告警（loguru WARNING + ``source_drift_alerts.jsonl``），
+分开报「本地网络」与「源端拒绝」。
+
 基线落 ``data/local_store/meta/registry/source_drift_baseline.json``，
 每个接口每月一条，保留最近 13 个月。
 
 用法::
 
-    python tools/source_drift_probe.py                     # 本月，联网采样
+    python tools/source_drift_probe.py --fill-missing            # 每个工作日 20:00
     python tools/source_drift_probe.py --month 2026-11 --sample-date 2026-11-28
-    python tools/source_drift_probe.py --dry-run --json    # 只打印不落盘
+    python tools/source_drift_probe.py --dry-run --json          # 只打印不落盘
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ import json
 import sys
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,6 +50,8 @@ from src.data.atomic_write import write_text_atomic  # noqa: E402
 
 #: 基线相对 local_store 的位置
 BASELINE_REL = 'meta/registry/source_drift_baseline.json'
+#: 月末缺口的告警流水（追加、留证）
+ALERTS_REL = 'meta/registry/source_drift_alerts.jsonl'
 #: 每接口保留的月份数
 KEEP_MONTHS = 13
 
@@ -58,6 +65,14 @@ MAG_LOW = 0.1         # 量级缩小 ≤ 0.1 倍
 THROTTLE = 2.0
 
 _RATE_LIMIT_HINTS = ('ratelimit', 'rate limit', '限流', 'too many', '429', '请求过多')
+#: 源端主动断开 / 拒绝
+_SOURCE_REFUSAL_HINTS = ('remotedisconnected', 'remote end closed', 'connection aborted',
+                         'server closed abruptly', 'missing close_notify', 'connection reset',
+                         'broken pipe', 'eof occurred')
+#: 本地网络 / 代理问题
+_LOCAL_NETWORK_HINTS = ('name resolution', 'getaddrinfo', 'nodename nor servname',
+                        'no route to host', 'network is unreachable', 'proxyerror',
+                        'proxy error', 'connection refused', 'timed out', 'timeout')
 
 
 @dataclass(frozen=True)
@@ -159,6 +174,16 @@ def _is_rate_limited(text: str) -> bool:
     return any(hint in lowered for hint in _RATE_LIMIT_HINTS)
 
 
+def classify_failure(text: str) -> str:
+    """失败归因：``source_refusal`` / ``local_network`` / ``unknown``。"""
+    lowered = text.lower()
+    if any(hint in lowered for hint in _SOURCE_REFUSAL_HINTS):
+        return 'source_refusal'
+    if any(hint in lowered for hint in _LOCAL_NETWORK_HINTS):
+        return 'local_network'
+    return 'unknown'
+
+
 def _profile_column(series: Any, total: int) -> dict[str, Any]:
     """单字段统计：非空率、零值占比、量级、唯一值数。"""
     import pandas as pd  # noqa: PLC0415
@@ -223,6 +248,10 @@ def baseline_path(store_root: Path | str) -> Path:
     return Path(store_root) / BASELINE_REL
 
 
+def alerts_path(store_root: Path | str) -> Path:
+    return Path(store_root) / ALERTS_REL
+
+
 def load_baseline(store_root: Path | str) -> dict[str, Any]:
     path = baseline_path(store_root)
     if not path.is_file():
@@ -260,6 +289,33 @@ def previous_month_entry(baseline: dict[str, Any], key: str, month: str) -> dict
     return months[earlier[-1]] if earlier else None
 
 
+def _append_alert(store_root: Path | str, alert: dict[str, Any]) -> None:
+    path = alerts_path(store_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(alert, ensure_ascii=False) + '\n')
+
+
+# ----------------------------------------------------------------------
+# 月末判定
+# ----------------------------------------------------------------------
+def is_last_trading_day_of_month(day: date) -> bool:
+    """``day`` 是否为本月最后一个交易日（用统一交易日历，缺失时按工作日保守判断）。"""
+    month_end = date(day.year + (1 if day.month == 12 else 0), (day.month % 12) + 1, 1) - timedelta(days=1)
+    later = day + timedelta(days=1)
+    while later <= month_end:
+        if later.weekday() < 5:
+            try:
+                from src.data.trading_calendar import is_trading_day  # noqa: PLC0415
+
+                if is_trading_day(later):
+                    return False
+            except Exception:  # noqa: BLE001 - 日历不可用时按工作日保守判断
+                return False
+        later += timedelta(days=1)
+    return day.weekday() < 5
+
+
 # ----------------------------------------------------------------------
 # 探测主流程
 # ----------------------------------------------------------------------
@@ -273,8 +329,14 @@ def _default_sample_date() -> date:
 def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: date | None = None,
               specs: dict[str, Any] | None = None, throttle: float = THROTTLE,
               sleep: Callable[[float], None] = time.sleep, dry_run: bool = False,
+              fill_missing: bool = False, month_end: bool | None = None,
               now: datetime | None = None) -> dict[str, Any]:
-    """对每个接口取一日样本、比基线、按阈值报警；返回本轮结果摘要。
+    """对接口取一日样本、比基线、按阈值报警；返回本轮结果摘要。
+
+    ``fill_missing=True``：本月已有基线的接口直接跳过，只补缺失项，且不覆盖
+    已成功条目（工作日 20:00 定时任务应始终带此语义）。``month_end`` 为
+    ``None`` 时自动判定采样日是否为本月最后一个交易日；月末仍缺接口则写入
+    告警流水并打 WARNING，失败原因区分本地网络与源端拒绝。
 
     ``specs`` 可注入测试替身：值为 :class:`InterfaceSpec` 或 ``Callable[[date], frame]``。
     限流即停：不再请求后续接口，已完成接口的基线照常落盘，既有基线不清空。
@@ -288,10 +350,13 @@ def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: 
 
     result: dict[str, Any] = {'month': month_key, 'sample_date': sample.isoformat(),
                               'baselined': [], 'alerts': [], 'empty': [], 'failed': [],
-                              'skipped': [], 'rate_limited': False}
+                              'skipped': [], 'rate_limited': False, 'month_end_alert': None}
 
     stop_reason: str | None = None
     for key, spec in specs.items():
+        if fill_missing and month_key in (baseline.get(key) or {}):
+            result['skipped'].append({'interface': key, 'reason': 'already_baselined_this_month'})
+            continue
         if stop_reason is not None:
             result['skipped'].append({'interface': key, 'reason': stop_reason})
             continue
@@ -303,14 +368,17 @@ def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: 
             message = f'{type(exc).__name__}: {exc}'
             if _is_rate_limited(message):
                 result['rate_limited'] = True
-                result['failed'].append({'interface': key, 'reason': f'RATE_LIMIT {message}'[:220]})
+                result['failed'].append({'interface': key, 'reason': f'RATE_LIMIT {message}'[:220],
+                                         'cause': 'source_refusal'})
                 stop_reason = 'rate_limited_stop'
             else:
-                result['failed'].append({'interface': key, 'reason': message[:220]})
+                result['failed'].append({'interface': key, 'reason': message[:220],
+                                         'cause': classify_failure(message)})
             sleep(throttle)
             continue
         if frame is None or len(frame) == 0:
-            result['empty'].append({'interface': key, 'reason': 'EMPTY（源端返回空）'})
+            result['empty'].append({'interface': key, 'reason': 'EMPTY（源端返回空）',
+                                    'cause': 'source_empty'})
             sleep(throttle)
             continue
 
@@ -324,7 +392,28 @@ def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: 
         update_baseline(baseline, key, month_key,
                         {'sample_date': sample.isoformat(), 'rows': int(len(frame)),
                          'fields': profile})
+        if key not in result['baselined']:
+            result['baselined'].append(key)
         sleep(throttle)
+
+    missing = [k for k in specs if month_key not in (baseline.get(k) or {})]
+    if month_end is None:
+        month_end = is_last_trading_day_of_month(sample)
+    if month_end and missing:
+        causes: dict[str, str] = {}
+        for item in result['failed'] + result['empty']:
+            if item['interface'] in missing:
+                causes[item['interface']] = item.get('cause', 'unknown')
+        for key in missing:
+            causes.setdefault(key, 'not_probed')
+        alert = {'month': month_key, 'sample_date': sample.isoformat(),
+                 'missing': missing, 'causes': causes,
+                 'at': moment.isoformat(timespec='seconds')}
+        result['month_end_alert'] = alert
+        if not dry_run:
+            _append_alert(root, alert)
+        logger.warning('[源端漂移] 月末仍缺 {} 个接口基线：{}；原因 {}',
+                       len(missing), ','.join(missing), causes)
 
     baseline['_meta'] = {
         'updated_at': moment.isoformat(timespec='seconds'),
@@ -333,7 +422,7 @@ def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: 
                      'baselined': result['baselined'], 'alerts': len(result['alerts']),
                      'empty': [x['interface'] for x in result['empty']],
                      'failed': [x['interface'] for x in result['failed']],
-                     'rate_limited': result['rate_limited']},
+                     'missing': missing, 'rate_limited': result['rate_limited']},
     }
     if not dry_run:
         _save_baseline(root, baseline)
@@ -342,19 +431,27 @@ def run_probe(store_root: Path | str, *, month: str | None = None, sample_date: 
 
 
 def format_summary(result: dict[str, Any]) -> str:
-    alerts = result['alerts']
+    alert = result.get('month_end_alert')
+    tail = ''
+    if alert:
+        tail = f"；月末缺口告警 {len(alert['missing'])} 个（{alert['causes']}）"
     return (f"[源端漂移] {result['month']} 采样 {result['sample_date']}："
-            f"建基线 {len(result['baselined'])} / 报警 {len(alerts)} / "
+            f"建基线 {len(result['baselined'])} / 报警 {len(result['alerts'])} / "
             f"空 {len(result['empty'])} / 失败 {len(result['failed'])} / "
             f"跳过 {len(result['skipped'])}"
-            + ('（命中限流已停手，基线保留）' if result['rate_limited'] else ''))
+            + ('（命中限流已停手，基线保留）' if result['rate_limited'] else '')
+            + tail)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='源端字段级行为漂移探针（月频）')
+    parser = argparse.ArgumentParser(description='源端字段级行为漂移探针（月频，支持当月补采）')
     parser.add_argument('--store-root', default=None, help='local_store 根（默认按项目配置）')
     parser.add_argument('--month', default=None, help='ISO 月 YYYY-MM（默认取采样日所在月）')
     parser.add_argument('--sample-date', default=None, help='采样日 YYYY-MM-DD（默认最近工作日）')
+    parser.add_argument('--fill-missing', action='store_true',
+                        help='只补本月尚无基线的接口；已成功的不重采、不覆盖（定时任务用）')
+    parser.add_argument('--no-month-end-alert', action='store_true',
+                        help='跳过月末缺口告警（仅调试用）')
     parser.add_argument('--dry-run', action='store_true', help='只计算并打印，不写基线')
     parser.add_argument('--json', action='store_true', help='以 JSON 输出本轮结果')
     args = parser.parse_args(argv)
@@ -367,7 +464,9 @@ def main(argv: list[str] | None = None) -> int:
         root = default_store_root()
 
     sample = date.fromisoformat(args.sample_date) if args.sample_date else None
-    result = run_probe(root, month=args.month, sample_date=sample, dry_run=args.dry_run)
+    result = run_probe(root, month=args.month, sample_date=sample, dry_run=args.dry_run,
+                       fill_missing=args.fill_missing,
+                       month_end=False if args.no_month_end_alert else None)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
