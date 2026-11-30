@@ -103,6 +103,13 @@ LEGACY_UP_PCT = 0.44
 LEGACY_DOWN_PCT = 0.36
 
 MAIN_BOARDS = ('沪市主板', '深市主板')
+#: 号段表能推出的交易所板块标签；其余一律视为 unknown_board
+KNOWN_BOARDS = ('沪市主板', '深市主板', '创业板', '科创板', '北交所')
+UNKNOWN_BOARD = 'unknown_board'
+#: 无法推出板块时的涨跌停幅度：取对策略最不利的最窄档 5%。
+#: 幅度越小，涨/跌停价越贴近前收，越容易判为封板而禁止买卖；这只可能
+#: 少算可成交，不会凭空制造可成交收益，方向对策略不利（不会虚增收益）。
+UNKNOWN_BOARD_LIMIT_PCT = ExecutionRules.ST_LIMIT_PCT
 OUTPUT_COLUMNS = [
     'trade_date', 'ts_code', 'board', 'st_status', 'listing_days',
     'listing_phase', 'prev_close', 'prev_close_source', 'limit_pct',
@@ -209,17 +216,33 @@ def _st_panel(root: Path, start: date, end: date) -> pl.DataFrame:
             .select(['trade_date', 'ts_code', 'status']).collect())
 
 
-def _limit_pct_map(codes: Iterable[str]) -> pl.DataFrame:
-    """(ts_code, era, st_rank) → 整数百分比；唯一真源为 resolve_limit_pct。"""
+def _limit_pct_map(codes: Iterable[str],
+                   board_by_code: dict[str, str] | None = None) -> pl.DataFrame:
+    """(ts_code, era, st_rank) → 整数百分比。
+
+    板块优先取 ``board_by_code``（构建时由 stock_basic.board + 号段表解析出的
+    逐码板块），否则按代码号段解析；同源调用 ``resolve_limit_pct_by_board``。
+    号段表和家族都推不出板块的代码按 ``UNKNOWN_BOARD_LIMIT_PCT`` 计算，不静默
+    套用主板 10%。
+    """
     rows: list[tuple[str, int, int, int]] = []
+    board_by_code = board_by_code or {}
     pre = ExecutionRules.CHINEXT_REG_DATE - timedelta(days=1)
     post = ExecutionRules.CHINEXT_REG_DATE
     relax = ExecutionRules.ST_MAIN_RELAX_DATE
     for code in sorted(set(codes)):
+        board = board_by_code.get(code)
+        if board is None:
+            board = ExecutionRules.resolve_board_label(code)
         for era, sample in ((0, pre), (1, post), (2, relax)):
             for rank, is_st in ((0, False), (1, True), (2, None)):
-                pct = ExecutionRules.resolve_limit_pct(
-                    code, is_st=is_st, trade_date=sample)
+                if board in KNOWN_BOARDS:
+                    pct = ExecutionRules.resolve_limit_pct_by_board(
+                        board, is_st=is_st, trade_date=sample)
+                    if pct is None:  # 理论上不会发生，保守兜底
+                        pct = UNKNOWN_BOARD_LIMIT_PCT
+                else:
+                    pct = UNKNOWN_BOARD_LIMIT_PCT
                 rows.append((code, era, rank, int(round(pct * 100))))
     return pl.DataFrame(
         rows, schema={'ts_code': pl.Utf8, 'era': pl.Int8, 'st_rank': pl.Int8,
@@ -227,17 +250,65 @@ def _limit_pct_map(codes: Iterable[str]) -> pl.DataFrame:
 
 
 def _board_expr() -> pl.Expr:
-    """板块标签：以 stock_basic.board 为准，缺失时按代码段兜底。"""
+    """板块标签：stock_basic.board 优先；缺失时按号段表/号段家族推导。
+
+    号段表和家族都推不出时返回 ``unknown_board``，不再兜底成主板，避免新号段
+    被静默按 10% 计算。``.BJ`` 后缀本身即确定北交所，优先于前缀推导。
+    """
     code = pl.col('ts_code').str.split('.').list.first()
+    registered = dict(ExecutionRules.BOARD_PREFIX_REGISTRY)
+    family = dict(ExecutionRules.PREFIX_FAMILY_BOARD)
+    derived = pl.coalesce([
+        code.str.slice(0, 3).replace_strict(
+            registered, default=None, return_dtype=pl.Utf8),
+        code.str.slice(0, 2).replace_strict(
+            family, default=None, return_dtype=pl.Utf8),
+    ])
     return (pl.when(pl.col('board').is_not_null()).then(pl.col('board'))
-            .when(code.str.starts_with('688') | code.str.starts_with('689'))
-            .then(pl.lit('科创板'))
-            .when(code.str.starts_with('300') | code.str.starts_with('301')
-                  | code.str.starts_with('302'))
-            .then(pl.lit('创业板'))
-            .when(pl.col('ts_code').str.ends_with('.BJ')
-                  | code.str.starts_with('920')).then(pl.lit('北交所'))
-            .otherwise(pl.lit('主板')).alias('board'))
+            .when(pl.col('ts_code').str.ends_with('.BJ')).then(pl.lit('北交所'))
+            .otherwise(derived)
+            .fill_null(pl.lit(UNKNOWN_BOARD)).alias('board'))
+
+
+def scan_prefixes(root: Path | str) -> dict[str, Any]:
+    """扫描码表的 3 位代码前缀，与号段表比对，返回登记/自动补充/未登记清单。
+
+    * ``registered_prefixes``：命中已登记号段表（含 2 位段 83/87/88 的覆盖）；
+    * ``auto_registered``：仅命中号段家族的新号段，构建时自动补入并记日志；
+    * ``unregistered_prefixes``：两张表都推不出板块的前缀，必须人工补规则；
+    * ``unknown_board_codes``：属于上述未登记前缀的代码（板型未知）。
+    """
+    basic = pl.read_parquet(Path(root) / 'meta' / 'stock_basic.parquet',
+                            columns=['ts_code', 'board'])
+    codes = [str(code) for code in basic['ts_code'].to_list() if code]
+    scanned = sorted({code.split('.')[0][:3] for code in codes if code.split('.')[0]})
+    registered: list[str] = []
+    auto: list[dict[str, str]] = []
+    unregistered: list[str] = []
+    for prefix in scanned:
+        hit = ExecutionRules.resolve_prefix_board(prefix)
+        if hit is None:
+            unregistered.append(prefix)
+            continue
+        board, source = hit
+        if source == 'registry':
+            registered.append(prefix)
+        else:
+            auto.append({'prefix': prefix, 'board': board,
+                         'basis': f'号段家族 {prefix[:2]} → {board}'})
+    unknown_codes = sorted({
+        code for code, board in zip(codes, basic['board'].to_list(), strict=True)
+        if board not in KNOWN_BOARDS
+        and ExecutionRules.resolve_board_label(code) == ''})
+    return {
+        'scanned_prefixes': scanned,
+        'registered_prefixes': registered,
+        'auto_registered': auto,
+        'unregistered_prefixes': unregistered,
+        'unknown_board_codes': unknown_codes,
+        'registry_size': len(ExecutionRules.BOARD_PREFIX_REGISTRY),
+        'family_size': len(ExecutionRules.PREFIX_FAMILY_BOARD),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -309,13 +380,19 @@ def _prepare(root: Path, start: date, end: date) -> tuple[pl.DataFrame, dict[str
 
 
 def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
-    pct_map = _limit_pct_map(frame['ts_code'].unique().to_list())
+    # 先定板块，再按板块推幅度：号段表/家族都推不出板块的代码走 unknown_board，
+    # 按最保守的 5% 计算（见 UNKNOWN_BOARD_LIMIT_PCT 注释），不静默默认 10%。
+    frame = frame.with_columns(_board_expr())
+    board_by_code = dict(frame.select(['ts_code', 'board']).unique()
+                         .iter_rows())
+    pct_map = _limit_pct_map(frame['ts_code'].unique().to_list(), board_by_code)
     frame = frame.join(pct_map, on=['ts_code', 'era', 'st_rank'], how='left')
-    frame = frame.with_columns(pl.col('pct').fill_null(10).cast(pl.Int64))
+    frame = frame.with_columns(
+        pl.col('pct').fill_null(int(round(UNKNOWN_BOARD_LIMIT_PCT * 100)))
+        .cast(pl.Int64))
 
     # 前收盘：原始 pre_close 优先，缺失时用最近收盘补；首日仍缺且非北交所时
     # 用当日开盘价代前收（单禁口径），最后才留空。来源逐行留痕。
-    frame = frame.with_columns(_board_expr())
     raw_pre = (pl.when((pl.col('pre_close') > 0) & pl.col('pre_close').is_finite())
                .then(pl.col('pre_close')))
     derived = pl.col('close').shift(1).over('ts_code')
@@ -504,6 +581,10 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('_legacy_priced')).then(pl.lit('new_stock_legacy_44_36'))
         .when(pl.col('_open_prev')).then(pl.lit('new_stock_legacy_first_day_open'))
         .when(legacy_unpriced).then(pl.lit('new_stock_legacy_unpriced'))
+        # 号段推不出板块：留证并要求人工补规则，不按主板 10% 静默处理
+        .when((pl.col('board') == UNKNOWN_BOARD)
+              | ~pl.col('board').is_in(list(KNOWN_BOARDS)))
+        .then(pl.lit(UNKNOWN_BOARD))
         .when(pl.col('st_rank') == 2).then(pl.lit('st_unknown'))
         .when((pl.col('st_rank') == 1) & (pl.col('pct') < 10)).then(pl.lit('st'))
         .when(pl.col('st_rank') == 1).then(pl.lit('st_wide'))
@@ -562,8 +643,11 @@ def _verify_price_rounding(frame: pl.DataFrame) -> None:
 
 def _verify_tradeability(frame: pl.DataFrame, counters: dict[str, Any]) -> None:
     """随机抽样把 can_buy/can_sell 与 ``ExecutionRules.block_reason`` 对拍。"""
+    # unknown_board 的幅度是刻意取的最保守值，与 block_reason 的默认 10% 不同，
+    # 不参与「同口径」对拍；其正确性由 l0-health 的号段不变量与单元测试覆盖。
     sample = frame.filter(
         (pl.col('listing_phase') == 'normal')
+        & (pl.col('limit_basis') != UNKNOWN_BOARD)
         & pl.col('prev_close').is_not_null() & (pl.col('prev_close') > 0))
     if sample.height == 0:
         return
@@ -787,6 +871,20 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
     del frame
     # 读入时多取 45 个自然日只为给首日算前收/上市天数，落盘仍从 start 开始
     marks = marks.filter(pl.col('trade_date') >= start).sort(['trade_date', 'ts_code'])
+    unknown = marks.filter(pl.col('limit_basis') == UNKNOWN_BOARD)
+    prefix_scan = scan_prefixes(root)
+    if prefix_scan['auto_registered']:
+        logger.warning(
+            '[limit] 自动补充号段 {} 个：{}；依据={}；时间={}'.format(
+                len(prefix_scan['auto_registered']),
+                ','.join(item['prefix'] for item in prefix_scan['auto_registered']),
+                '；'.join(item['basis'] for item in prefix_scan['auto_registered']),
+                datetime.now().isoformat(timespec='seconds')))
+    if prefix_scan['unregistered_prefixes']:
+        logger.error(
+            f"[limit] 未登记且推不出板块的前缀 "
+            f"{prefix_scan['unregistered_prefixes']}，已按最保守 5% 标记 "
+            f"unknown_board，请人工补规则")
     counters.update({
         'rows': marks.height,
         'codes': marks['ts_code'].n_unique(),
@@ -797,6 +895,9 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
         'listing_exempt_rows': int((marks['listing_phase'] == 'exempt').sum()),
         'listing_legacy_rows': int((marks['listing_phase'] == 'legacy').sum()),
         'suspended_rows': int(marks['suspended'].sum()),
+        'unknown_board_rows': int(unknown.height),
+        'unknown_board_codes': sorted(unknown['ts_code'].unique().to_list()),
+        'unknown_prefixes': prefix_scan['unregistered_prefixes'],
     })
 
     out_dir = output_dir(root)
@@ -842,6 +943,7 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
 
     built_at = datetime.now().isoformat(timespec='seconds')
     panel_end = _panel_end(root)
+    unknown_rows = counters['unknown_board_rows']
     freshness = {
         'schema': 'limit_board_freshness/v1',
         'built_at': built_at,
@@ -849,6 +951,15 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
         'st_panel_end': str(panel_end) if panel_end else None,
         'lag_trading_days': _lag_trading_days(sessions, end, panel_end),
         'state': 'ok' if panel_end is None or panel_end >= end else 'warn',
+        'unknown_board': {
+            'state': 'ok' if not prefix_scan['unregistered_prefixes'] else 'warn',
+            'rows': unknown_rows,
+            'prefixes': prefix_scan['unregistered_prefixes'],
+            'codes': counters['unknown_board_codes'],
+            'message': ('' if not prefix_scan['unregistered_prefixes'] else
+                        '码表存在号段表推不出板块的前缀，已按最保守 5% 计入 '
+                        'unknown_board，需人工补充号段规则'),
+        },
     }
     prev_manifest: dict[str, Any] = {}
     if incremental and manifest_path(root).is_file():
@@ -885,7 +996,11 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             'limit_price': '整数分 ROUND_HALF_UP，逐样本与 resolve_limit_price 对拍',
             'tradeability': 'ExecutionRules.block_reason 同序（停牌→开盘触板→一字退化）',
             'st_source': 'meta/st/daily（生效日切换）',
+            'board_prefix': ('ExecutionRules.BOARD_PREFIX_REGISTRY（已登记号段）+ '
+                             'PREFIX_FAMILY_BOARD（新号段自动补充）；'
+                             '推不出板块标 unknown_board 并按最保守 5% 计算'),
         },
+        'prefix_scan': prefix_scan,
         'counters': counters,
         'comparison': comparison,
         'caveats': [
@@ -902,6 +1017,10 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             '精确计算，breadth 旧口径按整数分，差异归因为 prev_close_fraction。',
             '北交所由精选层平移的标的，list_date 可能早于北交所开市日，'
             '首日不限价窗口按 list_date 判定，未额外猜测。',
+            '号段表推不出板块的代码标 board=unknown_board、limit_basis='
+            'unknown_board，按最保守 5%（对策略不利方向）计算，不静默默认 10%；'
+            '清单见 manifest.prefix_scan.unregistered_prefixes 与 freshness，'
+            '需人工补 BOARD_PREFIX_REGISTRY / PREFIX_FAMILY_BOARD。',
         ],
     }
     write_text_atomic(json.dumps(freshness, ensure_ascii=False, indent=2),

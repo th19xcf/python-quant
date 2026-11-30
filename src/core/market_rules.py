@@ -121,6 +121,33 @@ class ExecutionRules:
     #: 920 为北交所新号段（如 920001.BJ），代码段会随时间新增，后缀判定更可靠。
     BJ_PREFIXES = ('83', '87', '88', '920')
 
+    #: 已登记号段表：代码前缀 → 交易所板块标签（最长前缀优先）。
+    #: 这是「新号段比对」的基准：码表里出现的前缀若既不在本表、也不命中下面的
+    #: 号段家族，就属于「未登记且推不出板块」，必须人工补规则（构建侧标
+    #: ``unknown_board`` 并按最保守口径计算），不得静默默认 10%。
+    BOARD_PREFIX_REGISTRY = (
+        ('688', '科创板'), ('689', '科创板'),      # 科创板（689 为 CDR 段）
+        ('300', '创业板'), ('301', '创业板'), ('302', '创业板'),  # 创业板
+        ('83', '北交所'), ('87', '北交所'), ('88', '北交所'), ('920', '北交所'),
+        ('900', '沪市主板'), ('200', '深市主板'),  # B 股按主板 10% 口径
+        ('600', '沪市主板'), ('601', '沪市主板'), ('603', '沪市主板'),
+        ('605', '沪市主板'),
+        ('000', '深市主板'), ('001', '深市主板'), ('002', '深市主板'),
+        ('003', '深市主板'),
+    )
+
+    #: 号段家族 → 板块：仅用于给「已登记表未覆盖的新号段」推导板块（自动补充），
+    #: 不反向覆盖已登记表。刻意不收录 '4' / '8' / '9' 这类宽泛前缀：
+    #: 会把新三板、老三板误判为北交所。新家族同样需要人工确认后加入本表。
+    PREFIX_FAMILY_BOARD = (
+        # '68' 不收：680xxx 并非科创板（已有回归用例），新股段无法可靠外推，
+        # 科创板新段应走「人工补号段表」而不是按家族自动放大到 20%。
+        ('30', '创业板'),
+        ('60', '沪市主板'), ('00', '深市主板'),
+        ('83', '北交所'), ('87', '北交所'), ('88', '北交所'), ('92', '北交所'),
+        ('90', '沪市主板'), ('20', '深市主板'),
+    )
+
     #: 交易所板块标签（新表 ``meta/limit/daily.board`` 口径）→ 探针代码。
     #: 风控侧按 board 派生幅度时不另写一份档位表，而是用同一板块的代表代码
     #: 走 ``_resolve_board_limit_pct``，从而与 ``resolve_limit_pct`` 共用
@@ -145,6 +172,34 @@ class ExecutionRules:
         self.lot_size = lot_size
 
     @staticmethod
+    def _longest_prefix(code: str, table) -> tuple[str, str] | None:
+        """在 (前缀, 板块) 表里做最长前缀匹配；无命中返回 None。"""
+        hit: tuple[str, str] | None = None
+        for prefix, board in table:
+            if code.startswith(prefix) and (hit is None or len(prefix) > len(hit[0])):
+                hit = (prefix, board)
+        return hit
+
+    @staticmethod
+    def resolve_prefix_board(prefix_or_code: str = '') -> tuple[str, str] | None:
+        """代码前缀 → (板块标签, 规则来源)，来源为 ``registry`` 或 ``family``。
+
+        先查已登记号段表 ``BOARD_PREFIX_REGISTRY``，再查号段家族
+        ``PREFIX_FAMILY_BOARD``。返回 ``None`` 表示无法推出板块——调用方不得
+        静默按默认 10% 计算，应标 ``unknown_board`` 并采用最保守口径。
+        """
+        code = (prefix_or_code or '').strip().upper().split('.')[0]
+        if not code:
+            return None
+        hit = ExecutionRules._longest_prefix(code, ExecutionRules.BOARD_PREFIX_REGISTRY)
+        if hit is not None:
+            return hit[1], 'registry'
+        hit = ExecutionRules._longest_prefix(code, ExecutionRules.PREFIX_FAMILY_BOARD)
+        if hit is not None:
+            return hit[1], 'family'
+        return None
+
+    @staticmethod
     def is_fund(ts_code: str = '') -> bool:
         """是否场内基金（ETF / LOF / 分级）：沪市 5 开头、深市 15/16/18 开头。
 
@@ -161,10 +216,11 @@ class ExecutionRules:
         统一以 ts_code 为唯一标识符（A22：不再同时接收 code 与 ts_code），
         代码段由 ts_code 内部派生。
 
-        判定顺序固定：场内基金 → 北交所 → 创业板（含注册制改革日切换）→
-        BOARD_RULES 显式号段（科创板 / B 股）→ 主板兜底。基金不走个股板块
-        规则：科创板 ETF（588/589）与跟踪创业板/双创指数的深市 ETF 为 20%，
-        其余 ETF/LOF/分级为常规 10%。
+        判定顺序固定：场内基金 → 北交所后缀 → 号段表推出的板块
+        （科创板 / 创业板含注册制改革日切换 / 北交所 / 沪深主板）→ 默认 10%。
+        号段由 ``resolve_board_label`` 统一解析（已登记表 + 号段家族自动补充），
+        基金不走个股板块规则：科创板 ETF（588/589）与跟踪创业板/双创指数的
+        深市 ETF 为 20%，其余 ETF/LOF/分级为常规 10%。
         """
         ts_code = (ts_code or '').strip().upper()
         code = ts_code.split('.')[0]
@@ -178,22 +234,21 @@ class ExecutionRules:
                 return 0.20
             return 0.10
 
-        # 北交所：交易所后缀最可靠（代码段会新增），无后缀时用显式号段兜底
+        # 北交所：交易所后缀最可靠（代码段会新增），无后缀时回退号段表
         if ts_code.endswith('.BJ'):
             return 0.30
-        if code.startswith(ExecutionRules.BJ_PREFIXES):
-            return 0.30
-
-        # 创业板注册制改革前按 10%，改革日及之后按 20%（302 为创业板新号段）
-        if code.startswith(('300', '301', '302')):
+        board = ExecutionRules.resolve_board_label(ts_code)
+        if board == '科创板':
+            return 0.20
+        # 创业板注册制改革前按 10%，改革日及之后按 20%
+        if board == '创业板':
             if trade_date is not None and trade_date < ExecutionRules.CHINEXT_REG_DATE:
                 return 0.10
             return 0.20
-
-        for prefixes, pct, _board in ExecutionRules.BOARD_RULES:
-            if code.startswith(prefixes):
-                return pct
-
+        if board == '北交所':
+            return 0.30
+        if board in ('沪市主板', '深市主板'):
+            return 0.10
         return ExecutionRules.DEFAULT_LIMIT_PCT
 
     @staticmethod
@@ -315,17 +370,15 @@ class ExecutionRules:
                         else '创业板')
             return '主板'
 
-        if ts_code.endswith('.BJ') or code.startswith(ExecutionRules.BJ_PREFIXES):
+        board = ExecutionRules.resolve_board_label(ts_code)
+        if board == '科创板':
+            return '科创板'
+        if board == '创业板':
+            # 注册制改革前的创业板常规幅度为 10%，按主板档位审查
+            return '创业板' if regular == 0.20 else '主板'
+        if board == '北交所':
             return '北交所'
-        for prefixes, _pct, board in ExecutionRules.BOARD_RULES:
-            if code.startswith(prefixes):
-                if board == 'STAR':
-                    return '科创板'
-                if board == 'CHINEXT':
-                    # 注册制改革前的创业板常规幅度为 10%，按主板档位审查
-                    return '创业板' if regular == 0.20 else '主板'
-                # B 股（SH_B / SZ_B）在风控侧按主板 10% 口径
-                return '主板'
+        # 沪深主板与 B 股在风控侧统一按主板 10% 口径
         return '主板'
 
     @staticmethod
@@ -365,17 +418,11 @@ class ExecutionRules:
         code = ts_code.split('.')[0]
         if not code or ExecutionRules.is_fund(ts_code):
             return ''
-        if code.startswith(('688', '689')):
-            return '科创板'
-        if code.startswith(('300', '301', '302')):
-            return '创业板'
-        if ts_code.endswith('.BJ') or code.startswith(ExecutionRules.BJ_PREFIXES):
+        # 交易所后缀优先：.BJ 的代码段即使尚未登记，也确定属北交所
+        if ts_code.endswith('.BJ'):
             return '北交所'
-        if code.startswith(('600', '601', '603', '605', '900')):
-            return '沪市主板'
-        if code.startswith(('000', '001', '002', '003', '200')):
-            return '深市主板'
-        return ''
+        hit = ExecutionRules.resolve_prefix_board(code)
+        return hit[0] if hit is not None else ''
 
     @staticmethod
     def resolve_limit_price(prev_close: float, limit: float, side: str) -> float:

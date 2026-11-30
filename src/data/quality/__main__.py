@@ -10,7 +10,7 @@
     factor-check 复权因子全市场准确性核验（只读，含 qfq 价链自洽）
     limit-check 涨跌停价契约校验（只读）
     jump-scan   单日 ±50%% 跳空扫描与归因（只读）
-    l0-health   L0 数据体检 A1–A9（只读，复用上述校验）
+    l0-health   L0 数据体检 A1–A10（只读，复用上述校验）
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ def _build_parser() -> argparse.ArgumentParser:
     jumps.add_argument('--output-dir', default='work')
     jumps.add_argument('--dry-run', action='store_true', help='只计算不写报告')
 
-    l0 = sub.add_parser('l0-health', help='L0 数据体检 A1–A9（只读）')
+    l0 = sub.add_parser('l0-health', help='L0 数据体检 A1–A10（只读）')
     l0.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
     l0.add_argument('--output-dir', default=None,
                     help='明细目录，缺省 work/l0_health_<截止日>')

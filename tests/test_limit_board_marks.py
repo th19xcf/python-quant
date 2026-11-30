@@ -94,7 +94,7 @@ def test_board_expr_falls_back_to_code_prefix_when_board_missing():
         'board': [None, None, None, None, None, None],
     })
     assert frame.with_columns(_board_expr())['board'].to_list() == [
-        '主板', '科创板', '创业板', '创业板', '北交所', '北交所']
+        '沪市主板', '科创板', '创业板', '创业板', '北交所', '北交所']
     # stock_basic 有值时以其为准，不被代码段覆盖
     kept = pl.DataFrame({'ts_code': ['300750.SZ'], 'board': ['主板']})
     assert kept.with_columns(_board_expr())['board'].to_list() == ['主板']

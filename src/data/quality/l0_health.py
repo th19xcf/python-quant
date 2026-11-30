@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 
-"""L0 数据体检（A1–A9，只读）。
+"""L0 数据体检（A1–A10，只读）。
 
-把「数据是否足以进入回测」的九项结构检查固化为可重复执行的体检，而不是
+把「数据是否足以进入回测」的十项结构检查固化为可重复执行的体检，而不是
 一次性报告。各项的判据、白名单与证据路径同时写入 ``summary.json`` 与
 ``docs/evidence/l0_health_<截止日>/report.md``。
 
@@ -38,6 +38,8 @@ _DELIST_TOL_DAYS = 30
 _MAX_DETAIL_ROWS = 3000
 #: 主要指数，用于与个股行情自建的交易日历交叉校验
 _INDEX_CODES = ('000001.SH', '399001.SZ', '399006.SZ', '000300.SH')
+#: 号段表能推出的交易所板块标签（与 src.data.limit_board.KNOWN_BOARDS 同口径）
+_KNOWN_BOARDS = ('沪市主板', '深市主板', '创业板', '科创板', '北交所')
 
 
 @dataclass
@@ -542,6 +544,80 @@ def _check_a9(root: Path, cutoff: date | None) -> Item:
     )
 
 
+def _check_a10(root: Path, out: Path) -> Item:
+    """A10 号段登记：未登记前缀数必须为 0；unknown_board 单独计数并列出代码。
+
+    「未登记」= 码表出现的三位前缀，既不在构建清单的已登记/自动补充集合里。
+    构建会把命中号段家族的新前缀自动补入；两张表都推不出板块的前缀才留在这里，
+    以 error 级暴露，要求人工补 ``BOARD_PREFIX_REGISTRY`` / ``PREFIX_FAMILY_BOARD``。
+    """
+    from src.core.market_rules import ExecutionRules  # noqa: PLC0415
+
+    basic = pl.read_parquet(root / 'meta' / 'stock_basic.parquet',
+                            columns=['ts_code', 'board'])
+    codes = [str(code) for code in basic['ts_code'].to_list() if code]
+    prefixes = sorted({code.split('.')[0][:3] for code in codes
+                       if code.split('.')[0]})
+    manifest: dict[str, Any] = {}
+    manifest_path_ = root / 'meta' / 'limit' / 'manifest.json'
+    if manifest_path_.is_file():
+        try:
+            manifest = json.loads(manifest_path_.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            manifest = {}
+    scan = manifest.get('prefix_scan') or {}
+    counters = manifest.get('counters') or {}
+    registered = set(scan.get('registered_prefixes') or [])
+    registered |= {item.get('prefix') for item in scan.get('auto_registered') or []
+                   if item.get('prefix')}
+
+    live: dict[str, tuple[str, str] | None] = {}
+    rows: list[dict[str, Any]] = []
+    for prefix in prefixes:
+        hit = ExecutionRules.resolve_prefix_board(prefix)
+        live[prefix] = hit
+        rows.append({
+            'prefix': prefix,
+            'board': hit[0] if hit is not None else '',
+            'source': hit[1] if hit is not None else '',
+            'registered': prefix in registered,
+        })
+    if registered:
+        unregistered = sorted(p for p in prefixes if p not in registered)
+    else:
+        # 无构建清单时按当前号段表现场判定
+        unregistered = sorted(p for p, hit in live.items() if hit is None)
+
+    unknown_codes = list(scan.get('unknown_board_codes') or [])
+    if not unknown_codes:
+        unknown_codes = sorted({
+            code for code, board in zip(codes, basic['board'].to_list(), strict=True)
+            if board not in _KNOWN_BOARDS
+            and ExecutionRules.resolve_board_label(code) == ''})
+    unknown_rows = int(counters.get('unknown_board_rows') or 0)
+
+    path = _write_csv(out / 'a10_board_prefix.csv', pl.DataFrame(rows))
+    covered = len(registered) if registered else len(prefixes) - len(unregistered)
+    detail = (f'码表 {len(codes)} 只 / {len(prefixes)} 个三位前缀；'
+              f'已登记 {covered} 个，未登记 {len(unregistered)} 个'
+              + (f'（{",".join(unregistered)}）' if unregistered else '')
+              + f'；unknown_board {unknown_rows} 行 / {len(unknown_codes)} 只'
+              + (f'（{",".join(unknown_codes[:20])}'
+                 + ('…' if len(unknown_codes) > 20 else '') + '）'
+                 if unknown_codes else ''))
+    violations = len(unregistered) + len(unknown_codes)
+    return Item(
+        key='A10', title='号段登记',
+        status='violations' if violations else 'pass',
+        violations=violations, detail=detail,
+        criteria=('码表中每个代码前缀必须命中已登记号段表或可自动补充的号段家族；'
+                  '未登记前缀数必须为 0；推不出板块的代码单列 unknown_board '
+                  '并要求人工补规则'),
+        whitelist='无；unknown_board 行按最保守 5% 计算，不进入正常口径结论',
+        evidence=[path, _rel(manifest_path_)],
+    )
+
+
 def _write_docs_report(report: L0Report, docs_dir: Path, root: Path,
                        work_dir: Path) -> str:
     docs_dir.mkdir(parents=True, exist_ok=True)
@@ -550,7 +626,7 @@ def _write_docs_report(report: L0Report, docs_dir: Path, root: Path,
     lines = [
         f'# L0 数据体检（截止 {cutoff}）',
         '',
-        '判据：九项结构检查，任一项不满足即按「条件使用 / 不可用」降级；'
+        '判据：十项结构检查，任一项不满足即按「条件使用 / 不可用」降级；'
         '明细与逐日/逐行证据在 work 目录，结论与口径以本文件为准。',
         '',
         '复跑命令：',
@@ -608,6 +684,7 @@ def run_l0_health(root: Path | str, output_dir: Path | str | None = None,
         _check_a7(root, work_dir),
         _check_a8(root),
         _check_a9(root, cutoff),
+        _check_a10(root, work_dir),
     ]
     elapsed = round(time.perf_counter() - started, 3)
     summary = {
