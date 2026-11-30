@@ -443,15 +443,31 @@ def test_index_one_day_lag_is_break_but_stock_is_not(tmp_path):
 
 
 def test_pool_stale_coverage_reports_warning(tmp_path):
+    # 口径：候选池按周视图容忍 5 个交易日（POOL_LAG_WARN_MAX，来自 549d99d
+    # 「候选池改周视图容忍度」）。lag=6 才越过阈值报 warning；改阈值时须同步
+    # 修改本用例与 test_pool_lag_at_warn_threshold_is_ok。
     calendar = _biz_days(12)
     store, calendar = _build_store(tmp_path, daily_end=calendar[-1],
-                                   coverage_end=calendar[-5], event_end=calendar[-1])
+                                   coverage_end=calendar[-7], event_end=calendar[-1])
 
     report = fc.run_check(store, calendar=calendar, doc_path=_write_doc(tmp_path))
 
     row = _row(report, 'meta/multi_asset/etf_pool.parquet')
-    assert row.lag == 4
+    assert row.lag == 6
     assert row.verdict == 'warning'
+
+
+def test_pool_lag_at_warn_threshold_is_ok(tmp_path):
+    """lag=5 正好等于 POOL_LAG_WARN_MAX：周视图容忍范围内，判 ok。"""
+    calendar = _biz_days(12)
+    store, calendar = _build_store(tmp_path, daily_end=calendar[-1],
+                                   coverage_end=calendar[-6], event_end=calendar[-1])
+
+    report = fc.run_check(store, calendar=calendar, doc_path=_write_doc(tmp_path))
+
+    row = _row(report, 'meta/multi_asset/etf_pool.parquet')
+    assert row.lag == 5
+    assert row.verdict == 'ok'
 
 
 def test_pool_member_without_quotes_reports_warning(tmp_path):
