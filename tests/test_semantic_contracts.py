@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def test_semantic_inventory_covers_high_risk_tables():
         assert key in inv['declared'], key
     assert inv['undeclared'] == []
     assert set(inv['semantic_only']) == {'factor_panel', 'universe_layers'}
-    assert 'futures_continuous' in inv['unit_unknown']
+    assert inv['unit_unknown'] == {}
 
 
 def test_semantic_fields_merged_into_dataset_contract():
@@ -52,9 +53,38 @@ def test_semantic_fields_merged_into_dataset_contract():
     assert contract_for_key('fund_dividend').units['cash_amount'] == '元/份'
     assert contract_for_key('cn_bond_index').units['value'] == '指数点'
     assert contract_for_key('futures_contracts').units['multiplier'] == '合约乘数'
-    # 随品种变化的期货价格列无法给单一单位，仍保留 unknown，不猜
-    assert contract_for_key('futures_continuous').unit_unknown == (
-        'close_raw', 'settle_raw', 'close_adj')
+    # 期货价格随品种采用不同报价单位：逐品种映射落在 config/futures_quote_units.json，
+    # 列级 unit 只声明「随品种」并指向该文件
+    for key, columns in (
+            ('futures_continuous',
+             ('close_raw', 'settle_raw', 'close_adj')),
+            ('futures_roll_events',
+             ('from_close_prev_day', 'to_close', 'from_close_same_day'))):
+        contract = contract_for_key(key)
+        assert contract.unit_unknown == ()
+        for column in columns:
+            assert 'config/futures_quote_units.json' in contract.units[column]
+
+
+def test_futures_quote_unit_mapping_covers_pipeline_varieties():
+    mapping = json.loads(
+        (Path(__file__).resolve().parents[1] / 'config' /
+         'futures_quote_units.json').read_text(encoding='utf-8'))
+    exchanges = mapping['exchanges']
+    assert set(exchanges) == {'CFFEX', 'SHFE', 'INE', 'DCE', 'CZCE', 'GFEX'}
+    assert mapping['price_columns'] == [
+        'close_raw', 'settle_raw', 'close_adj',
+        'from_close_prev_day', 'to_close', 'from_close_same_day']
+    for exchange, spec in exchanges.items():
+        overrides = spec.get('quote_unit_overrides') or {}
+        default = spec.get('default_quote_unit')
+        quote_units = spec.get('quote_units') or {}
+        for code, name in spec['varieties'].items():
+            unit = overrides.get(code) or default or quote_units.get(code)
+            assert unit, f'{exchange}.{code}（{name}）缺报价单位'
+    # futures_continuous / futures_roll_events 当前实际落盘的 10 个品种必须可解析
+    for code in ('IF', 'IH', 'IC', 'IM', 'T', 'TF', 'TS', 'TL', 'AG', 'SC'):
+        assert any(code in spec['varieties'] for spec in exchanges.values()), code
 
 
 def test_incremental_semantics_flags_null_ratio_and_unit(tmp_path: Path):

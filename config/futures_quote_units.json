@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "scope": "futures_continuous / futures_roll_events 六个价格列的品种级报价单位（variety → quote_unit）",
+  "updated_at": "2026-11-30",
+  "price_columns": [
+    "close_raw",
+    "settle_raw",
+    "close_adj",
+    "from_close_prev_day",
+    "to_close",
+    "from_close_same_day"
+  ],
+  "resolve_rule": "先查该品种所在交易所的 quote_unit_overrides，其次 default_quote_unit，再次 quote_units；三者皆无 = 未登记（不得当作已确认）",
+  "exchanges": {
+    "CFFEX": {
+      "name": "中国金融期货交易所",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "http://www.cffex.com.cn/cn/hs300.html",
+        "http://www.cffex.com.cn/cn/10t.html"
+      ],
+      "source_type": "交易所官方合约文本（股指期货指数点报价；国债期货百元净价报价）",
+      "default_quote_unit": null,
+      "quote_units": {
+        "IF": "指数点",
+        "IH": "指数点",
+        "IC": "指数点",
+        "IM": "指数点",
+        "T": "元（每百元面值净价）",
+        "TF": "元（每百元面值净价）",
+        "TS": "元（每百元面值净价）",
+        "TL": "元（每百元面值净价）"
+      },
+      "varieties": {
+        "IF": "沪深300股指期货",
+        "IH": "上证50股指期货",
+        "IC": "中证500股指期货",
+        "IM": "中证1000股指期货",
+        "T": "10年期国债期货",
+        "TF": "5年期国债期货",
+        "TS": "2年期国债期货",
+        "TL": "30年期国债期货"
+      }
+    },
+    "SHFE": {
+      "name": "上海期货交易所",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/"
+      ],
+      "source_type": "交易所官方日周数据说明（报价单位：黄金元/克、白银元/千克，其余品种元/吨）",
+      "default_quote_unit": "元/吨",
+      "quote_unit_overrides": {
+        "AU": "元/克",
+        "AG": "元/千克"
+      },
+      "varieties": {
+        "CU": "铜",
+        "AL": "铝",
+        "ZN": "锌",
+        "PB": "铅",
+        "NI": "镍",
+        "SN": "锡",
+        "SS": "不锈钢",
+        "RB": "螺纹钢",
+        "HC": "热轧卷板",
+        "WR": "线材",
+        "AU": "黄金",
+        "AG": "白银",
+        "BR": "丁二烯橡胶",
+        "RU": "天然橡胶",
+        "FU": "燃料油",
+        "BU": "石油沥青",
+        "SP": "纸浆",
+        "AO": "氧化铝",
+        "AD": "铸造铝合金",
+        "OP": "胶版印刷纸"
+      }
+    },
+    "INE": {
+      "name": "上海国际能源交易中心",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "https://www.ine.cn/reports/tradedata/dailyandweeklydata/"
+      ],
+      "source_type": "交易所官方日周数据说明/合约文本（原油元/桶、集运指数指数点，其余元/吨）",
+      "default_quote_unit": "元/吨",
+      "quote_unit_overrides": {
+        "SC": "元/桶",
+        "EC": "指数点"
+      },
+      "varieties": {
+        "SC": "原油",
+        "LU": "低硫燃料油",
+        "NR": "20号胶",
+        "BC": "国际铜",
+        "EC": "集运指数（欧线）"
+      }
+    },
+    "DCE": {
+      "name": "大连商品交易所",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "http://www.dce.com.cn/dce/channel/108/index.html"
+      ],
+      "source_type": "交易所官方延时行情说明（报价单位：元/吨，鸡蛋元/500千克，纤维板元/立方米，胶合板元/张，原木元/立方米）",
+      "default_quote_unit": "元/吨",
+      "quote_unit_overrides": {
+        "JD": "元/500千克",
+        "FB": "元/立方米",
+        "BB": "元/张",
+        "LG": "元/立方米"
+      },
+      "varieties": {
+        "A": "黄大豆1号",
+        "B": "黄大豆2号",
+        "M": "豆粕",
+        "Y": "豆油",
+        "P": "棕榈油",
+        "C": "玉米",
+        "CS": "玉米淀粉",
+        "JD": "鸡蛋",
+        "RR": "粳米",
+        "L": "聚乙烯",
+        "V": "聚氯乙烯",
+        "PP": "聚丙烯",
+        "EB": "苯乙烯",
+        "EG": "乙二醇",
+        "PG": "液化石油气",
+        "I": "铁矿石",
+        "JM": "焦煤",
+        "J": "焦炭",
+        "FB": "纤维板",
+        "BB": "胶合板",
+        "LH": "生猪",
+        "LG": "原木",
+        "BZ": "纯苯"
+      }
+    },
+    "CZCE": {
+      "name": "郑州商品交易所",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "http://www.czce.com.cn/"
+      ],
+      "source_type": "交易所官方合约文本（全部品种报价单位均为元（人民币）/吨）",
+      "default_quote_unit": "元/吨",
+      "quote_unit_overrides": {},
+      "varieties": {
+        "WH": "强麦",
+        "PM": "普麦",
+        "RI": "早籼稻",
+        "LR": "晚籼稻",
+        "JR": "粳稻",
+        "AP": "苹果",
+        "CJ": "红枣",
+        "CF": "棉花",
+        "CY": "棉纱",
+        "SR": "白糖",
+        "RS": "油菜籽",
+        "OI": "菜籽油",
+        "RM": "菜籽粕",
+        "ZC": "动力煤",
+        "FG": "玻璃",
+        "SA": "纯碱",
+        "MA": "甲醇",
+        "PR": "瓶片",
+        "TA": "PTA",
+        "UR": "尿素",
+        "SM": "锰硅",
+        "SF": "硅铁",
+        "PF": "短纤",
+        "PX": "对二甲苯",
+        "SH": "烧碱",
+        "PK": "花生",
+        "PL": "丙烯",
+        "SO": "葵花籽油"
+      }
+    },
+    "GFEX": {
+      "name": "广州期货交易所",
+      "verified_at": "2026-11-30",
+      "source_urls": [
+        "http://www.gfex.com.cn/gfex/yshq1/yshq.shtml"
+      ],
+      "source_type": "交易所官方延时行情说明（工业硅、碳酸锂、多晶硅、氢氧化锂元/吨；铂、钯元/克）",
+      "default_quote_unit": "元/吨",
+      "quote_unit_overrides": {
+        "PT": "元/克",
+        "PD": "元/克"
+      },
+      "varieties": {
+        "SI": "工业硅",
+        "LC": "碳酸锂",
+        "PS": "多晶硅",
+        "LI": "氢氧化锂",
+        "PT": "铂",
+        "PD": "钯"
+      }
+    }
+  }
+}

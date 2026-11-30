@@ -185,7 +185,7 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | 1993 年 6 个周六 bar | D4 | DP-17 | `l0-health` A2 | 主文档 §6.8 封存 + `drop` 判定 |
 | 2025-12-05 停牌日 `volume=amount=0` | D8 | DP-33 | 源端行为变异 | 漂移探针（刚建，基线 6/8） |
 | 信用债接口持续 EMPTY | D8 | DP-34 | 周频 info 日志 | `unserved_sources.json`（`source_recovery` 待建） |
-| 6 列单位 unknown（`futures_continuous` 价格 3、`futures_roll_events` 价格 3） | D2 | DP-06 | 第 4 轮语义声明 + 第 5 轮单位实测 | `unit_unknown` 显式列出；随品种变化无法给单一单位，附 `quote_unit` 映射待人工确认 |
+| 6 列单位 unknown（`futures_continuous` 价格 3、`futures_roll_events` 价格 3） | D2 | DP-06 | 第 4 轮语义声明 + 第 5 轮单位实测 | 2026-11-30 已收口：`config/futures_quote_units.json` 提供六交易所品种级 `quote_unit`，6 列按「随品种」声明，准入缺项 0 |
 | `universe_exclusions` 24 组、`st_daily_intervals` 1,930 组重复 | D1 | DP-02 | 第 4 轮主键实测 + 第 5 轮归因 | 判定为多事件/多来源（非写重复），改主键定义、0 删行，已纳入 A14 且 0 重复 |
 | `index_basic.base_point` 全 NULL | D2 | DP-07 | 指数 PB 核验 | 主文档 §6.8 封存（PB 不经点位） |
 | 10 只早期标的缺 1 行 `amount` | D2 | DP-07 | 退市分片回补 | 主文档 §4 不可达清单 |

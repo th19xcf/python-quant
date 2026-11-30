@@ -1244,6 +1244,11 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
     )
 
 
+#: 期货价格随品种采用不同报价单位（指数点/元每吨/元每克/…），单列无法填单一单位；
+#: 逐品种映射见 config/futures_quote_units.json，此处只声明「随品种」并指向该文件。
+_FUTURES_PRICE_UNIT = '随品种（见 config/futures_quote_units.json）'
+
+
 def _round4_rules() -> tuple[SemanticRule, ...]:
     """剩余表语义声明：仅写入实测可确定的单位/空值/主键；推不出的列进 unit_unknown。"""
     contracts = {c.key: c for c in CONTRACTS}
@@ -1339,18 +1344,23 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
          ('date', 'tenor', 'curve'), True, None, ()),
         ('cn_treasury_yield_10y', {'y10': '%'}, {'date': 0.0},
          ('date',), True, None, ()),
-        ('futures_continuous', {'volume': '手', 'oi': '手', 'ret': '小数'},
+        ('futures_continuous',
+         {'volume': '手', 'oi': '手', 'ret': '小数',
+          'close_raw': _FUTURES_PRICE_UNIT, 'settle_raw': _FUTURES_PRICE_UNIT,
+          'close_adj': _FUTURES_PRICE_UNIT},
          {'variety': 0.0, 'trade_date': 0.0, 'ret': 0.001},
-         ('variety', 'trade_date'), True, None,
-         ('close_raw', 'settle_raw', 'close_adj')),
+         ('variety', 'trade_date'), True, None, ()),
         ('futures_contracts', {'multiplier': '合约乘数'},
          {'ts_code': 0.0, 'list_date': 0.0, 'multiplier': 0.46},
          ('ts_code',), True, None, ()),
-        ('futures_roll_events', {'from_oi': '手', 'to_oi': '手',
-                                 'return_pct': '%', 'roll_gap_pct': '%'},
+        ('futures_roll_events',
+         {'from_oi': '手', 'to_oi': '手',
+          'return_pct': '%', 'roll_gap_pct': '%',
+          'from_close_prev_day': _FUTURES_PRICE_UNIT,
+          'to_close': _FUTURES_PRICE_UNIT,
+          'from_close_same_day': _FUTURES_PRICE_UNIT},
          {'variety': 0.0, 'trade_date': 0.0}, ('variety', 'trade_date'),
-         True, None, ('from_close_prev_day', 'to_close',
-                      'from_close_same_day')),
+         True, None, ()),
         ('breadth_ma_daily', {'sample_size': '股', 'above_ma20': '股',
                               'above_ma60': '股', 'above_ma120': '股',
                               'pct_above_ma20': '%', 'pct_above_ma60': '%',
