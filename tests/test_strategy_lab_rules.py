@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from src.quant.strategy_lab.fields import FIELDS, field_catalog
@@ -42,6 +45,21 @@ def test_valid_rule_normalized():
     assert rule['cost']['impact_coef'] == DEFAULT_COST['impact_coef'] == 0.0
     assert rule['cost']['stamp_tax_basis'] == DEFAULT_COST['stamp_tax_basis'] == 'historical'
     assert rule['portfolio']['initial_capital'] == 1e9
+
+
+def test_live_dividend_rule_cost_and_start():
+    """实盘红利 sleeve：16.5bp 往返 + 2017-01 起点（PB 60 月窗最早 2017-01）。"""
+    path = (Path(__file__).resolve().parents[1] / 'config' / 'strategy_lab' / 'rules'
+            / '红利择时_上证红利PB五年分位.json')
+    rule = json.loads(path.read_text(encoding='utf-8'))
+    cost = rule['cost']
+    assert cost['commission_rate'] == 0.00015
+    assert cost['slippage_bps'] == 6.75
+    assert cost['impact_coef'] == 0.0
+    # 往返 = (佣金 1.5bp + 滑点 6.75bp) × 2 = 16.5bp，冲击已含在滑点内。
+    round_trip = (cost['commission_rate'] * 1e4 + cost['slippage_bps']) * 2
+    assert round_trip == pytest.approx(16.5)
+    assert rule['period']['start'] == '2017-01-01'
 
 
 def test_unknown_field_rejected():

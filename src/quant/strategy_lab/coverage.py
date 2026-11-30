@@ -6,7 +6,9 @@
 - ``factors/fund_dividend.parquet`` 里有该代码的除息记录 → 覆盖；
 - 或 ``factors/fund_adj_factor.parquet`` 里该代码 ``hfq_factor`` 去重值超过
   1 档（发生过复权阶跃） → 覆盖；
-- 两者都没有 → 未覆盖，回报里给出该标的与原因。
+- 两者都没有 → 未覆盖，回报里给出该标的与原因；
+- 黄金 ETF ``518880.SH`` 无分红属正常，按 :data:`DIVIDEND_EXEMPT_CODES`
+  豁免，不计入未覆盖（仍计入 ``checked``）。
 
 只读本地文件，不补数、不联网；股票分红不在基金表口径内，不参与判定
 （``checked`` 为 0 时视为通过，避免把「口径外」误报成「缺数据」）。
@@ -28,6 +30,8 @@ from src.data.local_store.fund_factors import (
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_FACTOR_DIR = ROOT / 'data/local_store/factors'
 HINT_TEMPLATE = '{count} 只标的分红覆盖不足，收益可能低估'
+#: 无分红属正常、不构成收益低估的标的（黄金 ETF 不派息）。
+DIVIDEND_EXEMPT_CODES: Dict[str, str] = {'518880.SH': '黄金 ETF 无分红'}
 
 
 def _dividend_codes(path: Path, codes: List[str]) -> Set[str]:
@@ -79,7 +83,7 @@ def dividend_coverage(codes: Iterable[str],
                | _step_codes(factor_path, etfs))
     issues: List[Dict[str, str]] = []
     for code in etfs:
-        if code in covered:
+        if code in covered or code in DIVIDEND_EXEMPT_CODES:
             continue
         if div_path.exists():
             reason = '无分红记录，且复权因子无阶跃'

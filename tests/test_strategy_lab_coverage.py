@@ -58,6 +58,21 @@ def test_no_record_and_no_step_is_uncovered(tmp_path):
     assert result['message'] == '1 只标的分红覆盖不足，收益可能低估'
 
 
+def test_commodity_etf_is_exempt(tmp_path):
+    """518880 黄金 ETF 无分红属正常，不得记成覆盖缺口。"""
+    factors = tmp_path / 'factors'
+    factors.mkdir()
+    _factor_frame([('518880.SH', date(2024, 1, 2), 1.0)]).write_parquet(
+        factors / 'fund_adj_factor.parquet')
+
+    result = coverage.dividend_coverage(['518880.SH'], root=factors)
+
+    assert result['ok'] is True
+    assert result['checked'] == 1
+    assert result['issues'] == []
+    assert result['message'] == ''
+
+
 def test_dividend_record_covers(tmp_path):
     factors = tmp_path / 'factors'
     factors.mkdir()

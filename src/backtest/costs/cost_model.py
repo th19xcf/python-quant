@@ -45,6 +45,9 @@ TRANSFER_FEE_RATE_SH_LEGACY = 0.0006
 #: A 股 = 上项 + 过户费 0.2bp×2 + 卖出印花税 5bp（2023-08-28 起 0.05%）= 21.9bp。
 #: 冲击已含在 5.75bp/边 的滑点里（``impact_coef`` 默认 0），不再叠加。
 #: 旧注释里的「佣金5 + 冲击6.5 + 印花税5」拆法已作废。
+#: 计算顺序（单边）：佣金 → 过户费 → 滑点（已含冲击）→ 卖出印花税；
+#: 可选冲击项 ``impact_coef×sqrt(参与率)`` 仅在显式传 ``impact_coef>0`` 时追加，
+#: 默认 ``impact_coef=0``，不与滑点重复计入。
 RESEARCH_ROUND_TRIP_BPS: float = 16.5
 
 
