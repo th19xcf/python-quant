@@ -13,6 +13,7 @@ import pytest
 
 from src.data.quality.limit_bounds import (
     LIMIT_PRICE_TOLERANCE,
+    evaluate_close_bounds,
     evaluate_limit_bounds,
     expected_limit_prices,
     scan_limit_bounds,
@@ -104,3 +105,44 @@ def test_real_limit_table_has_zero_violations():
     report = scan_limit_bounds(REPO_ROOT / 'data' / 'local_store')
     assert report.checked_rows > 1_000_000, report.summary()
     assert report.total_violations == 0, report.summary()
+
+
+def _close_frame(rows: list[dict]) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema={
+        'trade_date': pl.Date, 'ts_code': pl.Utf8, 'close': pl.Float64,
+        'limit_up_price': pl.Float64, 'limit_down_price': pl.Float64,
+        'exempt_reason': pl.Utf8, 'suspended': pl.Boolean})
+
+
+def test_close_bounds_flags_out_of_band_close():
+    """收盘越过涨跌停带且无白名单原因，必须计为违规。"""
+    frame = _close_frame([
+        {'trade_date': date(2026, 11, 2), 'ts_code': '600000.SH', 'close': 11.1,
+         'limit_up_price': 11.0, 'limit_down_price': 9.0,
+         'exempt_reason': '', 'suspended': False},
+        {'trade_date': date(2026, 11, 2), 'ts_code': '600001.SH', 'close': 10.5,
+         'limit_up_price': 11.0, 'limit_down_price': 9.0,
+         'exempt_reason': '', 'suspended': False},
+    ])
+    checked, violations, exempt = evaluate_close_bounds(frame)
+    assert checked == 2
+    assert violations.height == 1
+    assert violations['ts_code'][0] == '600000.SH'
+    assert exempt.is_empty()
+
+
+def test_close_bounds_whitelist_is_exempt():
+    """复牌首日等白名单原因不得计入违规，只进豁免明细。"""
+    frame = _close_frame([
+        {'trade_date': date(2026, 11, 2), 'ts_code': '600002.SH', 'close': 13.0,
+         'limit_up_price': 11.0, 'limit_down_price': 9.0,
+         'exempt_reason': 'resume_after_long_suspension', 'suspended': False},
+        {'trade_date': date(2026, 11, 2), 'ts_code': '600003.SH', 'close': 11.2,
+         'limit_up_price': 11.0, 'limit_down_price': 9.0,
+         'exempt_reason': '', 'suspended': True},
+    ])
+    checked, violations, exempt = evaluate_close_bounds(frame)
+    assert checked == 1
+    assert violations.is_empty()
+    assert exempt.height == 1
+    assert exempt['exempt_reason'][0] == 'resume_after_long_suspension'

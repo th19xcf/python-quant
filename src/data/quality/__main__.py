@@ -156,6 +156,8 @@ def _build_parser() -> argparse.ArgumentParser:
     limit.add_argument('--month', default=None,
                        help='只查指定月分区 YYYYMM，缺省扫描全部月分区')
     limit.add_argument('--output-dir', default='logs')
+    limit.add_argument('--skip-close', action='store_true',
+                       help='跳过收盘价落在涨跌停带内的第二类断言')
     limit.add_argument('--dry-run', action='store_true', help='只计算不写报告')
 
     jumps = sub.add_parser('jump-scan', help='单日 ±50%% 跳空扫描与归因（只读）')
@@ -417,13 +419,18 @@ def _run_limit_check(args: argparse.Namespace) -> int:
     from src.data.quality.limit_bounds import scan_limit_bounds, write_report  # noqa: PLC0415
 
     months = [args.month] if args.month else None
-    report = scan_limit_bounds(_resolve_root(args), months=months)
+    report = scan_limit_bounds(_resolve_root(args), months=months,
+                               check_close=not args.skip_close)
     logger.info(f'涨跌停价契约: {report.summary()}')
-    if not args.dry_run and report.total_violations:
+    if not args.dry_run and (report.total_violations
+                             or report.close_violations.height):
         for name, path in write_report(report, args.output_dir).items():
             logger.info(f'  报告 {name}: {path}')
-    if report.total_violations:
-        logger.error(f'涨跌停价契约违规 {report.total_violations} 行')
+    if report.total_violations or report.close_violations.height:
+        logger.error(
+            f'涨跌停契约违规 {report.total_violations} 行；'
+            f'收盘价越界 {report.close_violations.height} 行'
+            f'（白名单 {report.close_exempt} 行）')
         return 1
     return 0
 
