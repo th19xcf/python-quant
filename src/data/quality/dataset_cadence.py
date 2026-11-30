@@ -152,12 +152,6 @@ STALE: dict[str, StaleEntry] = {
             '不是抓取失败，是范围与口径停滞。',
             '扩围到当前在库 LOF/封闭式基金后重跑 `--promote`，并把 scope 写入 manifest。'),
         StaleEntry(
-            'etf_fee', 'ETF 管理费/托管费/销售服务费', 'manual_not_wired',
-            '2025-11-07',
-            '构建于 2026-11-11（518 行、core 153/153 覆盖、双源对拍 consistent），'
-            '之后未再运行；抓取入口正常，属未接线而非源端停供。',
-            '接入月度抓取（约 1000 请求、需节流）后自动恢复；新上市 ETF 缺费率时应以「未知」处理。'),
-        StaleEntry(
             'cn_credit_yield_curve', '中债中短期票据收益率曲线(AAA)', 'source_empty',
             '2026-11-12',
             '`build_credit_yield_curve.py --fetch` 对 2026-11-13 起区间返回空，'

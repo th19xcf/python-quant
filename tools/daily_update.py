@@ -198,6 +198,12 @@ SIDE_OUTPUTS = (
     # 同目录第二个 ledger：受控写入以 --allow-standalone 放行时另记一份 JSONL。
     # 日更本身不写它，但同批次若跑过补采/单表工具就会追加；不登记会漏成预期外改动。
     'meta/registry/standalone_writes.jsonl',
+    # ops 日链（tools/ops_daily_chain.py）的巡检产物，与日更共用同一窗口：
+    # 外部规则指纹、源端漂移基线与告警。属运维状态文件，不是研究数据集，
+    # 不计入 manifest 逐件对账（2026-11-30 实测 3 件被误判「预期外改动」致致命失败）。
+    'meta/registry/external_rule_watch.json',
+    'meta/registry/source_drift_baseline.json',
+    'meta/registry/source_drift_alerts.jsonl',
 )
 #: 构建收尾会整目录重写的台账（内容随行情变动，逐件白名单不现实）。
 SIDE_PREFIXES = ('meta/anomalies/', 'factors/rebuild/',
@@ -2154,6 +2160,31 @@ def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     return failed == 0, detail
 
 
+def _refresh_stock_basic_after_build(plan: _Plan) -> str:
+    """build 之后补建一次 stock_basic，把名录覆盖末日推进到当日。
+
+    ``code_table``（第 1 步）排在 ``fill``/``build`` 之前，建表时当日行情还没入库，
+    而 manifest 的 ``latest_trade_date`` 取自基准指数权威日历，必然停在上一交易日，
+    导致第 14 步估值增量被「名录落后」守卫拒绝。名录无变化时重建只刷新 manifest
+    覆盖末日（``--promote`` 幂等分支），不产生新的数据版本。
+    """
+    from src.data.universe_source import freshness_lag_days  # noqa: PLC0415
+
+    if not _in_formal_store(plan.root):
+        # 测试 / --store-root 指向临时库时不得拉起真实重建（临时库无基准指数日历，
+        # 且测试不该产生外部子进程）。
+        return '非正式库，跳过名录补建'
+    lag = freshness_lag_days(plan.root, as_of=plan.latest)
+    if lag is None:
+        return '名录新鲜度未知（缺 manifest），不补建'
+    if lag <= 0:
+        return '名录已对齐'
+    code = _run_module([sys.executable, str(ROOT / 'tools' / 'build_stock_basic.py'),
+                        '--store-root', str(plan.root), '--promote'],
+                       '名录补建 stock_basic')
+    return f'名录补建 rc={code}'
+
+
 def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     # 前置守卫：通达信盘后日结未落地时 build 只会读到旧的 .day，先等它落地（可关）。
     # 超时即判本步失败，不改后面的 daily_index 末日断言、也不写任何数据。
@@ -2186,7 +2217,8 @@ def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         build_stale_status(plan.root)
         plan.expected.update(('meta/universe/stale_status.parquet',
                               'meta/universe/manifest.json'))
-    detail = f'rc=0 | {note}'
+    basic_note = _refresh_stock_basic_after_build(plan)
+    detail = f'rc=0 | {note} | {basic_note}'
     return ok, f'{guard_note} | {detail}' if guard_note else detail
 
 

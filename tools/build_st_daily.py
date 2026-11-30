@@ -391,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     range_end = max(item['end'] for item in panel_files)
     manifest = {
         'mode': 'incremental' if args.incremental else 'full',
+        # 分片以裸文件名登记，须写明所在目录（manifest 回写/对账按 dir 解析相对路径）。
+        'dir': 'meta/st/daily',
         'built_at': datetime.now().isoformat(timespec='seconds'),
         'range': {'start': range_start, 'end': range_end},
         'window': {'since': str(start), 'end': str(as_of)},

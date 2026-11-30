@@ -80,6 +80,16 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
     'breadth_ma': ('breadth_ma_daily',),
     'state_vector': ('state_vector_daily',),
     'pool': ('etf_pool',),
+    # 2026-11-29 新接线的周/月频步骤：注册进白名单，否则 run token 缺项会判越界写入。
+    'index_valuation': ('index_valuation',),
+    # 重扫同时产出停牌推断表与停牌日表（build_implied_suspension.py 两处 write_dataset）。
+    'implied_suspension': ('implied_suspension', 'suspension_daily'),
+    'new_share_weekly': ('new_share',),
+    'fund_corporate_actions_monthly': ('fund_corporate_actions',),
+    'etf_fee_monthly': ('etf_fee',),
+    # fetch 只写 staging，build 落两张正式表，同一步骤内共用令牌。
+    'cn_bond_weekly': ('cn_bond_index', 'cn_treasury_yield_curve'),
+    'treasury_10y_weekly': ('cn_treasury_yield_10y',),
 }
 
 #: 步骤 → 该步实际调用的 tools 脚本（体检据此判断「写数据但未登记」）。

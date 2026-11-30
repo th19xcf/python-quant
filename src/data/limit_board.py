@@ -980,6 +980,9 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
     manifest = {
         'schema': SCHEMA_VERSION,
         'mode': 'incremental' if incremental else 'full',
+        # 分片以裸文件名登记，须写明所在目录：manifest 回写/对账按 dir 解析相对路径，
+        # 缺这一行会把 263 个月分片全部判成「未登记」（2026-11-30 实测）。
+        'dir': 'meta/limit/daily',
         'built_at': built_at,
         'range': {'start': range_start, 'end': range_end},
         'window': {'since': str(start), 'end': str(end)},
