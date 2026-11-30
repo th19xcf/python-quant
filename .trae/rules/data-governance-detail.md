@@ -212,7 +212,7 @@ description: 数据治理 DG-1~DG-41 判定、三层归属、候选隔离、原�
 | 维度 | 已覆盖（表数 / 47） | 未覆盖 / 不适用 | 依据 |
 |---|---|---|---|
 | D1 结构 | 47 | 主键未定 2（`universe_exclusions`、`st_daily_intervals`） | 契约列 47/47；A14 主键 45/47 |
-| D2 语义 | 47 | 单位未决 5 表 9 列 | `semantic_inventory()` 声明 47/47 |
+| D2 语义 | 32 | 15 表未填单位（`units={}`）+ 2 表 6 列 unknown；语义规则声明 47/47 | `semantic_inventory()`；DG-40 要求单位有值才算过 |
 | D3 值域 | 10 | 37 不适用（非价格类无 OHLC / 涨跌停判据） | A3 / A5 / `limit-check` / `jump-scan` 只覆盖行情族 |
 | D4 跨表一致性 | 18 | 29 未纳入语义不变量 | A11 / A12 / A14 覆盖的语义表 |
 | D5 时效与覆盖 | 47 | 0 | `LAG_TIERS` 全表分档 + A1 / A12 |

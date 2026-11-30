@@ -65,14 +65,13 @@ def evaluate(contracts: Iterable[Any], rules: Mapping[str, Any],
 
         units = _contract_attr(contract, 'units') or {}
         nulls = _contract_attr(contract, 'max_null_ratio') or {}
-        unknown = tuple(_contract_attr(contract, 'unit_unknown', ()) or ())
+        # 单位未决（unknown）只由条件 ① 计数，D2 只管「单位/空值上限是否声明」，
+        # 否则同一张表会在 ① 与 D2 各报一次，缺项数被重复放大。
         d2_missing = []
         if not units:
             d2_missing.append('单位')
         if not nulls:
             d2_missing.append('空值上限')
-        if unknown:
-            d2_missing.append(f'单位未决 {len(unknown)} 列')
         if d2_missing:
             gaps.append(Gap(key, '2:D2', f'缺 {"/".join(d2_missing)}'))
 
