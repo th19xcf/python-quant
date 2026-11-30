@@ -58,6 +58,8 @@ if str(ROOT) not in sys.path:
 
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
 from tools.task_ledger import DEFAULT_LEDGER, append_finalize_row  # noqa: E402
+from tools.task_timing_record import DEFAULT_FILE as TIMING_FILE  # noqa: E402
+from tools.task_timing_record import record_model  # noqa: E402
 
 FAMILY_ORDER = (
     '.trae/rules',
@@ -464,6 +466,26 @@ def resolve_ledger_title(args: argparse.Namespace, message: str) -> str:
     return subject or '未命名任务'
 
 
+def record_task_model(title: str, selectors: list[str]) -> None:
+    """收口前把当前模型写回任务台账；仅当本次提交包含该台账时执行，失败只告警。
+
+    缓存按任务覆盖、不可回溯，所以必须在收口当下读取。取不到写 ``unknown``，
+    任何异常都不影响提交。
+    """
+    timing = TIMING_FILE.relative_to(ROOT).as_posix()
+    if not any(timing == sel or timing.startswith(sel + '/') for sel in selectors):
+        return
+    try:
+        result = record_model(title, file=TIMING_FILE)
+    except Exception as exc:  # noqa: BLE001 —— 模型记录永不阻断收口
+        print(f'warning：模型记录失败（不影响提交）：{exc}', file=sys.stderr)
+        return
+    if result['status'] == 'updated':
+        print(f'模型：{result["model"]}｜台账 {title} 第 {result["row"]} 行')
+    else:
+        print(f'模型：{result["model"]}｜台账未找到 {title}，未写（不阻断）')
+
+
 def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     """收口自动记账：向任务账本追加一行；失败不回滚提交，但返回 ``False`` 让调用方报非零。"""
     title = resolve_ledger_title(args, message)
@@ -523,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         selectors = normalize_selectors(args.paths)
         message = validate_message(args.message)
+        if args.apply:
+            record_task_model(resolve_ledger_title(args, message), selectors)
         changes = list_changes()
         chosen = select_changes(changes, selectors)
         chosen_paths = {change.path for change in chosen}

@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""从本地事件缓存提取当前任务实际模型名，写回 ``docs/ops/task_timing.csv``。
+
+数据源：``%USERPROFILE%\\.trae-cn\\hub_event_cache\\TraeCode\\<uuid>\\<task_id>.jsonl``，
+该缓存只保留最近一个任务、按任务覆盖，不能回溯，所以必须在任务收口时即时读取。
+
+隐私边界：只解析 ``model_config.data.model_name``；不读取、不输出 token 用量、
+密钥、请求体等任何其他字段。
+
+取不到（目录不存在 / 无 jsonl / 无 ``model_config`` / 字段为空）一律写 ``unknown``，
+返回码恒为 0，不阻断提交。
+
+用法::
+
+    python tools/task_timing_record.py --task-id 策略试算界面微调 --apply
+    python tools/task_timing_record.py --task-id 策略试算界面微调 --date 2026-11-30 --apply
+    python tools/task_timing_record.py --show-only
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_FILE = ROOT / 'docs' / 'ops' / 'task_timing.csv'
+DEFAULT_CACHE_ROOT = Path(os.environ.get(
+    'TRAE_HUB_EVENT_CACHE',
+    Path.home() / '.trae-cn' / 'hub_event_cache' / 'TraeCode',
+))
+UNKNOWN = 'unknown'
+
+
+def latest_cache_file(cache_root: Path) -> Path | None:
+    """返回缓存根下最近修改的 jsonl；目录不存在或无文件时返回 ``None``。"""
+    if not cache_root.is_dir():
+        return None
+    files = [path for path in cache_root.rglob('*.jsonl') if path.is_file()]
+    if not files:
+        return None
+    return max(files, key=lambda path: path.stat().st_mtime)
+
+
+def _payload(raw: object) -> dict:
+    """``data`` 可能是 dict 或 JSON 字符串；解析失败按空字典处理。"""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def extract_model_name(path: Path) -> str:
+    """取最后一条 ``model_config`` 的 ``model_name``；取不到返回 ``unknown``。"""
+    found = ''
+    try:
+        with path.open(encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict) or event.get('type') != 'model_config':
+                    continue
+                value = _payload(event.get('data')).get('model_name')
+                if isinstance(value, str) and value.strip():
+                    found = value.strip()
+    except OSError:
+        return UNKNOWN
+    return found or UNKNOWN
+
+
+def current_model(cache_root: Path = DEFAULT_CACHE_ROOT) -> tuple[str, Path | None]:
+    """读取当前模型名及其来源文件；取不到时返回 ``(unknown, None)``。"""
+    source = latest_cache_file(cache_root)
+    if source is None:
+        return UNKNOWN, None
+    return extract_model_name(source), source
+
+
+def _read(path: Path) -> tuple[list[str], list[dict]]:
+    with path.open(encoding='utf-8-sig', newline='') as handle:
+        reader = csv.DictReader(handle)
+        fields = list(reader.fieldnames or [])
+        return fields, list(reader)
+
+
+def record_model(
+    task_id: str,
+    *,
+    day: str | None = None,
+    model_name: str | None = None,
+    file: Path = DEFAULT_FILE,
+    cache_root: Path = DEFAULT_CACHE_ROOT,
+) -> dict:
+    """把模型名写进 ``task_id``（及可选 ``day``）命中的最后一行台账。
+
+    返回 ``{'status': ..., 'model': ..., 'source': ..., 'row': ...}``；
+    ``status`` 取 ``updated`` / ``not_found``。文件缺失或无命中行均不抛错。
+    """
+    model = (model_name or '').strip() or current_model(cache_root)[0]
+    if not model:
+        model = UNKNOWN
+    result = {'status': 'not_found', 'model': model, 'source': None, 'row': None}
+    if not file.is_file():
+        return result
+
+    fields, rows = _read(file)
+    if 'model_name' not in fields:
+        fields.append('model_name')
+    target = None
+    for index, row in enumerate(rows):
+        if str(row.get('task_id') or '').strip() != task_id.strip():
+            continue
+        if day and str(row.get('date') or '').strip() != day:
+            continue
+        target = index
+    if target is None:
+        return result
+
+    rows[target]['model_name'] = model
+    for row in rows:
+        row.setdefault('model_name', '')
+    with file.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(rows)
+    result.update(status='updated', row=target + 2)  # +2：表头与 1-based 行号
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='取当前任务模型名并写回任务台账（永不阻断提交）')
+    parser.add_argument('--task-id', default='', help='台账 task_id（精确匹配）')
+    parser.add_argument('--date', default='', help='限定日期 YYYY-MM-DD；缺省取该任务最后一行')
+    parser.add_argument('--file', default=str(DEFAULT_FILE))
+    parser.add_argument('--cache-root', default=str(DEFAULT_CACHE_ROOT))
+    parser.add_argument('--show-only', action='store_true', help='只读显示当前模型，不写台账')
+    args = parser.parse_args(argv)
+
+    cache_root = Path(args.cache_root)
+    if args.show_only or not args.task_id:
+        model, source = current_model(cache_root)
+        print(f'模型：{model}' + (f'（来源 {source}）' if source else '（缓存缺失）'))
+        return 0
+
+    result = record_model(
+        args.task_id,
+        day=args.date or None,
+        file=Path(args.file),
+        cache_root=cache_root,
+    )
+    if result['status'] == 'updated':
+        print(f'模型：{result["model"]}｜台账 {args.task_id} 第 {result["row"]} 行已写')
+    else:
+        print(f'模型：{result["model"]}｜台账未找到 {args.task_id}，未写（不阻断）')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

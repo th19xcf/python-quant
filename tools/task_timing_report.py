@@ -8,7 +8,8 @@
 - 周按 ISO 周（``date.isocalendar``），与 ``docs/token/ledger_daily.csv`` 的日期同一来源；
 - ``task_id`` 去掉日期后缀（``YYYY-MM-DD`` / ``YYYYMMDD``）视为同族，用于跨周比较；
 - 环比恶化 = 同族任务本周平均耗时或平均调用的涨幅，取涨幅最大的前 3；
-- 耗时 / 调用为 ``unknown`` 的行不参与均值，但计入任务数。
+- 耗时 / 调用为 ``unknown`` 的行不参与均值，但计入任务数；
+- ``model_name`` 只统计有记录的（``unknown`` 与空值不计），历史空值不回填。
 
 用法::
 
@@ -80,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     rows = load(Path(args.file))
     weeks: dict[str, dict[str, list[tuple[float | None, float | None]]]] = defaultdict(lambda: defaultdict(list))
     over: dict[str, int] = defaultdict(int)
+    model_known: dict[str, int] = defaultdict(int)
+    model_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for row in rows:
         day = str(row.get('date') or '').strip()
         if not day:
@@ -89,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
             (_num(row.get('duration_sec')), _num(row.get('tool_calls'))))
         if str(row.get('over_threshold') or 'none').strip().lower() not in ('', 'none'):
             over[wk] += 1
+        model = str(row.get('model_name') or '').strip()
+        if model and model.lower() != 'unknown':
+            model_known[wk] += 1
+            model_counts[wk][model] += 1
 
     def avg(values: list[float]) -> float | None:
         values = [v for v in values if v is not None]
@@ -149,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     for s in window:
         s['rounds_ge5'] = round_ge5[s['week']]
         s['multi_round_calls'] = round_calls.get(s['week'])
+        s['model_known'] = model_known[s['week']]
+        s['model_coverage'] = (
+            round(model_known[s['week']] / s['tasks'] * 100, 0) if s['tasks'] else None
+        )
+        s['models'] = dict(model_counts[s['week']])
 
     # precheck 覆盖率 / 超轮次派单：取数来源为台账 dispatch 行的 note 首行标记
     # 约定 `precheck:第N轮|预算B|结论X`；缺失即未覆盖，不事后估算
@@ -176,14 +188,25 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({'weekly': window, 'worsened_top3': top}, ensure_ascii=False, indent=2))
         return 0
 
-    print('周          任务数  平均耗时(s)  平均调用  超阈数  轮次≥5  多轮调用合计  覆盖率  超轮次')
+    print('周          任务数  平均耗时(s)  平均调用  超阈数  轮次≥5  多轮调用合计  覆盖率  超轮次  模型记录')
     for s in window:
         dur = '-' if s['avg_duration'] is None else f"{s['avg_duration']:.0f}"
         cal = '-' if s['avg_calls'] is None else f"{s['avg_calls']:.0f}"
         multi = '-' if s['multi_round_calls'] is None else f"{s['multi_round_calls']:.0f}"
         cov = '-' if s['precheck_coverage'] is None else f"{s['precheck_coverage']:.0f}%"
+        models = f"{s['model_known']}/{s['tasks']}"
         print(f"{s['week']:<10}  {s['tasks']:>5}  {dur:>10}  {cal:>7}  {s['over']:>5}  "
-              f"{s['rounds_ge5']:>6}  {multi:>12}  {cov:>6}  {s['over_round_dispatches']:>6}")
+              f"{s['rounds_ge5']:>6}  {multi:>12}  {cov:>6}  {s['over_round_dispatches']:>6}  "
+              f"{models:>8}")
+    print('\n模型分布（仅有记录的任务；历史空值不回填）')
+    recorded = [(s['week'], s['models']) for s in window if s['models']]
+    if not recorded:
+        print('  暂无模型记录。')
+    for wk, models in recorded:
+        detail = '、'.join(
+            f'{name}×{count}' for name, count in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+        print(f'  {wk}：{detail}')
     print('\n环比恶化 top3（本周 vs 上周，仅列涨幅为正）')
     if not top:
         print('  无同族任务可比或均未恶化。')

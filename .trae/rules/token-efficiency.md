@@ -103,14 +103,15 @@ description: token 效率规则（派单约束引用化、同主题只探一单�
 - **写回位置**：本节 R15；台账 `session_id`（同一事故应唯一）；复核时按告警时间窗聚合 session。
 
 ### R16 耗时与调用双记账（超阈触发复盘）
-- **规则（触发 / 动作）**：每个任务回报时同时给实际耗时与调用数（沿用派单固定后缀「本段调用数与耗时」，不另立格式）；长任务（日更、全量回测等）额外给阶段耗时 top3。收口时写一行进 `docs/ops/task_timing.csv`，字段 `date,task_id,duration_sec,tool_calls,budget_calls,phase_top1,phase_top1_sec,over_threshold,note,round_seq`（`round_seq` 为本单所在会话的轮次序号，未记录留空），`date` 与 `docs/token/ledger_daily.csv` 同口径；耗时统一按秒，回溯不到写 `unknown`，不估算。
-- **为什么**：R13 / R14 只记了调用数与是否记账，没有落库实际耗时与阶段占比，慢和贵只能靠感觉，缺超阈判定与复盘入口。
+- **规则（触发 / 动作）**：每个任务回报时同时给实际耗时与调用数（沿用派单固定后缀「本段调用数与耗时」，不另立格式）；长任务（日更、全量回测等）额外给阶段耗时 top3。收口时写一行进 `docs/ops/task_timing.csv`，字段 `date,task_id,duration_sec,tool_calls,budget_calls,phase_top1,phase_top1_sec,over_threshold,note,round_seq,model_name`（`round_seq` 为本单所在会话的轮次序号，未记录留空；`model_name` 为本单实际模型名，历史行留空，不估算、不回填），`date` 与 `docs/token/ledger_daily.csv` 同口径；耗时统一按秒，回溯不到写 `unknown`，不估算。
+- **模型名来源（不可回溯，必须收口即时取）**：`python tools/task_timing_record.py --task-id <台账 task_id> --apply`，读取 `%USERPROFILE%\.trae-cn\hub_event_cache\TraeCode\<uuid>\<task_id>.jsonl` 中最后一条 `model_config` 的 `model_name` 写回台账；缓存按任务覆盖，事后再取不到。只读 `model_name`，不读 token / 密钥 / 请求体。取不到、文件缺失或字段为空写 `unknown`，返回码恒为 0、不阻断提交。`finalize_commit.py --apply` 在提交清单包含该台账时自动执行同一步骤。
+- **为什么**：R13 / R14 只记了调用数与是否记账，没有落库实际耗时与阶段占比，慢和贵只能靠感觉，缺超阈判定与复盘入口；模型维度此前完全缺失，成本与质量无法按模型归因。
 - **阈值与触发**：调用数 > 预算 ×1.2，或耗时 > 同族任务（`task_id` 去掉日期后缀视为同族；样本 <5 时用全表）历史 P75，任一命中即 `over_threshold` 标 `calls_120` / `time_p75`，并触发一次复盘。
 - **复盘产物**：≤3 条优化项，每条写触发条件、动作、预期收益、验证方式，落 `docs/ops/review_<YYYY-MM>.md`。
 - **验证口径**：下次同类任务跑完必须给出改前 / 改后两个数字（耗时秒、调用数），不接受「已优化」。
-- **周期检查**：`python tools/task_timing_report.py --weeks 8`，按周列任务数、平均耗时、平均调用、超阈数与环比恶化 top3。
+- **周期检查**：`python tools/task_timing_report.py --weeks 8`，按周列任务数、平均耗时、平均调用、超阈数、环比恶化 top3、模型记录数（有记录任务 / 总数）与模型分布。
 - **违反时的识别信号（验证口径）**：回报只有「已完成」没有耗时 / 调用数；task_timing 缺行或 `date` 与日快照对不上；同一 task_id 连续两周进恶化 top3 却无对应复盘条目。
-- **写回位置**：本节 R16；`docs/ops/task_timing.csv`；`docs/ops/review_<YYYY-MM>.md`。
+- **写回位置**：本节 R16；`docs/ops/task_timing.csv`；`docs/ops/review_<YYYY-MM>.md`；`tools/task_timing_record.py`。
 
 ### R17 阶段一单一验收，交接必带下一单输入
 - **规则（触发 / 动作）**：派单或执行中出现第 2 个可独立验收的阶段（如「修根因」与「补表」、「改代码」与「重跑全量」），立即拆单，前一单收口写 `work/handoff_<任务>_<日期>.md`；中途追加的需求不并入本轮，记入 handoff 另开单。累计调用达 60 次必须停手写 handoff（与派单固定后缀一致），handoff 至少含四项：已完成且已验证的结论、当前状态与未完成项、下一单的输入（文件 / 数据 / 参数）与验收标准、已排除的死路。
