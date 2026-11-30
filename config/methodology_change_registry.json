@@ -247,6 +247,33 @@
       "registered_at": "2026-11-30",
       "status": "applied",
       "impact_note": "历史结果口径变更：所有含现金分红的回测净值、年化、回撤与换手归因都会变化；引用 2026-11-30 前含分红结果时必须注明零税前提或按新分档口径重跑。"
+    },
+    {
+      "change_id": "MC-2026-11-30-L3-ACCEPTANCE-STANDARD",
+      "category": "研究方法口径",
+      "title": "L3 单信号/单因子检验验收标准六项修订（五分位定死、ICIR 去重、16.5bp 经济门槛、阈值随 N、月频半衰期收紧、独立窗口全口径）",
+      "effective_date": "2026-11-30",
+      "effective_date_note": "登记即生效；仅适用于 2026-11-30 之后新开的 L3 试验。已冻结的 L3 预注册与已出判决不追溯。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）判据与阈值（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "summary": "L3 新试验判据改为：① 分组固定五分位等分；② ICIR 只用去重不重叠块（K≥3）计算并与 NW t 同一样本口径，ICIR 与 t 不并列作独立证据；③ 扣 16.5bp 往返后净收益 >0 且换手在预注册上限内；④ 安慰剂分位 ≥max(0.95,1−0.05/N) 或 DSR ≥0.95（n_trials=N）；⑤ 月频 IC 半衰期 ≥3 个月；⑥ 独立窗口 ≥30 适用于全部持有期。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/L3_单信号检验_20261130/verdict.md",
+        "tools/l3_single_signal_check.py",
+        ".trae/rules/research-discipline.md"
+      ],
+      "registered_at": "2026-11-30",
+      "status": "applied",
+      "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 若再进须作为全新试验并计入 N。旧预注册 10 条判据仅作历史档案，新试验以新标准为准。"
     }
   ]
 }
