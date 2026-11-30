@@ -57,6 +57,18 @@ def _day(value) -> str:
     return str(value)[:10]
 
 
+def _source_fingerprint() -> str:
+    """执行链相关源码的指纹：两次运行指纹相同才说明比对的是同一份代码。"""
+    digest = hashlib.sha256()
+    for sub in ('src/backtest', 'src/risk', 'src/data'):
+        for path in sorted((ROOT / sub).rglob('*.py')):
+            digest.update(path.relative_to(ROOT).as_posix().encode('utf-8'))
+            digest.update(b'\0')
+            digest.update(path.read_bytes())
+            digest.update(b'\0')
+    return digest.hexdigest()
+
+
 def _hash_equity(curve) -> dict:
     digest = hashlib.sha256()
     pairs = [(row[0], row[1]) for row in curve]
@@ -116,6 +128,7 @@ def run(args: argparse.Namespace) -> int:
         'spec_sha256': sha,
         'pythonhashseed': os.environ.get('PYTHONHASHSEED'),
         'code_head': records.git_head()[:7],
+        'source_sha256': _source_fingerprint(),
         'period': spec['_resolved']['period'],
         'equity_curve': _hash_equity(curve),
         'trades': _hash_trades(trades),
@@ -148,6 +161,7 @@ def compare(paths) -> int:
         print(f"{key}: {'MATCH' if same else 'MISMATCH'} "
               f"A={a[key]['sha256']} B={b[key]['sha256']} rows={a[key]['rows']}/{b[key]['rows']}")
     print(f"spec_sha256: {a['spec_sha256']} / {b['spec_sha256']}")
+    print(f"source_sha256: {a.get('source_sha256')} / {b.get('source_sha256')}")
     print(f"PYTHONHASHSEED: {a['pythonhashseed']} / {b['pythonhashseed']}")
     return 0 if ok else 1
 

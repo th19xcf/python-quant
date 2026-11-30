@@ -1,0 +1,183 @@
+{
+  "purpose": "L1 引擎可复现：同 spec 两次独立进程运行的 equity_curve / trades sha256",
+  "tool": "tools/l1_repro_check.py",
+  "hash_scheme": "equity: date|float.hex(equity) 逐行；trades: 逐笔 json.dumps(sort_keys=True,default=str)；按引擎输出顺序流式 sha256",
+  "source_sha256_note": "对 src/backtest、src/risk、src/data 下全部 .py 的相对路径与字节做 sha256；两次运行该值相同才说明比对的是同一份代码",
+  "toy": {
+    "spec": "work/l1_repro_20261130/spec_toy3.json",
+    "spec_sha256": "51547b0d794db52e58a84834142c270031f94f3660a0b94aad2f7a637957ed9a",
+    "runs": [
+      {
+        "spec": "work/l1_repro_20261130/spec_toy3.json",
+        "spec_sha256": "51547b0d794db52e58a84834142c270031f94f3660a0b94aad2f7a637957ed9a",
+        "pythonhashseed": "1",
+        "code_head": "e2f7e39",
+        "source_sha256": "090c84098b5e9a44b5af587675a3e58c34919431a6912373691496cbf68b6c4d",
+        "period": {
+          "warmup_start": "2024-11-01",
+          "start": "2025-01-02",
+          "end": "2026-01-30"
+        },
+        "equity_curve": {
+          "rows": 306,
+          "sha256": "f536d078bb917203cd6843cf858a78d745830a97fa0c59aebe3228e436e295c1",
+          "first": "2024-11-01|0x1.e848000000000p+19",
+          "last": "2026-01-30|0x1.057f21bcc8de3p+20"
+        },
+        "trades": {
+          "rows": 46,
+          "sha256": "abfe522906146cc060c895d2f3fa0bb9c23bc89077617282280ab237f36c2390"
+        },
+        "metrics": {
+          "start": "2025-01-02",
+          "end": "2026-01-30",
+          "final_equity": 1071090.11,
+          "annual": 0.065909,
+          "max_drawdown": -0.156342,
+          "trades": 46,
+          "rebalances": 13,
+          "cost_total": 2266.89
+        }
+      },
+      {
+        "spec": "work/l1_repro_20261130/spec_toy3.json",
+        "spec_sha256": "51547b0d794db52e58a84834142c270031f94f3660a0b94aad2f7a637957ed9a",
+        "pythonhashseed": "2",
+        "code_head": "793b890",
+        "source_sha256": "090c84098b5e9a44b5af587675a3e58c34919431a6912373691496cbf68b6c4d",
+        "period": {
+          "warmup_start": "2024-11-01",
+          "start": "2025-01-02",
+          "end": "2026-01-30"
+        },
+        "equity_curve": {
+          "rows": 306,
+          "sha256": "f536d078bb917203cd6843cf858a78d745830a97fa0c59aebe3228e436e295c1",
+          "first": "2024-11-01|0x1.e848000000000p+19",
+          "last": "2026-01-30|0x1.057f21bcc8de3p+20"
+        },
+        "trades": {
+          "rows": 46,
+          "sha256": "abfe522906146cc060c895d2f3fa0bb9c23bc89077617282280ab237f36c2390"
+        },
+        "metrics": {
+          "start": "2025-01-02",
+          "end": "2026-01-30",
+          "final_equity": 1071090.11,
+          "annual": 0.065909,
+          "max_drawdown": -0.156342,
+          "trades": 46,
+          "rebalances": 13,
+          "cost_total": 2266.89
+        }
+      },
+      {
+        "spec": "work/l1_repro_20261130/spec_toy3_seed_probe.json",
+        "spec_sha256": "8894ebf7beb11b0f804a28f567cf0e68bcb9c96b064ec39c98c6339f2c5d73ec",
+        "pythonhashseed": "11",
+        "code_head": "793b890",
+        "source_sha256": "090c84098b5e9a44b5af587675a3e58c34919431a6912373691496cbf68b6c4d",
+        "period": {
+          "warmup_start": "2024-11-01",
+          "start": "2025-01-02",
+          "end": "2026-01-30"
+        },
+        "equity_curve": {
+          "rows": 306,
+          "sha256": "f536d078bb917203cd6843cf858a78d745830a97fa0c59aebe3228e436e295c1",
+          "first": "2024-11-01|0x1.e848000000000p+19",
+          "last": "2026-01-30|0x1.057f21bcc8de3p+20"
+        },
+        "trades": {
+          "rows": 46,
+          "sha256": "abfe522906146cc060c895d2f3fa0bb9c23bc89077617282280ab237f36c2390"
+        },
+        "metrics": {
+          "start": "2025-01-02",
+          "end": "2026-01-30",
+          "final_equity": 1071090.11,
+          "annual": 0.065909,
+          "max_drawdown": -0.156342,
+          "trades": 46,
+          "rebalances": 13,
+          "cost_total": 2266.89
+        }
+      }
+    ],
+    "equity_curve": "MATCH",
+    "trades": "MATCH",
+    "note": "第 3 条为不同 random_seed(20261131) 的种子探针，哈希与前两条相同"
+  },
+  "v3_monthly": {
+    "spec": "examples/backtest_recipes/v3_monthly.recipe.txt",
+    "spec_sha256": "d50190e6641e2707d5cff19d4e9a615227b444cd2143bb0af5eaa9eeacae9ad5",
+    "runs": [
+      {
+        "spec": "examples/backtest_recipes/v3_monthly.recipe.txt",
+        "spec_sha256": "d50190e6641e2707d5cff19d4e9a615227b444cd2143bb0af5eaa9eeacae9ad5",
+        "pythonhashseed": "1",
+        "code_head": "793b890",
+        "source_sha256": "090c84098b5e9a44b5af587675a3e58c34919431a6912373691496cbf68b6c4d",
+        "period": {
+          "warmup_start": "2009-08-03",
+          "start": "2010-01-04",
+          "end": "2026-11-13"
+        },
+        "equity_curve": {
+          "rows": 4197,
+          "sha256": "f0fe281cb5289bb4e8964e0e27481c222d0781dc40cf16296844be5f79180b96",
+          "first": "2009-08-03|0x1.dcd6500000000p+29",
+          "last": "2026-11-13|0x1.1ed8898756d06p+32"
+        },
+        "trades": {
+          "rows": 604453,
+          "sha256": "663806b49f36b56f2c11a9b8377aacd41eac4ecc3a03c24db64da40852a96ae7"
+        },
+        "metrics": {
+          "start": "2010-01-04",
+          "end": "2026-11-13",
+          "final_equity": 4812474759.34,
+          "annual": 0.096138,
+          "max_drawdown": -0.606505,
+          "trades": 602956,
+          "rebalances": 205,
+          "cost_total": 239642929.89
+        }
+      },
+      {
+        "spec": "examples/backtest_recipes/v3_monthly.recipe.txt",
+        "spec_sha256": "d50190e6641e2707d5cff19d4e9a615227b444cd2143bb0af5eaa9eeacae9ad5",
+        "pythonhashseed": "7",
+        "code_head": "793b890",
+        "source_sha256": "090c84098b5e9a44b5af587675a3e58c34919431a6912373691496cbf68b6c4d",
+        "period": {
+          "warmup_start": "2009-08-03",
+          "start": "2010-01-04",
+          "end": "2026-11-13"
+        },
+        "equity_curve": {
+          "rows": 4197,
+          "sha256": "f0fe281cb5289bb4e8964e0e27481c222d0781dc40cf16296844be5f79180b96",
+          "first": "2009-08-03|0x1.dcd6500000000p+29",
+          "last": "2026-11-13|0x1.1ed8898756d06p+32"
+        },
+        "trades": {
+          "rows": 604453,
+          "sha256": "663806b49f36b56f2c11a9b8377aacd41eac4ecc3a03c24db64da40852a96ae7"
+        },
+        "metrics": {
+          "start": "2010-01-04",
+          "end": "2026-11-13",
+          "final_equity": 4812474759.34,
+          "annual": 0.096138,
+          "max_drawdown": -0.606505,
+          "trades": 602956,
+          "rebalances": 205,
+          "cost_total": 239642929.89
+        }
+      }
+    ],
+    "equity_curve": "MATCH",
+    "trades": "MATCH"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "spec_version": "backtest_spec/v1",
+  "name": "l1_toy3_equal_weight",
+  "description": "L1 可复现验收玩具策略：3 只非分红标的等权、月频调仓、T+1 开盘成交、现有 CostModel 口径（佣金万2.5/最低5元、历史印花税、过户费0.002%、滑点10bp）",
+  "period": {
+    "warmup_start": "2024-11-01",
+    "start": "2025-01-02",
+    "end": "2026-01-30"
+  },
+  "universe": {
+    "mode": "explicit",
+    "codes": ["601012.SH", "601727.SH", "601933.SH"]
+  },
+  "factor": null,
+  "exclusions": [],
+  "rebalance": {
+    "frequency": "monthly",
+    "first_date": "2025-01-02"
+  },
+  "portfolio": {
+    "initial_capital": 1000000,
+    "lot_size": 100,
+    "cash_buffer": 0.01,
+    "pooled_cash": true,
+    "cash_annual_rate": 0.0
+  },
+  "cost": {
+    "slippage_bps": 10,
+    "impact_coef": 0.0,
+    "commission_rate": 0.00025,
+    "min_commission": 5.0,
+    "stamp_tax_basis": "historical"
+  },
+  "experimental": false,
+  "random_seed": 20261130
+}
