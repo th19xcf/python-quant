@@ -41,9 +41,11 @@
       "id": "CSI",
       "name": "中证指数有限公司",
       "category": "index_methodology",
-      "scope": "指数管理基本规则与指数编制方案修订公告",
+      "scope": "指数管理基本规则与指数编制方案修订公告（theme=规则变更）",
+      "adapter": "csi_announcement",
+      "official_page": "https://www.csindex.com.cn/#/about/governance",
       "list_urls": [
-        "https://www.csindex.com.cn/sseportal/csiportal/gywm/gsdt/20150429_1.html#/about/governance"
+        "https://www.csindex.com.cn/csindex-home/announcement/queryAnnouncementByVo"
       ]
     }
   ],

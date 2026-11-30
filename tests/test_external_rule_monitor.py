@@ -1,10 +1,11 @@
 """D8 外部规则变更监控（DP-35）的离线回归测试。"""
 
+import json
 from datetime import datetime
 
 from tools.external_rule_monitor import (
-    LocalNetworkError, RateLimitError, dismiss_candidate, extract_items,
-    load_watch, run_probe, validate_registry, watch_path,
+    LocalNetworkError, RateLimitError, dismiss_candidate, extract_csi_items,
+    extract_items, load_watch, run_probe, validate_registry, watch_path,
 )
 
 NOW = datetime(2026, 11, 30, 12, 0, 0)
@@ -112,6 +113,42 @@ def test_extract_items_filters_nav_and_parses_date():
     assert len(items) == 1
     assert items[0]['date'] == '2026-04-24'
     assert items[0]['url'] == 'https://example.com/rules/a.html'
+
+
+def test_extract_csi_items_keeps_rule_changes_only():
+    payload = json.dumps({'data': [
+        {'id': 3006250, 'title': '关于修订中证全指指数等2条指数编制方案的公告',
+         'theme': '规则变更', 'publishDate': '2026-09-24'},
+        {'id': 3006333, 'title': '中证指数公司公布沪深300等指数样本定期调整方案',
+         'theme': '指数调样', 'publishDate': '2026-11-27'},
+    ]}, ensure_ascii=False)
+    items = extract_csi_items(payload)
+    assert len(items) == 1
+    assert items[0]['date'] == '2026-09-24'
+    assert items[0]['url'] == (
+        'https://www.csindex.com.cn/#/about/newsDetail?id=3006250')
+
+
+def test_csi_adapter_builds_baseline(tmp_path):
+    sources = [
+        _source('SSE', 'trading_rule'),
+        _source('SZSE', 'trading_rule'),
+        _source('BSE', 'trading_rule'),
+        {'id': 'CSI', 'name': 'CSI', 'category': 'index_methodology',
+         'scope': '测试', 'adapter': 'csi_announcement',
+         'list_urls': ['https://example.com/csi-api']},
+    ]
+    payload = json.dumps({'data': [
+        {'id': 3006250, 'title': '关于修订中证全指指数等2条指数编制方案的公告',
+         'theme': '规则变更', 'publishDate': '2026-09-24'},
+    ]}, ensure_ascii=False)
+    result = run_probe(
+        tmp_path, _registry(sources=sources), fetch=lambda _url: payload,
+        throttle=0, sleep=lambda _seconds: None, now=NOW,
+        only_sources={'CSI'})
+    assert result['baselined'] == ['CSI']
+    assert result['candidates_open'] == 0
+    assert 'CSI' in load_watch(tmp_path)['sources']
 
 
 def test_first_probe_builds_baseline_without_candidate(tmp_path):

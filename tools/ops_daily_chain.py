@@ -8,7 +8,7 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - 周六：只跑周批次（每周数据补充）；
 - 周日：无基础步骤；
 - 每月 1 日：追加分红全量刷新与前向月度回填；
-- 周一：追加 token 效率复核。
+- 周一：追加 token 效率复核与 D8 外部规则探测（周频）。
 
 命令一律复用现有脚本，不新增业务实现
 ----------------------------------
@@ -21,7 +21,8 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - 拐点纸面：``work/纸面验证_2日_2026-11-22/settle.py`` + ``scan.py --append``；
 - 月 1 日：``tools/refresh_dividend_monthly.py --apply``、
   ``tools/oos_forward_monthly.py --mode auto``；
-- 周一：``tools/dispatch_cost_report.py --days 7 --min-calls 30``。
+- 周一：``tools/dispatch_cost_report.py --days 7 --min-calls 30``；
+  ``tools/external_rule_monitor.py --check --strict`` + ``--probe --strict``。
 
 失败策略
 --------
@@ -137,6 +138,9 @@ def _monday_steps() -> tuple[Step, ...]:
         Step('token', 'token 效率复核',
              ((PY, 'tools/dispatch_cost_report.py', '--days', '7',
                '--min-calls', '30'),)),
+        Step('external_rule', 'D8 外部规则变更探测（周频）',
+             ((PY, 'tools/external_rule_monitor.py', '--check', '--strict'),
+              (PY, 'tools/external_rule_monitor.py', '--probe', '--strict'))),
     )
 
 
@@ -159,7 +163,7 @@ def build_plan(day: date) -> Plan:
         gates.append('每月 1 日：追加分红全量刷新与前向月度回填')
         steps.extend(_monthly_steps())
     if weekday == 0:
-        gates.append('周一：追加 token 效率复核')
+        gates.append('周一：追加 token 效率复核与 D8 外部规则探测')
         steps.extend(_monday_steps())
     return Plan(day=day, gates=tuple(gates), steps=tuple(steps))
 

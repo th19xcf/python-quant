@@ -235,7 +235,9 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | SSE | 上海证券交易所 | `https://www.sse.com.cn/lawandrules/sselawsrules2025/latest/` | 交易规则及其修订通知 |
 | SZSE | 深圳证券交易所 | `https://www.szse.cn/lawrules/rule/allrules/bussiness/index.html` | 交易规则及其修订通知 |
 | BSE | 北京证券交易所 | `https://www.bse.cn/risk_warn/rules.html`；`https://www.bse.cn/business/jygl_list.html` | 交易规则、交易管理类规则 |
-| CSI | 中证指数有限公司 | `https://www.csindex.com.cn/sseportal/csiportal/gywm/gsdt/20150429_1.html#/about/governance` | 指数管理基本规则、编制方案修订公告 |
+| CSI | 中证指数有限公司 | 规则页 `https://www.csindex.com.cn/#/about/governance`；公告 API `https://www.csindex.com.cn/csindex-home/announcement/queryAnnouncementByVo`（`theme=规则变更`） | 指数管理基本规则、编制方案修订公告 |
+
+CSI 规则页是 SPA，探针走其公告 API（`adapter=csi_announcement`），只保留 `theme=规则变更` 或标题含「编制方案 / 指数管理基本规则 / 样本调整规则 / 计算规则 / 指数编制」的条目。
 
 **登记字段（必填项由 `--check --strict` 机检）**
 

@@ -34,6 +34,7 @@ class FakeRunner:
             ('refresh_dividend_monthly.py', 'dividend'),
             ('oos_forward_monthly.py', 'oos'),
             ('dispatch_cost_report.py', 'token'),
+            ('external_rule_monitor.py', 'external_rule'),
         ):
             if name in joined:
                 return key
@@ -74,10 +75,14 @@ def test_plan_month_first_appends_monthly_steps():
     assert any(gate.startswith('每月 1 日') for gate in plan.gates)
 
 
-def test_plan_monday_appends_token_review():
+def test_plan_monday_appends_token_review_and_external_rule():
     plan = oc.build_plan(date(2026, 11, 30))  # 周一
-    assert _keys(plan) == ['daily', 'gate', 'drift', 'backup', 'paper', 'token']
+    assert _keys(plan) == [
+        'daily', 'gate', 'drift', 'backup', 'paper', 'token', 'external_rule']
     assert any(gate.startswith('周一') for gate in plan.gates)
+    external = plan.steps[-1]
+    assert len(external.commands) == 2
+    assert '--probe' in external.commands[1] and '--strict' in external.commands[1]
 
 
 def test_critical_failure_skips_dependents_and_marks_red(tmp_path):

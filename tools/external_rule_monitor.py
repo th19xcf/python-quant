@@ -34,7 +34,7 @@ import json
 import re
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -61,6 +61,15 @@ DP_RE = re.compile(r'^DP-\d{2}$')
 THROTTLE = 2.0
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
+
+#: 中证指数公告列表 API（仓库内 rebuild_index_constituents.py 已在用）
+CSI_ANN_URL = 'https://www.csindex.com.cn/csindex-home/announcement/queryAnnouncementByVo'
+CSI_DETAIL_URL = 'https://www.csindex.com.cn/#/about/newsDetail?id={id}'
+CSI_LOOKBACK_DAYS = 400
+CSI_THEMES = {'规则变更'}
+CSI_TITLE_HINTS = ('编制方案', '指数管理基本规则', '样本调整规则', '计算规则',
+                   '指数编制')
+ADAPTERS = {'html', 'csi_announcement'}
 
 _RATE_LIMIT_HINTS = ('ratelimit', 'rate limit', '限流', 'too many', '429', '请求过多')
 _SOURCE_REFUSAL_HINTS = ('remotedisconnected', 'remote end closed',
@@ -215,6 +224,10 @@ def validate_registry(registry: dict[str, Any], *, table_keys: set[str],
                 if not _url_ok(url):
                     issues.append(_issue('error', 'source_url',
                                          f'源 {sid} 的 URL 非法: {url!r}'))
+        adapter = source.get('adapter', 'html')
+        if adapter not in ADAPTERS:
+            issues.append(_issue('error', 'source_adapter',
+                                 f'源 {sid}.adapter 必须是 {sorted(ADAPTERS)}'))
 
     for sid, category in REQUIRED_SOURCES.items():
         if sid not in source_ids:
@@ -408,6 +421,50 @@ def _build_fetcher(timeout: float) -> Callable[[str], str]:
     return fetch
 
 
+def _build_csi_fetcher(timeout: float) -> Callable[[str], str]:
+    """中证指数公告 API：一次 POST 取近 400 天公告，返回 JSON 文本。"""
+    import requests
+
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': USER_AGENT,
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/json;charset=UTF-8',
+        'Referer': 'https://www.csindex.com.cn/',
+        'Origin': 'https://www.csindex.com.cn',
+    })
+
+    def fetch(url: str) -> str:
+        today = date.today()
+        payload = {
+            'lang': 'cn', 'searchInput': '',
+            'startDate': (today - timedelta(days=CSI_LOOKBACK_DAYS)).isoformat(),
+            'endDate': today.isoformat(),
+            'page': {'key': '', 'order': None, 'page': 1, 'rows': 500,
+                     'sortBy': ''},
+            'classList': [], 'indexList': [], 'relatedTopics': [], 'typeList': [],
+        }
+        try:
+            response = session.post(url, json=payload, timeout=timeout)
+        except requests.RequestException as exc:
+            message = f'{type(exc).__name__}: {exc}'
+            raise _classified_error(message) from exc
+        if response.status_code in (403, 418, 429):
+            raise RateLimitError(f'HTTP {response.status_code}: {url}')
+        if response.status_code >= 400:
+            raise SourceRefusalError(f'HTTP {response.status_code}: {url}')
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProbeError(f'JSON 解析失败: {exc}') from exc
+        rows = data.get('data') if isinstance(data, dict) else None
+        if not rows:
+            raise SourceEmptyError(f'EMPTY（公告 API 返回空）: {url}')
+        return json.dumps(data, ensure_ascii=False)
+
+    return fetch
+
+
 def _visible_text(fragment: str) -> str:
     text = _SCRIPT_RE.sub(' ', fragment)
     text = _TAG_RE.sub(' ', text)
@@ -443,6 +500,37 @@ def extract_items(page_html: str, base_url: str) -> list[dict[str, Any]]:
         day = _first_date(title) or _first_date(_visible_text(window))
         if url not in items:
             items[url] = {'url': url, 'title': title, 'date': day}
+    return list(items.values())
+
+
+def extract_csi_items(payload: str) -> list[dict[str, Any]]:
+    """从中证公告 API JSON 取「规则变更 / 编制方案」条目，其余主题忽略。"""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return []
+    rows = data.get('data') if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    items: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get('title') or '').strip()
+        theme = str(row.get('theme') or '').strip()
+        if not title:
+            continue
+        if theme not in CSI_THEMES and not any(hint in title
+                                              for hint in CSI_TITLE_HINTS):
+            continue
+        aid = row.get('id')
+        if aid in (None, ''):
+            continue
+        url = CSI_DETAIL_URL.format(id=aid)
+        day = str(row.get('publishDate') or '')[:10]
+        if day and _parse_date(day) is None:
+            day = ''
+        items[url] = {'url': url, 'title': title, 'date': day or None}
     return list(items.values())
 
 
@@ -530,7 +618,17 @@ def run_probe(store_root: Path | str, registry: dict[str, Any], *,
     watch = load_watch(root)
     watch.setdefault('sources', {})
     watch.setdefault('candidates', [])
-    fetcher = fetch or _build_fetcher(timeout)
+    fetchers: dict[str, Callable[[str], str]] = {}
+
+    def fetcher_for(adapter: str) -> Callable[[str], str]:
+        if fetch is not None:
+            return fetch
+        if adapter not in fetchers:
+            fetchers[adapter] = (_build_csi_fetcher(timeout)
+                                 if adapter == 'csi_announcement'
+                                 else _build_fetcher(timeout))
+        return fetchers[adapter]
+
     changes = registry.get('changes') or []
     registered_sources = registry.get('sources') or []
     sources = [s for s in registered_sources
@@ -550,6 +648,8 @@ def run_probe(store_root: Path | str, registry: dict[str, Any], *,
 
     for source in sources:
         sid = source['id']
+        adapter = source.get('adapter', 'html')
+        source_fetch = fetcher_for(adapter)
         entry = watch['sources'].setdefault(sid, {})
         entry.setdefault('pages', {})
         status = 'ok'
@@ -561,7 +661,7 @@ def run_probe(store_root: Path | str, registry: dict[str, Any], *,
                 status = 'partial' if urls_ok else 'failed'
                 break
             try:
-                page = fetcher(url)
+                page = source_fetch(url)
             except RateLimitError as exc:
                 result['rate_limited'] = result['stopped'] = True
                 stop_reason = 'rate_limited_stop'
@@ -585,7 +685,8 @@ def run_probe(store_root: Path | str, registry: dict[str, Any], *,
                 sleep(throttle)
                 continue
 
-            items = extract_items(page, url)
+            items = (extract_csi_items(page) if adapter == 'csi_announcement'
+                     else extract_items(page, url))
             if not items:
                 status = 'partial' if urls_ok else 'failed'
                 urls_failed += 1
