@@ -369,9 +369,45 @@
         "tests/test_l3_lineage_check.py"
       ],
       "registered_at": "2026-12-01",
-      "status": "applied",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-EXEC-FREEZE-B1B3C1C3M1M3",
       "supersedes": [
         "MC-2026-12-01-L3-PLAN-A-PATCH-ABCDE"
+      ],
+      "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N，PB 若再进须作为全新试验并使用新 lineage_id。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-EXEC-FREEZE-B1B3C1C3M1M3",
+      "category": "研究方法口径",
+      "title": "L3 执行版冻结：B1–B3/C1–C3/M1–M3（DSR n_trials=N_family + p_empirical、六步按 judge_seq 分流、h≤⌊T/30⌋、ts_long_flat、turnover ½Σ|w_drift−w_target|、data_end/unfreeze、lineage 校验收紧）",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效，改完即冻结为执行版；仅适用于 2026-12-01 之后新开的 L3 试验。旧条目生效日期不回改，已冻结预注册与已出判决不追溯。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）DSR、出口状态机、名义组合、成本换手与 lineage 机械校验（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "docs/代码地图.md"
+      ],
+      "summary": "B1：n_trials 只用 N_family，M_batch 只进经验 max-statistic 零分布；§5 第 3 步改为 DSR≥0.85 且 p_empirical≤0.05 才通过，只满足其一不通过；n_trials=1 禁令仅针对 1，不适用于 N_family。B2：K<30 且 judge_seq=1 且重判未用→挂起，K<30 且（judge_seq=2 或重判已用）→淘汰；unfreeze 固定为样本延长至 K≥30 / judge_seq=2；h 为信号定义属性、先验写入 spec_hash、须 h≤⌊T/30⌋，不满足不开 L3 或直接淘汰（样本不足），多 h 视为多 trial 全计入 N。B3：nominal_portfolio type∈{cs_top_decile_long, ts_long_flat} 入 hash；新增 ts_long_flat（信号 1 全额持有 PIT 全收益或 ETF 写死一个，信号 0 空仓收益 0 不用货币/国债 ETF，换手仅 0↔1，h 为最短持有期期内不交易，另报空仓计无风险收益敏感性）；L3-b 的 DSR 输入为 ts_long_flat 净超额序列，T 为有效持有月数。C1：分组数 spec 写死 10，截面<300 只的期不参与 D5，只报参与期数与覆盖占比，删除动态降 5 组。C2：第三段终点为 2021-01-01~数据截止日，data_end 入 verdict 首行、不进 spec_hash。C3：turnover=½Σ|w_drift−w_target|，成本=turnover×单边费率，16.5bp 往返=8.25bp 单边，25bp 为往返口径仅敏感性。M1：--preregister 对任何已存在 lineage（通过/淘汰/挂起）一律拒绝；配额放行只用于 --verdict --judge-seq 2，且要求当前为挂起。M2：本条目 ID 加后缀区分，旧条目置 superseded 并填 superseded_by，历史生效日期不回改。M3：verdict 首行增加 data_end 与结构化 unfreeze，judge_seq=2 时 --check 比对 unfreeze 与 judge_seq=1 字符串相等；lineage_id 12 位碰撞迁 16 位并全量重算，迁移日期入 registry。§1 新增治理条款：预期通过率低，任一 12 个月通过数为 0 属正常，不得因通过率/淘汰数量/信号重要性调阈值；调阈值等同新方法，走 registry 且只对新试验生效。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/L3_单信号检验_20261130/verdict.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "applied",
+      "supersedes": [
+        "MC-2026-12-01-L3-SINGLE-DSR-LINEAGE-CHECK"
       ],
       "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N，PB 若再进须作为全新试验并使用新 lineage_id。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
     }
