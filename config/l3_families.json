@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "description": "L3 试验族台账（append-only）。任何预注册、失败、放弃的试验都必须留痕；n_trials=N_family 以本表条数为准。",
-  "trials": []
+  "description": "L3 试验族台账（append-only 事件流）。工具 --preregister 追加 preregister 事件，--verdict 追加 verdict 事件；不手工改写历史。n_trials 以事件顺序为准，重判计入 N。",
+  "events": []
 }

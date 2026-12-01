@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""L3 lineage 机械校验（只读）。
+"""L3 lineage 机械校验与族表登记。
 
 首行 schema::
 
@@ -9,16 +9,22 @@
 
 第二行固定为 evidence JSON::
 
-    evidence: {"K":int,"T_eff":int,"p_empirical":float,"M_batch":int,
+    evidence: {"K":int,"T_eff":int,"h":int,"K_seg":[int,int,int],"B":int,
+               "batch_key":str,"p_empirical":float,"M_batch":int,
                "veto":"none|V1|V2|V3|uncomputable","diag_missing":int,"nw_lag":int}
 
-规则：
-- 同一 ``lineage_id`` 的 verdict 上限 2 条，``judge_seq`` 仅 1/2 且不得重复；
-- ``judge_seq=2`` 必须跟在 ``judge_seq=1 suspend`` 之后，``unfreeze`` 与 1 相等，
-  且 evidence 的 ``data_end`` 严格更大或 ``K`` 严格增加；
-- ``--preregister`` 要求 canonical hash 重算一致，对任何已存在 lineage 一律拒绝；
-- 重判配额只由 ``--verdict --judge-seq 2`` 放行，且要求当前为挂起、配额未用尽；
-- 族表 ``config/l3_families.json`` 校验 ``n_trials``；``n_trials`` 必须等于该 family 的试验条数。
+口径：
+- ``T_eff`` 是参与 DSR 的有效样本长度，单位与 ``h`` 相同；``K = floor(T_eff / h)``
+  为不重叠窗口数，DSR 每个窗口一个观测。``K_seg`` 是三段各自的窗口数，和为 ``K``。
+- ``pass`` 要求 ``K>=30``、三段 ``K_seg>=30``、``B>=500``、``p<=0.05``、
+  ``DSR>=0.85``、``veto=none``、``diag_missing=0``，且 ``accepted_signals.json`` 非空。
+- ``--preregister`` 校验五自由度/nominal/零分布/出口规则/batch_key，重算 canonical hash，
+  并把预注册事件追加写入族表；族表 append-only，不允许人工改写历史事件。
+- ``--verdict`` 追加判决事件，``n_trials`` 必须等于族表按事件顺序算出的 N；
+  重判（judge_seq=2）计入 N，因此其 ``n_trials`` 比首判大 1。
+
+扫描范围：默认 ``docs/evidence/**/verdict.md``；历史非 schema 文件见 ``LEGACY_VERDICTS``
+显式白名单，其余首行不合 schema 或读不到一律报错。
 
 调用时机：写预注册前 ``--preregister``；追加 verdict 前 ``--verdict --judge-seq`` 与 ``--check``；
 每日兜底由 ``tools/ops_daily_chain.py`` 的 ``l3_lineage`` 步骤执行 ``--check``。
@@ -41,8 +47,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DIR = ROOT / 'docs' / 'evidence'
 DEFAULT_FAMILIES = ROOT / 'config' / 'l3_families.json'
 DEFAULT_ACCEPTED = ROOT / 'config' / 'accepted_signals.json'
-HISTORICAL_WHITELIST = (ROOT / 'docs' / 'evidence' /
-                        'L3_单信号检验_20261130' / 'verdict.md').resolve()
+LEGACY_VERDICTS = tuple(
+    (ROOT / 'docs' / 'evidence' / relative).resolve()
+    for relative in (
+        'L3_单信号检验_20261130/verdict.md',
+        'engine_repro_20261130/verdict.md',
+        'l2_benchmark_20261130/verdict.md',
+        'PB60分位_2026-11-30/verdict.md',
+    )
+)
 MAX_PER_LINEAGE = 2
 SCHEMA_PREFIX = 'lineage_id='
 EVIDENCE_PREFIX = 'evidence:'
@@ -59,11 +72,31 @@ _PATTERN = re.compile(
     rf'\s+data_end=(?P<data_end>\d{{4}}-\d{{2}}-\d{{2}})'
     rf'\s+unfreeze=(?P<unfreeze>none|extend_K30_judge2|extend_data)\s*$'
 )
-EVIDENCE_KEYS = {'K', 'T_eff', 'p_empirical', 'M_batch', 'veto',
-                 'diag_missing', 'nw_lag'}
+EVIDENCE_KEYS = {'K', 'T_eff', 'h', 'K_seg', 'B', 'batch_key',
+                 'p_empirical', 'M_batch', 'veto', 'diag_missing', 'nw_lag'}
 VETOES = {'none', 'V1', 'V2', 'V3', 'uncomputable'}
-TRIAL_STATUSES = {'preregistered', 'running', 'passed', 'eliminated',
-                  'suspended', 'failed', 'abandoned'}
+FAMILY_EVENTS = {'preregister', 'verdict'}
+NEW_DATA_UNFREEZES = {'extend_K30_judge2', 'extend_data'}
+NW_LAG_RULE = 'floor(4*(T_eff/100)^(2/9))'
+SEGMENT_SPLITS = [
+    '2010-01-01~2015-12-31',
+    '2016-01-01~2020-12-31',
+    '2021-01-01~data_end',
+]
+EXIT_RULES = {
+    'pass_dsr': 0.85,
+    'eliminate_dsr': 0.80,
+    'p_empirical_max': 0.05,
+    'l6_dsr': 0.95,
+    'rejudge_limit': 1,
+}
+SPEC_REQUIRED = {
+    'hold_period_h', 'ic_definition', 'stock_universe', 'nw_lag_rule',
+    'n_groups', 'segment_splits', 'nominal_portfolio', 'null_distribution',
+    'exit_rules',
+}
+TOP_LEVEL_REQUIRED = {'family_id', 'spec', 'spec_hash', 'batch_key'}
+HASH_EXCLUDED = {'M_batch', 'N_family', 'data_end'}
 
 
 @dataclass(frozen=True)
@@ -81,7 +114,7 @@ class Verdict:
     evidence: dict
 
 
-def _parse_evidence(line: str, path: Path) -> dict:
+def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
     if not line.startswith(EVIDENCE_PREFIX):
         raise ValueError(f'{path}: 第二行必须是 evidence JSON')
     try:
@@ -90,36 +123,47 @@ def _parse_evidence(line: str, path: Path) -> dict:
         raise ValueError(f'{path}: evidence JSON 非法：{exc}') from exc
     if not isinstance(payload, dict) or set(payload) != EVIDENCE_KEYS:
         raise ValueError(f'{path}: evidence 字段必须恰为 {sorted(EVIDENCE_KEYS)}')
-    for key in ('K', 'T_eff', 'M_batch', 'diag_missing', 'nw_lag'):
+    for key in ('K', 'T_eff', 'h', 'B', 'M_batch', 'diag_missing', 'nw_lag'):
         if not isinstance(payload[key], int) or isinstance(payload[key], bool):
             raise TypeError(f'{path}: evidence.{key} 必须是整数')
+    segments = payload['K_seg']
+    if (not isinstance(segments, list) or len(segments) != 3
+            or any(not isinstance(item, int) or isinstance(item, bool)
+                   or item < 0 for item in segments)):
+        raise ValueError(f'{path}: evidence.K_seg 必须是三个非负整数')
+    if not isinstance(payload['batch_key'], str) or not payload['batch_key']:
+        raise ValueError(f'{path}: evidence.batch_key 必须是非空字符串')
     if not isinstance(payload['p_empirical'], (int, float)):
         raise TypeError(f'{path}: evidence.p_empirical 必须是数值')
     if payload['veto'] not in VETOES:
         raise ValueError(f'{path}: evidence.veto 非法')
     if not 0.0 <= float(payload['p_empirical']) <= 1.0:
         raise ValueError(f'{path}: evidence.p_empirical 必须在 [0,1]')
-    if payload['K'] < 0 or payload['T_eff'] < 0 or payload['M_batch'] < 1:
-        raise ValueError(f'{path}: evidence 计数非法')
+    if payload['h'] < 1 or payload['T_eff'] < 0 or payload['K'] < 0:
+        raise ValueError(f'{path}: evidence.h/T_eff/K 非法')
+    if payload['B'] < 500:
+        raise ValueError(f'{path}: evidence.B 必须 >=500')
+    if payload['M_batch'] < 1:
+        raise ValueError(f'{path}: evidence.M_batch 必须 >=1')
+    if payload['K'] != payload['T_eff'] // payload['h']:
+        raise ValueError(f'{path}: K 必须等于 floor(T_eff/h)')
+    if sum(segments) != payload['K']:
+        raise ValueError(f'{path}: K_seg 之和必须等于 K')
     return payload
 
 
-def parse_verdict(path: Path, *, strict: bool = True) -> Verdict | None:
+def parse_verdict(path: Path) -> Verdict | None:
     """解析 verdict 首行与 evidence 行；历史白名单返回 None。"""
-    if path.resolve() == HISTORICAL_WHITELIST and strict:
+    if path.resolve() in LEGACY_VERDICTS:
         return None
     try:
         with path.open(encoding='utf-8') as handle:
             first = handle.readline().strip().lstrip('\ufeff')
             second = handle.readline().strip()
     except OSError as exc:
-        if strict:
-            raise ValueError(f'{path}: 读取失败：{exc}') from exc
-        return None
+        raise ValueError(f'{path}: 读取失败：{exc}') from exc
     if not first.startswith(SCHEMA_PREFIX):
-        if strict:
-            raise ValueError(f'{path}: 首行不是 lineage schema：{first!r}')
-        return None
+        raise ValueError(f'{path}: 首行不是 lineage schema：{first!r}')
     match = _PATTERN.match(first)
     if match is None:
         raise ValueError(f'{path}: 首行 schema 不合法：{first!r}')
@@ -148,19 +192,16 @@ def parse_verdict(path: Path, *, strict: bool = True) -> Verdict | None:
     )
 
 
-def _iter_paths(root: Path, explicit: bool) -> list[Path]:
-    if explicit:
-        return sorted(root.rglob('verdict.md'))
-    return sorted(root.glob('L3_*/verdict.md'))
+def _iter_paths(root: Path) -> list[Path]:
+    return sorted(root.rglob('verdict.md'))
 
 
-def load_verdicts(root: Path = DEFAULT_DIR, *,
-                  explicit: bool = False) -> tuple[list[Verdict], list[str]]:
+def load_verdicts(root: Path = DEFAULT_DIR) -> tuple[list[Verdict], list[str]]:
     records: list[Verdict] = []
     errors: list[str] = []
-    for path in _iter_paths(root, explicit):
+    for path in _iter_paths(root):
         try:
-            record = parse_verdict(path, strict=True)
+            record = parse_verdict(path)
         except ValueError as exc:
             errors.append(str(exc))
             continue
@@ -171,46 +212,153 @@ def load_verdicts(root: Path = DEFAULT_DIR, *,
 
 def load_families(path: Path = DEFAULT_FAMILIES) -> list[dict]:
     payload = json.loads(path.read_text(encoding='utf-8'))
-    trials = payload.get('trials')
-    if not isinstance(trials, list):
-        raise TypeError(f'{path}: trials 必须是数组')
-    for row in trials:
-        required = {'family_id', 'lineage_id', 'n_seq', 'spec_hash',
-                    'prereg_at', 'status'}
+    events = payload.get('events')
+    if not isinstance(events, list):
+        raise TypeError(f'{path}: events 必须是数组')
+    required = {'event', 'family_id', 'lineage_id', 'n_seq', 'spec_hash',
+                'batch_key', 'at'}
+    for row in events:
         if not isinstance(row, dict) or not required.issubset(row):
-            raise ValueError(f'{path}: 族表行缺字段 {sorted(required)}')
-        if row['status'] not in TRIAL_STATUSES:
-            raise ValueError(f'{path}: 族表 status 非法：{row["status"]}')
+            raise ValueError(f'{path}: 族表事件缺字段 {sorted(required)}')
+        if row['event'] not in FAMILY_EVENTS:
+            raise ValueError(f'{path}: 族表 event 非法：{row["event"]}')
         if not isinstance(row['n_seq'], int) or row['n_seq'] < 1:
             raise ValueError(f'{path}: 族表 n_seq 必须 >=1')
-    return trials
+        if not isinstance(row['batch_key'], str) or not row['batch_key']:
+            raise ValueError(f'{path}: 族表 batch_key 必须非空')
+        if row['event'] == 'verdict':
+            if row.get('judge_seq') not in (1, 2):
+                raise ValueError(f'{path}: verdict 事件 judge_seq 非法')
+            if row.get('verdict') not in ('pass', 'eliminate', 'suspend'):
+                raise ValueError(f'{path}: verdict 事件 verdict 非法')
+            if not isinstance(row.get('n_trials'), int) or row['n_trials'] < 1:
+                raise ValueError(f'{path}: verdict 事件 n_trials 必须 >=1')
+    return events
 
 
-def validate_accepted(path: Path = DEFAULT_ACCEPTED) -> list[str]:
+def load_accepted(path: Path = DEFAULT_ACCEPTED) -> tuple[list[dict], list[str]]:
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError) as exc:
-        return [f'{path}: 已接受信号清单不可读：{exc}']
+        return [], [f'{path}: 已接受信号清单不可读：{exc}']
     signals = payload.get('signals')
     if not isinstance(signals, list):
-        return [f'{path}: signals 必须是数组']
+        return [], [f'{path}: signals 必须是数组']
     required = {'lineage_id', 'name', 'signal_definition',
                 'holdings_series_path', 'ic_series_path', 'accepted_date'}
     errors = []
     for index, item in enumerate(signals):
         if not isinstance(item, dict) or not required.issubset(item):
             errors.append(f'{path}: signals[{index}] 缺字段 {sorted(required)}')
-    return errors
+    return signals, errors
 
 
 def _lineage_items(lineage_id: str, records: list[Verdict]) -> list[Verdict]:
     return [record for record in records if record.lineage_id == lineage_id]
 
 
+def _prereg_events(lineage_id: str, events: list[dict]) -> list[dict]:
+    return [row for row in events
+            if row['event'] == 'preregister' and row['lineage_id'] == lineage_id]
+
+
+def _verdict_events(lineage_id: str, events: list[dict],
+                    judge_seq: int | None = None) -> list[dict]:
+    rows = [row for row in events
+            if row['event'] == 'verdict' and row['lineage_id'] == lineage_id]
+    if judge_seq is not None:
+        rows = [row for row in rows if row['judge_seq'] == judge_seq]
+    return rows
+
+
+def _max_n_seq(events: list[dict]) -> int:
+    return max((row['n_seq'] for row in events), default=0)
+
+
+def _short_segment(evidence: dict) -> bool:
+    return any(item < 30 for item in evidence['K_seg'])
+
+
+def _validate_pass(record: Verdict, accepted_signals: list[dict],
+                   errors: list[str]) -> None:
+    evidence = record.evidence
+    if (record.dsr < 0.85 or evidence['p_empirical'] > 0.05
+            or evidence['veto'] != 'none' or evidence['diag_missing'] != 0):
+        errors.append(f'{record.lineage_id}: pass 不满足 DSR>=0.85 / p<=0.05 / '
+                      f'veto=none / diag_missing=0')
+    if evidence['K'] < 30:
+        errors.append(f'{record.lineage_id}: pass 要求 K>=30，实际 K={evidence["K"]}')
+    if _short_segment(evidence):
+        errors.append(f'{record.lineage_id}: pass 要求三段 K_seg 均 >=30，'
+                      f'实际 {evidence["K_seg"]}')
+    if not accepted_signals:
+        errors.append(f'{record.lineage_id}: accepted_signals.json 为空，'
+                      'V3 不可执行，pass 被阻断')
+
+
+def _validate_eliminate(record: Verdict, errors: list[str]) -> None:
+    evidence = record.evidence
+    executable = evidence['K'] >= 30 and not _short_segment(evidence)
+    if not executable or evidence['veto'] != 'none':
+        return
+    if record.dsr >= 0.85 and evidence['p_empirical'] <= 0.05:
+        errors.append(f'{record.lineage_id}: eliminate 与 DSR/p 证据矛盾')
+    elif record.judge_seq == 1 and (
+            0.80 <= record.dsr < 0.85 or record.dsr >= 0.85):
+        errors.append(f'{record.lineage_id}: judge_seq=1 在该区间应挂起而非淘汰')
+
+
+def _validate_suspend(record: Verdict, errors: list[str]) -> None:
+    evidence = record.evidence
+    if record.unfreeze == 'none':
+        errors.append(f'{record.lineage_id}: suspend 必须写非 none 的 unfreeze')
+    if record.judge_seq == 2:
+        errors.append(f'{record.lineage_id}: judge_seq=2 不得再判 suspend')
+    short = evidence['K'] < 30 or _short_segment(evidence)
+    if short and record.unfreeze != 'extend_K30_judge2':
+        errors.append(f'{record.lineage_id}: K/K_seg<30 的挂起必须 extend_K30_judge2')
+    if not short and record.unfreeze == 'extend_K30_judge2':
+        errors.append(f'{record.lineage_id}: extend_K30_judge2 但 K>=30 且 K_seg>=30')
+    if not short and evidence['veto'] == 'none' and record.dsr < 0.80:
+        errors.append(f'{record.lineage_id}: DSR<0.80 应淘汰而非挂起')
+
+
+def _validate_ledger(record: Verdict, events: list[dict],
+                     errors: list[str]) -> None:
+    preregs = _prereg_events(record.lineage_id, events)
+    if not preregs:
+        errors.append(f'{record.lineage_id}: family {record.family_id} 未在族表登记')
+        return
+    prereg = preregs[0]
+    if prereg['family_id'] != record.family_id:
+        errors.append(f'{record.lineage_id}: 族表 family 与 verdict 不一致')
+    verdict_rows = _verdict_events(record.lineage_id, events, record.judge_seq)
+    if not verdict_rows:
+        errors.append(f'{record.lineage_id}: 族表缺 judge_seq={record.judge_seq} 判决事件')
+    else:
+        expected = verdict_rows[-1]['n_trials']
+        if record.n_trials != expected:
+            errors.append(f'{record.lineage_id}: n_trials={record.n_trials} '
+                          f'!= 族表判决事件 {expected}')
+    if record.evidence['batch_key'] != prereg['batch_key']:
+        errors.append(f'{record.lineage_id}: evidence.batch_key 与族表不一致')
+    batch_key = prereg['batch_key']
+    batch_count = sum(1 for row in events
+                      if row['event'] == 'preregister'
+                      and row['batch_key'] == batch_key)
+    if record.evidence['M_batch'] != batch_count:
+        errors.append(f'{record.lineage_id}: M_batch={record.evidence["M_batch"]} '
+                      f'!= batch {batch_key} 的预注册数 {batch_count}')
+
+
 def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C901
-             families: list[dict] | None = None) -> list[str]:
+             events: list[dict] | None = None,
+             accepted_signals: list[dict] | None = None,
+             accepted_errors: list[str] | None = None) -> list[str]:
     errors = list(errors or [])
-    families = families or []
+    events = events or []
+    accepted_signals = accepted_signals or []
+    errors.extend(accepted_errors or [])
     grouped: dict[str, list[Verdict]] = defaultdict(list)
     for record in records:
         grouped[record.lineage_id].append(record)
@@ -221,63 +369,56 @@ def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C
             if record.parent_lineage_id == record.lineage_id:
                 errors.append(f'{record.lineage_id}: parent 不得自指')
             elif record.parent_lineage_id not in all_lineages:
-                errors.append(f'{record.lineage_id}: parent {record.parent_lineage_id} 不存在')
+                errors.append(f'{record.lineage_id}: parent '
+                              f'{record.parent_lineage_id} 不存在')
         if record.verdict == 'pass':
-            if (record.dsr < 0.85 or record.evidence['p_empirical'] > 0.05
-                    or record.evidence['veto'] != 'none'
-                    or record.evidence['diag_missing'] != 0):
-                errors.append(f'{record.lineage_id}: pass 不满足 DSR>=0.85 或 p<=0.05 或 veto=diag=0')
-        if record.verdict == 'eliminate' and record.evidence['veto'] == 'none' \
-                and record.dsr >= 0.85 and record.evidence['p_empirical'] <= 0.05 \
-                and record.judge_seq == 1:
-            errors.append(f'{record.lineage_id}: eliminate 与 DSR/p 证据矛盾')
-        if record.verdict == 'suspend':
-            if record.unfreeze == 'none':
-                errors.append(f'{record.lineage_id}: suspend 必须写非 none 的 unfreeze')
-            if record.judge_seq == 2:
-                errors.append(f'{record.lineage_id}: judge_seq=2 不得再判 suspend')
-            if record.unfreeze == 'extend_K30_judge2' and record.evidence['K'] >= 30:
-                errors.append(f'{record.lineage_id}: extend_K30_judge2 但 K>=30')
+            _validate_pass(record, accepted_signals, errors)
+        elif record.verdict == 'eliminate':
+            _validate_eliminate(record, errors)
+        elif record.verdict == 'suspend':
+            _validate_suspend(record, errors)
         elif record.judge_seq == 1 and record.unfreeze != 'none':
-            errors.append(f'{record.lineage_id}: judge_seq=1 的 pass/eliminate unfreeze 必须 none')
+            errors.append(f'{record.lineage_id}: judge_seq=1 的 pass/eliminate '
+                          'unfreeze 必须 none')
 
     for lineage_id, items in grouped.items():
         if len(items) > MAX_PER_LINEAGE:
-            errors.append(f'{lineage_id}: verdict {len(items)} 条，超过上限 {MAX_PER_LINEAGE}')
+            errors.append(f'{lineage_id}: verdict {len(items)} 条，'
+                          f'超过上限 {MAX_PER_LINEAGE}')
         seqs = [item.judge_seq for item in items]
         if len(set(seqs)) != len(seqs):
             errors.append(f'{lineage_id}: judge_seq 重复 {sorted(seqs)}')
         if 2 in seqs and 1 not in seqs:
             errors.append(f'{lineage_id}: 有 judge_seq=2 但缺 judge_seq=1')
         if len(items) == 2 and set(seqs) == {1, 2}:
-            first = next(item for item in items if item.judge_seq == 1)
-            second = next(item for item in items if item.judge_seq == 2)
-            if first.verdict != 'suspend':
-                errors.append(f'{lineage_id}: judge_seq=2 只能接在 judge_seq=1 suspend 之后')
-            if first.unfreeze != second.unfreeze:
-                errors.append(f'{lineage_id}: judge_seq=2 的 unfreeze 与 judge_seq=1 不一致')
-            if first.parent_lineage_id != second.parent_lineage_id:
-                errors.append(f'{lineage_id}: judge_seq=2 与 judge_seq=1 的 parent 不一致')
-            if second.unfreeze == 'extend_K30_judge2':
-                if second.evidence['K'] < 30 or second.evidence['K'] <= first.evidence['K']:
-                    errors.append(f'{lineage_id}: extend_K30_judge2 要求 K>=30 且严格增加')
-            elif second.unfreeze == 'extend_data':
-                if (second.data_end <= first.data_end
-                        and second.evidence['K'] <= first.evidence['K']):
-                    errors.append(f'{lineage_id}: extend_data 要求 data_end 或 K 严格增加')
+            _validate_pair(lineage_id, items, errors)
 
     for record in records:
-        rows = [row for row in families if row['family_id'] == record.family_id]
-        if not rows:
-            errors.append(f'{record.lineage_id}: family {record.family_id} 不在族表')
-        else:
-            if record.n_trials != len(rows):
-                errors.append(
-                    f'{record.lineage_id}: n_trials={record.n_trials} '
-                    f'!= family {record.family_id} 条数 {len(rows)}')
-            if record.lineage_id not in {row['lineage_id'] for row in rows}:
-                errors.append(f'{record.lineage_id}: 不在 family {record.family_id} 的族表')
+        _validate_ledger(record, events, errors)
     return errors
+
+
+def _validate_pair(lineage_id: str, items: list[Verdict],
+                   errors: list[str]) -> None:
+    first = next(item for item in items if item.judge_seq == 1)
+    second = next(item for item in items if item.judge_seq == 2)
+    if first.verdict != 'suspend':
+        errors.append(f'{lineage_id}: judge_seq=2 只能接在 judge_seq=1 suspend 之后')
+    if first.unfreeze != second.unfreeze:
+        errors.append(f'{lineage_id}: judge_seq=2 的 unfreeze 与 judge_seq=1 不一致')
+    if first.parent_lineage_id != second.parent_lineage_id:
+        errors.append(f'{lineage_id}: judge_seq=2 与 judge_seq=1 的 parent 不一致')
+    if second.unfreeze == 'extend_K30_judge2':
+        if (second.evidence['K'] < 30 or second.evidence['K'] <= first.evidence['K']
+                or min(second.evidence['K_seg']) < 30):
+            errors.append(f'{lineage_id}: extend_K30_judge2 要求 K>=30、'
+                          '各 K_seg>=30 且 K 严格增加')
+    elif second.unfreeze == 'extend_data':
+        extended = (second.data_end > first.data_end
+                    or second.evidence['K'] > first.evidence['K']
+                    or min(second.evidence['K_seg']) > min(first.evidence['K_seg']))
+        if not extended:
+            errors.append(f'{lineage_id}: extend_data 要求 data_end/K/K_seg 严格增加')
 
 
 def _canonical(value):
@@ -300,42 +441,71 @@ def canonical_spec_hash(spec: dict) -> str:
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
-def preregister_status(lineage_id: str, records: list[Verdict],
-                       families: list[dict]) -> tuple[bool, str]:
-    existing = {record.lineage_id for record in records}
-    existing |= {row['lineage_id'] for row in families}
-    if lineage_id in existing:
-        return False, f'lineage {lineage_id} 已存在，禁止新建预注册'
-    if any(item.startswith(lineage_id) for item in existing):
-        return False, f'lineage {lineage_id} 与已有 16 位 lineage 前缀碰撞，请用 --lineage-len 16'
-    return True, '新 lineage'
+def _validate_spec(spec: dict, batch_key: str) -> list[str]:
+    errors = []
+    if not isinstance(spec, dict):
+        return ['spec 必须是对象']
+    missing = sorted(SPEC_REQUIRED - set(spec))
+    if missing:
+        errors.append(f'spec 缺五自由度/口径字段：{missing}')
+    extra = sorted(HASH_EXCLUDED & set(spec))
+    if extra:
+        errors.append(f'spec 不得包含 hash 排除字段：{extra}')
+    hold = spec.get('hold_period_h')
+    if not isinstance(hold, int) or isinstance(hold, bool) or hold < 1:
+        errors.append('spec.hold_period_h 必须是 >=1 的整数')
+    for key in ('ic_definition', 'stock_universe'):
+        if not isinstance(spec.get(key), (dict, str)) or not spec.get(key):
+            errors.append(f'spec.{key} 必须是非空对象或字符串')
+    if spec.get('nw_lag_rule') != NW_LAG_RULE:
+        errors.append(f'spec.nw_lag_rule 必须是 {NW_LAG_RULE}')
+    if spec.get('n_groups') != 10:
+        errors.append('spec.n_groups 必须是 10')
+    if spec.get('segment_splits') != SEGMENT_SPLITS:
+        errors.append('spec.segment_splits 必须是三段固定切分')
+    errors.extend(_validate_nominal(spec.get('nominal_portfolio')))
+    errors.extend(_validate_null(spec.get('null_distribution'), batch_key))
+    rules = spec.get('exit_rules')
+    if not isinstance(rules, dict):
+        errors.append('spec.exit_rules 必须是对象')
+    else:
+        for key, value in EXIT_RULES.items():
+            if rules.get(key) != value:
+                errors.append(f'spec.exit_rules.{key} 必须是 {value}')
+    return errors
 
 
-def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str,
-                   records: list[Verdict], evidence: dict,
-                   data_end: str) -> tuple[bool, str]:
-    items = _lineage_items(lineage_id, records)
-    if judge_seq == 1:
-        if items:
-            return False, f'lineage {lineage_id} 已存在，judge_seq=1 不得重复写入'
-        return True, '新 lineage 首判'
-    if not items:
-        return False, f'lineage {lineage_id} 不存在，不能用 judge_seq=2'
-    first = [item for item in items if item.judge_seq == 1]
-    used = any(item.judge_seq == 2 for item in items)
-    if used:
-        return False, f'lineage {lineage_id} 重判配额已用尽'
-    if len(first) != 1 or first[0].verdict != 'suspend':
-        return False, f'lineage {lineage_id} 当前不是挂起状态，不能重判'
-    if first[0].unfreeze != unfreeze:
-        return False, f'lineage {lineage_id} 的 unfreeze 与 judge_seq=1 不一致'
-    if unfreeze == 'extend_K30_judge2':
-        if evidence['K'] < 30 or evidence['K'] <= first[0].evidence['K']:
-            return False, 'extend_K30_judge2 要求 K>=30 且严格增加'
-    elif unfreeze == 'extend_data':
-        if data_end <= first[0].data_end and evidence['K'] <= first[0].evidence['K']:
-            return False, 'extend_data 要求 data_end 或 K 严格增加'
-    return True, f'lineage {lineage_id} 挂起且重判配额未用尽'
+def _validate_nominal(nominal) -> list[str]:
+    if not isinstance(nominal, dict):
+        return ['spec.nominal_portfolio 必须是对象']
+    errors = []
+    name = nominal.get('name')
+    if name not in ('cs_top_decile_long', 'ts_long_flat'):
+        errors.append('spec.nominal_portfolio.name 非法')
+    if name == 'ts_long_flat':
+        if not isinstance(nominal.get('etf_code'), str) or not nominal['etf_code']:
+            errors.append('ts_long_flat 必须写死 etf_code')
+        bp = nominal.get('etf_round_trip_bp')
+        if not isinstance(bp, (int, float)) or isinstance(bp, bool) or bp <= 0:
+            errors.append('ts_long_flat 必须写死 etf_round_trip_bp')
+    return errors
+
+
+def _validate_null(null, batch_key: str) -> list[str]:
+    if not isinstance(null, dict):
+        return ['spec.null_distribution 必须是对象']
+    errors = []
+    if null.get('method') not in ('block_bootstrap', 'circular_shift'):
+        errors.append('spec.null_distribution.method 非法')
+    size = null.get('B')
+    if not isinstance(size, int) or isinstance(size, bool) or size < 500:
+        errors.append('spec.null_distribution.B 必须是 >=500 的整数')
+    block = null.get('block_len')
+    if not isinstance(block, int) or isinstance(block, bool) or block < 1:
+        errors.append('spec.null_distribution.block_len 必须是 >=1 的整数')
+    if null.get('batch_key') != batch_key:
+        errors.append('spec.null_distribution.batch_key 必须等于顶层 batch_key')
+    return errors
 
 
 def _normalize_full_hash(value: str) -> str:
@@ -344,10 +514,78 @@ def _normalize_full_hash(value: str) -> str:
     return value.lower()
 
 
+def _lineage_conflict(lineage_id: str, existing: set[str]) -> bool:
+    return any(lineage_id.startswith(item) or item.startswith(lineage_id)
+               for item in existing)
+
+
+def preregister_status(lineage_id: str, records: list[Verdict],
+                       events: list[dict]) -> tuple[bool, str]:
+    existing = {record.lineage_id for record in records}
+    existing |= {row['lineage_id'] for row in events}
+    if lineage_id in existing or _lineage_conflict(lineage_id, existing):
+        return False, f'lineage {lineage_id} 已存在或前缀碰撞，禁止新建预注册'
+    return True, '新 lineage'
+
+
+def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str,
+                   records: list[Verdict], events: list[dict],
+                   evidence: dict, data_end: str) -> tuple[bool, str, int]:
+    preregs = _prereg_events(lineage_id, events)
+    if not preregs:
+        return False, f'lineage {lineage_id} 未预注册', 0
+    if judge_seq == 1:
+        if _verdict_events(lineage_id, events):
+            return False, f'lineage {lineage_id} 已存在判决事件', 0
+        return True, '新 lineage 首判', preregs[0]['n_seq']
+    items = _lineage_items(lineage_id, records)
+    if not items:
+        return False, f'lineage {lineage_id} 不存在，不能用 judge_seq=2', 0
+    first = [item for item in items if item.judge_seq == 1]
+    used = any(item.judge_seq == 2 for item in items)
+    if used:
+        return False, f'lineage {lineage_id} 重判配额已用尽', 0
+    if len(first) != 1 or first[0].verdict != 'suspend':
+        return False, f'lineage {lineage_id} 当前不是挂起状态，不能重判', 0
+    if first[0].unfreeze != unfreeze:
+        return False, f'lineage {lineage_id} 的 unfreeze 与 judge_seq=1 不一致', 0
+    if unfreeze == 'extend_K30_judge2':
+        if (evidence['K'] < 30 or evidence['K'] <= first[0].evidence['K']
+                or min(evidence['K_seg']) < 30):
+            return False, 'extend_K30_judge2 要求 K>=30、各 K_seg>=30 且 K 严格增加', 0
+    elif (data_end <= first[0].data_end
+          and evidence['K'] <= first[0].evidence['K']
+          and min(evidence['K_seg']) <= min(first[0].evidence['K_seg'])):
+        return False, 'extend_data 要求 data_end/K/K_seg 严格增加', 0
+    expected = _max_n_seq(events) + 1
+    return True, f'lineage {lineage_id} 挂起且重判配额未用尽', expected
+
+
+def _append_event(path: Path, event: dict) -> None:
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    events = payload.setdefault('events', [])
+    events.append(event)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
+                    encoding='utf-8')
+
+
+def _base_event(record: Verdict, event: str, n_seq: int, batch_key: str,
+                spec_hash: str) -> dict:
+    return {
+        'event': event,
+        'family_id': record.family_id,
+        'lineage_id': record.lineage_id,
+        'n_seq': n_seq,
+        'spec_hash': spec_hash,
+        'batch_key': batch_key,
+        'at': date.today().isoformat(),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(
         prog='python tools/l3_lineage_check.py',
-        description='L3 lineage 机械校验（只读）')
+        description='L3 lineage 机械校验与族表登记')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check', action='store_true', help='扫描并校验（默认）')
     group.add_argument('--preregister', type=Path, help='待写入预注册 JSON')
@@ -355,98 +593,162 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     group.add_argument('--verdict', type=Path, help='待写入 verdict 文件')
     parser.add_argument('--judge-seq', type=int, choices=(1, 2))
     parser.add_argument('--lineage-len', type=int, choices=(12, 16), default=12)
-    parser.add_argument('--dir', type=Path, default=None)
+    parser.add_argument('--dir', type=Path, default=None,
+                        help='仅测试夹具：覆盖扫描根')
     parser.add_argument('--families', type=Path, default=DEFAULT_FAMILIES)
     parser.add_argument('--accepted', type=Path, default=DEFAULT_ACCEPTED)
     args = parser.parse_args(argv)
 
     scan_root = args.dir or DEFAULT_DIR
-    records, errors = load_verdicts(scan_root, explicit=args.dir is not None)
+    records, errors = load_verdicts(scan_root)
     try:
-        families = load_families(args.families)
-    except (OSError, ValueError) as exc:
+        events = load_families(args.families)
+    except (OSError, ValueError, TypeError) as exc:
         print(f'[l3-lineage] 族表错误：{exc}')
         return 1
-    accepted_errors = validate_accepted(args.accepted)
-    errors = validate(records, accepted_errors, families)
+    accepted_signals, accepted_errors = load_accepted(args.accepted)
 
     if args.verdict is not None:
-        if args.judge_seq is None:
-            print('[l3-lineage] 使用 --verdict 时必须给 --judge-seq 1 或 2')
-            return 1
-        try:
-            candidate = parse_verdict(args.verdict, strict=True)
-        except (OSError, ValueError) as exc:
-            print(f'[l3-lineage] {exc}')
-            return 1
-        if candidate is None or candidate.judge_seq != args.judge_seq:
-            print('[l3-lineage] --judge-seq 与文件首行不一致')
-            return 1
-        existing = [r for r in records if r.path != candidate.path]
-        allowed, reason = verdict_status(
-            candidate.lineage_id, candidate.judge_seq, candidate.unfreeze,
-            existing, candidate.evidence, candidate.data_end)
-        errors = validate(existing + [candidate], accepted_errors, families)
-        for message in errors:
-            print(f'[l3-lineage] ERROR {message}')
-        print(f'[l3-lineage] verdict lineage={candidate.lineage_id} '
-              f'judge_seq={candidate.judge_seq} '
-              f'{"允许" if allowed else "拒绝"}：{reason}')
-        if not allowed:
-            return 2
-        return 1 if errors else 0
-
+        return _run_verdict(args, records, errors, events,
+                            accepted_signals, accepted_errors)
     if args.preregister is not None:
-        try:
-            payload = json.loads(args.preregister.read_text(encoding='utf-8'))
-            family_id = payload['family_id']
-            spec = payload['spec']
-            declared = _normalize_full_hash(payload['spec_hash'])
-            computed = canonical_spec_hash(spec)
-        except (OSError, KeyError, ValueError, json.JSONDecodeError) as exc:
-            print(f'[l3-lineage] 预注册读取/校验失败：{exc}')
-            return 1
-        if declared != computed:
-            print(f'[l3-lineage] spec_hash 重算不一致：声明 {declared}，重算 {computed}')
-            return 1
-        lineage_id = computed[:args.lineage_len]
-        allowed, reason = preregister_status(lineage_id, records, families)
-        rows = [row for row in families if row['family_id'] == family_id]
-        for message in errors:
-            print(f'[l3-lineage] ERROR {message}')
-        print(f'[l3-lineage] preregister family={family_id} '
-              f'lineage={lineage_id} 预期 n_seq={len(rows) + 1} '
-              f'{"允许" if allowed else "拒绝"}：{reason}')
-        if not allowed:
-            return 2
-        return 1 if errors else 0
-
+        return _run_preregister(args, records, errors, events, accepted_errors)
     if args.spec_hash is not None:
-        try:
-            spec_hash = _normalize_full_hash(args.spec_hash)
-        except ValueError as exc:
-            print(f'[l3-lineage] {exc}')
-            return 1
-        lineage_id = spec_hash[:args.lineage_len]
-        allowed, reason = preregister_status(lineage_id, records, families)
-        for message in errors:
-            print(f'[l3-lineage] ERROR {message}')
-        print(f'[l3-lineage] spec_hash lineage={lineage_id} '
-              f'{"允许" if allowed else "拒绝"}：{reason}')
-        if not allowed:
-            return 2
-        return 1 if errors else 0
+        return _run_spec_hash(args, records, errors, events, accepted_errors)
 
+    errors = validate(records, errors, events, accepted_signals, accepted_errors)
     for message in errors:
         print(f'[l3-lineage] ERROR {message}')
     if errors:
         return 1
     lineages = {record.lineage_id for record in records}
-    pending = [row for row in families
-               if row['status'] in ('preregistered', 'running')]
+    pending = [row for row in events
+               if row['event'] == 'preregister'
+               and not _verdict_events(row['lineage_id'], events, 1)]
     print(f'[l3-lineage] OK：{len(records)} 条 verdict，{len(lineages)} 个 lineage，'
-          f'{len(families)} 条族表记录（未出 verdict {len(pending)}）')
+          f'{len(events)} 条族表事件（未出首判 {len(pending)}）')
     return 0
+
+
+def _run_verdict(args, records: list[Verdict], errors: list[str],
+                 events: list[dict], accepted_signals: list[dict],
+                 accepted_errors: list[str]) -> int:
+    if args.judge_seq is None:
+        print('[l3-lineage] 使用 --verdict 时必须给 --judge-seq 1 或 2')
+        return 1
+    try:
+        candidate = parse_verdict(args.verdict)
+    except (OSError, ValueError) as exc:
+        print(f'[l3-lineage] {exc}')
+        return 1
+    if candidate is None or candidate.judge_seq != args.judge_seq:
+        print('[l3-lineage] --judge-seq 与文件首行不一致')
+        return 1
+    existing = [r for r in records if r.path != candidate.path]
+    allowed, reason, expected = verdict_status(
+        candidate.lineage_id, candidate.judge_seq, candidate.unfreeze,
+        existing, events, candidate.evidence, candidate.data_end)
+    if allowed and candidate.n_trials != expected:
+        allowed = False
+        reason = f'n_trials={candidate.n_trials} 应为 {expected}（重判计入 N）'
+    preregs = _prereg_events(candidate.lineage_id, events)
+    pending = None
+    if allowed and preregs:
+        pending = _base_event(candidate, 'verdict', expected,
+                              preregs[0]['batch_key'], preregs[0]['spec_hash'])
+        pending.update({'judge_seq': candidate.judge_seq,
+                        'verdict': candidate.verdict,
+                        'n_trials': expected})
+    validation_errors = validate(
+        existing + [candidate], errors, events + ([pending] if pending else []),
+        accepted_signals, accepted_errors)
+    for message in validation_errors:
+        print(f'[l3-lineage] ERROR {message}')
+    print(f'[l3-lineage] verdict lineage={candidate.lineage_id} '
+          f'judge_seq={candidate.judge_seq} '
+          f'{"允许" if allowed else "拒绝"}：{reason}')
+    if not allowed:
+        return 2
+    if validation_errors:
+        return 1
+    _append_event(args.families, pending)
+    print(f'[l3-lineage] 已登记判决事件 n_seq={expected}')
+    return 0
+
+
+def _run_preregister(args, records: list[Verdict], errors: list[str],
+                     events: list[dict], accepted_errors: list[str]) -> int:
+    try:
+        payload = json.loads(args.preregister.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f'[l3-lineage] 预注册读取失败：{exc}')
+        return 1
+    missing = sorted(TOP_LEVEL_REQUIRED - set(payload))
+    if missing:
+        print(f'[l3-lineage] 预注册缺字段：{missing}')
+        return 1
+    family_id = payload['family_id']
+    spec = payload['spec']
+    batch_key = payload['batch_key']
+    spec_errors = _validate_spec(spec, batch_key)
+    if spec_errors:
+        for message in spec_errors:
+            print(f'[l3-lineage] ERROR {message}')
+        return 1
+    try:
+        declared = _normalize_full_hash(payload['spec_hash'])
+        computed = canonical_spec_hash(spec)
+    except (ValueError, TypeError) as exc:
+        print(f'[l3-lineage] 预注册校验失败：{exc}')
+        return 1
+    if declared != computed:
+        print(f'[l3-lineage] spec_hash 重算不一致：声明 {declared}，重算 {computed}')
+        return 1
+    lineage_id = computed[:args.lineage_len]
+    allowed, reason = preregister_status(lineage_id, records, events)
+    for message in errors:
+        print(f'[l3-lineage] ERROR {message}')
+    for message in accepted_errors:
+        print(f'[l3-lineage] ERROR {message}')
+    print(f'[l3-lineage] preregister family={family_id} lineage={lineage_id} '
+          f'{"允许" if allowed else "拒绝"}：{reason}')
+    if not allowed:
+        return 2
+    if errors:
+        return 1
+    n_seq = _max_n_seq(events) + 1
+    event = {
+        'event': 'preregister',
+        'family_id': family_id,
+        'lineage_id': lineage_id,
+        'n_seq': n_seq,
+        'spec_hash': computed,
+        'batch_key': batch_key,
+        'at': date.today().isoformat(),
+    }
+    _append_event(args.families, event)
+    print(f'[l3-lineage] 已登记预注册 n_seq={n_seq}')
+    return 0
+
+
+def _run_spec_hash(args, records: list[Verdict], errors: list[str],
+                   events: list[dict], accepted_errors: list[str]) -> int:
+    try:
+        spec_hash = _normalize_full_hash(args.spec_hash)
+    except ValueError as exc:
+        print(f'[l3-lineage] {exc}')
+        return 1
+    lineage_id = spec_hash[:args.lineage_len]
+    allowed, reason = preregister_status(lineage_id, records, events)
+    for message in errors:
+        print(f'[l3-lineage] ERROR {message}')
+    for message in accepted_errors:
+        print(f'[l3-lineage] ERROR {message}')
+    print(f'[l3-lineage] spec_hash lineage={lineage_id} '
+          f'{"允许" if allowed else "拒绝"}：{reason}')
+    if not allowed:
+        return 2
+    return 1 if errors else 0
 
 
 if __name__ == '__main__':

@@ -415,7 +415,7 @@
     {
       "change_id": "MC-2026-12-01-L3-DRAFT-REVIEW-FIX",
       "category": "研究方法口径",
-      "title": "L3 降为修订草稿并按独立评审处置 15 条阻塞：DSR 两序列调用、不重叠窗口、T_total/T_eff 两口径、16.5bp 往返成本、族表与已接受清单、verdict evidence 行、严格 schema",
+      "title": "L3 降为修订草稿（第 1 轮处置；复审结论 5 条闭环、10 条未闭环/部分闭环）",
       "effective_date": "2026-12-01",
       "effective_date_note": "登记即生效，L3 标准降为草稿（DRAFT），阻塞闭环并复审前不得标执行版；仅适用于 2026-12-01 之后新开的 L3 试验。旧条目生效日期不回改，已冻结预注册与已出判决不追溯。",
       "affected_tables": [],
@@ -435,10 +435,53 @@
         "config/accepted_signals.json",
         "docs/代码地图.md"
       ],
-      "summary": "按独立评审 review.md 处置：B-01 DSR 写死两序列调用；B-02 引入 T_total（预注册可行性 h≤⌊T_total/30⌋）与 T_eff（判决 K_DSR=⌊T_eff/h⌋），h 不满足退回预注册、K_DSR<30 按 §5 挂起/淘汰，与 RD-6 一致；B-03 DSR 只喂 K 个不重叠 h 期净超额；B-04 turnover=½Σ|w_drift−w_target| 配 16.5bp 往返，全仓换手收满 16.5bp；B-05 ts_long_flat 写死单一 ETF 后复权 open 与同标的 buy-and-hold 基准；B-06 V2 用 D5 同 ≥300 样本、K_seg≥30、不足记未执行；B-07 新增 config/accepted_signals.json；B-08 canonical JSON 写死并从 spec 重算 sha256、parent 校验；B-09 新增 config/l3_families.json append-only 族表并校验 n_trials；B-10 --check 只认 L3_*/verdict.md、首行不合 schema 报错；B-11 verdict 第二行固定 evidence JSON；B-12 p_empirical 重抽样对象/max-statistic/公式/B≥500/固定 batch_key 钉死；B-13 挂起解冻必须 data_end 严格增大或 K 严格增加；B-14 N_family 与 N_L6 分开记录；B-15 个股/ETF 一律后复权/全收益 open。14 条建议逐条处置见 disposition.md。",
+      "summary": "第 1 轮处置的真实状态（按 review_round2.md 更正，撤回「15 条全部修」）：完全闭环 5 条（B-01 DSR 两序列调用、B-04 ½Σ 换手×16.5bp 往返、B-05 ts_long_flat 单一 ETF 后复权 open、B-13 解冻须新增数据、B-15 后复权/全收益口径）；未闭环或部分闭环 10 条：B-02 pass 未校验 K≥30；B-03 T_eff 量纲冲突；B-06 V2 的 K_seg 未入 evidence；B-07 accepted 清单为空却可 pass；B-08 --preregister 不校验 spec；B-09 族表为空、只读、n_trials 与重判 N 冲突；B-10 扫描范围缩到 L3_*；B-11 evidence 缺 K_seg/B/batch_key；B-12 M_batch 与批未校验；B-14 L6 侧无 schema/工具。第 2 轮修复见 MC-2026-12-01-L3-REVIEW-ROUND2-FIX。",
       "evidence_refs": [
         "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
+        ".trae/rules/research-discipline.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "config/l3_families.json",
+        "config/accepted_signals.json"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-REVIEW-ROUND2-FIX",
+      "supersedes": [
+        "MC-2026-12-01-L3-EXEC-FREEZE-B1B3C1C3M1M3"
+      ],
+      "impact_note": "L3 标准当前为草稿，阻塞闭环并复审前不得标执行版；历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-REVIEW-ROUND2-FIX",
+      "category": "研究方法口径",
+      "title": "L3 第 2 轮复审修复：pass 加 K≥30 与 K_seg、T_eff 统一为长度、全仓扫描 verdict、族表可写与判决事件、prereg 校验完整 spec、空 accepted 阻断 pass",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效；L3 仍为修订草稿，阻塞闭环并复审前不得标执行版。仅适用于 2026-12-01 之后新开的 L3 试验；旧条目生效日期不回改。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）DSR 输入量纲、出口校验、V2/V3 可执行性、族表事件流、预注册 spec 校验与扫描范围（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "config/l3_families.json",
+        "config/accepted_signals.json",
+        "docs/代码地图.md"
+      ],
+      "summary": "按 review_round2.md 修复：N-1/B-03 T_eff 统一为有效样本长度，K=floor(T_eff/h)，K_seg 之和等于 K，工具校验；N-2/B-02/B-11 pass 必须 K>=30 且三段 K_seg>=30；N-4/B-06 evidence 增加 K_seg/B/batch_key，任一 K_seg<30 阻断 pass 并按 extend_K30_judge2 挂起；N-5/B-07 accepted_signals 为空直接阻断 pass；N-6/B-10 默认扫描 docs/evidence/**/verdict.md，仅 4 个历史文件白名单；N-7/B-08 --preregister 校验五自由度/nominal/零分布/出口规则/batch_key，stub spec 退出 1；N-3/B-09 族表改为 append-only 事件流，--preregister 追加 preregister 事件，--verdict 追加判决事件，n_trials 取事件 N，重判计入 N（n_trials=首判+1）；N-8 碰撞检查双向；N-9 K<30 挂起强制 extend_K30_judge2；N-10 补 eliminate/suspend 状态机一致性；N-11 RD-11 pass 条件补 diag_missing=0。known-gap：L6 无 verdict schema/工具，n_trials_l6 仅文档声明。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
         ".trae/rules/research-discipline.md",
         "tools/l3_lineage_check.py",
@@ -449,9 +492,9 @@
       "registered_at": "2026-12-01",
       "status": "monitoring",
       "supersedes": [
-        "MC-2026-12-01-L3-EXEC-FREEZE-B1B3C1C3M1M3"
+        "MC-2026-12-01-L3-DRAFT-REVIEW-FIX"
       ],
-      "impact_note": "L3 标准当前为草稿，阻塞闭环并复审前不得标执行版；历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
+      "impact_note": "L3 仍为草稿，阻塞闭环并复审前不得标执行版；accepted_signals.json 当前为空，任何 pass 都会被工具阻断，L3 暂只能出 eliminate/suspend。历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰；PB 历史三次试验仍计入 N。"
     }
   ]
 }
