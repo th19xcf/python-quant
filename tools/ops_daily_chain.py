@@ -18,6 +18,7 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - 周六周批次：``tools/maintenance_entry.py --force weekly``；
 - 门禁/保鲜：``tools/daily_data_gate.py``（已含 freshness 巡检）；
 - 源端漂移：``tools/source_drift_probe.py``；
+- L3 lineage：``tools/l3_lineage_check.py --check``（只读门禁）；
 - 备份对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py``；
 - 拐点纸面：``work/纸面验证_2日_2026-11-22/settle.py`` + ``scan.py --append``；
 - 月 1 日：``tools/refresh_dividend_monthly.py --apply``、
@@ -113,6 +114,8 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
              needs_data=True),
         Step('todo', '待办闭环门禁（待派 = 0）',
              ((PY, 'tools/todo_ledger.py', 'gate'),)),
+        Step('l3_lineage', 'L3 lineage 机械校验（只读）',
+             ((PY, 'tools/l3_lineage_check.py', '--check'),)),
         Step('drift', '源端漂移基线补采',
              ((PY, 'tools/source_drift_probe.py'),),
              needs_data=True),

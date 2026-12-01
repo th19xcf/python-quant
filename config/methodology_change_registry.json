@@ -331,9 +331,47 @@
         ".trae/rules/99-index.md"
       ],
       "registered_at": "2026-12-01",
-      "status": "applied",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-SINGLE-DSR-LINEAGE-CHECK",
       "supersedes": [
         "MC-2026-12-01-L3-THREE-LAYER"
+      ],
+      "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N，PB 若再进须作为全新试验并使用新 lineage_id。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-SINGLE-DSR-LINEAGE-CHECK",
+      "category": "研究方法口径",
+      "title": "L3 收敛为单一 DSR（max(M,N)，六步 0.85/0.80）并将 lineage 机械校验做成可执行工具",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效；仅适用于 2026-12-01 之后新开的 L3 试验。删除同日方案 A 的 DSR_nominal（n_trials=1）双口径；已冻结预注册与已出判决不追溯。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）DSR 口径、出口阈值与 lineage 机械校验（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "tools/ops_daily_chain.py",
+        "tests/test_ops_daily_chain.py",
+        "docs/代码地图.md"
+      ],
+      "summary": "L3 全流程只用一套 DSR：excess_deflated_sharpe(净超额, n_trials=max(M_batch, N_family))。删除 DSR_nominal（n_trials=1）口径及其 0.85 入口筛选；理由：两套门槛会让 L3 与 L6 同严，入口即终审，分层失去意义。六步短路出口整体下移：硬否决→淘汰；独立窗口<30→挂起；DSR≥0.85→通过；DSR<0.80→淘汰；0.80≤DSR<0.85 且重判权未用→挂起；重判权已用→淘汰。L6 终审保持 0.95、n_trials=N；L3 通过不构成可引用证据。新增可执行机械校验 tools/l3_lineage_check.py（只读）：--check 扫描 verdict 首行，同 lineage verdict ≤2、judge_seq 仅 1/2 且不得重复；--preregister/--spec-hash 撞已淘汰或已通过 lineage 退出 2 拒绝写入，唯一放行是挂起且重判配额未用尽。该工具接入 tools/ops_daily_chain.py 每日 l3_lineage 步骤作兜底，测试见 tests/test_l3_lineage_check.py 与 tests/test_ops_daily_chain.py。其余补丁 A–E 条款（名义组合、五自由度 spec_hash、lineage_id、单边 turnover、25bp 敏感性、K≥12、D3<300 降 5 组、D6>6、V2 |IC|≥0.02、D9 K=⌊T/max(h,1)⌋）不变。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/L3_单信号检验_20261130/verdict.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "applied",
+      "supersedes": [
+        "MC-2026-12-01-L3-PLAN-A-PATCH-ABCDE"
       ],
       "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N，PB 若再进须作为全新试验并使用新 lineage_id。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
     }

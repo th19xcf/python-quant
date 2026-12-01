@@ -100,13 +100,13 @@
 
 - 唯一标准文件：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`（方案 A 定稿版）。旧 `docs/evidence/L3_单信号检验_20261130/预注册.md` 的 10 条判据保持冻结，仅作历史档案，不得用于新验收。
 - **名义组合（方案 A）**：等权 top-decile 多头对 §0.1 PIT 指数**全收益**；top-decile、等权、全收益基准、按品种参数化成本四项连同 h 作为**第五个自由度**入 `spec_hash`。
-- **两个 DSR 口径**：`DSR_nominal`（`n_trials=1`）≥0.85 为 L3 筛选代理门槛，不构成最终否决；`DSR_deflated`（`n_trials=max(M_batch, N_family)`）用于六步出口；终审在 L6（0.95，`n_trials=N`）。**L3 通过不构成可引用证据**。
-- **六步短路出口**：① 硬否决命中 → 淘汰；② 独立窗口 <30 → 挂起；③ DSR ≥0.95 → 通过；④ DSR <0.90 → 淘汰；⑤ 0.90≤DSR<0.95 且重判权未用 → 挂起；⑥ 重判权已用 → 淘汰。入口先筛 `DSR_nominal<0.85` → 淘汰。解冻只写一个条件、只重判一次、`judge_seq=2`、沿用同一 `lineage_id` 与 `spec_hash`。
+- **单一 DSR 口径**：全流程只用 `DSR = excess_deflated_sharpe(净超额, n_trials=max(M_batch, N_family))`；L3 六步阈值 0.85 / 0.80，L6 终审保持 0.95、`n_trials=N`。**禁止另设 `n_trials=1` nominal 口径**（两套门槛会让 L3 与 L6 同严，入口即终审，分层失去意义）。**L3 通过不构成可引用证据**。
+- **六步短路出口**：① 硬否决命中 → 淘汰；② 独立窗口 <30 → 挂起；③ DSR ≥0.85 → 通过；④ DSR <0.80 → 淘汰；⑤ 0.80≤DSR<0.85 且重判权未用 → 挂起；⑥ 重判权已用 → 淘汰。解冻只写一个条件、只重判一次、`judge_seq=2`、沿用同一 `lineage_id` 与 `spec_hash`。
 - **三项硬否决**：方向未在 spec 锁定或事后翻转；独立窗口 ≥30 且某段方向与锁定方向相反并满足 `|IC|≥0.02` 且 >2σ；与已接受信号 `|ρ|>0.7`。
 - **九项诊断（不单独否决，缺一记「未执行」）**：RankIC + breakeven IC、ICIR（注明是否年化）+ NW t、10 组等分单调性、分年为正比例、各段 IC 符号、IC 半衰期（附建议调仓频率）、与已接受信号 \|ρ\|（注明 IC 序列相关或持仓相关）、每期截面股票数分布、去重后独立窗口数。ICIR 仅 K≥12 才计算；当期截面 <300 只降 5 组并标注；半衰期允许 `>6`；D9 写死 `K=⌊T/max(h,1)⌋` 并报参与 DSR 的实际样本长度。
 - **零分布**：block bootstrap 或循环平移，匹配每期截面股票数，抽样 ≥500；经验零分布管批内选择效应（M_batch），解析 DSR 管族内累计膨胀（N_family），二者不可互替。
 - **成本与换手**：turnover 写死为单边权重变化绝对值之和；A 股个股 16.5bp 往返、ETF 略低并写入 hash；25bp 下 DSR 仅作敏感性诊断，不参与判决。
 - **身份与哈希**：`spec_hash` 剔除 M/N，纳入 nominal_portfolio、零分布规格、出口规则；`lineage_id`=前 12 位、全族唯一不重用；verdict 首行固定 `lineage_id / parent_lineage_id / judge_seq / verdict / DSR / n_trials`。
-- **机械校验**：同一 `lineage_id` 的 verdict ≤2 条（`judge_seq` 仅 1/2），超出报错；新预注册与任一已淘汰 lineage 同 hash 前缀即拒绝写入，唯一例外为「挂起且重判配额未用尽」。
+- **机械校验（可执行）**：`tools/l3_lineage_check.py`（只读）——`--check` 扫描 verdict 首行，同一 `lineage_id` ≤2 条、`judge_seq` 仅 1/2、不得重复；`--preregister` / `--spec-hash` 撞已淘汰或已通过 lineage 即退出 2 拒绝，唯一放行是「挂起且重判配额未用尽」。写预注册前跑 `--preregister`、追加 verdict 前跑 `--check`，`tools/ops_daily_chain.py` 每日 `l3_lineage` 步骤兜底；测试 `tests/test_l3_lineage_check.py`。
 - 不追溯：旧 verdict 不改判（510880 PB 五年分位择时、拐点 2 日信号维持淘汰）；**PB 历史三次试验仍计入 N**；PB 再进须作为全新试验并使用新 `lineage_id`。
 - 识别信号：新 L3 预注册仍用「十一条全交集」「固定 95% 分位」「iid 随机截面零分布」「ICIR 用滚动窗」「半衰期当门槛」，或缺经济机制句/可证伪预测/lineage 字段，或把 L3 通过当可引用结论 → 判预注册不合格，先退回改预注册。

@@ -27,6 +27,7 @@ class FakeRunner:
         for name, key in (
             ('daily_data_gate.py', 'gate'),
             ('todo_ledger.py', 'todo'),
+            ('l3_lineage_check.py', 'l3_lineage'),
             ('source_drift_probe.py', 'drift'),
             ('mirror_backup.py', 'backup'),
             ('sync_work_backup.py', 'backup'),
@@ -57,7 +58,8 @@ def _status(results: list[oc.StepResult]) -> dict[str, str]:
 
 def test_plan_weekday_runs_all_base_steps():
     plan = oc.build_plan(date(2026, 11, 24))  # 周二
-    assert _keys(plan) == ['daily', 'gate', 'todo', 'drift', 'paper', 'backup']
+    assert _keys(plan) == ['daily', 'gate', 'todo', 'l3_lineage', 'drift',
+                           'paper', 'backup']
     assert plan.steps[0].critical
     assert plan.steps[-1].key == 'backup'  # 每日备份兜底排在最后
     assert not any('周一' in gate or '周六' in gate for gate in plan.gates)
@@ -79,14 +81,15 @@ def test_plan_sunday_backup_only():
 def test_plan_month_first_appends_monthly_steps():
     plan = oc.build_plan(date(2026, 12, 1))  # 周二且月初
     assert _keys(plan) == [
-        'daily', 'gate', 'todo', 'drift', 'paper', 'backup', 'dividend', 'oos']
+        'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
+        'dividend', 'oos']
     assert any(gate.startswith('每月 1 日') for gate in plan.gates)
 
 
 def test_plan_monday_appends_token_review_and_external_rule():
     plan = oc.build_plan(date(2026, 11, 30))  # 周一
     assert _keys(plan) == [
-        'daily', 'gate', 'todo', 'drift', 'paper', 'backup',
+        'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
         'token', 'external_rule']
     assert any(gate.startswith('周一') for gate in plan.gates)
     external = plan.steps[-1]
