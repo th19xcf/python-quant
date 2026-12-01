@@ -190,8 +190,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # st_daily / limit_daily 与收尾只读闸门 dataset_health；2026-11-24 新增 events 与
     # margin（两融明细，T+1）；2026-11-25 新增 suspension（停复牌日表），共 33 步
     # 2026-11-29 起陆续接入周/月频步骤，2026-11-30 新增 data_snapshot
-    # （docs 机读快照，每交易日一次），当前共 48 步。
-    assert len(keys) == 48
+    # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
+    # DP-04/DP-38，非致命），当前共 49 步。
+    assert len(keys) == 49
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
@@ -417,6 +418,45 @@ def test_tdx_landing_guard_can_be_disabled(tmp_path, monkeypatch):
     ok, detail = du._step_build(plan, args)
     assert ok is True
     assert '2024-01-05' in detail
+
+
+def test_tdx_download_failure_status_fails_landing_early(tmp_path, monkeypatch):
+    """15:45 盘后下载状态为 failed：日更不等待，直接判失败并带出失败阶段。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '600000', _records(3))
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    (logs / 'tdx_eod_download_20240105.json').write_text(json.dumps({
+        'status': 'failed', 'failed_phase': 'open_dialog',
+        'error': '键盘精灵未出现', 'finished_at': '2024-01-05T15:46:10',
+    }, ensure_ascii=False), encoding='utf-8')
+    plan = _landing_plan(tmp_path, tdx, date(2024, 1, 5))
+    monkeypatch.setattr(du, 'TDX_DOWNLOAD_STATUS_DIR', logs)
+    monkeypatch.setattr(du.time, 'sleep',
+                        lambda seconds: (_ for _ in ()).throw(AssertionError('下载失败时不应等待')))
+
+    ok, note = du._await_tdx_landing(plan, _build_args(), plan.latest)
+    assert ok is False
+    assert '盘后通达信下载失败' in note and '键盘精灵未出现' in note
+
+
+def test_tdx_download_ok_status_keeps_landing_guard(tmp_path, monkeypatch):
+    """状态为 ok 时不提前失败，仍按 lday 末根落地判断（已落地则零等待通过）。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '600000', _records(3))
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    (logs / 'tdx_eod_download_20240104.json').write_text(json.dumps({
+        'status': 'ok', 'failed_phase': None, 'error': None,
+        'finished_at': '2024-01-04T15:48:00',
+    }, ensure_ascii=False), encoding='utf-8')
+    plan = _landing_plan(tmp_path, tdx, date(2024, 1, 4))
+    monkeypatch.setattr(du, 'TDX_DOWNLOAD_STATUS_DIR', logs)
+    monkeypatch.setattr(du.time, 'sleep',
+                        lambda seconds: (_ for _ in ()).throw(AssertionError('已落地不应等待')))
+
+    ok, note = du._await_tdx_landing(plan, _build_args(), plan.latest)
+    assert ok is True and note == ''
 
 
 # ----------------------------------------------------------------------
