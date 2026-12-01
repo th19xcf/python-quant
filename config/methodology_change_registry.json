@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
-  "updated_at": "2026-11-30",
+  "updated_at": "2026-12-01",
   "owner": "数据维护者",
   "cadence": "变更时登记；每周复核一次",
   "checker": {
@@ -272,8 +272,39 @@
         ".trae/rules/research-discipline.md"
       ],
       "registered_at": "2026-11-30",
-      "status": "applied",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-THREE-LAYER",
       "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 若再进须作为全新试验并计入 N。旧预注册 10 条判据仅作历史档案，新试验以新标准为准。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-THREE-LAYER",
+      "category": "研究方法口径",
+      "title": "L3 单信号/单因子验收改为三层结构（主判据 DSR / 九项诊断 / 三项硬否决）+ L3-b 时序分支 + 四自由度 spec_hash + 三态出口",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效；仅适用于 2026-12-01 之后新开的 L3 试验（L3-a 横截面、L3-b 时序）。2026-11-30 版十一条全交集结构与已冻结预注册、已出判决不追溯。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）判据结构与出口状态机（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "summary": "L3 新试验改为三层：① 主判据（唯一否决）超额 DSR ≥0.95，零分布按本批次候选数 M 的 max-statistic 建（block bootstrap/循环平移保留 IC 自相关、匹配每期截面股票数，抽样 ≥500），n_trials=M；② 九项必报诊断（RankIC+breakeven IC、ICIR+NW t、10 组等分单调性、分年为正比例、各段 IC 符号、IC 半衰期、与已接受信号 |ρ|、每期截面股票数分布、去重后独立窗口数），缺一记未执行、不单独否决；③ 三项硬否决（方向未锁/事后翻转、独立窗口 ≥30 时某段反向超 2σ、|ρ|>0.7）。新增 L3-b 时序分支（时序 Spearman、分档期望收益单调、二值命中率 vs 基准、beta/仓位暴露中性化）。四个自由度（IC 定义与股票池、NW lag、10 组、三段切分）写入 spec_hash。出口三态：通过/淘汰（独立窗口 ≥30 且主判据为负）/挂起（<30 或 DSR 0.90–0.95，须写明唯一解冻条件，只重判一次并计入 N）。半衰期与分年 ≥60% 降为诊断；截面股票数每期 ≥100 且连续可用；预注册须写一句经济机制 + 一个可证伪预测。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/L3_单信号检验_20261130/verdict.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "applied",
+      "supersedes": [
+        "MC-2026-11-30-L3-ACCEPTANCE-STANDARD"
+      ],
+      "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 若再进须作为全新试验计入 N。2026-11-30 十一条全交集结构与旧预注册仅作历史档案，新试验以本标准为准。"
     }
   ]
 }
