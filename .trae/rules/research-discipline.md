@@ -96,22 +96,25 @@
 - 原因：回溯内反复调参会把样本外变成样本内；只有先冻结、再按固定字段记录真实前向表现，才能得到真正的样本外证据。
 - 识别信号：报告声称「样本外」却无冻结日期/参数清单、记录目录缺失或字段随月变化、用回溯分段冒充样本外 → 判为口径不合格。
 
-## RD-11 L3 单信号 / 单因子验收标准（2026-12-01 执行版冻结：B1–B3/C1–C3/M1–M3，仅对新试验生效）
+## RD-11 L3 单信号 / 单因子验收标准（2026-12-01 修订草稿 DRAFT，评审修订单，仅对新试验生效）
 
-- 唯一标准文件：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`（执行版冻结）。旧 `docs/evidence/L3_单信号检验_20261130/预注册.md` 的 10 条判据保持冻结，仅作历史档案，不得用于新验收。
+- **状态：草稿，不得标「执行版」**。按 RD-12，独立评审 `docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review.md` 的 15 条阻塞闭环并复审前，标准只作修订草稿；逐条处置见同目录 `disposition.md`。唯一标准文件：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`（修订草稿）；变更登记 `MC-2026-12-01-L3-DRAFT-REVIEW-FIX`。旧预注册的 10 条判据保持冻结，仅作历史档案。
 - **治理条款**：本阶梯预期通过率低，任一 12 个月内通过数为 0 属正常；不得因通过率、淘汰数量或具体信号重要性调整任何阈值；调阈值等同新方法，走 registry 且只对新试验生效。
-- **名义组合 `type ∈ {cs_top_decile_long, ts_long_flat}`**，两者入 `spec_hash`：`cs_top_decile_long` = 等权 top-decile 多头对 PIT 指数全收益；`ts_long_flat` = 信号 1 时全额持有标的（PIT 全收益或对应 ETF，写死一个）、信号 0 空仓且收益记 0、不用货币/国债 ETF，换手仅 0↔1，h 为最短持有期且期内不交易，另报「空仓计无风险收益」敏感性。
-- **DSR**：`n_trials = N_family`；`M_batch` 只进经验 max-statistic 零分布，**不得进 n_trials**；`n_trials=1` 禁令不适用于 `N_family`。L3 通过需 `DSR ≥0.85` **且** `p_empirical ≤0.05`，只满足其一不通过；L6 终审 0.95、`n_trials=N`；**L3 通过不构成可引用证据**。
-- **六步短路出口**：① 硬否决→淘汰；② `K<30 且 judge_seq=1 且重判未用`→挂起，`K<30 且（judge_seq=2 或重判已用）`→淘汰；③ `DSR≥0.85 且 p_empirical≤0.05`→通过；④ `DSR<0.80`→淘汰；⑤ `0.80≤DSR<0.85`（或 `DSR≥0.85` 但 `p_emp>0.05`）且重判未用→挂起；⑥ 重判已用→淘汰。`K<30` 的 unfreeze 固定写 `extend_K30_judge2`（对应「样本延长至 K≥30 / judge_seq=2」）；只重判一次，沿用同一 `lineage_id` 与 `spec_hash`。
-- **h 规则**：h 是信号定义属性、不是调参维度，先验写入 `spec_hash`；须满足 `h ≤ ⌊T/30⌋`，不满足者不开 L3 或直接判「淘汰（样本不足）」，不得挂起；同一信号试多个 h 视为多个 trial，全部计入 N。
-- **三项硬否决**：方向未在 spec 锁定或事后翻转；独立窗口 ≥30 且某段方向与锁定方向相反并满足 `|IC|≥0.02` 且 >2σ；与已接受信号 `|ρ|>0.7`。
-- **九项诊断（不单独否决，缺一记「未执行」）**：RankIC + breakeven IC、ICIR（注明是否年化）+ NW t、10 组等分单调性、分年为正比例、各段 IC 符号、IC 半衰期（附建议调仓频率）、与已接受信号 \|ρ\|（注明 IC 序列相关或持仓相关）、每期截面股票数分布、去重后独立窗口数。10 组由 spec 写死；截面 <300 只的期不参与 D5、只报参与期数与覆盖占比，**不得动态降组**；ICIR 仅 K≥12 才计算；半衰期允许 `>6`；D9 写死 `K=⌊T/max(h,1)⌋` 并报参与 DSR 的实际样本长度。
-- **零分布**：block bootstrap 或循环平移，匹配每期截面股票数，抽样 ≥500；经验零分布管批内选择效应（M_batch），解析 DSR 管族内累计膨胀（N_family），二者不可互替。
-- **成本与换手**：turnover 写死 `½Σ|w_drift−w_target|`（`w_drift` 为未再平衡市值权重）；成本 = turnover × 单边费率；16.5bp 往返 = 8.25bp 单边；25bp 为往返口径，仅作敏感性诊断。
-- **身份与哈希**：`spec_hash` 剔除 `M_batch`/`N_family`/`data_end`；`lineage_id`=前 12 位、全族唯一，12 位碰撞时迁 16 位并全量重算（迁移日期入 registry）；verdict 首行固定 `lineage_id / parent_lineage_id / judge_seq / verdict / DSR / n_trials / data_end / unfreeze`；第三段终点为数据截止日。
-- **机械校验（可执行）**：`tools/l3_lineage_check.py`（只读）——`--check` 校验同 lineage ≤2、`judge_seq` 仅 1/2 且不重复、`judge_seq=2` 的 `unfreeze` 与 1 相等、suspend 的 `unfreeze` 非 none；`--preregister`/`--spec-hash` 对**任何已存在 lineage 一律拒绝**；配额放行只用于 `--verdict --judge-seq 2`，且要求当前为挂起、配额未用尽。接入 `tools/ops_daily_chain.py` 每日 `l3_lineage` 步骤；测试 `tests/test_l3_lineage_check.py`。
+- **名义组合 `type ∈ {cs_top_decile_long, ts_long_flat}`**，两者入 `spec_hash`：`cs_top_decile_long` = 等权 top-decile 多头对 PIT 指数全收益；`ts_long_flat` 的标的在预注册写死**单一 ETF 代码**及其 PIT 日线**后复权 open**（指数全收益无 PIT 开盘价，不得充当成交价），信号 1 时 T+1 开盘全额持有、信号 0 空仓且收益记 0、不用货币/国债 ETF，换手仅 0↔1，h 为最短持有期且期内不交易；净超额基准为同一 ETF 的 T+1 开盘 buy-and-hold 全收益，另报「空仓计无风险收益」敏感性。
+- **DSR 调用写死**：`excess_deflated_sharpe(策略净收益序列, 基准收益序列, n_trials=N_family)`，两序列按同一时间键、同一频率、同一去重窗口对齐且均已扣成本；**禁止把净超额同时传给两个参数**（会得 `y−b=0`）。DSR 输入只用**去重后的 K 个不重叠 h 期净超额**（每窗一个观测，n=K），重叠收益不得进 DSR。`M_batch` 只进经验 max-statistic 零分布，**不得进 n_trials**；`n_trials=1` 禁令**仅针对另设 nominal DSR**，`N_family=1` 合法。
+- **N 两层分开**：`N_family` = 单信号族累计试验数（含失败、变体、重启，只增不减）；`N_L6` = L6 组合层候选数；二者不互相替代，L6 verdict 记 `n_trials_l6`。
+- **六步短路出口**：① 硬否决→淘汰；② `K_DSR<30 且 judge_seq=1 且重判未用`→挂起，`K_DSR<30 且（judge_seq=2 或重判已用）`→淘汰；③ DSR/p 不可估→淘汰（`veto=uncomputable`）；④ `DSR≥0.85 且 p_empirical≤0.05`→通过；⑤ `DSR<0.80`→淘汰；⑥ `0.80≤DSR<0.85`（或 `DSR≥0.85` 但 `p_emp>0.05`）且重判未用→挂起；⑦ 重判已用→淘汰。L3 通过需两项同时满足，L6 终审 0.95、`n_trials=N_L6`；**L3 通过不构成可引用证据**。
+- **h 与 T 两个口径写死**：`h ≤ ⌊T_total/30⌋`（`T_total` 为预注册时可用样本长度），不满足者**退回预注册、不产生 L3 verdict**；判决用 `K_DSR = ⌊T_eff/h⌋`（`T_eff` 为参与 DSR 的非重叠有效样本长度）；`T_eff<T_total` 导致 `K_DSR<30` 时按第 2 步挂起/淘汰，与 RD-6 一致。同一信号试多个 h 视为多个 trial，全部计入 N。
+- **三项硬否决**：V1 预注册缺方向→退回、事后翻转→淘汰；V2 用与 D5 相同的 ≥300 只样本、该段 `K_seg≥30` 且方向相反、`|IC|≥0.02` 且 >2×NW 标准误→淘汰，`K_seg<30` 或期数不足记「未执行」；V3 从 `config/accepted_signals.json` 取清单，任一已接受信号 `|ρ|>0.7`（IC 序列或持仓相关）→淘汰，清单为空/不可读记「未执行」不得记通过。
+- **十项诊断（不单独否决，缺一记「未执行」）**：D1 RankIC + breakeven IC（`c_eff=平均 turnover×16.5bp`，与 §4.5 同口径）、D2 ICIR + NW t（`K_ICIR≥12` 才计算）、D3 10 组等分单调性、D4 分年为正比例、D5 各段 IC 符号（仅 ≥300 只期）、D6 IC 半衰期（诊断性扫描，不改变注册 h，`>6` 记不可估）、D7 与已接受信号 \|ρ\|、D8 每期截面股票数分布与最长连续段、D9 `K_DSR=⌊T_eff/h⌋`、D10 单票权重 p95（h>20 日必报）。10 组由 spec 写死，不得动态降组。
+- **零分布**：重抽样对象=名义组合净超额序列（与 DSR 同序列、同 K 个不重叠窗口）；block bootstrap 或循环平移保留自相关；固定 `batch_key`、`M_batch` 为该 key 下候选数，每次重抽样重算全部 M 个候选取最大值，共用抽样；`p_empirical=(1+#{max_null≥obs})/(B+1)`，`B≥500`。经验零分布管批内选择效应，解析 DSR 管族内累计膨胀，二者不可互替。
+- **成本与换手配对写死**：`turnover=½Σ|w_drift−w_target|`，`成本=turnover×16.5bp（往返费率）`；全仓换手一次 `turnover=1.0` **收满 16.5bp**；`ts_long_flat` 单次 0↔1 为 0.5→8.25bp，一次完整往返（出+进）合计 16.5bp。25bp（往返）只作敏感性诊断。
+- **身份与哈希**：canonical JSON 写死 `json.dumps(spec, sort_keys=True, separators=(',',':'), ensure_ascii=False)`、浮点 `format(x,'.12g')`；`spec_hash=sha256(canonical)`（64 hex），工具**必须从 spec 重算**并与声明值比对；`spec_hash` 剔除 `M_batch`/`N_family`/`data_end`；`lineage_id`=前 12 位、全族唯一，12 位碰撞迁 16 位并全量重算（迁移日期入 registry）；`parent_lineage_id` 必须存在、非自指，`judge_seq=2` 与 1 同 parent。
+- **verdict 记录**：首行 `lineage_id parent_lineage_id family_id judge_seq verdict DSR n_trials data_end unfreeze`；第二行固定 `evidence: {"K","T_eff","p_empirical","M_batch","veto","diag_missing","nw_lag"}`；第三段终点为数据截止日。
+- **族表与清单**：`config/l3_families.json` append-only 记录 `lineage_id / family_id / prereg 时间 / spec_hash / N 序号 / 状态`，失败/放弃试验也登记；`config/accepted_signals.json` 记已接受信号清单。
+- **机械校验（可执行）**：`tools/l3_lineage_check.py`（只读）——`--check` 只认 `docs/evidence/L3_*/verdict.md`，首行不合 schema **报错退出 1**、读不到也报错，仅豁免历史 `docs/evidence/L3_单信号检验_20261130/verdict.md`；校验同 lineage ≤2、`judge_seq` 仅 1/2 且不重复、`judge_seq=2` 的 `unfreeze` 与 1 相等、suspend 的 `unfreeze` 非 none、`unfreeze` 必须带来 `data_end` 严格增大或 `K` 严格增加；`pass` 必须 `DSR≥0.85` 且 `p≤0.05` 且 `veto=none`；`--verdict` 校验 `n_trials` 等于族表当前计数、`--preregister` 对任何已存在 lineage 一律拒绝；接入 `tools/ops_daily_chain.py` 每日 `l3_lineage` 步骤；测试 `tests/test_l3_lineage_check.py`。
 - 不追溯：旧 verdict 不改判（510880 PB 五年分位择时、拐点 2 日信号维持淘汰）；**PB 历史三次试验仍计入 N**；PB 再进须作为全新试验并使用新 `lineage_id`。
-- 识别信号：新 L3 预注册仍用「十一条全交集」「固定 95% 分位」「iid 随机截面零分布」「ICIR 用滚动窗」「半衰期当门槛」，或缺经济机制句/可证伪预测/lineage 字段，或把 L3 通过当可引用结论 → 判预注册不合格，先退回改预注册。
+- 识别信号：新 L3 预注册仍用「十一条全交集」「固定 95% 分位」「iid 随机截面零分布」「ICIR 用滚动窗」「半衰期当门槛」，或缺经济机制句/可证伪预测/lineage 字段，或把 L3 通过当可引用结论，或把本稿当「执行版」引用 → 判预注册/引用不合格，先退回改预注册或降为草稿。
 
 ## RD-12 关键标准必须经独立评审才能标「执行版」（2026-12-01）
 

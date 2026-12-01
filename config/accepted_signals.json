@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "description": "L3 已接受信号清单（V3/D7 的唯一来源）。空清单表示 V3 记「未执行」，不得记通过。",
+  "signals": []
+}
