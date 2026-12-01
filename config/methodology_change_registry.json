@@ -300,11 +300,42 @@
         ".trae/rules/99-index.md"
       ],
       "registered_at": "2026-12-01",
-      "status": "applied",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-PLAN-A-PATCH-ABCDE",
       "supersedes": [
         "MC-2026-11-30-L3-ACCEPTANCE-STANDARD"
       ],
       "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 若再进须作为全新试验计入 N。2026-11-30 十一条全交集结构与旧预注册仅作历史档案，新试验以本标准为准。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-PLAN-A-PATCH-ABCDE",
+      "category": "研究方法口径",
+      "title": "L3 单信号验收按方案 A 定稿并套用补丁 A–E（名义组合 0.85 筛选代理、六步短路出口、lineage/spec_hash、单边换手与 25bp 敏感性、机械校验）",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效；仅适用于 2026-12-01 之后新开的 L3 试验。同日三层结构初稿与 2026-11-30 十一条全交集结构一并转历史档案；已冻结预注册与已出判决不追溯。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3（单信号/单因子检验）判据、出口状态机与 lineage 身份（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "summary": "方案 A 名义组合 = 等权 top-decile 多头对 PIT 指数全收益；top-decile、等权、全收益基准、按品种参数化成本四项连同 h 作为第五自由度入 spec_hash。两个 DSR 口径：DSR_nominal（n_trials=1）≥0.85 为 L3 筛选代理、不构成最终否决；DSR_deflated（n_trials=max(M_batch,N_family)）走六步短路出口（硬否决→淘汰；窗口<30→挂起；≥0.95→通过；<0.90→淘汰；0.90–0.95 且重判未用→挂起；已重判→淘汰）；终审在 L6（0.95，n_trials=N）；L3 通过不构成可引用证据。spec_hash 剔除 M/N，纳入 nominal_portfolio、零分布规格、出口规则；lineage_id=前 12 位、全族唯一；verdict 首行固定 lineage_id/parent_lineage_id/judge_seq/verdict/DSR/n_trials。turnover 写死为单边权重变化绝对值之和；A 股个股 16.5bp 往返、ETF 略低并写入 hash；25bp DSR 仅敏感性诊断。经验零分布管批内选择效应、解析 DSR 管族内累计膨胀，二者不可互替。补丁 E：ICIR 仅 K≥12 才计算；当期截面<300 只降 5 组并标注；半衰期允许 >6；V2 加 |IC|≥0.02 最小效应量；D9 写死 K=⌊T/max(h,1)⌋ 并报 DSR 实际样本长度。机械校验：同一 lineage_id 的 verdict ≤2 条（judge_seq 仅 1/2），超出报错；新预注册与任一已淘汰 lineage 同 hash 前缀即拒绝写入，唯一例外为挂起且重判配额未用尽。不追溯指旧 verdict 不改判，PB 历史三次试验仍计入 N。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/evidence/L3_单信号检验_20261130/verdict.md",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "applied",
+      "supersedes": [
+        "MC-2026-12-01-L3-THREE-LAYER"
+      ],
+      "impact_note": "历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰，verdict.md 不改结论；PB 历史三次试验仍计入 N，PB 若再进须作为全新试验并使用新 lineage_id。L3 仅作筛选代理，任何可引用结论必须走到 L6。"
     }
   ]
 }
