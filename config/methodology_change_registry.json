@@ -490,11 +490,50 @@
         "config/accepted_signals.json"
       ],
       "registered_at": "2026-12-01",
-      "status": "monitoring",
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-01-L3-V3-BOOTSTRAP",
       "supersedes": [
         "MC-2026-12-01-L3-DRAFT-REVIEW-FIX"
       ],
-      "impact_note": "L3 仍为草稿，阻塞闭环并复审前不得标执行版；accepted_signals.json 当前为空，任何 pass 都会被工具阻断，L3 暂只能出 eliminate/suspend。历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰；PB 历史三次试验仍计入 N。"
+      "impact_note": "L3 仍为草稿，阻塞闭环并复审前不得标执行版。历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰；PB 历史三次试验仍计入 N。"
+    },
+    {
+      "change_id": "MC-2026-12-01-L3-V3-BOOTSTRAP",
+      "category": "研究方法口径",
+      "title": "L3 增加 V3 引导条款：空清单记无对照并放行 pass、清单 append-only、引导期 pass 在清单非空后必须 judge_seq=2 重算 V3",
+      "effective_date": "2026-12-01",
+      "effective_date_note": "登记即生效；L3 仍为修订草稿，阻塞闭环并复审前不得标执行版。仅适用于 2026-12-01 之后新开的 L3 试验；旧条目生效日期不回改。",
+      "affected_tables": [],
+      "affected_scope": "回测验收阶梯 L3 的 V3 硬否决语义、已接受信号清单 append-only、verdict 首行 v3 标记与 evidence.v3_n、引导期重判（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "config/accepted_signals.json",
+        "config/l3_families.json",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md",
+        "docs/代码地图.md",
+        "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md"
+      ],
+      "summary": "解决空 accepted 清单导致的 pass 死锁：① 清单为空时 V3 记「无对照信号」，verdict 首行写 v3=no_control、evidence.v3_n=0，pass 放行；② 首个信号由 --accept-signal 写入清单，signals 带连续 seq、high_watermark 等于条数，并与族表 accepted 事件逐条对齐，清空或缩短报错；③ 清单由空变非空后，此前 v3=no_control 的 pass 允许一次 judge_seq=2 重判，必须 v3=compared 且 v3_n 等于现有条数，不得沿用无对照结论；④ 重判仍计入 N（n_trials=首判+1）。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "tools/l3_lineage_check.py",
+        "tests/test_l3_lineage_check.py",
+        "config/accepted_signals.json",
+        "config/l3_families.json",
+        ".trae/rules/research-discipline.md"
+      ],
+      "registered_at": "2026-12-01",
+      "status": "monitoring",
+      "supersedes": [
+        "MC-2026-12-01-L3-REVIEW-ROUND2-FIX"
+      ],
+      "impact_note": "空清单不再是死锁：首个信号可先以 v3=no_control 通过，但清单非空后必须经一次 judge_seq=2 重算 V3；清空/缩短清单会被工具拒绝。历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰；PB 历史三次试验仍计入 N。"
     }
   ]
 }

@@ -3,6 +3,7 @@
 - 被评审对象：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`config/l3_families.json`、`config/accepted_signals.json`。
 - 第 1 轮评审：`review.md`（版本提交 `3994a5f`，处置版本提交 `dc86c11`）。
 - 第 2 轮复审：`review_round2.md`（结论：15 条中 5 条闭环、10 条未闭环/部分闭环，另 7 条新阻塞）。
+- 第 3 轮补充：V3 引导条款（空清单死锁），见本文件第七节。
 - 本记录用于**撤回上一版「15 条全部修」「族表 append-only 并校验 n_trials」的过度声明**，按复审逐条写真实状态。标准文档仍为「修订草稿（DRAFT）」。
 - 阈值未动：0.85 / 0.80 / 0.95 / 0.05；所有修改均为构造/口径/校验调整。
 - 变更登记：`MC-2026-12-01-L3-REVIEW-ROUND2-FIX`（承接 `MC-2026-12-01-L3-DRAFT-REVIEW-FIX`）。
@@ -65,13 +66,13 @@
 
 ## 四、测试与命令输出摘要
 
-- `python -m pytest tests/test_l3_lineage_check.py -q` → **28 passed**（覆盖：K<30 pass 拒绝、空 accepted 阻断、空族表、非 L3 默认扫描、K_seg、B/batch_key、T_eff 量纲、重判 N+1、stub spec 拒绝、碰撞双向）。
+- `python -m pytest tests/test_l3_lineage_check.py -q` → **32 passed**（覆盖：K<30 pass 拒绝、空清单 no_control pass、清单清空/缩短报错、引导期重判必须 compared、空族表、非 L3 默认扫描、K_seg、B/batch_key、T_eff 量纲、重判 N+1、stub spec 拒绝、碰撞双向）。
 - `python -m ruff check tools/l3_lineage_check.py tests/test_l3_lineage_check.py` → **All checks passed!**
 - `python tools/l3_lineage_check.py --check` → **OK：0 条 verdict，0 个 lineage，0 条族表事件**，退出 0（4 个历史文件白名单）。
 - `python tools/methodology_change_check.py --check --strict` → **自检通过**（16 条，含 `MC-2026-12-01-L3-REVIEW-ROUND2-FIX`）。
 
 关键用例名：
-`test_pass_rejects_k_below_30`、`test_pass_rejects_short_segment`、`test_pass_rejects_empty_accepted`、`test_empty_family_table_rejects_verdict`、`test_preregister_writes_family_ledger`、`test_default_scan_includes_non_l3_directory`、`test_evidence_rejects_teff_dimension_mismatch`、`test_evidence_rejects_kseg_sum_mismatch`、`test_pass_rejects_below_500_bootstrap`、`test_pass_rejects_batch_key_mismatch`、`test_m_batch_must_equal_batch_count`、`test_cli_verdict_seq2_requires_ntrials_two`、`test_preregister_rejects_stub_spec`、`test_suspend_short_k_requires_extend_k30`、`test_eliminate_in_suspend_band_is_error`、`test_seq2_requires_new_data`。
+`test_pass_rejects_k_below_30`、`test_pass_rejects_short_segment`、`test_empty_accepted_allows_pass_with_no_control`、`test_nonempty_accepted_requires_compared`、`test_manifest_cleared_or_shortened_is_error`、`test_seq2_bootstrap_must_recompute_v3`、`test_accept_signal_appends_manifest_and_event`、`test_empty_family_table_rejects_verdict`、`test_preregister_writes_family_ledger`、`test_default_scan_includes_non_l3_directory`、`test_evidence_rejects_teff_dimension_mismatch`、`test_evidence_rejects_kseg_sum_mismatch`、`test_pass_rejects_below_500_bootstrap`、`test_pass_rejects_batch_key_mismatch`、`test_m_batch_must_equal_batch_count`、`test_cli_verdict_seq2_requires_ntrials_two`、`test_preregister_rejects_stub_spec`、`test_suspend_short_k_requires_extend_k30`、`test_eliminate_in_suspend_band_is_error`、`test_seq2_requires_new_data`。
 
 ---
 
@@ -80,8 +81,14 @@
 1. **L6 无 verdict schema/工具**：`N_L6`、`n_trials_l6` 只在 L3 文档声明，仓库没有 L6 解析器；B-14 的 L6 侧不闭环。原因：L6 验收标准与工具不在本文件范围，需单独立项。
 2. **历史 verdict 白名单**：`docs/evidence/**/verdict.md` 中 4 个 2026-12-01 前文件不是 lineage schema，由工具显式白名单豁免；白名单外新文件必须合规。原因：改写历史判决违反不追溯规则。
 3. **`--dir` 仅测试夹具**：工具不做运行环境隔离，生产 `--check` 默认扫描固定为 `docs/evidence/**/verdict.md`；测试可指向临时目录。
-4. **accepted 清单为空**：当前 `config/accepted_signals.json` 无已接受信号；按本稿规则所有 `pass` 被阻断，L3 暂只能出 `eliminate`/`suspend`，直到 L6 接受首个信号并登记。
 
-## 六、复审状态
+## 六、V3 引导条款（第 3 轮）
+
+- **空清单不再阻断 pass**：`accepted_signals.json` 为空时 V3 记「无对照信号」，verdict 首行 `v3=no_control`、evidence `v3_n=0`，视为无相关性违规并放行；`config/accepted_signals.json` 当前为空，可直接出首个 pass。
+- **清单 append-only**：`signals` 每条带连续 `seq`，`high_watermark` 等于条数，并与族表 `accepted` 事件逐条对齐；`--accept-signal` 追加首个/新增信号，清空或缩短由工具报错。
+- **引导期重判**：清单由空变非空后，此前 `v3=no_control` 的 pass 允许一次 `judge_seq=2`；必须 `v3=compared` 且 `v3_n` 等于现有条数，不得沿用无对照结论；重判仍计入 N。
+- **测试**：`test_empty_accepted_allows_pass_with_no_control`（空清单 pass 带标记）、`test_nonempty_accepted_requires_compared`（非空清单不得 no_control）、`test_manifest_cleared_or_shortened_is_error`（清空/缩短报错）、`test_seq2_bootstrap_must_recompute_v3`（引导期重判必须 compared）、`test_accept_signal_appends_manifest_and_event`（首信号写入清单与族表）。
+
+## 七、复审状态
 
 - 本记录不构成复审结论；标准保持「修订草稿（DRAFT）」。需独立复审确认上述 14 条有证据闭环、B-14 的 known-gap 被接受后，才可重新评估「执行版」。

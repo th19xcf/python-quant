@@ -11,6 +11,7 @@ BATCH = 'batch-1'
 D1 = '2026-06-30'
 D2 = '2026-12-31'
 ACCEPTED = {
+    'seq': 1,
     'lineage_id': L2,
     'name': 'accepted-signal',
     'signal_definition': 'demo',
@@ -22,20 +23,20 @@ ACCEPTED = {
 
 def _write_verdict(root, name, lineage, seq, verdict, *, family=FAM,
                    dsr=0.86, n_trials=1, data_end=D1, unfreeze='none',
-                   K=90, T_eff=180, h=2, K_seg=None, B=500,
-                   batch_key=BATCH, p=0.01, M_batch=1, veto='none',
+                   v3='compared', K=90, T_eff=180, h=2, K_seg=None, B=500,
+                   batch_key=BATCH, p=0.01, M_batch=1, v3_n=1, veto='none',
                    diag=0, parent='none', nw_lag=6):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     first = (f'lineage_id={lineage} parent_lineage_id={parent} '
              f'family_id={family} judge_seq={seq} verdict={verdict} '
              f'DSR={dsr} n_trials={n_trials} data_end={data_end} '
-             f'unfreeze={unfreeze}')
+             f'unfreeze={unfreeze} v3={v3}')
     evidence = {'K': K, 'T_eff': T_eff, 'h': h,
                 'K_seg': list(K_seg if K_seg is not None else [30, 30, 30]),
                 'B': B, 'batch_key': batch_key, 'p_empirical': p,
-                'M_batch': M_batch, 'veto': veto, 'diag_missing': diag,
-                'nw_lag': nw_lag}
+                'M_batch': M_batch, 'v3_n': v3_n, 'veto': veto,
+                'diag_missing': diag, 'nw_lag': nw_lag}
     path.write_text(first + '\nevidence: ' + json.dumps(evidence) + '\n',
                     encoding='utf-8')
     return path
@@ -48,11 +49,15 @@ def _write_ledger(tmp_path, events):
     return path
 
 
-def _write_accepted(tmp_path, signals=None):
+def _write_accepted(tmp_path, signals=None, watermark=None):
     path = tmp_path / 'accepted_signals.json'
-    payload = [ACCEPTED] if signals is None else signals
-    path.write_text(json.dumps({'schema_version': 1, 'signals': payload}),
-                    encoding='utf-8')
+    payload = [dict(ACCEPTED)] if signals is None else [dict(x) for x in signals]
+    for index, item in enumerate(payload, 1):
+        item.setdefault('seq', index)
+    high = len(payload) if watermark is None else watermark
+    path.write_text(json.dumps({'schema_version': 1,
+                                'high_watermark': high,
+                                'signals': payload}), encoding='utf-8')
     return path
 
 
@@ -68,6 +73,11 @@ def _verdict_event(lineage=L1, family=FAM, n_seq=1, judge_seq=1,
             'n_seq': n_seq, 'spec_hash': 'a' * 64, 'batch_key': batch,
             'at': D1, 'judge_seq': judge_seq, 'verdict': verdict,
             'n_trials': n_trials}
+
+
+def _accepted_event(seq=1, lineage=L2):
+    return {'event': 'accepted', 'family_id': FAM, 'lineage_id': lineage,
+            'seq': seq, 'at': D1}
 
 
 def _spec(**overrides):
@@ -89,8 +99,12 @@ def _spec(**overrides):
 
 def _validate(tmp_path, evidence, ledger_events, accepted=None):
     records, errors = l3.load_verdicts(evidence)
-    events = l3.load_families(_write_ledger(tmp_path, ledger_events))
-    signals, accepted_errors = l3.load_accepted(_write_accepted(tmp_path, accepted))
+    signals, accepted_errors = l3.load_accepted(
+        _write_accepted(tmp_path, accepted))
+    raw = list(ledger_events)
+    if signals and not any(row['event'] == 'accepted' for row in raw):
+        raw.append(_accepted_event())
+    events = l3.load_families(_write_ledger(tmp_path, raw))
     return l3.validate(records, errors, events, signals, accepted_errors)
 
 
@@ -100,6 +114,23 @@ def test_valid_pass_and_ledger(tmp_path):
     errors = _validate(tmp_path, evidence,
                        [_prereg(), _verdict_event()])
     assert errors == []
+
+
+def test_empty_accepted_allows_pass_with_no_control(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass',
+                   v3='no_control', v3_n=0)
+    errors = _validate(tmp_path, evidence, [_prereg(), _verdict_event()],
+                       accepted=[])
+    assert errors == []
+
+
+def test_nonempty_accepted_requires_compared(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass',
+                   v3='no_control', v3_n=0)
+    errors = _validate(tmp_path, evidence, [_prereg(), _verdict_event()])
+    assert any('引导期 pass 在清单非空后' in message for message in errors)
 
 
 def test_default_scan_includes_non_l3_directory(tmp_path):
@@ -118,7 +149,7 @@ def test_missing_evidence_line_is_error(tmp_path):
     path.write_text(
         f'lineage_id={L1} parent_lineage_id=none family_id={FAM} '
         f'judge_seq=1 verdict=pass DSR=0.86 n_trials=1 data_end={D1} '
-        'unfreeze=none\n', encoding='utf-8')
+        'unfreeze=none v3=compared\n', encoding='utf-8')
     _, errors = l3.load_verdicts(evidence)
     assert any('第二行必须是 evidence' in message for message in errors)
 
@@ -155,14 +186,6 @@ def test_pass_rejects_short_segment(tmp_path):
     assert any('K_seg 均 >=30' in message for message in errors)
 
 
-def test_pass_rejects_empty_accepted(tmp_path):
-    evidence = tmp_path / 'evidence'
-    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass')
-    errors = _validate(tmp_path, evidence,
-                       [_prereg(), _verdict_event()], accepted=[])
-    assert any('accepted_signals.json 为空' in message for message in errors)
-
-
 def test_empty_family_table_rejects_verdict(tmp_path):
     evidence = tmp_path / 'evidence'
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass')
@@ -193,6 +216,34 @@ def test_m_batch_must_equal_batch_count(tmp_path):
     assert any('M_batch=1' in message for message in errors)
 
 
+def test_manifest_cleared_or_shortened_is_error(tmp_path):
+    _, errors = l3.load_accepted(_write_accepted(tmp_path, watermark=2))
+    assert any('清单被清空或缩短' in message for message in errors)
+
+    signals, accepted_errors = l3.load_accepted(_write_accepted(tmp_path))
+    events = l3.load_families(_write_ledger(
+        tmp_path, [_accepted_event(1), _accepted_event(2, lineage=L1)]))
+    errors = l3.validate([], [], events, signals, accepted_errors)
+    assert any('禁止清空或缩短' in message for message in errors)
+
+
+def test_seq2_bootstrap_must_recompute_v3(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass',
+                   v3='no_control', v3_n=0)
+    _write_verdict(evidence, 'b/verdict.md', L1, 2, 'pass', n_trials=2,
+                   v3='compared', v3_n=1)
+    events = [_prereg(), _verdict_event(), _accepted_event()]
+    errors = _validate(tmp_path, evidence, events)
+    assert not any('重算 V3' in message for message in errors)
+
+    _write_verdict(evidence, 'b/verdict.md', L1, 2, 'pass', n_trials=2,
+                   v3='no_control', v3_n=0)
+    errors = _validate(tmp_path, evidence, events)
+    assert any('重算 V3' in message or 'v3=compared' in message
+               for message in errors)
+
+
 def test_third_verdict_rejected(tmp_path):
     evidence = tmp_path / 'evidence'
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'suspend',
@@ -204,7 +255,7 @@ def test_third_verdict_rejected(tmp_path):
     _write_verdict(evidence, 'c/verdict.md', L1, 1, 'pass', n_trials=3)
     events = [_prereg(), _verdict_event(verdict='suspend'),
               _verdict_event(judge_seq=2, verdict='eliminate', n_seq=2,
-                             n_trials=2)]
+                             n_trials=2), _accepted_event()]
     errors = _validate(tmp_path, evidence, events)
     assert any('超过上限' in message for message in errors)
 
@@ -228,7 +279,7 @@ def test_unfreeze_mismatch(tmp_path):
                    unfreeze='extend_data', dsr=0.78, data_end=D2, n_trials=2)
     events = [_prereg(), _verdict_event(verdict='suspend'),
               _verdict_event(judge_seq=2, verdict='eliminate', n_seq=2,
-                             n_trials=2)]
+                             n_trials=2), _accepted_event()]
     errors = _validate(tmp_path, evidence, events)
     assert any('unfreeze 与 judge_seq=1 不一致' in message for message in errors)
 
@@ -241,7 +292,7 @@ def test_seq2_requires_new_data(tmp_path):
                    unfreeze='extend_data', dsr=0.78, p=0.2, n_trials=2)
     events = [_prereg(), _verdict_event(verdict='suspend'),
               _verdict_event(judge_seq=2, verdict='eliminate', n_seq=2,
-                             n_trials=2)]
+                             n_trials=2), _accepted_event()]
     errors = _validate(tmp_path, evidence, events)
     assert any('extend_data 要求 data_end/K/K_seg 严格增加' in message
                for message in errors)
@@ -283,7 +334,7 @@ def test_family_ntrials_mismatch(tmp_path):
 
 def test_preregister_writes_family_ledger(tmp_path, capsys):
     ledger = _write_ledger(tmp_path, [])
-    accepted = _write_accepted(tmp_path)
+    accepted = _write_accepted(tmp_path, signals=[])
     evidence = tmp_path / 'evidence'
     evidence.mkdir()
     first = _spec()
@@ -317,7 +368,7 @@ def test_preregister_rejects_stub_spec(tmp_path, capsys):
                                 'spec_hash': l3.canonical_spec_hash(spec),
                                 'batch_key': BATCH}), encoding='utf-8')
     ledger = _write_ledger(tmp_path, [])
-    accepted = _write_accepted(tmp_path)
+    accepted = _write_accepted(tmp_path, signals=[])
     evidence = tmp_path / 'evidence'
     evidence.mkdir()
     rc = l3.main(['--dir', str(evidence), '--preregister', str(path),
@@ -334,7 +385,7 @@ def test_preregister_hash_mismatch(tmp_path, capsys):
                                 'spec_hash': 'a' * 64,
                                 'batch_key': BATCH}), encoding='utf-8')
     ledger = _write_ledger(tmp_path, [])
-    accepted = _write_accepted(tmp_path)
+    accepted = _write_accepted(tmp_path, signals=[])
     evidence = tmp_path / 'evidence'
     evidence.mkdir()
     rc = l3.main(['--dir', str(evidence), '--preregister', str(path),
@@ -351,7 +402,7 @@ def test_preregister_rejects_existing_lineage(tmp_path, capsys):
                                 'spec_hash': l3.canonical_spec_hash(spec),
                                 'batch_key': BATCH}), encoding='utf-8')
     ledger = _write_ledger(tmp_path, [_prereg(lineage=lineage)])
-    accepted = _write_accepted(tmp_path)
+    accepted = _write_accepted(tmp_path, signals=[])
     evidence = tmp_path / 'evidence'
     evidence.mkdir()
     rc = l3.main(['--dir', str(evidence), '--preregister', str(path),
@@ -368,7 +419,8 @@ def test_cli_verdict_seq2_requires_ntrials_two(tmp_path, capsys):
     candidate = _write_verdict(tmp_path, 'candidate.md', L1, 2, 'eliminate',
                                unfreeze='extend_K30_judge2', dsr=0.78,
                                data_end=D2, n_trials=1)
-    ledger = _write_ledger(tmp_path, [_prereg(), _verdict_event(verdict='suspend')])
+    ledger = _write_ledger(tmp_path, [_prereg(), _verdict_event(verdict='suspend'),
+                                     _accepted_event()])
     accepted = _write_accepted(tmp_path)
     args = ['--dir', str(evidence), '--verdict', str(candidate),
             '--judge-seq', '2', '--families', str(ledger),
@@ -381,12 +433,33 @@ def test_cli_verdict_seq2_requires_ntrials_two(tmp_path, capsys):
                                data_end=D2, n_trials=2)
     assert l3.main(args) == 0
     assert '已登记判决事件 n_seq=2' in capsys.readouterr().out
-    assert len(l3.load_families(ledger)) == 3
+    assert len(l3.load_families(ledger)) == 4
+
+
+def test_accept_signal_appends_manifest_and_event(tmp_path, capsys):
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    ledger = _write_ledger(tmp_path, [_prereg(lineage=L1), _prereg(lineage=L2,
+                                                                  n_seq=2)])
+    accepted = _write_accepted(tmp_path, signals=[])
+    signal = tmp_path / 'signal.json'
+    signal.write_text(json.dumps({k: v for k, v in ACCEPTED.items()
+                                  if k != 'seq'}), encoding='utf-8')
+    args = ['--dir', str(evidence), '--accept-signal', str(signal),
+            '--families', str(ledger), '--accepted', str(accepted)]
+    assert l3.main(args) == 0
+    assert '已接受信号' in capsys.readouterr().out
+    payload = json.loads(accepted.read_text(encoding='utf-8'))
+    assert payload['high_watermark'] == 1
+    assert payload['signals'][0]['seq'] == 1
+    assert any(row['event'] == 'accepted' and row['seq'] == 1
+               for row in l3.load_families(ledger))
+    assert l3.main(args) == 2
 
 
 def test_spec_hash_requires_64_hex(tmp_path, capsys):
     ledger = _write_ledger(tmp_path, [])
-    accepted = _write_accepted(tmp_path)
+    accepted = _write_accepted(tmp_path, signals=[])
     evidence = tmp_path / 'evidence'
     evidence.mkdir()
     rc = l3.main(['--dir', str(evidence), '--spec-hash', 'abc',
@@ -399,7 +472,8 @@ def test_accepted_manifest_validation(tmp_path):
     bad = tmp_path / 'accepted.json'
     bad.write_text(json.dumps({'signals': [{'name': 'x'}]}), encoding='utf-8')
     _, errors = l3.load_accepted(bad)
-    assert any('缺字段' in message for message in errors)
+    assert any('high_watermark' in message or '缺字段' in message
+               for message in errors)
 
 
 def test_lineage_collision_check_is_bidirectional():

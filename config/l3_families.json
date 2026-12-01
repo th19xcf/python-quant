@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "description": "L3 试验族台账（append-only 事件流）。工具 --preregister 追加 preregister 事件，--verdict 追加 verdict 事件；不手工改写历史。n_trials 以事件顺序为准，重判计入 N。",
+  "description": "L3 试验族台账（append-only 事件流）。工具 --preregister 追加 preregister、--verdict 追加 verdict、--accept-signal 追加 accepted 事件；不手工改写历史。n_trials 以事件顺序为准，重判计入 N。",
   "events": []
 }

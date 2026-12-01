@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
-  "description": "L3 已接受信号清单（V3/D7 的唯一来源）。清单为空时 V3 不可执行，工具会阻断任何 pass；必须先从 L6 接受信号并登记字段。",
+  "description": "L3 已接受信号清单（V3/D7 的唯一来源，append-only）。signals 每条带连续 seq，high_watermark 等于条数，并与族表 accepted 事件逐条对齐；工具 --accept-signal 追加，禁止清空或缩短。清单为空时 V3 记「无对照信号」并放行 pass，verdict 首行 v3=no_control。",
+  "high_watermark": 0,
   "signals": []
 }
