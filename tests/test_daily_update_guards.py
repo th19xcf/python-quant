@@ -758,6 +758,40 @@ def test_manifest_step_refreshes_quotes_manifest_after_late_write(tmp_path, monk
     assert ok is True, detail
 
 
+def test_factors_manifest_totals_refreshed_after_late_factor_panel(tmp_path):
+    """因子面板晚写后，目录 manifest 的 totals 必须随条目一起重算。
+
+    复刻 2026-12-01/12-02：``factor_panel`` 在 factors/manifest.json 生成之后追加
+    当日截面，``_refresh`` 只回写条目不动 totals，回写校验步判「汇总与条目求和不符」
+    致命失败。这里断言 ``_refresh`` 后 totals 与 parquet 条目求和一致。
+    """
+    from src.data.manifest_refresh import sha256_file
+
+    root = tmp_path / 'store'
+    factors = root / 'factors'
+    factors.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600000.SH']}).write_parquet(
+        factors / 'factor_panel.parquet')
+    (factors / 'factor_panel.manifest.json').write_text('{"rows": 1}', encoding='utf-8')
+    (factors / 'manifest.json').write_text(json.dumps({
+        'files': {
+            'factor_panel.parquet': {'kind': 'parquet', 'rows': 0, 'bytes': 0},
+            'factor_panel.manifest.json': {'kind': 'state', 'sha256': 'stale'},
+        },
+        'totals': {'parquet_files': 1, 'other_files': 1, 'rows': 0, 'bytes': 0},
+    }, ensure_ascii=False), encoding='utf-8')
+
+    du._refresh(root, {'factors/factor_panel.parquet': 1,
+                       'factors/factor_panel.manifest.json': 1})
+
+    payload = json.loads((factors / 'manifest.json').read_text(encoding='utf-8'))
+    assert payload['totals']['rows'] == 1
+    assert payload['totals']['bytes'] == (factors / 'factor_panel.parquet').stat().st_size
+    assert payload['files']['factor_panel.manifest.json']['sha256'] == sha256_file(
+        factors / 'factor_panel.manifest.json')
+    assert du._summary_problems(root) == []
+
+
 def test_sidecar_refresh_summary_only_on_formal_store(tmp_path, monkeypatch):
     """侧车回写只在正式库记 1 条汇总；非正式 store、0 件都不落台账（2026-11-28 B 项）。"""
     from src.data import changelog
@@ -920,6 +954,7 @@ def test_run_end_records_failed_noncritical(tmp_path, monkeypatch):
     monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
     monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
     monkeypatch.setattr(du, '_print_run_summary', lambda *args, **kwargs: 0)
+    monkeypatch.setattr(du, '_run_tdx_download', lambda plan, args: (True, 'ok'))
     steps = [
         ('suspension', '停复牌日表', False, lambda: (False, 'rc=7')),
         ('breadth', '市场宽度', False, lambda: (True, 'ok')),
@@ -936,6 +971,24 @@ def test_run_end_records_failed_noncritical(tmp_path, monkeypatch):
     assert end['failed'] == ['suspension']
     assert end['failed_noncritical'] == [
         {'step': 'suspension', 'name': '停复牌日表', 'exit': 7}]
+
+
+def test_tdx_download_failure_aborts_before_any_write(tmp_path, monkeypatch):
+    """第 0 步失败：整条日更返回 1，staging 与全部步骤都不执行（不写任何数据）。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
+    calls: list[str] = []
+    monkeypatch.setattr(du, '_write_staging',
+                        lambda *args, **kwargs: calls.append('staging'))
+    monkeypatch.setattr(du, '_run_steps', lambda *args, **kwargs: calls.append('steps'))
+    monkeypatch.setattr(
+        du, '_run_tdx_download',
+        lambda plan, args: (False, '盘后通达信下载失败（阶段 wait）：超时；不写任何数据'))
+    plan = types.SimpleNamespace(latest=date(2026, 12, 1), gaps=[], inputs={},
+                                 range_label='', config=None)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9)
+
+    assert du._run_apply(plan, args) == 1
+    assert calls == []
 
 
 def test_noncritical_failure_enters_health_warning_lines():

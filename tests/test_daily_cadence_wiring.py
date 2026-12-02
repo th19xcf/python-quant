@@ -16,6 +16,15 @@ def test_new_steps_registered():
             'etf_fee_monthly', 'stock_shares_weekly'} <= keys
 
 
+def test_monthly_writer_steps_declare_datasets():
+    """月频重建步骤必须声明写入数据集，否则 run token 缺项会判越界写入。"""
+    from src.data.dataset_contracts import STEP_DATASETS
+
+    assert STEP_DATASETS['index_weight_monthly'] == ('index_weight_monthly',)
+    assert STEP_DATASETS['calendar_monthly'] == ('trading_calendar',)
+    assert STEP_DATASETS['session_ledger_monthly'] == ('session_ledger',)
+
+
 def test_month_gate_once_per_month(tmp_path):
     plan = _plan(tmp_path, date(2026, 11, 27))
     skip, period = _period_gate(plan, 'etf_fee_monthly', 'monthly')

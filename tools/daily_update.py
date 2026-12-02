@@ -4,6 +4,9 @@
 
 步骤顺序（与 ``STEP_PLAN`` 一致，dry-run 会原样打印）::
 
+     0. 盘后日线下载     tools/tdx_eod_download.py --expect-date <目标日>（下载 + 落盘校验）
+                       完整日更在写盘之前先跑；失败即整条日更失败并返回 1，
+                       不进入任何后续步骤（--only / --codes 定向运行时不跑）
      1. 证券码表        tools/build_names_json.py → tools/build_name_history.py → tools/build_stock_basic.py
      2. 行业快照        python -m src.data.industry refresh
      3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=1) + LocalQuoteStore.flush_meta()
@@ -178,6 +181,12 @@ TDX_LANDING_POLL_SECONDS = 45
 TDX_LANDING_MAX_WAIT_SECONDS = 2400
 #: 探测落地的优先样本（覆盖沪指/深成指/主板个股），命中即返回，避免每次全目录扫。
 TDX_LANDING_PROBES = (('sh', '000001'), ('sz', '399001'), ('sh', '600000'), ('sz', '000001'))
+#: 盘后日线下载与校验写出的状态文件目录（tools/tdx_eod_download.py）。
+TDX_DOWNLOAD_STATUS_DIR = Path(__file__).resolve().parents[1] / 'work' / 'logs'
+#: 日更第 0 步调用的通达信盘后下载工具（下载 + 落盘校验）。
+TDX_EOD_TOOL = Path(__file__).resolve().parents[1] / 'tools' / 'tdx_eod_download.py'
+#: 第 0 步子进程上限：工具自身等待 900s，留足启动/弹窗/转档余量。
+TDX_EOD_TIMEOUT_SECONDS = 1800
 #: 采集写盘后由两条既有链路产出的非行情件（构建收尾 / 派生 / 台账）。
 SIDE_OUTPUTS = (
     'meta/daily_index.parquet',
@@ -565,6 +574,99 @@ def _tdx_lday_end(tdx_path: Path, target: date | None = None) -> date | None:
     return latest
 
 
+def _tdx_download_failure(status_dir: Path, target: date) -> str | None:
+    """读 15:45 盘后下载状态：明确失败时返回原因，供落盘守卫提前失败。
+
+    状态文件缺失或状态不是 failed 时返回 None，仍由 ``_await_tdx_landing`` 的
+    lday 末根探测兜底，避免把「没跑下载」误判成「下载失败」。
+    """
+    path = status_dir / f'tdx_eod_download_{target:%Y%m%d}.json'
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if str(payload.get('status') or '').lower() != 'failed':
+        return None
+    phase = payload.get('failed_phase') or '未知阶段'
+    reason = payload.get('error') or '未知原因'
+    finished = payload.get('finished_at') or '-'
+    return f'盘后通达信下载失败（{finished}，阶段 {phase}）：{reason}；不写任何数据'
+
+
+def _tdx_download_counts(status_dir: Path, target: date) -> tuple[int | None, int | None]:
+    """读盘后下载状态里的更新件数；状态缺失/非 ok 时返回 (None, None)。"""
+    path = status_dir / f'tdx_eod_download_{target:%Y%m%d}.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None, None
+    if str(payload.get('status') or '').lower() != 'ok':
+        return None, None
+    return payload.get('updated_files'), payload.get('total_files')
+
+
+def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
+    """完整日更才在开头拉盘后日线；定向步骤（--only）与补数（--codes）不拉。"""
+    return not only and not str(getattr(args, 'codes', '') or '').strip()
+
+
+def _tdx_install_root(raw: str) -> str:
+    """把配置里的 ``vipdoc`` 目录回退成安装根。
+
+    ``data.tdx_data_path`` 指向 ``h:\\zxzq\\vipdoc``，而 ``tdx_eod_download.py``
+    的 ``--home`` 按 ``<root>/vipdoc/<market>/lday`` 扫描，直接传 vipdoc 会扫空。
+    """
+    path = Path(raw)
+    if path.name.lower() == 'vipdoc':
+        return str(path.parent)
+    if (path / 'vipdoc').is_dir():
+        return str(path)
+    return str(path)
+
+
+def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """日更第 0 步：盘后日线下载 + 落盘校验。
+
+    调用方在 ``_write_staging`` 之前执行本步；失败直接返回，后续任何写盘步骤都不执行。
+    """
+    if not TDX_EOD_TOOL.is_file():
+        return False, f'找不到通达信下载工具：{TDX_EOD_TOOL}'
+    expect = plan.latest.strftime('%Y%m%d')
+    cmd = [sys.executable, str(TDX_EOD_TOOL), '--expect-date', expect]
+    config = getattr(plan, 'config', None)
+    raw = str(getattr(getattr(config, 'data', None), 'tdx_data_path', '') or '').strip()
+    if raw:
+        cmd += ['--home', _tdx_install_root(raw)]
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace',
+                              timeout=TDX_EOD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False, f'盘后日线下载超时（>{TDX_EOD_TIMEOUT_SECONDS}s）；不写任何数据'
+    elapsed = time.perf_counter() - started
+    _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': 'tdx_download',
+                'name': '盘后日线下载 + 校验', 'critical': True,
+                'ok': proc.returncode == 0, 'seconds': round(elapsed, 2),
+                'ts': datetime.now().isoformat(timespec='seconds')})
+    if proc.returncode != 0:
+        reason = _tdx_download_failure(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
+        if not reason:
+            tail = [line for line in (proc.stderr or proc.stdout or '').splitlines()
+                    if line.strip()]
+            reason = f'退出码 {proc.returncode}：' + ' | '.join(tail[-3:] or ['无输出'])
+        return False, reason
+    updated, total = _tdx_download_counts(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
+    if updated is not None and total is not None:
+        if updated == 0:
+            return True, f'通达信日线已是最新（本次未改写文件），末根 {plan.latest}'
+        return True, (f'通达信日线下载并校验通过：{updated}/{total} 件更新，'
+                      f'末根 {plan.latest}')
+    return True, f'通达信日线下载并校验通过（末根 {plan.latest}）'
+
+
 def _await_tdx_landing(plan: _Plan, args: argparse.Namespace,
                        target: date) -> tuple[bool, str]:
     """build 前置守卫：等通达信日结落地到 ``target``。
@@ -583,6 +685,9 @@ def _await_tdx_landing(plan: _Plan, args: argparse.Namespace,
     if not tdx_path.is_dir():
         logger.warning('[daily] 通达信路径不可用（{}），跳过落地守卫', raw or '-')
         return True, ''
+    download_error = _tdx_download_failure(TDX_DOWNLOAD_STATUS_DIR, target)
+    if download_error:
+        return False, download_error
     max_wait = float(getattr(args, 'tdx_landing_max_wait', TDX_LANDING_MAX_WAIT_SECONDS)
                      or 0)
     poll = float(TDX_LANDING_POLL_SECONDS)
@@ -1890,6 +1995,12 @@ def _refresh(root: Path, changed: dict[str, int],
         refreshed += len(refresh_manifest_files(
             manifest, root, [root / item for item in files],
             facts_cache=cache, facts=facts))
+    if 'factors/manifest.json' in grouped:
+        # 因子面板在目录 manifest 生成之后追加当日截面（同时改写自己的 manifest），
+        # 只回写单件条目会让 totals 与 sidecar 的 sha256 双双落后（2026-12-01/12-02
+        # 实测致命失败）。交给 factors 目录 manifest 的唯一产者整份重算。
+        from src.data.factors_manifest import write_factors_manifest  # noqa: PLC0415
+        write_factors_manifest(root)
     return refreshed
 
 
@@ -3458,6 +3569,9 @@ def _print_dry_plan(plan: _Plan, args: argparse.Namespace) -> None:
     print(f'[日更 dry-run] {plan.range_label} | 覆盖 {len(plan.coverage)} 个标的 | '
           f'待补 {len(plan.gaps)} 个 | 计划写 {len(plan.plan_quote)} 件 | '
           f'输入集合哈希 {plan.inputs["input_hash"][:12]}')
+    if not str(getattr(args, 'only', '') or '').strip() \
+            and not str(getattr(args, 'codes', '') or '').strip():
+        print('   0. 盘后日线下载 + 校验（致命；失败则整条日更失败、不写任何数据）')
     for index, (key, name, critical) in enumerate(STEP_PLAN, 1):
         mark = '（致命）' if critical else ''
         print(f'  {index:>2}. {name}{mark}{_skip_note(key, plan, args)}')
@@ -3618,6 +3732,17 @@ def _release_lock(path: Path) -> None:
 
 def _run_apply(plan: _Plan, args: argparse.Namespace,
                only: tuple[str, ...] = ()) -> int:
+    if _tdx_download_enabled(args, only):
+        ok, detail = _run_tdx_download(plan, args)
+        if not ok:
+            _log_event({'event': 'run_end', 'pid': os.getpid(), 'exit': 1,
+                        'seconds': 0.0, 'failed': ['tdx_download'],
+                        'failed_noncritical': [], 'not_run': ['tdx_download'],
+                        'ts': datetime.now().isoformat(timespec='seconds')})
+            print(f'[daily] 盘后日线下载/校验失败：{detail}')
+            print('[daily] 已中止：本次不执行任何数据写入步骤')
+            return 1
+        logger.info('[daily] 第 0 步 {}', detail)
     batch = args.batch or f'daily_{plan.latest.strftime("%Y%m%d")}'
     batch_dir = ROOT / '_staging' / batch
     _write_staging(batch_dir, plan.gaps, plan.inputs)

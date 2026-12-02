@@ -87,6 +87,11 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
     'new_share_weekly': ('new_share',),
     'fund_corporate_actions_monthly': ('fund_corporate_actions',),
     'etf_fee_monthly': ('etf_fee',),
+    # 月频重建工具走 write_dataset：未登记会导致 run token 缺项判「越界写入」
+    # （2026-12-01/12-02 实测 index_weight_monthly / trading_calendar / session_ledger 三次）。
+    'index_weight_monthly': ('index_weight_monthly',),
+    'calendar_monthly': ('trading_calendar',),
+    'session_ledger_monthly': ('session_ledger',),
     # fetch 只写 staging，build 落两张正式表，同一步骤内共用令牌。
     'cn_bond_weekly': ('cn_bond_index', 'cn_treasury_yield_curve'),
     'treasury_10y_weekly': ('cn_treasury_yield_10y',),
