@@ -445,7 +445,7 @@ def _attach_resume(frame: pl.DataFrame, root: Path,
     for days in susp_by.values():
         days.sort()
     hits: set[tuple[str, date]] = set()
-    cand = frame.filter((pl.col('_gap_days') >= 3)
+    cand = frame.filter((pl.col('_gap_days') >= 2)
                         & pl.col('_prev_date').is_not_null()).select(
         ['ts_code', '_prev_date', 'date'])
     for code, prev_day, day in cand.iter_rows(named=False):
@@ -601,6 +601,20 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .alias('_ref_odd'))
     counters['odd_prev_close_rows'] = int(frame['_ref_odd'].sum())
 
+    # 缺对价数据的公司行为（股改对价送股、重整转增、恢复上市等）：按现有参考价
+    # 算出的幅度与当日成交价矛盾，且本地无对价数据、推不出正确除权参考价，
+    # 不臆造近似幅度，统一置空并标 g_share_unresolved，避免误判跌停/一字板。
+    _out_band = ((pl.col('close') > (pl.col('_up_c') / 100.0) + 0.005)
+                 | (pl.col('close') < (pl.col('_down_c') / 100.0) - 0.005))
+    _tradable = ((pl.col('volume') > 0) & pl.col('volume').is_finite())
+    _unresolved = (valid & _out_band & _tradable).fill_null(False)
+    frame = frame.with_columns([
+        _unresolved.alias('_unresolved'),
+        (pl.col('_no_limit') | _unresolved).alias('_no_limit'),
+    ])
+    counters['g_share_unresolved_rows'] = int(frame['_unresolved'].sum())
+    valid = valid & ~pl.col('_unresolved')
+
     # 2014 年后、注册制改革前的新股首日：交易所按发行价的 144%/64% 设申报
     # 区间（+44% / -36%），涨跌幅相对发行价而非前收盘。发行价来自
     # meta/new_share；price=0 或 issue_date 缺失的不参与，继续保守双禁。
@@ -708,10 +722,12 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('_open_prev')).then(pl.lit('new_stock_legacy_first_day_open'))
         .when(legacy_unpriced).then(pl.lit('new_stock_legacy_unpriced'))
         .when(pl.col('_is_bse_pre')).then(pl.lit('bse_neeq_no_limit'))
-        .when(pl.col('_delist_first')).then(pl.lit('delist_first_day_no_limit'))
-        .when(pl.col('_is_gshare')).then(pl.lit('g_share_reform_no_limit'))
-        .when(pl.col('_is_resume')).then(pl.lit('resume_no_limit'))
+        .when(pl.col('_delist_first')).then(pl.lit('delisting_initial'))
+        .when(pl.col('_is_gshare')).then(pl.lit('g_share_reform'))
+        .when(pl.col('_is_resume')).then(pl.lit('resume_reference_reset'))
         .when(pl.col('_is_delist')).then(pl.lit('delist_consolidation'))
+        # 缺对价数据、推不出除权参考价的行：置空并留证，不臆造近似幅度
+        .when(pl.col('_unresolved')).then(pl.lit('g_share_unresolved'))
         # 号段推不出板块：留证并要求人工补规则，不按主板 10% 静默处理
         .when((pl.col('board') == UNKNOWN_BOARD)
               | ~pl.col('board').is_in(list(KNOWN_BOARDS)))
@@ -1031,10 +1047,12 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
         'unknown_board_codes': sorted(unknown['ts_code'].unique().to_list()),
         'unknown_prefixes': prefix_scan['unregistered_prefixes'],
         'delist_rows': int(marks['limit_basis'].is_in(
-            ['delist_consolidation', 'delist_first_day_no_limit']).sum()),
-        'g_share_rows': int((marks['limit_basis'] == 'g_share_reform_no_limit').sum()),
+            ['delist_consolidation', 'delisting_initial']).sum()),
+        'g_share_rows': int((marks['limit_basis'] == 'g_share_reform').sum()),
+        'g_share_unresolved_rows': int(
+            (marks['limit_basis'] == 'g_share_unresolved').sum()),
         'bse_neeq_rows': int((marks['limit_basis'] == 'bse_neeq_no_limit').sum()),
-        'resume_rows': int((marks['limit_basis'] == 'resume_no_limit').sum()),
+        'resume_rows': int((marks['limit_basis'] == 'resume_reference_reset').sum()),
     })
 
     out_dir = output_dir(root)
@@ -1140,9 +1158,11 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             'st_narrow': ('仅沪深主板 / B 股 ST 收窄 5%；创业板任何时点不收窄'
                           '（改革前无 ST 制度、改革后 20%）'),
             'no_limit_days': ('退市整理期首日、股改复牌、北交所开市前新三板（2021-11-15 前）、'
-                              '复牌首日（间隔≥3 自然日且期间有停牌日）limit_pct 与价格置空，'
-                              'basis 分别见 delist_first_day_no_limit / g_share_reform_no_limit / '
-                              'bse_neeq_no_limit / resume_no_limit；退市整理期非首日按板块常规幅度'),
+                              '复牌首日（间隔≥2 自然日且期间有停牌日）limit_pct 与价格置空，'
+                              'basis 分别见 delisting_initial / g_share_reform / '
+                              'bse_neeq_no_limit / resume_reference_reset；退市整理期非首日按板块常规幅度'),
+            'unresolved_no_limit': ('股改对价送股、重整转增等缺对价数据、无法推出除权参考价的行：'
+                                    '参考价未除权却越出幅度，置空并标 g_share_unresolved，不臆造近似幅度'),
             'tradeability': 'ExecutionRules.block_reason 同序（停牌→开盘触板→一字退化）',
             'st_source': 'meta/st/daily（生效日切换）',
             'board_prefix': ('ExecutionRules.BOARD_PREFIX_REGISTRY（已登记号段）+ '
