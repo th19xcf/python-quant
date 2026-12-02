@@ -39,6 +39,12 @@
 - 任务内容（message）建议：
   > 在 `E:\code\python\quant` 下执行 `.venv\Scripts\python.exe tools\ops_daily_chain.py`，由脚本按日期/星期门控串行日更、门禁复查、待办门禁、源端漂移、拐点纸面、每日备份；周六只跑周批次与备份，周日只跑备份，月 1 日追加分红全量与前向回填，周一追加 token 复核与 D8 外部规则探测。critical（日更）失败即标红并跳过依赖步骤，其余失败记录后继续。日志写入 `work/logs/ops_chain_YYYYMMDD.log`。
 
+### 3.1 失败处理（含 2026-12-02 通达信下载降级）
+
+- 分级：日更（`daily`）为 critical，失败标红并跳过依赖步骤；门禁、待办、漂移、纸面、备份等非 critical 失败记录后继续。
+- 日更第 0 步「盘后日线下载 + 校验」：仅完整日更执行（`--only` / `--codes` 不跑）。失败自动重试 1 次（共 2 次，间隔 5s）；仍失败时写 `tdx_download_degraded` 事件（`action=continue_without_fresh_tdx`）并打印 WARNING，不静默退出。降级后 `build` 与基金行情刷新直接判失败且不写任何数据，其余步骤继续；`run_end` 记 `degraded`，本次退出码固定为 1。
+- 读取告警：`work/logs/ops_chain_YYYYMMDD.log` 与 `work/logs/daily_update.log` 中的 `tdx_download_retry` / `tdx_download_degraded` / `run_end.degraded`。
+
 ## 4 切换顺序（先建后停，无窗口期空转）
 
 0. **前置检查**：今晚日更结束，确认 `_locks/daily_update.lock` 与 `_locks/maintenance_entry.lock` 均不存在；不要在 16:50 前操作。
@@ -70,3 +76,11 @@
 
 - `tools/ops_daily_chain.py`：把 `backup` 从工作日步骤移出，改为**每日追加**（周六、周日也跑），承接原「每日 23:30 备份」。
 - `tests/test_ops_daily_chain.py`：补 `todo` / `backup` / 周日 用例；修复此前 `todo` 步骤加入后未同步更新的失败断言。
+
+## 8 2026-12-02 日更链健壮性修复记录
+
+| 修复 | 落点 | 提交 |
+|---|---|---|
+| 因子面板晚写后整份重算 `factors/manifest.json`，新增「条目与汇总自洽」断言与晚写顺序用例 | `tools/daily_update.py`、`src/data/factors_manifest.py`、`tests/test_daily_update_guards.py` | `f8990c6` |
+| 月频步骤批次重名预检，自动追加 `_2` / `_3`…，保证同日重跑幂等 | `tools/daily_update.py::_unique_batch_dir`、`tests/test_daily_update_guards.py` | `78f11d8` |
+| 盘后通达信下载失败重试 1 次，仍失败留 `tdx_download_degraded` 告警并降级继续，依赖步不写数据 | `tools/daily_update.py::_run_tdx_download` / `_run_apply`、`tests/test_daily_update_guards.py` | `78f11d8` |
