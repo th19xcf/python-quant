@@ -82,16 +82,17 @@ def test_null_limit_pct_rows_are_skipped():
     assert violations.is_empty()
 
 
-def test_odd_prev_close_uses_decimal_rounding():
-    """前收带 3 位以上小数时走 resolve_limit_price，不能用整数分近似。
+def test_odd_prev_close_uses_reference_cent_rounding():
+    """前收带 3 位以上小数时，先按交易所分位参考价归一到分再乘幅度。
 
-    5.275385×1.1=5.8029235 -> 5.80；整数分路径会给出 5.81，差一分。
+    5.275385→5.28（四舍五入到分），5.28×1.1=5.808→5.81，5.28×0.9=4.752→4.75。
+    不能拿全精度直接乘（5.275385×1.1=5.8029→5.80），会与交易所差一分。
     """
     frame = _frame([{'trade_date': date(2005, 1, 5), 'ts_code': '600302.SH',
                      'prev_close': 5.275385, 'limit_pct': 0.10,
-                     'limit_up_price': 5.80, 'limit_down_price': 4.75}])
+                     'limit_up_price': 5.81, 'limit_down_price': 4.75}])
     priced = expected_limit_prices(frame)
-    assert priced['_expected_up'][0] == pytest.approx(5.80)
+    assert priced['_expected_up'][0] == pytest.approx(5.81)
     assert priced['_expected_down'][0] == pytest.approx(4.75)
     _, violations = evaluate_limit_bounds(frame)
     assert violations.is_empty()

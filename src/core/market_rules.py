@@ -262,10 +262,10 @@ class ExecutionRules:
         - 先按代码与交易日推导板块常规幅度：主板 10%、科创板 20%、
           创业板改革前（< 2020-08-24）10% / 改革日起 20%、北交所 30%、
           沪深 B 股 10%；
-        - 再叠加 ST 状态：只有常规幅度为 10% 的板块（主板、B 股、改革前
-          创业板）的 ST 股票才收窄到 5%；常规幅度为 20%/30% 的板块（改革后
-          创业板、科创板、北交所）其风险警示股票涨跌幅与正常股票一致，不另
-          设 5%——这与 A 股现行风险警示规则一致；
+        - 再叠加 ST 状态：只有沪深主板 / B 股（常规 10%）的 ST 股票才收窄到
+          5%；创业板改革前（<2020-08-24）无风险警示制度、改革后 ST 与普通股
+          同为 20%，任何时点都不收窄；科创板 / 北交所的 ST 与普通股同幅度，
+          不另设 5%——这与 A 股现行风险警示规则一致；
         - 场内基金（ETF / LOF / 分级）不走个股板块规则：科创板 ETF（588/589）
           与跟踪创业板/双创指数的深市 ETF 为 20%，其余基金为常规 10%，
           且没有 ST 概念、不参与 5% 收窄；
@@ -284,20 +284,26 @@ class ExecutionRules:
         regular = ExecutionRules._resolve_board_limit_pct(ts_code, trade_date)
         return ExecutionRules._apply_st(
             regular, is_st=is_st, is_fund=ExecutionRules.is_fund(ts_code),
-            trade_date=trade_date)
+            trade_date=trade_date,
+            board=ExecutionRules.resolve_board_label(ts_code))
 
     @staticmethod
     def _apply_st(regular: float, *, is_st: bool | None,
                   is_fund: bool = False,
-                  trade_date: date | None = None) -> float:
+                  trade_date: date | None = None,
+                  board: str | None = None) -> float:
         """在板块常规幅度上叠加 ST 收窄（唯一真源的最后一层）。
 
-        只有常规幅度为 10% 的板块（主板、B 股、改革前创业板）的 ST 股票才
-        收窄到 5%；2026-07-06 起沪深主板 ST 改为 10%（与普通股一致），
-        20%/30% 板块的 ST 与普通股同幅度；场内基金无 ST 概念。
+        只有**沪深主板 / B 股**（常规 10%）的 ST 股票才收窄到 5%：创业板在
+        2020-08-24 注册制改革前没有风险警示（ST）制度，改革后 ST 与普通股
+        同为 20%，任何时点都不收窄；科创板 / 北交所的 ST 同样与普通股同幅度；
+        场内基金无 ST 概念。2026-07-06 起沪深主板 ST 也改为 10%（与普通股一致）。
+        不能只按 ``regular == 10%`` 判断——改革前创业板常规也是 10%，但不应
+        收窄（否则 300372 一类创业板风险警示股会被错压到 5%）。
         """
+        main_board = board in ('沪市主板', '深市主板', '主板', 'SH_B', 'SZ_B')
         if (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
-                and not is_fund):
+                and main_board and not is_fund):
             if (trade_date is not None
                     and trade_date >= ExecutionRules.ST_MAIN_RELAX_DATE):
                 return regular
@@ -321,7 +327,7 @@ class ExecutionRules:
         沪市主板     10%        收窄为 5%
         深市主板     10%        收窄为 5%
         创业板       20%（改革日 2020-08-24 前 10%）
-                                改革后 20% 不收窄；改革前 10% 收窄为 5%
+                                改革前无 ST 制度、改革后 20%，均不收窄
         科创板       20%        不收窄（与普通股同幅度）
         北交所       30%        不收窄（与普通股同幅度）
         ============ ========== ==========================================
@@ -333,7 +339,7 @@ class ExecutionRules:
             return None
         regular = ExecutionRules._resolve_board_limit_pct(probe, trade_date)
         return ExecutionRules._apply_st(regular, is_st=is_st, is_fund=False,
-                                        trade_date=trade_date)
+                                        trade_date=trade_date, board=board)
 
     @staticmethod
     def resolve_sector(ts_code: str = '', is_st: bool | None = None,
@@ -343,8 +349,8 @@ class ExecutionRules:
 
         PriceLimitTradable 按 sector 查涨跌停档位，因此标签必须满足：
         ``PriceLimitTradable.DEFAULT_LIMITS[sector] == resolve_limit_pct(...)``。
-        只有常规幅度为 10% 的板块（主板 / B 股 / 改革前创业板）的 ST 股票
-        才映射为 'ST'（5%），20%/30% 板块的 ST 与普通股同档，沿用板块标签。
+        只有沪深主板 / B 股的 ST 股票才映射为 'ST'（5%），创业板（改革前无
+        ST 制度、改革后 20%）、科创板、北交所的 ST 与普通股同档，沿用板块标签。
         场内基金没有 ST 概念：20% 的科创板/创业板 ETF 映射为 '科创板' /
         '创业板'，其余基金按 '主板'（10%）审查。
 
@@ -357,8 +363,10 @@ class ExecutionRules:
 
         regular = ExecutionRules._resolve_board_limit_pct(ts_code, trade_date)
         is_fund = ExecutionRules.is_fund(ts_code)
+        board = ExecutionRules.resolve_board_label(ts_code)
         if (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
-                and not is_fund):
+                and not is_fund
+                and board in ('沪市主板', '深市主板', '主板', 'SH_B', 'SZ_B')):
             return 'ST'
 
         # 场内基金没有 ST 概念：20% 的科创板/创业板 ETF 映射到同幅度板块标签，
@@ -436,12 +444,13 @@ class ExecutionRules:
           可成交、系统性虚增收益；
         - 用 ROUND_HALF_UP 而非内置 round()（银行家舍入，.5 向偶数靠拢），
           与交易所"四舍五入"口径一致；
-        - 前收先归一到分再乘。行情前收可能是 12.949999999999998 这类浮点
-          噪声（真实值 12.95，多为缺 ``pre_close`` 时回退上一根收盘所致），
-          直接 ``Decimal(str(...))`` 会带着噪声去乘，12.95×0.9=11.655 被算成
-          11.654999999999998 → 11.65，比交易所的 11.66 低一分。偏离分位不足
-          ``1e-9`` 的前收视为噪声并归一到分（正常 pre_close 本身即分精度，
-          是恒等变换）；真正带分位以上小数的历史前收保持原值，不改既有口径。
+        - 前收一律先四舍五入到分（交易所公布的除权参考价本身是分精度），
+          再乘幅度。行情/除权参考价可能是 47.145、45.266667 这类带分位以上
+          小数的值，交易所按 **分位参考价** 定价：47.145→47.15，47.15×1.1
+          =51.865→51.87；若直接拿全精度相乘（47.145×1.1=51.8595→51.86）会
+          低一分，把恰在涨停价上的收盘误判为越界。此前的实现只吸收 1e-9 级
+          浮点噪声、保留真实小数位，正是 204 行里 ``prev_close_rounding``
+          这一类越界的根因，现统一改为先归一到分（2026-12-02 修订）。
 
         Args:
             prev_close: 前收盘价（原始价，非复权价）
@@ -449,9 +458,8 @@ class ExecutionRules:
             side: 'buy' 取涨停价，'sell' 取跌停价
         """
         raw = Decimal(str(prev_close))
-        cent = raw.quantize(PRICE_TICK, rounding=ROUND_HALF_UP)
-        # 仅吸收双精度表示噪声（约 1e-14 量级），不动真实的小数位
-        base = cent if abs(raw - cent) <= Decimal('1e-9') else raw
+        # 交易所公布的参考价是分精度：先四舍五入到分再乘幅度（47.145→47.15）
+        base = raw.quantize(PRICE_TICK, rounding=ROUND_HALF_UP)
         pct = Decimal(str(limit))
         factor = Decimal('1') + pct if side == 'buy' else Decimal('1') - pct
         return float((base * factor).quantize(PRICE_TICK, rounding=ROUND_HALF_UP))

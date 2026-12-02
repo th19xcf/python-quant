@@ -13,6 +13,17 @@
     ./.venv/Scripts/python.exe tests/test_golden_snapshot.py save
 
 基线变更记录（每次重生成必须在此登记，避免后人把有意变更当成漂移）：
+- **2026-11-30 重建（两笔口径变更，仅审计文本与年化基数）**：旧基线留档于
+  ``tests/golden/_backup/baseline_20261130_pre_rebuild.json``。本次登记：
+  ① ``a39bd5e`` 把 ``cost_inputs.impact_note`` 的说明从「默认 impact_coef=0.015」
+     改为「默认 0，冲击已含在滑点内（2026-11-23 核对结论）」，只改审计文本，
+     成交/持仓/净值逐字段不变；
+  ② ``793b890`` 把年化收益唯一口径从 ``365`` 日历天改为 ``365.25``
+     （``CALENDAR_DAYS_PER_YEAR``，内核与 runner 共用），``performance`` 内含
+     ``annual_return`` 故五个场景哈希全变；``trades`` / ``positions`` /
+     ``equity_curve`` / ``final_equity`` 不变。
+  影响面：五场景仅 ``cost_inputs``（①）与 ``performance``（②）哈希变，
+  其余 ``RESULT_KEYS`` 逐字段一致。
 - **2026-11-23 重建（成本口径修正，四类改动）**：旧基线留档于
   ``tests/golden/_backup/baseline_20261113_63053193.json``（2026-11-13 提交
   575517e，期望 ``input_contract`` 63053193…）。本次一并登记：

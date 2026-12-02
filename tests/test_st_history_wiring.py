@@ -5,6 +5,7 @@ from datetime import date, datetime
 import polars as pl
 
 from src.data import st_history
+from src.data.interval_semantics import finalize_open_ends
 
 OLD_INTERVALS = [
     {'ts_code': 'AAA.SZ', 'start_date': date(2012, 1, 4), 'end_date': date(2012, 2, 1),
@@ -150,8 +151,12 @@ def test_build_store_reproduces_reviewed_and_pending(tmp_path):
     reviewed = rebuilt.filter(pl.col('source') == st_history.SOURCE_REVIEWED)
     expected = st_history._merge_reviewed_contiguous(
         pl.DataFrame(REVIEWED, schema=st_history._REVIEWED_SCHEMA))
+    # 2026-11-30 起落盘统一把未结束写成哨兵 9999-12-31（478fa3f），
+    # 期望帧按同一规则归一后再逐值对拍。
+    expected = finalize_open_ends(
+        expected.drop('adjudication'), 'end_date', flag_col=None)
     assert reviewed.select(list(st_history._INTERVAL_OUTPUT_SCHEMA)).equals(
-        expected.drop('adjudication').select(list(st_history._INTERVAL_OUTPUT_SCHEMA)))
+        expected.select(list(st_history._INTERVAL_OUTPUT_SCHEMA)))
     # 证据不足的段同样从固定输入复现
     pending = pl.read_parquet(st_history.pending_review_path(out))
     assert pending.height == 1

@@ -5,6 +5,7 @@ from datetime import date
 import polars as pl
 
 from src.data import st_history
+from src.data.interval_semantics import OPEN_END_SENTINEL
 
 D1 = date(2026, 11, 9)
 D2 = date(2026, 11, 10)
@@ -59,7 +60,10 @@ def test_ascending_merge_does_not_backfill_later_status(tmp_path):
     rows = _rows(out, '000010.SZ')
     assert len(rows) == 1
     assert rows[0]['start_date'] == D2
-    assert rows[0]['end_date'] is None
+    # 2026-11-30 起区间表统一：未结束写哨兵 9999-12-31 + is_open_ended=True，
+    # NULL 不再落盘（478fa3f）。
+    assert rows[0]['end_date'] == OPEN_END_SENTINEL
+    assert rows[0]['is_open_ended'] is True
     assert rows[0]['source'] == st_history.SOURCE_SNAPSHOT
     # D1 时该标的仍是非 ST，区间起点不能早于 D2
     assert st_history.status_at(out, '000010.SZ', D1).status == \

@@ -5,8 +5,9 @@
 步骤顺序（与 ``STEP_PLAN`` 一致，dry-run 会原样打印）::
 
      0. 盘后日线下载     tools/tdx_eod_download.py --expect-date <目标日>（下载 + 落盘校验）
-                       完整日更在写盘之前先跑；失败即整条日更失败并返回 1，
-                       不进入任何后续步骤（--only / --codes 定向运行时不跑）
+                       完整日更在写盘之前先跑，失败自动重试 1 次（共 2 次）；
+                       仍失败则进入降级路径：留告警记录后继续后续步骤，通达信依赖步
+                       由落盘守卫判失败且不写数据（--only / --codes 定向运行时不跑）
      1. 证券码表        tools/build_names_json.py → tools/build_name_history.py → tools/build_stock_basic.py
      2. 行业快照        python -m src.data.industry refresh
      3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=1) + LocalQuoteStore.flush_meta()
@@ -96,7 +97,9 @@
       ``min_interval=0.05`` / ``max_retries=3``，本入口不暴露也不修改。
     - 补数先按代码清单把缺口落到 ``_staging/<批次>/``（``gaps.parquet`` +
       ``input_set.json``，后者带输入集合哈希），再一次 apply；同一批次名
-      不允许换一份输入集合复用，防止「补一批 → 复跑 → 再补」。
+      不允许换一份输入集合复用，防止「补一批 → 复跑 → 再补」。自动批次名
+      在同名目录已存在时追加 ``_2``/``_3`` 后缀（重名预检），保证同日重跑
+      不会被上一轮已 apply 的批次挡住。
     - 校验不抽样、不跑全库 ``manifest_tool --check``：只核本次改动件。
     - ``quotes/manifest.json`` 是人工维护的全市场总账（仓库内无产者，含
       futures 口径），本入口只做只读对账（universe 分市场求和 == universe
@@ -187,6 +190,9 @@ TDX_DOWNLOAD_STATUS_DIR = Path(__file__).resolve().parents[1] / 'work' / 'logs'
 TDX_EOD_TOOL = Path(__file__).resolve().parents[1] / 'tools' / 'tdx_eod_download.py'
 #: 第 0 步子进程上限：工具自身等待 900s，留足启动/弹窗/转档余量。
 TDX_EOD_TIMEOUT_SECONDS = 1800
+#: 盘后下载失败后的重试策略：总尝试次数与两次之间的等待秒数。
+TDX_DOWNLOAD_ATTEMPTS = 2
+TDX_DOWNLOAD_RETRY_SLEEP_SECONDS = 5.0
 #: 采集写盘后由两条既有链路产出的非行情件（构建收尾 / 派生 / 台账）。
 SIDE_OUTPUTS = (
     'meta/daily_index.parquet',
@@ -626,11 +632,8 @@ def _tdx_install_root(raw: str) -> str:
     return str(path)
 
 
-def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """日更第 0 步：盘后日线下载 + 落盘校验。
-
-    调用方在 ``_write_staging`` 之前执行本步；失败直接返回，后续任何写盘步骤都不执行。
-    """
+def _tdx_download_once(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """执行一次盘后日线下载；失败返回原因（不重试、不写数据）。"""
     if not TDX_EOD_TOOL.is_file():
         return False, f'找不到通达信下载工具：{TDX_EOD_TOOL}'
     expect = plan.latest.strftime('%Y%m%d')
@@ -665,6 +668,29 @@ def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]
         return True, (f'通达信日线下载并校验通过：{updated}/{total} 件更新，'
                       f'末根 {plan.latest}')
     return True, f'通达信日线下载并校验通过（末根 {plan.latest}）'
+
+
+def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """日更第 0 步：盘后日线下载 + 落盘校验，失败自动重试 1 次。
+
+    两次都失败时返回失败原因，由 :func:`_run_apply` 进入降级路径并留告警记录；
+    本函数自身不写任何行情数据。
+    """
+    reasons: list[str] = []
+    for attempt in range(1, TDX_DOWNLOAD_ATTEMPTS + 1):
+        ok, detail = _tdx_download_once(plan, args)
+        if ok:
+            return True, detail
+        reasons.append(f'第 {attempt} 次：{detail}')
+        if attempt < TDX_DOWNLOAD_ATTEMPTS:
+            _log_event({'event': 'tdx_download_retry', 'pid': os.getpid(),
+                        'attempt': attempt, 'reason': detail,
+                        'ts': datetime.now().isoformat(timespec='seconds')})
+            logger.warning('[daily] 盘后日线下载失败（第 {}/{} 次）：{}；{}s 后重试',
+                           attempt, TDX_DOWNLOAD_ATTEMPTS, detail,
+                           TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
+            time.sleep(TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
+    return False, '；'.join(reasons)
 
 
 def _await_tdx_landing(plan: _Plan, args: argparse.Namespace,
@@ -879,6 +905,25 @@ def _input_set(coverage: dict[tuple[str, str], dict[str, Any]], *,
         [f'{key}={json.dumps(value, ensure_ascii=False)}'
          for key, value in sorted(payload.items())])
     return payload
+
+
+def _unique_batch_dir(base: str) -> Path:
+    """返回尚未占用的批次目录：同名已存在时依次尝试 ``_2``、``_3``…（重名预检）。
+
+    自动批次名按交易日生成，同一天重跑（含只跑部分步骤）不能复用已 apply 的
+    目录，否则 ``_write_staging`` 会按 DG-35 拒绝并在任何步骤前退出。这里先做
+    重名预检再落盘，保证重跑幂等；显式 ``--batch`` 也走同一预检，用户仍可用
+    日志里的实际目录名追溯本次批次。
+    """
+    staging = ROOT / '_staging'
+    candidate = staging / base
+    if not candidate.exists():
+        return candidate
+    for suffix in range(2, 1000):
+        candidate = staging / f'{base}_{suffix}'
+        if not candidate.exists():
+            return candidate
+    raise SystemExit(f'批次目录 {base} 的可用后缀已耗尽（已到 _999），请指定新批次名')
 
 
 def _write_staging(batch_dir: Path, gaps: list[dict[str, Any]],
@@ -2297,6 +2342,10 @@ def _refresh_stock_basic_after_build(plan: _Plan) -> str:
 
 
 def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    # 降级模式（盘后下载重试后仍失败）直接判失败：不进入落地守卫的长时间轮询，
+    # 也不构建任何行情数据。
+    if getattr(args, 'tdx_degraded', False):
+        return False, '通达信盘后日线下载失败（降级模式）：跳过本地行情构建，不写任何数据'
     # 前置守卫：通达信盘后日结未落地时 build 只会读到旧的 .day，先等它落地（可关）。
     # 超时即判本步失败，不改后面的 daily_index 末日断言、也不写任何数据。
     guard_ok, guard_note = _await_tdx_landing(plan, args, plan.latest)
@@ -2337,6 +2386,8 @@ def _step_fund_quotes(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]
     """基金行情刷新：通达信本地 lday 增量；末日已到目标则跳过不重算（致命步）。"""
     if args.skip_fund_refresh:
         return True, '已跳过（--skip-fund-refresh）'
+    if getattr(args, 'tdx_degraded', False):
+        return False, '通达信盘后日线下载失败（降级模式）：跳过基金行情刷新，不写任何数据'
     target = plan.latest
     before = _daily_index_end(plan.root, kinds=('fund',))
     if before is not None and before >= target:
@@ -3732,26 +3783,36 @@ def _release_lock(path: Path) -> None:
 
 def _run_apply(plan: _Plan, args: argparse.Namespace,
                only: tuple[str, ...] = ()) -> int:
+    degraded: str | None = None
     if _tdx_download_enabled(args, only):
         ok, detail = _run_tdx_download(plan, args)
         if not ok:
-            _log_event({'event': 'run_end', 'pid': os.getpid(), 'exit': 1,
-                        'seconds': 0.0, 'failed': ['tdx_download'],
-                        'failed_noncritical': [], 'not_run': ['tdx_download'],
+            # 重试后仍失败：不整条退出。留告警记录，进入降级模式继续后续步骤；
+            # build 由既有「通达信未落地」守卫判失败且不写数据，基金行情刷新在
+            # _step_fund_quotes 里直接跳过，其它步骤按各自判据执行。
+            degraded = detail
+            args.tdx_degraded = True
+            _log_event({'event': 'tdx_download_degraded', 'pid': os.getpid(),
+                        'reason': detail,
+                        'action': 'continue_without_fresh_tdx',
                         'ts': datetime.now().isoformat(timespec='seconds')})
-            print(f'[daily] 盘后日线下载/校验失败：{detail}')
-            print('[daily] 已中止：本次不执行任何数据写入步骤')
-            return 1
-        logger.info('[daily] 第 0 步 {}', detail)
+            print(f'[daily][WARNING] 盘后日线下载/校验失败（已重试）：{detail}')
+            print('[daily][WARNING] 降级执行：跳过通达信依赖的写盘步骤，其余步骤继续；'
+                  '本次退出码按失败处理')
+        else:
+            logger.info('[daily] 第 0 步 {}', detail)
     batch = args.batch or f'daily_{plan.latest.strftime("%Y%m%d")}'
-    batch_dir = ROOT / '_staging' / batch
+    batch_dir = _unique_batch_dir(batch)
     _write_staging(batch_dir, plan.gaps, plan.inputs)
 
     state: dict[str, Any] = {'batch_dir': batch_dir}
+    if degraded:
+        state['degraded'] = {'step': 'tdx_download', 'reason': degraded}
     steps = [item for item in _step_list(plan, args, state)
              if not only or item[0] in only]
     _log_event({'event': 'run_start', 'pid': os.getpid(), 'argv': sys.argv[1:],
                 'range': plan.range_label, 'steps': [item[0] for item in steps],
+                'degraded': bool(degraded),
                 'ts': datetime.now().isoformat(timespec='seconds')})
     started = time.perf_counter()
     outcomes = _run_steps(steps, state)
@@ -3766,11 +3827,15 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
         'agg_sha256': state.get('digest'),
         'health_errors': (state.get('health') or {}).get('error', 0),
         'health_warns': (state.get('health') or {}).get('warn', 0),
+        'degraded': degraded,
     })
     code = _print_run_summary(plan, outcomes, state, seconds)
+    if degraded:
+        code = 1
     done = {item.key for item in outcomes}
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
                 'failed': [item.key for item in outcomes if not item.ok],
+                'degraded': degraded,
                 'failed_noncritical': [
                     {'step': item['step'], 'name': item['name'],
                      'exit': item['exit']}

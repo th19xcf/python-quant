@@ -125,38 +125,17 @@ def _resolve_files(root: Path, pattern: str, months: Sequence[str] | None
 def expected_limit_prices(frame: pl.DataFrame) -> pl.DataFrame:
     """按生产口径重算涨跌停价，返回追加 ``_expected_up/_expected_down`` 的帧。
 
-    与 ``limit_board._apply_marks`` 完全一致：正常前收走整数分批量公式，
-    前收带分位以下小数的行走 ``ExecutionRules.resolve_limit_price``。
+    与 ``limit_board._apply_marks`` 完全一致：参考价先按交易所口径四舍五入
+    到分（``+0.5001`` 再向下取整，规避 47.145→4714.4999 的二进制截断），
+    再乘幅度。此前对带分位小数前收走 ``resolve_limit_price``，会与交易所按
+    「分位参考价」定价差一分（2026-12-02 统一为分位参考价）。
     """
-    work = frame.with_row_index('_rid')
-    pre_c = (pl.col('prev_close') * 100).round(0).cast(pl.Int64)
+    pre_c = ((pl.col('prev_close') * 100) + 0.5001).floor().cast(pl.Int64)
     pct = (pl.col('limit_pct') * 100).round(0).cast(pl.Int64)
-    work = work.with_columns([
+    return frame.with_columns([
         (((pre_c * (100 + pct) + 50) // 100) / 100.0).alias('_expected_up'),
         (((pre_c * (100 - pct) + 50) // 100) / 100.0).alias('_expected_down'),
-        ((pl.col('prev_close') * 100 - pre_c).abs() > 1e-6).alias('_odd_pre'),
     ])
-    odd = work.filter(pl.col('_odd_pre'))
-    if odd.height:
-        rows = []
-        for rid, prev, pct_value in odd.select(
-                ['_rid', 'prev_close', 'limit_pct']).iter_rows():
-            limit = float(pct_value)
-            rows.append((
-                rid,
-                ExecutionRules.resolve_limit_price(prev, limit, 'buy'),
-                ExecutionRules.resolve_limit_price(prev, limit, 'sell'),
-            ))
-        fix = pl.DataFrame(
-            rows, schema={'_rid': pl.UInt32, '_odd_up': pl.Float64,
-                          '_odd_down': pl.Float64}, orient='row')
-        work = work.join(fix, on='_rid', how='left').with_columns([
-            pl.when(pl.col('_odd_pre')).then(pl.col('_odd_up'))
-            .otherwise(pl.col('_expected_up')).alias('_expected_up'),
-            pl.when(pl.col('_odd_pre')).then(pl.col('_odd_down'))
-            .otherwise(pl.col('_expected_down')).alias('_expected_down'),
-        ])
-    return work.drop('_rid')
 
 
 def evaluate_limit_bounds(frame: pl.DataFrame) -> tuple[int, pl.DataFrame]:

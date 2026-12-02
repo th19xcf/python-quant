@@ -421,7 +421,7 @@ def test_limit_pct_resolves_by_board_prefix():
     assert ExecutionRules.resolve_limit_pct('200001.SZ', is_st=True) == 0.05   # B 股 ST → 5%
     assert ExecutionRules.resolve_limit_pct('300001.SZ', is_st=True) == 0.20   # 创业板 ST（改革后）→ 20%
     assert ExecutionRules.resolve_limit_pct('300001.SZ', is_st=True,
-                                            trade_date=date(2020, 8, 21)) == 0.05  # 创业板 ST（改革前）→ 5%
+                                            trade_date=date(2020, 8, 21)) == 0.10  # 创业板 ST（改革前无 ST 制度）→ 10%
     assert ExecutionRules.resolve_limit_pct('688001.SH', is_st=True) == 0.20   # 科创板 ST → 20%
     assert ExecutionRules.resolve_limit_pct('830001.BJ', is_st=True) == 0.30   # 北交所 ST → 30%
     assert ExecutionRules.resolve_limit_pct('600000.SH') == 0.10          # 未知 → 主板
@@ -574,9 +574,9 @@ def test_st_known_non_st_restores_board_limit():
 def test_st_limit_is_board_aware_not_universally_five_percent():
     """ST 涨跌幅必须按板块处理，不能统一 5%。
 
-    主板/B 股/改革前创业板 ST → 5%；改革后创业板/科创板/北交所 ST → 与普通股
-    同幅度（20%/20%/30%）。旧实现 is_st=True 优先返回 5% 会系统性低估
-    创业板/科创板/北交所 ST 股票的实际涨跌停边界。
+    主板/B 股 ST → 5%；创业板（改革前无 ST 制度按 10%、改革后 20%）、科创板/
+    北交所 ST → 与普通股同幅度（20%/20%/30%）。旧实现 is_st=True 优先返回 5%
+    会系统性低估创业板/科创板/北交所 ST 股票的实际涨跌停边界。
     """
     from datetime import date
 
@@ -589,8 +589,8 @@ def test_st_limit_is_board_aware_not_universally_five_percent():
     assert r('900001.SH', is_st=True) == 0.05
     assert r('200001.SZ', is_st=True) == 0.05
 
-    # 创业板 ST：改革前 5%，改革后 20%
-    assert r('300001.SZ', is_st=True, trade_date=date(2020, 8, 21)) == 0.05
+    # 创业板 ST：改革前无 ST 制度按常规 10%，改革后 20%（任何时点都不收窄到 5%）
+    assert r('300001.SZ', is_st=True, trade_date=date(2020, 8, 21)) == 0.10
     assert r('300001.SZ', is_st=True, trade_date=date(2020, 8, 24)) == 0.20
     assert r('301001.SZ', is_st=True) == 0.20
 
@@ -630,9 +630,9 @@ def test_st_and_non_st_rule_switching_across_adjacent_days():
     assert rules.resolve_limit_pct('688001.SH', is_st=False, trade_date=d1) == 0.20
     assert rules.resolve_limit_pct('688001.SH', is_st=True, trade_date=d2) == 0.20
 
-    # 创业板：ST 状态跨改革日切换——改革前 ST=5%，改革后 ST=20%
+    # 创业板：ST 状态跨改革日切换——改革前无 ST 制度按 10%，改革后 ST=20%
     assert rules.resolve_limit_pct('300001.SZ', is_st=True,
-                                   trade_date=date(2020, 8, 21)) == 0.05
+                                   trade_date=date(2020, 8, 21)) == 0.10
     assert rules.resolve_limit_pct('300001.SZ', is_st=True,
                                    trade_date=date(2020, 8, 24)) == 0.20
 

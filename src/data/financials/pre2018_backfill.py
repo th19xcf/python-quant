@@ -12,6 +12,7 @@ PIT 回算给出同段同键的 ``bp`` / ``dp``（``bp`` 缺失 6.3%，其余有
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 from typing import Iterable, Sequence
 
 import polars as pl
@@ -33,7 +34,7 @@ PATCH_SCHEMA = {
 }
 
 
-def patch_path(store_root=None):
+def patch_path(store_root: Path | str | None = None) -> Path:
     """补丁文件路径（``<store_root>/meta/financials/valuation_pre2018_patch.parquet``）。"""
     return financials_dir(store_root) / 'valuation_pre2018_patch.parquet'
 

@@ -376,10 +376,106 @@ def _prepare(root: Path, start: date, end: date) -> tuple[pl.DataFrame, dict[str
         .then(1).otherwise(0).cast(pl.Int8).alias('era'),
     ])
     counters['st_panel_missing'] = int((frame['st_rank'] == 2).sum())
+
+    # 名称史：按 (ts_code, date) 取当日生效的名称段（区间左闭右闭），并用同段
+    # 上一行拿「前一名称」。用于退市整理期、股改复牌、撤销/实施 ST 识别。
+    frame = _attach_name(frame, root, counters)
+    # 停牌逐日：复牌首日（前一交易日后停牌 ≥3 日且有停牌日证据）不设涨跌停。
+    frame = _attach_resume(frame, root, counters)
     return frame, counters
 
 
+def _attach_name(frame: pl.DataFrame, root: Path,
+                 counters: dict[str, Any]) -> pl.DataFrame:
+    """左连接当日名称段，产出 name_today / name_start / name_reason / prior_name。"""
+    path = root / 'meta' / 'name_history.parquet'
+    if not path.exists():
+        return frame.with_columns([
+            pl.lit(None, dtype=pl.Utf8).alias('name_today'),
+            pl.lit(None, dtype=pl.Date).alias('name_start'),
+            pl.lit(None, dtype=pl.Utf8).alias('name_reason'),
+            pl.lit(None, dtype=pl.Utf8).alias('prior_name'),
+            pl.lit(False).alias('is_g_code'),
+        ])
+    nh = pl.read_parquet(path, columns=[
+        'ts_code', 'name', 'start_date', 'end_date', 'change_reason'])
+    nh = nh.filter(pl.col('start_date').is_not_null()).sort(['ts_code', 'start_date'])
+    g_codes = set(nh.filter(pl.col('name').str.starts_with('G'))['ts_code'].unique())
+    nh = nh.with_columns(
+        pl.col('name').shift(1).over('ts_code').alias('prior_name'))
+    left = frame.sort(['ts_code', 'date'])
+    right = nh.with_columns(
+        pl.col('start_date').alias('date'),
+        pl.col('start_date').alias('name_start')).rename(
+        {'name': 'name_today', 'change_reason': 'name_reason'}).sort(
+        ['ts_code', 'date'])
+    left = left.join_asof(right, on='date', by='ts_code', strategy='backward')
+    # 区间右端校验：asof 取到 start<=date 的最近段，若其 end<date 视为无名称
+    left = left.with_columns(
+        pl.when((pl.col('end_date').is_not_null()) & (pl.col('date') > pl.col('end_date')))
+        .then(None).otherwise(pl.col('name_today')).alias('name_today'))
+    left = left.with_columns(
+        pl.col('ts_code').is_in(list(g_codes)).alias('is_g_code'))
+    counters['name_rows'] = nh.height
+    return left
+
+
+def _attach_resume(frame: pl.DataFrame, root: Path,
+                   counters: dict[str, Any]) -> pl.DataFrame:
+    """复牌首日标记：与上一根行情间隔 ≥3 个自然日且期间确有停牌日。
+
+    只看「复牌」本身，不区分停牌原因；交易所对长期停牌复牌首日的价格基准
+    会重估（不设涨跌停），本次按其口径将这些行 limit_pct/价格置空并留 basis。
+    """
+    frame = frame.sort(['ts_code', 'date']).with_columns(
+        pl.col('date').shift(1).over('ts_code').alias('_prev_date'))
+    frame = frame.with_columns(
+        (pl.col('date') - pl.col('_prev_date')).dt.total_days()
+        .cast(pl.Int64).alias('_gap_days'))
+    path = root / 'meta' / 'suspension' / 'suspension_daily.parquet'
+    if not path.exists():
+        counters['resume_rows'] = 0
+        return frame.with_columns(pl.lit(False).alias('is_resume'))
+    susp = pl.read_parquet(path, columns=['ts_code', 'trade_date'])
+    susp_by: dict[str, list[date]] = {}
+    for code, day in susp.iter_rows(named=False):
+        if day is not None:
+            susp_by.setdefault(code, []).append(day)
+    import bisect  # noqa: PLC0415
+    for days in susp_by.values():
+        days.sort()
+    hits: set[tuple[str, date]] = set()
+    cand = frame.filter((pl.col('_gap_days') >= 3)
+                        & pl.col('_prev_date').is_not_null()).select(
+        ['ts_code', '_prev_date', 'date'])
+    for code, prev_day, day in cand.iter_rows(named=False):
+        arr = susp_by.get(code)
+        if not arr:
+            continue
+        i = bisect.bisect_right(arr, prev_day)
+        if i < len(arr) and arr[i] < day:
+            hits.add((code, day))
+    if hits:
+        keys = pl.DataFrame(list(hits), schema={'ts_code': pl.Utf8,
+                                                'date': pl.Date}, orient='row')
+        keys = keys.with_columns(pl.lit(True).alias('is_resume'))
+        frame = frame.join(keys, on=['ts_code', 'date'], how='left')
+        frame = frame.with_columns(pl.col('is_resume').fill_null(False))
+    else:
+        frame = frame.with_columns(pl.lit(False).alias('is_resume'))
+    counters['resume_rows'] = int(frame['is_resume'].sum())
+    return frame
+
+
 def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
+    # 允许单元测试直接传入精简帧：名称/复牌相关列由 _prepare 提供，缺失时按
+    # 「无名称史、非复牌」兜底，不影响既有用例。
+    for column, dtype, default in (
+            ('name_today', pl.Utf8, None), ('name_start', pl.Date, None),
+            ('name_reason', pl.Utf8, None), ('prior_name', pl.Utf8, None),
+            ('is_g_code', pl.Boolean, False), ('is_resume', pl.Boolean, False)):
+        if column not in frame.columns:
+            frame = frame.with_columns(pl.lit(default, dtype=dtype).alias(column))
     # 先定板块，再按板块推幅度：号段表/家族都推不出板块的代码走 unknown_board，
     # 按最保守的 5% 计算（见 UNKNOWN_BOARD_LIMIT_PCT 注释），不静默默认 10%。
     frame = frame.with_columns(_board_expr())
@@ -390,6 +486,51 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     frame = frame.with_columns(
         pl.col('pct').fill_null(int(round(UNKNOWN_BOARD_LIMIT_PCT * 100)))
         .cast(pl.Int64))
+    # 板块常规幅度（不含 ST 收窄）：退市整理期、股改等按常规幅度而非 ST 5%
+    regular_map = (pct_map.filter(pl.col('st_rank') == 0)
+                   .select(['ts_code', 'era', pl.col('pct').alias('pct_regular')]))
+    frame = frame.join(regular_map, on=['ts_code', 'era'], how='left')
+
+    # 口径标记：退市整理期 / 股改复牌 / 北交所开市前新三板 / 复牌首日
+    name_t = pl.col('name_today')
+    name_u = name_t.str.to_uppercase()
+    prior_name = pl.col('prior_name')
+    prior_u = prior_name.str.to_uppercase()
+    # 股改 S 前缀只认「S+名称」（S厦港务/S阿胶），不能把 ST/*ST 误当股改
+    s_today = (name_t.str.starts_with('S') & ~name_u.str.starts_with('ST')
+               & ~name_u.str.starts_with('S*'))
+    s_prior = (prior_name.str.starts_with('S') & ~prior_u.str.starts_with('ST')
+               & ~prior_u.str.starts_with('S*'))
+    is_delist = ((pl.col('name_reason') == '退市整理期')
+                 | name_t.str.contains('退')
+                 | (name_t.str.starts_with('*') & ~name_u.str.starts_with('*ST'))
+                 ).fill_null(False)
+    delist_first = (is_delist & pl.col('name_start').is_not_null()
+                    & (pl.col('date') == pl.col('name_start')))
+    # 股改复牌只发生在「名称切换当日」：由 G/S 名称切回正常名，或当日启用
+    # G 名（实施日）。不能按「前一段名是 G/S」对整段后续交易日都置空——万科A
+    # 自 2006 年改名后前一段永远是 G万科A，按段判会把 2026 年全部误当复牌日。
+    transition = (pl.col('name_start').is_not_null()
+                  & (pl.col('date') == pl.col('name_start')))
+    gs_today = name_t.str.starts_with('G') | s_today
+    gs_prior = prior_name.str.starts_with('G') | s_prior
+    is_gshare = (transition & (gs_today | gs_prior)
+                 & (pl.col('date') <= _date_lit(date(2007, 12, 31)))).fill_null(False)
+    is_bse_pre = (pl.col('ts_code').str.ends_with('.BJ')
+                  & (pl.col('date') < _date_lit(BSE_UNLIMITED_SINCE))).fill_null(False)
+    frame = frame.with_columns([
+        is_delist.alias('_is_delist'), delist_first.alias('_delist_first'),
+        is_gshare.alias('_is_gshare'), is_bse_pre.alias('_is_bse_pre'),
+        pl.col('is_resume').fill_null(False).alias('_is_resume'),
+    ])
+    frame = frame.with_columns(
+        (pl.col('_delist_first') | pl.col('_is_gshare')
+         | pl.col('_is_bse_pre') | pl.col('_is_resume')).alias('_no_limit'))
+    # 退市整理期（非首日）按板块常规幅度，不套 ST 5%；首日已置空
+    frame = frame.with_columns(
+        pl.when(pl.col('_is_delist') & ~pl.col('_delist_first'))
+        .then(pl.col('pct_regular').fill_null(pl.col('pct')))
+        .otherwise(pl.col('pct')).alias('pct'))
 
     # 前收盘：原始 pre_close 优先，缺失时用最近收盘补；首日仍缺且非北交所时
     # 用当日开盘价代前收（单禁口径），最后才留空。来源逐行留痕。
@@ -438,9 +579,11 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     counters['listing_legacy_rows'] = int((frame['listing_phase'] == 'legacy').sum())
 
     valid = (pl.col('prev_close').is_not_null() & (pl.col('prev_close') > 0)
-             & (pl.col('listing_phase') == 'normal'))
+             & (pl.col('listing_phase') == 'normal') & ~pl.col('_no_limit'))
     frame = frame.with_row_index('_rid')
-    pre_c = (pl.col('prev_close') * 100).round(0).cast(pl.Int64)
+    # 参考价先四舍五入到分（交易所口径）：+0.5001 再向下取整，规避 47.145 这类
+    # 二进制表示 4714.4999 被截成 4714 的错误；与 resolve_limit_price 的新口径一致。
+    pre_c = ((pl.col('prev_close') * 100) + 0.5001).floor().cast(pl.Int64)
     up_c = (pre_c * (100 + pl.col('pct')) + 50) // 100
     down_c = (pre_c * (100 - pl.col('pct')) + 50) // 100
     open_c = (pl.col('open') * 100).round(0).cast(pl.Int64)
@@ -452,30 +595,11 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         open_c.alias('_open_c'), high_c.alias('_high_c'), low_c.alias('_low_c'),
         close_c.alias('_close_c'),
     ])
-    # 少量历史行情（北交所平移/早期数据）前收带 3 位以上小数，整数分口径会
-    # 与其后 0.01 舍入不同；这些行改用 resolve_limit_price 精确算，其余仍批量。
+    # 参考价带分位以上小数的行数（仅留痕；价格已统一按分位参考价计算）
     frame = frame.with_columns(
         (((pl.col('prev_close') * 100 - pl.col('_pre_c')).abs() > 1e-6) & valid)
-        .alias('_odd_pre'))
-    odd = frame.filter(pl.col('_odd_pre')).select(['_rid', 'prev_close', 'pct'])
-    if odd.height:
-        rows = []
-        for rid, prev, pct in odd.iter_rows():
-            limit = pct / 100.0
-            rows.append((
-                rid,
-                int(round(ExecutionRules.resolve_limit_price(prev, limit, 'buy') * 100)),
-                int(round(ExecutionRules.resolve_limit_price(prev, limit, 'sell') * 100)),
-            ))
-        fix = pl.DataFrame(rows, schema={'_rid': pl.UInt32, '_odd_up': pl.Int64,
-                                         '_odd_down': pl.Int64}, orient='row')
-        frame = (frame.join(fix, on='_rid', how='left').with_columns([
-            pl.when(pl.col('_odd_pre')).then(pl.col('_odd_up'))
-            .otherwise(pl.col('_up_c')).alias('_up_c'),
-            pl.when(pl.col('_odd_pre')).then(pl.col('_odd_down'))
-            .otherwise(pl.col('_down_c')).alias('_down_c'),
-        ]))
-    counters['odd_prev_close_rows'] = int(odd.height)
+        .alias('_ref_odd'))
+    counters['odd_prev_close_rows'] = int(frame['_ref_odd'].sum())
 
     # 2014 年后、注册制改革前的新股首日：交易所按发行价的 144%/64% 设申报
     # 区间（+44% / -36%），涨跌幅相对发行价而非前收盘。发行价来自
@@ -559,6 +683,7 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
                        & ~pl.col('_legacy_priced') & ~pl.col('_open_prev'))
     can_buy = (pl.when(pl.col('listing_phase') == 'exempt').then(~pl.col('suspended'))
                .when(legacy_no_limit).then(~pl.col('suspended'))
+               .when(pl.col('_no_limit')).then(~pl.col('suspended'))
                .when(pl.col('_legacy_priced')).then(
                    ~pl.col('suspended') & ~blocked_up.fill_null(True))
                .when(pl.col('_open_prev')).then(
@@ -568,6 +693,7 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
                .otherwise(~pl.col('suspended') & ~blocked_up.fill_null(True)))
     can_sell = (pl.when(pl.col('listing_phase') == 'exempt').then(~pl.col('suspended'))
                 .when(legacy_no_limit).then(~pl.col('suspended'))
+                .when(pl.col('_no_limit')).then(~pl.col('suspended'))
                 .when(pl.col('_legacy_priced')).then(
                     ~pl.col('suspended') & ~blocked_down.fill_null(True))
                 .when(pl.col('_open_prev')).then(
@@ -581,12 +707,17 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('_legacy_priced')).then(pl.lit('new_stock_legacy_44_36'))
         .when(pl.col('_open_prev')).then(pl.lit('new_stock_legacy_first_day_open'))
         .when(legacy_unpriced).then(pl.lit('new_stock_legacy_unpriced'))
+        .when(pl.col('_is_bse_pre')).then(pl.lit('bse_neeq_no_limit'))
+        .when(pl.col('_delist_first')).then(pl.lit('delist_first_day_no_limit'))
+        .when(pl.col('_is_gshare')).then(pl.lit('g_share_reform_no_limit'))
+        .when(pl.col('_is_resume')).then(pl.lit('resume_no_limit'))
+        .when(pl.col('_is_delist')).then(pl.lit('delist_consolidation'))
         # 号段推不出板块：留证并要求人工补规则，不按主板 10% 静默处理
         .when((pl.col('board') == UNKNOWN_BOARD)
               | ~pl.col('board').is_in(list(KNOWN_BOARDS)))
         .then(pl.lit(UNKNOWN_BOARD))
         .when(pl.col('st_rank') == 2).then(pl.lit('st_unknown'))
-        .when((pl.col('st_rank') == 1) & (pl.col('pct') < 10)).then(pl.lit('st'))
+        .when((pl.col('st_rank') == 1) & (pl.col('pct') < pl.col('pct_regular'))).then(pl.lit('st'))
         .when(pl.col('st_rank') == 1).then(pl.lit('st_wide'))
         .otherwise(pl.lit('board'))
     )
@@ -608,7 +739,7 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         pl.col('date').alias('trade_date'), pl.col('ts_code'), pl.col('board'),
         pl.col('st_status'), pl.col('listing_days'), pl.col('listing_phase'),
         pl.col('prev_close'), pl.col('prev_close_source'),
-        (pl.when(pl.col('_legacy_priced'))
+        (pl.when(pl.col('_legacy_priced') | pl.col('_no_limit'))
          .then(pl.lit(None, dtype=pl.Float64))
          .otherwise(pl.col('pct') / 100.0).alias('limit_pct')), pl.col('limit_basis'),
         pl.col('limit_up_price'), pl.col('limit_down_price'),
@@ -648,6 +779,7 @@ def _verify_tradeability(frame: pl.DataFrame, counters: dict[str, Any]) -> None:
     sample = frame.filter(
         (pl.col('listing_phase') == 'normal')
         & (pl.col('limit_basis') != UNKNOWN_BOARD)
+        & ~pl.col('_no_limit') & ~pl.col('_legacy_priced')
         & pl.col('prev_close').is_not_null() & (pl.col('prev_close') > 0))
     if sample.height == 0:
         return
@@ -898,6 +1030,11 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
         'unknown_board_rows': int(unknown.height),
         'unknown_board_codes': sorted(unknown['ts_code'].unique().to_list()),
         'unknown_prefixes': prefix_scan['unregistered_prefixes'],
+        'delist_rows': int(marks['limit_basis'].is_in(
+            ['delist_consolidation', 'delist_first_day_no_limit']).sum()),
+        'g_share_rows': int((marks['limit_basis'] == 'g_share_reform_no_limit').sum()),
+        'bse_neeq_rows': int((marks['limit_basis'] == 'bse_neeq_no_limit').sum()),
+        'resume_rows': int((marks['limit_basis'] == 'resume_no_limit').sum()),
     })
 
     out_dir = output_dir(root)
@@ -996,7 +1133,16 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
         'freshness': freshness,
         'rules': {
             'limit_pct': 'src.core.market_rules.ExecutionRules.resolve_limit_pct',
-            'limit_price': '整数分 ROUND_HALF_UP，逐样本与 resolve_limit_price 对拍',
+            'limit_price': ('参考价先四舍五入到分再乘幅度，整数分 ROUND_HALF_UP，'
+                            '逐样本与 resolve_limit_price 对拍'),
+            'reference_price': ('前收按交易所分位参考价口径先归一到分（47.145→47.15），'
+                                '再计算涨跌停价，修复「差一分」越界'),
+            'st_narrow': ('仅沪深主板 / B 股 ST 收窄 5%；创业板任何时点不收窄'
+                          '（改革前无 ST 制度、改革后 20%）'),
+            'no_limit_days': ('退市整理期首日、股改复牌、北交所开市前新三板（2021-11-15 前）、'
+                              '复牌首日（间隔≥3 自然日且期间有停牌日）limit_pct 与价格置空，'
+                              'basis 分别见 delist_first_day_no_limit / g_share_reform_no_limit / '
+                              'bse_neeq_no_limit / resume_no_limit；退市整理期非首日按板块常规幅度'),
             'tradeability': 'ExecutionRules.block_reason 同序（停牌→开盘触板→一字退化）',
             'st_source': 'meta/st/daily（生效日切换）',
             'board_prefix': ('ExecutionRules.BOARD_PREFIX_REGISTRY（已登记号段）+ '

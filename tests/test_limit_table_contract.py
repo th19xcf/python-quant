@@ -30,7 +30,7 @@ GRID = [
     ('300750.SZ', None, CHINEXT_REFORM, '创业板', 0.20),
     ('300750.SZ', None, BEFORE_REFORM, '主板', 0.10),
     ('300750.SZ', True, AFTER_REFORM, '创业板', 0.20),
-    ('300750.SZ', True, BEFORE_REFORM, 'ST', 0.05),
+    ('300750.SZ', True, BEFORE_REFORM, '主板', 0.10),
     ('688981.SH', None, None, '科创板', 0.20),
     ('689009.SH', None, None, '科创板', 0.20),
     ('688981.SH', True, None, '科创板', 0.20),

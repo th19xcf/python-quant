@@ -128,17 +128,24 @@ def test_registry_has_no_runtime_consumer() -> None:
 
 
 def test_session_ledger_read_only_by_calendar_module() -> None:
-    """台账只有 src/data/trading_calendar.py 一个运行期读取方。
+    """台账运行期读取方只有日历模块与只读消费方 l0_health。
 
-    ``src/data/dataset_contracts.py`` 只登记写入契约与工具注册表（路径/列/dtype
-    元数据），不读取台账内容，故不计为读取方（2026-11-22 契约接入后出现）。
+    ``src/data/dataset_contracts.py`` / ``src/data/quality/dataset_cadence.py``
+    只登记写入契约与频率元数据（路径/列/dtype/命令字符串），不读取台账内容，
+    故不计为读取方（2026-11-22 契约接入、2026-11-29 频率登记后出现）。
+    ``src/data/quality/l0_health.py`` 的 A12（日期覆盖无洞）只读台账的
+    session/kind 用于解释差异日，不写台账（2026-11-23 随 A11-A14 固化接入）。
     """
-    #: 只登记契约、不读内容的元数据模块
-    registry_only = {'src/data/dataset_contracts.py'}
+    #: 只登记契约/频率、不读内容的元数据模块
+    registry_only = {
+        'src/data/dataset_contracts.py',
+        'src/data/quality/dataset_cadence.py',
+    }
     consumers = [
         path.relative_to(PROJECT_ROOT).as_posix()
         for path in (PROJECT_ROOT / 'src').rglob('*.py')
         if 'session_ledger' in path.read_text(encoding='utf-8')
     ]
     readers = [rel for rel in consumers if rel not in registry_only]
-    assert readers == ['src/data/trading_calendar.py'], consumers
+    assert readers == ['src/data/trading_calendar.py',
+                       'src/data/quality/l0_health.py'], consumers

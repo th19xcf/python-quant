@@ -973,22 +973,71 @@ def test_run_end_records_failed_noncritical(tmp_path, monkeypatch):
         {'step': 'suspension', 'name': '停复牌日表', 'exit': 7}]
 
 
-def test_tdx_download_failure_aborts_before_any_write(tmp_path, monkeypatch):
-    """第 0 步失败：整条日更返回 1，staging 与全部步骤都不执行（不写任何数据）。"""
+def test_tdx_download_failure_degrades_and_continues(tmp_path, monkeypatch):
+    """第 0 步重试后仍失败：留告警并降级继续，不整条退出、不跳过全部步骤。"""
     monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
     calls: list[str] = []
     monkeypatch.setattr(du, '_write_staging',
                         lambda *args, **kwargs: calls.append('staging'))
-    monkeypatch.setattr(du, '_run_steps', lambda *args, **kwargs: calls.append('steps'))
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_print_run_summary', lambda *args, **kwargs: 0)
+    monkeypatch.setattr(du, '_run_steps',
+                        lambda steps, state: (calls.append('steps'), [])[1])
+    monkeypatch.setattr(
+        du, '_unique_batch_dir', lambda base: tmp_path / '_staging' / base)
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: [
+        ('manifest', 'manifest 回写与校验', True, lambda: (True, 'ok'))])
     monkeypatch.setattr(
         du, '_run_tdx_download',
-        lambda plan, args: (False, '盘后通达信下载失败（阶段 wait）：超时；不写任何数据'))
+        lambda plan, args: (False, '第 1 次：open_dialog 失败；第 2 次：open_dialog 失败'))
     plan = types.SimpleNamespace(latest=date(2026, 12, 1), gaps=[], inputs={},
                                  range_label='', config=None)
     args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9)
 
     assert du._run_apply(plan, args) == 1
-    assert calls == []
+    assert calls == ['staging', 'steps'], '降级后仍要执行后续步骤'
+
+    events = _read_events(tmp_path / 'daily_update.log')
+    degraded = [e for e in events if e.get('event') == 'tdx_download_degraded']
+    assert len(degraded) == 1
+    assert degraded[0]['action'] == 'continue_without_fresh_tdx'
+    assert 'open_dialog' in degraded[0]['reason']
+    end = [e for e in events if e.get('event') == 'run_end'][0]
+    assert end['exit'] == 1
+    assert end['degraded']
+
+
+def test_tdx_download_retries_once_before_failing(tmp_path, monkeypatch):
+    """失败自动重试 1 次：共调用两次下载，第二次成功即返回成功。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
+    monkeypatch.setattr(du, 'TDX_DOWNLOAD_RETRY_SLEEP_SECONDS', 0.0)
+    attempts: list[int] = []
+
+    def fake_once(plan, args):
+        attempts.append(len(attempts) + 1)
+        if len(attempts) == 1:
+            return False, '第 1 次失败'
+        return True, '第 2 次通过'
+
+    monkeypatch.setattr(du, '_tdx_download_once', fake_once)
+    plan = types.SimpleNamespace(latest=date(2026, 12, 2))
+    ok, detail = du._run_tdx_download(plan, types.SimpleNamespace())
+
+    assert ok is True
+    assert detail == '第 2 次通过'
+    assert attempts == [1, 2]
+
+
+def test_unique_batch_dir_prechecks_and_appends_suffix(tmp_path, monkeypatch):
+    """同批次目录已存在时自动追加 _2/_3…，保证同一天重跑不被旧批次挡住。"""
+    monkeypatch.setattr(du, 'ROOT', tmp_path)
+    base = tmp_path / '_staging' / 'daily_20261202'
+    base.mkdir(parents=True)
+
+    assert du._unique_batch_dir('daily_20261202') == tmp_path / '_staging' / 'daily_20261202_2'
+    (tmp_path / '_staging' / 'daily_20261202_2').mkdir()
+    assert du._unique_batch_dir('daily_20261202') == tmp_path / '_staging' / 'daily_20261202_3'
+    assert du._unique_batch_dir('daily_20261203') == tmp_path / '_staging' / 'daily_20261203'
 
 
 def test_noncritical_failure_enters_health_warning_lines():
