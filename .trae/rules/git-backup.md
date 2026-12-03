@@ -58,7 +58,7 @@ description: 备份镜像四类范围与集合差口径、备份仓提交与推�
 - **`work/**` 与 `data/local_store/**` 同属「磁盘副本、不入库」**：两侧 `.gitignore` 都已锚定 `/work/`，镜像只落磁盘、不产生暂存项，跑完 `git -C <备份仓> status` 必须干净；备份仓历史上已被跟踪的 `work/` 文件须 `git rm -r --cached work` 一次性退出跟踪（2026-11-29 已处理 5 个残留）。同步命令：`python tools/sync_work_backup.py`（`--dry-run` 只列变动、`--only-docs` 只同步 `.md/.csv/.json/.parquet/.txt`），实现为 `robocopy /MIR /MT:16` 并跳过 `__pycache__`；**默认即全量镜像**（不加参数就同步全部文件），全量首扫约 80 秒、之后再跑增量秒级；`--only-docs` 只在需要压体积时手动加，不作为默认。
 - **Git 跟踪文件的镜像以源仓 HEAD 的 blob 为准，不得直接 `copy2` 工作区文件**：镜像前逐路径比对 `git -C <源仓> hash-object <path>` 与 `git -C <源仓> rev-parse HEAD:<path>`，不等即跳过该文件并在同步清单记为「跳过（工作区≠HEAD）」，待源仓提交后补镜像；确需同步时按 `git show HEAD:<path>` 的内容写盘。非 Git 跟踪对象（`data/local_store/**`、`_backup/**`、`reports/**`、`logs/**` 等）不受本条约束，仍按磁盘 `copy2`。判定句：镜像后任一 Git 跟踪文件若 `rev-parse HEAD:<path>` 在源仓与备份仓不等（且源仓工作区该文件无未提交改动），即判该文件镜像不合格。依据见判例 §4.8。
 - **核对「只在备份仓」清单前必须先剔除 `.github/workflows/**` 与 GitHub 专属配置**（Actions workflow、分支保护、Issue/PR 模板等）：这类路径只在关联 GitHub 的备份仓生效，源仓无远端、不跑 Actions，「只出现在备份仓」属正常形态，不得当作陈旧镜像删除；剔除后仍存的差额才按「源仓已删未同步」处理。依据见判例 §4.9。
-- 备份同步完成后，再按上述 Git 提交规则请用户确认并提交。
+- 备份同步完成后，直接按上述 Git 提交规则提交并推送（免确认，默认只回一行）
 
 ## 四、DG-28 备份镜像
 
