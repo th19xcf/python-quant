@@ -58,7 +58,8 @@ EXIT_LOCK_BUSY = 3
 
 #: 交易日流程：现有日更入口，参数与 docs/分红数据刷新指南.md 一致。
 DAILY_STEPS: tuple[tuple[str, list[str]], ...] = (
-    ('daily_update', [sys.executable, 'tools/daily_update.py', '--apply', '--allow-remote']),
+    ('daily_update', [sys.executable, 'tools/daily_update.py', '--apply', '--allow-remote',
+                      '--skip-tdx-download']),
 )
 
 

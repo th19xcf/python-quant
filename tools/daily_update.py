@@ -614,7 +614,9 @@ def _tdx_download_counts(status_dir: Path, target: date) -> tuple[int | None, in
 
 
 def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
-    """完整日更才在开头拉盘后日线；定向步骤（--only）与补数（--codes）不拉。"""
+    """完整日更才在开头拉盘后日线；定向步骤（--only）、补数（--codes）与显式跳过不拉。"""
+    if getattr(args, 'skip_tdx_download', False):
+        return False
     return not only and not str(getattr(args, 'codes', '') or '').strip()
 
 
@@ -3900,6 +3902,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='跳过 ST 逐日面板增量（tools/build_st_daily.py，meta/st/daily）')
     parser.add_argument('--skip-limit-daily', action='store_true',
                         help='跳过涨跌停逐日增量（tools/build_limit_board.py，meta/limit/daily）')
+    parser.add_argument('--skip-tdx-download', action='store_true',
+                        help='跳过第 0 步通达信盘后日线自动下载（数据改由人工更新）')
     parser.add_argument('--derived-lookback-days', type=int,
                         default=DERIVED_LOOKBACK_SESSIONS,
                         help='ST/涨跌停增量窗口：最近 N 个交易日所在月分区（默认 5）')

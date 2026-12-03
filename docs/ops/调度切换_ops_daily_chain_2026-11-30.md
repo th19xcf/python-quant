@@ -42,7 +42,7 @@
 ### 3.1 失败处理（含 2026-12-02 通达信下载降级）
 
 - 分级：日更（`daily`）为 critical，失败标红并跳过依赖步骤；门禁、待办、漂移、纸面、备份等非 critical 失败记录后继续。
-- 日更第 0 步「盘后日线下载 + 校验」：仅完整日更执行（`--only` / `--codes` 不跑）。失败自动重试 1 次（共 2 次，间隔 5s）；仍失败时写 `tdx_download_degraded` 事件（`action=continue_without_fresh_tdx`）并打印 WARNING，不静默退出。降级后 `build` 与基金行情刷新直接判失败且不写任何数据，其余步骤继续；`run_end` 记 `degraded`，本次退出码固定为 1。
+- 日更第 0 步「盘后日线下载 + 校验」：**2026-12-03 起日更链默认关闭自动下载**——`tools/maintenance_entry.py` 的 `DAILY_STEPS` 传 `--skip-tdx-download`，通达信盘后日线改由人工更新，日更只读已落地的本地数据；需恢复时去掉该参数即可（代码与重试/降级逻辑保留）。`--only` / `--codes` 本来就不跑第 0 步。开启自动下载时的行为：失败自动重试 1 次（共 2 次，间隔 5s）；仍失败时写 `tdx_download_degraded` 事件（`action=continue_without_fresh_tdx`）并打印 WARNING，不静默退出。降级后 `build` 与基金行情刷新直接判失败且不写任何数据，其余步骤继续；`run_end` 记 `degraded`，本次退出码固定为 1。
 - 读取告警：`work/logs/ops_chain_YYYYMMDD.log` 与 `work/logs/daily_update.log` 中的 `tdx_download_retry` / `tdx_download_degraded` / `run_end.degraded`。
 
 ## 4 切换顺序（先建后停，无窗口期空转）
