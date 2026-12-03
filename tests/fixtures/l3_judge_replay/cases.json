@@ -1,0 +1,3977 @@
+{
+  "schema_version": 1,
+  "source": "work/L3判定器对拍_2026-12-03/judge_replay.py 的 117 项检查；逻辑见 tools/l3_judge_model.py",
+  "specs": {
+    "A": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "B": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "C": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "D": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "E": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "records": {
+    "s_r1": {
+      "record_type": "trial",
+      "record_id": "r-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-05T09:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "s_r2": {
+      "record_type": "trial",
+      "record_id": "r-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-05T09:00:00Z",
+      "spec": "B",
+      "root": "222222222222",
+      "lineage": "222222222222",
+      "status": "ACTIVE"
+    },
+    "s_rx": {
+      "record_type": "trial",
+      "record_id": "r-x",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-07T00:00:00Z",
+      "spec": "C",
+      "root": "333333333333",
+      "lineage": "333333333333",
+      "status": "ACTIVE"
+    },
+    "s_r3": {
+      "record_type": "correction",
+      "record_id": "r-003",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-08T09:00:00Z",
+      "spec": "B",
+      "root": "222222222222",
+      "lineage": "222222222222",
+      "status": "VOID",
+      "correction_target": "r-002"
+    },
+    "s_r4": {
+      "record_type": "correction",
+      "record_id": "r-004",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-09T09:00:00Z",
+      "spec": "B",
+      "root": "222222222222",
+      "lineage": "222222222222",
+      "status": "ACTIVE",
+      "correction_target": "r-002"
+    },
+    "s_r5": {
+      "record_type": "trial",
+      "record_id": "r-005",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-01-10T09:00:00Z",
+      "spec": "C",
+      "root": "2222222222220000",
+      "lineage": "2222222222220000",
+      "status": "ACTIVE"
+    },
+    "n_ra": {
+      "record_type": "trial",
+      "record_id": "r-a",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-04-01T00:00:00Z",
+      "spec": "C",
+      "root": "aaaaaaaaaaaa",
+      "lineage": "aaaaaaaaaaaa",
+      "status": "ACTIVE"
+    },
+    "n_rb": {
+      "record_type": "trial",
+      "record_id": "r-b",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-04-01T00:00:01Z",
+      "spec": "C",
+      "root": "bbbbbbbbbbbb",
+      "lineage": "bbbbbbbbbbbb",
+      "status": "ACTIVE"
+    },
+    "u1": {
+      "record_type": "trial",
+      "record_id": "u-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-02-02T09:00:00Z",
+      "spec": "D",
+      "root": "333333333333",
+      "lineage": "333333333333",
+      "status": "ACTIVE"
+    },
+    "u2": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "u-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-02-03T09:00:00Z",
+      "status": "ACTIVE",
+      "event_type": "UNFREEZE",
+      "reason": "委员会批准",
+      "operator": "replay",
+      "approval_id": "ap-001",
+      "approval_digest": "9999999999999999999999999999999999999999999999999999999999999999",
+      "approved_at": "2026-02-03T08:00:00Z"
+    },
+    "u3": {
+      "record_type": "trial",
+      "record_id": "u-003",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-02-04T09:00:00Z",
+      "spec": "E",
+      "root": "444444444444",
+      "lineage": "444444444444",
+      "status": "ACTIVE"
+    },
+    "u_old": {
+      "record_type": "trial",
+      "record_id": "u-x",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-02-06T09:00:00Z",
+      "spec": "A",
+      "root": "555555555555",
+      "lineage": "555555555555",
+      "status": "ACTIVE"
+    },
+    "u_corr": {
+      "record_type": "correction",
+      "record_id": "u-y",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-02-07T09:00:00Z",
+      "spec": "D",
+      "root": "333333333333",
+      "lineage": "333333333333",
+      "status": "VOID",
+      "correction_target": "u-001"
+    },
+    "u2_001": {
+      "record_type": "trial",
+      "record_id": "x-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-05-01T00:00:00Z",
+      "spec": "A",
+      "root": "aaaaaaaaaaaa",
+      "lineage": "aaaaaaaaaaaa",
+      "status": "ACTIVE"
+    },
+    "u2_002": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "x-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-05-02T00:00:00Z",
+      "status": "ACTIVE",
+      "event_type": "UNFREEZE"
+    },
+    "u3_010": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "x-010",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-06-01T00:00:00Z",
+      "status": "FROZEN",
+      "event_type": "FREEZE"
+    },
+    "u3_011": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "x-011",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-06-02T00:00:00Z",
+      "status": "FROZEN",
+      "event_type": "FREEZE"
+    },
+    "u3b_020": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "x-020",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-06-03T00:00:00Z",
+      "status": "ACTIVE",
+      "event_type": "UNFREEZE",
+      "approval_id": "ap-x",
+      "approval_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+      "approved_at": "2026-06-03T00:00:00Z"
+    },
+    "u4_001": {
+      "record_type": "trial",
+      "record_id": "w-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-07-01T00:00:00Z",
+      "spec": "A",
+      "root": "aaaaaaaaaaaa",
+      "lineage": "aaaaaaaaaaaa",
+      "status": "ACTIVE"
+    },
+    "u4_002": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "w-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-07-02T00:00:00Z",
+      "status": "FROZEN",
+      "event_type": "FREEZE"
+    },
+    "u4_003": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "w-003",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-07-03T00:00:00Z",
+      "status": "ACTIVE",
+      "event_type": "UNFREEZE",
+      "approval_id": "ap-u4",
+      "approval_digest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "approved_at": "2026-07-03T00:00:00Z"
+    },
+    "f000": {
+      "record_type": "trial",
+      "record_id": "f-000",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-08-01T00:00:00Z",
+      "spec": "A",
+      "root": "aaaaaaaaaaaa",
+      "lineage": "aaaaaaaaaaaa",
+      "status": "ACTIVE"
+    },
+    "f001": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "f-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-08-02T00:00:00Z",
+      "status": "FROZEN",
+      "event_type": "FREEZE"
+    },
+    "f002": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "f-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-08-03T00:00:00Z",
+      "status": "ACTIVE",
+      "event_type": "UNFREEZE",
+      "approval_id": "ap-f1",
+      "approval_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+      "approved_at": "2026-08-03T00:00:00Z"
+    },
+    "f1_01": {
+      "record_type": "trial",
+      "record_id": "f-101",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-11T00:00:00Z",
+      "spec": "b5d3549e50b5fb70989757aff0e34a12cf0d82a0d861e7d0b6bd03a3fe3fb5d7",
+      "root": "000000000001",
+      "lineage": "000000000001",
+      "status": "ACTIVE"
+    },
+    "f1_02": {
+      "record_type": "trial",
+      "record_id": "f-102",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-12T00:00:00Z",
+      "spec": "ff53c79d92cc9c1cb67b55408bdd3c402ccb2f6ff4187bafebada333f25faa25",
+      "root": "000000000002",
+      "lineage": "000000000002",
+      "status": "ACTIVE"
+    },
+    "f1_03": {
+      "record_type": "trial",
+      "record_id": "f-103",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-13T00:00:00Z",
+      "spec": "cd18247b9d6bd16f9d1158f10d1071899fd7895f7240a9167e1857d655246722",
+      "root": "000000000003",
+      "lineage": "000000000003",
+      "status": "ACTIVE"
+    },
+    "f1_04": {
+      "record_type": "trial",
+      "record_id": "f-104",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-14T00:00:00Z",
+      "spec": "09ba0be5a1ed05d6acf4c4872745d9bd9bac164d7370c685beee5407560d61ab",
+      "root": "000000000004",
+      "lineage": "000000000004",
+      "status": "ACTIVE"
+    },
+    "f1_05": {
+      "record_type": "trial",
+      "record_id": "f-105",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-15T00:00:00Z",
+      "spec": "786fae4749e59414b20ba2453ca3b8479a7678a8a6bcfbe115203d9a9686e217",
+      "root": "000000000005",
+      "lineage": "000000000005",
+      "status": "ACTIVE"
+    },
+    "f1_06": {
+      "record_type": "trial",
+      "record_id": "f-106",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-16T00:00:00Z",
+      "spec": "f4b89a31c1b7acae4e92750a683c1f880c989b7cf5ddaa6b212536ee26d9639e",
+      "root": "000000000006",
+      "lineage": "000000000006",
+      "status": "ACTIVE"
+    },
+    "f1_07": {
+      "record_type": "trial",
+      "record_id": "f-107",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-17T00:00:00Z",
+      "spec": "c90cc5721b37ea2bce9aad15acfa68aff442e14ad19a46a28a6076dcdc600558",
+      "root": "000000000007",
+      "lineage": "000000000007",
+      "status": "ACTIVE"
+    },
+    "f1_08": {
+      "record_type": "trial",
+      "record_id": "f-108",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-18T00:00:00Z",
+      "spec": "44a6faf6b3cc80085ae79a197dd1d745c4a80fb74105152b6c8834d498025609",
+      "root": "000000000008",
+      "lineage": "000000000008",
+      "status": "ACTIVE"
+    },
+    "f1_09": {
+      "record_type": "trial",
+      "record_id": "f-109",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-19T00:00:00Z",
+      "spec": "87b03f17b3fe257ede4374366014d16858e818d0f50703e13b5b4106b261f9b1",
+      "root": "000000000009",
+      "lineage": "000000000009",
+      "status": "ACTIVE"
+    },
+    "f1_10": {
+      "record_type": "trial",
+      "record_id": "f-110",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-20T00:00:00Z",
+      "spec": "eb71c095ebd42cb37f4b07d8c450e6f5e291901821b8a0cd322bfc525a2fd73c",
+      "root": "00000000000a",
+      "lineage": "00000000000a",
+      "status": "ACTIVE"
+    },
+    "f1_11": {
+      "record_type": "trial",
+      "record_id": "f-111",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-21T00:00:00Z",
+      "spec": "94a9ffcf3eb48ad27e7813e481ccaec92531eb35339d8f4bcc07f905d961ecad",
+      "root": "00000000000b",
+      "lineage": "00000000000b",
+      "status": "ACTIVE"
+    },
+    "f1_12": {
+      "record_type": "trial",
+      "record_id": "f-112",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-22T00:00:00Z",
+      "spec": "d08e4f212dc26ab791a3037f60a92bf5e48cad633827a2c0a9ed89218994a853",
+      "root": "00000000000c",
+      "lineage": "00000000000c",
+      "status": "ACTIVE"
+    },
+    "f1_13": {
+      "record_type": "trial",
+      "record_id": "f-113",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-23T00:00:00Z",
+      "spec": "34fac9ec0a3d9876ac022f3d5c04d2435f005e78148696e432054eadc1c90817",
+      "root": "00000000000d",
+      "lineage": "00000000000d",
+      "status": "ACTIVE"
+    },
+    "f1_14": {
+      "record_type": "trial",
+      "record_id": "f-114",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-24T00:00:00Z",
+      "spec": "0719b93956583563a5af59610cab6fa596bd9bd82ef8d34f1810203e13fe38fb",
+      "root": "00000000000e",
+      "lineage": "00000000000e",
+      "status": "ACTIVE"
+    },
+    "f1_15": {
+      "record_type": "trial",
+      "record_id": "f-115",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-25T00:00:00Z",
+      "spec": "2821af41d561a5ccc47389bf8912b29e1a6c4a3a3efbb3aecb5752ecd07cd34e",
+      "root": "00000000000f",
+      "lineage": "00000000000f",
+      "status": "ACTIVE"
+    },
+    "f1_16": {
+      "record_type": "trial",
+      "record_id": "f-116",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-26T00:00:00Z",
+      "spec": "fae924f21e75cd3acc9de4e5ea69b86cfb554899ea9e030cafe4f8ffa280ef8f",
+      "root": "000000000010",
+      "lineage": "000000000010",
+      "status": "ACTIVE"
+    },
+    "f1_17": {
+      "record_type": "trial",
+      "record_id": "f-117",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-27T00:00:00Z",
+      "spec": "4b8716c518f8b645de58bdce2eff632a9e3dc11408e20ef3579d308c16083c02",
+      "root": "000000000011",
+      "lineage": "000000000011",
+      "status": "ACTIVE"
+    },
+    "f1_18": {
+      "record_type": "trial",
+      "record_id": "f-118",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-28T00:00:00Z",
+      "spec": "c0ab246b16259c9df34b09105e4743ebff8870c877fa0ee0840e6897341ccdf6",
+      "root": "000000000012",
+      "lineage": "000000000012",
+      "status": "ACTIVE"
+    },
+    "f1_19": {
+      "record_type": "trial",
+      "record_id": "f-119",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-29T00:00:00Z",
+      "spec": "8e6f4e5e4e20b4f8a5b2a73d186ae389e2ff9c0235747365a7c17551625b8d54",
+      "root": "000000000013",
+      "lineage": "000000000013",
+      "status": "ACTIVE"
+    },
+    "f1_20": {
+      "record_type": "trial",
+      "record_id": "f-120",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-30T00:00:00Z",
+      "spec": "cad788a44809af76584928a19d577b20bd7e14187c3e96d533ab9ab4fcf1e863",
+      "root": "000000000014",
+      "lineage": "000000000014",
+      "status": "ACTIVE"
+    },
+    "f1_21": {
+      "record_type": "trial",
+      "record_id": "f-121",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-31T00:00:00Z",
+      "spec": "f8a233ca2a36734cffee9f439135064fc14335c6dd1ff2bfdef0db2eaff9d911",
+      "root": "000000000015",
+      "lineage": "000000000015",
+      "status": "ACTIVE"
+    },
+    "f1_22": {
+      "record_type": "trial",
+      "record_id": "f-122",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-32T00:00:00Z",
+      "spec": "dd8e9384126dae21a3fd063b13537e96138116fbc29ec5d2b39f4ad19c95cad7",
+      "root": "000000000016",
+      "lineage": "000000000016",
+      "status": "ACTIVE"
+    },
+    "f1_23": {
+      "record_type": "trial",
+      "record_id": "f-123",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-33T00:00:00Z",
+      "spec": "37c8c3d42b595e82558fc6e5b6030f5680b2abd01dcec678396a40ce8e12a008",
+      "root": "000000000017",
+      "lineage": "000000000017",
+      "status": "ACTIVE"
+    },
+    "f1_24": {
+      "record_type": "trial",
+      "record_id": "f-124",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-34T00:00:00Z",
+      "spec": "c0dbc9068c65add218fa08f27ae381f79f217f620df100737a7214567575b022",
+      "root": "000000000018",
+      "lineage": "000000000018",
+      "status": "ACTIVE"
+    },
+    "f1_25": {
+      "record_type": "trial",
+      "record_id": "f-125",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-35T00:00:00Z",
+      "spec": "028174e87acdff09557d674bccfc5e05da0b76352af0539d31978b34c1541bec",
+      "root": "000000000019",
+      "lineage": "000000000019",
+      "status": "ACTIVE"
+    },
+    "f1_26": {
+      "record_type": "trial",
+      "record_id": "f-126",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-36T00:00:00Z",
+      "spec": "883aa4fd758e72f557e734cc02d14200dac43b2a740858be534c295e8755791d",
+      "root": "00000000001a",
+      "lineage": "00000000001a",
+      "status": "ACTIVE"
+    },
+    "f1_27": {
+      "record_type": "trial",
+      "record_id": "f-127",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-37T00:00:00Z",
+      "spec": "9bc3e75477635efeae299810372e979b681f4071202a911d24ac1757bcbbb013",
+      "root": "00000000001b",
+      "lineage": "00000000001b",
+      "status": "ACTIVE"
+    },
+    "f1_28": {
+      "record_type": "trial",
+      "record_id": "f-128",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-38T00:00:00Z",
+      "spec": "6827ce8dad2d31efaa03ecfd2b46693140b5c3b07fe6e23f7bced4d26b0d81ed",
+      "root": "00000000001c",
+      "lineage": "00000000001c",
+      "status": "ACTIVE"
+    },
+    "f1_29": {
+      "record_type": "trial",
+      "record_id": "f-129",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-39T00:00:00Z",
+      "spec": "8e0976e6279807b480b48290d9b6b7eb38ed6482d764566025009fafea0e9c8c",
+      "root": "00000000001d",
+      "lineage": "00000000001d",
+      "status": "ACTIVE"
+    },
+    "f1_30": {
+      "record_type": "trial",
+      "record_id": "f-130",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-40T00:00:00Z",
+      "spec": "5f134e0e692ad0cfc23a0148144e6f94517a0035817eb05fbe4ac5ff9e7304d1",
+      "root": "00000000001e",
+      "lineage": "00000000001e",
+      "status": "ACTIVE"
+    },
+    "f1_31": {
+      "record_type": "trial",
+      "record_id": "f-131",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-41T00:00:00Z",
+      "spec": "2c1f429c1282b532a76e62a051f2dfa7737629e742da973df430289ee97001c6",
+      "root": "00000000001f",
+      "lineage": "00000000001f",
+      "status": "ACTIVE"
+    },
+    "f1_32": {
+      "record_type": "trial",
+      "record_id": "f-132",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-42T00:00:00Z",
+      "spec": "e1800c75f79759b649c26baeaadccba7bfeaf4ac74b1c04b80a7a74f7a175137",
+      "root": "000000000020",
+      "lineage": "000000000020",
+      "status": "ACTIVE"
+    },
+    "f1_33": {
+      "record_type": "trial",
+      "record_id": "f-133",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-43T00:00:00Z",
+      "spec": "026d03ca5b3c1df438cba9451f47f9f199bc62b0a677988ebd3f6f6c64d036a0",
+      "root": "000000000021",
+      "lineage": "000000000021",
+      "status": "ACTIVE"
+    },
+    "f1_34": {
+      "record_type": "trial",
+      "record_id": "f-134",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-44T00:00:00Z",
+      "spec": "972f8aedfa7d0c8633ad9786b566120877dc28e958f175c8fb4a99a0aa810aca",
+      "root": "000000000022",
+      "lineage": "000000000022",
+      "status": "ACTIVE"
+    },
+    "f1_35": {
+      "record_type": "trial",
+      "record_id": "f-135",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-45T00:00:00Z",
+      "spec": "bc370960506758785795577df114b8b9a6595acccbdb5118d828bbf038feaa9a",
+      "root": "000000000023",
+      "lineage": "000000000023",
+      "status": "ACTIVE"
+    },
+    "f1_36": {
+      "record_type": "trial",
+      "record_id": "f-136",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-46T00:00:00Z",
+      "spec": "1f4dc6d4f6610dbc531f7f16b2c2b065e849d87506f1d8c120f3ccbb878f8de1",
+      "root": "000000000024",
+      "lineage": "000000000024",
+      "status": "ACTIVE"
+    },
+    "f1_37": {
+      "record_type": "trial",
+      "record_id": "f-137",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-47T00:00:00Z",
+      "spec": "435029e077b9e95f118d73286a68ad4d6f7740ba7563cf51413e8cd2d1da3dfc",
+      "root": "000000000025",
+      "lineage": "000000000025",
+      "status": "ACTIVE"
+    },
+    "f1_38": {
+      "record_type": "trial",
+      "record_id": "f-138",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-48T00:00:00Z",
+      "spec": "9d7a19b4d50fb2ca612d3f330ca5e4e277660b2536473d2f7078275294be9e27",
+      "root": "000000000026",
+      "lineage": "000000000026",
+      "status": "ACTIVE"
+    },
+    "f1_39": {
+      "record_type": "trial",
+      "record_id": "f-139",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-49T00:00:00Z",
+      "spec": "86a4f3efbae698c5f73b28adb8ebf7b7998e94adc389920615571043230a33a4",
+      "root": "000000000027",
+      "lineage": "000000000027",
+      "status": "ACTIVE"
+    },
+    "f1_40": {
+      "record_type": "trial",
+      "record_id": "f-140",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-50T00:00:00Z",
+      "spec": "1ef6386d01d74b125e6bd1b2343e64b0155845b859a14d6c3acca37fc2e003f3",
+      "root": "000000000028",
+      "lineage": "000000000028",
+      "status": "ACTIVE"
+    },
+    "f1_41": {
+      "record_type": "trial",
+      "record_id": "f-141",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-51T00:00:00Z",
+      "spec": "cd4a3f9bf30c2bf69cf8568eb2c0360d42185ba53722dbd9dbbbb513b7824521",
+      "root": "000000000029",
+      "lineage": "000000000029",
+      "status": "ACTIVE"
+    },
+    "f1_42": {
+      "record_type": "trial",
+      "record_id": "f-142",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-52T00:00:00Z",
+      "spec": "65270b564222a54b71393ed432268de3242b17b703bb5b7e77e296ab28d980e2",
+      "root": "00000000002a",
+      "lineage": "00000000002a",
+      "status": "ACTIVE"
+    },
+    "f1_43": {
+      "record_type": "trial",
+      "record_id": "f-143",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-53T00:00:00Z",
+      "spec": "80d199a3bd8a42df7eb32ef4ddcaaa8ec1f4c31c8adbb62d9d89ace620231b44",
+      "root": "00000000002b",
+      "lineage": "00000000002b",
+      "status": "ACTIVE"
+    },
+    "f1_44": {
+      "record_type": "trial",
+      "record_id": "f-144",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-54T00:00:00Z",
+      "spec": "c051a7ca43b87ac3bde2cd420a638143572bb45d3819812559fa51179d94cf79",
+      "root": "00000000002c",
+      "lineage": "00000000002c",
+      "status": "ACTIVE"
+    },
+    "f1_45": {
+      "record_type": "trial",
+      "record_id": "f-145",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-55T00:00:00Z",
+      "spec": "8c066a0f0299eb062433d28c48c070debe94e1eb5877fd06b9b57c34d877ff57",
+      "root": "00000000002d",
+      "lineage": "00000000002d",
+      "status": "ACTIVE"
+    },
+    "f1_46": {
+      "record_type": "trial",
+      "record_id": "f-146",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-56T00:00:00Z",
+      "spec": "eebbd6056e9f2bc3b876007be306f522e14f72ae8a15f5edd6ef7e4fa6abd5b8",
+      "root": "00000000002e",
+      "lineage": "00000000002e",
+      "status": "ACTIVE"
+    },
+    "f1_47": {
+      "record_type": "trial",
+      "record_id": "f-147",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-57T00:00:00Z",
+      "spec": "5ac1f9659195e7ef784b433822d7ed0a5fb12552d9dd97a78e121fd2a319d4b5",
+      "root": "00000000002f",
+      "lineage": "00000000002f",
+      "status": "ACTIVE"
+    },
+    "f1_48": {
+      "record_type": "trial",
+      "record_id": "f-148",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-58T00:00:00Z",
+      "spec": "986790c8ff4b91d41fc1d002685ee219f69f501c7be2df76099bd1129726bf48",
+      "root": "000000000030",
+      "lineage": "000000000030",
+      "status": "ACTIVE"
+    },
+    "f1_49": {
+      "record_type": "trial",
+      "record_id": "f-149",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-59T00:00:00Z",
+      "spec": "8f37edde9b363c3d19935748da7ea724bb66e862a5d9259e35c20b2652ce8121",
+      "root": "000000000031",
+      "lineage": "000000000031",
+      "status": "ACTIVE"
+    },
+    "f150": {
+      "record_type": "trial",
+      "record_id": "f-150",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-61T00:00:00Z",
+      "spec": "e37bd51b92daa29911fb243705584d6ed18f2207729e6e6ad6860e47161fc2a4",
+      "root": "0000000000fa",
+      "lineage": "0000000000fa",
+      "status": "ACTIVE"
+    },
+    "f152": {
+      "record_type": "trial",
+      "record_id": "f-152",
+      "family_epoch": "epoch-2",
+      "effective_at": "2026-08-64T00:00:00Z",
+      "spec": "9194e5e44787011d0382cb353fecd6502af8a8e7cd8bab84381db3c9e6aeac20",
+      "root": "0000000000fb",
+      "lineage": "0000000000fb",
+      "status": "ACTIVE"
+    },
+    "g001": {
+      "record_type": "trial",
+      "record_id": "g-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-01T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "g002": {
+      "record_type": "trial",
+      "record_id": "g-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-02T00:00:00Z",
+      "spec": "B",
+      "root": "111111111111",
+      "lineage": "222222222222",
+      "status": "ACTIVE"
+    },
+    "g003": {
+      "record_type": "reopen",
+      "record_id": "g-003",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-03T00:00:00Z",
+      "spec": "B",
+      "root": "111111111111",
+      "lineage": "333333333333",
+      "status": "ACTIVE"
+    },
+    "h1_001": {
+      "record_type": "trial",
+      "record_id": "h1-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-01T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "h2_001": {
+      "record_type": "trial",
+      "record_id": "h2-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-01T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "h2_002": {
+      "record_type": "trial",
+      "record_id": "h2-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-02T00:00:00Z",
+      "spec": "B",
+      "root": "111111111111",
+      "lineage": "222222222222",
+      "status": "ACTIVE"
+    },
+    "h3_001": {
+      "record_type": "trial",
+      "record_id": "h3-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-01T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "h3_002": {
+      "record_type": "trial",
+      "record_id": "h3-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-02T00:00:00Z",
+      "spec": "B",
+      "root": "111111111111",
+      "lineage": "222222222222",
+      "status": "ACTIVE"
+    },
+    "h3_003": {
+      "record_type": "reopen",
+      "record_id": "h3-003",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-03T00:00:00Z",
+      "spec": "B",
+      "root": "111111111111",
+      "lineage": "333333333333",
+      "status": "ACTIVE"
+    },
+    "h4_001": {
+      "record_type": "trial",
+      "record_id": "h4-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-01T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "111111111111",
+      "status": "ACTIVE"
+    },
+    "h4_002": {
+      "record_type": "reopen",
+      "record_id": "h4-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-03-02T00:00:00Z",
+      "spec": "A",
+      "root": "111111111111",
+      "lineage": "222222222222",
+      "status": "ACTIVE"
+    },
+    "p2_00": {
+      "record_type": "trial",
+      "record_id": "q-000",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-01T00:00:00Z",
+      "spec": "3fc733aaa85c21711bb4319765d143896e2c141d52d42d73f3131b05a7fc53fb",
+      "root": "000000000000",
+      "lineage": "000000000000",
+      "status": "ACTIVE"
+    },
+    "p2_01": {
+      "record_type": "trial",
+      "record_id": "q-001",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-02T00:00:00Z",
+      "spec": "8a3e90ba8a519e1e3e3da22b26bf3d8db2a56b4ae77f42e60b2eda9173930f92",
+      "root": "000000000001",
+      "lineage": "000000000001",
+      "status": "ACTIVE"
+    },
+    "p2_02": {
+      "record_type": "trial",
+      "record_id": "q-002",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-03T00:00:00Z",
+      "spec": "550c8741449c03a7fa7b9016aea1fc994b6281d1b25cb6ebbdb5eaa51bd41169",
+      "root": "000000000002",
+      "lineage": "000000000002",
+      "status": "ACTIVE"
+    },
+    "p2_03": {
+      "record_type": "trial",
+      "record_id": "q-003",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-04T00:00:00Z",
+      "spec": "1f16f2ae3c697e208d36d073c1e7220c60356260e696469c1a5ddae828c3cdcb",
+      "root": "000000000003",
+      "lineage": "000000000003",
+      "status": "ACTIVE"
+    },
+    "p2_04": {
+      "record_type": "trial",
+      "record_id": "q-004",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-05T00:00:00Z",
+      "spec": "0e2a0c66c71a0892d98f1a4488bfa60c660bacf43d998d0f1b03d85dd889ca3d",
+      "root": "000000000004",
+      "lineage": "000000000004",
+      "status": "ACTIVE"
+    },
+    "p2_05": {
+      "record_type": "trial",
+      "record_id": "q-005",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-06T00:00:00Z",
+      "spec": "6d9f5d47c7950bc23e51d08de1b1053a8a6d7e79cd4c6bbf257c0a0bcd686be1",
+      "root": "000000000005",
+      "lineage": "000000000005",
+      "status": "ACTIVE"
+    },
+    "p2_06": {
+      "record_type": "trial",
+      "record_id": "q-006",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-07T00:00:00Z",
+      "spec": "3ffcd81491cae2b6861b7b27a58071f5da657cbd04c3a649a92b2b6c2efdd071",
+      "root": "000000000006",
+      "lineage": "000000000006",
+      "status": "ACTIVE"
+    },
+    "p2_07": {
+      "record_type": "trial",
+      "record_id": "q-007",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-08T00:00:00Z",
+      "spec": "39e9b0c3cc17b040d6bb29292ae6aba4c4a3a7af6616172073bf975e51ffbdbe",
+      "root": "000000000007",
+      "lineage": "000000000007",
+      "status": "ACTIVE"
+    },
+    "p2_08": {
+      "record_type": "trial",
+      "record_id": "q-008",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-09T00:00:00Z",
+      "spec": "a68a86b3d675791a686dd4ff9b87ec4bfc40bde7a690e291a55ea5389357bdd4",
+      "root": "000000000008",
+      "lineage": "000000000008",
+      "status": "ACTIVE"
+    },
+    "p2_09": {
+      "record_type": "trial",
+      "record_id": "q-009",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-10T00:00:00Z",
+      "spec": "2645697a8c4bbfd0efd916f26f1b3807a83428cf32a1162c43856e85afd3a484",
+      "root": "000000000009",
+      "lineage": "000000000009",
+      "status": "ACTIVE"
+    },
+    "p2_10": {
+      "record_type": "trial",
+      "record_id": "q-010",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-11T00:00:00Z",
+      "spec": "e476f62058b39bb12b709162c500074e463ab5534f4f0557d9bc7544221494e8",
+      "root": "00000000000a",
+      "lineage": "00000000000a",
+      "status": "ACTIVE"
+    },
+    "p2_11": {
+      "record_type": "trial",
+      "record_id": "q-011",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-12T00:00:00Z",
+      "spec": "13d0580fdec2f1b823ee1dbc8582275b5f32b995aa05454ac7405549ce4b6a3d",
+      "root": "00000000000b",
+      "lineage": "00000000000b",
+      "status": "ACTIVE"
+    },
+    "p2_12": {
+      "record_type": "trial",
+      "record_id": "q-012",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-13T00:00:00Z",
+      "spec": "34ec6571ab00c863682a9139a24d17afabdc1ae26ea1fc47b44da182998c73a2",
+      "root": "00000000000c",
+      "lineage": "00000000000c",
+      "status": "ACTIVE"
+    },
+    "p2_13": {
+      "record_type": "trial",
+      "record_id": "q-013",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-14T00:00:00Z",
+      "spec": "ea6082331df3d4d6f140a7759c8bc038d397768af475e7d230331fc4a3ea448a",
+      "root": "00000000000d",
+      "lineage": "00000000000d",
+      "status": "ACTIVE"
+    },
+    "p2_14": {
+      "record_type": "trial",
+      "record_id": "q-014",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-15T00:00:00Z",
+      "spec": "977b7a5a708a2acacf66350388b4fbc121b668f4d80b48a5c1741f6ccfef17b5",
+      "root": "00000000000e",
+      "lineage": "00000000000e",
+      "status": "ACTIVE"
+    },
+    "p2_15": {
+      "record_type": "trial",
+      "record_id": "q-015",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-16T00:00:00Z",
+      "spec": "37f87d9fbc1c75aae2861aaa0c322e664861ce7acad301b3c6994739f9a38973",
+      "root": "00000000000f",
+      "lineage": "00000000000f",
+      "status": "ACTIVE"
+    },
+    "p2_16": {
+      "record_type": "trial",
+      "record_id": "q-016",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-17T00:00:00Z",
+      "spec": "fd160e73410688fc00ced076b62f8c40122be40f61babe3f500a40b524eed2c6",
+      "root": "000000000010",
+      "lineage": "000000000010",
+      "status": "ACTIVE"
+    },
+    "p2_17": {
+      "record_type": "trial",
+      "record_id": "q-017",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-18T00:00:00Z",
+      "spec": "5794f5b21650351cd9bef5cc56c289c33cbbd16050a8d64ed6eb4d3ec36f955e",
+      "root": "000000000011",
+      "lineage": "000000000011",
+      "status": "ACTIVE"
+    },
+    "p2_18": {
+      "record_type": "trial",
+      "record_id": "q-018",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-19T00:00:00Z",
+      "spec": "2e413560fa8fc7036756f5a1e3b3a788c8e11092721f54feb2acb8d7bfa6c634",
+      "root": "000000000012",
+      "lineage": "000000000012",
+      "status": "ACTIVE"
+    },
+    "p2_19": {
+      "record_type": "trial",
+      "record_id": "q-019",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-20T00:00:00Z",
+      "spec": "cd10e2fa8edcdf740be67ef07f504c5746e94cfa13275176cc1d9943b2de6aaa",
+      "root": "000000000013",
+      "lineage": "000000000013",
+      "status": "ACTIVE"
+    },
+    "p2_20": {
+      "record_type": "trial",
+      "record_id": "q-020",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-21T00:00:00Z",
+      "spec": "5635aa0c1eb0e14aba2ccd90e57e9db5ccd1974f2803a2133482d96fdadc1c4d",
+      "root": "000000000014",
+      "lineage": "000000000014",
+      "status": "ACTIVE"
+    },
+    "p2_21": {
+      "record_type": "trial",
+      "record_id": "q-021",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-22T00:00:00Z",
+      "spec": "41a1325f4388b7f07d9492fe3043f3ee5122f268d3755543ff7d1ba361b903a3",
+      "root": "000000000015",
+      "lineage": "000000000015",
+      "status": "ACTIVE"
+    },
+    "p2_22": {
+      "record_type": "trial",
+      "record_id": "q-022",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-23T00:00:00Z",
+      "spec": "7521c99674f942da716fe426918980ca45bb4da016e6e11a498d33f49a210007",
+      "root": "000000000016",
+      "lineage": "000000000016",
+      "status": "ACTIVE"
+    },
+    "p2_23": {
+      "record_type": "trial",
+      "record_id": "q-023",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-24T00:00:00Z",
+      "spec": "6f072fb5a3605c7d90740b6dc98ad8d0ce1120eecafb0286cd1888e027b7480e",
+      "root": "000000000017",
+      "lineage": "000000000017",
+      "status": "ACTIVE"
+    },
+    "p2_24": {
+      "record_type": "trial",
+      "record_id": "q-024",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-25T00:00:00Z",
+      "spec": "db65c08ac1be44ec305e2eb80d582a2d5b10eedeaed4cfa9e71f170d6baa7e53",
+      "root": "000000000018",
+      "lineage": "000000000018",
+      "status": "ACTIVE"
+    },
+    "p2_25": {
+      "record_type": "trial",
+      "record_id": "q-025",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-26T00:00:00Z",
+      "spec": "dc73fb195d29bef55640e6ec5b56cb019167e8603b42efe50fc5d3bb3a889723",
+      "root": "000000000019",
+      "lineage": "000000000019",
+      "status": "ACTIVE"
+    },
+    "p2_26": {
+      "record_type": "trial",
+      "record_id": "q-026",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-27T00:00:00Z",
+      "spec": "946d605a83769315beb8c08972a7509496aaa31022056bc3a88c27525b141e84",
+      "root": "00000000001a",
+      "lineage": "00000000001a",
+      "status": "ACTIVE"
+    },
+    "p2_27": {
+      "record_type": "trial",
+      "record_id": "q-027",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-09-28T00:00:00Z",
+      "spec": "115b3b6f293ced9d318be1927b94a18f66e39311331065cde141c80534b3d97b",
+      "root": "00000000001b",
+      "lineage": "00000000001b",
+      "status": "ACTIVE"
+    },
+    "p2_28": {
+      "record_type": "trial",
+      "record_id": "q-028",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-01T00:00:00Z",
+      "spec": "83c768d01057f846a356dec851e9ed19f5355fb29c29e77a3823219b9e73b001",
+      "root": "00000000001c",
+      "lineage": "00000000001c",
+      "status": "ACTIVE"
+    },
+    "p2_29": {
+      "record_type": "trial",
+      "record_id": "q-029",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-02T00:00:00Z",
+      "spec": "1e59a801d3b3c8ebfa594c15e7f5835a6bd28b2e9fcc15610408fcd5e918815a",
+      "root": "00000000001d",
+      "lineage": "00000000001d",
+      "status": "ACTIVE"
+    },
+    "p2_30": {
+      "record_type": "trial",
+      "record_id": "q-030",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-03T00:00:00Z",
+      "spec": "fc870db5b5b3a134bbbbc16b167bde293629e11863766e7590302dac5a758130",
+      "root": "00000000001e",
+      "lineage": "00000000001e",
+      "status": "ACTIVE"
+    },
+    "p2_31": {
+      "record_type": "trial",
+      "record_id": "q-031",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-04T00:00:00Z",
+      "spec": "31d11601ff6402d5603aa1c1be57a0d6dbf5784168d0cccd34ffacb28cde0989",
+      "root": "00000000001f",
+      "lineage": "00000000001f",
+      "status": "ACTIVE"
+    },
+    "p2_32": {
+      "record_type": "trial",
+      "record_id": "q-032",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-05T00:00:00Z",
+      "spec": "149d44d770e228e0b6e81d848b882b92d14020aa50d641b890a80960acc833d8",
+      "root": "000000000020",
+      "lineage": "000000000020",
+      "status": "ACTIVE"
+    },
+    "p2_33": {
+      "record_type": "trial",
+      "record_id": "q-033",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-06T00:00:00Z",
+      "spec": "d97aa62033539722042ae0d948b86076d1a9c961f64b4b7dc4c3435112a76a4f",
+      "root": "000000000021",
+      "lineage": "000000000021",
+      "status": "ACTIVE"
+    },
+    "p2_34": {
+      "record_type": "trial",
+      "record_id": "q-034",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-07T00:00:00Z",
+      "spec": "49e69ea07d2047c6d3a25f021b72dd77f46552715522f08ad2bfb0c73eeb62f1",
+      "root": "000000000022",
+      "lineage": "000000000022",
+      "status": "ACTIVE"
+    },
+    "p2_35": {
+      "record_type": "trial",
+      "record_id": "q-035",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-08T00:00:00Z",
+      "spec": "b3a09a1154e1cd4e0871488b35c49c09bfe19cefdf96feadad0da461b27bb831",
+      "root": "000000000023",
+      "lineage": "000000000023",
+      "status": "ACTIVE"
+    },
+    "p2_36": {
+      "record_type": "trial",
+      "record_id": "q-036",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-09T00:00:00Z",
+      "spec": "063d7934f827dde8c61c8729e6b9ee08bc5d2d0862ce93d91a4915f8423f455e",
+      "root": "000000000024",
+      "lineage": "000000000024",
+      "status": "ACTIVE"
+    },
+    "p2_37": {
+      "record_type": "trial",
+      "record_id": "q-037",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-10T00:00:00Z",
+      "spec": "82425175b90b0fb64193d8b4cbff99456a877788a6f94c23746618e641156a87",
+      "root": "000000000025",
+      "lineage": "000000000025",
+      "status": "ACTIVE"
+    },
+    "p2_38": {
+      "record_type": "trial",
+      "record_id": "q-038",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-11T00:00:00Z",
+      "spec": "c53c92454857a2c8fe60b1531789f46313f1787a300272339c36f1845565a284",
+      "root": "000000000026",
+      "lineage": "000000000026",
+      "status": "ACTIVE"
+    },
+    "p2_39": {
+      "record_type": "trial",
+      "record_id": "q-039",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-12T00:00:00Z",
+      "spec": "3716e758cfabb94c18690fdbfab7ecc0059639dd35ae57562c802e8bb99316d2",
+      "root": "000000000027",
+      "lineage": "000000000027",
+      "status": "ACTIVE"
+    },
+    "p2_40": {
+      "record_type": "trial",
+      "record_id": "q-040",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-13T00:00:00Z",
+      "spec": "248b465267c98ee22ff054fe12b8d63b196fb4ec2d1e37514bc8b5b34dfb17c9",
+      "root": "000000000028",
+      "lineage": "000000000028",
+      "status": "ACTIVE"
+    },
+    "p2_41": {
+      "record_type": "trial",
+      "record_id": "q-041",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-14T00:00:00Z",
+      "spec": "e0098fc716e25ecf6d071970da3b7faf565fc3a8078024f2c188ce52843df763",
+      "root": "000000000029",
+      "lineage": "000000000029",
+      "status": "ACTIVE"
+    },
+    "p2_42": {
+      "record_type": "trial",
+      "record_id": "q-042",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-15T00:00:00Z",
+      "spec": "d10d8981376763617e67d3f2bcb1f6f9d6eeeb06b2083f04a0281ba31e37e99f",
+      "root": "00000000002a",
+      "lineage": "00000000002a",
+      "status": "ACTIVE"
+    },
+    "p2_43": {
+      "record_type": "trial",
+      "record_id": "q-043",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-16T00:00:00Z",
+      "spec": "40785ebca78919eb0efe59b180129c8e682446128b960ff212ffb492c810b1b7",
+      "root": "00000000002b",
+      "lineage": "00000000002b",
+      "status": "ACTIVE"
+    },
+    "p2_44": {
+      "record_type": "trial",
+      "record_id": "q-044",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-17T00:00:00Z",
+      "spec": "91976a0bf4d5fc1dca2214f0fd9986c9f2ee96c5c19a23d1c56ec0185b074559",
+      "root": "00000000002c",
+      "lineage": "00000000002c",
+      "status": "ACTIVE"
+    },
+    "p2_45": {
+      "record_type": "trial",
+      "record_id": "q-045",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-18T00:00:00Z",
+      "spec": "ddf60ac069d1596493097987e1bfdfed224c6714df803804ef6003cdede519eb",
+      "root": "00000000002d",
+      "lineage": "00000000002d",
+      "status": "ACTIVE"
+    },
+    "p2_46": {
+      "record_type": "trial",
+      "record_id": "q-046",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-19T00:00:00Z",
+      "spec": "ee87bc225ea46070619451ee6ca3a7c780fba4f101d5117445bf120b514d49fa",
+      "root": "00000000002e",
+      "lineage": "00000000002e",
+      "status": "ACTIVE"
+    },
+    "p2_47": {
+      "record_type": "trial",
+      "record_id": "q-047",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-20T00:00:00Z",
+      "spec": "4f06190270c8ed989f21f15dd510f8fd99abd3fe6e365a3506c01c3404ce7ad4",
+      "root": "00000000002f",
+      "lineage": "00000000002f",
+      "status": "ACTIVE"
+    },
+    "p2_48": {
+      "record_type": "trial",
+      "record_id": "q-048",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-10-21T00:00:00Z",
+      "spec": "24070764189c266e51bd711d77fab6f70749af70eaeb149afd5d7c23ef5ecd9d",
+      "root": "000000000030",
+      "lineage": "000000000030",
+      "status": "ACTIVE"
+    },
+    "p2_049": {
+      "record_type": "trial",
+      "record_id": "q-049",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-11-01T00:00:00Z",
+      "spec": "c90707700d9530f4b52e68a207c4d3e09d4bffe40631e96d1783487b28b11ebc",
+      "root": "0000000000aa",
+      "lineage": "0000000000aa",
+      "status": "ACTIVE"
+    },
+    "p2_freeze2": {
+      "record_type": "FAMILY_EVENT",
+      "record_id": "q-freeze2",
+      "family_epoch": "epoch-1",
+      "effective_at": "2026-11-03T00:00:00Z",
+      "status": "FROZEN",
+      "event_type": "FREEZE"
+    }
+  },
+  "scenarios": [
+    {
+      "name": "family_snapshots",
+      "ops": [
+        {
+          "op": "family_new",
+          "as": "t",
+          "family_id": "fam-demo-001",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "seed",
+          "family": "t",
+          "records": [
+            "s_r1",
+            "s_r2"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-01-06T00:00:00Z",
+          "as": "S1"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-01-07T00:00:00Z",
+          "as": "S2"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "s_rx",
+          "as": "S3"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "s_r3",
+          "as": "S4_add"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-01-08T10:00:00Z",
+          "as": "S4"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "s_r4",
+          "as": "S5_add"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-01-09T10:00:00Z",
+          "as": "S5"
+        },
+        {
+          "op": "snapshot_hash",
+          "family": "t",
+          "ids": [
+            "r-001",
+            "r-002",
+            "r-003"
+          ],
+          "as": "S5_recompute"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "s_r5",
+          "as": "M1_add"
+        },
+        {
+          "op": "family_new",
+          "as": "n1",
+          "family_id": "fam-n1",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "seed",
+          "family": "n1",
+          "records": [
+            "n_ra",
+            "n_rb"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "family": "n1",
+          "at": "2026-04-02T00:00:00Z",
+          "as": "N1"
+        }
+      ]
+    },
+    {
+      "name": "unfreeze",
+      "ops": [
+        {
+          "op": "family_new",
+          "as": "t1",
+          "family_id": "fam-epoch-demo-001",
+          "epoch": "epoch-2"
+        },
+        {
+          "op": "seed",
+          "family": "t1",
+          "records": [
+            "u1",
+            "u2",
+            "u3"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "family": "t1",
+          "at": "2026-02-05T00:00:00Z",
+          "as": "U1"
+        },
+        {
+          "op": "add",
+          "family": "t1",
+          "record": "u_old",
+          "as": "U1_old_epoch"
+        },
+        {
+          "op": "add",
+          "family": "t1",
+          "record": "u_corr",
+          "as": "U1_cross_epoch"
+        },
+        {
+          "op": "count_view",
+          "family": "t1",
+          "epoch": "epoch-2",
+          "as": "U1_after_count"
+        },
+        {
+          "op": "family_new",
+          "as": "t2",
+          "family_id": "fam-u2",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "seed",
+          "family": "t2",
+          "records": [
+            "u2_001"
+          ]
+        },
+        {
+          "op": "set_frozen",
+          "family": "t2",
+          "frozen": true
+        },
+        {
+          "op": "add",
+          "family": "t2",
+          "record": "u2_002",
+          "as": "U2_add"
+        },
+        {
+          "op": "observe",
+          "family": "t2",
+          "as": "U2_obs"
+        },
+        {
+          "op": "family_new",
+          "as": "t3",
+          "family_id": "fam-u3",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "t3",
+          "record": "u3_010",
+          "as": "U3_add1"
+        },
+        {
+          "op": "add",
+          "family": "t3",
+          "record": "u3_011",
+          "as": "U3_add2"
+        },
+        {
+          "op": "observe",
+          "family": "t3",
+          "as": "U3_count"
+        },
+        {
+          "op": "family_new",
+          "as": "t3b",
+          "family_id": "fam-u3b",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "t3b",
+          "record": "u3b_020",
+          "as": "U3_add3"
+        },
+        {
+          "op": "family_new",
+          "as": "t5",
+          "family_id": "fam-u4",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "t5",
+          "record": "u4_001",
+          "as": "U4_add1"
+        },
+        {
+          "op": "add",
+          "family": "t5",
+          "record": "u4_002",
+          "as": "U4_add2"
+        },
+        {
+          "op": "add",
+          "family": "t5",
+          "record": "u4_003",
+          "as": "U4_add3"
+        },
+        {
+          "op": "observe",
+          "family": "t5",
+          "as": "U4_obs"
+        },
+        {
+          "op": "add",
+          "family": "t5",
+          "record": "u4_003",
+          "as": "U4_replay"
+        },
+        {
+          "op": "observe",
+          "family": "t5",
+          "as": "U4_obs2"
+        },
+        {
+          "op": "records_hash",
+          "family": "t5",
+          "as": "U4_hash"
+        },
+        {
+          "op": "add",
+          "family": "t5",
+          "record": "u4_003",
+          "as": "U4_alt",
+          "patch": {
+            "approval_id": "ap-u4-alt"
+          }
+        },
+        {
+          "op": "observe",
+          "family": "t5",
+          "as": "U4_count2"
+        }
+      ]
+    },
+    {
+      "name": "f1",
+      "ops": [
+        {
+          "op": "family_new",
+          "as": "t",
+          "family_id": "fam-f1",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "f000",
+          "as": "F1_add1"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "f001",
+          "as": "F1_add2"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "f002",
+          "as": "F1_add3"
+        },
+        {
+          "op": "add_many",
+          "family": "t",
+          "records": [
+            "f1_01",
+            "f1_02",
+            "f1_03",
+            "f1_04",
+            "f1_05",
+            "f1_06",
+            "f1_07",
+            "f1_08",
+            "f1_09",
+            "f1_10",
+            "f1_11",
+            "f1_12",
+            "f1_13",
+            "f1_14",
+            "f1_15",
+            "f1_16",
+            "f1_17",
+            "f1_18",
+            "f1_19",
+            "f1_20",
+            "f1_21",
+            "f1_22",
+            "f1_23",
+            "f1_24",
+            "f1_25",
+            "f1_26",
+            "f1_27",
+            "f1_28",
+            "f1_29",
+            "f1_30",
+            "f1_31",
+            "f1_32",
+            "f1_33",
+            "f1_34",
+            "f1_35",
+            "f1_36",
+            "f1_37",
+            "f1_38",
+            "f1_39",
+            "f1_40",
+            "f1_41",
+            "f1_42",
+            "f1_43",
+            "f1_44",
+            "f1_45",
+            "f1_46",
+            "f1_47",
+            "f1_48",
+            "f1_49"
+          ]
+        },
+        {
+          "op": "observe",
+          "family": "t",
+          "as": "F1_obs49"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-08-60T00:00:00Z",
+          "as": "S49"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "f150",
+          "as": "F1_add50"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-08-62T00:00:00Z",
+          "as": "S50"
+        },
+        {
+          "op": "auto_freeze",
+          "family": "t",
+          "at": "2026-08-63T00:00:00Z",
+          "record_id": "f-151",
+          "as": "F1_auto"
+        },
+        {
+          "op": "observe",
+          "family": "t",
+          "as": "F1_obs_frozen"
+        },
+        {
+          "op": "add",
+          "family": "t",
+          "record": "f152",
+          "as": "F1_add51"
+        },
+        {
+          "op": "snapshot",
+          "family": "t",
+          "at": "2026-08-65T00:00:00Z",
+          "as": "SF"
+        },
+        {
+          "op": "has_record",
+          "family": "t",
+          "record_id": "f-150",
+          "as": "F1_has150"
+        }
+      ]
+    },
+    {
+      "name": "judgments",
+      "ops": [
+        {
+          "op": "family_new",
+          "as": "g",
+          "family_id": "fam-g1",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "g",
+          "record": "g001",
+          "as": "G1_add1"
+        },
+        {
+          "op": "snapshot",
+          "family": "g",
+          "at": "2026-03-01T01:00:00Z",
+          "as": "G1_s1"
+        },
+        {
+          "op": "judge_new",
+          "as": "j1",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "j1",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-01T02:00:00Z"
+        },
+        {
+          "op": "view",
+          "judge": "j1",
+          "snapshot": "G1_s1",
+          "as": "G1-1a"
+        },
+        {
+          "op": "move",
+          "judge": "j1",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "G1_m1"
+        },
+        {
+          "op": "view",
+          "judge": "j1",
+          "snapshot": "G1_s1",
+          "as": "G1-1b"
+        },
+        {
+          "op": "move",
+          "judge": "j1",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "G1_m2"
+        },
+        {
+          "op": "view",
+          "judge": "j1",
+          "snapshot": "G1_s1",
+          "as": "G1-1c"
+        },
+        {
+          "op": "move",
+          "judge": "j1",
+          "to": "INVALIDATED",
+          "reason": "SPEC_MISMATCH",
+          "at": "2026-03-01T05:00:00Z",
+          "as": "G1_m3"
+        },
+        {
+          "op": "view",
+          "judge": "j1",
+          "snapshot": "G1_s1",
+          "as": "G1-2a"
+        },
+        {
+          "op": "add",
+          "family": "g",
+          "record": "g002",
+          "as": "G1_add2"
+        },
+        {
+          "op": "snapshot",
+          "family": "g",
+          "at": "2026-03-02T01:00:00Z",
+          "as": "G1_s2"
+        },
+        {
+          "op": "judge_new",
+          "as": "j2",
+          "root": "111111111111",
+          "spec": "B",
+          "lineage": "222222222222",
+          "start_seq": 1
+        },
+        {
+          "op": "first",
+          "judge": "j2",
+          "outcome": [
+            null,
+            null
+          ],
+          "at": "2026-03-02T02:00:00Z"
+        },
+        {
+          "op": "view",
+          "judge": "j2",
+          "snapshot": "G1_s2",
+          "as": "G1-2"
+        },
+        {
+          "op": "add",
+          "family": "g",
+          "record": "g003",
+          "as": "G1_add3"
+        },
+        {
+          "op": "snapshot",
+          "family": "g",
+          "at": "2026-03-03T01:00:00Z",
+          "as": "G1_s3"
+        },
+        {
+          "op": "judge_new",
+          "as": "j3",
+          "root": "111111111111",
+          "spec": "B",
+          "lineage": "333333333333",
+          "start_seq": 2
+        },
+        {
+          "op": "first",
+          "judge": "j3",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-03T02:00:00Z",
+          "reopen": true
+        },
+        {
+          "op": "view",
+          "judge": "j3",
+          "snapshot": "G1_s3",
+          "as": "G1-3"
+        },
+        {
+          "op": "family_new",
+          "as": "h1",
+          "family_id": "fam-h1",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "h1",
+          "record": "h1_001",
+          "as": "H1_add1"
+        },
+        {
+          "op": "snapshot",
+          "family": "h1",
+          "at": "2026-03-01T01:00:00Z",
+          "as": "H1_s"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh1",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "jh1",
+          "outcome": [
+            0.82,
+            0.1
+          ],
+          "at": "2026-03-01T02:00:00Z"
+        },
+        {
+          "op": "observe_judge",
+          "judge": "jh1",
+          "as": "H1_first"
+        },
+        {
+          "op": "rejudge",
+          "judge": "jh1",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "rejudged": true,
+          "at": "2026-03-01T03:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "jh1",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "H1_m1"
+        },
+        {
+          "op": "move",
+          "judge": "jh1",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T05:00:00Z",
+          "as": "H1_m2"
+        },
+        {
+          "op": "view",
+          "judge": "jh1",
+          "snapshot": "H1_s",
+          "as": "H1"
+        },
+        {
+          "op": "family_new",
+          "as": "h2",
+          "family_id": "fam-h2",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "h2",
+          "record": "h2_001",
+          "as": "H2_add1"
+        },
+        {
+          "op": "snapshot",
+          "family": "h2",
+          "at": "2026-03-01T01:00:00Z",
+          "as": "H2_s1"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh2",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "jh2",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-01T02:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "jh2",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "H2_m1"
+        },
+        {
+          "op": "move",
+          "judge": "jh2",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "H2_m2"
+        },
+        {
+          "op": "view",
+          "judge": "jh2",
+          "snapshot": "H2_s1",
+          "as": "H2_old"
+        },
+        {
+          "op": "move",
+          "judge": "jh2",
+          "to": "INVALIDATED",
+          "reason": "SPEC_MISMATCH",
+          "at": "2026-03-01T05:00:00Z",
+          "as": "H2_m3"
+        },
+        {
+          "op": "view",
+          "judge": "jh2",
+          "snapshot": "H2_s1",
+          "as": "H2_old2"
+        },
+        {
+          "op": "add",
+          "family": "h2",
+          "record": "h2_002",
+          "as": "H2_add2"
+        },
+        {
+          "op": "snapshot",
+          "family": "h2",
+          "at": "2026-03-02T01:00:00Z",
+          "as": "H2_s2"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh2n",
+          "root": "111111111111",
+          "spec": "B",
+          "lineage": "222222222222",
+          "start_seq": 1
+        },
+        {
+          "op": "first",
+          "judge": "jh2n",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-02T02:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "jh2n",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-02T03:00:00Z",
+          "as": "H2_m4"
+        },
+        {
+          "op": "move",
+          "judge": "jh2n",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-02T04:00:00Z",
+          "as": "H2_m5"
+        },
+        {
+          "op": "view",
+          "judge": "jh2n",
+          "snapshot": "H2_s2",
+          "as": "H2_new"
+        },
+        {
+          "op": "family_new",
+          "as": "h3",
+          "family_id": "fam-h3",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "h3",
+          "record": "h3_001",
+          "as": "H3_add1"
+        },
+        {
+          "op": "snapshot",
+          "family": "h3",
+          "at": "2026-03-01T01:00:00Z",
+          "as": "H3_s1"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh3a",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "jh3a",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-01T02:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "jh3a",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "H3_m1"
+        },
+        {
+          "op": "move",
+          "judge": "jh3a",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "H3_m2"
+        },
+        {
+          "op": "move",
+          "judge": "jh3a",
+          "to": "INVALIDATED",
+          "reason": "SPEC_MISMATCH",
+          "at": "2026-03-01T05:00:00Z",
+          "as": "H3_m3"
+        },
+        {
+          "op": "add",
+          "family": "h3",
+          "record": "h3_002",
+          "as": "H3_add2"
+        },
+        {
+          "op": "snapshot",
+          "family": "h3",
+          "at": "2026-03-02T01:00:00Z",
+          "as": "H3_s2"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh3b",
+          "root": "111111111111",
+          "spec": "B",
+          "lineage": "222222222222",
+          "start_seq": 1
+        },
+        {
+          "op": "first",
+          "judge": "jh3b",
+          "outcome": [
+            null,
+            null
+          ],
+          "at": "2026-03-02T02:00:00Z"
+        },
+        {
+          "op": "add",
+          "family": "h3",
+          "record": "h3_003",
+          "as": "H3_add3"
+        },
+        {
+          "op": "snapshot",
+          "family": "h3",
+          "at": "2026-03-03T01:00:00Z",
+          "as": "H3_s3"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh3",
+          "root": "111111111111",
+          "spec": "B",
+          "lineage": "333333333333",
+          "start_seq": 2
+        },
+        {
+          "op": "first",
+          "judge": "jh3",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-03T02:00:00Z",
+          "reopen": true
+        },
+        {
+          "op": "move",
+          "judge": "jh3",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-03T03:00:00Z",
+          "as": "H3_m4"
+        },
+        {
+          "op": "view",
+          "judge": "jh3",
+          "snapshot": "H3_s3",
+          "as": "H3"
+        },
+        {
+          "op": "family_new",
+          "as": "h4",
+          "family_id": "fam-h4",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add",
+          "family": "h4",
+          "record": "h4_001",
+          "as": "H4_add1"
+        },
+        {
+          "op": "snapshot",
+          "family": "h4",
+          "at": "2026-03-01T01:00:00Z",
+          "as": "H4_s1"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh4a",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "jh4a",
+          "outcome": [
+            null,
+            null
+          ],
+          "at": "2026-03-01T02:00:00Z"
+        },
+        {
+          "op": "add",
+          "family": "h4",
+          "record": "h4_002",
+          "as": "H4_add2"
+        },
+        {
+          "op": "snapshot",
+          "family": "h4",
+          "at": "2026-03-02T01:00:00Z",
+          "as": "H4_s2"
+        },
+        {
+          "op": "judge_new",
+          "as": "jh4",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "222222222222",
+          "start_seq": 1
+        },
+        {
+          "op": "first",
+          "judge": "jh4",
+          "outcome": [
+            0.9,
+            0.01
+          ],
+          "at": "2026-03-02T02:00:00Z",
+          "reopen": true
+        },
+        {
+          "op": "move",
+          "judge": "jh4",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-02T03:00:00Z",
+          "as": "H4_m1"
+        },
+        {
+          "op": "move",
+          "judge": "jh4",
+          "to": "INVALIDATED",
+          "reason": "CODE_ERROR",
+          "at": "2026-03-02T04:00:00Z",
+          "as": "H4_m2"
+        },
+        {
+          "op": "rerun",
+          "judge": "jh4",
+          "outcome": [
+            0.79,
+            0.1
+          ],
+          "rejudged": true,
+          "at": "2026-03-02T05:00:00Z"
+        },
+        {
+          "op": "snapshot",
+          "family": "h4",
+          "at": "2026-03-02T06:00:00Z",
+          "as": "H4_s_after"
+        },
+        {
+          "op": "view",
+          "judge": "jh4",
+          "snapshot": "H4_s_after",
+          "as": "H4"
+        }
+      ]
+    },
+    {
+      "name": "resolved_rules",
+      "ops": [
+        {
+          "op": "judge_new",
+          "as": "p1a",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "p1a",
+          "outcome": "STATISTICAL_PASS",
+          "at": "2026-03-01T01:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "p1a",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T02:00:00Z",
+          "as": "P1_m1"
+        },
+        {
+          "op": "move",
+          "judge": "p1a",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "P1_m2"
+        },
+        {
+          "op": "move",
+          "judge": "p1a",
+          "to": "INVALIDATED",
+          "reason": "SPEC_MISMATCH",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "P1_accept"
+        },
+        {
+          "op": "judge_new",
+          "as": "p1b",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "111111111111",
+          "start_seq": 0
+        },
+        {
+          "op": "first",
+          "judge": "p1b",
+          "outcome": "STATISTICAL_PASS",
+          "at": "2026-03-01T01:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "p1b",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T02:00:00Z",
+          "as": "P1_m3"
+        },
+        {
+          "op": "move",
+          "judge": "p1b",
+          "to": "PASS",
+          "reason": "review_agree",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "P1_m4"
+        },
+        {
+          "op": "move",
+          "judge": "p1b",
+          "to": "INVALIDATED",
+          "reason": "METHOD_DISPUTE",
+          "at": "2026-03-01T04:00:00Z",
+          "as": "P1_reject"
+        },
+        {
+          "op": "family_new",
+          "as": "p2",
+          "family_id": "fam-p2b",
+          "epoch": "epoch-1"
+        },
+        {
+          "op": "add_many",
+          "family": "p2",
+          "records": [
+            "p2_00",
+            "p2_01",
+            "p2_02",
+            "p2_03",
+            "p2_04",
+            "p2_05",
+            "p2_06",
+            "p2_07",
+            "p2_08",
+            "p2_09",
+            "p2_10",
+            "p2_11",
+            "p2_12",
+            "p2_13",
+            "p2_14",
+            "p2_15",
+            "p2_16",
+            "p2_17",
+            "p2_18",
+            "p2_19",
+            "p2_20",
+            "p2_21",
+            "p2_22",
+            "p2_23",
+            "p2_24",
+            "p2_25",
+            "p2_26",
+            "p2_27",
+            "p2_28",
+            "p2_29",
+            "p2_30",
+            "p2_31",
+            "p2_32",
+            "p2_33",
+            "p2_34",
+            "p2_35",
+            "p2_36",
+            "p2_37",
+            "p2_38",
+            "p2_39",
+            "p2_40",
+            "p2_41",
+            "p2_42",
+            "p2_43",
+            "p2_44",
+            "p2_45",
+            "p2_46",
+            "p2_47",
+            "p2_48"
+          ]
+        },
+        {
+          "op": "observe",
+          "family": "p2",
+          "as": "P2_obs49"
+        },
+        {
+          "op": "add",
+          "family": "p2",
+          "record": "p2_049",
+          "as": "P2_add50"
+        },
+        {
+          "op": "auto_freeze",
+          "family": "p2",
+          "at": "2026-11-02T00:00:00Z",
+          "record_id": "q-freeze",
+          "as": "P2_auto"
+        },
+        {
+          "op": "add",
+          "family": "p2",
+          "record": "p2_freeze2",
+          "as": "P2_add2"
+        },
+        {
+          "op": "digest_membership",
+          "records": [
+            "u1",
+            "u2",
+            "u3"
+          ],
+          "as": "P3_ok"
+        },
+        {
+          "op": "digest_membership",
+          "records": [
+            "u1",
+            "u2",
+            "u3"
+          ],
+          "override_epoch": "epoch-1",
+          "as": "P3_alt"
+        },
+        {
+          "op": "judge_new",
+          "as": "jp5",
+          "root": "111111111111",
+          "spec": "A",
+          "lineage": "222222222222",
+          "start_seq": 1
+        },
+        {
+          "op": "first",
+          "judge": "jp5",
+          "outcome": "STATISTICAL_PASS",
+          "at": "2026-03-01T01:00:00Z"
+        },
+        {
+          "op": "move",
+          "judge": "jp5",
+          "to": "PENDING_REVIEW",
+          "reason": "review_submit",
+          "at": "2026-03-01T02:00:00Z",
+          "as": "P5_m1"
+        },
+        {
+          "op": "move",
+          "judge": "jp5",
+          "to": "INVALIDATED",
+          "reason": "CODE_ERROR",
+          "at": "2026-03-01T03:00:00Z",
+          "as": "P5_m2"
+        },
+        {
+          "op": "rerun",
+          "judge": "jp5",
+          "outcome": "SUSPENDED",
+          "at": "2026-03-01T04:00:00Z"
+        },
+        {
+          "op": "observe_judge",
+          "judge": "jp5",
+          "as": "P5_mid"
+        },
+        {
+          "op": "rejudge",
+          "judge": "jp5",
+          "outcome": "ELIMINATED",
+          "at": "2026-03-01T05:00:00Z"
+        },
+        {
+          "op": "observe_judge",
+          "judge": "jp5",
+          "as": "P5_after"
+        },
+        {
+          "op": "classify",
+          "args": [
+            0.9,
+            0.01
+          ],
+          "as": "P6_a"
+        },
+        {
+          "op": "classify",
+          "args": [
+            0.82,
+            0.1
+          ],
+          "as": "P6_b"
+        },
+        {
+          "op": "classify",
+          "args": [
+            0.79,
+            0.1
+          ],
+          "rejudged": true,
+          "as": "P6_c"
+        },
+        {
+          "op": "classify",
+          "args": [
+            null,
+            null
+          ],
+          "as": "P6_d"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "case": "S1",
+      "field": "family_snapshot_hash",
+      "expected": "7b9fd4bd61a870ffb707c469a8ac1d24d39bde57e5df9245b718587884f907a8",
+      "doc": "标准 §2.9 S1",
+      "actual": {
+        "ref": "S1",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "S1",
+      "field": "family_snapshot_head",
+      "expected": "r-002",
+      "doc": "标准 §2.9 S1",
+      "actual": {
+        "ref": "S1",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "S1",
+      "field": "n_trials",
+      "expected": 2,
+      "doc": "标准 §2.9 S1",
+      "actual": {
+        "ref": "S1",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "S1",
+      "field": "epoch_membership_hash",
+      "expected": "400e8d7797edeae4482fc8f006a00a567dbca44825c56de72f373d470e46b355",
+      "doc": "标准 §2.9 S1",
+      "actual": {
+        "ref": "S1",
+        "field": "epoch_membership_hash"
+      }
+    },
+    {
+      "case": "S2",
+      "field": "family_snapshot_hash",
+      "expected": "7b9fd4bd61a870ffb707c469a8ac1d24d39bde57e5df9245b718587884f907a8",
+      "doc": "标准 §2.9 S2",
+      "actual": {
+        "ref": "S2",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "S2",
+      "field": "family_snapshot_head",
+      "expected": "r-002",
+      "doc": "标准 §2.9 S2",
+      "actual": {
+        "ref": "S2",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "S2",
+      "field": "n_trials",
+      "expected": 2,
+      "doc": "标准 §2.9 S2",
+      "actual": {
+        "ref": "S2",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "S3",
+      "field": "rejected",
+      "expected": "EFFECTIVE_AT_NOT_AFTER_SEALED_SNAPSHOT",
+      "doc": "标准 §2.9 S3",
+      "actual": {
+        "ref": "S3",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "family_snapshot_hash",
+      "expected": "f49706e4c42b0c388c5bd1c24ec7f535eb1924622354188508132f956415424e",
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "family_snapshot_head",
+      "expected": "r-003",
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "epoch_membership_hash",
+      "expected": "8c753ea21c51dfd7b3088581bc78a29c7f4f9f498ce860ae9720d91a777dcf5d",
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "epoch_membership_hash"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "epoch_valid_record_ids",
+      "expected": [
+        "r-001"
+      ],
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "epoch_valid_record_ids"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "epoch_excluded_records",
+      "expected": [
+        {
+          "record_id": "r-002",
+          "reason_code": "VOID_RECORD"
+        },
+        {
+          "record_id": "r-003",
+          "reason_code": "CORRECTION_EVENT"
+        }
+      ],
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "epoch_excluded_records"
+      }
+    },
+    {
+      "case": "S4",
+      "field": "n_trials_breakdown",
+      "expected": {
+        "active_trial_hashes": 1,
+        "reopen_events": 0,
+        "void_records": 1,
+        "family_events": 0,
+        "corrections": 1
+      },
+      "doc": "标准 §2.9 S4",
+      "actual": {
+        "ref": "S4",
+        "field": "n_trials_breakdown"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "family_snapshot_hash",
+      "expected": "16626c1eac0cbc97908dcfd3b4ba6eb5202a9336b54ac8a01d7f61b048820d60",
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "family_snapshot_head",
+      "expected": "r-004",
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "n_trials",
+      "expected": 2,
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "epoch_membership_hash",
+      "expected": "cd88c9f0e1e73e5a3dbf1724ccc47eee3814a899924ef297b5d7a06353c6b3d4",
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "epoch_membership_hash"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "epoch_valid_record_ids",
+      "expected": [
+        "r-001",
+        "r-002"
+      ],
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "epoch_valid_record_ids"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "epoch_excluded_records",
+      "expected": [
+        {
+          "record_id": "r-003",
+          "reason_code": "CORRECTION_EVENT"
+        },
+        {
+          "record_id": "r-004",
+          "reason_code": "CORRECTION_EVENT"
+        }
+      ],
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "epoch_excluded_records"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "n_trials_breakdown",
+      "expected": {
+        "active_trial_hashes": 2,
+        "reopen_events": 0,
+        "void_records": 0,
+        "family_events": 0,
+        "corrections": 2
+      },
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5",
+        "field": "n_trials_breakdown"
+      }
+    },
+    {
+      "case": "S5",
+      "field": "S4旧快照可复现",
+      "expected": "f49706e4c42b0c388c5bd1c24ec7f535eb1924622354188508132f956415424e",
+      "doc": "标准 §2.9 S5",
+      "actual": {
+        "ref": "S5_recompute"
+      }
+    },
+    {
+      "case": "M1",
+      "field": "16位记录入表",
+      "expected": "r-005",
+      "doc": "标准 §2.9 M1",
+      "actual": {
+        "ref": "M1_add",
+        "field": "record_id"
+      }
+    },
+    {
+      "case": "M1",
+      "field": "S1快照不变",
+      "expected": "7b9fd4bd61a870ffb707c469a8ac1d24d39bde57e5df9245b718587884f907a8",
+      "doc": "标准 §2.9 M1",
+      "actual": {
+        "ref": "S1",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "N1",
+      "field": "epoch_valid_record_ids",
+      "expected": [
+        "r-a",
+        "r-b"
+      ],
+      "doc": "标准 §2.9 N1",
+      "actual": {
+        "ref": "N1",
+        "field": "epoch_valid_record_ids"
+      }
+    },
+    {
+      "case": "N1",
+      "field": "epoch_excluded_records",
+      "expected": [],
+      "doc": "标准 §2.9 N1",
+      "actual": {
+        "ref": "N1",
+        "field": "epoch_excluded_records"
+      }
+    },
+    {
+      "case": "N1",
+      "field": "active_trial_hashes",
+      "expected": 1,
+      "doc": "标准 §2.9 N1",
+      "actual": {
+        "ref": "N1",
+        "field": [
+          "n_trials_breakdown",
+          "active_trial_hashes"
+        ]
+      }
+    },
+    {
+      "case": "N1",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "标准 §2.9 N1",
+      "actual": {
+        "ref": "N1",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "family_snapshot_hash",
+      "expected": "51dd4bf44fbdad70beb4ed9fe68c2bdf66fb80fff8b9137470148062a6c17a7a",
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "family_snapshot_hash"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "epoch_membership_hash",
+      "expected": "319b3a745f7996f08ddb822c0458edd8eb92a3b2fe1c91ab487ad4cc2d8e17c6",
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "epoch_membership_hash"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "family_snapshot_head",
+      "expected": "u-003",
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "epoch_valid_record_ids",
+      "expected": [
+        "u-003"
+      ],
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "epoch_valid_record_ids"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "epoch_excluded_records",
+      "expected": [
+        {
+          "record_id": "u-001",
+          "reason_code": "OTHER_EPOCH"
+        },
+        {
+          "record_id": "u-002",
+          "reason_code": "OTHER_EPOCH"
+        }
+      ],
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "epoch_excluded_records"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "n_trials_breakdown",
+      "expected": {
+        "active_trial_hashes": 1,
+        "reopen_events": 0,
+        "void_records": 0,
+        "family_events": 0,
+        "corrections": 0
+      },
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1",
+        "field": "n_trials_breakdown"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "旧epoch写入",
+      "expected": "FAMILY_EPOCH_SEALED",
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1_old_epoch",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "跨周期更正",
+      "expected": "CORRECTION_TARGET_INVALID",
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1_cross_epoch",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U1",
+      "field": "拒绝后计数不变",
+      "expected": 1,
+      "doc": "标准 §2.9 U1",
+      "actual": {
+        "ref": "U1_after_count"
+      }
+    },
+    {
+      "case": "U2",
+      "field": "rejected",
+      "expected": "UNFREEZE_NOT_APPROVED",
+      "doc": "标准 §2.9 U2",
+      "actual": {
+        "ref": "U2_add",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U2",
+      "field": "族保持冻结",
+      "expected": true,
+      "doc": "标准 §2.9 U2",
+      "actual": {
+        "ref": "U2_obs",
+        "field": "frozen"
+      }
+    },
+    {
+      "case": "U3",
+      "field": "连续FREEZE",
+      "expected": "FAMILY_EVENT_SEQUENCE_INVALID",
+      "doc": "标准 §2.9 U3",
+      "actual": {
+        "ref": "U3_add2",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U3",
+      "field": "被拒事件不入表",
+      "expected": 1,
+      "doc": "标准 §2.9 U3",
+      "actual": {
+        "ref": "U3_count",
+        "field": "record_count"
+      }
+    },
+    {
+      "case": "U3",
+      "field": "未冻结直接UNFREEZE",
+      "expected": "FAMILY_EVENT_SEQUENCE_INVALID",
+      "doc": "标准 §2.9 U3",
+      "actual": {
+        "ref": "U3_add3",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "首次切换epoch",
+      "expected": "epoch-2",
+      "doc": "标准 §2.9 U4",
+      "actual": {
+        "ref": "U4_obs",
+        "field": "epoch"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "原样重放",
+      "expected": "APPROVAL_ID_REUSED",
+      "doc": "标准 §2.9 U4",
+      "actual": {
+        "ref": "U4_replay",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "不新增记录",
+      "expected": 3,
+      "doc": "标准 §2.9 U4",
+      "actual": {
+        "ref": "U4_obs2",
+        "field": "record_count"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "不再次切换",
+      "expected": "epoch-2",
+      "doc": "标准 §2.9 U4",
+      "actual": {
+        "ref": "U4_obs2",
+        "field": "epoch"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "快照不变",
+      "expected": "47b5a82e21268ec2c2267c3ca01707e205a18f8ccac3851a42e0eec2fbdc0677",
+      "doc": "标准 §2.9 U4",
+      "actual": {
+        "ref": "U4_hash"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "不同批准号返回码",
+      "expected": "FAMILY_EPOCH_SEALED",
+      "doc": "标准 §2.9.5 / U4（本次补充）",
+      "actual": {
+        "ref": "U4_alt",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "U4",
+      "field": "不同批准号不写入",
+      "expected": 3,
+      "doc": "标准 §2.9.5 / U4（本次补充）",
+      "actual": {
+        "ref": "U4_count2",
+        "field": "record_count"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第49个时未冻结",
+      "expected": false,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "F1_obs49",
+        "field": "frozen"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第49个n_trials",
+      "expected": 49,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "S49",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第50个被接受",
+      "expected": true,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "F1_has150"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第50个n_trials",
+      "expected": 50,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "S50",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第50个自动写FREEZE",
+      "expected": "FROZEN",
+      "doc": "标准 §2.9 第 4 款",
+      "actual": {
+        "ref": "F1_auto",
+        "field": "status"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "冻结状态",
+      "expected": true,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "F1_obs_frozen",
+        "field": "frozen"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "第51个拒绝",
+      "expected": "FAMILY_FROZEN",
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "F1_add51",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "FREEZE入快照",
+      "expected": "f-151",
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "SF",
+        "field": "family_snapshot_head"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "FREEZE不计n_trials",
+      "expected": 50,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "SF",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "FREEZE入epoch归属",
+      "expected": true,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "kind": "membership_has",
+        "ref": "SF",
+        "record_id": "f-151"
+      }
+    },
+    {
+      "case": "F1",
+      "field": "family_events计数",
+      "expected": 1,
+      "doc": "标准 §2.9 F1",
+      "actual": {
+        "ref": "SF",
+        "field": [
+          "n_trials_breakdown",
+          "family_events"
+        ]
+      }
+    },
+    {
+      "case": "G1-1a",
+      "field": "judge_seq",
+      "expected": 1,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1a",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "G1-1a",
+      "field": "rerun_index",
+      "expected": 1,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1a",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "G1-1a",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1a",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "G1-1a",
+      "field": "state",
+      "expected": "STATISTICAL_PASS",
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1a",
+        "field": "state"
+      }
+    },
+    {
+      "case": "G1-1b",
+      "field": "state",
+      "expected": "PENDING_REVIEW",
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1b",
+        "field": "state"
+      }
+    },
+    {
+      "case": "G1-1b",
+      "field": "seq/rerun不变",
+      "expected": [
+        1,
+        1
+      ],
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "list": [
+          {
+            "ref": "G1-1b",
+            "field": "judge_seq"
+          },
+          {
+            "ref": "G1-1b",
+            "field": "rerun_index"
+          }
+        ]
+      }
+    },
+    {
+      "case": "G1-1c",
+      "field": "state",
+      "expected": "PASS",
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-1c",
+        "field": "state"
+      }
+    },
+    {
+      "case": "G1-1c",
+      "field": "seq/rerun不变",
+      "expected": [
+        1,
+        1
+      ],
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "list": [
+          {
+            "ref": "G1-1c",
+            "field": "judge_seq"
+          },
+          {
+            "ref": "G1-1c",
+            "field": "rerun_index"
+          }
+        ]
+      }
+    },
+    {
+      "case": "G1-2a",
+      "field": "原定义迁移",
+      "expected": "INVALIDATED",
+      "doc": "执行流程 P7-10 G1-2a",
+      "actual": {
+        "ref": "G1-2a",
+        "field": "state"
+      }
+    },
+    {
+      "case": "G1-2a",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "执行流程 P7-10 G1-2a",
+      "actual": {
+        "ref": "G1-2a",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "G1-2",
+      "field": "judge_seq",
+      "expected": 2,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-2",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "G1-2",
+      "field": "rerun_index",
+      "expected": 1,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-2",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "G1-2",
+      "field": "n_trials",
+      "expected": 2,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-2",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "G1-2",
+      "field": "state",
+      "expected": "ELIMINATED",
+      "doc": "影子方案 R31 G1-2",
+      "actual": {
+        "ref": "G1-2",
+        "field": "state"
+      }
+    },
+    {
+      "case": "G1-3",
+      "field": "judge_seq",
+      "expected": 3,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-3",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "G1-3",
+      "field": "rerun_index",
+      "expected": 1,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-3",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "G1-3",
+      "field": "n_trials",
+      "expected": 3,
+      "doc": "标准 §0.3 G1",
+      "actual": {
+        "ref": "G1-3",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "G1-3",
+      "field": "重开首判不挂起",
+      "expected": true,
+      "doc": "标准 §0.3 第 7 款",
+      "actual": {
+        "compare": "ne",
+        "left": {
+          "ref": "G1-3",
+          "field": "state"
+        },
+        "right": "SUSPENDED"
+      }
+    },
+    {
+      "case": "G1-3",
+      "field": "state",
+      "expected": "STATISTICAL_PASS",
+      "doc": "标准 §0.3 第 7 款（本次补充）",
+      "actual": {
+        "ref": "G1-3",
+        "field": "state"
+      }
+    },
+    {
+      "case": "H1",
+      "field": "首判状态",
+      "expected": "SUSPENDED",
+      "doc": "标准 §0.3 H1",
+      "actual": {
+        "ref": "H1_first",
+        "field": "state"
+      }
+    },
+    {
+      "case": "H1",
+      "field": "judge_seq",
+      "expected": 1,
+      "doc": "标准 §0.3 H1",
+      "actual": {
+        "ref": "H1",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "H1",
+      "field": "rerun_index",
+      "expected": 2,
+      "doc": "标准 §0.3 H1",
+      "actual": {
+        "ref": "H1",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "H1",
+      "field": "state_change",
+      "expected": [
+        [
+          "NONE",
+          "SUSPENDED"
+        ],
+        [
+          "SUSPENDED",
+          "STATISTICAL_PASS"
+        ],
+        [
+          "STATISTICAL_PASS",
+          "PENDING_REVIEW"
+        ],
+        [
+          "PENDING_REVIEW",
+          "PASS"
+        ]
+      ],
+      "doc": "标准 §0.3 H1",
+      "actual": {
+        "ref": "H1",
+        "field": "state_change"
+      }
+    },
+    {
+      "case": "H1",
+      "field": "n_trials",
+      "expected": 1,
+      "doc": "标准 §0.3 H1",
+      "actual": {
+        "ref": "H1",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "旧对象state_change",
+      "expected": [
+        [
+          "NONE",
+          "STATISTICAL_PASS"
+        ],
+        [
+          "STATISTICAL_PASS",
+          "PENDING_REVIEW"
+        ],
+        [
+          "PENDING_REVIEW",
+          "PASS"
+        ],
+        [
+          "PASS",
+          "INVALIDATED"
+        ]
+      ],
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_old2",
+        "field": "state_change"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "新对象judge_seq",
+      "expected": 2,
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_new",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "新对象rerun_index",
+      "expected": 1,
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_new",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "新对象n_trials",
+      "expected": 2,
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_new",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "旧哈希仍计入N",
+      "expected": 2,
+      "doc": "标准 §2.9.1 / R34 澄清",
+      "actual": {
+        "ref": "H2_s2",
+        "field": [
+          "n_trials_breakdown",
+          "active_trial_hashes"
+        ]
+      }
+    },
+    {
+      "case": "H2",
+      "field": "新对象state_change",
+      "expected": [
+        [
+          "NONE",
+          "STATISTICAL_PASS"
+        ],
+        [
+          "STATISTICAL_PASS",
+          "PENDING_REVIEW"
+        ],
+        [
+          "PENDING_REVIEW",
+          "PASS"
+        ]
+      ],
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_new",
+        "field": "state_change"
+      }
+    },
+    {
+      "case": "H2",
+      "field": "旧对象不可引用",
+      "expected": "INVALIDATED",
+      "doc": "标准 §0.3 H2",
+      "actual": {
+        "ref": "H2_old2",
+        "field": "state"
+      }
+    },
+    {
+      "case": "H3",
+      "field": "judge_seq",
+      "expected": 3,
+      "doc": "标准 §0.3 H3",
+      "actual": {
+        "ref": "H3",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "H3",
+      "field": "rerun_index",
+      "expected": 1,
+      "doc": "标准 §0.3 H3",
+      "actual": {
+        "ref": "H3",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "H3",
+      "field": "n_trials",
+      "expected": 3,
+      "doc": "影子方案 R35",
+      "actual": {
+        "ref": "H3",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "H3",
+      "field": "state_change",
+      "expected": [
+        [
+          "NONE",
+          "STATISTICAL_PASS"
+        ],
+        [
+          "STATISTICAL_PASS",
+          "PENDING_REVIEW"
+        ]
+      ],
+      "doc": "标准 §0.3 H3",
+      "actual": {
+        "ref": "H3",
+        "field": "state_change"
+      }
+    },
+    {
+      "case": "H3",
+      "field": "不算永久淘汰",
+      "expected": false,
+      "doc": "标准 §0.3 H3",
+      "actual": {
+        "compare": "eq",
+        "left": {
+          "ref": "H3",
+          "field": "state"
+        },
+        "right": "ELIMINATED"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "judge_seq",
+      "expected": 2,
+      "doc": "标准 §0.3 H4",
+      "actual": {
+        "ref": "H4",
+        "field": "judge_seq"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "rerun_index",
+      "expected": 2,
+      "doc": "标准 §0.3 H4",
+      "actual": {
+        "ref": "H4",
+        "field": "rerun_index"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "state_change",
+      "expected": [
+        [
+          "NONE",
+          "STATISTICAL_PASS"
+        ],
+        [
+          "STATISTICAL_PASS",
+          "PENDING_REVIEW"
+        ],
+        [
+          "PENDING_REVIEW",
+          "INVALIDATED"
+        ],
+        [
+          "INVALIDATED",
+          "ELIMINATED"
+        ]
+      ],
+      "doc": "标准 §0.3 H4",
+      "actual": {
+        "ref": "H4",
+        "field": "state_change"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "最终状态",
+      "expected": "ELIMINATED",
+      "doc": "标准 §0.3 H4",
+      "actual": {
+        "ref": "H4",
+        "field": "state"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "n_trials不变",
+      "expected": 2,
+      "doc": "标准 §0.3 H4",
+      "actual": {
+        "ref": "H4",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "H4",
+      "field": "n_trials",
+      "expected": 2,
+      "doc": "标准 §0.3 H4（本次补充）",
+      "actual": {
+        "ref": "H4",
+        "field": "n_trials"
+      }
+    },
+    {
+      "case": "P1",
+      "field": "PASS→INVALIDATED(SPEC_MISMATCH)",
+      "expected": "ACCEPTED",
+      "doc": "标准 §3.5.2 第 5 款",
+      "actual": {
+        "ref": "P1_accept",
+        "field": "outcome"
+      }
+    },
+    {
+      "case": "P1",
+      "field": "PASS→INVALIDATED(METHOD_DISPUTE)",
+      "expected": "PASS_INVALIDATION_REASON_INVALID",
+      "doc": "标准 §3.5.2 第 5 款",
+      "actual": {
+        "ref": "P1_reject",
+        "field": "outcome"
+      }
+    },
+    {
+      "case": "P2",
+      "field": "第49个不自动冻结",
+      "expected": false,
+      "doc": "标准 §2.9 第 4 款",
+      "actual": {
+        "ref": "P2_obs49",
+        "field": "frozen"
+      }
+    },
+    {
+      "case": "P2",
+      "field": "第50个自动写FREEZE",
+      "expected": "FROZEN",
+      "doc": "标准 §2.9 第 4 款",
+      "actual": {
+        "ref": "P2_auto",
+        "field": "status"
+      }
+    },
+    {
+      "case": "P2",
+      "field": "不得补第二条FREEZE",
+      "expected": "FAMILY_EVENT_SEQUENCE_INVALID",
+      "doc": "标准 §2.9 第 4 款",
+      "actual": {
+        "ref": "P2_add2",
+        "field": "rejected"
+      }
+    },
+    {
+      "case": "P3",
+      "field": "散文epoch归属复现",
+      "expected": "319b3a745f7996f08ddb822c0458edd8eb92a3b2fe1c91ab487ad4cc2d8e17c6",
+      "doc": "标准 §2.9 U1（本次补充）",
+      "actual": {
+        "ref": "P3_ok"
+      }
+    },
+    {
+      "case": "P3",
+      "field": "全epoch-1不可复现",
+      "expected": true,
+      "doc": "标准 §2.9 U1（本次补充）",
+      "actual": {
+        "compare": "ne",
+        "left": {
+          "ref": "P3_alt"
+        },
+        "right": {
+          "ref": "P3_ok"
+        }
+      }
+    },
+    {
+      "case": "P5",
+      "field": "补件重跑落SUSPENDED",
+      "expected": "SUSPENDED",
+      "doc": "标准 §0.3 第 9 款（本次补充）",
+      "actual": {
+        "ref": "P5_mid",
+        "field": "state"
+      }
+    },
+    {
+      "case": "P5",
+      "field": "再重判后rerun_index",
+      "expected": 3,
+      "doc": "标准 §0.3 第 9 款（本次补充）",
+      "actual": {
+        "ref": "P5_after",
+        "field": "rerun"
+      }
+    },
+    {
+      "case": "P6",
+      "field": "0.90/0.01",
+      "expected": "STATISTICAL_PASS",
+      "doc": "标准 §3.1",
+      "actual": {
+        "ref": "P6_a"
+      }
+    },
+    {
+      "case": "P6",
+      "field": "0.82/0.10",
+      "expected": "SUSPENDED",
+      "doc": "标准 §3.3",
+      "actual": {
+        "ref": "P6_b"
+      }
+    },
+    {
+      "case": "P6",
+      "field": "0.79/0.10",
+      "expected": "ELIMINATED",
+      "doc": "标准 §3.2 第 8 条",
+      "actual": {
+        "ref": "P6_c"
+      }
+    },
+    {
+      "case": "P6",
+      "field": "不可估计",
+      "expected": "ELIMINATED",
+      "doc": "标准 §3.2 第 7 条",
+      "actual": {
+        "ref": "P6_d"
+      }
+    }
+  ]
+}
