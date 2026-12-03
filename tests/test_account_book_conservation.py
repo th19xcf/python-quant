@@ -88,7 +88,7 @@ def test_expired_suspended_orders_do_not_leak():
 
 def test_ledger_write_failure_does_not_leak(monkeypatch):
     """账本 buy 抛 ValueError 时该单作废，不得中断回测也不得扣款。"""
-    def reject(self, code, price, shares, cost):  # noqa: ANN001, ARG001
+    def reject(self, code, price, shares, cost, trade_date=None):  # noqa: ANN001, ARG001
         raise ValueError("injected ledger failure")
 
     monkeypatch.setattr(AccountBook, "buy", reject)

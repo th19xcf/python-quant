@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import calendar
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Mapping
+
+from src.utils.dates import as_date
 
 STOCK_SHORT_RATE = 0.20
 STOCK_MID_RATE = 0.10
@@ -48,22 +50,6 @@ SHORT_MAX_MONTHS = 1
 LONG_MIN_YEARS = 1
 
 MODES = ('holding_period', 'flat')
-
-
-def _as_date(value: Any) -> date | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        return None
 
 
 def add_months(value: date, months: int) -> date:
@@ -169,8 +155,8 @@ class DividendTaxPolicy:
             return float(self.fund_rate), 'fund'
         if self.mode == 'flat':
             return float(self.flat_rate), 'flat'
-        buy = _as_date(buy_date)
-        ex = _as_date(ex_date)
+        buy = as_date(buy_date)
+        ex = as_date(ex_date)
         if buy is None or ex is None:
             return float(self.stock.short_rate), 'assumed_short'
         if ex <= add_months(buy, int(self.stock.short_max_months)):
