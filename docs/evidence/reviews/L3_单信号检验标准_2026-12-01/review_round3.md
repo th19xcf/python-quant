@@ -1,6 +1,6 @@
 # 第三轮复审：L3 标准阻塞清零核查
 
-- 对象：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`disposition.md`、`disposition_round2.md`。
+- 对象：L3 单信号检验标准 2026-11-30 稿（已归档为 `docs/回测验收阶梯_L3_单信号检验标准.md`）、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`disposition.md`、`disposition_round2.md`。
 - 方式：只读静态复核，未修改任何文件，未执行仓库脚本；按代码路径与测试内容判断，不以处置表声明为准。
 - **结论：阻塞未清零，不能标「执行版」。** 第二轮 10 条未闭环中 B-02/B-03/B-06/B-08/B-10/B-11（主体）已闭环；B-07/B-09/B-14 仍受 V3 与 N_family 问题影响。N-1/N-2/N-4/N-6/N-7 已闭环；N-3/N-5 部分闭环。剩余阻塞 5 组，见第三节。
 

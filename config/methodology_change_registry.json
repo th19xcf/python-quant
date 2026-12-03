@@ -260,13 +260,13 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md"
       ],
       "summary": "L3 新试验判据改为：① 分组固定五分位等分；② ICIR 只用去重不重叠块（K≥3）计算并与 NW t 同一样本口径，ICIR 与 t 不并列作独立证据；③ 扣 16.5bp 往返后净收益 >0 且换手在预注册上限内；④ 安慰剂分位 ≥max(0.95,1−0.05/N) 或 DSR ≥0.95（n_trials=N）；⑤ 月频 IC 半衰期 ≥3 个月；⑥ 独立窗口 ≥30 适用于全部持有期。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/L3_单信号检验_20261130/verdict.md",
         "tools/l3_single_signal_check.py",
         ".trae/rules/research-discipline.md"
@@ -288,13 +288,13 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md"
       ],
       "summary": "L3 新试验改为三层：① 主判据（唯一否决）超额 DSR ≥0.95，零分布按本批次候选数 M 的 max-statistic 建（block bootstrap/循环平移保留 IC 自相关、匹配每期截面股票数，抽样 ≥500），n_trials=M；② 九项必报诊断（RankIC+breakeven IC、ICIR+NW t、10 组等分单调性、分年为正比例、各段 IC 符号、IC 半衰期、与已接受信号 |ρ|、每期截面股票数分布、去重后独立窗口数），缺一记未执行、不单独否决；③ 三项硬否决（方向未锁/事后翻转、独立窗口 ≥30 时某段反向超 2σ、|ρ|>0.7）。新增 L3-b 时序分支（时序 Spearman、分档期望收益单调、二值命中率 vs 基准、beta/仓位暴露中性化）。四个自由度（IC 定义与股票池、NW lag、10 组、三段切分）写入 spec_hash。出口三态：通过/淘汰（独立窗口 ≥30 且主判据为负）/挂起（<30 或 DSR 0.90–0.95，须写明唯一解冻条件，只重判一次并计入 N）。半衰期与分年 ≥60% 降为诊断；截面股票数每期 ≥100 且连续可用；预注册须写一句经济机制 + 一个可证伪预测。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/L3_单信号检验_20261130/verdict.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md"
@@ -319,13 +319,13 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md"
       ],
       "summary": "方案 A 名义组合 = 等权 top-decile 多头对 PIT 指数全收益；top-decile、等权、全收益基准、按品种参数化成本四项连同 h 作为第五自由度入 spec_hash。两个 DSR 口径：DSR_nominal（n_trials=1）≥0.85 为 L3 筛选代理、不构成最终否决；DSR_deflated（n_trials=max(M_batch,N_family)）走六步短路出口（硬否决→淘汰；窗口<30→挂起；≥0.95→通过；<0.90→淘汰；0.90–0.95 且重判未用→挂起；已重判→淘汰）；终审在 L6（0.95，n_trials=N）；L3 通过不构成可引用证据。spec_hash 剔除 M/N，纳入 nominal_portfolio、零分布规格、出口规则；lineage_id=前 12 位、全族唯一；verdict 首行固定 lineage_id/parent_lineage_id/judge_seq/verdict/DSR/n_trials。turnover 写死为单边权重变化绝对值之和；A 股个股 16.5bp 往返、ETF 略低并写入 hash；25bp DSR 仅敏感性诊断。经验零分布管批内选择效应、解析 DSR 管族内累计膨胀，二者不可互替。补丁 E：ICIR 仅 K≥12 才计算；当期截面<300 只降 5 组并标注；半衰期允许 >6；V2 加 |IC|≥0.02 最小效应量；D9 写死 K=⌊T/max(h,1)⌋ 并报 DSR 实际样本长度。机械校验：同一 lineage_id 的 verdict ≤2 条（judge_seq 仅 1/2），超出报错；新预注册与任一已淘汰 lineage 同 hash 前缀即拒绝写入，唯一例外为挂起且重判配额未用尽。不追溯指旧 verdict 不改判，PB 历史三次试验仍计入 N。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/L3_单信号检验_20261130/verdict.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md"
@@ -350,7 +350,7 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md",
         "tools/l3_lineage_check.py",
@@ -361,7 +361,7 @@
       ],
       "summary": "L3 全流程只用一套 DSR：excess_deflated_sharpe(净超额, n_trials=max(M_batch, N_family))。删除 DSR_nominal（n_trials=1）口径及其 0.85 入口筛选；理由：两套门槛会让 L3 与 L6 同严，入口即终审，分层失去意义。六步短路出口整体下移：硬否决→淘汰；独立窗口<30→挂起；DSR≥0.85→通过；DSR<0.80→淘汰；0.80≤DSR<0.85 且重判权未用→挂起；重判权已用→淘汰。L6 终审保持 0.95、n_trials=N；L3 通过不构成可引用证据。新增可执行机械校验 tools/l3_lineage_check.py（只读）：--check 扫描 verdict 首行，同 lineage verdict ≤2、judge_seq 仅 1/2 且不得重复；--preregister/--spec-hash 撞已淘汰或已通过 lineage 退出 2 拒绝写入，唯一放行是挂起且重判配额未用尽。该工具接入 tools/ops_daily_chain.py 每日 l3_lineage 步骤作兜底，测试见 tests/test_l3_lineage_check.py 与 tests/test_ops_daily_chain.py。其余补丁 A–E 条款（名义组合、五自由度 spec_hash、lineage_id、单边 turnover、25bp 敏感性、K≥12、D3<300 降 5 组、D6>6、V2 |IC|≥0.02、D9 K=⌊T/max(h,1)⌋）不变。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/L3_单信号检验_20261130/verdict.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md",
@@ -388,7 +388,7 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md",
         "tools/l3_lineage_check.py",
@@ -397,7 +397,7 @@
       ],
       "summary": "B1：n_trials 只用 N_family，M_batch 只进经验 max-statistic 零分布；§5 第 3 步改为 DSR≥0.85 且 p_empirical≤0.05 才通过，只满足其一不通过；n_trials=1 禁令仅针对 1，不适用于 N_family。B2：K<30 且 judge_seq=1 且重判未用→挂起，K<30 且（judge_seq=2 或重判已用）→淘汰；unfreeze 固定为样本延长至 K≥30 / judge_seq=2；h 为信号定义属性、先验写入 spec_hash、须 h≤⌊T/30⌋，不满足不开 L3 或直接淘汰（样本不足），多 h 视为多 trial 全计入 N。B3：nominal_portfolio type∈{cs_top_decile_long, ts_long_flat} 入 hash；新增 ts_long_flat（信号 1 全额持有 PIT 全收益或 ETF 写死一个，信号 0 空仓收益 0 不用货币/国债 ETF，换手仅 0↔1，h 为最短持有期期内不交易，另报空仓计无风险收益敏感性）；L3-b 的 DSR 输入为 ts_long_flat 净超额序列，T 为有效持有月数。C1：分组数 spec 写死 10，截面<300 只的期不参与 D5，只报参与期数与覆盖占比，删除动态降 5 组。C2：第三段终点为 2021-01-01~数据截止日，data_end 入 verdict 首行、不进 spec_hash。C3：turnover=½Σ|w_drift−w_target|，成本=turnover×单边费率，16.5bp 往返=8.25bp 单边，25bp 为往返口径仅敏感性。M1：--preregister 对任何已存在 lineage（通过/淘汰/挂起）一律拒绝；配额放行只用于 --verdict --judge-seq 2，且要求当前为挂起。M2：本条目 ID 加后缀区分，旧条目置 superseded 并填 superseded_by，历史生效日期不回改。M3：verdict 首行增加 data_end 与结构化 unfreeze，judge_seq=2 时 --check 比对 unfreeze 与 judge_seq=1 字符串相等；lineage_id 12 位碰撞迁 16 位并全量重算，迁移日期入 registry。§1 新增治理条款：预期通过率低，任一 12 个月通过数为 0 属正常，不得因通过率/淘汰数量/信号重要性调阈值；调阈值等同新方法，走 registry 且只对新试验生效。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/L3_单信号检验_20261130/verdict.md",
         ".trae/rules/research-discipline.md",
         ".trae/rules/99-index.md",
@@ -424,7 +424,7 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
         ".trae/rules/research-discipline.md",
@@ -437,7 +437,7 @@
       ],
       "summary": "第 1 轮处置的真实状态（按 review_round2.md 更正，撤回「15 条全部修」）：完全闭环 5 条（B-01 DSR 两序列调用、B-04 ½Σ 换手×16.5bp 往返、B-05 ts_long_flat 单一 ETF 后复权 open、B-13 解冻须新增数据、B-15 后复权/全收益口径）；未闭环或部分闭环 10 条：B-02 pass 未校验 K≥30；B-03 T_eff 量纲冲突；B-06 V2 的 K_seg 未入 evidence；B-07 accepted 清单为空却可 pass；B-08 --preregister 不校验 spec；B-09 族表为空、只读、n_trials 与重判 N 冲突；B-10 扫描范围缩到 L3_*；B-11 evidence 缺 K_seg/B/batch_key；B-12 M_batch 与批未校验；B-14 L6 侧无 schema/工具。第 2 轮修复见 MC-2026-12-01-L3-REVIEW-ROUND2-FIX。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
@@ -467,7 +467,7 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
         ".trae/rules/research-discipline.md",
@@ -480,7 +480,7 @@
       ],
       "summary": "按 review_round2.md 修复：N-1/B-03 T_eff 统一为有效样本长度，K=floor(T_eff/h)，K_seg 之和等于 K，工具校验；N-2/B-02/B-11 pass 必须 K>=30 且三段 K_seg>=30；N-4/B-06 evidence 增加 K_seg/B/batch_key，任一 K_seg<30 阻断 pass 并按 extend_K30_judge2 挂起；N-5/B-07 accepted_signals 为空直接阻断 pass；N-6/B-10 默认扫描 docs/evidence/**/verdict.md，仅 4 个历史文件白名单；N-7/B-08 --preregister 校验五自由度/nominal/零分布/出口规则/batch_key，stub spec 退出 1；N-3/B-09 族表改为 append-only 事件流，--preregister 追加 preregister 事件，--verdict 追加判决事件，n_trials 取事件 N，重判计入 N（n_trials=首判+1）；N-8 碰撞检查双向；N-9 K<30 挂起强制 extend_K30_judge2；N-10 补 eliminate/suspend 状态机一致性；N-11 RD-11 pass 条件补 diag_missing=0。known-gap：L6 无 verdict schema/工具，n_trials_l6 仅文档声明。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md",
         "docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md",
         ".trae/rules/research-discipline.md",
@@ -509,7 +509,7 @@
         "DP-32"
       ],
       "affected_code": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "tools/l3_lineage_check.py",
         "tests/test_l3_lineage_check.py",
         "config/accepted_signals.json",
@@ -521,7 +521,7 @@
       ],
       "summary": "解决空 accepted 清单导致的 pass 死锁：① 清单为空时 V3 记「无对照信号」，verdict 首行写 v3=no_control、evidence.v3_n=0，pass 放行；② 首个信号由 --accept-signal 写入清单，signals 带连续 seq、high_watermark 等于条数，并与族表 accepted 事件逐条对齐，清空或缩短报错；③ 清单由空变非空后，此前 v3=no_control 的 pass 允许一次 judge_seq=2 重判，必须 v3=compared 且 v3_n 等于现有条数，不得沿用无对照结论；④ 重判仍计入 N（n_trials=首判+1）。",
       "evidence_refs": [
-        "docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md",
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
         "tools/l3_lineage_check.py",
         "tests/test_l3_lineage_check.py",
         "config/accepted_signals.json",

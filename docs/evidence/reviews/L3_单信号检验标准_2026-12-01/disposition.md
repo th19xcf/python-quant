@@ -1,6 +1,6 @@
 # 处置记录：L3「单信号 / 单因子检验」验收标准（两轮）
 
-- 被评审对象：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`config/l3_families.json`、`config/accepted_signals.json`。
+- 被评审对象：L3 单信号检验标准 2026-11-30 稿（已归档为 `docs/回测验收阶梯_L3_单信号检验标准.md`）、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`config/l3_families.json`、`config/accepted_signals.json`。
 - 第 1 轮评审：`review.md`（版本提交 `3994a5f`，处置版本提交 `dc86c11`）。
 - 第 2 轮复审：`review_round2.md`（结论：15 条中 5 条闭环、10 条未闭环/部分闭环，另 7 条新阻塞）。
 - 第 3 轮补充：V3 引导条款（空清单死锁），见本文件第七节。

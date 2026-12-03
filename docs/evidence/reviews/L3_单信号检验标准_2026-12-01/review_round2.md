@@ -1,6 +1,6 @@
 # 复审：L3 标准 15 条阻塞闭环核查（第 2 轮）
 
-- 被评审对象：`docs/回测验收阶梯_L3_单信号检验标准_2026-11-30.md`（文内标识「2026-12-01 方案 A 定稿」，现为「修订草稿」）、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`config/l3_families.json`、`config/accepted_signals.json`、`docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md`。
+- 被评审对象：L3 单信号检验标准 2026-11-30 稿（已归档为 `docs/回测验收阶梯_L3_单信号检验标准.md`）（文内标识「2026-12-01 方案 A 定稿」；该稿已撤下）、`tools/l3_lineage_check.py`、`tests/test_l3_lineage_check.py`、`config/l3_families.json`、`config/accepted_signals.json`、`docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md`。
 - 评审方式：只读复核；未修改标准、工具、测试、配置；未执行仓库脚本。版本以文内标识、registry `MC-2026-12-01-L3-DRAFT-REVIEW-FIX` 与 disposition 记录为准。
 - 结论：**15 条中 5 条完全闭环（B-01、B-04、B-05、B-13、B-15），10 条未闭环或部分闭环（B-02、B-03、B-06、B-07、B-08、B-09、B-10、B-11、B-12、B-14）**。处置表「15 条全部修」不成立；其中 B-10 是「改了但引入新问题」，B-06/B-07/B-09 是「建文件/改措辞但未形成机械闭环」。
 
