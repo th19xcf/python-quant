@@ -1,0 +1,67 @@
+{
+  "spec": {
+    "hold_period_h": 21,
+    "signal_definition": {
+      "input_fields": [
+        "close",
+        "hfq_factor"
+      ],
+      "lookback": 200,
+      "lookback_unit": "trade_day",
+      "lag": 1,
+      "lag_unit": "trade_day",
+      "transform_params": {
+        "winsorize": "none",
+        "winsorize_threshold": null,
+        "standardize": "none",
+        "missing": "drop",
+        "formula_digest": "47731aaa080f2445711e06c4ae8caf52f1cd909cf3a76650c6a1e38fb47275c1",
+        "formula_canonicalizer_version": "L3-FORMULA-CANON-v1",
+        "formula_digest_algorithm": "sha256",
+        "formula_registry_version": "L3-FORMULA-REG-v1"
+      }
+    },
+    "ic_definition": "signal=1 当收盘后复权价高于最近200日简单移动平均，否则0；t日收盘产生，t+1日开盘执行",
+    "stock_universe": "510050.SH",
+    "nw_lag_rule": "A.3 按 K 查表",
+    "n_groups": 1,
+    "segment_splits": {
+      "segment_rule": "default_three",
+      "boundary_1": "2015-12-31",
+      "boundary_2": "2020-12-31"
+    },
+    "nominal_portfolio": "信号1满仓510050.SH，信号0空仓；不加杠杆不做空",
+    "null_distribution": "A.2-2 择时循环平移，shift in [h, T_eff-h]",
+    "exit_rules": "无退市；若退市按A.4.7",
+    "etf_round_trip_bp": 16.5,
+    "direction": "signal_1_long_positive",
+    "v_rule": "V1 持有期/有效交易日数",
+    "benchmark_definition": {
+      "benchmark_code": "cash_0",
+      "benchmark_return_type": "zero",
+      "benchmark_weighting": "none",
+      "benchmark_rebalance": "none",
+      "benchmark_dividend": "none"
+    }
+  },
+  "spec_hash": "273f471566804c595c95e8a4aeba0e7e5472804d38470f270c1f2fd7bbec08a4",
+  "family_fields": {
+    "hypothesis_code": "H-TREND-MA200-510050.SH",
+    "signal_class": "择时",
+    "asset_scope": "510050.SH",
+    "horizon_bucket": "月频"
+  },
+  "family_id": "c5be2af8c8cdb90b7d52d4b5551478487844120ea136ae164b8ee9432c635df9",
+  "root_lineage_id": "273f47156680",
+  "lineage_id": "6dfba4d8d629",
+  "family_epoch": "epoch-1",
+  "segment_snapshot": {
+    "T": 4106,
+    "segment_rule": "default_three",
+    "boundaries": [
+      "2015-12-31",
+      "2020-12-31"
+    ]
+  },
+  "data_end": "2026-12-02"
+}
