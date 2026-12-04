@@ -821,12 +821,12 @@ version = "0.4.6"
 description = "Cross-platform colored terminal text."
 optional = false
 python-versions = "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7"
-groups = ["main", "analytics", "dev", "tdx"]
+groups = ["main", "analytics", "dev", "gui", "tdx"]
 files = [
     {file = "colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"},
     {file = "colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44"},
 ]
-markers = {analytics = "sys_platform == \"win32\"", dev = "sys_platform == \"win32\"", tdx = "platform_system == \"Windows\""}
+markers = {main = "platform_system == \"Windows\" or sys_platform == \"win32\"", analytics = "sys_platform == \"win32\"", dev = "sys_platform == \"win32\"", tdx = "platform_system == \"Windows\""}
 
 [package.source]
 type = "legacy"
@@ -1459,7 +1459,10 @@ numpy = ">=1.20.0"
 pandas = ">=1.3"
 scipy = ">=1.6"
 typing-extensions = ">=4.2.0"
-wrapt = {version = ">=1.17.0rc1", markers = "python_version >= \"3.13\""}
+wrapt = [
+    {version = ">=1.0", markers = "python_version < \"3.13\""},
+    {version = ">=1.17.0rc1", markers = "python_version >= \"3.13\""},
+]
 
 [package.extras]
 arrow = ["pyarrow (>=1)"]
@@ -2894,7 +2897,7 @@ version = "2.5.4"
 description = "Fundamental package for array computing in Python"
 optional = false
 python-versions = ">=3.12"
-groups = ["main", "analytics", "baostock", "gpu", "learning", "tdx"]
+groups = ["main", "analytics", "baostock", "gpu", "gui", "learning", "tdx"]
 files = [
     {file = "numpy-2.5.4-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:c6342f54c67093cae5c0227eb0eb772fdb79f2a2c37a6eb278b9909ee06aa356"},
     {file = "numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:b11e8fda06a7d69f15ebf542660b74466c2e51094800c1fb794f47ad4faeef17"},
@@ -3075,7 +3078,10 @@ files = [
 ]
 
 [package.dependencies]
-numpy = {version = ">=2.3.3", markers = "python_version >= \"3.14\""}
+numpy = [
+    {version = ">=2.0.2", markers = "python_version < \"3.14\""},
+    {version = ">=2.3.3", markers = "python_version >= \"3.14\""},
+]
 python-dateutil = ">=2.9.0"
 tzdata = {version = "*", markers = "sys_platform == \"win32\" or sys_platform == \"emscripten\""}
 
@@ -3747,7 +3753,7 @@ files = [
     {file = "pycparser-3.12-py3-none-any.whl", hash = "sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"},
     {file = "pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6"},
 ]
-markers = {main = "implementation_name != \"PyPy\"", analytics = "implementation_name != \"PyPy\"", tdx = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\""}
+markers = {main = "implementation_name != \"PyPy\"", analytics = "implementation_name != \"PyPy\"", tdx = "implementation_name != \"PyPy\" and platform_python_implementation != \"PyPy\""}
 
 [package.source]
 type = "legacy"
@@ -4092,7 +4098,7 @@ version = "0.14.0"
 description = "Scientific Graphics and GUI Library for Python"
 optional = false
 python-versions = ">=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyqtgraph-0.14.0-py3-none-any.whl", hash = "sha256:7abb7c3e17362add64f8711b474dffac5e7b0e9245abdf992e9a44119b7aa4f5"},
 ]
@@ -4112,7 +4118,7 @@ version = "6.12.0"
 description = "Python bindings for the Qt cross-platform application and UI framework"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyside6-6.12.0-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:efea4c2f2aa54403c45de825865a902a1960a1cc9d5aaa92d4ebb8f4c4cd0708"},
     {file = "pyside6-6.12.0-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:d13ed4d0053cc20f3e4e0fdbf12790a9b7f958d7e22c0843411ecfa8c799e2a9"},
@@ -4141,7 +4147,7 @@ version = "6.12.0"
 description = "Python bindings for the Qt cross-platform application and UI framework (Addons)"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyside6_addons-6.12.0-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:1d9bcd294ce1c9829194c7d13b01f771a2254b86cb3462cc3399321d2797fdac"},
     {file = "pyside6_addons-6.12.0-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:4ab38c0017f0453671a9313d3a53ca1c0e378924f54b07e596bcea94a9642391"},
@@ -4164,7 +4170,7 @@ version = "6.12.0"
 description = "Python bindings for the Qt cross-platform application and UI framework (Essentials)"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyside6_essentials-6.12.0-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:0867b709a724db28b161227c7d6ecb5ed10cc09226a53542417ac6dee1308239"},
     {file = "pyside6_essentials-6.12.0-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:16f4b5e41daf49235ae048458243da9efe5f3d8040f9cc5aa454ce69893d3bd9"},
@@ -4187,7 +4193,7 @@ version = "6.12.0.140"
 description = "Python bindings for the Qt cross-platform application and UI framework (Pdf)"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyside6_pdf-6.12.0.140-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:74287989dd24a82ac1604e27a2d4530a0ab71ff03cdf878c16fdbcf5144373fb"},
     {file = "pyside6_pdf-6.12.0.140-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:0c94370b6b9d65fbfe54f9d6d25df0677db0cdcfd0a842a63958a3603a42007c"},
@@ -4210,7 +4216,7 @@ version = "6.12.0.140"
 description = "Python bindings for the Qt cross-platform application and UI framework (WebEngine)"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "pyside6_webengine-6.12.0.140-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:9a1de2da360d1817c08e9400a2a2fc5234beb3022a22123e15355169e183074e"},
     {file = "pyside6_webengine-6.12.0.140-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:c041c9921d7c91c9e51a2c027f434d05c3c59baa2c8f17b71dc8194e77791f06"},
@@ -4692,7 +4698,7 @@ version = "6.12.0"
 description = "Python/C++ bindings helper module"
 optional = false
 python-versions = "<3.16,>=3.10"
-groups = ["main"]
+groups = ["gui"]
 files = [
     {file = "shiboken6-6.12.0-cp310-abi3-macosx_14_0_universal2.whl", hash = "sha256:47105e05baf57d35453e07d240bbe59cb4b8d9565377ea5134ff9fb37d4f5c02"},
     {file = "shiboken6-6.12.0-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:3bde565bb0890044b5c7f63808adddede5abc241e9395a2bfed61919884d6240"},
@@ -5819,5 +5825,5 @@ reference = "mirrors"
 
 [metadata]
 lock-version = "2.1"
-python-versions = ">=3.14,<3.16"
-content-hash = "660e9b209ec665016cc1101ab7fe3dd489b4fac88c193fec347deae6b2dc64bc"
+python-versions = ">=3.12,<3.16"
+content-hash = "969a0bdcb2bfba33c69c7b743fc9aa704972bc16f8dacfb0327506b525be258e"
