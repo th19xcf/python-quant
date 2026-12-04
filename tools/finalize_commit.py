@@ -23,7 +23,8 @@
    多出或少掉即非零退出；
 6. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
    耗时 / 提交短哈希），同一提交重复收口不重复写；调用数取不到写 ``unknown``
-   并告警，不阻断收口；
+   并告警，预算取不到（如无派单行）时 ``budget_calls`` 写 ``unknown``（未计量）
+   并在 note 标 ``budget=unmeasured``，都不阻断收口；
 7. 输出：正常十行以内。
 
 安全边界：不改任何业务逻辑与数据。共享暂存区若已有本次范围外的已暂存条目，
@@ -496,6 +497,9 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     if calls is None:
         print('warning：调用数取不到，账本写 unknown', file=sys.stderr)
     budget = getattr(args, 'budget_calls', None)
+    if budget is None:
+        print('warning：预算取不到，账本 budget_calls 记 unknown（未计量）',
+              file=sys.stderr)
     anomaly = ''
     if calls is not None and budget and calls > budget * 1.2:
         anomaly = f'overspend(calls={calls},budget={budget})'
@@ -538,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--tool-calls', type=int,
                         help='本任务工具调用数；缺省取 QUANT_TOOL_CALLS，取不到写 unknown')
     parser.add_argument('--budget-calls', type=int,
-                        help='本任务派单预算调用数；缺省取同标识派单行，取不到时账本拒写 done 行')
+                        help='本任务派单预算调用数；缺省取同标识派单行，取不到时账本标 unknown（未计量）')
     parser.add_argument('--duration-min', type=float, help='本任务耗时（分钟），未知留空')
     args = parser.parse_args(argv)
 

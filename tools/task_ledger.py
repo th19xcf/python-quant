@@ -57,8 +57,9 @@ HEADER_VARIANTS = (
     [field for field in LEGACY_FIELDS if field != 'rounds'],
 )
 #: 迁移说明（2026-11-22）：``budget_calls`` 为本版新增列。历史 8 列 / 9 列账本仍可读，
-#: 旧行该列留空、不追改、不补估值；自本版起所有新写入（``add`` 与收口自动记账）都必须
-#: 带预算，``title`` 疑似 commit 哈希或预算为空即拒绝写入。
+#: 旧行该列留空、不追改、不补估值；派单（``phase=dispatch``）必须带正整数预算，
+#: 收口（``phase=done``）取不到预算时写 ``unknown``（未计量）并在 note 标
+#: ``budget=unmeasured``，不因缺预算丢掉完成记录；``title`` 疑似 commit 哈希一律拒绝写入。
 PHASES = ('dispatch', 'done')
 #: 轮次闸门：同一任务累计达到 15 轮即换会话（与 60 次硬停分工不同）。
 TURN_SWITCH_ROUNDS = 15
@@ -74,11 +75,14 @@ _COMMIT_RE = re.compile(r'commit\s+([0-9a-fA-F]{7,40})')
 _COMMIT_TITLE_RE = re.compile(r'^[0-9a-f]{7,40}$', re.IGNORECASE)
 
 
-def _validate_write(title: Any, budget_calls: Any) -> str:
+def _validate_write(title: Any, budget_calls: Any,
+                    *, allow_unmeasured: bool = False) -> str:
     """写入前硬校验，返回规范化的预算文本；不合格抛 ``ValueError``。
 
-    两条判据：``title`` 不得是 commit 哈希（须逐字等于 ``work/<任务名>_<日期>``
-    的任务名）；``budget_calls`` 必须为正整数。历史行不经过本函数，不追改。
+    三条判据：``title`` 不得是 commit 哈希（须逐字等于 ``work/<任务名>_<日期>``
+    的任务名）；``budget_calls`` 必须为正整数；``allow_unmeasured`` 仅给 done 行，
+    预算取不到时返回 ``unknown``（未计量）而不是拒绝，dispatch 仍不得省略预算。
+    历史行不经过本函数，不追改。
     """
     text = str(title or '').strip()
     if _COMMIT_TITLE_RE.match(text):
@@ -86,10 +90,14 @@ def _validate_write(title: Any, budget_calls: Any) -> str:
             f'title 疑似 commit 哈希（{text}）：title 必须逐字等于 work/<任务名>_<日期> '
             '中的任务名，不得传提交哈希，请改用任务名重试')
     budget = str('' if budget_calls is None else budget_calls).strip()
+    if budget.lower() == UNKNOWN:
+        budget = ''
     if not budget:
+        if allow_unmeasured:
+            return UNKNOWN
         raise ValueError(
-            'budget_calls 为空：派单必须写预算调用数（--budget-calls N），'
-            '收口必须能追溯到同标识派单行的预算，本次拒绝写入')
+            'budget_calls 为空：派单必须写预算调用数（--budget-calls N）；'
+            '收口缺预算会标 unknown（未计量），派单不允许省略预算')
     try:
         value = int(budget)
     except ValueError:
@@ -97,6 +105,24 @@ def _validate_write(title: Any, budget_calls: Any) -> str:
     if value <= 0:
         raise ValueError(f'budget_calls 必须为正整数（{value}），本次拒绝写入')
     return str(value)
+
+
+def _prior_budget(rows: list[dict[str, Any]], session_id: str, title: str) -> str | None:
+    """取该任务最近一条非空预算：先认同任务（session_id + title），再按 title 回退。
+
+    finalize 收口的 ``session_id`` 缺省与 ``title`` 相同，派单行却常写真实会话 id，
+    只认同任务会漏掉已有预算；按 title 回退让「有派单行但 id 不同」也能沿用预算。
+    """
+    fallback: str | None = None
+    for row in reversed(rows):
+        value = str(row.get('budget_calls') or '').strip()
+        if not value or value.lower() == UNKNOWN:
+            continue
+        if row.get('session_id') == session_id and row.get('title') == title:
+            return value
+        if row.get('title') == title and fallback is None:
+            fallback = value
+    return fallback
 
 
 def session_gate(tool_calls: int) -> str:
@@ -231,12 +257,10 @@ def cmd_add(args: argparse.Namespace) -> int:
 
     budget_arg = args.budget_calls
     if budget_arg is None and args.phase == 'done':
-        for prior in reversed(same):
-            if str(prior.get('budget_calls') or '').strip():
-                budget_arg = prior['budget_calls']
-                break
+        budget_arg = _prior_budget(rows, args.session_id, args.title)
     try:
-        budget_text = _validate_write(args.title, budget_arg)
+        budget_text = _validate_write(
+            args.title, budget_arg, allow_unmeasured=args.phase == 'done')
     except ValueError as exc:
         print(f'拒绝写入：{exc}', file=sys.stderr)
         return 2
@@ -255,6 +279,10 @@ def cmd_add(args: argparse.Namespace) -> int:
             print('提示：同一任务已有 done 行，本次追加新行，历史保留。', file=sys.stderr)
         if not args.note:
             note = f'完成于 {_now()}'
+        if budget_text == UNKNOWN:
+            note = f'{note}; budget=unmeasured' if note else 'budget=unmeasured'
+            print('提示：预算取不到，budget_calls 记 unknown（未计量），本次仍写 done 行。',
+                  file=sys.stderr)
 
     if args.rounds is None:
         rounds = str(len(same) + 1)
@@ -312,8 +340,10 @@ def append_finalize_row(
     ``note`` 记 ``commit <短哈希>`` 供去重、``budget_calls`` 沿用同标识派单行的预算。
 
     ``title`` 重复 ``session_id``（缺省为提交短哈希）。``budget_calls`` 显式入参优先，
-    否则沿用同标识派单行；两者都取不到、或 ``title`` 是 commit 哈希时拒绝写入，
-    抛 ``RuntimeError``（收口侧按「账本异常不阻断提交」处理）。
+    否则沿用同标识（同 session_id + title，再按 title 回退）派单行；都取不到时写
+    ``unknown``（未计量）并在 note 标 ``budget=unmeasured``，仍写 done 行、不阻断收口。
+    只有 ``title`` 是 commit 哈希时拒绝写入，抛 ``RuntimeError``（收口侧按
+    「账本异常不阻断提交」处理）。
     """
     short = commit[:7]
     marker = f'commit {short}'
@@ -334,14 +364,16 @@ def append_finalize_row(
             rounds_text = UNKNOWN
             print(f'警告：账本里没有任务标识 {ident} 的派单行，轮次写 {UNKNOWN}', file=sys.stderr)
     if budget_calls is None:
-        for prior in reversed([row for row in rows if _same_task(row, ident, ident)]):
-            if str(prior.get('budget_calls') or '').strip():
-                budget_calls = prior['budget_calls']
-                break
+        budget_calls = _prior_budget(rows, ident, ident)
     try:
-        budget_text = _validate_write(ident, budget_calls)
+        budget_text = _validate_write(ident, budget_calls, allow_unmeasured=True)
     except ValueError as exc:
         raise RuntimeError(f'拒绝写入：{exc}') from None
+    note = marker if not anomaly else f'{marker}; anomaly={anomaly}'
+    if budget_text == UNKNOWN:
+        note = f'{note}; budget=unmeasured'
+        print(f'警告：预算取不到，账本 {ident} 的 budget_calls 记 {UNKNOWN}（未计量）',
+              file=sys.stderr)
     row = {
         'dispatched_at': when or _now(),
         'session_id': ident,
@@ -351,7 +383,7 @@ def append_finalize_row(
         'rounds': rounds_text,
         'tool_calls': UNKNOWN if tool_calls is None else str(tool_calls),
         'duration_min': '' if duration_min is None else str(duration_min),
-        'note': marker if not anomaly else f'{marker}; anomaly={anomaly}',
+        'note': note,
         'budget_calls': budget_text,
     }
     _append_rows(ledger, [row])

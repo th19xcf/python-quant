@@ -199,7 +199,7 @@ def test_add_rejects_commit_hash_title(tmp_path):
 
 
 def test_add_rejects_missing_budget(tmp_path):
-    """预算为空即拒绝写入。"""
+    """派单预算为空即拒绝写入（收口缺预算改为标 unknown，不在此列）。"""
     ledger = tmp_path / 'task_ledger.csv'
     code = main(['--ledger', str(ledger), 'add', '--session-id', 's1',
                  '--title', '核对备份仓', '--apply'])
@@ -207,11 +207,46 @@ def test_add_rejects_missing_budget(tmp_path):
     assert not ledger.exists()
 
 
-def test_finalize_rejects_missing_budget_and_hash_title(tmp_path):
-    """收口侧：没有派单预算、或任务标识是哈希，都拒绝写入。"""
+def test_add_done_without_budget_marks_unmeasured(tmp_path, capsys):
+    """缺派单行时 done 仍写入，budget_calls 写 unknown 且 note 标 budget=unmeasured。"""
     ledger = tmp_path / 'task_ledger.csv'
-    with pytest.raises(RuntimeError):
-        append_finalize_row(ledger, commit='abc1234def', task_id='任务Y', tool_calls=3)
+    code = main(['--ledger', str(ledger), 'add', '--session-id', 's1',
+                 '--title', '无派单收口', '--phase', 'done',
+                 '--tool-calls', '12', '--apply'])
+    assert code == 0
+    row = _read_rows(ledger)[0]
+    assert row['phase'] == 'done'
+    assert row['budget_calls'] == 'unknown'
+    assert 'budget=unmeasured' in row['note']
+    assert '未计量' in capsys.readouterr().err
+
+
+def test_finalize_missing_budget_still_writes_done(tmp_path, capsys):
+    """收口缺预算不再拒写：done 行落盘，budget_calls=unknown、note 标未计量。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    state = append_finalize_row(
+        ledger, commit='abc1234def', task_id='任务Y', tool_calls=3)
+    assert state == 'written'
+    row = _rows(ledger)[0]
+    assert row['budget_calls'] == 'unknown'
+    assert 'budget=unmeasured' in row['note']
+    assert '未计量' in capsys.readouterr().err
+
+
+def test_finalize_inherits_budget_by_title_across_session_ids(tmp_path):
+    """派单行 session_id 与收口标识不同但 title 相同时，仍沿用该预算。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    main(['--ledger', str(ledger), 'add', '--session-id', 's1', '--title', '任务Z',
+          '--phase', 'dispatch', '--budget-calls', '40', '--apply'])
+    append_finalize_row(ledger, commit='c0ffee12', task_id='任务Z', tool_calls=8)
+    row = _rows(ledger)[-1]
+    assert row['budget_calls'] == '40'
+    assert 'budget=unmeasured' not in row['note']
+
+
+def test_finalize_rejects_hash_title(tmp_path):
+    """任务标识是提交哈希时仍拒绝写入，不产生账本文件。"""
+    ledger = tmp_path / 'task_ledger.csv'
     with pytest.raises(RuntimeError):
         append_finalize_row(ledger, commit='abc1234def', tool_calls=3, budget_calls=10)
     assert not ledger.exists()

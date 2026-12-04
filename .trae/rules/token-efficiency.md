@@ -72,9 +72,9 @@ description: token 效率规则（派单约束引用化、同主题只探一单�
 - **写回位置**：本节 R10；复核记录里按「轮次消息数 / 有效消息数」观测。
 
 ### R11 记账与提交同源
-- **规则**：任何产生 commit 或写 `work/` 产物的任务，收口时必须写一行台账，含 `budget_calls` 与实际 `tool_calls`；缺行即视为该单未收口。每日复核第一步先比对「当日 commit 数」与「当日台账行数」，不等就判未记账：补登该单并把缺口计入超支统计。这一步不新增代码，用 `git log --since=<当天 00:00> --until=<次日 00:00> --oneline` 的行数与台账同一天记录数即可。
-- **为什么**：2026-11-23 有 commit 0a9a518 与 286 个 work 产物，台账同日仍是 0 行，导致 R4 / R5 / R8 全部判不出，规则只剩形式。
-- **违反时的识别信号**：当天有 commit 或 `work/*_<日期>/` 目录而台账同日 0 行；`git log` 当日提交数 > 台账当日行数；收口回报带 commit 哈希但台账无对应行。
+- **规则**：任何产生 commit 或写 `work/` 产物的任务，收口时必须写一行台账，含 `budget_calls` 与实际 `tool_calls`；预算取不到（如无派单行）**不得因此丢掉完成记录**——`budget_calls` 写 `unknown` 并在 `note` 标 `budget=unmeasured`（未计量），事后可用 `--budget-calls N` 补正，禁止填估算值；缺行才视为该单未收口。每日复核第一步先比对「当日 commit 数」与「当日台账行数」，不等就判未记账：补登该单并把缺口计入超支统计。这一步不新增代码，用 `git log --since=<当天 00:00> --until=<次日 00:00> --oneline` 的行数与台账同一天记录数即可。
+- **为什么**：2026-11-23 有 commit 0a9a518 与 286 个 work 产物，台账同日仍是 0 行，导致 R4 / R5 / R8 全部判不出，规则只剩形式；而「缺预算即拒写」会让无派单行的任务整条完成记录丢失，比预算缺口更不可接受。
+- **违反时的识别信号**：当天有 commit 或 `work/*_<日期>/` 目录而台账同日 0 行；`git log` 当日提交数 > 台账当日行数；收口回报带 commit 哈希但台账无对应行；`budget_calls` 填了估算值而不是 `unknown` + `budget=unmeasured`。
 - **写回位置**：本节 R11；复核第一步固定输出「commit 数 / 台账行数 / 差额」三列。
 
 ### R12 同族回测禁止多口径全量重跑
@@ -90,7 +90,7 @@ description: token 效率规则（派单约束引用化、同主题只探一单�
 - **写回位置**：本节 R13；台账 note 的 `poll=n`；周报复核 `poll` 均值。
 
 ### R14 提交即记账
-- **规则（触发 / 动作）**：每次 commit 前用 `tools/finalize_commit.py` 写 done 行，含 `budget_calls` 与实际 `tool_calls`；同一派单的多笔子提交至少首笔写全，其余共享同一 task 标识。
+- **规则（触发 / 动作）**：每次 commit 前用 `tools/finalize_commit.py` 写 done 行，含 `budget_calls` 与实际 `tool_calls`；预算取不到时仍写 done 行，`budget_calls` 记 `unknown`、`note` 标 `budget=unmeasured`，事后可补 `--budget-calls N`，不得填估算值；同一派单的多笔子提交至少首笔写全，其余共享同一 task 标识。
 - **为什么**：11-23 有 11 笔 commit 而台账 0 行，R11 被违反，导致 R5 / R8 的预算与超支判据全部失效。
 - **违反时的识别信号（验证口径）**：当日 `git log --since=<当天 00:00> --until=<次日 00:00> --oneline` 行数 ≠ 台账当日 done 行数；commit 存在而台账无对应 note；补录行未标 `backfill`。
 - **写回位置**：本节 R14；台账 done 行；周复核第一步即该等式。
@@ -157,7 +157,7 @@ description: token 效率规则（派单约束引用化、同主题只探一单�
 | 台账 `tool_calls=unknown` 占比 | > 30% | R5（没记账，闸门失效） |
 | 无 work 目录但调用 ≥ 40 | 出现即看 | 先判是否代码类任务，再决定是否计 R5 |
 
-**超支率怎么算**：`tools/dispatch_cost_report.py` 读台账 `budget_calls`；`tool_calls / budget_calls >= 1.2` 即命中 R8。历史行没有该列时脚本单列「预算不可得」，不得按 0 或按估算值补齐。
+**超支率怎么算**：`tools/dispatch_cost_report.py` 读台账 `budget_calls`；`tool_calls / budget_calls >= 1.2` 即命中 R8。历史行没有该列、或值为 `unknown`（含 `budget=unmeasured`）时脚本单列「预算不可得」，不得按 0 或按估算值补齐。
 
 **改完写回哪个文件**：
 - 属「已有规则没被遵守」→ 在该规则条目下追加一行实测依据（日期 + 任务 + 数字），不新增条目；
