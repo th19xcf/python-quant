@@ -31,7 +31,9 @@
                        稳定化收敛 → 追加入库；稀疏关键词结构正常的 0 条按「当日无公告」
                        接受，结构异常仍判失败；非致命，失败只告警）
     10. 申万行业指数    tools/build_sw_industry_index.py --re-pull（801xxx 段 31 只，幂等只追加；
-                       源端 OHLC 落后时不追 T 日、不伪造，尾缺口记侧车 tail_gap，
+                       源端 OHLC 落后时不追 T 日、不伪造，尾缺口记侧车 tail_gap 并登记
+                       meta/registry/tail_gap_pending.json：次日日更自动重试一次，补齐
+                       自动销号并记录；源端持续未发布时只保留登记、不判失败、不加压重试；
                        源端中段缺行登记 tail_gap.source_mid_gap；非致命，失败只告警）
     11. ST 快照与区间表  src.data.risk_flags refresh + src.data.st_history build
     12. 名录每日检查    src.main --update-fund / --update-index（有变更才落盘）
@@ -219,6 +221,9 @@ SIDE_OUTPUTS = (
     'meta/registry/external_rule_watch.json',
     'meta/registry/source_drift_baseline.json',
     'meta/registry/source_drift_alerts.jsonl',
+    # 尾缺口登记表：申万行业指数等源端发布晚于日更时登记 / 次日重试 / 补齐销号。
+    # 属运维状态文件，不是研究数据集，不计入 manifest 逐件对账。
+    'meta/registry/tail_gap_pending.json',
 )
 #: 构建收尾会整目录重写的台账（内容随行情变动，逐件白名单不现实）。
 SIDE_PREFIXES = ('meta/anomalies/', 'factors/rebuild/',
@@ -2759,12 +2764,104 @@ def _sw_index_paths(root: Path) -> set[str]:
     return out
 
 
+#: 尾缺口登记表：源端发布晚于日更时登记，次日日更自动重试一次，补齐后销号。
+TAIL_GAP_REGISTRY_REL = 'meta/registry/tail_gap_pending.json'
+#: 已销号条目保留条数（只用于追溯，不影响业务）。
+TAIL_GAP_CLOSED_KEEP = 20
+
+
+def _load_tail_gap_registry(root: Path) -> dict[str, Any]:
+    path = root / TAIL_GAP_REGISTRY_REL
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if not isinstance(payload.get('pending'), dict):
+        payload['pending'] = {}
+    if not isinstance(payload.get('closed'), list):
+        payload['closed'] = []
+    return payload
+
+
+def _save_tail_gap_registry(root: Path, payload: dict[str, Any]) -> None:
+    path = root / TAIL_GAP_REGISTRY_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(tmp, path)
+
+
+def _track_tail_gap(root: Path, source: str, *, target: date, dataset: str,
+                    gap: dict[str, Any]) -> str:
+    """登记 / 重试 / 销号一条尾缺口；只写登记表，不改数据、不判失败。
+
+    * 首次观测到 ``tail_gap`` → 登记（第 1 次观测，等次日日更自动重试）；
+    * 次日仍缺 → 记为已重试 1 次并置 ``source_lag``，此后只刷新登记，
+      不再加压重试（视为源端确实未发布）；
+    * 缺口消失 → 销号，追加一条 closed 记录并写 ``tail_gap_closed`` 事件。
+
+    返回一行中文结论；无缺口且无历史登记时返回空串（不落盘）。
+    """
+    payload = _load_tail_gap_registry(root)
+    pending: dict[str, Any] = payload['pending']
+    closed: list[dict[str, Any]] = payload['closed']
+    now = datetime.now().isoformat(timespec='seconds')
+    rows = int(gap.get('rows') or 0)
+    gap_block = {key: gap.get(key) for key in ('start', 'end', 'rows', 'dates')}
+    entry = pending.get(source)
+
+    if rows <= 0:
+        if not entry:
+            return ''
+        filled = list((entry.get('gap') or {}).get('dates') or [])
+        entry.update(status='closed', closed_at=now, filled_dates=filled)
+        pending.pop(source, None)
+        closed.append(entry)
+        del closed[:-TAIL_GAP_CLOSED_KEEP]
+        _save_tail_gap_registry(root, payload)
+        _log_event({'event': 'tail_gap_closed', 'source': source,
+                    'filled_dates': filled, 'attempts': entry.get('attempts'),
+                    'first_seen': entry.get('first_seen'), 'ts': now})
+        return (f'尾缺口已补齐并销号（{len(filled)} 个交易日，'
+                f'第 {int(entry.get("attempts") or 0)} 次观测补到）')
+
+    if entry is None:
+        pending[source] = {
+            'source': source, 'dataset': dataset, 'target': target.isoformat(),
+            'first_seen': now, 'last_attempt': now, 'attempts': 1,
+            'status': 'pending', 'gap': gap_block,
+        }
+        detail = (f'尾缺口 {gap_block["start"]}~{gap_block["end"]} 已登记'
+                  f'（{rows} 个交易日，次日日更自动重试一次）')
+        _log_event({'event': 'tail_gap_registered', 'source': source,
+                    'gap': gap_block, 'target': target.isoformat(), 'ts': now})
+    elif entry.get('status') == 'source_lag':
+        entry.update(last_attempt=now, target=target.isoformat(), gap=gap_block)
+        detail = (f'尾缺口仍在 {gap_block["start"]}~{gap_block["end"]}'
+                  f'（源端未发布，保留登记，不再加压重试）')
+        _log_event({'event': 'tail_gap_open', 'source': source,
+                    'gap': gap_block, 'status': 'source_lag', 'ts': now})
+    else:
+        entry.update(attempts=2, status='source_lag', last_attempt=now,
+                     target=target.isoformat(), gap=gap_block)
+        detail = (f'尾缺口仍在 {gap_block["start"]}~{gap_block["end"]}'
+                  f'（已自动重试 1 次，源端未发布；保留登记，不再加压）')
+        _log_event({'event': 'tail_gap_retried', 'source': source,
+                    'gap': gap_block, 'attempts': 2, 'ts': now})
+    _save_tail_gap_registry(root, payload)
+    return detail
+
+
+
 def _step_sw_index(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     """申万一级行业指数增量（非致命）：只追加源端已有的新日期。
 
     源端 trend 接口返回全历史，无区间参数；本步仍按「本地末根之后」筛选，
     重复执行不产生重复行。口径不追 T 日：源端 OHLC 落后时记侧车 ``tail_gap``，
-    由保鲜体检按「已知源端滞后」放行，不判数据断裂。
+    由保鲜体检按「已知源端滞后」放行，不判数据断裂。尾缺口同时登记到
+    ``meta/registry/tail_gap_pending.json``：次日日更自动重试一次，补齐后销号。
     """
     if args.skip_sw_index:
         return True, '已跳过（--skip-sw-index）'
@@ -2789,12 +2886,21 @@ def _step_sw_index(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         return False, f'rc=0 但汇总不可读：{type(exc).__name__}'
     gap = summary.get('tail_gap') or {}
     added = int(summary.get('added_rows') or 0)
+    try:
+        gap_note = _track_tail_gap(
+            plan.root, 'sw_industry_index', target=plan.latest,
+            dataset='quotes/index/sh/801*.parquet', gap=gap)
+    except (OSError, ValueError, TypeError) as exc:
+        # 登记表写不进去不得反噬已完成的增量；只在本步明细里标出。
+        gap_note = f'尾缺口登记失败（{type(exc).__name__}: {exc}）'
     detail = (f'新增 {added:,} 行 / {int(summary.get("codes_added") or 0)} 只'
               f' | 本地末日 {summary.get("local_last")}'
               f' | tail_gap {gap.get("start") or "-"}~{gap.get("end") or "-"}'
               f'（{int(gap.get("rows") or 0)} 个交易日）')
     if added == 0:
         detail = f'无新增（源端停在 {summary.get("source_last")}）| ' + detail
+    if gap_note:
+        detail += ' | ' + gap_note
     print(f'[日更] 申万行业指数增量 | {detail}')
     return True, detail
 

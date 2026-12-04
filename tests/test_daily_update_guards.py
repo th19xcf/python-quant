@@ -15,6 +15,7 @@ import sys
 import time
 import types
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -1087,3 +1088,63 @@ def test_batch_rejected_input_hash_mismatch_logs_event(tmp_path, monkeypatch):
     assert rejected[0]['reason'] == 'input_hash_mismatch'
     assert rejected[0]['existing_input_hash'] == 'old'
     assert rejected[0]['input_hash'] == 'new'
+
+
+# ----------------------------------------------------------------------
+# 2026-12-04：尾缺口自动补偿（申万行业指数验证链路）
+# ----------------------------------------------------------------------
+def test_tail_gap_registered_retried_once_then_closed(tmp_path, monkeypatch):
+    """登记 → 次日自动重试 1 次 → 源端补齐后销号并写事件；不改数据、不判失败。"""
+    monkeypatch.setattr(du, 'ROOT', tmp_path)
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
+    filled = {'start': None, 'end': None, 'rows': 0, 'dates': []}
+    gap = {'start': '2026-12-04', 'end': '2026-12-04', 'rows': 1,
+           'dates': ['2026-12-04']}
+    summaries = iter([gap, gap, filled])
+
+    def fake_run(cmd, label, timeout=None, **_kwargs):
+        payload = next(summaries)
+        path = Path(cmd[cmd.index('--summary-json') + 1])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            'added_rows': 0, 'codes_added': 0, 'local_last': '2026-12-04',
+            'source_last': '2026-12-03' if payload['rows'] else '2026-12-04',
+            'tail_gap': payload,
+        }, ensure_ascii=False), encoding='utf-8')
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', fake_run)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 4), expected=set())
+    args = types.SimpleNamespace(skip_sw_index=False, allow_remote=True)
+    registry = tmp_path / du.TAIL_GAP_REGISTRY_REL
+
+    ok, detail = du._step_sw_index(plan, args)
+    assert ok is True and '已登记' in detail
+    entry = json.loads(registry.read_text(encoding='utf-8'))['pending']['sw_industry_index']
+    assert entry['attempts'] == 1 and entry['status'] == 'pending'
+
+    ok, detail = du._step_sw_index(plan, args)
+    assert ok is True and '已自动重试 1 次' in detail
+    entry = json.loads(registry.read_text(encoding='utf-8'))['pending']['sw_industry_index']
+    assert entry['attempts'] == 2 and entry['status'] == 'source_lag'
+
+    ok, detail = du._step_sw_index(plan, args)
+    assert ok is True and '已补齐并销号' in detail
+    payload = json.loads(registry.read_text(encoding='utf-8'))
+    assert 'sw_industry_index' not in payload['pending']
+    assert payload['closed'][-1]['status'] == 'closed'
+    assert payload['closed'][-1]['filled_dates'] == ['2026-12-04']
+
+    events = [e['event'] for e in _read_events(tmp_path / 'daily_update.log')]
+    assert {'tail_gap_registered', 'tail_gap_retried', 'tail_gap_closed'} <= set(events)
+
+
+def test_tail_gap_no_registry_when_source_already_latest(tmp_path):
+    """无缺口且无历史登记：不写登记表（避免每天产生空文件）。"""
+    note = du._track_tail_gap(
+        tmp_path, 'sw_industry_index', target=date(2026, 12, 4),
+        dataset='quotes/index/sh/801*.parquet',
+        gap={'start': None, 'end': None, 'rows': 0, 'dates': []})
+    assert note == ''
+    assert not (tmp_path / du.TAIL_GAP_REGISTRY_REL).exists()
+
