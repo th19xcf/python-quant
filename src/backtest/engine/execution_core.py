@@ -975,11 +975,11 @@ class EventBacktestRunner:
         # 信号批量预生成：每个标的只调用一次向量化策略接口，主循环退化为
         # 数组下标取值，消除 N_days × N_symbols 次逐行策略调用与行 dict 组装。
         # 降级路径必须留痕（slow_path_strategies + 聚合 warning）
-        signal_columns, slow_path_strategies = self._build_signal_columns(
+        signal_columns, slow_path_strategies = self.signals.build(
             codes, strategies, prepared, column_data, portfolio_strategy)
 
         # 一次性建立按日期对齐的 (活跃标的, 行号) 平行数组，主循环按下标直取
-        day_codes, day_positions, sorted_dates = self._build_date_index(
+        day_codes, day_positions, sorted_dates = build_date_index(
             column_data, self.input_contract.column(ROLE_DATE))
         # A11：只在存在数据空洞时构建行情日索引。全域覆盖（每个标的每天都
         # 有行情）时挂单必然在下一交易日撮合，不可能因 TTL 过期，索引、堆、
@@ -995,7 +995,7 @@ class EventBacktestRunner:
                     sparse_days.setdefault(code, []).append(day_index)
             code_days = sparse_days
         # A11：ST 区间只解析一次日期并预排序；重叠区间退回原线性路径
-        st_intervals, st_starts = self._prepare_st_intervals(st_status)
+        st_intervals, st_starts = StStatusResolver.prepare_intervals(st_status)
 
         # 各标的的列引用预先解析成元组，主循环内不再重复做 dict.get。
         # 列名一律来自 input_contract（换源只改契约，内核不含列名字面量）。
@@ -1046,7 +1046,7 @@ class EventBacktestRunner:
         loop_st_unknown, st_unknown_bars = loop
         st_unknown = loop_st_unknown or st_unknown
 
-        return self._build_result(
+        return self.results.build(
             initial_capital=initial_capital, ctx=ctx,
             slow_path_strategies=slow_path_strategies,
             st_unknown=st_unknown,
@@ -1249,47 +1249,22 @@ class EventBacktestRunner:
 
     @staticmethod
     def _resolve_st_for_date(value: StStatusEntry, trade_date: Any) -> bool | None:
-        """委托 ``StStatusResolver.resolve_for_date``（保留同名入口）。"""
+        """委托 ``StStatusResolver.resolve_for_date``（测试直接引用的兼容入口）。"""
         return StStatusResolver.resolve_for_date(value, trade_date)
 
     @staticmethod
     def _prepare_st_intervals(
         st_status: StStatus,
     ) -> tuple[Dict[str, List[Tuple[date, date | None, bool]]], Dict[str, List[date]]]:
-        """委托 ``StStatusResolver.prepare_intervals``（保留同名入口）。"""
+        """委托 ``StStatusResolver.prepare_intervals``（测试直接引用的兼容入口）。"""
         return StStatusResolver.prepare_intervals(st_status)
 
     @staticmethod
     def _resolve_st_intervals(starts: List[date],
                               intervals: List[Tuple[date, date | None, bool]],
                               day: date | None) -> bool | None:
-        """委托 ``StStatusResolver.resolve_intervals``（保留同名入口）。"""
+        """委托 ``StStatusResolver.resolve_intervals``（测试直接引用的兼容入口）。"""
         return StStatusResolver.resolve_intervals(starts, intervals, day)
-
-    def _build_signal_columns(
-        self, codes: List[str], strategies: Dict[str, Any],
-        prepared: Dict[str, pl.DataFrame],
-        column_data: Dict[str, Dict[str, list]],
-        portfolio_strategy: Any | None = None,
-    ) -> tuple[Dict[str, list], List[Dict[str, str]]]:
-        """委托 ``SignalAssembler.build``（保留同名入口）。"""
-        return self.signals.build(
-            codes, strategies, prepared, column_data, portfolio_strategy)
-
-    @staticmethod
-    def _build_date_index(
-        column_data: Dict[str, Dict[str, list]],
-        date_column: str,
-    ) -> tuple[List[List[str]], List[List[int]], List[Any]]:
-        """按日期建立对齐的 (活跃标的, 行号) 平行数组。
-
-        数组化后主循环直接按下标迭代，不再逐 bar 做 ``date_positions[code][trade_day]``
-        的双层字典查找；同时对每个标的只构建一次 date→行号映射。
-
-        A4：同一标的的 date 列若存在重复日期，原实现用 dict(zip) 后者覆盖前者，
-        该 bar 及其信号被静默吞掉；现在直接抛 ValueError，避免回测结果无声失真。
-        """
-        return build_date_index(column_data, date_column)
 
     @staticmethod
     def _daily_suspended_codes(codes: List[str],
@@ -1414,18 +1389,13 @@ class EventBacktestRunner:
             and old is not None and old == intent
         )
         if not same_blocked_sell:
-            EventBacktestRunner._clear_block_tracking(ctx, code)
+            PendingOrderBook.clear_block_tracking(ctx, code)
         EventBacktestRunner._schedule_pending_expiry(ctx, code, day_index)
 
     @staticmethod
     def _schedule_pending_expiry(ctx: RunContext, code: str, day_index: int) -> None:
         """委托 ``PendingOrderBook.schedule_expiry``（保留同名入口）。"""
         PendingOrderBook.schedule_expiry(ctx, code, day_index)
-
-    def _expire_due_pending(self, ctx: RunContext, day_index: int,
-                            trade_day: Any) -> None:
-        """委托 ``PendingOrderBook.expire_due``（保留同名入口）。"""
-        self.orders.expire_due(ctx, day_index, trade_day)
 
     def _apply_corporate_actions(self, ctx: RunContext, trade_day: Any) -> None:
         """在当日撮合前记账所有已到除权日的事件。
@@ -1509,7 +1479,7 @@ class EventBacktestRunner:
             # A8/A11：标的当日无行情行时挂单顺延，超过 TTL 作废。
             # 旧实现每天遍历 ctx.pending 的全部槽位（O(D×N) 且多数为空），
             # 现在只弹出当日到期的堆条目，空槽完全不参与。
-            self._expire_due_pending(ctx, day_index, trade_day)
+            self.orders.expire_due(ctx, day_index, trade_day)
 
             # 池模式：同日跨标的资金预分配。只在 combo 现金池下对 target_weight
             # 买单生成缺口预算，买入腿推迟到全部卖出腿执行完之后按统一比例缩量，
@@ -1571,10 +1541,10 @@ class EventBacktestRunner:
         # 无区间表时热路径只多一次 bool 判断，不增加 dict 查找。
         intervals = st_intervals.get(code) if has_st_intervals else None
         if intervals is not None:
-            is_st = self._resolve_st_intervals(
+            is_st = StStatusResolver.resolve_intervals(
                 st_starts[code], intervals, st_day)
         else:
-            is_st = self._resolve_st_for_date(
+            is_st = StStatusResolver.resolve_for_date(
                 st_status.get(code), trade_day)
         if is_st is None:
             st_unknown_bar = True
@@ -1736,18 +1706,6 @@ class EventBacktestRunner:
                 ctx.scaled_buy_orders += 1
                 ctx.buy_scale_sum += scale
 
-    def _build_result(
-        self, *, initial_capital: float, ctx: RunContext,
-        slow_path_strategies: List[Dict[str, str]],
-        st_unknown: bool, st_unknown_bars: List[Tuple[str, Any]],
-        result_meta: Dict[str, Any] | None,
-    ) -> Dict[str, Any]:
-        """委托 ``ResultBuilder.build``（保留同名入口）。"""
-        return self.results.build(
-            initial_capital=initial_capital, ctx=ctx,
-            slow_path_strategies=slow_path_strategies, st_unknown=st_unknown,
-            st_unknown_bars=st_unknown_bars, result_meta=result_meta)
-
     # ------------------------------------------------------------------
     # 撮合
     # ------------------------------------------------------------------
@@ -1783,18 +1741,19 @@ class EventBacktestRunner:
         order_confidence = 'low' if bar.is_st is None else 'high'
         trade_day = to_trade_date(date)
 
-        exec_price = bar.raw_open if self._is_valid_price(bar.raw_open) else bar.open_price
-        reason = self._check_order_executable(
+        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
+                      else bar.open_price)
+        reason = self.rejection.executable_reason(
             code=code, intent=intent, position=position, rules=ctx.rules, bar=bar,
             exec_price=exec_price, trade_date=trade_day,
         )
         if reason is not None:
-            if reason == 'not_tradable' and self._retain_blocked_sell(
+            if reason == 'not_tradable' and self.orders.retain_blocked_sell(
                     ctx, intent=intent, code=code, date=date, bar=bar,
                     trade_day=trade_day, day_index=day_index,
                     order_confidence=order_confidence):
                 return
-            self._clear_block_tracking(ctx, code)
+            PendingOrderBook.clear_block_tracking(ctx, code)
             self._append_expired(
                 ctx.expired_orders, date=date, side=intent.action, code=code,
                 reason=reason, fill_confidence=order_confidence,
@@ -1802,36 +1761,20 @@ class EventBacktestRunner:
             return
 
         # A7：原 assert 在生产路径且 python -O 下被剥离；改为显式校验并作废
-        if not self._is_valid_price(exec_price):
-            self._clear_block_tracking(ctx, code)
+        if not self.rejection.is_valid_price(exec_price):
+            PendingOrderBook.clear_block_tracking(ctx, code)
             self._append_expired(
                 ctx.expired_orders, date=date, side=intent.action, code=code,
                 reason='price_missing', fill_confidence=order_confidence,
             )
             return
 
-        self._clear_block_tracking(ctx, code)
+        PendingOrderBook.clear_block_tracking(ctx, code)
         self._dispatch_order(
             ctx, intent=intent, code=code, date=date, bar=bar,
             exec_price=exec_price, order_confidence=order_confidence,
             trade_day=trade_day, budget_override=budget_override,
         )
-
-    @staticmethod
-    def _clear_block_tracking(ctx: RunContext, code: str) -> None:
-        """委托 ``PendingOrderBook.clear_block_tracking``（保留同名入口）。"""
-        PendingOrderBook.clear_block_tracking(ctx, code)
-
-    def _retain_blocked_sell(
-        self, ctx: RunContext, *, intent: SignalIntent, code: str, date: Any,
-        bar: Bar, trade_day: date | None, day_index: int,
-        order_confidence: str,
-    ) -> bool:
-        """委托 ``PendingOrderBook.retain_blocked_sell``（保留同名入口）。"""
-        return self.orders.retain_blocked_sell(
-            ctx, intent=intent, code=code, date=date, bar=bar,
-            trade_day=trade_day, day_index=day_index,
-            order_confidence=order_confidence)
 
     def _dispatch_order(
         self, ctx: RunContext, *, intent: SignalIntent, code: str, date: Any,
@@ -1867,16 +1810,6 @@ class EventBacktestRunner:
         )
 
     @staticmethod
-    def _is_valid_price(price: Any) -> TypeIs[float]:
-        """价格是否有效：None / NaN / inf / ≤0 / 非数值均视为缺失（A24）。
-
-        返回类型用 TypeIs 而非 bool：判定为真时调用方可直接按 float 使用该
-        价格（涨跌停/成交价计算都要求有限正数），避免下游为通过类型检查再做
-        多余判空；运行时仍是同一布尔判定，行为不变。
-        """
-        return OrderRejectionPolicy.is_valid_price(price)
-
-    @staticmethod
     def _append_expired(expired_orders: List[Dict[str, Any]], *, date: Any,
                         side: str, code: str, reason: str,
                         fill_confidence: str, qty: int = 0,
@@ -1887,20 +1820,6 @@ class EventBacktestRunner:
             expired_orders, date=date, side=side, code=code, reason=reason,
             fill_confidence=fill_confidence, qty=qty,
             blocked_by=blocked_by, blocked_days=blocked_days)
-
-    def _check_order_executable(
-        self, *, code: str, intent: SignalIntent, position: int,
-        rules: ExecutionRules, bar: Bar, exec_price: float | None,
-        trade_date: date | None = None,
-    ) -> str | None:
-        """按固定顺序校验订单可执行性，返回作废原因；None 表示可继续撮合。
-
-        判定逻辑已收敛到 ``OrderRejectionPolicy.executable_reason``，此处保留
-        同名入口供既有调用点与测试使用。
-        """
-        return self.rejection.executable_reason(
-            code=code, intent=intent, position=position, rules=rules, bar=bar,
-            exec_price=exec_price, trade_date=trade_date)
 
     @staticmethod
     def _select_check_prices(
