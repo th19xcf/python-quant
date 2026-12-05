@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -229,7 +228,8 @@ class EtfTimingPage(QWidget, SizedTableMixin):
         section.setObjectName('etfSectionTitle')
         layout.addWidget(section)
         self.holdings_table = self._make_table(
-            ['代码', '名称', '角色', '权益内权重', '占本金', '金额'])
+            ['代码', '名称', '角色', '权益内权重', '占本金', '金额'],
+            fixed_height=True)
         layout.addWidget(self.holdings_table)
         return card
 
@@ -248,13 +248,6 @@ class EtfTimingPage(QWidget, SizedTableMixin):
             label.setWordWrap(True)
             layout.addWidget(label)
         return card
-
-    def _make_table(self, headers: list[str]) -> QTableWidget:
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(headers)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._configure_sized_table(table)
-        return table
 
     # -------------------------------------------------------------- loading
     def _connect_task_signals(self) -> None:
@@ -367,18 +360,3 @@ class EtfTimingPage(QWidget, SizedTableMixin):
         if level <= 1:
             return self._pal.sell
         return self._pal.hold
-
-    @staticmethod
-    def _item(
-        text: str,
-        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-    ) -> QTableWidgetItem:
-        item = QTableWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setTextAlignment(alignment)
-        return item
-
-    def _brush(self, color: str):
-        from PySide6.QtGui import QBrush, QColor
-
-        return QBrush(QColor(color))

@@ -18,14 +18,12 @@ from loguru import logger
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -220,7 +218,7 @@ class FinancePage(QWidget, SizedTableMixin):
         history_title = QLabel('近四期主要指标')
         history_title.setObjectName('sectionTitle')
         layout.addWidget(history_title)
-        self.history_table = self._make_table(['指标'])
+        self.history_table = self._make_table(['指标'], selectable=True)
         self.history_empty = QLabel('暂无历史报告期数据')
         self.history_empty.setObjectName('emptyHint')
         layout.addWidget(self.history_table, 1)
@@ -237,7 +235,8 @@ class FinancePage(QWidget, SizedTableMixin):
         title.setObjectName('sectionTitle')
         layout.addWidget(title)
 
-        self.news_table = self._make_table(['时间', '类型', '标题', '来源'])
+        self.news_table = self._make_table(
+            ['时间', '类型', '标题', '来源'], selectable=True)
         self.news_table.cellClicked.connect(self._on_news_clicked)
         self.news_table.cellDoubleClicked.connect(self._on_news_double_clicked)
         layout.addWidget(self.news_table, 1)
@@ -252,17 +251,6 @@ class FinancePage(QWidget, SizedTableMixin):
         self.news_detail.setMinimumHeight(38)
         layout.addWidget(self.news_detail)
         return panel
-
-    def _make_table(self, headers: list[str]) -> QTableWidget:
-        """按新页面表格规范建表：可选中整行（资讯行可点击跳转）。"""
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(headers)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding,
-                            QSizePolicy.Policy.Expanding)
-        self._configure_sized_table(table, selectable=True)
-        return table
 
     # -------------------------------------------------------------- 生命周期
     def _bind_task_manager(self) -> None:

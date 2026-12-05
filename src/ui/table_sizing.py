@@ -18,10 +18,11 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
+    QSizePolicy,
     QStyledItemDelegate,
     QTableView,
     QTableWidget,
@@ -422,6 +423,45 @@ class SizedTableMixin:
     CELL_PADDING_H = CELL_PADDING_H
 
     # ------------------------------------------------------------------ 建表
+    def _make_table(self, headers: list[str], *,
+                    fixed_height: bool = False,
+                    selectable: bool = False) -> QTableWidget:
+        """按页面表格规范建表：统一表头、列宽模式与行高策略。
+
+        ``fixed_height`` 让表格高度按内容固定（外层不再拉伸）；
+        ``selectable`` 允许整行单选（如资讯行可点击跳转）。
+        """
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed if fixed_height
+            else QSizePolicy.Policy.Expanding,
+        )
+        if selectable:
+            table.setSelectionBehavior(
+                QAbstractItemView.SelectionBehavior.SelectRows)
+            table.setSelectionMode(
+                QAbstractItemView.SelectionMode.SingleSelection)
+        self._configure_sized_table(table, selectable=selectable)
+        return table
+
+    @staticmethod
+    def _item(
+        text: str,
+        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+    ) -> QTableWidgetItem:
+        """单元格：只读（不可编辑）并按指定方式对齐。"""
+        item = QTableWidgetItem(text)
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setTextAlignment(alignment)
+        return item
+
+    @staticmethod
+    def _brush(color: str) -> QBrush:
+        """颜色字符串 → ``QBrush``（表格前景色）。"""
+        return QBrush(QColor(color))
+
     def _configure_sized_table(self, table: QTableWidget,
                                selectable: bool = False) -> None:
         """建表统一配置：行高策略、无交替色、网格线、表头与列宽模式。"""

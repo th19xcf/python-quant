@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -14,7 +13,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -241,13 +239,6 @@ class IndustryHeatPage(QWidget, SizedTableMixin):
         layout.addWidget(self.heat_table)
         return card
 
-    def _make_table(self, headers: list[str]) -> QTableWidget:
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(headers)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._configure_sized_table(table)
-        return table
-
     # -------------------------------------------------------------- loading
     def _connect_task_signals(self) -> None:
         from src.ui.task_manager import global_task_manager
@@ -347,21 +338,6 @@ class IndustryHeatPage(QWidget, SizedTableMixin):
                     item.setToolTip(f'行业代码 {heat.code}｜数据截至 {heat.asof}')
                 table.setItem(row, column, item)
         self._finalize_table(table)
-
-    @staticmethod
-    def _item(
-        text: str,
-        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-    ) -> QTableWidgetItem:
-        item = QTableWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setTextAlignment(alignment)
-        return item
-
-    def _brush(self, color: str):
-        from PySide6.QtGui import QBrush
-
-        return QBrush(QColor(color))
 
     def _score_color(self, score: float) -> str:
         if score > 0.05:

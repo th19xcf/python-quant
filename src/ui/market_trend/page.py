@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -245,7 +244,8 @@ class MarketTrendPage(QWidget, SizedTableMixin):
         section.setObjectName('trendSectionTitle')
         layout.addWidget(section)
 
-        self.layer_table = self._make_table(['层级', '得分', '贡献', '权重', '说明'])
+        self.layer_table = self._make_table(
+            ['层级', '得分', '贡献', '权重', '说明'], fixed_height=True)
         layout.addWidget(self.layer_table)
         return card
 
@@ -260,16 +260,10 @@ class MarketTrendPage(QWidget, SizedTableMixin):
         layout.addWidget(section)
 
         self.indicator_table = self._make_table(
-            ['层级', '指标', '读数', '滚动分位', '得分', '判据说明'])
+            ['层级', '指标', '读数', '滚动分位', '得分', '判据说明'],
+            fixed_height=True)
         layout.addWidget(self.indicator_table)
         return card
-
-    def _make_table(self, headers: list[str]) -> QTableWidget:
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(headers)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._configure_sized_table(table)
-        return table
 
     # -------------------------------------------------------------- loading
     def _connect_task_signals(self) -> None:
@@ -407,21 +401,6 @@ class MarketTrendPage(QWidget, SizedTableMixin):
                     item.setForeground(self._brush(self._score_color(indicator.score)))
                 table.setItem(row, column, item)
         self._finalize_table(table)
-
-    @staticmethod
-    def _item(
-        text: str,
-        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-    ) -> QTableWidgetItem:
-        item = QTableWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setTextAlignment(alignment)
-        return item
-
-    def _brush(self, color: str):
-        from PySide6.QtGui import QBrush, QColor
-
-        return QBrush(QColor(color))
 
     def _score_color(self, score: float) -> str:
         if score > 0.05:

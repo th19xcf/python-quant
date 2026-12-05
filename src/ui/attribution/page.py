@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -13,9 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -322,13 +319,6 @@ class AttributionPage(QWidget, SizedTableMixin):
         layout.addWidget(self.style_table)
         return card
 
-    def _make_table(self, headers: list[str]) -> QTableWidget:
-        table = QTableWidget(0, len(headers))
-        table.setHorizontalHeaderLabels(headers)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._configure_sized_table(table)
-        return table
-
     # -------------------------------------------------------------- loading
     def _connect_task_signals(self) -> None:
         from src.ui.task_manager import global_task_manager
@@ -596,21 +586,6 @@ class AttributionPage(QWidget, SizedTableMixin):
     @staticmethod
     def _num(value: float | None, nd: int = 2) -> str:
         return '—' if value is None else f'{value:+.{nd}f}'
-
-    @staticmethod
-    def _item(
-        text: str,
-        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-    ) -> QTableWidgetItem:
-        item = QTableWidgetItem(text)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setTextAlignment(alignment)
-        return item
-
-    def _brush(self, color: str):
-        from PySide6.QtGui import QBrush
-
-        return QBrush(QColor(color))
 
     def _score_color(self, value: float) -> str:
         if value > 0.0005:
