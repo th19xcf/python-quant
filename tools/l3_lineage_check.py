@@ -7,7 +7,7 @@
 首行 schema::
 
     lineage_id=<12或16hex> parent_lineage_id=<12或16hex|none> family_id=<token>
-    judge_seq=<1|2> verdict=<pass|eliminate|suspend> DSR=<0..1> n_trials=<>=1>
+    judge_seq=<1|2|3> verdict=<pass|eliminate|suspend> DSR=<0..1> n_trials=<>=1>
     data_end=<YYYY-MM-DD> unfreeze=<none|extend_K30_judge2|extend_data>
     v3=<compared|no_control>
 
@@ -29,8 +29,12 @@
   ``judge_seq=2`` 重判，必须重新比对现有清单（``v3=compared``），不得沿用无对照结论。
 - 清单 append-only：``signals`` 每条带连续 ``seq``，``high_watermark`` 等于条数，
   并与族表 ``accepted`` 事件逐条对齐；清空或缩短即报错。
-- ``--preregister`` 校验五自由度/nominal/零分布/出口规则/batch_key，重算 canonical hash，
-  并把预注册事件追加写入族表；族表 append-only，不允许人工改写历史事件。
+- ``--preregister`` 校验标准 §6.1 的十四定义键（含 ``signal_definition`` 四子字段与
+  ``benchmark_definition`` 五子字段）、nominal/零分布/出口规则/batch_key，重算 canonical
+  hash，并把预注册事件追加写入族表；族表 append-only，不允许人工改写历史事件。
+- 同一 ``spec_hash`` 的新预注册直接以退出码 2 拒绝；唯一放行条件是预注册 JSON 同时声明
+  ``upstream_elimination_rule=7``、``uncomputable_reason`` 为三种不可估计原因之一、
+  ``fix_scope=harness_only``（淘汰第 7 条重开）。
 - ``--verdict`` 追加判决事件，``n_trials`` 必须等于族表按事件顺序算出的 N；
   重判（judge_seq=2）计入 N，因此其 ``n_trials`` 比首判大 1。
 
@@ -55,6 +59,13 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.l3_shadow_guard import (  # noqa: E402
+    ShadowIsolationError,
+    guard_no_evidence_write,
+)
+
 DEFAULT_DIR = ROOT / 'docs' / 'evidence'
 DEFAULT_FAMILIES = ROOT / 'config' / 'l3_families.json'
 DEFAULT_ACCEPTED = ROOT / 'config' / 'accepted_signals.json'
@@ -67,7 +78,7 @@ LEGACY_VERDICTS = tuple(
         'PB60分位_2026-11-30/verdict.md',
     )
 )
-MAX_PER_LINEAGE = 2
+MAX_PER_ROOT = 3
 SCHEMA_PREFIX = 'lineage_id='
 EVIDENCE_PREFIX = 'evidence:'
 _HEX = r'(?:[0-9a-f]{12}|[0-9a-f]{16})'
@@ -76,7 +87,7 @@ _PATTERN = re.compile(
     rf'^lineage_id=(?P<lineage>{_HEX})'
     rf'\s+parent_lineage_id=(?P<parent>{_HEX}|none)'
     rf'\s+family_id=(?P<family>{_FIELD_VALUE})'
-    rf'\s+judge_seq=(?P<seq>[12])'
+    rf'\s+judge_seq=(?P<seq>[123])'
     rf'\s+verdict=(?P<verdict>pass|eliminate|suspend)'
     rf'\s+DSR=(?P<dsr>[0-9]+(?:\.[0-9]+)?)'
     rf'\s+n_trials=(?P<n_trials>[0-9]+)'
@@ -105,10 +116,36 @@ EXIT_RULES = {
     'rejudge_limit': 1,
 }
 SPEC_REQUIRED = {
-    'hold_period_h', 'ic_definition', 'stock_universe', 'nw_lag_rule',
-    'n_groups', 'segment_splits', 'nominal_portfolio', 'null_distribution',
-    'exit_rules',
+    'hold_period_h', 'signal_definition', 'ic_definition', 'stock_universe',
+    'nw_lag_rule', 'n_groups', 'segment_splits', 'nominal_portfolio',
+    'null_distribution', 'exit_rules', 'etf_round_trip_bp', 'direction',
+    'v_rule', 'benchmark_definition',
 }
+SIGNAL_REQUIRED = {'input_fields', 'lookback', 'lag', 'transform_params'}
+TRANSFORM_REQUIRED = {'winsorize', 'winsorize_threshold', 'standardize',
+                      'missing'}
+FORMULA_CANON_VERSION = 'L3-FORMULA-CANON-v1'
+FORMULA_DIGEST_ALGORITHM = 'sha256'
+BENCHMARK_REQUIRED = {
+    'benchmark_code', 'benchmark_return_type', 'benchmark_weighting',
+    'benchmark_rebalance', 'benchmark_dividend',
+}
+BENCHMARK_FIXED = {
+    'ts_long_flat': {
+        'benchmark_code': 'cash_0',
+        'benchmark_return_type': 'zero',
+        'benchmark_weighting': 'none',
+        'benchmark_rebalance': 'none',
+        'benchmark_dividend': 'none',
+    },
+    'cs_top_decile_long': {
+        'benchmark_code': 'equal_weight_all_market',
+        'benchmark_return_type': 'total_return',
+        'benchmark_weighting': 'equal_weight',
+        'benchmark_dividend': 'reinvest_on_ex_date',
+    },
+}
+UNCOMPUTABLE_REASONS = {'点估计无定义', '尾概率无定义', '协方差不可逆'}
 TOP_LEVEL_REQUIRED = {'family_id', 'spec', 'spec_hash', 'batch_key'}
 HASH_EXCLUDED = {'M_batch', 'N_family', 'data_end'}
 
@@ -251,7 +288,7 @@ def load_families(path: Path = DEFAULT_FAMILIES) -> list[dict]:  # noqa: C901
             if not isinstance(row['batch_key'], str) or not row['batch_key']:
                 raise ValueError(f'{path}: 族表 batch_key 必须非空')
         if row['event'] == 'verdict':
-            if row.get('judge_seq') not in (1, 2):
+            if row.get('judge_seq') not in (1, 2, 3):
                 raise ValueError(f'{path}: verdict 事件 judge_seq 非法')
             if row.get('verdict') not in ('pass', 'eliminate', 'suspend'):
                 raise ValueError(f'{path}: verdict 事件 verdict 非法')
@@ -388,6 +425,22 @@ def _validate_ledger(record: Verdict, events: list[dict],
                       f'!= batch {batch_key} 的预注册数 {batch_count}')
 
 
+def _root_lineage(record: Verdict, by_lineage: dict[str, Verdict],
+                  seen: set[str] | None = None) -> str:
+    """沿 parent_lineage_id 回溯到 parent=none 的根血脉。"""
+    seen = set() if seen is None else seen
+    if record.lineage_id in seen:
+        return record.lineage_id
+    seen.add(record.lineage_id)
+    parent = record.parent_lineage_id
+    if parent == 'none':
+        return record.lineage_id
+    parent_record = by_lineage.get(parent)
+    if parent_record is None:
+        return parent
+    return _root_lineage(parent_record, by_lineage, seen)
+
+
 def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C901
              events: list[dict] | None = None,
              accepted_signals: list[dict] | None = None,
@@ -457,16 +510,25 @@ def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C
                     break
 
     for lineage_id, items in grouped.items():
-        if len(items) > MAX_PER_LINEAGE:
-            errors.append(f'{lineage_id}: verdict {len(items)} 条，'
-                          f'超过上限 {MAX_PER_LINEAGE}')
+        if len(items) == 2 and {item.judge_seq for item in items} == {1, 2}:
+            _validate_pair(lineage_id, items, errors, accepted_signals)
+
+    by_lineage: dict[str, Verdict] = {}
+    for record in records:
+        by_lineage.setdefault(record.lineage_id, record)
+    root_groups: dict[str, list[Verdict]] = defaultdict(list)
+    for record in records:
+        root_groups[_root_lineage(record, by_lineage)].append(record)
+    for root, items in root_groups.items():
+        if len(items) > MAX_PER_ROOT:
+            errors.append(f'{root}: root verdict {len(items)} 条，'
+                          f'超过上限 {MAX_PER_ROOT}')
         seqs = [item.judge_seq for item in items]
         if len(set(seqs)) != len(seqs):
-            errors.append(f'{lineage_id}: judge_seq 重复 {sorted(seqs)}')
-        if 2 in seqs and 1 not in seqs:
-            errors.append(f'{lineage_id}: 有 judge_seq=2 但缺 judge_seq=1')
-        if len(items) == 2 and set(seqs) == {1, 2}:
-            _validate_pair(lineage_id, items, errors, accepted_signals)
+            errors.append(f'{root}: judge_seq 重复 {sorted(seqs)}')
+        distinct = sorted(set(seqs))
+        if distinct != list(range(1, distinct[-1] + 1)):
+            errors.append(f'{root}: judge_seq 必须从 1 连续递增，实际 {distinct}')
 
     for record in records:
         _validate_ledger(record, events, errors)
@@ -524,13 +586,13 @@ def canonical_spec_hash(spec: dict) -> str:
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
-def _validate_spec(spec: dict, batch_key: str) -> list[str]:
+def _validate_spec(spec: dict, batch_key: str) -> list[str]:  # noqa: C901
     errors = []
     if not isinstance(spec, dict):
         return ['spec 必须是对象']
     missing = sorted(SPEC_REQUIRED - set(spec))
     if missing:
-        errors.append(f'spec 缺五自由度/口径字段：{missing}')
+        errors.append(f'spec 缺 14 个定义键：{missing}')
     extra = sorted(HASH_EXCLUDED & set(spec))
     if extra:
         errors.append(f'spec 不得包含 hash 排除字段：{extra}')
@@ -540,13 +602,28 @@ def _validate_spec(spec: dict, batch_key: str) -> list[str]:
     for key in ('ic_definition', 'stock_universe'):
         if not isinstance(spec.get(key), (dict, str)) or not spec.get(key):
             errors.append(f'spec.{key} 必须是非空对象或字符串')
+    errors.extend(_validate_signal_definition(spec.get('signal_definition')))
+    direction = spec.get('direction')
+    if not isinstance(direction, str) or not direction.strip():
+        errors.append('spec.direction 必须是非空字符串')
+    v_rule = spec.get('v_rule')
+    if not isinstance(v_rule, str) or not v_rule.strip():
+        errors.append('spec.v_rule 必须是非空字符串')
+    round_trip = spec.get('etf_round_trip_bp')
+    if (not isinstance(round_trip, (int, float)) or isinstance(round_trip, bool)
+            or round_trip <= 0):
+        errors.append('spec.etf_round_trip_bp 必须是 >0 的数值')
     if spec.get('nw_lag_rule') != NW_LAG_RULE:
         errors.append(f'spec.nw_lag_rule 必须是 {NW_LAG_RULE}')
     if spec.get('n_groups') != 10:
         errors.append('spec.n_groups 必须是 10')
     if spec.get('segment_splits') != SEGMENT_SPLITS:
         errors.append('spec.segment_splits 必须是三段固定切分')
-    errors.extend(_validate_nominal(spec.get('nominal_portfolio')))
+    nominal = spec.get('nominal_portfolio')
+    errors.extend(_validate_nominal(nominal))
+    nominal_name = nominal.get('name') if isinstance(nominal, dict) else None
+    errors.extend(_validate_benchmark_definition(
+        spec.get('benchmark_definition'), nominal_name))
     errors.extend(_validate_null(spec.get('null_distribution'), batch_key))
     rules = spec.get('exit_rules')
     if not isinstance(rules, dict):
@@ -555,6 +632,81 @@ def _validate_spec(spec: dict, batch_key: str) -> list[str]:
         for key, value in EXIT_RULES.items():
             if rules.get(key) != value:
                 errors.append(f'spec.exit_rules.{key} 必须是 {value}')
+    return errors
+
+
+def _validate_signal_definition(signal) -> list[str]:  # noqa: C901
+    if not isinstance(signal, dict):
+        return ['spec.signal_definition 必须是对象']
+    errors = []
+    missing = sorted(SIGNAL_REQUIRED - set(signal))
+    if missing:
+        errors.append(f'spec.signal_definition 缺子字段：{missing}')
+    fields = signal.get('input_fields')
+    if (not isinstance(fields, list) or not fields
+            or any(not isinstance(item, str) or not item for item in fields)):
+        errors.append('spec.signal_definition.input_fields 必须是非空字段代码列表')
+    else:
+        if fields != sorted(fields):
+            errors.append('spec.signal_definition.input_fields 必须按字典序排序')
+        if any(re.search(r'[*?\[\]]', item) for item in fields):
+            errors.append('spec.signal_definition.input_fields 不得含通配符')
+    lookback = signal.get('lookback')
+    if not isinstance(lookback, int) or isinstance(lookback, bool) or lookback < 1:
+        errors.append('spec.signal_definition.lookback 必须是 >=1 的整数')
+    lag = signal.get('lag')
+    if not isinstance(lag, int) or isinstance(lag, bool) or lag < 0:
+        errors.append('spec.signal_definition.lag 必须是 >=0 的整数')
+    units = [signal[key] for key in ('lookback_unit', 'lag_unit')
+             if key in signal]
+    if units:
+        if any(unit not in ('trade_day', 'bar') for unit in units):
+            errors.append('spec.signal_definition 单位必须是 trade_day 或 bar')
+        elif len(set(units)) > 1:
+            errors.append('spec.signal_definition 回看期与滞后单位不得混用')
+    transform = signal.get('transform_params')
+    if not isinstance(transform, dict):
+        errors.append('spec.signal_definition.transform_params 必须是对象')
+        return errors
+    transform_missing = sorted(TRANSFORM_REQUIRED - set(transform))
+    if transform_missing:
+        errors.append(
+            f'spec.signal_definition.transform_params 缺字段：{transform_missing}')
+    has_pair = ('formula_id' in transform and 'formula_version' in transform)
+    digest = transform.get('formula_digest')
+    if not has_pair and not (isinstance(digest, str) and digest):
+        errors.append('spec.signal_definition.transform_params 必须写 '
+                      'formula_id+formula_version 或 formula_digest')
+    if transform.get('formula_canonicalizer_version') != FORMULA_CANON_VERSION:
+        errors.append('spec.signal_definition.transform_params.'
+                      f'formula_canonicalizer_version 必须是 {FORMULA_CANON_VERSION}')
+    if transform.get('formula_digest_algorithm') != FORMULA_DIGEST_ALGORITHM:
+        errors.append('spec.signal_definition.transform_params.'
+                      f'formula_digest_algorithm 必须是 {FORMULA_DIGEST_ALGORITHM}')
+    registry = transform.get('formula_registry_version')
+    if not isinstance(registry, str) or not registry:
+        errors.append('spec.signal_definition.transform_params.'
+                      'formula_registry_version 必须非空')
+    return errors
+
+
+def _validate_benchmark_definition(benchmark, nominal_name) -> list[str]:
+    if not isinstance(benchmark, dict):
+        return ['spec.benchmark_definition 必须是对象']
+    errors = []
+    missing = sorted(BENCHMARK_REQUIRED - set(benchmark))
+    if missing:
+        errors.append(f'spec.benchmark_definition 缺子字段：{missing}')
+    fixed = BENCHMARK_FIXED.get(nominal_name)
+    if fixed is None:
+        return errors
+    for key, value in fixed.items():
+        if benchmark.get(key) != value:
+            errors.append(f'spec.benchmark_definition.{key} 必须是 {value}')
+    if nominal_name == 'cs_top_decile_long':
+        rebalance = benchmark.get('benchmark_rebalance')
+        if not isinstance(rebalance, str) or not rebalance:
+            errors.append('spec.benchmark_definition.benchmark_rebalance 必须非空')
     return errors
 
 
@@ -611,6 +763,32 @@ def preregister_status(lineage_id: str, records: list[Verdict],
     return True, '新 lineage'
 
 
+def _reopen_bypass(payload: dict) -> bool:
+    """淘汰第 7 条重开的唯一放行条件（标准 §6.1 末段）。"""
+    return (
+        payload.get('upstream_elimination_rule') == 7
+        and payload.get('uncomputable_reason') in UNCOMPUTABLE_REASONS
+        and payload.get('fix_scope') == 'harness_only'
+    )
+
+
+def _has_spec_hash(events: list[dict], spec_hash: str) -> bool:
+    return any(str(row.get('spec_hash', '')).lower() == spec_hash
+               for row in events)
+
+
+def _reopen_lineage_id(spec_hash: str, events: list[dict],
+                       length: int) -> str:
+    """由根血脉（spec_hash 前 12 位）与重开序号派生新 lineage_id。"""
+    root = spec_hash[:12]
+    index = 1 + sum(
+        1 for row in events
+        if row.get('event') == 'preregister'
+        and str(row.get('spec_hash', '')).lower() == spec_hash)
+    seed = f'{root}|reopen|{index}'
+    return hashlib.sha256(seed.encode('utf-8')).hexdigest()[:length]
+
+
 def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str, v3: str,
                    records: list[Verdict], events: list[dict],
                    accepted_signals: list[dict], evidence: dict,
@@ -618,10 +796,11 @@ def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str, v3: str,
     preregs = _prereg_events(lineage_id, events)
     if not preregs:
         return False, f'lineage {lineage_id} 未预注册', 0
-    if judge_seq == 1:
+    if judge_seq in (1, 3):
         if _verdict_events(lineage_id, events):
             return False, f'lineage {lineage_id} 已存在判决事件', 0
-        return True, '新 lineage 首判', preregs[0]['n_seq']
+        label = '新 lineage 首判' if judge_seq == 1 else '重开/新定义首判'
+        return True, label, preregs[0]['n_seq']
     items = _lineage_items(lineage_id, records)
     if not items:
         return False, f'lineage {lineage_id} 不存在，不能用 judge_seq=2', 0
@@ -656,6 +835,7 @@ def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str, v3: str,
 
 
 def _append_event(path: Path, event: dict) -> None:
+    guard_no_evidence_write(path, event)
     payload = json.loads(path.read_text(encoding='utf-8'))
     events = payload.setdefault('events', [])
     events.append(event)
@@ -687,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     group.add_argument('--verdict', type=Path, help='待写入 verdict 文件')
     group.add_argument('--accept-signal', type=Path,
                        help='把首个/新增已接受信号写入清单与族表')
-    parser.add_argument('--judge-seq', type=int, choices=(1, 2))
+    parser.add_argument('--judge-seq', type=int, choices=(1, 2, 3))
     parser.add_argument('--lineage-len', type=int, choices=(12, 16), default=12)
     parser.add_argument('--dir', type=Path, default=None,
                         help='仅测试夹具：覆盖扫描根')
@@ -704,16 +884,21 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         return 1
     accepted_signals, accepted_errors = load_accepted(args.accepted)
 
-    if args.verdict is not None:
-        return _run_verdict(args, records, errors, events,
-                            accepted_signals, accepted_errors)
-    if args.accept_signal is not None:
-        return _run_accept(args, records, errors, events,
-                           accepted_signals, accepted_errors)
-    if args.preregister is not None:
-        return _run_preregister(args, records, errors, events, accepted_errors)
-    if args.spec_hash is not None:
-        return _run_spec_hash(args, records, errors, events, accepted_errors)
+    try:
+        if args.verdict is not None:
+            return _run_verdict(args, records, errors, events,
+                                accepted_signals, accepted_errors)
+        if args.accept_signal is not None:
+            return _run_accept(args, records, errors, events,
+                               accepted_signals, accepted_errors)
+        if args.preregister is not None:
+            return _run_preregister(args, records, errors, events,
+                                    accepted_errors)
+        if args.spec_hash is not None:
+            return _run_spec_hash(args, records, errors, events, accepted_errors)
+    except ShadowIsolationError as exc:
+        print(f'[l3-lineage] {exc}')
+        return 2
 
     errors = validate(records, errors, events, accepted_signals, accepted_errors)
     for message in errors:
@@ -849,7 +1034,13 @@ def _run_preregister(args, records: list[Verdict], errors: list[str],
     if declared != computed:
         print(f'[l3-lineage] spec_hash 重算不一致：声明 {declared}，重算 {computed}')
         return 1
-    lineage_id = computed[:args.lineage_len]
+    duplicate = _has_spec_hash(events, computed)
+    if duplicate and not _reopen_bypass(payload):
+        print(f'[l3-lineage] spec_hash 重复，退出码 2 拒绝：{computed}'
+              '（仅淘汰第 7 条重开可放行）')
+        return 2
+    lineage_id = (_reopen_lineage_id(computed, events, args.lineage_len)
+                  if duplicate else computed[:args.lineage_len])
     allowed, reason = preregister_status(lineage_id, records, events)
     for message in errors:
         print(f'[l3-lineage] ERROR {message}')

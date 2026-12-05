@@ -61,9 +61,10 @@ def _write_accepted(tmp_path, signals=None, watermark=None):
     return path
 
 
-def _prereg(lineage=L1, family=FAM, n_seq=1, batch=BATCH):
+def _prereg(lineage=L1, family=FAM, n_seq=1, batch=BATCH,
+            spec_hash='a' * 64):
     return {'event': 'preregister', 'family_id': family, 'lineage_id': lineage,
-            'n_seq': n_seq, 'spec_hash': 'a' * 64, 'batch_key': batch,
+            'n_seq': n_seq, 'spec_hash': spec_hash, 'batch_key': batch,
             'at': D1}
 
 
@@ -83,6 +84,21 @@ def _accepted_event(seq=1, lineage=L2):
 def _spec(**overrides):
     spec = {
         'hold_period_h': 1,
+        'signal_definition': {
+            'input_fields': ['close', 'hfq_factor'],
+            'lookback': 20,
+            'lag': 1,
+            'transform_params': {
+                'winsorize': 'none',
+                'winsorize_threshold': None,
+                'standardize': 'zscore',
+                'missing': 'drop',
+                'formula_digest': 'a' * 64,
+                'formula_canonicalizer_version': 'L3-FORMULA-CANON-v1',
+                'formula_digest_algorithm': 'sha256',
+                'formula_registry_version': 'L3-FORMULA-REG-v1',
+            },
+        },
         'ic_definition': {'method': 'spearman'},
         'stock_universe': {'index': '000985.CSI'},
         'nw_lag_rule': l3.NW_LAG_RULE,
@@ -92,6 +108,16 @@ def _spec(**overrides):
         'null_distribution': {'method': 'block_bootstrap', 'B': 500,
                               'block_len': 4, 'batch_key': BATCH},
         'exit_rules': dict(l3.EXIT_RULES),
+        'etf_round_trip_bp': 16.5,
+        'direction': 'long',
+        'v_rule': 'V1 持有期/有效交易日数',
+        'benchmark_definition': {
+            'benchmark_code': 'equal_weight_all_market',
+            'benchmark_return_type': 'total_return',
+            'benchmark_weighting': 'equal_weight',
+            'benchmark_rebalance': 't_plus_1_open_equal_weight_rebuild',
+            'benchmark_dividend': 'reinvest_on_ex_date',
+        },
     }
     spec.update(overrides)
     return spec
@@ -244,7 +270,7 @@ def test_seq2_bootstrap_must_recompute_v3(tmp_path):
                for message in errors)
 
 
-def test_third_verdict_rejected(tmp_path):
+def test_fourth_verdict_rejected(tmp_path):
     evidence = tmp_path / 'evidence'
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'suspend',
                    unfreeze='extend_K30_judge2', K=10, T_eff=20, K_seg=[4, 3, 3],
@@ -252,12 +278,20 @@ def test_third_verdict_rejected(tmp_path):
     _write_verdict(evidence, 'b/verdict.md', L1, 2, 'eliminate',
                    unfreeze='extend_K30_judge2', dsr=0.78, data_end=D2,
                    n_trials=2)
-    _write_verdict(evidence, 'c/verdict.md', L1, 1, 'pass', n_trials=3)
+    _write_verdict(evidence, 'c/verdict.md', L1, 3, 'pass', n_trials=3)
+    _write_verdict(evidence, 'd/verdict.md', L1, 3, 'pass', n_trials=3)
     events = [_prereg(), _verdict_event(verdict='suspend'),
               _verdict_event(judge_seq=2, verdict='eliminate', n_seq=2,
                              n_trials=2), _accepted_event()]
     errors = _validate(tmp_path, evidence, events)
     assert any('超过上限' in message for message in errors)
+
+
+def test_judge_seq_four_rejected(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 4, 'pass')
+    _, errors = l3.load_verdicts(evidence)
+    assert any('首行 schema 不合法' in message for message in errors)
 
 
 def test_duplicate_judge_seq(tmp_path):
@@ -374,8 +408,98 @@ def test_preregister_rejects_stub_spec(tmp_path, capsys):
     rc = l3.main(['--dir', str(evidence), '--preregister', str(path),
                   '--families', str(ledger), '--accepted', str(accepted)])
     assert rc == 1
-    assert 'spec 缺五自由度' in capsys.readouterr().out
+    assert 'spec 缺 14 个定义键' in capsys.readouterr().out
     assert l3.load_families(ledger) == []
+
+
+def _preregister_args(tmp_path, evidence, ledger, accepted, spec, **extra):
+    path = tmp_path / 'spec.json'
+    payload = {'family_id': FAM, 'spec': spec,
+               'spec_hash': l3.canonical_spec_hash(spec),
+               'batch_key': BATCH}
+    payload.update(extra)
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    return ['--dir', str(evidence), '--preregister', str(path),
+            '--families', str(ledger), '--accepted', str(accepted)]
+
+
+def test_preregister_requires_fourteen_keys(tmp_path, capsys):
+    spec = _spec()
+    spec.pop('direction')
+    ledger = _write_ledger(tmp_path, [])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    rc = l3.main(_preregister_args(tmp_path, evidence, ledger, accepted, spec))
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert '14 个定义键' in out and 'direction' in out
+
+
+def test_preregister_requires_signal_subfields(tmp_path, capsys):
+    spec = _spec()
+    spec['signal_definition'].pop('lag')
+    ledger = _write_ledger(tmp_path, [])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    rc = l3.main(_preregister_args(tmp_path, evidence, ledger, accepted, spec))
+    assert rc == 1
+    assert 'signal_definition 缺子字段' in capsys.readouterr().out
+
+
+def test_preregister_requires_benchmark_subfields(tmp_path, capsys):
+    spec = _spec()
+    spec['benchmark_definition'].pop('benchmark_dividend')
+    ledger = _write_ledger(tmp_path, [])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    rc = l3.main(_preregister_args(tmp_path, evidence, ledger, accepted, spec))
+    assert rc == 1
+    assert 'benchmark_definition 缺子字段' in capsys.readouterr().out
+
+
+def test_preregister_rejects_duplicate_spec_hash(tmp_path, capsys):
+    spec = _spec()
+    ledger = _write_ledger(
+        tmp_path, [_prereg(lineage=L1,
+                           spec_hash=l3.canonical_spec_hash(spec))])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    rc = l3.main(_preregister_args(tmp_path, evidence, ledger, accepted, spec))
+    assert rc == 2
+    out = capsys.readouterr().out
+    assert 'spec_hash 重复' in out and '退出码 2' in out
+
+
+def test_preregister_allows_reopen_bypass(tmp_path, capsys):
+    spec = _spec()
+    ledger = _write_ledger(
+        tmp_path, [_prereg(lineage=L1,
+                           spec_hash=l3.canonical_spec_hash(spec))])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    rc = l3.main(_preregister_args(
+        tmp_path, evidence, ledger, accepted, spec,
+        upstream_elimination_rule=7,
+        uncomputable_reason='协方差不可逆',
+        fix_scope='harness_only'))
+    assert rc == 0
+    events = l3.load_families(ledger)
+    assert len(events) == 2
+    assert events[-1]['lineage_id'] != L1
+    assert events[-1]['spec_hash'] == l3.canonical_spec_hash(spec)
+
+
+def test_judge_seq_three_allowed(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 3, 'pass')
+    records, errors = l3.load_verdicts(evidence)
+    assert errors == []
+    assert records[0].judge_seq == 3
 
 
 def test_preregister_hash_mismatch(tmp_path, capsys):
