@@ -36,3 +36,53 @@ jobs:
             tests/test_core_usecases.py tests/test_optional_dependency_isolation.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov-branch --cov-report=term-missing --cov-fail-under=0
+
+  ledger-gate:
+    # 账本缺口门禁：当日 git commit 数 − 台账 done 行数 ≠ 0 即失败。
+    # 台账明细 logs/task_ledger.csv 不入库，CI 用入库的日粒度快照
+    # docs/token/ledger_daily.csv 还原当日 done 行数后跑同一套 --gate 判定。
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare ledger from tracked daily snapshot
+        run: |
+          python - <<'PY'
+          import csv
+          from datetime import date
+          from pathlib import Path
+
+          snapshot = Path('docs/token/ledger_daily.csv')
+          rows = list(csv.DictReader(snapshot.open(encoding='utf-8-sig')))
+          if not rows:
+              raise SystemExit('ledger_daily.csv 无数据行，无法执行账本门禁')
+          # CI 只校验已收口的日期：当天快照可能尚未随最后一次提交更新，
+          # 当天缺口由日更链条里的账本门禁步骤负责。
+          today = date.today().isoformat()
+          closed = [r for r in rows if r['date'] < today] or rows
+          latest = closed[-1]
+          try:
+              done = int(latest['done_rows'] or 0)
+          except ValueError as exc:
+              raise SystemExit(f"done_rows 不可解析：{latest['done_rows']!r}") from exc
+          out = Path('logs')
+          out.mkdir(exist_ok=True)
+          with (out / 'task_ledger.csv').open('w', encoding='utf-8', newline='') as handle:
+              writer = csv.writer(handle)
+              writer.writerow(['dispatched_at', 'session_id', 'title', 'phase',
+                               'turns', 'rounds', 'tool_calls', 'duration_min',
+                               'note', 'budget_calls'])
+              for i in range(done):
+                  writer.writerow([f"{latest['date']}T00:00:{i % 60:02d}", 'ci', 'ci',
+                                   'done', '', '', '', '', '', ''])
+          Path('ci_ledger_date.txt').write_text(latest['date'], encoding='utf-8')
+          print(f"CI 账本：{latest['date']} done_rows={done}")
+          PY
+      - name: Ledger gap gate
+        run: python tools/ledger_daily_check.py --gate --date "$(cat ci_ledger_date.txt)"

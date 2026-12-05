@@ -20,7 +20,8 @@
 
 ``--gate`` 为可执行门禁：只看「当日 git commit 数 − 台账 done 行数」，缺口 ≠ 0 即
 退出 1（不认可 anomaly 豁免）；``git log`` 不可用视为无法验证，退出 2。快照行仍打印，
-但不参与门禁判定。
+但不参与门禁判定。门禁失败时按天列出「哪些提交未在台账里留下 ``commit <短哈希>`` 标记」，
+便于当场补记；``--json`` 的 ``missing_commits`` 给出同一清单。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -47,19 +49,34 @@ def _day_range(args: argparse.Namespace) -> list[date]:
     return [today - timedelta(days=i) for i in range(args.days - 1, -1, -1)]
 
 
-def git_commits(day: date, root: Path) -> int | None:
-    """当日 commit 数；git 不可用时返回 None（不当作 0）。"""
+_COMMIT_NOTE_RE = re.compile(r'commit\s+([0-9a-fA-F]{7,40})')
+
+
+def git_commit_entries(day: date, root: Path) -> list[dict[str, str]] | None:
+    """当日提交明细（短哈希 + 标题）；git 不可用时返回 None（不当作 0）。"""
     cmd = ['git', '-C', str(root), 'log',
            '--since', f'{day.isoformat()} 00:00',
            '--until', f'{day.isoformat()} 23:59:59',
-           '--oneline']
+           '--pretty=format:%h\t%s']
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
         return None
-    return len([line for line in out.stdout.splitlines() if line.strip()])
+    entries: list[dict[str, str]] = []
+    for line in out.stdout.splitlines():
+        if not line.strip():
+            continue
+        short, _, subject = line.partition('\t')
+        entries.append({'hash': short.strip(), 'subject': subject.strip()})
+    return entries
+
+
+def git_commits(day: date, root: Path) -> int | None:
+    """当日 commit 数；git 不可用时返回 None（不当作 0）。"""
+    entries = git_commit_entries(day, root)
+    return None if entries is None else len(entries)
 
 
 def ledger_done(day: date, path: Path) -> int:
@@ -69,6 +86,37 @@ def ledger_done(day: date, path: Path) -> int:
         return sum(1 for row in csv.DictReader(handle)
                    if str(row.get('dispatched_at') or '').startswith(day.isoformat())
                    and str(row.get('phase') or '').strip() == 'done')
+
+
+def ledger_recorded_hashes(day: date, path: Path) -> set[str]:
+    """当日 done 行里出现过的 ``commit <短哈希>`` 标记（小写）。"""
+    recorded: set[str] = set()
+    if not path.is_file():
+        return recorded
+    with path.open(encoding='utf-8-sig', newline='') as handle:
+        for row in csv.DictReader(handle):
+            if not str(row.get('dispatched_at') or '').startswith(day.isoformat()):
+                continue
+            if str(row.get('phase') or '').strip() != 'done':
+                continue
+            text = ' '.join(str(row.get(key) or '')
+                            for key in ('note', 'title', 'session_id'))
+            recorded.update(match.lower() for match in _COMMIT_NOTE_RE.findall(text))
+    return recorded
+
+
+def missing_commits(day: date, root: Path, path: Path) -> list[dict[str, str]]:
+    """当日 git 提交中，没有对应 ``commit <短哈希>`` 台账标记的那些。"""
+    entries = git_commit_entries(day, root)
+    if entries is None:
+        return []
+    recorded = ledger_recorded_hashes(day, path)
+    missing: list[dict[str, str]] = []
+    for entry in entries:
+        short = entry['hash'].lower()
+        if not any(short.startswith(tag) or tag.startswith(short) for tag in recorded):
+            missing.append({'date': day.isoformat(), **entry})
+    return missing
 
 
 def snapshots(path: Path) -> dict[str, dict[str, object]]:
@@ -91,6 +139,48 @@ def snapshots(path: Path) -> dict[str, dict[str, object]]:
                 'anomaly': str(row.get('anomaly') or '').strip(),
             }
     return result
+
+
+def _fmt(value: object) -> str:
+    return '-' if value is None else str(value)
+
+
+def _print_rows(rows: list[dict[str, object]]) -> None:
+    print('日期        git_commits  ledger_done  commit缺口  snapshot_done  snapshot缺口')
+    for r in rows:
+        print(f"{r['date']}  {_fmt(r['git_commits']):>11}  {r['ledger_done']:>11}  "
+              f"{_fmt(r['commit_gap']):>10}  {_fmt(r['snapshot_done']):>13}  "
+              f"{_fmt(r['snapshot_gap']):>12}")
+
+
+def _print_verdict(gate: bool, bad: list[dict[str, object]],
+                   unverified: list[dict[str, object]],
+                   acked: list[dict[str, object]],
+                   missing: list[dict[str, str]]) -> None:
+    if gate:
+        if bad:
+            total = sum(int(r['commit_gap']) for r in bad)
+            print(f'\n门禁失败：commit 缺口 ≠ 0 共 {len(bad)} 天（合计缺 {total} 笔）：'
+                  + '、'.join(str(r['date']) for r in bad))
+            if missing:
+                print('缺失提交（台账无对应 commit 短哈希）：')
+                for item in missing[:30]:
+                    print(f"  {item['date']} {item['hash']} {item['subject']}")
+                if len(missing) > 30:
+                    print(f'  另有 {len(missing) - 30} 笔未列出')
+        elif unverified:
+            print(f'\n门禁无法验证：git_commits 取不到 {len(unverified)} 天（'
+                  + '、'.join(str(r['date']) for r in unverified) + '）')
+        else:
+            print('\n门禁通过：commit 缺口全部为 0。')
+    elif bad:
+        print(f'\n不一致 {len(bad)} 天：' + '、'.join(str(r['date']) for r in bad) +
+              '（commit缺口 ≠ 0 或快照与台账不等，且未标记 backfill/commit_gap）')
+    else:
+        print('\n全部对齐。')
+    if acked:
+        print(f'已标记不可考 {len(acked)} 天（anomaly 含 backfill/commit_gap，缺口不算失败）：'
+              + '、'.join(str(r['date']) for r in acked))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,33 +234,16 @@ def main(argv: list[str] | None = None) -> int:
         bad = [r for r in rows if has_gap(r) and not r['acknowledged']]
         acked = [r for r in rows if has_gap(r) and r['acknowledged']]
 
+    # 门禁失败时补一份「哪些提交没进台账」的清单（只读诊断，不参与退出码判定）。
+    missing = [item for r in bad for item in missing_commits(
+        date.fromisoformat(str(r['date'])), root, ledger_path)] if args.gate else []
+
     if args.json:
-        print(json.dumps({'rows': rows, 'mismatched_days': len(bad)}, ensure_ascii=False, indent=2))
+        print(json.dumps({'rows': rows, 'mismatched_days': len(bad),
+                          'missing_commits': missing}, ensure_ascii=False, indent=2))
     else:
-        print('日期        git_commits  ledger_done  commit缺口  snapshot_done  snapshot缺口')
-        for r in rows:
-            def fmt(value: object) -> str:
-                return '-' if value is None else str(value)
-            print(f"{r['date']}  {fmt(r['git_commits']):>11}  {r['ledger_done']:>11}  "
-                  f"{fmt(r['commit_gap']):>10}  {fmt(r['snapshot_done']):>13}  "
-                  f"{fmt(r['snapshot_gap']):>12}")
-        if args.gate:
-            if bad:
-                print(f'\n门禁失败：commit 缺口 ≠ 0 共 {len(bad)} 天：'
-                      + '、'.join(r['date'] for r in bad))
-            elif unverified:
-                print(f'\n门禁无法验证：git_commits 取不到 {len(unverified)} 天（'
-                      + '、'.join(r['date'] for r in unverified) + '）')
-            else:
-                print('\n门禁通过：commit 缺口全部为 0。')
-        elif bad:
-            print(f'\n不一致 {len(bad)} 天：' + '、'.join(r['date'] for r in bad) +
-                  '（commit缺口 ≠ 0 或快照与台账不等，且未标记 backfill/commit_gap）')
-        else:
-            print('\n全部对齐。')
-        if acked:
-            print(f'已标记不可考 {len(acked)} 天（anomaly 含 backfill/commit_gap，缺口不算失败）：'
-                  + '、'.join(str(r['date']) for r in acked))
+        _print_rows(rows)
+        _print_verdict(args.gate, bad, unverified, acked, missing)
 
     if args.gate and unverified:
         return 2

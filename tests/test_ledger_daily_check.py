@@ -56,6 +56,35 @@ def test_gate_rejects_acknowledged_gap(tmp_path, monkeypatch):
     assert _run(tmp_path, ['--gate']) == 1
 
 
+def test_gate_aligned_day_passes(tmp_path, monkeypatch):
+    _ledger(tmp_path / 'task_ledger.csv', 2)
+    _daily(tmp_path / 'ledger_daily.csv', 2)
+    monkeypatch.setattr(check, 'git_commits', lambda day, root: 2)
+    monkeypatch.setattr(check, 'git_commit_entries', lambda day, root: [
+        {'hash': 'aaaaaaa', 'subject': 'one'},
+        {'hash': 'bbbbbbb', 'subject': 'two'},
+    ])
+    assert _run(tmp_path, ['--gate']) == 0
+
+
+def test_gate_lists_missing_commits(tmp_path, monkeypatch, capsys):
+    # 台账只记了 aaa，git 有 aaa/bbb：缺口 1 笔，且必须点名 bbb。
+    (tmp_path / 'task_ledger.csv').write_text(
+        'dispatched_at,session_id,title,phase,note\n'
+        f'{DAY}T10:00:00,t1,T1,done,commit aaaaaaa\n', encoding='utf-8')
+    _daily(tmp_path / 'ledger_daily.csv', 1)
+    monkeypatch.setattr(check, 'git_commits', lambda day, root: 2)
+    monkeypatch.setattr(check, 'git_commit_entries', lambda day, root: [
+        {'hash': 'aaaaaaa', 'subject': 'recorded'},
+        {'hash': 'bbbbbbb', 'subject': 'missing one'},
+    ])
+    assert _run(tmp_path, ['--gate']) == 1
+    out = capsys.readouterr().out
+    assert '合计缺 1 笔' in out
+    assert 'bbbbbbb' in out and 'missing one' in out
+    assert 'aaaaaaa' not in out.split('缺失提交', 1)[1]
+
+
 def test_gate_fails_closed_when_git_unavailable(tmp_path, monkeypatch):
     _ledger(tmp_path / 'task_ledger.csv', 2)
     _daily(tmp_path / 'ledger_daily.csv', 2)

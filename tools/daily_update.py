@@ -68,6 +68,11 @@
     27. 数据集体检      tools/dataset_health_check.py（只读收尾闸门：异常数非 0 时
                        日更整体判失败并逐条打印 ERROR/WARNING，不回滚已入库步骤；
                        一页摘要写入 ``_staging/<批次>/dataset_health_summary.md``）
+    28. 账本缺口门禁    tools/ledger_daily_check.py --gate --json --days 1
+                       （账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即
+                       在本步报错，日志写清缺几笔、是哪些提交；非致命，只告警、
+                       不改日更退出码——账本明细 logs/task_ledger.csv 不入库，
+                       缺记不应阻断数据入库）
 
 口径与边界::
 
@@ -82,8 +87,9 @@
     - 致命步（行情采集、本地构建、基金行情刷新、复权因子刷新、回写校验、
       备份、门禁、数据集体检）任一失败，退出码为 1；其余步骤失败只记录，
       不影响退出码。备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
-      唯一的例外是只读的数据集体检，它必须排在门禁之后做最后一道闸门，且
-      只改退出码、不回滚也不阻断前面已完成的入库步骤。
+      唯一的例外是只读的数据集体检与账本缺口门禁，它们排在门禁之后做最后闸门：
+      数据集体检只改退出码、不回滚也不阻断前面已完成的入库步骤；账本门禁为
+      账本告警步骤，缺口只记 warning 与步骤失败，不改退出码。
     - ST 逐日/涨跌停逐日固定排在「市场宽度」之后（第 16、17 步）：两者都只吃
       行情 + 名称/ST 区间，涨跌停还要读当天的 ST 面板，故必须先后相邻；第 16 步
       失败或面板末日 < 行情末日时，第 17 步直接判失败，不落旧 ST 结果。
@@ -446,6 +452,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('gate', '每日数据门禁', True),
     # 只读收尾闸门：放在门禁之后，异常只改退出码，不回滚已完成的入库步骤。
     ('dataset_health', '数据集体检（一页摘要入日更日志）', True),
+    # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
+    # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
+    ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
 )
 
 
@@ -3071,6 +3080,43 @@ def _step_gate(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
+    """账本缺口门禁（非致命告警步）：当日 commit 数 − 台账 done 行数 ≠ 0 即报错。
+
+    只告警、不改日更退出码：命中缺口返回 False，由 ``_run_steps`` 记入
+    ``failed_noncritical``，再沿收尾体检的 warning 通道汇总。账本明细
+    ``logs/task_ledger.csv`` 不入库，缺记不应阻断数据入库，因此本步不设为致命。
+    日志里写明缺几笔、是哪些提交（台账无对应 ``commit <短哈希>`` 标记者）。
+    """
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'ledger_daily_check.py'),
+         '--gate', '--json', '--days', '1', '--root', str(ROOT)],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    if proc.returncode == 0:
+        return True, '当日账本无缺口'
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'账本门禁 rc={proc.returncode}，输出不可解析：{tail[-1][:200] if tail else "无输出"}'
+    rows = payload.get('rows') or []
+    if proc.returncode == 2 or any(r.get('git_commits') is None for r in rows):
+        return False, '账本门禁无法验证：git log 不可用'
+    bad = [r for r in rows if r.get('commit_gap') not in (None, 0)]
+    total = sum(int(r['commit_gap']) for r in bad)
+    missing = payload.get('missing_commits') or []
+    detail = f'缺口 {total} 笔（{len(bad)} 天）'
+    if missing:
+        detail += '：' + '；'.join(
+            f"{item.get('date')} {item.get('hash')} {item.get('subject')}"
+            for item in missing[:10])
+        if len(missing) > 10:
+            detail += f'；另有 {len(missing) - 10} 笔'
+    logger.warning('[daily] 账本门禁告警：{}', detail)
+    return False, detail
+
+
 def _noncritical_warning_lines(state: dict[str, Any]) -> list[str]:
     """把本轮非致命步骤失败渲染成体检 warning 行（只告警，不改退出码）。"""
     lines: list[str] = []
@@ -3589,6 +3635,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
+        'ledger_gate': lambda: _step_ledger_gate(plan),
     }
     return [(key, name, critical, runners[key])
             for key, name, critical in STEP_PLAN]

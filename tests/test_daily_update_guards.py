@@ -192,13 +192,15 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # margin（两融明细，T+1）；2026-11-25 新增 suspension（停复牌日表），共 33 步
     # 2026-11-29 起陆续接入周/月频步骤，2026-11-30 新增 data_snapshot
     # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
-    # DP-04/DP-38，非致命），当前共 49 步。
-    assert len(keys) == 49
+    # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命），
+    # 当前共 50 步。
+    assert len(keys) == 50
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-3:] == ['backup', 'gate', 'dataset_health']
+    assert keys[-4:] == ['backup', 'gate', 'dataset_health', 'ledger_gate']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert keys.index('build') < keys.index('fund_quote') < keys.index('factor')
     assert keys.index('dividend') < keys.index('events') < keys.index('sw_index') < keys.index('clean_set')
     assert keys.index('valuation') < keys.index('margin') < keys.index('index_valuation')
@@ -209,6 +211,38 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['b_topn_picks']
     assert all(critical for key, _, critical in du.STEP_PLAN
                if key in {'fund_quote', 'factor'})
+
+
+def test_step_ledger_gate_reports_gap_without_failing_run(monkeypatch):
+    """账本门禁步：缺口时返回 False 并点名提交，但属非致命步（不改退出码）。"""
+    payload = {
+        'rows': [{'date': '2026-12-05', 'git_commits': 2, 'ledger_done': 1,
+                  'commit_gap': 1}],
+        'missing_commits': [{'date': '2026-12-05', 'hash': 'bbbbbbb',
+                             'subject': 'missing one'}],
+    }
+
+    class _Proc:
+        returncode = 1
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._step_ledger_gate(types.SimpleNamespace(root=Path('.')))
+    assert ok is False
+    assert '缺口 1 笔' in detail and 'bbbbbbb' in detail
+
+
+def test_step_ledger_gate_passes_when_aligned(monkeypatch):
+    class _Proc:
+        returncode = 0
+        stdout = json.dumps({'rows': [], 'missing_commits': []})
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._step_ledger_gate(types.SimpleNamespace(root=Path('.')))
+    assert ok is True
+    assert '无缺口' in detail
 
 
 def _write_quotes(root, codes: list[str], end: date) -> None:
