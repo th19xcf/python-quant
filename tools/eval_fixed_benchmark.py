@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import sys
@@ -40,6 +39,7 @@ from src.advice.factor_eval import (  # noqa: E402
     simulate_fixed_hold,
     walk_forward,
 )
+from src.utils.hashing import sha256_file  # noqa: E402
 from tools.eval_daily_advice import _legacy_weights, factor_list  # noqa: E402
 from tools.eval_position_management import (  # noqa: E402
     THRESHOLDS,
@@ -94,14 +94,6 @@ def _num(value: Any, default: float = 0.0) -> float:
     if isinstance(value, int | float):
         return float(value)
     return default
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as handle:
-        for block in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def freeze_matrix(source: Path, target: Path) -> dict[str, Any]:

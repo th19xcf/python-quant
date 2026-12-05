@@ -5,6 +5,7 @@
 """
 
 from logging.config import fileConfig
+from typing import Any
 
 from alembic import context
 from sqlalchemy import URL, create_engine, pool
@@ -64,9 +65,16 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _connect_args() -> dict[str, Any]:
+    """与运行时 DB 连接口径一致：配置 CA 即启用 TLS，留空维持既有明文行为。"""
+    ssl_ca = getattr(get_config().database, 'ssl_ca', '')
+    return {'connect_args': {'ssl': {'ca': ssl_ca}}} if ssl_ca else {}
+
+
 def run_migrations_online() -> None:
     """在线模式：使用 NullPool 建立一次性连接执行迁移。"""
-    connectable = create_engine(_database_url(), poolclass=pool.NullPool)
+    connectable = create_engine(_database_url(), poolclass=pool.NullPool,
+                                **_connect_args())
     with connectable.connect() as connection:
         context.configure(
             connection=connection,

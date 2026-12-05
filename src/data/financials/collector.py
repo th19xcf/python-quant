@@ -33,7 +33,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import akshare as ak
 import polars as pl
 import requests
 from loguru import logger
@@ -81,10 +80,33 @@ _BULK_MAPPINGS: dict[str, dict[str, str]] = {
     },
 }
 
+def _akshare() -> Any:
+    """惰性导入 akshare（可选数据源依赖）。
+
+    akshare 只在真正采集财务/估值数据时加载，避免整条推荐链路把可选数据源
+    变成导入期强依赖；缺失时给出明确安装提示而不是裸 ImportError。
+    """
+    try:
+        import akshare as ak_module
+    except ImportError as exc:
+        raise ImportError(
+            '财务数据采集需要可选依赖 akshare，请先安装：pip install akshare'
+        ) from exc
+    return ak_module
+
+
+def _bulk_fetcher(name: str) -> Callable[..., Any]:
+    """按函数名惰性绑定 akshare 批量接口，避免模块导入期加载 akshare。"""
+    def _fetch(**kwargs: Any) -> Any:
+        return getattr(_akshare(), name)(**kwargs)
+    _fetch.__name__ = name
+    return _fetch
+
+
 _BULK_FUNCS: dict[str, Callable[..., Any]] = {
-    'income': ak.stock_lrb_em,
-    'balance': ak.stock_zcfz_em,
-    'cashflow': ak.stock_xjll_em,
+    'income': _bulk_fetcher('stock_lrb_em'),
+    'balance': _bulk_fetcher('stock_zcfz_em'),
+    'cashflow': _bulk_fetcher('stock_xjll_em'),
 }
 
 _BULK_SOURCES = {
@@ -111,7 +133,7 @@ def fetch_valuation_frame(ts_code: str) -> Any:
     akshare 1.20.x 的 ``stock_value_em`` 只有 ``symbol`` 一个入参，且要 6 位
     纯数字代码，不接受 ``ts_code``；带交易所后缀的代码必须先剥后缀再传。
     """
-    return ak.stock_value_em(symbol=ts_code.split('.')[0])
+    return _akshare().stock_value_em(symbol=ts_code.split('.')[0])
 
 
 @dataclass(frozen=True)
@@ -400,7 +422,7 @@ class FinancialsCollector:
                 continue
             ann_map = self.fetch_ann_date_map(period_end)
             df, error, retries = self._safe_call(
-                f'balance_bj:{period}', ak.stock_zcfz_bj_em,
+                f'balance_bj:{period}', _akshare().stock_zcfz_bj_em,
                 date=period, period=period)
             if df is None:
                 result.failed += 1
@@ -437,8 +459,8 @@ class FinancialsCollector:
                     tasks.append((table, code))
 
         funcs = {
-            'income': ak.stock_profit_sheet_by_report_em,
-            'cashflow': ak.stock_cash_flow_sheet_by_report_em,
+            'income': _akshare().stock_profit_sheet_by_report_em,
+            'cashflow': _akshare().stock_cash_flow_sheet_by_report_em,
         }
 
         def _one(table: str, code: str) -> tuple[str, str, pl.DataFrame | None, str | None]:
@@ -578,7 +600,7 @@ class FinancialsCollector:
         clipped = frame.filter(pl.col('trade_date') >= since)
         return clipped if until is None else clipped.filter(pl.col('trade_date') <= until)
 
-    def collect_valuation(self, codes: Sequence[str], *,
+    def collect_valuation(self, codes: Sequence[str], *,  # noqa: C901 - 采集分支，拆分需单独成单
                           force: bool = False, batch_size: int = 100,
                           since: date | None = None,
                           until: date | None = None) -> CollectResult:

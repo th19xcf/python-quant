@@ -678,7 +678,7 @@ def _attach_stale_quality(result: Dict[str, Any], stale_notices: list[dict]) -> 
         )
 
 
-def run_backtest(
+def run_backtest(  # noqa: C901 - 用例入口的编排分支，拆分需单独成单
     ts_code: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,

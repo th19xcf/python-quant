@@ -163,6 +163,32 @@ def test_ten_for_ten_bonus_keeps_equity_neutral():
         assert row['equity'] == pytest.approx(base, abs=1e-9)
 
 
+def test_bonus_shares_are_sellable_on_ex_date():
+    """G13/F4：除权先于撮合，送转新增股数在除权日开盘即可卖出。
+
+    这是本内核的显式建模假设（记录日持有者在除权日开盘前到账），与登记
+    结算实际到账日可能不同；此处锁定「除权记账先于撮合」的顺序。
+    """
+    data = _make_df(
+        opens=[10.0, 10.0, 5.0, 5.0, 5.0],
+        closes=[10.0, 10.0, 5.0, 5.0, 5.0],
+    ).with_columns(pl.Series('pre_close', [10.0, 10.0, 5.0, 5.0, 5.0]))
+    engine = BacktestEngine(data)
+    engine.cost_model = ZERO_COST
+    engine.set_strategy(_IndexSignalStrategy({0: 'buy', 1: 'sell'}))
+    result = engine.run_backtest(
+        initial_capital=1200.0, ts_code=CODE,
+        dividends={CODE: _div_frame([
+            {'ex_date': date(2023, 1, 4), 'share_div': 1.0},
+        ])},
+    )
+
+    sells = [trade for trade in result['trades'] if trade['signal'] == 'sell']
+    assert len(sells) == 1
+    assert sells[0]['date'] == pd.Timestamp('2023-01-04')   # 除权日开盘成交
+    assert sells[0]['shares'] == 200                        # 100 原始 + 100 送转当日可卖
+
+
 def test_cash_and_bonus_same_day_keeps_equity_neutral():
     """同日现金分红 + 10 送 10：现金与股数同时记账，净值仍中性。"""
     data = _make_df(

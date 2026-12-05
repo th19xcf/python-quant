@@ -6,6 +6,7 @@
 """
 
 from typing import Any
+
 import polars as pl
 
 from src.ui.chart_components import (

@@ -34,7 +34,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
@@ -43,6 +42,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_text_atomic
+from src.utils.hashing import sha256_file
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型标注
     from src.data.hash_cache import FactsCache
@@ -58,14 +58,6 @@ DATE_COLUMNS = (
     'publish_date',
 )
 STORE_PREFIX = 'data/local_store'
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def file_facts(path: Path, cache: FactsCache | None = None) -> dict[str, Any]:

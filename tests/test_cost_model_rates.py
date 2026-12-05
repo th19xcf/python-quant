@@ -19,6 +19,7 @@ from src.backtest.costs.cost_model import (
     STOCK_SLIPPAGE_TIERS_YI,
     TRANSFER_FEE_RATE_SH_LEGACY,
     TRANSFER_FEE_RATE_UNIFIED,
+    TRANSFER_FEE_RATE_UNIFIED_2022,
     CostModel,
 )
 
@@ -97,14 +98,18 @@ class TestStampTaxSchedule:
 
 
 class TestTransferFeeSchedule:
-    """过户费：2015-08-01 起沪深统一 0.002%，此前仅沪市 0.06%，基金豁免"""
+    """过户费：2022-04-29 起 0.001%，2015-08-01 起 0.002%，此前仅沪市 0.06%"""
 
-    def test_unified_after_switch(self, model):
+    @pytest.mark.parametrize('trade_date,expected', [
+        (date(2015, 8, 1), TRANSFER_FEE_RATE_UNIFIED),        # 统一切换日
+        (date(2022, 4, 28), TRANSFER_FEE_RATE_UNIFIED),       # 降费前一日
+        (date(2022, 4, 29), TRANSFER_FEE_RATE_UNIFIED_2022),  # 降费生效日
+        (date(2022, 5, 5), TRANSFER_FEE_RATE_UNIFIED_2022),
+        (date(2023, 9, 1), TRANSFER_FEE_RATE_UNIFIED_2022),
+    ])
+    def test_unified_schedule(self, model, trade_date, expected):
         for code in ('600000.SH', '000001.SZ'):
-            assert model._transfer_fee_rate(date(2015, 8, 1), code) == pytest.approx(
-                TRANSFER_FEE_RATE_UNIFIED)
-            assert model._transfer_fee_rate(date(2023, 9, 1), code) == pytest.approx(
-                TRANSFER_FEE_RATE_UNIFIED)
+            assert model._transfer_fee_rate(trade_date, code) == pytest.approx(expected)
 
     def test_legacy_shanghai_only(self, model):
         assert model._transfer_fee_rate(date(2010, 6, 1), '600000.SH') == pytest.approx(
@@ -118,6 +123,29 @@ class TestTransferFeeSchedule:
     def test_missing_date_uses_static_params(self, model):
         assert model._transfer_fee_rate(None, '600000.SH') == pytest.approx(
             COST_DEFAULTS['transfer_fee_rate'])
+
+
+class TestDateParseFallback:
+    """非 None 的 trade_date 解析失败必须可观测（计数），但不能改变正确路径"""
+
+    def test_valid_date_does_not_count(self, model):
+        model._stamp_tax_rate(date(2010, 6, 1), 'sell', '600000.SH')
+        model._transfer_fee_rate(date(2010, 6, 1), '600000.SH')
+        assert model.date_fallback_count == 0
+
+    def test_unparsed_date_falls_back_and_counts(self, model):
+        assert model._stamp_tax_rate('not-a-date', 'sell', '600000.SH') == pytest.approx(
+            COST_DEFAULTS['stamp_tax_rate'])
+        assert model.date_fallback_count == 1
+        assert model._transfer_fee_rate('not-a-date', '600000.SH') == pytest.approx(
+            COST_DEFAULTS['transfer_fee_rate'])
+        assert model.date_fallback_count == 2
+
+    def test_missing_date_is_not_a_parse_failure(self, model):
+        """None 表示「未提供日期」，按静态参数计且不计入降级。"""
+        model._stamp_tax_rate(None, 'sell', '600000.SH')
+        model._transfer_fee_rate(None, '600000.SH')
+        assert model.date_fallback_count == 0
 
 
 class TestSlippageTiers:

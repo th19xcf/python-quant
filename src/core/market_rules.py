@@ -40,6 +40,12 @@ from typing import Any
 #: A 股最小价格变动单位（1 分），交易所涨跌停价的取整单位
 PRICE_TICK = Decimal('0.01')
 
+#: ST 状态未知时的处理策略取值（唯一词表）。
+#: 回测路径用 ``KEEP``：按板块常规幅度判定，仅打 ``st_unknown`` /
+#: ``fill_confidence=low`` 标记；选股路径用 ``DROP``：fail-closed 不进买入候选。
+ST_UNKNOWN_POLICY_KEEP = 'keep'
+ST_UNKNOWN_POLICY_DROP = 'drop'
+
 
 def finite_float(value: Any) -> float | None:
     """把行情值归一为有限 float；None / NaN / inf / 非数值一律返回 None。
@@ -210,6 +216,20 @@ class ExecutionRules:
         return code.startswith(ExecutionRules.FUND_PREFIXES)
 
     @staticmethod
+    def is_20_pct_fund(ts_code: str = '') -> bool:
+        """是否 20% 幅度的场内基金（全仓唯一判定点，勿在别处重写该条件）。
+
+        科创板 ETF（588/589 段）与显式登记的深市创业板/双创 ETF 为 20%，
+        其余 ETF/LOF/分级为常规 10%；非基金一律返回 False。
+        """
+        ts_code = (ts_code or '').strip().upper()
+        if not ExecutionRules.is_fund(ts_code):
+            return False
+        code = ts_code.split('.')[0]
+        return (code.startswith(ExecutionRules.FUND_20_PCT_PREFIXES)
+                or ts_code in ExecutionRules.FUND_20_PCT_CODES)
+
+    @staticmethod
     def _resolve_board_limit_pct(ts_code: str, trade_date: date | None) -> float:
         """按证券代码与交易日推导该板块常规（非 ST）涨跌停幅度。
 
@@ -229,10 +249,7 @@ class ExecutionRules:
 
         # 场内基金：无 ST 概念，按基金自身规则判定
         if ExecutionRules.is_fund(ts_code):
-            if (code.startswith(ExecutionRules.FUND_20_PCT_PREFIXES)
-                    or ts_code in ExecutionRules.FUND_20_PCT_CODES):
-                return 0.20
-            return 0.10
+            return 0.20 if ExecutionRules.is_20_pct_fund(ts_code) else 0.10
 
         # 北交所：交易所后缀最可靠（代码段会新增），无后缀时回退号段表
         if ts_code.endswith('.BJ'):
@@ -253,8 +270,7 @@ class ExecutionRules:
 
     @staticmethod
     def resolve_limit_pct(ts_code: str = '', is_st: bool | None = None,
-                          trade_date: date | None = None,
-                          listing_date: date | None = None) -> float:
+                          trade_date: date | None = None) -> float:
         """
         按交易日 → 板块常规幅度 → ST 状态的顺序推导涨跌停幅度（唯一真源）。
 
@@ -273,9 +289,12 @@ class ExecutionRules:
           只体现为结果里的 st_unknown=True / fill_confidence=low，不改变成交
           判定本身。
 
-        ``listing_date`` 预留用于新股上市首日不限涨跌幅的判定，当前数据层未
-        提供，暂未启用；参数先固化以便未来接入 (code, listing_date) 维表时无需
-        改动签名。
+        新股上市首日 / 上市前 5 日不限价**不在本函数建模**：本函数只按代码
+        与交易日给出板块常规幅度，缺少 (code, listing_date) 维表就无法判定
+        「上市多久」；原先预留的 ``listing_date`` 参数无数据来源、无调用方，
+        已删除。该情形由数据侧 ``src/data/quality/limit_board.py`` 的首日/
+        无涨跌幅日历与 ``meta/limit/daily`` 表路径建模，裸引擎（``self`` 模式）
+        不建模。
         """
         ts_code = (ts_code or '').strip().upper()
         if not ts_code.split('.')[0]:
@@ -288,25 +307,39 @@ class ExecutionRules:
             board=ExecutionRules.resolve_board_label(ts_code))
 
     @staticmethod
+    def _st_narrowed(regular: float, *, is_st: bool | None,
+                     is_fund: bool = False,
+                     trade_date: date | None = None,
+                     board: str | None = None) -> bool:
+        """ST 是否收窄到 5%——本规则在 ``market_rules`` 内的唯一实现。
+
+        只有**沪深主板 / B 股**（常规 10%）的 ST 股票才收窄：创业板 2020-08-24
+        注册制改革前没有风险警示制度、改革后 ST 与普通股同为 20%；科创板 /
+        北交所 ST 与普通股同幅度；场内基金无 ST 概念。2026-07-06 起沪深主板
+        ST 也改为 10%，不再收窄。不能只按 ``regular == 10%`` 判断——改革前
+        创业板常规也是 10%，但不应收窄（否则 300372 一类创业板风险警示股会被
+        错压到 5%）。
+        """
+        main_board = board in ('沪市主板', '深市主板', '主板', 'SH_B', 'SZ_B')
+        if not (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
+                and main_board and not is_fund):
+            return False
+        return not (trade_date is not None
+                    and trade_date >= ExecutionRules.ST_MAIN_RELAX_DATE)
+
+    @staticmethod
     def _apply_st(regular: float, *, is_st: bool | None,
                   is_fund: bool = False,
                   trade_date: date | None = None,
                   board: str | None = None) -> float:
         """在板块常规幅度上叠加 ST 收窄（唯一真源的最后一层）。
 
-        只有**沪深主板 / B 股**（常规 10%）的 ST 股票才收窄到 5%：创业板在
-        2020-08-24 注册制改革前没有风险警示（ST）制度，改革后 ST 与普通股
-        同为 20%，任何时点都不收窄；科创板 / 北交所的 ST 同样与普通股同幅度；
-        场内基金无 ST 概念。2026-07-06 起沪深主板 ST 也改为 10%（与普通股一致）。
-        不能只按 ``regular == 10%`` 判断——改革前创业板常规也是 10%，但不应
-        收窄（否则 300372 一类创业板风险警示股会被错压到 5%）。
+        收窄条件与放宽日统一由 :meth:`_st_narrowed` 判定，规则细节见该方法的
+        docstring；本方法只负责把结果落到 5% / 常规幅度。
         """
-        main_board = board in ('沪市主板', '深市主板', '主板', 'SH_B', 'SZ_B')
-        if (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
-                and main_board and not is_fund):
-            if (trade_date is not None
-                    and trade_date >= ExecutionRules.ST_MAIN_RELAX_DATE):
-                return regular
+        if ExecutionRules._st_narrowed(
+                regular, is_st=is_st, is_fund=is_fund,
+                trade_date=trade_date, board=board):
             return ExecutionRules.ST_LIMIT_PCT
         return regular
 
@@ -364,15 +397,15 @@ class ExecutionRules:
         regular = ExecutionRules._resolve_board_limit_pct(ts_code, trade_date)
         is_fund = ExecutionRules.is_fund(ts_code)
         board = ExecutionRules.resolve_board_label(ts_code)
-        if (is_st and regular == ExecutionRules.DEFAULT_LIMIT_PCT
-                and not is_fund
-                and board in ('沪市主板', '深市主板', '主板', 'SH_B', 'SZ_B')):
+        if ExecutionRules._st_narrowed(
+                regular, is_st=is_st, is_fund=is_fund,
+                trade_date=trade_date, board=board):
             return 'ST'
 
         # 场内基金没有 ST 概念：20% 的科创板/创业板 ETF 映射到同幅度板块标签，
         # 其余基金按主板 10% 档位审查
         if is_fund:
-            if regular == 0.20:
+            if ExecutionRules.is_20_pct_fund(ts_code):
                 return ('科创板'
                         if code.startswith(ExecutionRules.FUND_20_PCT_PREFIXES)
                         else '创业板')
@@ -399,12 +432,16 @@ class ExecutionRules:
         改革前创业板常规幅度回退到 10%，风控标签同样回退为 ``'主板'``，与
         按代码推导的 ``resolve_sector`` 一致。
         """
-        regular = ExecutionRules.resolve_limit_pct_by_board(
-            board, is_st=is_st, trade_date=trade_date)
-        if regular is None:
-            return None
         label = (board or '').strip()
-        if is_st and regular == ExecutionRules.ST_LIMIT_PCT:
+        probe = ExecutionRules.BOARD_PROBE_CODE.get(label)
+        if probe is None:
+            return None
+        base = ExecutionRules._resolve_board_limit_pct(probe, trade_date)
+        regular = ExecutionRules._apply_st(base, is_st=is_st, is_fund=False,
+                                           trade_date=trade_date, board=label)
+        if ExecutionRules._st_narrowed(
+                base, is_st=is_st, is_fund=False,
+                trade_date=trade_date, board=label):
             return ExecutionRules.SECTOR_ST
         if label == '科创板':
             return ExecutionRules.SECTOR_STAR

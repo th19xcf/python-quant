@@ -6,12 +6,12 @@
 默认参数对齐 A 股现行规则（2023-08-28 起印花税降为 0.05%）：
 - 佣金双边 0.05%，单笔最低 5 元
 - 印花税卖出侧 0.05%（ETF/LOF 按品种豁免）
-- 过户费双边 0.002%（2015-08-01 起沪深统一，ETF/LOF 豁免）
+- 过户费双边 0.001%（2022-04-29 起；2015-08-01 至 2022-04-28 为 0.002%）
 - 滑点 0.02% 双边，可按流动性覆盖
 
 传入 ``trade_date`` 时按历史时间表取费率（印花税/过户费），避免用现行
-费率回测历史区间造成系统性成本偏差；不传时使用 ``COST_DEFAULTS`` 中的
-现行静态费率（过户费 0.002%，与时间表当日口径一致；ETF/LOF 恒为 0）。
+费率回测历史区间造成系统性成本偏差；不传时使用 ``COST_DEFAULTS`` 的静态
+兜底（过户费 0.002%，即 2015-08-01 起的统一费率；ETF/LOF 恒为 0）。
 """
 
 import math
@@ -19,6 +19,7 @@ from datetime import date, datetime
 from typing import Any, Dict, Tuple, Union
 
 from src.utils.dates import as_date
+from src.utils.logger import logger
 
 #: 印花税历史时间表：(生效日, 税率, 征收方向)，按生效日倒序排列。
 #: 2023-08-28 减半至 0.05%（卖方单边）；2008-09-19 起 0.1%（卖方单边）；
@@ -39,10 +40,17 @@ TRANSFER_FEE_SWITCH = date(2015, 8, 1)
 TRANSFER_FEE_RATE_UNIFIED = 0.00002
 TRANSFER_FEE_RATE_SH_LEGACY = 0.0006
 
+#: 过户费下调日：2022-04-29 起沪深京 A 股双向由 0.002% 统一下调 50% 至 0.001%。
+#: 依据：中国结算《关于降低股票交易过户费收费标准的通知》（2022-04-28 发布，
+#: 2022-04-29 起实施）。缺失该分段会让 2022-04-29 之后每边高估 0.1bp。
+TRANSFER_FEE_CUT_DATE = date(2022, 4, 29)
+TRANSFER_FEE_RATE_UNIFIED_2022 = 0.00001
+
 #: 研究口径默认往返成本（ETF 口径，含冲击）：16.5bp。
 #: 2026-11-23 核对后的实际拆法（``SpecCostModel(DEFAULT_COST)``，零参与率）：
 #: ETF = 佣金 2.5bp×2 + 滑点 5.75bp×2 = 16.5bp（免印花税、免过户费）；
-#: A 股 = 上项 + 过户费 0.2bp×2 + 卖出印花税 5bp（2023-08-28 起 0.05%）= 21.9bp。
+#: A 股 = 上项 + 过户费 + 卖出印花税 5bp（2023-08-28 起 0.05%），
+#:       其中过户费 2022-04-29 起 0.1bp/边（往返 21.7bp），此前 0.2bp/边（21.9bp）。
 #: 冲击已含在 5.75bp/边 的滑点里（``impact_coef`` 默认 0），不再叠加。
 #: 旧注释里的「佣金5 + 冲击6.5 + 印花税5」拆法已作废。
 #: 计算顺序（单边）：佣金 → 过户费 → 滑点（已含冲击）→ 卖出印花税；
@@ -63,7 +71,7 @@ COST_DEFAULTS: Dict[str, float] = {
     'commission_rate': 0.0005,       # 佣金费率（双边，按成交额买卖各扣一次）
     'min_commission': 5.0,           # 单笔最低佣金（元）
     'stamp_tax_rate': 0.0005,        # 印花税（仅卖出，2023-08-28 起 0.05%）
-    'transfer_fee_rate': TRANSFER_FEE_RATE_UNIFIED,  # 过户费（双边 0.002%）
+    'transfer_fee_rate': TRANSFER_FEE_RATE_UNIFIED,  # 静态兜底 0.002%；带交易日按时间表（2022-04-29 起 0.001%）
     'slippage': 0.0002,              # 滑点（双边，未分档时的兜底值）
     # 冲击成本系数：impact = impact_coef × sqrt(成交额 / ADV 成交额)。
     # 2026-11-23 起默认 0：核对确认规格层的 slippage（5.75bp/边）本身就是
@@ -104,8 +112,9 @@ def _as_date(value: TradeDate) -> date | None:
     必须覆盖 Polars / Pandas 时间戳：回测主循环的 ``trade_date`` 由列
     ``to_list()`` 得来，若 date 列是 Datetime 会返回第三方时间戳对象。
     早期实现只认内置 date/datetime/str，此时返回 None 会让 ``_stamp_tax_rate``
-    与 ``_transfer_fee_rate`` 静默退回到现行静态费率，历史区间印花税/过户费
-    口径整体失真（2015/2023 两次费率切换全部失效）。
+    与 ``_transfer_fee_rate`` 退回到现行静态费率（现由 ``_note_unparsed_date``
+    计数并告警），否则历史区间印花税/过户费口径整体失真（2015/2022/2023 三次
+    费率切换全部失效）。
     """
     # 统一走 src.utils.dates.as_date：该函数额外覆盖 np.datetime64、NaT、
     # 'YYYYMMDD' 与 pd.Timestamp，避免本模块单独维护一套不完整的解析分支。
@@ -129,6 +138,9 @@ class CostModel:
         self.params = dict(COST_DEFAULTS)
         if overrides:
             self.params.update(overrides)
+        #: 非 None 的 trade_date 解析失败、退回静态费率的次数（可观测降级计数）。
+        self.date_fallback_count = 0
+        self._date_fallback_warned: set[str] = set()
 
     def set_params(self, params: Dict[str, Any]) -> None:
         """
@@ -259,10 +271,9 @@ class CostModel:
 
         if total_mv_yi is None or not (total_mv_yi > 0):
             return STOCK_SLIPPAGE_TIERS_YI[-1][1]
-        for floor, rate in STOCK_SLIPPAGE_TIERS_YI:
-            if total_mv_yi >= floor:
-                return rate
-        return STOCK_SLIPPAGE_TIERS_YI[-1][1]
+        # 末档 floor=0.0 覆盖 total_mv_yi>0 的全部取值，分档必命中，无需兜底
+        return next(rate for floor, rate in STOCK_SLIPPAGE_TIERS_YI
+                    if total_mv_yi >= floor)
 
     def impact_rate(self, participation: float | None) -> float:
         """冲击成本费率：``impact_coef × sqrt(参与率)``，默认系数 0 时恒为 0。
@@ -301,6 +312,19 @@ class CostModel:
     # 历史费率解析
     # ------------------------------------------------------------------
 
+    def _note_unparsed_date(self, trade_date: TradeDate, method: str) -> None:
+        """记录一次日期解析失败并按静态费率兜底（``None`` 属「未提供」不在此列）。
+
+        ``trade_date`` 非空却解析不出日期（如 ``'not-a-date'``、``pd.NaT``）时，
+        历史费率时间表整体失效，只能退回静态参数；该降级必须可观测：每次累加
+        ``date_fallback_count``，同一取值方法只告警一次，避免逐笔刷屏。
+        """
+        self.date_fallback_count += 1
+        if method not in self._date_fallback_warned:
+            self._date_fallback_warned.add(method)
+            logger.warning('trade_date 无法解析，按静态费率兜底: trade_date={!r} ({})',
+                           trade_date, method)
+
     def _stamp_tax_rate(self, trade_date: TradeDate, side: str,
                         ts_code: str = '') -> float:
         """按交易日、方向与品种取印花税率；ETF/LOF 买卖均豁免。"""
@@ -308,6 +332,8 @@ class CostModel:
             return 0.0
         day = _as_date(trade_date)
         if day is None:
+            if trade_date is not None:
+                self._note_unparsed_date(trade_date, '_stamp_tax_rate')
             return self.params['stamp_tax_rate'] if side == 'sell' else 0.0
         for effective, rate, direction in STAMP_TAX_SCHEDULE:
             if day >= effective:
@@ -322,12 +348,19 @@ class CostModel:
         ETF/LOF 的登记结算由基金自身承担，投资者买卖场内基金不缴过户费；
         此前 2015-08-01 后对所有代码统一返回 0.002%，把基金也计了 0.2bp，
         对一个 20 年、248 次调仓的 ETF 轮动策略累计约 0.24pp。
+
+        交易日分三段：2022-04-29 起 0.001%、2015-08-01 起 0.002%、
+        此前仅沪市按 0.06%（深市为 0）。
         """
         if self._is_fund(ts_code):
             return 0.0
         day = _as_date(trade_date)
         if day is None:
+            if trade_date is not None:
+                self._note_unparsed_date(trade_date, '_transfer_fee_rate')
             return self.params['transfer_fee_rate']
+        if day >= TRANSFER_FEE_CUT_DATE:
+            return TRANSFER_FEE_RATE_UNIFIED_2022
         if day >= TRANSFER_FEE_SWITCH:
             return TRANSFER_FEE_RATE_UNIFIED
         return TRANSFER_FEE_RATE_SH_LEGACY if self._is_shanghai(ts_code) else 0.0

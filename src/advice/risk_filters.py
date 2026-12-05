@@ -21,6 +21,7 @@ from typing import Any, Sequence
 
 from src.advice.config import RiskFilterConfig
 from src.advice.universe import StockMeta
+from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.data import st_history
 from src.data.events import STATUS_COOLING, STATUS_UNKNOWN, EventStore
 from src.data.industry import load_snapshot as load_industry_snapshot
@@ -37,9 +38,6 @@ from src.data.risk_flags import (
 INDUSTRY_UNKNOWN = 'unknown'
 INDUSTRY_SOURCE_L2 = 'industry_l2'
 INDUSTRY_SOURCE_MISSING = 'missing'
-
-ST_UNKNOWN_POLICY_KEEP = 'keep'
-ST_UNKNOWN_POLICY_DROP = 'drop'
 
 
 @dataclass

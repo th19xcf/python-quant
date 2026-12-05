@@ -85,6 +85,7 @@ from src.backtest.engine.input_contract import (
 )
 from src.backtest.engine.limit_table_rules import LimitTableRules
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
+from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.risk import (
     DEFAULT_RISK_LIMITS,
     MaxAdvParticipation,
@@ -309,6 +310,10 @@ class AccountBook:
             equity = float(sum(self.cash.values()))
         self.positions: Dict[str, int] = dict.fromkeys(self.codes, 0)
         self.last_prices: Dict[str, float] = {}
+        #: G12/B7：当日买入股数登记（code → (trade_date, shares)），供 T+1 卖出守卫
+        #: 使用。送转/配股经 ``apply_corporate_action`` 直接增持，不登记在此，
+        #: 因此除权日新增股份仍可当日卖出（见 G13 的口径说明）。
+        self._same_day_buys: Dict[str, Tuple[Any, int]] = {}
         self._equity: float = equity
         # 回撤增量跟踪：snapshot 时只消费新增 bar，避免每笔订单重扫整条曲线
         self._drawdown = DrawdownTracker()
@@ -404,6 +409,13 @@ class AccountBook:
         # 成交价与盯市价之差（滑点/折价）即时体现，成本按笔扣除
         self._equity += shares * (baseline - price) - cost
         self.positions[code] = self.position(code) + shares
+        if trade_date is not None:
+            # G12/B7：登记当日买入股数，供 sell() 的 T+1 守卫拒绝当日回转交易
+            previous = self._same_day_buys.get(code)
+            if previous is not None and previous[0] == trade_date:
+                self._same_day_buys[code] = (trade_date, previous[1] + int(shares))
+            else:
+                self._same_day_buys[code] = (trade_date, int(shares))
         if self.track_lots:
             self.lots.setdefault(code, deque()).append([trade_date, int(shares)])
         self._sync_risk_position(code)
@@ -414,6 +426,8 @@ class AccountBook:
 
         A25 同时支持部分卖出（A12）：按股数递减持仓，而不是一律清零。
         启用批次跟踪时按**先进先出**消耗买入批次，与红利税持股期限口径一致。
+        传入 ``trade_date`` 时执行 T+1 守卫：当日买入的股数不可当日卖出
+        （G12/B7，把原先只靠「信号 T 收盘 → T+1 开盘」结构保证的不变量显式化）。
         """
         position = self.position(code)
         if shares <= 0:
@@ -422,6 +436,15 @@ class AccountBook:
             raise ValueError(
                 f"{code} 卖出股数 {shares} 超过当前持仓 {position}"
             )
+        if trade_date is not None:
+            bought_today = self._same_day_buys.get(code)
+            if bought_today is not None and bought_today[0] == trade_date:
+                sellable = position - bought_today[1]
+                if shares > sellable:
+                    raise ValueError(
+                        f"{code} 违反 T+1：{trade_date} 买入 {bought_today[1]} 股"
+                        f"当日不可卖出，可卖 {max(0, sellable)} 股，实际卖出 {shares}"
+                    )
         baseline = self.last_prices.get(code)
         if baseline is None:
             baseline = price
@@ -821,7 +844,8 @@ class EventBacktestRunner:
                  on_missing_risk: str = 'adv_gate',
                  input_contract: FrameContract = BAR_CONTRACT,
                  price_basis: str = 'auto',
-                 blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS):
+                 blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
+                 limit_table: bool = False):
         """
         Args:
             risk_engine: 风控规则集。None 时按 ``on_missing_risk`` 处置：
@@ -832,6 +856,8 @@ class EventBacktestRunner:
             price_basis: 'auto' / 'adjusted' / 'raw'，见 ``input_contract``。
             blocked_sell_ttl_days: 跌停/停牌卖不出时保留卖单 intent 的最大
                 重试天数（3b），0 退回「当日作废」旧语义。
+            limit_table: 是否改读 ``meta/limit/daily`` 新表（生产 pipeline
+                由引擎层传入；默认 False 保持裸引擎 A 侧自算、不读盘）。
         """
         if blocked_sell_ttl_days < 0:
             raise ValueError(
@@ -842,7 +868,7 @@ class EventBacktestRunner:
         self.on_missing_risk = on_missing_risk
         # 裸引擎默认 A 侧自算（合成数据/单测不读盘）；生产 pipeline 显式
         # 打开后由 LimitTableRules 取 meta/limit/daily，并保留缺失行回退。
-        self.limit_table = False
+        self.limit_table = bool(limit_table)
         self.input_contract = input_contract
         self.price_basis = price_basis
         self.blocked_sell_ttl_days = blocked_sell_ttl_days
@@ -889,7 +915,10 @@ class EventBacktestRunner:
         st_status 为 (标的名 → ST 三态) 映射：True=ST、False=明确非 ST、
         未出现在映射中=状态未知。未知标的涨跌停按板块默认幅度判定（与
         False 相同），只把结果的 st_unknown 置 True、fill_confidence 降为
-        low，并逐条记入 st_unknown_bars。场内基金（ETF / LOF / 分级）没有
+        low，并逐条记入 st_unknown_bars——即回测侧策略为
+        ``st_unknown_policy='keep'``（结果同名键可查）。选股/推荐侧默认
+        ``'drop'``（fail-closed），两条路径口径不同源，引用结论须区分。
+        场内基金（ETF / LOF / 分级）没有
         ST 概念，不受此影响：显式按非 ST 处理，不置 st_unknown、不降级
         fill_confidence，涨跌停按基金自身规则（10% / 科创板·创业板 ETF 20%）。
 
@@ -1303,10 +1332,13 @@ class EventBacktestRunner:
         st_unknown = bool(unknown_st_codes)
         if st_unknown:
             logger.warning(
-                "ST 状态未知的标的 {} 只（如 {}），涨跌停按板块默认幅度判定，"
-                "结果标记 st_unknown=True、fill_confidence=low；"
-                "接入 ST 时间维表后传入区间列表即可缩小未知范围。",
+                "ST 状态未知的标的 {} 只（如 {}），回测按 st_unknown_policy=%s "
+                "（板块默认幅度判定）继续撮合，结果标记 st_unknown=True、"
+                "fill_confidence=low；选股/推荐路径默认 %s（fail-closed 剔除），"
+                "两者口径不同源，引用结论时须区分。接入 ST 时间维表后传入"
+                "区间列表即可缩小未知范围。",
                 len(unknown_st_codes), unknown_st_codes[:5],
+                ST_UNKNOWN_POLICY_KEEP, ST_UNKNOWN_POLICY_DROP,
             )
         return st_status, st_unknown
 
@@ -1571,6 +1603,11 @@ class EventBacktestRunner:
 
         positions 与 codes 按下标对齐，由 _build_date_index 预先生成；
         判定与撮合侧同源（ExecutionRules._is_suspended）。
+
+        G14：判定依赖 volume 字段质量，策略是 fail-closed（宁可当日不成交，
+        也不凭空成交）。volume 整列为空或补 0 时会把正常交易日误判为停牌，
+        该风险由上游数据质量层（K 线校验/停牌行保留）负责，本内核不做二次
+        推断；需要精确停牌日时以 ``meta/limit/daily`` 的 ``suspended`` 列为准。
         """
         suspended: Set[str] = set()
         for code, pos in zip(codes, positions, strict=True):
@@ -1671,8 +1708,16 @@ class EventBacktestRunner:
             })
         ctx.pending[code] = intent
         ctx.pending_age[code] = 0
-        # 新信号覆盖旧挂单时，旧挂单的「跌停卖不出」重试计数不应继承
-        EventBacktestRunner._clear_block_tracking(ctx, code)
+        # G11：状态型 sell 信号每天都会重复出现，若每根 bar 都清空受阻计数，
+        # ``blocked_sell_ttl_days`` 永远不会触发。只有「新意图与受阻挂单不同」
+        # 时才重置计数；同一笔卖单被次日信号原样重复确认时保留重试天数。
+        same_blocked_sell = (
+            intent.action == 'sell'
+            and code in ctx.blocked_days
+            and old is not None and old == intent
+        )
+        if not same_blocked_sell:
+            EventBacktestRunner._clear_block_tracking(ctx, code)
         EventBacktestRunner._schedule_pending_expiry(ctx, code, day_index)
 
     @staticmethod
@@ -2062,6 +2107,9 @@ class EventBacktestRunner:
             # ST 状态是否未知：True 表示本次回测按板块默认幅度判定涨跌停，
             # 逐笔 fill_confidence 也相应为 low，调用方应据此解读成交假设
             'st_unknown': st_unknown,
+            # G8：回测的 ST 未知策略固定为 keep（与选股侧默认 drop 不同源），
+            # 显式写入结果，避免消费方把两条路径的宽严口径混用
+            'st_unknown_policy': ST_UNKNOWN_POLICY_KEEP,
             # A14：逐条 (标的, 日期) 审计记录，替代单一全局 bool 的信息丢失
             'st_unknown_bars': [
                 {OUT_TS_CODE: code, OUT_DATE: day} for code, day in st_unknown_bars
@@ -2087,6 +2135,11 @@ class EventBacktestRunner:
                 if ctx.dividend_tax_policy is not None
                 else {'mode': 'flat', 'flat_rate': ctx.dividend_tax_rate}),
         }
+        if isinstance(ctx.rules, LimitTableRules):
+            # D4：涨跌停表/自算回退与命中拦截计数随结果导出，使「本次回测实际
+            # 用的是表还是 A 侧自算、回退多少」可从产物直接读出，不再只存在于
+            # 进程内的类级可变字典。非表路径不新增键，结果键集合保持逐位一致。
+            result['limit_table_stats'] = ctx.rules.stats_snapshot()
         if ctx.book.pooled_cash:
             # 池模式同日资金预分配的缩量统计。这两个键只在池模式下出现：
             # 非池默认路径的结果键集合必须与改动前逐位一致（序列化 SHA 相等）。

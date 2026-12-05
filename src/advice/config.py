@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from src.backtest.costs.cost_model import COST_DEFAULTS
+from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.quant.learning.config import MIN_HISTORY_ROWS
 from src.risk.tradability import TradabilityConfig
 
@@ -123,7 +124,7 @@ class RiskFilterConfig:
     """
 
     st_enabled: bool = True
-    st_unknown_policy: str = 'drop'  # 'keep' | 'drop'；默认 fail-closed
+    st_unknown_policy: str = ST_UNKNOWN_POLICY_DROP  # 默认 fail-closed
     industry_enabled: bool = True
     event_enabled: bool = True
     event_unknown_policy: str = 'keep'  # 'keep' | 'drop'
@@ -140,7 +141,7 @@ class RiskFilterConfig:
     def validate(self) -> None:
         for name, value in (('st_unknown_policy', self.st_unknown_policy),
                             ('event_unknown_policy', self.event_unknown_policy)):
-            if value not in ('keep', 'drop'):
+            if value not in (ST_UNKNOWN_POLICY_KEEP, ST_UNKNOWN_POLICY_DROP):
                 raise ValueError(f"{name} 只能是 'keep' 或 'drop'，实际 {value!r}")
         for event_type, days in self.event_cooldown:
             if days < 0:

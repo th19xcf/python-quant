@@ -4,8 +4,8 @@
 主窗口整体布局 Mixin：UI 初始化编排、左右分割布局、行情页、财务页与状态栏。
 """
 
-from typing import Any, cast
 import contextlib
+from typing import Any, cast
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup

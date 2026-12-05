@@ -267,11 +267,7 @@ def _near_board_boundary(code: str, day: date) -> bool:
         return True
     if prefix in ('688', '689') and abs((day - date(2019, 7, 22)).days) <= 10:
         return True
-    if (code.endswith('.BJ') or prefix == '920'
-            or code[:1] in ('8', '4')) \
-            and abs((day - date(2021, 11, 15)).days) <= 10:
-        return True
-    return False
+    return bool((code.endswith('.BJ') or prefix == '920' or code[:1] in ('8', '4')) and abs((day - date(2021, 11, 15)).days) <= 10)
 
 
 def _close_whitelists(base: Path) -> dict[str, Any]:
@@ -283,7 +279,7 @@ def _close_whitelists(base: Path) -> dict[str, Any]:
                 for row in susp.filter(pl.col('is_suspended')).iter_rows(named=True)}
     div = pl.read_parquet(base / 'factors' / 'stock_dividend.parquet',
                           columns=['ts_code', 'ex_date']).drop_nulls()
-    div_set = set(zip(div['ts_code'].to_list(), div['ex_date'].to_list()))
+    div_set = set(zip(div['ts_code'].to_list(), div['ex_date'].to_list(), strict=False))
     sti = pl.read_parquet(base / 'meta' / 'st' / 'st_intervals.parquet',
                           columns=['ts_code', 'start_date', 'end_date'])
     st_switch: set[tuple[str, date]] = set()
@@ -307,7 +303,7 @@ def _close_whitelists(base: Path) -> dict[str, Any]:
             'delist': delist, 'g': g_intervals}
 
 
-def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[
+def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[  # noqa: C901 - 边界扫描分支，拆分需单独成单
         int, pl.DataFrame, pl.DataFrame, dict[str, int]]:
     """扫描收盘价越界，并按白名单归因。"""
     from datetime import timedelta  # noqa: PLC0415

@@ -13,7 +13,7 @@
 （如 WR 正负号、OBV cumsum 方法名、to_float32 精度丢失等）。
 """
 
-from typing import Any, Dict, List, Callable
+from typing import Any, Callable, Dict, List
 
 import polars as pl
 from loguru import logger

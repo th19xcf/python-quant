@@ -18,7 +18,6 @@
 """
 from __future__ import annotations
 
-from typing import Any
 import json
 import os
 import shutil
@@ -34,6 +33,7 @@ from datetime import date, datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from loguru import logger

@@ -5,6 +5,7 @@
 """
 
 from typing import Any
+
 import pyqtgraph as pg
 
 from src.utils.logger import logger

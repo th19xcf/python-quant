@@ -21,9 +21,25 @@
   EXPMA / TRMA / TRIX / DMA / BBI / ADX 等
 """
 
+import functools
+from typing import Any, Callable
+
 import numpy as np
 import polars as pl
-from numba import njit
+
+try:
+    from numba import njit
+except ImportError:  # pragma: no cover - 仅在可选加速依赖缺失时走兜底
+    def njit(*_args: Any, **_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        """numba 缺失时的兜底装饰器：模块可导入，只有真正计算 SAR 才报清晰错误。"""
+        def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+            @functools.wraps(func)
+            def _wrapper(*args: Any, **kwargs: Any) -> Any:
+                raise ImportError(
+                    '计算 SAR 指标需要可选依赖 numba，请先安装：pip install numba'
+                ) from None
+            return _wrapper
+        return _decorator
 
 from ..common_calculations import add_default_columns, calculate_moving_average
 from ..utils import to_float32

@@ -35,6 +35,18 @@ class _IndexSignalStrategy(BaseStrategy):
         return self.signals.get(index, 'hold')
 
 
+class _DailySellStrategy(BaseStrategy):
+    """索引 0 买入，此后每根 bar 都重复发 sell（状态型信号）。"""
+
+    def __init__(self):
+        super().__init__(name='每日卖出信号策略')
+
+    def generate_signal(self, data, index):
+        if index == 0:
+            return 'buy'
+        return 'sell' if index >= 1 else 'hold'
+
+
 def _stress_df(opens, closes, volumes=None):
     """构造无复权列的行情表：high/low 取开收盘的包络。"""
     days = len(closes)
@@ -104,6 +116,31 @@ def test_limit_down_retention_exhausts_ttl_then_expires():
     assert expired[0]['blocked_days'] == 3
     assert expired[0]['date'] == dates[5]
     assert result['expired_reason_counts'] == {'limit_locked_ttl': 1}
+
+
+def test_daily_repeated_sell_signal_still_exhausts_ttl():
+    """G11：状态型信号每天重复 sell 时，不得重置受阻天数。
+
+    修复前每根 bar 的新 sell 信号都会 ``_clear_block_tracking``，连续跌停
+    永远不触发 TTL；修复后重复确认同一笔受阻卖单应累计 ``blocked_days``。
+    """
+    data = _stress_df(
+        opens=[100.0, 100.0, 90.0, 81.0, 72.9, 65.61, 59.05],
+        closes=[100.0, 100.0, 90.0, 81.0, 72.9, 65.61, 59.05],
+    )
+    dates = data['date'].to_list()
+
+    engine = BacktestEngine(data)
+    engine.blocked_sell_ttl_days = 2
+    engine.set_strategy(_DailySellStrategy())
+    result = engine.run_backtest(initial_capital=1_000_000.0, ts_code='600000.SH')
+
+    assert [t['signal'] for t in result['trades']] == ['buy']
+    expired = result['expired_orders']
+    assert len(expired) == 1
+    assert expired[0]['reason'] == 'limit_locked_ttl'
+    assert expired[0]['blocked_days'] == 3
+    assert expired[0]['date'] == dates[4]
 
 
 def test_long_suspension_expires_orders_then_resumes_trading():

@@ -59,7 +59,6 @@
 
 from __future__ import annotations
 
-from typing import cast
 import argparse
 import json
 import sys
@@ -67,6 +66,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
 import polars as pl
 
@@ -795,7 +795,7 @@ def code_gaps(store_root: Path | str, quotes_end_date: date | None,
         except (OSError, ValueError):
             unserved = {}
     codes: set[str] = set()
-    for code, raw in zip(frame['ts_code'].to_list(), frame['end'].to_list()):
+    for code, raw in zip(frame['ts_code'].to_list(), frame['end'].to_list(), strict=False):
         end = raw if isinstance(raw, date) else None
         if end is None or end >= quotes_end_date:
             continue

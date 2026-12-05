@@ -4,8 +4,8 @@
 主窗口 K 线主图 Mixin：蜡烛图、极值标注、坐标轴与标题。
 """
 
-from typing import Any
 import contextlib
+from typing import Any
 
 import numpy as np
 import pyqtgraph as pg

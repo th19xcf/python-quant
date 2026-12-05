@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 
 from loguru import logger
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,10 @@ def _validate_port_value(value: int) -> int:
     if value < 1 or value > 65535:
         raise ValueError('端口号必须在1-65535之间')
     return value
+
+
+#: 已告警过的明文远程连接（host, port），避免同一进程内重复刷日志。
+_PLAINTEXT_WARNED: set[tuple[str, int]] = set()
 
 
 class DatabaseSettings(BaseSettings):
@@ -81,6 +85,20 @@ class DatabaseSettings(BaseSettings):
         if v < 1:
             raise ValueError('获取连接等待时长必须大于0秒')
         return v
+
+    @model_validator(mode='after')
+    def warn_plaintext_remote(self) -> 'DatabaseSettings':
+        """非本机地址带密码但未配置 CA 时告警：凭据将以明文传输。"""
+        local_hosts = {'localhost', '127.0.0.1', '::1'}
+        if self.password and not self.ssl_ca and self.host not in local_hosts:
+            key = (self.host, self.port)
+            if key not in _PLAINTEXT_WARNED:
+                _PLAINTEXT_WARNED.add(key)
+                logger.warning(
+                    '数据库连接未启用 TLS（DATABASE__SSL_CA 为空），'
+                    f'到 {self.host}:{self.port} 的凭据将明文传输；接非本机库请配置 CA'
+                )
+        return self
 
 
 class DataSettings(BaseSettings):

@@ -27,11 +27,13 @@ from src.backtest.costs.cost_model import COST_DEFAULTS, CostModel
 from src.backtest.engine.backtest_engine import BacktestEngine
 from src.backtest.strategies.ma_strategy import MAStrategy
 
-#: 改动前实测值（精确相等断言，禁止改成 approx）
+#: 零冲击基线（精确相等断言，禁止改成 approx）。
+#: 2026-12-05 补过户费 2022-04-29（0.002%→0.001%）后按现行时间表复算：
+#: 2024 日期的个股用例各减 0.1 元（10,000 元成交额 × 0.001%），ETF 与 2015 用例不变。
 BASELINE: dict[str, float] = {
-    'stock_plain_buy': 35.2,
-    'stock_largecap_buy': 20.2,
-    'stock_smallcap_sell': 40.2,
+    'stock_plain_buy': 35.1,
+    'stock_largecap_buy': 20.1,
+    'stock_smallcap_sell': 40.1,
     'etf_deep_buy': 40.0,
     'legacy_2015_sell': 51.0,
 }
@@ -167,11 +169,12 @@ def test_coef_positive_without_adv_amount_returns_zero_and_no_nan():
 #: 在任一成交 bar 上都等于该常数，测试因此可以独立推出参与率分母。
 ADV_AMOUNT = 1.0e12
 
-#: 显式零系数下该合成面板的旧基线（与接线前逐位相同，精确 == 断言）。
+#: 显式零系数下该合成面板的基线（精确 == 断言）。2026-12-05 按过户费
+#: 2022-04-29 分段后的时间表复算（面板日期 2023 年，过户费 0.001%）。
 ZERO_IMPACT_BASELINE = {
     'n_trades': 3,
-    'total_cost': 11114.93727729347,
-    'total_return': -8.829667528597348,
+    'total_cost': 11086.05829726448,
+    'total_return': -8.826779630594444,
 }
 
 

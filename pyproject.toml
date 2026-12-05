@@ -11,13 +11,16 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-# 下限只做声明（3.12），当前环境仍是 3.14；实际切换需重新 lock 并重建环境
+# 支持矩阵：3.12 / 3.13 / 3.14 / 3.15（上限不含 3.16）。当前开发环境 3.14，
+# CI 以 3.13 校验下限兼容性；切换/升级解释器需重新 lock 并重建环境。
 python = ">=3.12,<3.16"
 # 数据处理
 pandas = "==3.1.0"
 polars = "==2.1.0"
 numpy = "==2.5.4"
 # 数据获取
+# 可选数据源：src/data/financials/collector.py 惰性导入，缺失只影响财务/估值采集，
+# 并在真正取数时抛出带安装提示的 ImportError，不再阻断推荐链路导入
 akshare = "==1.20.21"
 # 申万行业/ST 名称等自建采集器的顶层 HTTP 依赖，不能只靠 akshare 传递带入
 requests = "^2.34.2"
@@ -27,6 +30,8 @@ py-mini-racer = "==0.6.0"
 # Tushare：ST 名称史、指数月度权重等采集器直接 import，此前仅在虚拟环境里手工装过、未声明
 tushare = "^1.4.29"
 # 技术分析
+# 可选加速：src/tech_analysis/indicators/trend.py 惰性导入，缺失时仅 SAR 计算
+# 抛出带安装提示的 ImportError，其余指标与模块导入不受影响
 numba = "==0.68.1"
 # 图表：plotly 生成 HTML 报告，不是桌面 GUI，保留在主依赖
 plotly = "==7.1.0"
@@ -190,6 +195,7 @@ select = [
     "PLR09",  # pylint：复杂度（函数参数过多、行数过多）
     "C901",   # mccabe：圈复杂度
     "T201",   # flake8-print：禁止 print()，统一用 logger
+    "D",      # pydocstyle：docstring 规则（分阶段接入，见下方 ignore 说明）
 ]
 # 行宽 88 是 black 默认，项目代码历史包袱略宽；启用但不阻塞
 ignore = [
@@ -231,7 +237,18 @@ ignore = [
     "B024",       # ABC 类无 abstract method：DataSourceBase/PluginBase 提供公共接口但不强制抽象
     "B027",       # ABC 里的空方法无 abstract：同上，on_config_changed 提供默认空实现
     # UP038 已被 ruff 移除，无需 ignore
+    # === pydocstyle 分阶段（阶段一：先接入通道，暂缓高噪声子集）===
+    # 缺失 docstring（D1xx）与格式/标点（D2xx/D4xx）存量约 1.2 万条，
+    # 逐文件补齐后从这里删除对应规则即可形成棘轮；新代码应由评审保证。
+    "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107",
+    "D200", "D202", "D204", "D205", "D209",
+    "D212", "D213", "D301", "D400", "D401", "D402", "D403", "D413", "D415", "D417",
 ]
+
+[tool.ruff.lint.pydocstyle]
+# Google 风格：多行摘要从首行开始（与项目既有 docstring 一致），
+# 避免 D203/D211、D212/D213 互斥规则互相告警。
+convention = "google"
 
 [tool.ruff.lint.mccabe]
 # 圈复杂度门限：>15 即视为待拆分函数；现存遗留处以逐函数 noqa: C901 标注，
@@ -258,6 +275,7 @@ max-complexity = 15
 # 命令行入口的 __main__ 块：结果直接打到 stdout 供人读，与 tools/ 同口径
 "src/data/margin_quality.py" = ["T201"]
 "src/data/raw_write_scan.py" = ["T201"]
+"src/data/quality/source_recovery.py" = ["T201"]
 # 工作台测试只请求本机 127.0.0.1 的随机端口，不存在 file:/自定义 scheme 输入
 "tests/test_workbench_shell.py" = ["S310"]
 
@@ -290,14 +308,12 @@ source = ["src"]
 branch = true
 
 [tool.coverage.report]
-# 棘轮：2026-11-21 全量实测 71.04%（43526/61268，`pytest --cov=src`），
-# 门禁取实测向下取整，不留倒退额度；只允许上调，每轮补齐测试后同步抬高。
-# 2026-11-22 按 README「全量覆盖率」同一命令复测：43207/61253 = 70.54%，
-# 低于 71 约 0.46pp（缺口约 283 条语句）。按「只许上调、不许下调」规则，
-# 本值保持 71 不下调，缺口以补测试方式恢复，不得靠排除文件或空断言抬数字。
-# 2026-11-23 口径切换：[tool.coverage.run] 开启 branch = true 后，百分比 = (覆盖语句 + 覆盖分支)
-# / (语句 + 分支)，同一套测试从行口径 70.95%（44307/62444）变为 68.0%（含 11230/19262 分支）。
-# 这是度量口径变化而非测试倒退，按新口径实测向下取整重设基线 68；此后仍只许上调。
+# 棘轮：fail_under 取 `--cov=src --cov-branch` 全量实测值的向下取整，只许上调。
+# 历史记录（口径不同，不可直接比较）：
+#   2026-11-21 行口径 71.04%（43526/61268）；2026-11-22 行口径 70.54%（43207/61253）。
+#   2026-11-23 起 [tool.coverage.run] 开启 branch = true，百分比 = (覆盖语句 + 覆盖分支)
+#   / (语句 + 分支)：同一套测试为 68.0%（含 11230/19262 分支），故当前 fail_under = 68。
+# 这是度量口径变化而非测试倒退；缺口只能靠补测试恢复，不得靠排除文件或空断言抬数字。
 # 模块门槛（tools/check_module_coverage.py）仍按行口径计算，不受本次切换影响。
 fail_under = 68
 show_missing = true

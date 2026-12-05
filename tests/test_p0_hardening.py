@@ -169,7 +169,7 @@ def test_cost_model_date_parsing_handles_third_party_timestamps():
     assert model._transfer_fee_rate(stamp, '600000.SH') == 0.0006
     assert model._transfer_fee_rate(stamp, '000001.SZ') == 0.0
     assert model._stamp_tax_rate(datetime(2024, 1, 2), 'sell', '600000.SH') == 0.0005
-    assert model._transfer_fee_rate(datetime(2024, 1, 2), '600000.SH') == 0.00002
+    assert model._transfer_fee_rate(datetime(2024, 1, 2), '600000.SH') == 0.00001
     # ETF/LOF 免过户费：2015 前后、有无日期、沪深两市都必须为 0
     assert model._transfer_fee_rate(stamp, '510300.SH') == 0.0
     assert model._transfer_fee_rate(stamp, '159915.SZ') == 0.0
@@ -635,6 +635,23 @@ def test_st_interval_bisect_matches_linear_reference():
     ]}
     prepared2, _ = EventBacktestRunner._prepare_st_intervals(overlapping)
     assert '000001.SZ' not in prepared2  # 重叠 → 主循环回退线性语义
+
+
+def test_select_check_prices_prefers_raw_and_exchange_pre_close():
+    """B1：涨跌停判定优先原始价；前收按「交易所 pre_close → 原始前收 → 主列」取。
+
+    交易所规则定义在原始价上，hfq 主列只用于收益与盯市；前收必须优先用
+    已按除权除息调整的 ``pre_close``，避免除权日跳空被误判为涨跌停。
+    """
+    select = EventBacktestRunner._select_check_prices
+    # 全量入参：raw 开/收优先，pre_close 优先于上一根 raw 收盘
+    assert select(10.5, 9.8, 10.4, 11.0, 10.0, 10.9, 10.2) == (11.0, 10.2, 10.9)
+    # pre_close 缺失 / 非正 → 回退上一根原始收盘
+    assert select(10.5, 9.8, 10.4, 11.0, 10.0, 10.9, None) == (11.0, 10.0, 10.9)
+    assert select(10.5, 9.8, 10.4, 11.0, 10.0, 10.9, 0.0) == (11.0, 10.0, 10.9)
+    # 无原始价（原始价输入，如 TDX 本地库）→ 用主列
+    assert select(10.5, 9.8, 10.4, None, None, None, 9.9) == (10.5, 9.9, 10.4)
+    assert select(10.5, 9.8, 10.4, None, None, None, None) == (10.5, 9.8, 10.4)
 
 
 def test_shared_fetcher_close_releases_and_is_idempotent(monkeypatch):

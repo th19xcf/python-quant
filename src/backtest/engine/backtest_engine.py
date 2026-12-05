@@ -123,6 +123,7 @@ class BacktestEngine(BaseBacktestEngine):
             input_contract=self.input_contract,
             price_basis=self.price_basis,
             blocked_sell_ttl_days=self.blocked_sell_ttl_days,
+            limit_table=self.limit_table,
         )
         result = runner.run(
             universe={code: self.pl_df},

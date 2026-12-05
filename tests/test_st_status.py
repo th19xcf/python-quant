@@ -128,6 +128,20 @@ def test_etf_backtest_has_no_st_unknown_and_high_confidence():
     assert all(t['fill_confidence'] == 'high' for t in result['trades'])
 
 
+def test_st_unknown_policy_is_explicit_across_backtest_and_advice():
+    """G8/G9：回测 keep（标记不剔除）与选股 drop（fail-closed）必须显式可查。"""
+    from src.advice.config import RiskFilterConfig
+    from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
+
+    df = _make_df([10.0, 10.2, 10.4])
+    engine = BacktestEngine(df)
+    engine.set_strategy(_IndexSignalStrategy({}))
+    result = engine.run_backtest(ts_code='600000.SH')
+    assert result['st_unknown_policy'] == ST_UNKNOWN_POLICY_KEEP
+    assert result['st_unknown'] is True
+    assert RiskFilterConfig().st_unknown_policy == ST_UNKNOWN_POLICY_DROP
+
+
 def test_normalize_ts_code_variants():
     assert normalize_ts_code('600000') == '600000.SH'
     assert normalize_ts_code('000001') == '000001.SZ'

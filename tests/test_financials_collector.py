@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import json
 from datetime import date
+from types import SimpleNamespace
 
 import pandas as pd
 import polars as pl
@@ -280,7 +281,9 @@ def _patch_value_em(monkeypatch: pytest.MonkeyPatch, dates: list[date],
         calls.append(symbol)
         return _fake_value_frame(dates)
 
-    monkeypatch.setattr(collector.ak, 'stock_value_em', fake)
+    monkeypatch.setattr(
+        collector, '_akshare',
+        lambda: SimpleNamespace(stock_value_em=fake))
 
 
 def _seed_valuation_table(root, rows: list[tuple[str, date]]) -> None:
@@ -301,7 +304,9 @@ def test_fetch_valuation_frame_passes_plain_symbol_only(
         seen.append(symbol)
         return _fake_value_frame([date(2026, 11, 13)])
 
-    monkeypatch.setattr(collector.ak, 'stock_value_em', fake)
+    monkeypatch.setattr(
+        collector, '_akshare',
+        lambda: SimpleNamespace(stock_value_em=fake))
     frame = collector.fetch_valuation_frame('600519.SH')
 
     assert seen == ['600519']

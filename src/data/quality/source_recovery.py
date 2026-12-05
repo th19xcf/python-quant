@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -371,19 +372,53 @@ def scan(store_root: Path | str, *, unserved_probe: Callable[[str, str, str], Pr
     return outcomes, state
 
 
+def _entrypoint_argv(entrypoint: str) -> list[list[str]]:
+    """把登记入口拆成无 shell 的参数列表。
+
+    入口格式固定为 ``python tools/xxx.py ...``，多条用 ``&&`` 连接。只允许调用
+    仓库内 ``tools/`` 下的 Python 脚本；其他可执行文件或含 ``..`` 的路径直接拒绝，
+    不把登记字符串交给 shell 解释。
+    """
+    segments: list[list[str]] = []
+    for raw in entrypoint.split('&&'):
+        argv = shlex.split(raw.strip())
+        if not argv:
+            continue
+        if argv[0] not in {'python', 'python.exe'}:
+            raise ValueError(f'重建入口只允许 python 调用，实际为 {argv[0]!r}')
+        if len(argv) < 2:
+            raise ValueError('重建入口缺少脚本路径')
+        script = Path(argv[1])
+        if not argv[1].startswith('tools/') or script.suffix != '.py':
+            raise ValueError(f'重建入口只允许 tools/*.py，实际为 {argv[1]!r}')
+        if '..' in script.parts:
+            raise ValueError(f'重建入口路径不允许包含 ..：{argv[1]!r}')
+        segments.append([sys.executable, *argv[1:]])
+    return segments
+
+
 def _rebuild(key: str) -> str:
     """按登记入口重建一次；返回结果摘要（失败只告警）。"""
     entry = CADENCE.get(key)
     if entry is None:
         return f'{key} 无登记入口'
-    command = entry.entrypoint.replace('python ', f'"{sys.executable}" ', 1)
     try:
-        proc = subprocess.run(command, shell=True, capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', timeout=1800)
-    except Exception as exc:  # noqa: BLE001
-        return f'{key} 重建异常: {type(exc).__name__}: {exc}'
-    tail = (proc.stdout or proc.stderr or '').strip().splitlines()
-    return f'{key} 重建 rc={proc.returncode}: {tail[-1] if tail else "无输出"}'
+        segments = _entrypoint_argv(entry.entrypoint)
+    except ValueError as exc:
+        return f'{key} 入口非法: {exc}'
+    if not segments:
+        return f'{key} 无登记入口'
+    tail: list[str] = []
+    for argv in segments:
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True,
+                                  encoding='utf-8', errors='replace', timeout=1800)
+        except Exception as exc:  # noqa: BLE001
+            return f'{key} 重建异常: {type(exc).__name__}: {exc}'
+        tail = (proc.stdout or proc.stderr or '').strip().splitlines()
+        if proc.returncode != 0:
+            return f'{key} 重建 rc={proc.returncode}: {tail[-1] if tail else "无输出"}'
+    return f'{key} 重建完成: {tail[-1] if tail else "无输出"}'
 
 
 def apply_revocations(store_root: Path | str, state: dict[str, dict[str, Any]], *,

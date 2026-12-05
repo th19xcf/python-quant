@@ -28,7 +28,6 @@ r"""数据集契约注册表 + 受控写入入口（最小可用版）。
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import json
 import os
 import sys
@@ -43,6 +42,7 @@ from loguru import logger
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.paths import default_store_root
 from src.data.quote_schema import QUOTE_COLUMNS, QUOTE_DTYPES
+from src.utils.hashing import sha256_file
 
 #: 自动登记 ledger（相对列存根）。
 LEDGER_REL_PATH = 'meta/registry/auto_register.json'
@@ -1118,13 +1118,7 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
             key=f'financials_{table}', label=f'财务{table}（语义）',
             pattern=f'meta/financials/{table}.parquet',
             date_column='end_date',
-            units={c: '元' for c in (
-                'revenue', 'operating_cost', 'gross_profit', 'selling_expense',
-                'admin_expense', 'finance_expense', 'operate_profit',
-                'net_profit', 'parent_net_profit', 'monetary_funds',
-                'accounts_receivable', 'inventory', 'total_assets',
-                'accounts_payable', 'advance_receipts', 'total_liab',
-                'net_cash_flow', 'operating_cf', 'investing_cf', 'financing_cf')},
+            units=dict.fromkeys(('revenue', 'operating_cost', 'gross_profit', 'selling_expense', 'admin_expense', 'finance_expense', 'operate_profit', 'net_profit', 'parent_net_profit', 'monetary_funds', 'accounts_receivable', 'inventory', 'total_assets', 'accounts_payable', 'advance_receipts', 'total_liab', 'net_cash_flow', 'operating_cf', 'investing_cf', 'financing_cf'), '元'),
             max_null_ratio={'ts_code': 0.0, 'end_date': 0.0, 'ann_date': 0.05},
             update_frequency='quarterly', pit_usable=True,
             primary_key=('ts_code', 'end_date', 'ann_date'),
@@ -1170,9 +1164,7 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
             key='margin_detail', label='两融明细（语义）',
             pattern='meta/margin_detail/margin_detail_[0-9]*.parquet',
             date_column='trade_date',
-            units={c: '元' for c in (
-                'rzye', 'rzmre', 'rzche', 'rqye', 'rqmcl', 'rqchl',
-                'rzrqye', 'rqyl')},
+            units=dict.fromkeys(('rzye', 'rzmre', 'rzche', 'rqye', 'rqmcl', 'rqchl', 'rzrqye', 'rqyl'), '元'),
             max_null_ratio={'trade_date': 0.0, 'ts_code': 0.0},
             update_frequency='daily', pit_usable=True,
             primary_key=('trade_date', 'ts_code'), table_key='margin_detail',
@@ -1495,7 +1487,7 @@ def _incremental_files(rule: SemanticRule, root: Path) -> list[Path]:
 _UNIT_COLUMNS = ('元', '千元', '万元', '亿元', '手', '股', '倍', '%')
 
 
-def validate_semantics_incremental(
+def validate_semantics_incremental(  # noqa: C901 - 历史契约校验分支，拆分需单独成单
     key: str, root: Path | str | None = None,
 ) -> dict[str, Any]:
     """对单表最新增量分区校验空值比例与单位量级（不重扫历史）。"""
@@ -1704,14 +1696,6 @@ def validate_frame(contract: DatasetContract, frame: pl.DataFrame, *,
     bad = {c: n for c, n in nulls.items() if n}
     if bad:
         raise ContractViolation(f'{contract.key} 关键列存在空值：{bad}')
-
-
-def sha256_file(path: Path | str) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _iso(value: Any) -> str | None:

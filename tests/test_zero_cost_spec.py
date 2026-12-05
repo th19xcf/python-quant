@@ -4,8 +4,16 @@ from __future__ import annotations
 
 import pytest
 
+from src.backtest.runner import compute
 from src.backtest.runner.recipe import parse_recipe
 from src.backtest.runner.spec import SpecError, validate_spec
+
+# parse_recipe 会经 compute.load_trading_days() 读取未入库的 valuation_daily.parquet；
+# 本地缺该文件时跳过，避免把「环境未配置本地数据」误报成代码缺陷。
+pytestmark = pytest.mark.skipif(
+    not compute.VALUATION.is_file(),
+    reason='依赖未入库的 valuation_daily.parquet，本地缺该文件（环境未配置，非代码缺陷）',
+)
 
 RECIPE = """\
 名称 cost0

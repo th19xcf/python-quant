@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.paths import backtest_runs_dir
+from src.utils.hashing import sha256_bytes, sha256_file
 
 from .errors import SpecError
 
@@ -84,18 +85,6 @@ def _write_positions(run_dir: Path,
         'first_date': dates[0],
         'last_date': dates[-1],
     }
-
-
-def sha256_bytes(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def rel(path: Path) -> str:

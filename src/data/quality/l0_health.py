@@ -118,7 +118,7 @@ def _check_a1(root: Path, cal: list[date], actual: pl.DataFrame,
 
     diff = np.zeros(len(cal) + 1, dtype=np.int64)
     covered = 0
-    for start, end in zip(first, last):
+    for start, end in zip(first, last, strict=False):
         if start is None or end is None:
             continue
         lo = int(np.searchsorted(cal_np, np.datetime64(start, 'D'), 'left'))
@@ -129,7 +129,7 @@ def _check_a1(root: Path, cal: list[date], actual: pl.DataFrame,
             covered += 1
     expected = np.cumsum(diff)[:-1]
 
-    shown = listing.filter(pl.col(first_col).is_not_null()
+    listing.filter(pl.col(first_col).is_not_null()
                            & pl.col(last_col).is_not_null())
     # 停牌并集：显式停牌 + 隐含停牌（按 (标的, 日期) 去重）
     explicit = (pl.read_parquet(root / 'meta' / 'suspension' /
@@ -274,7 +274,7 @@ def _check_a3(root: Path, out: Path) -> Item:
         jumps = scan_price_jumps(root)
         unexplained = jumps.unexplained.height if jumps.unexplained is not None else 0
         jump_note = f'；跳空扫描（复用 jump-scan）：{jumps.summary()}，未归因 {unexplained} 行'
-    except Exception as exc:  # pragma: no cover - 只影响补充证据
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover - 只影响补充证据
         jump_note = f'；跳空扫描未能执行：{exc}'
 
     return Item(
@@ -796,7 +796,7 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
             dates = set(pl.scan_parquet(str(root / pattern))
                         .select(expr.alias('date'))
                         .unique().collect()['date'].drop_nulls().to_list())
-        except Exception as exc:  # pragma: no cover - 单个表不可读不影响其余
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover - 单个表不可读不影响其余
             rows.append({'table': name, 'status': f'error:{exc}', 'missing': 0,
                          'unexplained': 0, 'sample': ''})
             continue

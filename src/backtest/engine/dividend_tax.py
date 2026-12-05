@@ -122,11 +122,11 @@ class DividendTaxPolicy:
         if raw is None:
             return cls()
         if not isinstance(raw, Mapping):
-            raise ValueError('dividend_tax 必须是对象或 null')
+            raise TypeError('dividend_tax 必须是对象或 null')
         stock_raw = raw.get('stock') or {}
         fund_raw = raw.get('fund') or {}
         if not isinstance(stock_raw, Mapping) or not isinstance(fund_raw, Mapping):
-            raise ValueError('dividend_tax.stock / dividend_tax.fund 必须是对象')
+            raise TypeError('dividend_tax.stock / dividend_tax.fund 必须是对象')
         stock = DividendTaxTiers(
             short_rate=float(stock_raw.get('short_rate', STOCK_SHORT_RATE)),
             mid_rate=float(stock_raw.get('mid_rate', STOCK_MID_RATE)),
