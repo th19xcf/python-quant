@@ -277,3 +277,101 @@ def test_real_registry_spans() -> None:
                         if row['ts_code'] in focus)
     assert focus_rows == focus_csv, (focus_rows, focus_csv)
     assert focus_rows >= 2754, focus_rows
+
+
+# --------------------------------------------------------------------------
+# 7. registry_consistency：CSV 与 JSON 必须逐段、逐行数对账
+# --------------------------------------------------------------------------
+
+def _write_consistency_registry(
+    root: Path,
+    rows: list[tuple[str, str, str, int]],
+    *,
+    kinds: dict[str, str] | None = None,
+    csv_rows: int | None = None,
+    registered_rows_after: int | None = None,
+) -> None:
+    base = root / 'meta' / 'anomalies'
+    base.mkdir(parents=True, exist_ok=True)
+    lines = ['ts_code,start,end,rows,total,full']
+    for code, start, end, n_rows in rows:
+        lines.append(f'{code},{start},{end},{n_rows},9999,false')
+    (base / fpb.CSV_NAME).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    if kinds is None:
+        kinds = {f'{c}|{s}|{e}': 'nav_series' for c, s, e, _ in rows}
+    total = sum(n for *_, n in rows)
+    doc = {
+        'version': 1,
+        'kinds': kinds,
+        'csv_rows': len(rows) if csv_rows is None else csv_rows,
+        'registered_rows_after': (
+            total if registered_rows_after is None else registered_rows_after),
+    }
+    (base / fpb.JSON_NAME).write_text(
+        json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+
+
+_ROWS = [('160311.SZ', '2007-05-11', '2007-05-25', 12),
+         ('163503.SZ', '2007-10-15', '2007-10-16', 2)]
+
+
+def test_registry_consistency_clean_file_returns_no_issue(tmp_path: Path) -> None:
+    _write_consistency_registry(tmp_path, _ROWS)
+    assert fpb.registry_consistency(tmp_path) == []
+
+
+def test_registry_consistency_missing_or_broken_files(tmp_path: Path) -> None:
+    _csv_path, json_path = fpb.registry_paths(tmp_path)
+    assert any('缺 placeholder_quote_codes.csv' in x
+               for x in fpb.registry_consistency(tmp_path))
+
+    _write_consistency_registry(tmp_path, _ROWS)
+    json_path.unlink()
+    assert any('缺 fund_pseudo_registry.json' in x
+               for x in fpb.registry_consistency(tmp_path))
+
+    json_path.write_text('{not json', encoding='utf-8')
+    assert any('不可解析' in x for x in fpb.registry_consistency(tmp_path))
+
+
+def test_registry_consistency_detects_key_drift(tmp_path: Path) -> None:
+    # 重复段键
+    _write_consistency_registry(tmp_path, _ROWS + [_ROWS[0]])
+    issues = fpb.registry_consistency(tmp_path)
+    assert any('CSV 段键重复 1 条' in x for x in issues)
+
+    # CSV 有段、registry 缺类别
+    kinds = {f'{c}|{s}|{e}': 'nav_series' for c, s, e, _ in _ROWS[:-1]}
+    _write_consistency_registry(tmp_path, _ROWS, kinds=kinds)
+    issues = fpb.registry_consistency(tmp_path)
+    assert any('1 段在 registry 无类别' in x for x in issues)
+
+    # registry 多出 CSV 不存在的段
+    kinds = {f'{c}|{s}|{e}': 'nav_series' for c, s, e, _ in _ROWS}
+    kinds['999999.SZ|2020-01-01|2020-01-02'] = 'placeholder'
+    _write_consistency_registry(tmp_path, _ROWS, kinds=kinds)
+    issues = fpb.registry_consistency(tmp_path)
+    assert any('registry 多出 1 段' in x for x in issues)
+
+
+def test_registry_consistency_detects_row_count_drift(tmp_path: Path) -> None:
+    _write_consistency_registry(tmp_path, _ROWS, csv_rows=99,
+                                registered_rows_after=999)
+    issues = fpb.registry_consistency(tmp_path)
+    assert any('csv_rows=99 与实际 2 不符' in x for x in issues)
+    assert any('registered_rows_after=999 与实际 14 不符' in x for x in issues)
+
+
+def test_registry_consistency_detects_per_code_explosion(tmp_path: Path) -> None:
+    rows = [('160311.SZ', '2007-05-11', '2007-05-25', 1),
+            ('160311.SZ', '2007-05-28', '2007-05-30', 1)]
+    _write_consistency_registry(tmp_path, rows)
+    issues = fpb.registry_consistency(tmp_path, max_spans_per_code=1)
+    assert any('160311.SZ 有 2 段，超过上限 1' in x for x in issues)
+
+
+def test_registry_consistency_uses_csv_rows_from_doc(tmp_path: Path) -> None:
+    """空 CSV 时不得除零，且逐段校验全部通过。"""
+    _write_consistency_registry(tmp_path, [])
+    assert fpb.registry_consistency(tmp_path) == []
+
