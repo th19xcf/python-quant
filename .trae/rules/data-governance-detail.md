@@ -328,3 +328,33 @@ CSI 规则页是 SPA，探针走其公告 API（`adapter=csi_announcement`），
 
 - `name_history` 现有 11 组同一代码名称区间重叠，按 info 级登记待核，不做存量修复。
 - 不适用 24 表的理由逐条写在 `config/d7_coverage.json` 的 `reason` 字段，禁止只写「不适用」不写依据。
+
+### DG-45 源端发布滞后尾缺口登记与自动重试（DP-22 / DP-34 配套）
+
+> 适用：`max_date` 落后于按发布规则应到日、但源端本期尚未发布的数据（公告 T+1、财报季报、指数权重月更、交易所规则等）。尾缺口不等于数据缺失，禁止按缺失补值或长期人工补。
+
+**登记（必填，唯一落点 `data/local_store/meta/registry/unserved_sources.json`）**
+
+| 字段 | 含义 | 机检 |
+|---|---|---|
+| `dataset_key` | 契约表键，必须是 47 张之一 | 表键存在 |
+| `source` / `publish_rule` | 源与发布规则（如 `T+1 交易日`、`季末后 15 日`） | 非空 |
+| `expected_latest` | 按 `publish_rule` 计算的应到日 | 可解析日期且 ≥ 当前 `max_date` |
+| `retry_interval_hours` | 自动复探间隔 | 数值且 1~24 |
+| `retry_until` | 停止自动复探的截止日 | 可解析日期 |
+| `status` | `pending` / `blocked` / `revoked` | 枚举 |
+
+**自动重试（复用既有入口，禁止另设手动命令为唯一入口）**
+
+1. 日更 `freshness` 收尾的 `python -m src.data.quality.source_recovery --probe --apply` 按 `retry_interval_hours` 自动复探 `pending` 项（DP-34 既有链路），状态写 `meta/registry/source_recovery_state.json`、事件写 `source_recovery_log.jsonl`。
+2. `max_date` 达到 `expected_latest` 即自动销号（`status=revoked`），重新进入正常保鲜检查。
+3. 超过 `retry_until` 仍未发布转 `blocked` 并报 warning；转 `blocked` 须写影响说明，不得静默继续等。
+
+**可执行判据**
+
+- `pending` 项缺失 `expected_latest` / `retry_until` / `retry_interval_hours` 任一，判登记不合格。
+- `source_recovery_state.json` 中该 `dataset_key` 无 `last_probe`，或 `last_probe` 早于 `retry_interval_hours`，判自动重试未生效。
+- 同一数据集连续 ≥3 个发布周期由人工补数且无 `pending` 登记，判违反本条。
+- 上述字段校验须接入日更 `freshness` 步骤（`critical=False`，只报告）或 CI 后本条才算生效；未接入按 `project_rules.md`「规则落地与门禁」判未生效。
+
+**识别信号**：同一数据集每月靠人工补最近一期；登记项无 `expected_latest`；`--probe` 日志无该数据集；`blocked` 项无影响说明。
