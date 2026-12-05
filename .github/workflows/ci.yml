@@ -22,6 +22,14 @@ jobs:
           poetry install --with dev
       - name: Ruff (src)
         run: ruff check src
+      - name: Ruff (tools official entrypoints)
+        run: |
+          ruff check tools/maintenance_entry.py tools/daily_update.py \
+            tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
+            tools/repair_quote_anomalies.py tools/dispatch_cost_report.py \
+            tools/daily_advice.py
+      - name: Smoke --help (tools official entrypoints)
+        run: pytest tests/test_tools_entrypoints.py -q
       - name: Syntax check tools/scripts
         run: python -m compileall -q tools scripts
       - name: Targeted tests + coverage

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 r"""期货日线采集：按交易日增量追加到单合约文件（tushare `fut_daily`，单连接串行 + 节流）。
 
 两种模式

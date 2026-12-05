@@ -1,0 +1,183 @@
+# tools 正式入口与 legacy 清单（P2-1）
+
+> 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
+> 范围：`tools/*.py` 平铺脚本（192 个）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+
+## 一、口径
+
+- **正式入口**：以下 8 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
+- **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
+- 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
+
+## 二、正式入口（8 个）
+
+| # | 入口 | 类别 | 职责 | 调用方 |
+|---:|---|---|---|---|
+| 1 | `tools/maintenance_entry.py` | 日更与数据管线 | 交易日跑日更 / 非交易日跑周度维护的统一路由入口，带入口锁与 dry-run。 | cron 日更；周六周度维护定时任务 |
+| 2 | `tools/daily_update.py` | 日更与数据管线 | 日更主流程（35 步 STEP_PLAN）：行情、因子、分红、估值、派生表、备份与门禁。 | tools/maintenance_entry.py；人工补跑 |
+| 3 | `tools/dataset_health_check.py` | 体检与校验 | 每日数据集体检：按契约注册表扫磁盘，输出一页可读报告与 JSON。 | tools/daily_update.py 第 27 步；人工巡检 |
+| 4 | `tools/task_ledger.py` | 记账与账本 | 任务账本：派单、收口、预算核对与 gate 门禁的唯一写入口。 | tools/finalize_commit.py；规则 todo-closure.md |
+| 5 | `tools/todo_ledger.py` | 记账与账本 | 任务闭环台账：发现即登记、状态可查、收口以「待派 = 0」为门禁。 | 规则 todo-closure.md |
+| 6 | `tools/repair_quote_anomalies.py` | 数据修复与补数 | 按契约巡检并就地修复可判定的行情瑕疵，幂等、默认 dry-run。 | 人工修复；数据治理流程 |
+| 7 | `tools/dispatch_cost_report.py` | 报告与展示 | 派单成本 / 产出比周报（只读，标准库），运维报告的唯一入口。 | 每周复盘 |
+| 8 | `tools/daily_advice.py` | 生产建议 | 每日推荐一键入口：行情 → 因子 → 打分 → IC 门禁 → 风控/事件冷却 → 清单。 | 人工每日出单 |
+
+常用命令：
+
+```bash
+python tools/maintenance_entry.py --help
+python tools/maintenance_entry.py --dry-run
+python tools/daily_update.py --help
+python tools/daily_update.py --dry-run
+python tools/dataset_health_check.py --help
+python tools/dataset_health_check.py --json
+python tools/task_ledger.py --help
+python tools/task_ledger.py add ... --apply
+python tools/todo_ledger.py --help
+python tools/todo_ledger.py gate
+python tools/repair_quote_anomalies.py --help
+python tools/repair_quote_anomalies.py --dry-run
+python tools/dispatch_cost_report.py --help
+python tools/dispatch_cost_report.py --json
+python tools/daily_advice.py --help
+python tools/daily_advice.py
+```
+
+## 三、legacy 清单（184 个）
+
+替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
+
+| 类别 | 数量 | 替代入口 |
+|---|---:|---|
+| 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
+| 体检、校验与审计 | 34 | `tools/dataset_health_check.py` |
+| 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
+| 记账与台账 | 5 | `tools/task_ledger.py` |
+| 运维、备份与巡检 | 9 | `tools/maintenance_entry.py` |
+| 研究与回测试验（只读，冻结） | 60 | 无 |
+| 报告与展示（非运维周报） | 3 | 无 |
+| 一次性迁移与内部工具 | 3 | 无 |
+
+### 日更与数据管线（采集 / 构建 / 补数 / 派生）（63 个）
+
+替代入口：`tools/daily_update.py`
+
+```text
+b_topn_picks  backfill_delisted_quotes  backfill_delisted_shards  backfill_events  backfill_ledger  backfill_share_div
+backfill_valuation_20190917  build_breadth_ma  build_cn_bond_tables  build_credit_yield_curve  build_etf_equity_pool  build_fund_corporate_actions
+build_futures_continuous  build_implied_suspension  build_limit_board  build_multi_asset_etf_pool  build_name_history  build_names_json
+build_new_share  build_no_dividend_ledger  build_partition_manifest  build_session_ledger  build_st_daily  build_st_history_from_tushare
+build_state_vector  build_stock_basic  build_sw_industry_index  build_trading_calendar  build_universe_exclusions  build_universe_layers
+collect_financials  collect_index_valuation  collect_stock_dividend  derive_free_float_fill  derive_total_dividend  dividend_official_probe
+dividend_timing_probe  external_rule_monitor  factor_panel  fetch_cn_bond_data  fetch_etf_fee  fetch_futures_daily
+fetch_margin_detail  fetch_stock_shares  fill_free_float_shares  fill_index_daily_gaps  fill_internal_gaps  margin_daily
+mark_fund_tradability  market_valuation_probe  probe_fund_dividend  probe_stock_dividend  pull_index_weight  refresh_anomaly_lists
+refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift_probe  sync_st_name_history  tdx_eod_download
+treasury_yield  update_calibrate_stock_dividend  update_events
+```
+
+### 体检、校验与审计（34 个）
+
+替代入口：`tools/dataset_health_check.py`
+
+```text
+a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accuracy  check_authority_coverage  check_changelog
+check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
+d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
+l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_judge_model  l3_lineage_check
+l3_single_signal_check  lineage_writers  manifest_tool  methodology_change_check  scan_price_jumps  verify_breadth_ma
+verify_futures_official  verify_rights_issue  verify_state_vector  verify_stock_daily_consistency
+```
+
+### 数据修复（7 个）
+
+替代入口：`tools/repair_quote_anomalies.py`
+
+```text
+cleanup_stock_dividend_index  fix_st_open_intervals  fund_split_repair  recalc_index_daily_derived  recalculate_adj_factor  recalculate_adj_factor_batch
+reconcile_p2_metadata
+```
+
+### 记账与台账（5 个）
+
+替代入口：`tools/task_ledger.py`
+
+```text
+data_version  dispatch_precheck  ledger_daily_check  task_timing_record  task_timing_report
+```
+
+### 运维、备份与巡检（9 个）
+
+替代入口：`tools/maintenance_entry.py`
+
+```text
+backup_critical_assets  backup_root  data_asset_snapshot  finalize_commit  mirror_backup  ops_daily_chain
+patrol_local  sync_daily_non_git  sync_work_backup
+```
+
+### 研究与回测试验（只读，冻结）（60 个）
+
+替代入口：无替代（冻结保留）
+
+```text
+advice_stateful_backtest  alpha_authenticity_check  backtest_trust_benchmark  baseline_pv_val_equal_weight  benchmark_alignment  benchmark_reconcile
+beta_alpha_combo  beta_matched_baseline  broad_beta_probe  capacity_sensitivity  chip_prototype  chip_signals
+concentration_compare  cross_section_score  etf_momentum_backtest  eval_daily_advice  eval_fixed_benchmark  eval_position_management
+eval_regime_filter  eval_regime_fixed  event_buy_points_study  event_pe_forecast_alpha  excess_hedge_analysis  factor_equity_dump
+factor_event_exclusion  factor_exclusion_combo  factor_exclusion_list  factor_lowvol_checks  factor_lowvol_freq  factor_lowvol_quantile
+factor_lowvol_variants  factor_tax_regime  factor_turnover_lowvol  factor_v3_cap_beta  factor_value_excl_combo  factor_value_precheck
+factor_value_quantile  factor_weighting  index_pool_classify  index_pool_sigma  macd_combo_event_study  nobuy_forward_weekly
+oos_forward_monthly  oversold_rebound  oversold_rebound_exposure  oversold_rebound_portfolio  oversold_rebound_staged  oversold_rebound_strength
+p0_benchmark_audit  position_management_sim  risk_metrics_benchmark  run_backtest_spec  run_supertrend_backtest  signal_sweep
+single_window_diag  st_filter_ab  target_holdings  three_min_flow_backtest  tune_advice  v3_risk_overlay
+```
+
+### 报告与展示（非运维周报）（3 个）
+
+替代入口：无替代（冻结保留）
+
+```text
+backtest_result_dashboard  backtest_run_index_page  recipe_builder_page
+```
+
+### 一次性迁移与内部工具（3 个）
+
+替代入口：无替代（冻结保留）
+
+```text
+app_main  generate_config_docs  rebuild_index_constituents
+```
+
+## 四、质量门禁（CI）
+
+`.github/workflows/ci.yml` 新增两步：
+
+1. `Ruff (tools official entrypoints)`：对 8 个正式入口跑 `ruff check`；
+2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 192 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+
+legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
+
+本地复跑：
+
+```bash
+ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health_check.py \
+  tools/task_ledger.py tools/todo_ledger.py tools/repair_quote_anomalies.py \
+  tools/dispatch_cost_report.py tools/daily_advice.py
+pytest tests/test_tools_entrypoints.py -q
+python -m compileall -q tools scripts
+```
+
+## 五、legacy 迁移规则
+
+1. **晋升**：某 legacy 需要持续加功能时，在 `config/tools_entrypoints.json` 把它移入 `official_entrypoints`，补职责与用法；同一次提交更新本文、CI 的 ruff 清单与测试参数。
+2. **合并**：优先把新能力做进对应正式入口；legacy 只保留原行为，供旧调用方引用。
+3. **降级**：正式入口若被取代，移入 `legacy_groups` 并写明替代入口，脚本头部同步加 `[LEGACY]`；禁止直接删除。
+4. **引用检查**：迁移或停用前全仓检索脚本名，覆盖 `tools/`、`src/`、`tests/`、`config/`、`.trae/`、`docs/` 与 `daily_update.py`；被日更或构建期引用的必须同一提交改完引用并跑对应 dry-run。
+5. **验收**：`pytest tests/test_tools_entrypoints.py -q` 与 CI 的 `Ruff (tools official entrypoints)` 同时通过，才算迁移完成。
+
+## 六、复查
+
+- 注册表与磁盘是否一致：`pytest tests/test_tools_entrypoints.py -q`
+- 正式入口帮助是否可用：逐个执行上表 `--help`
+- legacy 是否被误改功能：`git diff <legacy 路径>` 应只有头部注释（或缺陷修复，需在提交信息说明）

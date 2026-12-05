@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """单因子分层：60 日波动率（低波因子）五分位，口径复用已冻结基线。
 
 与 ``tools/baseline_pv_val_equal_weight.py`` 的唯一差异是「选股层」：

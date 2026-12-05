@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """回补 2019-09-17 截断标的的日频估值行（close/total_mv/circ_mv）。
 
 背景：``valuation_daily`` 在 2019-09-18 之后对一批已退市标的为 0 行，原因是

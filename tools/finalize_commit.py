@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/maintenance_entry.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """提交收尾一条命令：取清单 → 显式路径隔离索引提交 → 备份同步 → 自证。
 
 原先收尾要反复读 ``git status``、判断文件归属、挑路径、隔离索引提交、备份同步、
@@ -57,6 +60,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.utils.env_settings import tool_calls_override  # noqa: E402
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
 from tools.task_ledger import (  # noqa: E402
     DEFAULT_LEDGER,
@@ -545,8 +549,7 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     title = resolve_ledger_title(args, commit=head, rows=rows)
     calls = args.tool_calls
     if calls is None:
-        raw = os.environ.get('QUANT_TOOL_CALLS', '').strip()
-        calls = int(raw) if raw.isdigit() else None
+        calls = tool_calls_override()
     if calls is None:
         print('warning：调用数取不到，账本写 unknown', file=sys.stderr)
     budget = getattr(args, 'budget_calls', None)

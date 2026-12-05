@@ -1,4 +1,7 @@
 ﻿#!/usr/bin/env python
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L1 分红税按持股期限分档逐笔手算对账（个股 FIFO + 基金免税）。
 
 沿用 ``tools/l1_dividend_reconcile_check.py`` 的独立手算成交口径，把现金分红

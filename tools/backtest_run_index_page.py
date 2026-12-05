@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """回测运行清单页生成器：读运行记录根（``data/local_store/backtest_runs/``）→ 单文件 HTML。
 
 只读消费侧工具：不跑回测、不改任何 run 目录与 data/，只把既有记录渲染成清单页。

@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/repair_quote_anomalies.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """幂等重算 index_daily 的 pre_close / change / pct_chg（已按 TDX 回刷 close）。
 
 昨收取「同标的上一交易日」的通达信 .day 收盘价，不用表内上一行——该表存在

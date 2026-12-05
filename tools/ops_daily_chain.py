@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/maintenance_entry.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先只建、不切换调度）。
 
 门控（按日期/星期判断，不依赖多个 cron）

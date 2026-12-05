@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/repair_quote_anomalies.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """基金份额折算因子修复 + 全 ETF 复权极值扫描（只改基金侧）。
 
 背景与四个实测样本

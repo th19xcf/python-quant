@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L3 单信号检验标准的可执行判定模型（只供回归测试使用，不读写任何数据）。
 
 口径来源：docs/回测验收阶梯_L3_单信号检验标准.md

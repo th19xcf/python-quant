@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/maintenance_entry.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """把主仓 ``work/`` 镜像到备份仓根目录下的 ``work/``（磁盘副本，不入库）。
 
 与 ``data/`` 同属「磁盘副本、不入库」范围：``work/`` 在两侧都被 .gitignore 忽略，

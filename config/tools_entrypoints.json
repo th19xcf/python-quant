@@ -1,0 +1,357 @@
+{
+  "version": 1,
+  "updated": "2026-12-05",
+  "task": "P2-1 tools 正式入口",
+  "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
+  "official_entrypoints": [
+    {
+      "path": "tools/maintenance_entry.py",
+      "category": "日更与数据管线",
+      "purpose": "交易日跑日更 / 非交易日跑周度维护的统一路由入口，带入口锁与 dry-run。",
+      "usage": [
+        "python tools/maintenance_entry.py --help",
+        "python tools/maintenance_entry.py --dry-run",
+        "python tools/maintenance_entry.py --force daily",
+        "python tools/maintenance_entry.py --force weekly"
+      ],
+      "callers": [
+        "cron 日更",
+        "周六周度维护定时任务"
+      ]
+    },
+    {
+      "path": "tools/daily_update.py",
+      "category": "日更与数据管线",
+      "purpose": "日更主流程（35 步 STEP_PLAN）：行情、因子、分红、估值、派生表、备份与门禁。",
+      "usage": [
+        "python tools/daily_update.py --help",
+        "python tools/daily_update.py --dry-run",
+        "python tools/daily_update.py --only <step> --dry-run",
+        "python tools/daily_update.py --apply --allow-remote"
+      ],
+      "callers": [
+        "tools/maintenance_entry.py",
+        "人工补跑"
+      ]
+    },
+    {
+      "path": "tools/dataset_health_check.py",
+      "category": "体检与校验",
+      "purpose": "每日数据集体检：按契约注册表扫磁盘，输出一页可读报告与 JSON。",
+      "usage": [
+        "python tools/dataset_health_check.py --help",
+        "python tools/dataset_health_check.py --json"
+      ],
+      "callers": [
+        "tools/daily_update.py 第 27 步",
+        "人工巡检"
+      ]
+    },
+    {
+      "path": "tools/task_ledger.py",
+      "category": "记账与账本",
+      "purpose": "任务账本：派单、收口、预算核对与 gate 门禁的唯一写入口。",
+      "usage": [
+        "python tools/task_ledger.py --help",
+        "python tools/task_ledger.py add ... --apply",
+        "python tools/task_ledger.py gate"
+      ],
+      "callers": [
+        "tools/finalize_commit.py",
+        "规则 todo-closure.md"
+      ]
+    },
+    {
+      "path": "tools/todo_ledger.py",
+      "category": "记账与账本",
+      "purpose": "任务闭环台账：发现即登记、状态可查、收口以「待派 = 0」为门禁。",
+      "usage": [
+        "python tools/todo_ledger.py --help",
+        "python tools/todo_ledger.py gate"
+      ],
+      "callers": [
+        "规则 todo-closure.md"
+      ]
+    },
+    {
+      "path": "tools/repair_quote_anomalies.py",
+      "category": "数据修复与补数",
+      "purpose": "按契约巡检并就地修复可判定的行情瑕疵，幂等、默认 dry-run。",
+      "usage": [
+        "python tools/repair_quote_anomalies.py --help",
+        "python tools/repair_quote_anomalies.py --dry-run",
+        "python tools/repair_quote_anomalies.py --apply"
+      ],
+      "callers": [
+        "人工修复",
+        "数据治理流程"
+      ]
+    },
+    {
+      "path": "tools/dispatch_cost_report.py",
+      "category": "报告与展示",
+      "purpose": "派单成本 / 产出比周报（只读，标准库），运维报告的唯一入口。",
+      "usage": [
+        "python tools/dispatch_cost_report.py --help",
+        "python tools/dispatch_cost_report.py --json"
+      ],
+      "callers": [
+        "每周复盘"
+      ]
+    },
+    {
+      "path": "tools/daily_advice.py",
+      "category": "生产建议",
+      "purpose": "每日推荐一键入口：行情 → 因子 → 打分 → IC 门禁 → 风控/事件冷却 → 清单。",
+      "usage": [
+        "python tools/daily_advice.py --help",
+        "python tools/daily_advice.py"
+      ],
+      "callers": [
+        "人工每日出单"
+      ]
+    }
+  ],
+  "legacy_groups": [
+    {
+      "category": "日更与数据管线（采集 / 构建 / 补数 / 派生）",
+      "replacement": "tools/daily_update.py",
+      "count": 63,
+      "scripts": [
+        "tools/b_topn_picks.py",
+        "tools/backfill_delisted_quotes.py",
+        "tools/backfill_delisted_shards.py",
+        "tools/backfill_events.py",
+        "tools/backfill_ledger.py",
+        "tools/backfill_share_div.py",
+        "tools/backfill_valuation_20190917.py",
+        "tools/build_breadth_ma.py",
+        "tools/build_cn_bond_tables.py",
+        "tools/build_credit_yield_curve.py",
+        "tools/build_etf_equity_pool.py",
+        "tools/build_fund_corporate_actions.py",
+        "tools/build_futures_continuous.py",
+        "tools/build_implied_suspension.py",
+        "tools/build_limit_board.py",
+        "tools/build_multi_asset_etf_pool.py",
+        "tools/build_name_history.py",
+        "tools/build_names_json.py",
+        "tools/build_new_share.py",
+        "tools/build_no_dividend_ledger.py",
+        "tools/build_partition_manifest.py",
+        "tools/build_session_ledger.py",
+        "tools/build_st_daily.py",
+        "tools/build_st_history_from_tushare.py",
+        "tools/build_state_vector.py",
+        "tools/build_stock_basic.py",
+        "tools/build_sw_industry_index.py",
+        "tools/build_trading_calendar.py",
+        "tools/build_universe_exclusions.py",
+        "tools/build_universe_layers.py",
+        "tools/collect_financials.py",
+        "tools/collect_index_valuation.py",
+        "tools/collect_stock_dividend.py",
+        "tools/derive_free_float_fill.py",
+        "tools/derive_total_dividend.py",
+        "tools/dividend_official_probe.py",
+        "tools/dividend_timing_probe.py",
+        "tools/external_rule_monitor.py",
+        "tools/factor_panel.py",
+        "tools/fetch_cn_bond_data.py",
+        "tools/fetch_etf_fee.py",
+        "tools/fetch_futures_daily.py",
+        "tools/fetch_margin_detail.py",
+        "tools/fetch_stock_shares.py",
+        "tools/fill_free_float_shares.py",
+        "tools/fill_index_daily_gaps.py",
+        "tools/fill_internal_gaps.py",
+        "tools/margin_daily.py",
+        "tools/mark_fund_tradability.py",
+        "tools/market_valuation_probe.py",
+        "tools/probe_fund_dividend.py",
+        "tools/probe_stock_dividend.py",
+        "tools/pull_index_weight.py",
+        "tools/refresh_anomaly_lists.py",
+        "tools/refresh_dividend_daily.py",
+        "tools/refresh_dividend_monthly.py",
+        "tools/resume_valuation.py",
+        "tools/source_drift_probe.py",
+        "tools/sync_st_name_history.py",
+        "tools/tdx_eod_download.py",
+        "tools/treasury_yield.py",
+        "tools/update_calibrate_stock_dividend.py",
+        "tools/update_events.py"
+      ]
+    },
+    {
+      "category": "体检、校验与审计",
+      "replacement": "tools/dataset_health_check.py",
+      "count": 34,
+      "scripts": [
+        "tools/a5_limit_reconcile.py",
+        "tools/bench_local_store.py",
+        "tools/bench_perf_baseline.py",
+        "tools/calibrate_tdx_accuracy.py",
+        "tools/check_authority_coverage.py",
+        "tools/check_changelog.py",
+        "tools/check_dataset_admission.py",
+        "tools/check_entity_dedupe.py",
+        "tools/check_module_coverage.py",
+        "tools/check_name_consistency.py",
+        "tools/check_quote_schema.py",
+        "tools/cleanup_archives.py",
+        "tools/d7_history_check.py",
+        "tools/daily_data_gate.py",
+        "tools/data_freshness_check.py",
+        "tools/etf_data_audit.py",
+        "tools/freshness_parity.py",
+        "tools/l1_dividend_reconcile_check.py",
+        "tools/l1_dividend_tax_reconcile_check.py",
+        "tools/l1_repro_check.py",
+        "tools/l1_toy_manual_check.py",
+        "tools/l2_benchmark_calibration.py",
+        "tools/l3_judge_model.py",
+        "tools/l3_lineage_check.py",
+        "tools/l3_single_signal_check.py",
+        "tools/lineage_writers.py",
+        "tools/manifest_tool.py",
+        "tools/methodology_change_check.py",
+        "tools/scan_price_jumps.py",
+        "tools/verify_breadth_ma.py",
+        "tools/verify_futures_official.py",
+        "tools/verify_rights_issue.py",
+        "tools/verify_state_vector.py",
+        "tools/verify_stock_daily_consistency.py"
+      ]
+    },
+    {
+      "category": "数据修复",
+      "replacement": "tools/repair_quote_anomalies.py",
+      "count": 7,
+      "scripts": [
+        "tools/cleanup_stock_dividend_index.py",
+        "tools/fix_st_open_intervals.py",
+        "tools/fund_split_repair.py",
+        "tools/recalc_index_daily_derived.py",
+        "tools/recalculate_adj_factor.py",
+        "tools/recalculate_adj_factor_batch.py",
+        "tools/reconcile_p2_metadata.py"
+      ]
+    },
+    {
+      "category": "记账与台账",
+      "replacement": "tools/task_ledger.py",
+      "count": 5,
+      "scripts": [
+        "tools/data_version.py",
+        "tools/dispatch_precheck.py",
+        "tools/ledger_daily_check.py",
+        "tools/task_timing_record.py",
+        "tools/task_timing_report.py"
+      ]
+    },
+    {
+      "category": "运维、备份与巡检",
+      "replacement": "tools/maintenance_entry.py",
+      "count": 9,
+      "scripts": [
+        "tools/backup_critical_assets.py",
+        "tools/backup_root.py",
+        "tools/data_asset_snapshot.py",
+        "tools/finalize_commit.py",
+        "tools/mirror_backup.py",
+        "tools/ops_daily_chain.py",
+        "tools/patrol_local.py",
+        "tools/sync_daily_non_git.py",
+        "tools/sync_work_backup.py"
+      ]
+    },
+    {
+      "category": "研究与回测试验（只读，冻结）",
+      "replacement": null,
+      "count": 60,
+      "scripts": [
+        "tools/advice_stateful_backtest.py",
+        "tools/alpha_authenticity_check.py",
+        "tools/backtest_trust_benchmark.py",
+        "tools/baseline_pv_val_equal_weight.py",
+        "tools/benchmark_alignment.py",
+        "tools/benchmark_reconcile.py",
+        "tools/beta_alpha_combo.py",
+        "tools/beta_matched_baseline.py",
+        "tools/broad_beta_probe.py",
+        "tools/capacity_sensitivity.py",
+        "tools/chip_prototype.py",
+        "tools/chip_signals.py",
+        "tools/concentration_compare.py",
+        "tools/cross_section_score.py",
+        "tools/etf_momentum_backtest.py",
+        "tools/eval_daily_advice.py",
+        "tools/eval_fixed_benchmark.py",
+        "tools/eval_position_management.py",
+        "tools/eval_regime_filter.py",
+        "tools/eval_regime_fixed.py",
+        "tools/event_buy_points_study.py",
+        "tools/event_pe_forecast_alpha.py",
+        "tools/excess_hedge_analysis.py",
+        "tools/factor_equity_dump.py",
+        "tools/factor_event_exclusion.py",
+        "tools/factor_exclusion_combo.py",
+        "tools/factor_exclusion_list.py",
+        "tools/factor_lowvol_checks.py",
+        "tools/factor_lowvol_freq.py",
+        "tools/factor_lowvol_quantile.py",
+        "tools/factor_lowvol_variants.py",
+        "tools/factor_tax_regime.py",
+        "tools/factor_turnover_lowvol.py",
+        "tools/factor_v3_cap_beta.py",
+        "tools/factor_value_excl_combo.py",
+        "tools/factor_value_precheck.py",
+        "tools/factor_value_quantile.py",
+        "tools/factor_weighting.py",
+        "tools/index_pool_classify.py",
+        "tools/index_pool_sigma.py",
+        "tools/macd_combo_event_study.py",
+        "tools/nobuy_forward_weekly.py",
+        "tools/oos_forward_monthly.py",
+        "tools/oversold_rebound.py",
+        "tools/oversold_rebound_exposure.py",
+        "tools/oversold_rebound_portfolio.py",
+        "tools/oversold_rebound_staged.py",
+        "tools/oversold_rebound_strength.py",
+        "tools/p0_benchmark_audit.py",
+        "tools/position_management_sim.py",
+        "tools/risk_metrics_benchmark.py",
+        "tools/run_backtest_spec.py",
+        "tools/run_supertrend_backtest.py",
+        "tools/signal_sweep.py",
+        "tools/single_window_diag.py",
+        "tools/st_filter_ab.py",
+        "tools/target_holdings.py",
+        "tools/three_min_flow_backtest.py",
+        "tools/tune_advice.py",
+        "tools/v3_risk_overlay.py"
+      ]
+    },
+    {
+      "category": "报告与展示（非运维周报）",
+      "replacement": null,
+      "count": 3,
+      "scripts": [
+        "tools/backtest_result_dashboard.py",
+        "tools/backtest_run_index_page.py",
+        "tools/recipe_builder_page.py"
+      ]
+    },
+    {
+      "category": "一次性迁移与内部工具",
+      "replacement": null,
+      "count": 3,
+      "scripts": [
+        "tools/app_main.py",
+        "tools/generate_config_docs.py",
+        "tools/rebuild_index_constituents.py"
+      ]
+    }
+  ]
+}

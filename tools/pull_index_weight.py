@@ -1,4 +1,7 @@
 #!/usr/bin/env python
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """指数历史成分（月度快照）重建：tushare index_weight 逐指数 × 逐月拉取。
 
 产物：

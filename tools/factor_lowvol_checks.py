@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """剔除式（剔 Q5）的两项检验：分段稳定性 + 市值混淆。
 
 口径与 tools/factor_lowvol_variants.py 完全一致（同一因子值、同一两腿再平衡、

@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """权威路径清单覆盖面校验：按「章节 + 文件级片段」严格求差，不依赖行号。
 
 用途：校验 `docs/数据权威路径清单.md` 是否把 `data/local_store/**` 下的每一张正式 parquet 表

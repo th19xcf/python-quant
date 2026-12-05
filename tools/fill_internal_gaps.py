@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """补齐本地行情库的「内部历史缺口」（数据源：本地通达信 .day）。
 
 只做一件事：TDX 有、本地 parquet 没有的历史交易日，按本地 schema 追加行。

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/repair_quote_anomalies.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """stock_dividend 指数代码记录清理脚本（dry-run 默认，确认后加 --execute）。
 
 只允许写 stock_dividend 表：先统计、导出 CSV，再按阈值校验后删除。

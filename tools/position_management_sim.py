@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """金字塔加仓 / 网格仓位的组合级模拟器（只读调用回测内核，不修改 src）。
 
 口径与 ``src.advice.factor_eval.simulate_fixed_hold`` 保持一致：

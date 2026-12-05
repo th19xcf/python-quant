@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """筹码分布逐日信号（因果版，批量向量化）。
 
 与 `src/tech_analysis/chip.py` 的关系

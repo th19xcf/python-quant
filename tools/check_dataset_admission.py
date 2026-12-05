@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """数据入库准入检查（DP-04 / DP-38，只读）。
 
 对应 ``.trae/rules/data-governance-detail.md`` DG-40 的三条件：

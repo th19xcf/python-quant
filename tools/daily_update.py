@@ -161,19 +161,22 @@ if str(ROOT) not in sys.path:
 import polars as pl  # noqa: E402
 from loguru import logger  # noqa: E402
 
+from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
+from src.data.hash_cache import (  # noqa: E402
+    FactsCache,
+    full_recompute_requested,
+)
 from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.local_store.store import (  # noqa: E402
     LocalFactorStore,
     LocalQuoteStore,
     verify_quote_factor_consistency,
 )
-from src.data.hash_cache import (  # noqa: E402
-    ENV_CACHE_PATH,
-    FactsCache,
-    full_recompute_requested,
-)
-from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
+from src.utils.env_settings import (  # noqa: E402
+    daily_lock_max_hours,
+    manifest_hash_cache_override,
+)
 
 DATA_SUFFIXES = ('.parquet', '.csv', '.tsv', '.txt')
 STAT_KEYS = ('rows', 'bytes', 'sha256')
@@ -362,7 +365,7 @@ DAILY_LOG = ROOT / 'work' / 'logs' / 'daily_update.log'
 CONSOLE_LOG_DIR = ROOT / 'logs'
 #: 入口锁：同一时间只允许一个写数据进程；持有超过该小时数即判陈旧并归档告警。
 LOCK_PATH = ROOT / '_locks' / 'daily_update.lock'
-LOCK_MAX_AGE_HOURS = float(os.environ.get('QUANT_DAILY_LOCK_MAX_HOURS', '12'))
+LOCK_MAX_AGE_HOURS = daily_lock_max_hours()
 #: 脱离父终端拉起：``--detach`` 经一个「拉起即退出」的中继进程两跳启动，
 #: 最终进程的父进程已消失，父终端的 taskkill /T 与作业对象关闭都追不到它。
 #: 不需要管理员权限（不注册计划任务、不装服务）。
@@ -816,7 +819,7 @@ def _load_codes(args: argparse.Namespace) -> set[str] | None:
 
 def _manifest_facts_cache(force_full: bool = False) -> FactsCache:
     """manifest 事实缓存：日更默认走增量复用，``QUANT_MANIFEST_FULL_HASH=1`` 强制全量重算。"""
-    raw = os.environ.get(ENV_CACHE_PATH, '').strip()
+    raw = manifest_hash_cache_override()
     path = Path(raw) if raw else Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
     return FactsCache(path, read_cached=not (force_full or full_recompute_requested()))
 
@@ -1038,8 +1041,8 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
                 continue
         psutil.wait_procs(victims, timeout=10)
         return
-    except Exception:  # noqa: BLE001 - 兜底走 taskkill
-        pass
+    except Exception as exc:  # noqa: BLE001 - 兜底走 taskkill
+        logger.debug('[daily] psutil 终止进程失败，退回 taskkill/兜底：{}', exc)
     if os.name == 'nt':
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
                        capture_output=True, text=True)
@@ -1130,9 +1133,9 @@ def _popen_detached(cmd: list[str], *, stdout: Any,
     ``CREATE_BREAKAWAY_FROM_JOB`` 在禁止 breakaway 的作业对象里会被拒（Access
     denied），此时退回不带 breakaway 的拉起；这两条都不需要管理员权限。
     """
-    kwargs: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=stdout,
-                                  stderr=subprocess.STDOUT, cwd=str(ROOT),
-                                  env=env, close_fds=True)
+    kwargs: dict[str, Any] = {'stdin': subprocess.DEVNULL, 'stdout': stdout,
+                              'stderr': subprocess.STDOUT, 'cwd': str(ROOT),
+                              'env': env, 'close_fds': True}
     if os.name == 'nt':
         flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
         try:
@@ -3215,6 +3218,7 @@ def _step_derived_builder(plan: _Plan, dataset: str, script: str,
     幂等键：按交易日重写整表，断点分块续算；落盘后由构建脚本自行补登 ledger。
     """
     import polars as pl  # noqa: PLC0415
+
     from src.data.dataset_contracts import contract_for_key  # noqa: PLC0415
 
     contract = contract_for_key(dataset)
@@ -3259,7 +3263,7 @@ def _step_suspension(plan: _Plan) -> tuple[bool, str]:
                   f'{int(cov.get("suspended_codes") or 0):,} 只 | rc=0')
 
 
-def _weekly_skip(manifest_path: Path, latest: 'date') -> tuple[bool, str]:
+def _weekly_skip(manifest_path: Path, latest: date) -> tuple[bool, str]:
     """周频门控：非交易日，或同一 ISO 周已建，则跳过重建。"""
     if latest.weekday() >= 5:
         return True, f'非交易日（{latest}）'
@@ -3439,8 +3443,9 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
 
 def _cn_bond_since(root: Path) -> str:
     """中债 staging 现有末日的次日；用于增量抓取，缺省则全量。"""
-    import polars as pl  # noqa: PLC0415
     from datetime import timedelta  # noqa: PLC0415
+
+    import polars as pl  # noqa: PLC0415
 
     staging = root / '_staging' / 'multi_asset_tier2_20261110' / 'cbond'
     ends = []
@@ -3448,7 +3453,8 @@ def _cn_bond_since(root: Path) -> str:
         for path in staging.glob(pattern):
             try:
                 ends.append(pl.read_parquet(path, columns=['date'])['date'].max())
-            except Exception:  # noqa: BLE001 - 跳过损坏/旧 schema 文件
+            except Exception as exc:  # noqa: BLE001 - 跳过损坏/旧 schema 文件
+                logger.debug('[daily] 跳无法读取的中债 staging 文件 {}：{}', path, exc)
                 continue
     if not ends:
         return ''
@@ -3529,6 +3535,7 @@ def _step_macro(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     if code != 0:
         return False, f'publish rc={code}'
     import polars as pl  # noqa: PLC0415
+
     from src.data.dataset_contracts import contract_for_key  # noqa: PLC0415
 
     contract = contract_for_key('macro_market_margin')
@@ -3896,7 +3903,7 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None) -> Path:
                 message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
                            f'{info.get("started_at", "?")}，锁 {LOCK_PATH}）；本次退出')
                 logger.error('{}；见 lock_blocked', message)
-                raise SystemExit(message)
+                raise SystemExit(message) from None
             if not alive:
                 # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
                 # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
@@ -4154,7 +4161,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     from src.data.dataset_contracts import (  # noqa: PLC0415
-        RUN_TOKEN_ENV, RUN_TOKEN_FILE_ENV, build_run_token)
+        RUN_TOKEN_ENV,
+        RUN_TOKEN_FILE_ENV,
+        build_run_token,
+    )
 
     step_keys = [spec[0] for spec in STEP_PLAN if not only or spec[0] in only]
     token = build_run_token(steps=step_keys)

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """低波两对象的调仓频率敏感性：月频 / 季频 / 半年频。
 
 对象两个，均复用 ``factor_lowvol_quantile`` 与 ``factor_lowvol_variants`` 的

@@ -115,6 +115,22 @@ def _scan(files: list[Path], contract: DatasetContract) -> dict[str, Any]:
     return frame.row(0, named=True)
 
 
+def _record_null_rates(contract: DatasetContract, stats: dict[str, Any], rows: int,
+                       result: dict[str, Any]) -> list[dict[str, str]]:
+    """逐列记录空值率，返回空值类 ERROR finding。"""
+    findings: list[dict[str, str]] = []
+    for column in contract.non_nullable:
+        key = 'null_date' if column == contract.date_column else f'null_{column}'
+        nulls = int(stats.get(key) or 0)
+        ratio = nulls / rows
+        result['null_rates'][column] = round(ratio, 6)
+        if nulls:
+            findings.append({
+                'level': ERROR, 'kind': 'nulls',
+                'detail': f'{column} 空值 {nulls:,}/{rows:,}（{ratio:.2%}）'})
+    return findings
+
+
 def check_dataset(contract: DatasetContract, root: Path, today: date,
                   ledger: dict[str, Any]) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
@@ -164,15 +180,7 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         findings.append({'level': ERROR, 'kind': 'empty', 'detail': '全表 0 行'})
 
     if rows:
-        for column in contract.non_nullable:
-            key = 'null_date' if column == contract.date_column else f'null_{column}'
-            nulls = int(stats.get(key) or 0)
-            ratio = nulls / rows
-            result['null_rates'][column] = round(ratio, 6)
-            if nulls:
-                findings.append({
-                    'level': ERROR, 'kind': 'nulls',
-                    'detail': f'{column} 空值 {nulls:,}/{rows:,}（{ratio:.2%}）'})
+        findings.extend(_record_null_rates(contract, stats, rows, result))
 
     if max_date is not None and contract.max_lag_days is not None:
         lag = (today - max_date).days

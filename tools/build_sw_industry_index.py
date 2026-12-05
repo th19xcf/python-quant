@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """构建申万一级行业指数（801xxx 段）日线并入库 quotes/index/sh/。
 
 数据源：申万宏源研究官网 ``/institute-sw/api/index_publish/trend/``（免费、无 token），

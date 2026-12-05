@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """A5（收盘价 vs 涨跌停价）与 limit-check（涨跌停价契约）定期比对与越界归因。
 
 两套检查相邻但口径不同，必须分开看、定期对照（DP-37）：

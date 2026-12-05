@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L3 单信号/单因子检验（只读）：510880 PB 五年分位时序择时 + 拐点纸面 2 日信号。
 
 预注册见 docs/evidence/L3_单信号检验_20261130/预注册.md（运行前冻结）。

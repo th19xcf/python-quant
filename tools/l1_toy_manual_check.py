@@ -1,4 +1,7 @@
 #!/usr/bin/env python
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L1 玩具策略手算对账：独立重算成交价 / 逐项费用 / 股数，与引擎逐笔对照。
 
 不 import 引擎或 CostModel，只按文档口径独立实现：

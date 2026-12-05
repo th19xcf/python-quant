@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """个股分红逐只取证（DG-7 断点续跑；规则 probe-2req-stable-v1）。
 
 背景：``akshare.stock_fhps_detail_em`` 在源端「无记录」时 ``result=None``，

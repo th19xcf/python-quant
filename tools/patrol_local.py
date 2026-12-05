@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/maintenance_entry.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """纯本地巡检：只读系统状态与文件元数据，不调用任何模型、不写 `data/`。
 
 默认由人工手动执行一轮（`python tools/patrol_local.py`），不注册任何定时任务。

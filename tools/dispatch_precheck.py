@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/task_ledger.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """派单前四项检查（只读台账 + 追加一行 precheck 记录）。
 
 输出四项：目标会话已是第几轮（读 ``logs/task_ledger.csv``，没有则 0）、

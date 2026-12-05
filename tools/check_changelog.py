@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """`logs/data_changelog.csv` 收口校验：只增不减、末行完整、与备份镜像三项比对。
 
 三条硬校验（任一不满足即退出码 1）：

@@ -1,4 +1,7 @@
 ﻿#!/usr/bin/env python
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/dataset_health_check.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L1 除权除息分支逐笔手算对账（现金分红 / 送转 / 配股 / 除权前后价格）。
 
 与 ``tools/l1_toy_manual_check.py`` 同一套独立手算口径，但样本换成窗口内

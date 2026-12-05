@@ -1,3 +1,6 @@
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """指数估值表 ``meta/index_valuation``：tushare 官方成分权重 × 个股估值重建。
 
 口径与 ``tools/dividend_official_probe.py``（研究侧官方口径）一致：
