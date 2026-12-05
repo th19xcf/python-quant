@@ -75,3 +75,21 @@ date,task_id,duration_sec,tool_calls,budget_calls,phase_top1,phase_top1_sec,over
 2026-12-04,repo-chore_2026-12-04,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 2d5103c；阶段耗时与模型不可回溯；预算/调用取不到记 unknown，不估算,,
 2026-12-04,deps-chore_2026-12-04,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 6bc9df6；阶段耗时与模型不可回溯；预算/调用取不到记 unknown，不估算,,
 2026-12-05,账本记账修复_2026-12-05,unknown,unknown,unknown,unknown,unknown,none,本次收口任务；指标不可回溯，记 unknown，不估算,,unknown
+2026-12-05,账本记账修复_2026-12-05,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 195e45b；17:33:15；指标不可回溯，不估算,,unknown
+2026-12-05,因子覆盖清单对齐,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 2cc7d08；21:26:10；指标不可回溯，不估算,,unknown
+2026-12-05,日更账本缺口告警口径统一,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 467fbd0；20:19:33；指标不可回溯，不估算,,unknown
+2026-12-05,commit_61fe75b,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 61fe75b；20:35:55；指标不可回溯，不估算,,unknown
+2026-12-05,commit_8679fd7,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 8679fd7；20:03:56；指标不可回溯，不估算,,unknown
+2026-12-05,环境变量与配置收口（P2-2）,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit b309a07；20:48:33；指标不可回溯，不估算,,unknown
+2026-12-05,v3审查立刻做三条 A5/A8/A4,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit be0dd06；21:44:45；指标不可回溯，不估算,,unknown
+2026-12-05,commit_fe75458,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit fe75458；17:45:06；指标不可回溯，不估算,,unknown
+2026-12-05,commit_d6710b4,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit d6710b4；17:51:49；指标不可回溯，不估算,,unknown
+2026-12-05,commit_abcfd67,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit abcfd67；18:24:04；指标不可回溯，不估算,,unknown
+2026-12-05,commit_0725ead,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 0725ead；19:04:42；指标不可回溯，不估算,,unknown
+2026-12-05,commit_2b7a0fe,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 2b7a0fe；19:37:19；指标不可回溯，不估算,,unknown
+2026-12-05,commit_fdde65c,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit fdde65c；20:20:08；指标不可回溯，不估算,,unknown
+2026-12-05,commit_6bad07c,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 6bad07c；20:20:22；指标不可回溯，不估算,,unknown
+2026-12-05,commit_08aa46b,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 08aa46b；21:01:29；指标不可回溯，不估算,,unknown
+2026-12-05,commit_8f79fb7,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 8f79fb7；21:32:59；指标不可回溯，不估算,,unknown
+2026-12-05,commit_717eaee,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit 717eaee；21:40:07；指标不可回溯，不估算,,unknown
+2026-12-05,commit_f12a8cd,unknown,unknown,unknown,unknown,unknown,none,backfill 自 logs/task_ledger.csv；commit f12a8cd；21:48:43；指标不可回溯，不估算,,unknown
