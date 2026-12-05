@@ -30,9 +30,9 @@ date,done_rows,total_tool_calls,total_budget_calls,anomaly,note
 2026-11-27,2,unknown,unknown,backfill;calls_unknown(2);budget_unknown(2),按当日 git commit 2 笔补录；调用/预算不可回溯记 unknown，不估算
 2026-11-28,13,unknown,unknown,backfill;calls_unknown(13);budget_unknown(13),按当日 git commit 13 笔补录；调用/预算不可回溯记 unknown，不估算
 2026-11-29,12,unknown,unknown,backfill;calls_unknown(12);budget_unknown(12),按当日 git commit 12 笔补录（含本次收口提交）；调用/预算不可回溯记 unknown，不估算
-2026-11-30,16,267,389,commit_gap;calls_unknown(3),按当日 git commit 86 笔、台账 16 行核对；未逐笔补录 70 笔，记 commit_gap（不可回溯）；调用有值 13/16（合计 267）；预算有值 16/16；不可回溯记 unknown，不估算
-2026-12-01,8,261,355,commit_gap,按当日 git commit 23 笔、台账 8 行核对；未逐笔补录 15 笔，记 commit_gap（不可回溯）；调用有值 8/8（合计 261）；预算有值 8/8；不可回溯记 unknown，不估算
-2026-12-02,1,unknown,60,commit_gap;calls_unknown(1),按当日 git commit 5 笔、台账 1 行核对；未逐笔补录 4 笔，记 commit_gap（不可回溯）；调用有值 0/1（合计 unknown）；预算有值 1/1；不可回溯记 unknown，不估算
-2026-12-03,3,104,180,commit_gap,按当日 git commit 11 笔、台账 3 行核对；未逐笔补录 8 笔，记 commit_gap（不可回溯）；调用有值 3/3（合计 104）；预算有值 3/3；不可回溯记 unknown，不估算
+2026-11-30,86,267,389,backfill;calls_unknown(73);budget_unknown(70),已按提交历史逐笔补录 70 笔，缺口 0；历史补记 2026-12-05；git commit 86 笔、台账 86 行；调用有值 13/86（合计 267）；预算有值 16/86（合计 389）；不可回溯记 unknown，不估算
+2026-12-01,23,261,355,backfill;calls_unknown(15);budget_unknown(15),已按提交历史逐笔补录 15 笔，缺口 0；历史补记 2026-12-05；git commit 23 笔、台账 23 行；调用有值 8/23（合计 261）；预算有值 8/23（合计 355）；不可回溯记 unknown，不估算
+2026-12-02,5,unknown,60,backfill;calls_unknown(5);budget_unknown(4),已按提交历史逐笔补录 4 笔，缺口 0；历史补记 2026-12-05；git commit 5 笔、台账 5 行；调用有值 0/5（合计 unknown）；预算有值 1/5（合计 60）；不可回溯记 unknown，不估算
+2026-12-03,11,104,180,backfill;calls_unknown(8);budget_unknown(8),已按提交历史逐笔补录 8 笔，缺口 0；历史补记 2026-12-05；git commit 11 笔、台账 11 行；调用有值 3/11（合计 104）；预算有值 3/11（合计 180）；不可回溯记 unknown，不估算
 2026-12-04,4,unknown,unknown,backfill;calls_unknown(4);budget_unknown(4),按当日 git commit 4 笔、台账 4 行核对；已按提交历史逐笔补录，缺口 0；调用有值 0/4（合计 unknown）；预算有值 0/4；不可回溯记 unknown，不估算
 2026-12-05,20,unknown,unknown,calls_unknown(20);budget_unknown(20),按当日 git commit 20 笔（含本次收口提交 1 笔）、台账 20 行核对；已按提交历史逐笔补录，缺口 0；调用有值 0/20（合计 unknown）；预算有值 0/20；不可回溯记 unknown，不估算
