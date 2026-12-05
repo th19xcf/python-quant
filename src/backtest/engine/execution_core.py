@@ -1045,15 +1045,7 @@ class EventBacktestRunner:
             )
             return
 
-        # A7：原 assert 在生产路径且 python -O 下被剥离；改为显式校验并作废
-        if not self.rejection.is_valid_price(exec_price):
-            PendingOrderBook.clear_block_tracking(ctx, code)
-            self._append_expired(
-                ctx.expired_orders, date=date, side=intent.action, code=code,
-                reason='price_missing', fill_confidence=order_confidence,
-            )
-            return
-
+        # executable_reason 已在末尾校验过成交价，故 None 即代表 exec_price 有效
         PendingOrderBook.clear_block_tracking(ctx, code)
         self._dispatch_order(
             ctx, intent=intent, code=code, date=date, bar=bar,
@@ -1094,17 +1086,9 @@ class EventBacktestRunner:
             prev_close=risk_prev_close, board=board,
         )
 
-    @staticmethod
-    def _append_expired(expired_orders: List[Dict[str, Any]], *, date: Any,
-                        side: str, code: str, reason: str,
-                        fill_confidence: str, qty: int = 0,
-                        blocked_by: str | None = None,
-                        blocked_days: int = 0) -> None:
-        """委托 ``append_expired_record``（保留同名入口，字段与顺序不变）。"""
-        append_expired_record(
-            expired_orders, date=date, side=side, code=code, reason=reason,
-            fill_confidence=fill_confidence, qty=qty,
-            blocked_by=blocked_by, blocked_days=blocked_days)
+    # 作废记录唯一实现已移至 PendingOrderBook；保留同名静态入口，供既有
+    # 调用点与边界基线测试对 _append_expired 的 monkeypatch 继续生效
+    _append_expired = staticmethod(append_expired_record)
 
     @staticmethod
     def _select_check_prices(
