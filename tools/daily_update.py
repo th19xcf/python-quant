@@ -163,7 +163,6 @@ from loguru import logger  # noqa: E402
 
 from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
 from src.data.hash_cache import (  # noqa: E402
-    ENV_CACHE_PATH,
     FactsCache,
     full_recompute_requested,
 )
@@ -174,6 +173,10 @@ from src.data.local_store.store import (  # noqa: E402
     verify_quote_factor_consistency,
 )
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
+from src.utils.env_settings import (  # noqa: E402
+    daily_lock_max_hours,
+    manifest_hash_cache_override,
+)
 
 DATA_SUFFIXES = ('.parquet', '.csv', '.tsv', '.txt')
 STAT_KEYS = ('rows', 'bytes', 'sha256')
@@ -362,7 +365,7 @@ DAILY_LOG = ROOT / 'work' / 'logs' / 'daily_update.log'
 CONSOLE_LOG_DIR = ROOT / 'logs'
 #: 入口锁：同一时间只允许一个写数据进程；持有超过该小时数即判陈旧并归档告警。
 LOCK_PATH = ROOT / '_locks' / 'daily_update.lock'
-LOCK_MAX_AGE_HOURS = float(os.environ.get('QUANT_DAILY_LOCK_MAX_HOURS', '12'))
+LOCK_MAX_AGE_HOURS = daily_lock_max_hours()
 #: 脱离父终端拉起：``--detach`` 经一个「拉起即退出」的中继进程两跳启动，
 #: 最终进程的父进程已消失，父终端的 taskkill /T 与作业对象关闭都追不到它。
 #: 不需要管理员权限（不注册计划任务、不装服务）。
@@ -816,7 +819,7 @@ def _load_codes(args: argparse.Namespace) -> set[str] | None:
 
 def _manifest_facts_cache(force_full: bool = False) -> FactsCache:
     """manifest 事实缓存：日更默认走增量复用，``QUANT_MANIFEST_FULL_HASH=1`` 强制全量重算。"""
-    raw = os.environ.get(ENV_CACHE_PATH, '').strip()
+    raw = manifest_hash_cache_override()
     path = Path(raw) if raw else Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
     return FactsCache(path, read_cached=not (force_full or full_recompute_requested()))
 

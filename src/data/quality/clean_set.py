@@ -55,7 +55,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import os
 import sys
 import threading
 from bisect import bisect_left, bisect_right
@@ -80,6 +79,10 @@ from src.data.quality.suspension_union import SuspensionUnion, load_suspension_u
 from src.data.quote_schema import QUOTE_COLUMNS, assert_formal_quote_glob_schema
 from src.data.staging import staging_dir_for_store
 from src.utils.code_converter import is_fund_code, is_index_code
+from src.utils.env_settings import (
+    fund_dividend_pending_legacy_raw,
+    fund_dividend_pending_scope_raw,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ROOT = PROJECT_ROOT / 'data' / 'local_store'
@@ -170,10 +173,10 @@ def _resolve_fund_pending_scope(
     if legacy is not None:
         return 'all' if legacy else 'none'
     env_scope = _normalize_scope(
-        os.getenv(FUND_DIVIDEND_PENDING_SCOPE_ENV), strict=False)
+        fund_dividend_pending_scope_raw(), strict=False)
     if env_scope is not None:
         return env_scope
-    env_legacy = os.getenv(FUND_DIVIDEND_PENDING_ENV)
+    env_legacy = fund_dividend_pending_legacy_raw()
     if env_legacy is not None:
         return 'all' if env_legacy.strip().lower() in _TRUTHY else 'none'
     return 'etf'

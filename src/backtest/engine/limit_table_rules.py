@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from typing import Any
 import polars as pl
 
 from src.core.market_rules import ExecutionRules
+from src.utils.env_settings import limit_input_mode
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ _DEFAULT_STORE = Path(__file__).resolve().parents[3] / 'data' / 'local_store'
 
 def limit_table_enabled() -> bool:
     """新表是否为默认输入（``QUANT_LIMIT_INPUT=self`` 时关闭）。"""
-    return os.environ.get('QUANT_LIMIT_INPUT', 'table').strip().lower() != 'self'
+    return limit_input_mode() != 'self'
 
 
 class LimitTableRules(ExecutionRules):
@@ -58,7 +58,7 @@ class LimitTableRules(ExecutionRules):
                  mode: str | None = None, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.store_root = Path(store_root) if store_root else _DEFAULT_STORE
-        self.mode = (mode or os.environ.get('QUANT_LIMIT_INPUT', 'table')).lower()
+        self.mode = (mode or limit_input_mode()).lower()
         self._month = ''
         self._month_loaded = False
         self._rows: dict[tuple[str, str], tuple[bool, bool, bool]] = {}

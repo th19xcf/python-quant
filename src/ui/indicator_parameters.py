@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.utils.env_settings import indicator_params_override, ma_periods_override
+
 logger = None  # 延迟注入，避免模块导入期引入 logging 配置
 
 DEFAULT_PARAMS_PATH = Path(__file__).resolve().parents[2] / 'config' / 'indicator_params.json'
@@ -73,18 +75,12 @@ _STALE_EXACT: dict[str, frozenset[str]] = {
 
 def params_path() -> Path:
     """参数文件路径（可用环境变量覆盖，便于测试隔离）。"""
-    import os
-
-    override = os.environ.get('QUANT_INDICATOR_PARAMS_PATH')
-    return Path(override) if override else DEFAULT_PARAMS_PATH
+    return indicator_params_override() or DEFAULT_PARAMS_PATH
 
 
 def ma_periods_path() -> Path:
     """MA 周期配置文件路径（可用环境变量覆盖，便于测试隔离）。"""
-    import os
-
-    override = os.environ.get('QUANT_MA_PERIODS_PATH')
-    return Path(override) if override else DEFAULT_MA_PERIODS_PATH
+    return ma_periods_override() or DEFAULT_MA_PERIODS_PATH
 
 
 def validate_ma_periods(periods: Any) -> list[int]:

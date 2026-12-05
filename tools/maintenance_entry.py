@@ -44,13 +44,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.utils.env_settings import maintenance_lock_max_hours  # noqa: E402
+
 #: 入口锁：同一时间只允许一个维护实例；与日更锁分文件，互不覆盖。
 LOCK_PATH = ROOT / '_locks' / 'maintenance_entry.lock'
 #: 日更自己的入口锁：直接跑 daily_update 时也会持有，这里并查。
 DAILY_LOCK_PATH = ROOT / '_locks' / 'daily_update.lock'
 #: 单行日志（start / skip / end）。
 LOG_PATH = ROOT / 'logs' / 'maintenance_entry.log'
-LOCK_MAX_AGE_HOURS = float(os.environ.get('QUANT_MAINT_LOCK_MAX_HOURS', '12'))
+LOCK_MAX_AGE_HOURS = maintenance_lock_max_hours()
 
 #: 退出码：2=参数错误，3=已有实例在跑（撞锁），其余原样透传所选流程的退出码。
 EXIT_USAGE = 2

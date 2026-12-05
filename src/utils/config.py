@@ -25,6 +25,16 @@ from loguru import logger
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# 运行时环境变量统一设置的再导出：业务代码既可 `from src.utils.env_settings import ...`
+# 也可 `from src.utils.config import ...` 取同一套访问器（P2-2）。
+from .env_settings import (  # noqa: F401
+    ENV_SPECS,
+    EnvConfigError,
+    EnvSpec,
+    get_env,
+    validate_env_settings,
+)
+
 
 def _validate_port_value(value: int) -> int:
     """端口号合法范围校验（DatabaseSettings 使用）"""
@@ -446,6 +456,34 @@ CONFIG_DOCUMENTATION = r"""
 | PLUGINS__PLUGINS__{plugin_name}__ENABLED | True | 插件是否启用 | 布尔值 |
 | PLUGINS__PLUGINS__{plugin_name}__VERSION | None | 插件版本 | 字符串或None |
 | PLUGINS__PLUGINS__{plugin_name}__CONFIG__{config_key} | {} | 插件特定配置 | 任意类型 |
+
+### 5. 运行时开关（P2-2，env_settings.py）
+
+以下变量由 `src/utils/env_settings.py` 集中声明与校验，业务代码只经访问器读取；
+变量名与历史一致，进程环境变量优先于 `.env`，留空即用默认值。
+
+| 配置项 | 默认值 | 说明 | 验证规则 |
+|--------|--------|------|----------|
+| QUANT_LIMIT_INPUT | table | 涨跌停输入：table=新表，self=旧 A 侧自算 | table/self |
+| QUANT_CHANGELOG_TASK | "" | 原子写台账任务名 | 字符串 |
+| QUANT_CHANGELOG_OPERATOR | system | 原子写台账操作者 | 字符串 |
+| QUANT_INDICATOR_PARAMS_PATH | "" | 指标参数 JSON 覆盖路径 | 字符串 |
+| QUANT_MA_PERIODS_PATH | "" | 均线周期 JSON 覆盖路径 | 字符串 |
+| SW_CA_BUNDLE | "" | 申万下载 CA 证书 PEM | 字符串（文件须存在） |
+| SW_ALLOW_INSECURE | False | 申万下载跳过 TLS 校验（应急） | 1/true/yes |
+| TDX_ONLINE_SERVERS | "" | 通达信在线服务器覆盖 | ip:port,ip:port |
+| QUANT_MANIFEST_FULL_HASH | False | manifest 缓存强制全量重算 | 真值 |
+| QUANT_MANIFEST_HASH_CACHE | "" | manifest 缓存文件覆盖路径 | 字符串 |
+| QUANT_MEM_TRACE | False | 开启 tracemalloc（默认关闭） | 真值 |
+| QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE | "" | 分红待定 strict 口径 | all/etf/none |
+| QUANT_CLOSE_FUND_DIVIDEND_PENDING | "" | 旧布尔开关（兼容） | 真值 |
+| QUANT_ALLOW_STANDALONE | "" | 显式独立写入放行 | 值为 1 生效 |
+| QUANT_STANDALONE_REASON | "" | 独立写入理由 | 字符串 |
+| QUANT_RUN_TOKEN | "" | 调度令牌（进程内部） | 字符串 |
+| QUANT_RUN_TOKEN_FILE | "" | 调度锁文件路径（进程内部） | 字符串 |
+| QUANT_DAILY_LOCK_MAX_HOURS | 12 | 日更入口锁最大持有时长（小时） | 浮点数 |
+| QUANT_MAINT_LOCK_MAX_HOURS | 12 | 维护入口锁最大持有时长（小时） | 浮点数 |
+| QUANT_TOOL_CALLS | "" | 收口记录的本会话工具调用数 | 字符串（非数字按未提供） |
 
 ## 配置热加载
 

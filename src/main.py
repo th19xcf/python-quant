@@ -58,6 +58,7 @@ _REAL_QAPPLICATION = QApplication
 
 # 内部模块导入
 from src.utils.config import config_manager, get_config, remote_sources_enabled
+from src.utils.env_settings import validate_env_settings
 from src.utils.event_bus import EventType, publish, shutdown_event_bus
 from src.utils.exception_handler import (
     INTERRUPT_EXIT_CODE,
@@ -183,6 +184,7 @@ def _initialize_system(config):
     """
     import os
 
+    validate_env_settings()
     setup_global_exception_handler()
     logger.info("全局异常处理器初始化成功")
 

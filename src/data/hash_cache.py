@@ -21,6 +21,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from src.utils.env_settings import manifest_full_hash
+
 CACHE_VERSION = 1
 #: 缓存文件路径覆盖（默认由调用方给出，日更落在 ``work/cache/manifest_facts.json``）。
 ENV_CACHE_PATH = 'QUANT_MANIFEST_HASH_CACHE'
@@ -31,7 +33,7 @@ _TRUTHY = {'1', 'true', 'yes', 'on'}
 
 def full_recompute_requested() -> bool:
     """环境变量是否要求强制全量重算。"""
-    return os.environ.get(ENV_FULL_RECOMPUTE, '').strip().lower() in _TRUTHY
+    return manifest_full_hash()
 
 
 def _key(path: Path) -> str:

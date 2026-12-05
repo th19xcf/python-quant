@@ -18,6 +18,8 @@ from typing import Any, Callable, Dict, List
 import psutil
 from loguru import logger
 
+from src.utils.env_settings import mem_trace_enabled
+
 #: 显式开启 ``tracemalloc`` 的环境变量。默认不开启：``tracemalloc`` 会给进程内
 #: 每一次 Python 分配插桩，实测把回测热路径拖慢 3.5×、分配密集型路径拖慢 9.3×，
 #: 而 parquet/向量化部分（Rust 侧分配）完全不受益。内存总量监控走 psutil，不需要它。
@@ -27,7 +29,7 @@ _TRUTHY = {'1', 'true', 'yes', 'on'}
 
 def mem_trace_requested() -> bool:
     """判断是否通过环境变量显式要求开启 ``tracemalloc`` 跟踪。"""
-    return os.environ.get(MEM_TRACE_ENV, '').strip().lower() in _TRUTHY
+    return mem_trace_enabled()
 
 
 #: 缓存提供器：由应用入口注册，避免 utils 反向依赖 data / tech_analysis。

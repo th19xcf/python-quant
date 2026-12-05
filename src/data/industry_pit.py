@@ -42,7 +42,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -54,6 +53,7 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.interval_semantics import finalize_open_ends
+from src.utils.env_settings import sw_allow_insecure, sw_ca_bundle
 
 SW_URL = (
     'https://www.swsresearch.com/swindex/pdf/SwClass2021/'
@@ -217,12 +217,12 @@ def _sw_tls_verify() -> bool | str:
       仅用于证书链问题的应急，不应长期开启；
     - 其余情况返回 ``True``，使用 certifi / 系统 CA 正常校验。
     """
-    bundle = os.environ.get('SW_CA_BUNDLE', '').strip()
+    bundle = sw_ca_bundle()
     if bundle:
         if not Path(bundle).is_file():
             raise FileNotFoundError(f'SW_CA_BUNDLE 指向的证书文件不存在: {bundle}')
         return bundle
-    if os.environ.get('SW_ALLOW_INSECURE', '').strip().lower() in {'1', 'true', 'yes'}:
+    if sw_allow_insecure():
         logger.warning('[industry_pit] SW_ALLOW_INSECURE 已开启：申万下载未校验 TLS 证书，'
                        '存在被篡改风险，请尽快改用 SW_CA_BUNDLE')
         return False

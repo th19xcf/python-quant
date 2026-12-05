@@ -42,6 +42,12 @@ from loguru import logger
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.paths import default_store_root
 from src.data.quote_schema import QUOTE_COLUMNS, QUOTE_DTYPES
+from src.utils.env_settings import (
+    run_token_file_override,
+    run_token_raw,
+    standalone_allowed,
+    standalone_reason,
+)
 from src.utils.hashing import sha256_file
 
 #: 自动登记 ledger（相对列存根）。
@@ -210,10 +216,10 @@ def _pid_alive(pid: int) -> bool:
 def _standalone_request(argv: Sequence[str] | None = None) -> tuple[bool, str]:
     """显式独立写入放行：``--allow-standalone`` 或环境变量，理由取同批参数。"""
     args = list(sys.argv[1:] if argv is None else argv)
-    enabled = '--allow-standalone' in args or os.environ.get(STANDALONE_ENV) == '1'
+    enabled = '--allow-standalone' in args or standalone_allowed()
     if not enabled:
         return False, ''
-    reason = os.environ.get(STANDALONE_REASON_ENV, '')
+    reason = standalone_reason()
     for index, item in enumerate(args):
         if item.startswith('--standalone-reason='):
             reason = item.split('=', 1)[1]
@@ -234,13 +240,13 @@ def _append_standalone_ledger(base: Path, record: dict[str, Any]) -> None:
 
 def check_write_context(dataset: str, base: Path | str | None = None) -> dict[str, Any]:
     """写入层闸门：只放行携带有效调度令牌的进程；独立写入须显式放行并留痕。"""
-    raw = os.environ.get(RUN_TOKEN_ENV)
+    raw = run_token_raw()
     if raw:
         try:
             token = json.loads(raw)
         except ValueError as exc:
             raise ContractViolation(f'写入被拒：调度令牌不可解析（{exc}）') from exc
-        token_path = Path(os.environ.get(RUN_TOKEN_FILE_ENV)
+        token_path = Path(run_token_file_override()
                           or PROJECT_ROOT / DEFAULT_TOKEN_REL)
         disk = _read_json(token_path)
         if not disk or disk.get('run_id') != token.get('run_id'):

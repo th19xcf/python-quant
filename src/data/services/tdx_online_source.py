@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -27,6 +26,7 @@ from typing import Any
 from loguru import logger
 
 from src.utils.code_converter import is_index_code, parse_code
+from src.utils.env_settings import tdx_online_servers_raw
 
 # 候选服务器（2026-11-09 实测：仅首个返回非空 K 线，其余为「握手正常但数据为空」
 # 的坏节点，保留作为故障切换备选）。可用 TDX_ONLINE_SERVERS 环境变量覆盖，
@@ -109,7 +109,7 @@ class TdxOnlineClient:
     def _candidates(self) -> list[tuple[str, int]]:
         if self.servers:
             return list(self.servers)
-        env = os.environ.get('TDX_ONLINE_SERVERS', '').strip()
+        env = tdx_online_servers_raw()
         if env:
             parsed: list[tuple[str, int]] = []
             for item in env.split(','):

@@ -44,6 +44,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
+from src.utils.env_settings import changelog_operator, changelog_task
+
 if TYPE_CHECKING:
     import polars as pl
 
@@ -153,7 +155,7 @@ def _prev_sha256(target: Path, store_root: Path) -> str:
 
 
 def _task_name() -> str:
-    named = os.environ.get('QUANT_CHANGELOG_TASK', '').strip()
+    named = changelog_task()
     if named:
         return named
     script = Path(sys.argv[0]).stem if sys.argv and sys.argv[0] else ''
@@ -200,7 +202,7 @@ def _finish_record(
             sha256=sha,
             size_bytes=target.stat().st_size,
             prev_sha256=context['prev_sha256'],
-            operator=os.environ.get('QUANT_CHANGELOG_OPERATOR', 'system'),
+            operator=changelog_operator(),
             dedupe_window_seconds=0,
         )
     except Exception as exc:  # noqa: BLE001 - 数据已落盘，记账失败不能反噬
