@@ -16,7 +16,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QFont
 
-from src.core.usecases.get_daily_recommendations import DailyRecommendationDTO
+from src.usecases.get_daily_recommendations import DailyRecommendationDTO
 
 DTO_ROLE = Qt.ItemDataRole.UserRole + 1
 SORT_ROLE = Qt.ItemDataRole.UserRole + 2

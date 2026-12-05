@@ -39,7 +39,7 @@ if '--verbose' in sys.argv:
 
 from src.alpha.calculator.alpha_calculator import calculate_factors_cross_sectional
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.core.usecases.run_backtest import run_backtest
+from src.usecases.run_backtest import run_backtest
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 

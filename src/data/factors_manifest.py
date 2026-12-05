@@ -116,12 +116,7 @@ _FILE_EXTRA: dict[str, dict[str, Any]] = {
 }
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+from src.utils.hashing import sha256_file as _sha256
 
 
 def _mtime(path: Path) -> str:

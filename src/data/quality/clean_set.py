@@ -206,7 +206,8 @@ def _fund_etf_codes_from_parquet(path: Path | None = None) -> set[str] | None:
         frame = pl.read_parquet(target, columns=['ts_code', 'fund_type'])
     # 兜底理由：快照损坏时退回 txt 缓存与远程库，不阻断 clean_set
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f'[clean_set] fund_basic 快照读取失败: {exc}')
+        logger.warning(
+            f'[clean_set] fund_basic 快照读取失败，退回 txt 缓存/远程库: {target}: {exc}')
         return None
     codes = {
         str(code).strip()

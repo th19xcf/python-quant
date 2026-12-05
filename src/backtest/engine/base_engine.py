@@ -13,7 +13,7 @@ import polars as pl
 from loguru import logger
 
 from src.backtest.costs.cost_model import CostModel
-from src.backtest.engine.execution_core import DEFAULT_BLOCKED_SELL_TTL_DAYS
+from src.backtest.engine.execution_constants import DEFAULT_BLOCKED_SELL_TTL_DAYS
 from src.backtest.engine.holdout import FrameSplit, split_frame_with_purge
 from src.backtest.engine.input_contract import (
     BAR_CONTRACT,
@@ -158,7 +158,7 @@ class BaseBacktestEngine:
         """装配与撮合内核同源的最小安全规则集（涨跌停/停牌/回撤/现金/流动性）。
 
         裸用 ``BacktestEngine(data)`` 时风控默认为 None；生产路径应要么走
-        ``src.core.usecases.run_backtest``（默认装配），要么显式调用本方法，
+        ``src.usecases.run_backtest``（默认装配），要么显式调用本方法，
         要么把 ``risk_gate_policy`` 设为 ``'fail_closed'``，避免"无风控却不自知"。
         """
         self.risk_engine = single_asset_risk_engine()

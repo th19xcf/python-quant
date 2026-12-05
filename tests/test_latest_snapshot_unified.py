@@ -32,7 +32,7 @@ from src.advice.models import (
     Recommendation,
     TierAdvice,
 )
-from src.core.usecases.get_daily_recommendations import (
+from src.usecases.get_daily_recommendations import (
     DailyRecommendationBundle,
     _to_dto,
     get_daily_recommendations,
@@ -40,8 +40,8 @@ from src.core.usecases.get_daily_recommendations import (
 from src.ui.advice.table_model import COL_DIRECTION, display_value
 from src.ui.advice.widgets import DetailPanel
 
-#: 模块对象（``src.core.usecases`` 包导出的是同名函数，不能直接当模块用）
-usecase = importlib.import_module('src.core.usecases.get_daily_recommendations')
+#: 模块对象（``src.usecases`` 包导出的是同名函数，不能直接当模块用）
+usecase = importlib.import_module('src.usecases.get_daily_recommendations')
 
 TRADE_DATE = date(2026, 11, 3)
 EXEC_DATE = date(2026, 11, 4)

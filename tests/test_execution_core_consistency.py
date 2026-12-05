@@ -31,7 +31,7 @@ from src.backtest.engine.input_contract import (
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.core.usecases import run_backtest
+from src.usecases import run_backtest
 from src.risk import MaxPositionWeight, PriceLimitTradable, RiskEngine
 from src.risk.execution_rules import ExecutionRules
 from src.risk.rules import DrawdownTracker, MaxDrawdownCircuit, Portfolio

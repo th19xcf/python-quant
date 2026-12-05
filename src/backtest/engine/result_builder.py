@@ -17,7 +17,7 @@ from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
 from src.core.market_rules import ST_UNKNOWN_POLICY_KEEP
 
 if TYPE_CHECKING:
-    from src.backtest.engine.execution_core import RunContext
+    from src.backtest.engine.execution_types import RunContext
 
 
 class ResultBuilder:

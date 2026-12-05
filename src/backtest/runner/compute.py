@@ -27,6 +27,7 @@ from src.data.financials.pre2018_backfill import (
     load_pre2018_patch,
     merge_patch,
 )
+from src.data.local_store import read_parquet_frame
 from src.data.managers.data_fetcher import DataFetcher
 from src.utils.config import Config
 from src.utils.dates import as_date
@@ -150,7 +151,7 @@ def quoted_sets(data: Dict[str, pl.DataFrame],
 
 def load_trading_days() -> List[date]:
     """全历史 A 股交易日（估值表 trade_date 即交易日），供上市天数与预热换算。"""
-    df = pl.scan_parquet(VALUATION).select('trade_date').unique().collect()
+    df = read_parquet_frame(VALUATION, columns=['trade_date']).select('trade_date').unique()
     return sorted(df['trade_date'].to_list())
 
 
@@ -166,7 +167,7 @@ def load_industry_map(codes: Iterable[str], as_of: Any) -> Dict[str, str]:
     if not codes or day is None or not INDUSTRY_PIT.is_file():
         return {}
     frame = (
-        pl.read_parquet(
+        read_parquet_frame(
             INDUSTRY_PIT,
             columns=['ts_code', 'industry_l1_name', 'in_date', 'out_date'])
         .filter(pl.col('ts_code').is_in(codes))
@@ -207,8 +208,8 @@ class Context:
 
     def valuation(self) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         if self._valuation is None:
-            df = pl.scan_parquet(VALUATION).select(
-                ['ts_code', 'trade_date', 'pe', 'pb']).collect()
+            df = read_parquet_frame(
+                VALUATION, columns=['ts_code', 'trade_date', 'pe', 'pb'])
             # 2015-01-05~2017-12-29 主表 pb 整段为空，bp 因子在该段无截面、价值组合
             # 空仓且无报错。只在主表为空处回退补丁 bp 倒数（口径
             # equity_basis=total_equity_incl_minority），2018 起主表有值、补丁无行，
@@ -236,7 +237,7 @@ class Context:
 
     def list_dates(self) -> Dict[str, date]:
         if self._list_dates is None:
-            basic = pl.read_parquet(STOCK_BASIC, columns=['ts_code', 'list_date'])
+            basic = read_parquet_frame(STOCK_BASIC, columns=['ts_code', 'list_date'])
             self._list_dates = dict(basic.filter(
                 pl.col('list_date').is_not_null()).select(
                 ['ts_code', 'list_date']).iter_rows())

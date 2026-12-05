@@ -46,7 +46,7 @@ def _isolate_advice_artifacts(tmp_path_factory, monkeypatch):
 
     from src.advice import ic_monitor, pipeline
 
-    usecase = importlib.import_module('src.core.usecases.get_daily_recommendations')
+    usecase = importlib.import_module('src.usecases.get_daily_recommendations')
 
     monkeypatch.setattr(ic_monitor, '_monitor_dir', _monitor_dir)
     monkeypatch.setattr(pipeline, 'default_daily_dir', _daily_dir)

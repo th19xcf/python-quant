@@ -286,35 +286,3 @@ class MonitoringSystem:
 
 # 创建全局监控系统实例
 global_monitoring_system = MonitoringSystem()
-
-
-def log_cache_stats() -> None:
-    """
-    记录数据缓存与指标缓存的统计信息（原 cache_monitor.log_cache_stats）
-
-    直接读取两个全局缓存的 get_stats()，不依赖额外的监控器实例。
-    """
-    # 延迟导入：避免 utils.monitoring 在导入期就拉起 data/tech_analysis 依赖
-    from src.data.data_cache import global_data_cache
-    from src.tech_analysis.indicator_cache import global_indicator_cache
-
-    data_stats = global_data_cache.get_stats()
-    indicator_stats = global_indicator_cache.get_stats()
-
-    logger.info("缓存监控统计:")
-    logger.info("  数据缓存:")
-    logger.info(f"    缓存大小: {data_stats['size']}/{data_stats['max_size']}")
-    logger.info(f"    命中次数: {data_stats['hits']}")
-    logger.info(f"    未命中次数: {data_stats['misses']}")
-    logger.info(f"    命中率: {data_stats['hit_rate']:.2%}")
-    logger.info(f"    淘汰次数: {data_stats['evictions']}")
-    logger.info("  指标缓存:")
-    logger.info(f"    缓存大小: {indicator_stats['size']}/{indicator_stats['max_size']}")
-    logger.info(f"    命中次数: {indicator_stats['hits']}")
-    logger.info(f"    未命中次数: {indicator_stats['misses']}")
-    logger.info(f"    命中率: {indicator_stats['hit_rate']:.2%}")
-    logger.info(f"    淘汰次数: {indicator_stats['evictions']}")
-    logger.info("  总计:")
-    logger.info(f"    总缓存大小: {data_stats['size'] + indicator_stats['size']}")
-    logger.info(f"    总命中次数: {data_stats['hits'] + indicator_stats['hits']}")
-    logger.info(f"    总未命中次数: {data_stats['misses'] + indicator_stats['misses']}")

@@ -18,7 +18,8 @@ from src.backtest.engine._parallel_worker import (
 )
 from src.backtest.engine.base_engine import BaseBacktestEngine
 from src.backtest.engine.corporate_actions import CorporateActionSchedule
-from src.backtest.engine.execution_core import EventBacktestRunner, StStatusEntry
+from src.backtest.engine.execution_core import EventBacktestRunner
+from src.backtest.engine.execution_types import StStatusEntry
 
 #: 参数优化默认滚动验证折数（2026-11-23 由 0 改为 3）：单次样本外切分对切分点
 #: 敏感，不足以排除过拟合；改默认值会改变既有优化输出，历史对账需显式传 0。

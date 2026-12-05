@@ -13,7 +13,7 @@ from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.risk.execution_rules import ExecutionRules
 
 if TYPE_CHECKING:
-    from src.backtest.engine.execution_core import StStatus, StStatusEntry
+    from src.backtest.engine.execution_types import StStatus, StStatusEntry
 
 
 class StStatusResolver:

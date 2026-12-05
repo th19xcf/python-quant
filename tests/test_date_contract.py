@@ -79,7 +79,7 @@ ALL_COPIES = (
 EXPECTED_AS_DATE_FILES = frozenset({
     "src/backtest/costs/cost_model.py",
     "src/backtest/engine/corporate_actions.py",
-    "src/core/usecases/run_backtest.py",
+    "src/usecases/run_backtest.py",
     "src/data/industry_universe.py",
     "src/data/local_store/expectation.py",
     "src/data/local_store/fund_factors.py",
@@ -177,3 +177,19 @@ def test_as_date_copies_are_locked():
     assert files == EXPECTED_AS_DATE_FILES and len(found) == EXPECTED_AS_DATE_COUNT, (
         "src 下的 `def _as_date` 与锁定清单不一致（新副本请改用 "
         "src.utils.dates.as_date）:\n" + details)
+
+
+def test_no_duplicate_sha256_helpers():
+    """`src` 下不得再定义 `_sha256` / `sha256_file` 副本，统一用 hashing."""
+    root = Path(__file__).resolve().parents[1]
+    offenders: list[str] = []
+    for path in sorted((root / "src").rglob("*.py")):
+        if path.name == "hashing.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in {"_sha256", "sha256_file"}:
+                offenders.append(f"{path.relative_to(root).as_posix()}:{node.lineno}")
+    assert not offenders, (
+        "检测到重复的 SHA256 实现（请改用 src.utils.hashing.sha256_file）:\n"
+        + "\n".join(f"  {item}" for item in offenders))

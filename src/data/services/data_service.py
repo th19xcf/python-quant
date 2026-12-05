@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 
 """
-数据服务
+数据服务（组合根 / 门面）
 
 数据获取 + 更新 + 缓存的统一入口。
 
-此模块是 data_manager.py 的后端实现：DataManager 是兼容外部的壳，
-DataService 是真正干活的核心，持有 DataFetcher / DataUpdater + global_data_cache。
+读取口径：``DataFetcher`` 是唯一正式数据读取实现（本地列存 → 数据源 → 远程库
+的单一路由）；本模块只做装配与透传，不复制任何读取逻辑。``DataManager`` 继承
+本类作为对外壳，``AsyncDataManager`` 仅为探测/并发适配，业务代码不得直接引用。
 
 调用链（统一路径，无行为漂移）：
     get_stock_data → self.data_fetcher.get_stock_data

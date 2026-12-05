@@ -18,11 +18,11 @@ from sqlalchemy.exc import OperationalError
 
 import src.main as main_module
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
-from src.core.usecases.screen_stocks import _months_before, _period_range, screen_stocks
 from src.quant.reports.report_generator import ReportGenerator
+from src.usecases.screen_stocks import _months_before, _period_range, screen_stocks
 
 # 包 __init__ 以同名函数导出 screen_stocks，需按模块路径取真实模块以便打桩
-screen_stocks_module = importlib.import_module('src.core.usecases.screen_stocks')
+screen_stocks_module = importlib.import_module('src.usecases.screen_stocks')
 
 
 # ----------------------------------------------------------------------
@@ -410,7 +410,7 @@ def test_stock_recommendation_dialog_dispatches_to_task_manager(monkeypatch, qap
 # ----------------------------------------------------------------------
 
 def test_analyze_factors_delegates_and_validates(monkeypatch):
-    module = importlib.import_module('src.core.usecases.analyze_factors')
+    module = importlib.import_module('src.usecases.analyze_factors')
     captured = {}
 
     class _FakeAnalyzer:
@@ -535,9 +535,8 @@ def test_fetch_panel_requests_date_range_from_trade_date():
                 'industry': ['银行'],
             })
 
-        async def get_multiple_stocks_data_async(self, codes, start_date, end_date,
-                                                 frequency='1d', adjustment_type='hfq',
-                                                 batch_size=10, timeout=30):
+        def get_stock_batch(self, codes, start_date, end_date,
+                            frequency='1d', adjustment_type='hfq', as_of=None):
             self.bulk_calls.append(list(codes))
             requested.update({
                 'codes': list(codes),

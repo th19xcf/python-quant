@@ -57,7 +57,7 @@ def default_risk_engine(*, position_limit: float | None = None,
     20 日 ADV 参与率 10%。
 
     ``position_limit`` / ``industry_limit`` / ``hhi_limit`` 用于小组合的
-    可行域放宽（见 ``src.core.usecases.run_backtest``）：例如 3 只等权组合
+    可行域放宽（见 ``src.usecases.run_backtest``）：例如 3 只等权组合
     的单票目标仓位天然 33%，若仍按 10% 上限会全部拒单；装配层会把上限
     放宽到 ``1/N + 1pp`` 并在 ``risk_profile`` 里记录实际生效值。
     """

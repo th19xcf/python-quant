@@ -47,8 +47,7 @@ def _write_atomic(path: Path, frame: pl.DataFrame) -> None:
     write_text_atomic(frame.write_csv(include_header=True), path)
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from src.utils.hashing import sha256_file as _sha256
 
 
 def _build_factor_tail_lag(di: pl.DataFrame, adj_path: Path,

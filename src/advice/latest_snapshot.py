@@ -2,7 +2,7 @@
 
 """``reports/advice/latest.json`` 的唯一 schema 与读写实现。
 
-CLI（``src/advice/cli.py``）与 GUI（``src/core/usecases/get_daily_recommendations.py``）
+CLI（``src/advice/cli.py``）与 GUI（``src/usecases/get_daily_recommendations.py``）
 写同一个路径，必须以同一套字段落盘：字段集合、``items`` 结构与「可下单」判据
 都只在这里定义，两侧只负责传入同一个 ``AdviceResult``。
 

@@ -37,8 +37,8 @@ import polars as pl
 import requests
 from loguru import logger
 
+import src.data.financials.store as store
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
-from src.data.financials import store
 from src.data.rate_limit import RateLimiter
 
 EM_DATACENTER_URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'

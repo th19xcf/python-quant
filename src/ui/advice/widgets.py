@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.usecases.get_daily_recommendations import DailyRecommendationDTO
 from src.ui.advice.table_model import (
     COL_CODE,
     COL_CONFIDENCE,
@@ -47,6 +46,7 @@ from src.ui.advice.table_model import (
     display_value,
 )
 from src.ui.advice.tokens import TOKENS, DesignTokens, Palette
+from src.usecases.get_daily_recommendations import DailyRecommendationDTO
 
 DIRECTION_COLORS = {
     'BUY': ('buy', 'buy_soft'),

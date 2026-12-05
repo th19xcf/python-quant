@@ -30,7 +30,7 @@ if str(ROOT) not in sys.path:
 from src.backtest.costs.cost_model import COST_DEFAULTS, CostModel  # noqa: E402
 from src.backtest.strategies.base_strategy import BaseStrategy  # noqa: E402
 from src.backtest.strategies.ma_strategy import MAStrategy  # noqa: E402
-from src.core.usecases import run_backtest  # noqa: E402
+from src.usecases import run_backtest  # noqa: E402
 from src.risk import (  # noqa: E402
     NoSuspendedTrade,
     PriceLimitTradable,

@@ -12,7 +12,7 @@ from datetime import date, datetime
 import pytest
 from PySide6.QtCore import Qt
 
-from src.core.usecases.get_daily_recommendations import (
+from src.usecases.get_daily_recommendations import (
     DailyRecommendationBundle,
     DailyRecommendationDTO,
 )

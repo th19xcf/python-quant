@@ -30,7 +30,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QFont  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from src.core.usecases.get_daily_recommendations import (  # noqa: E402
+from src.usecases.get_daily_recommendations import (  # noqa: E402
     DailyRecommendationBundle, get_daily_recommendations,
 )
 from src.ui.advice.page import AdvicePage  # noqa: E402

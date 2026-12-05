@@ -13,7 +13,7 @@ from src.backtest.engine.input_contract import OUT_DATE, OUT_SIDE, OUT_TS_CODE
 from src.backtest.engine.order_rejection_policy import OrderRejectionPolicy
 
 if TYPE_CHECKING:
-    from src.backtest.engine.execution_core import Bar, RunContext, SignalIntent
+    from src.backtest.engine.execution_types import Bar, RunContext, SignalIntent
 
 
 def append_expired_record(

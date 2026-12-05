@@ -26,8 +26,8 @@ from PySide6.QtWidgets import (
 from src.backtest.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.backtest.strategies.multi_factor_strategy import MultiFactorStrategy
 from src.backtest.strategies.trend_following_strategy import TrendFollowingStrategy
-from src.core.usecases import run_backtest
 from src.ui.task_manager import global_task_manager
+from src.usecases import run_backtest
 from src.utils.logger import logger
 
 

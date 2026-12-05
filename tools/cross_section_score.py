@@ -56,7 +56,7 @@ import factor_lowvol_variants as v
 from src.backtest.costs.cost_model import CostModel
 from src.backtest.engine.input_contract import BAR_CONTRACT
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
-from src.core.usecases.run_backtest import _load_local_dividends, _load_st_status
+from src.usecases.run_backtest import _load_local_dividends, _load_st_status
 from src.risk import NoSuspendedTrade, PriceLimitTradable, RiskEngine
 
 WARMUP_START = '2013-06-01'

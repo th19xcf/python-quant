@@ -31,7 +31,7 @@ from src.data.tdx_day_parser import build_day_file_path, read_recent_records
 from src.utils.code_converter import is_fund_code, is_index_code, parse_code
 from src.utils.config import remote_sources_enabled
 from src.utils.dataframe_columns import resolve_date_column
-from src.utils.date_utils import parse_date
+from src.utils.dates import as_date
 from src.utils.exceptions import DataSourceException
 from src.utils.memory_optimizer import MemoryOptimizer
 from src.utils.monitoring import global_monitoring_system
@@ -434,6 +434,18 @@ class DataFetcher:
         )
         return notice
 
+    @staticmethod
+    def _warn_empty_result(data_type: str, code: str, start_date: str,
+                           end_date: str) -> None:
+        """所有读取路径都未取到数据时的统一强告警（禁止静默返回空）。"""
+        logger.warning(
+            f"[data-read] {data_type} {code} {start_date}~{end_date} 无可用数据，"
+            "返回空表；已尝试 缓存 → 本地列存 → 数据源 → 远程库（未启用或无命中）。"
+            "调用方必须按「缺数据」处理，不得当作正常空区间",
+            **{"symbol": code, "data_type": data_type, "source": "none",
+               "hit": False, "start": start_date, "end": end_date},
+        )
+
     def register_source(self, source):
         """
         注册数据源
@@ -532,7 +544,7 @@ class DataFetcher:
             return None
         if not records:
             return None
-        return parse_date(records[-1].get('date'))
+        return as_date(records[-1].get('date'))
 
     def _get_data_from_local_store(self, data_type: str, code: str,
                                    start_date: str, end_date: str,
@@ -605,7 +617,7 @@ class DataFetcher:
         """
         if data.is_empty() or 'date' not in data.columns:
             return False
-        latest = parse_date(data['date'].max())
+        latest = as_date(data['date'].max())
         if latest is None:
             return False
 
@@ -730,6 +742,7 @@ class DataFetcher:
                                     **cache_params)
                 return db_data
 
+        self._warn_empty_result('stock', stock_code, start_date, end_date)
         return pl.DataFrame()
 
     def get_stock_batch(self, stock_codes: List[str], start_date: str, end_date: str,
@@ -830,6 +843,14 @@ class DataFetcher:
             if not frame.is_empty():
                 result[code] = frame
 
+        missing = sorted(set(stock_codes) - set(result))
+        if missing:
+            logger.warning(
+                f"[batch] {len(missing)}/{len(stock_codes)} 只标的无可用行情，"
+                f"已从结果剔除（缺数据不静默，逐只原因见上方日志）: {missing[:10]}",
+                **{"data_type": "stock", "source": "batch", "hit": False,
+                   "missing_count": len(missing), "requested_count": len(stock_codes)},
+            )
         return result
 
     def _batch_from_local_store(self, codes: List[str], start_date: str,
@@ -929,6 +950,7 @@ class DataFetcher:
                                     **cache_params)
                 return db_data
 
+        self._warn_empty_result('index', index_code, start_date, end_date)
         return pl.DataFrame()
 
     def get_fund_data(self, fund_code: str, start_date: str, end_date: str,
@@ -1008,6 +1030,7 @@ class DataFetcher:
                                       **cache_params)
                 return db_data
 
+        self._warn_empty_result('fund', fund_code, start_date, end_date)
         return pl.DataFrame()
 
     def _convert_frequency(self, df: pl.DataFrame, frequency: str) -> pl.DataFrame:
@@ -1035,7 +1058,7 @@ class DataFetcher:
     @staticmethod
     def _parse_date_bound(value: Union[str, date, datetime, None]) -> date | None:
         """将日期字符串/对象统一转换为 date，供数据库查询使用（复用公共工具）"""
-        return parse_date(value)
+        return as_date(value)
 
     @staticmethod
     def _normalize_trade_date(df: pl.DataFrame) -> pl.DataFrame:
@@ -1264,10 +1287,21 @@ class DataFetcher:
         started = time.perf_counter()
         try:
             from src.data.local_store import get_local_factor_store
+            from src.data.local_store.expectation import MissingLocalDataError
 
-            local = get_local_factor_store(getattr(self, 'config', None)).dividends(code)
+            store = get_local_factor_store(getattr(self, 'config', None))
+            if getattr(store, 'enabled', False) and not store.has_dividend_snapshot():
+                # 本地列存已启用却整体缺分红快照：按「无除权事件」继续会让收益
+                # 系统性虚增（与 corporate_actions 的 fail-closed 同一口径）。
+                raise MissingLocalDataError(
+                    f'[data-fetcher] 本地分红快照不存在: '
+                    f'{getattr(store, "dividend_path", None)}；'
+                    '本地列存已启用，拒绝把「读不到分红」当作「无除权事件」')
+            local = store.dividends(code)
+        except MissingLocalDataError:
+            raise
         except (ImportError, OSError, ValueError, TypeError) as exc:
-            logger.debug(f"读取本地分红快照失败，回退数据库: {exc}")
+            logger.warning(f"读取 {code} 本地分红快照失败，回退数据库: {exc}")
             local = None
         if local is not None and not local.is_empty():
             events = local.filter(
@@ -1305,10 +1339,15 @@ class DataFetcher:
             route_metrics.record(route_metrics.ROUTE_DB, hit=not events.is_empty(),
                                  elapsed_ms=(time.perf_counter() - started) * 1000)
             return events
-        # 兜底理由：远程读取失败时按无事件处理（与旧逻辑一致的降级路径）
         except Exception as exc:  # noqa: BLE001
-            logger.warning(f"读取 {code} 除权事件失败，按无事件处理: {exc}")
-            return pl.DataFrame()
+            # 除权事件直接影响复权与收益；读取失败必须显式失败，不能伪装成「无事件」。
+            logger.error(f"读取 {code} 除权事件失败: {exc}")
+            raise DataSourceException(
+                source='StockDividend',
+                message=f"读取 {code} 除权事件失败，拒绝按「无事件」继续",
+                details={'code': code, 'as_of': str(as_of)},
+                cause=exc,
+            ) from exc
 
     @staticmethod
     def _rollback_qfq_factor(df: pl.DataFrame, code: str,

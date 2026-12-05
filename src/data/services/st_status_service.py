@@ -25,7 +25,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from src.database.models.stock import StockStatusHistory
-from src.utils.date_utils import parse_date
+from src.utils.dates import as_date
 
 # 数据来源标识
 SOURCE_AKSHARE_CURRENT = 'akshare_st_em_current'
@@ -54,11 +54,6 @@ def normalize_ts_code(raw: Any) -> str | None:
         if code[0] in ('4', '8'):
             return f'{code}.BJ'
     return None
-
-
-def _parse_date(value: Any) -> date | None:
-    """本模块内的日期解析，复用公共工具保持口径一致"""
-    return parse_date(value)
 
 
 class StStatusService:
@@ -154,8 +149,8 @@ class StStatusService:
         Returns:
             dict: ok / mode / st_count / opened / closed / coverage_start / as_of
         """
-        as_of_date = _parse_date(as_of) or date.today()
-        coverage = _parse_date(coverage_start) or as_of_date
+        as_of_date = as_date(as_of) or date.today()
+        coverage = as_date(coverage_start) or as_of_date
 
         try:
             current_codes = self._fetch_current_st_codes()
@@ -211,8 +206,8 @@ class StStatusService:
         if session is None or not codes:
             return {}
 
-        start = _parse_date(start_date)
-        end = _parse_date(end_date)
+        start = as_date(start_date)
+        end = as_date(end_date)
         try:
             query = session.query(StockStatusHistory).filter(
                 StockStatusHistory.ts_code.in_(list(codes))

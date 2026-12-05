@@ -8,7 +8,7 @@ from src.backtest.engine.execution_constants import CASH_EPS
 
 if TYPE_CHECKING:
     from src.backtest.costs.cost_model import CostModel
-    from src.backtest.engine.execution_core import Bar, SlippageInputs
+    from src.backtest.engine.execution_types import Bar, SlippageInputs
 
 
 class ExecutionCostCalculator:

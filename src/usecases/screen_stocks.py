@@ -13,7 +13,6 @@ screen_stocks —— 选股用例（Headless API）。
 
 from __future__ import annotations
 
-import asyncio
 import calendar
 from datetime import date, datetime
 from typing import Any, Dict, List
@@ -139,10 +138,11 @@ def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
         return None
     logger.info(f"选股股票池 {len(codes)} 只（period={period}, as_of={anchor}）")
 
-    # 批量并发取数：一次调用覆盖全部代码，替代原逐股串行 get_stock_data
-    frames = asyncio.run(data_manager.get_multiple_stocks_data_async(
+    # 批量取数走正式读取入口（DataFetcher.get_stock_batch）；缺失标的由该入口
+    # 汇总告警并从结果剔除，不再借用 AsyncDataManager 这一探测适配层。
+    frames = data_manager.get_stock_batch(
         codes, start_date_str, end_date_str,
-        frequency='1d', adjustment_type='hfq'))
+        frequency='1d', adjustment_type='hfq')
 
     meta: Dict[str, tuple[str | None, str | None]] = {}
     if not stock_basic.is_empty() and 'ts_code' in stock_basic.columns:

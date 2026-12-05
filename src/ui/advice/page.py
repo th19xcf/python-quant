@@ -2,7 +2,7 @@
 
 """每日推荐页：KPI 卡片 + 三档分段控件 + 推荐表格 + 详情面板。
 
-数据只经 ``src.core.usecases.get_daily_recommendations`` 获取，
+数据只经 ``src.usecases.get_daily_recommendations`` 获取，
 生成/加载全部走 global_task_manager 后台线程，结果回投主线程刷新表格。
 """
 
@@ -32,10 +32,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.usecases.get_daily_recommendations import (
-    DailyRecommendationBundle,
-    get_daily_recommendations,
-)
 from src.ui.advice.table_model import (
     ASSET_FILTERS,
     COL_CODE,
@@ -57,6 +53,10 @@ from src.ui.advice.widgets import (
     SkeletonWidget,
 )
 from src.ui.table_sizing import apply_measured_column_widths
+from src.usecases.get_daily_recommendations import (
+    DailyRecommendationBundle,
+    get_daily_recommendations,
+)
 
 #: 历史快照仍含 short，映射保留以兼容旧数据；UI 分段控件已隐藏该档
 TIER_OF_SEGMENT = {'short': 'short', 'mid': 'mid', 'long': 'long'}
@@ -338,7 +338,7 @@ class AdvicePage(QWidget):
 
     def _populate_history(self) -> None:
         """刷新头部历史归档下拉框（「当前」+ 升序归档，界面显示倒序）。"""
-        from src.core.usecases.get_daily_recommendations import list_archived_dates
+        from src.usecases.get_daily_recommendations import list_archived_dates
         dates = list_archived_dates()
         keep = self.history_combo.currentData()
         self.history_combo.blockSignals(True)
@@ -355,7 +355,7 @@ class AdvicePage(QWidget):
         if trade_date is None:
             self.load_async(refresh=False)
             return
-        from src.core.usecases.get_daily_recommendations import (
+        from src.usecases.get_daily_recommendations import (
             load_archived_recommendations,
         )
         bundle = load_archived_recommendations(trade_date, horizon='all')

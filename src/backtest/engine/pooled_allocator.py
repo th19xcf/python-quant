@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Dict, List, Tuple
 from src.risk.execution_rules import finite_float
 
 if TYPE_CHECKING:
-    from src.backtest.engine.execution_core import Bar, RunContext
+    from src.backtest.engine.execution_types import Bar, RunContext
 
 
 class PooledAllocator:

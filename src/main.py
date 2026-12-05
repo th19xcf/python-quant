@@ -65,8 +65,40 @@ from src.utils.exception_handler import (
 )
 from src.utils.exceptions import DataSourceException
 from src.utils.logger import setup_logger
-from src.utils.memory_manager import global_memory_manager
-from src.utils.monitoring import log_cache_stats
+from src.utils.memory_manager import global_memory_manager, set_cache_provider
+
+
+def _cache_provider() -> tuple[object, object]:
+    """惰性返回数据/指标缓存单例，避免 utils 反向依赖 data/tech_analysis。"""
+    from src.data.data_cache import global_data_cache
+    from src.tech_analysis.indicator_cache import global_indicator_cache
+
+    return global_data_cache, global_indicator_cache
+
+
+# 依赖倒置：缓存清空/统计由入口层把具体缓存注入 utils 的内存管理器
+set_cache_provider(_cache_provider)
+
+
+def log_cache_stats() -> None:
+    """记录数据缓存与指标缓存的统计信息（原 utils.monitoring 实现）。"""
+    data_cache, indicator_cache = _cache_provider()
+    data_stats = data_cache.get_stats()
+    indicator_stats = indicator_cache.get_stats()
+
+    logger.info("缓存监控统计:")
+    logger.info("  数据缓存:")
+    logger.info(f"    缓存大小: {data_stats['size']}/{data_stats['max_size']}")
+    logger.info(f"    命中次数: {data_stats['hits']}")
+    logger.info(f"    未命中次数: {data_stats['misses']}")
+    logger.info(f"    命中率: {data_stats['hit_rate']:.2%}")
+    logger.info(f"    淘汰次数: {data_stats['evictions']}")
+    logger.info("  指标缓存:")
+    logger.info(f"    缓存大小: {indicator_stats['size']}/{indicator_stats['max_size']}")
+    logger.info(f"    命中次数: {indicator_stats['hits']}")
+    logger.info(f"    未命中次数: {indicator_stats['misses']}")
+    logger.info(f"    命中率: {indicator_stats['hit_rate']:.2%}")
+    logger.info(f"    淘汰次数: {indicator_stats['evictions']}")
 
 # 启动期数据库相关异常：SQLAlchemy 的 OperationalError 等不会以 OSError/RuntimeError
 # 形式出现，必须显式纳入捕获范围，否则离线模式降级分支永远走不到。

@@ -23,9 +23,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from src.core.usecases import screen_stocks
 from src.ui.table_sizing import apply_content_widths
 from src.ui.task_manager import global_task_manager
+from src.usecases import screen_stocks
 from src.utils.logger import logger
 
 

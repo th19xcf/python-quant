@@ -29,14 +29,7 @@ from typing import Any
 import polars as pl
 
 from src.data.atomic_write import write_text_atomic
-
-
-def _sha256(path: Path, chunk: int = 1 << 20) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for block in iter(lambda: handle.read(chunk), b''):
-            digest.update(block)
-    return digest.hexdigest()
+from src.utils.hashing import sha256_file as _sha256
 
 
 def _parquet_rows_columns(path: Path) -> tuple[int | None, list[str] | None]:

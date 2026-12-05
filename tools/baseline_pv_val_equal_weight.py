@@ -50,7 +50,7 @@ from src.backtest.engine.input_contract import (
 )
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
 from src.backtest.strategies.base_strategy import BaseStrategy
-from src.core.usecases.run_backtest import (
+from src.usecases.run_backtest import (
     _load_local_dividends,
     _load_st_status,
 )

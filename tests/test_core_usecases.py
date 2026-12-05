@@ -13,8 +13,8 @@ import polars as pl
 import pytest
 
 # 直接取模块而不是包 __init__ 里同名函数（包导出 `screen_stocks` / `analyze_factors` 函数）
-analyze_mod = importlib.import_module('src.core.usecases.analyze_factors')
-screen_mod = importlib.import_module('src.core.usecases.screen_stocks')
+analyze_mod = importlib.import_module('src.usecases.analyze_factors')
+screen_mod = importlib.import_module('src.usecases.screen_stocks')
 
 
 class _FakeEntityIndex:
@@ -109,9 +109,11 @@ def test_analyze_factors_passes_arguments(monkeypatch):
     assert captured['factors'] == ['MACD', 'RSI']
 
 
-def test_core_tradability_is_compat_reexport():
-    from src.core import tradability as compat
+def test_tradability_single_source_is_risk_layer():
+    """可交易性只保留 src.risk.tradability 一个真源，core 不再承载兼容壳。"""
+    import importlib.util
+
     from src.risk import tradability as impl
 
-    for name in compat.__all__:
-        assert getattr(compat, name) is getattr(impl, name)
+    assert hasattr(impl, 'TradabilityFilter')
+    assert importlib.util.find_spec('src.core.tradability') is None

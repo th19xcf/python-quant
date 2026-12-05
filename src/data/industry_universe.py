@@ -2,7 +2,7 @@
 
 """按申万行业 PIT 区间表构造回测标的池（只读）。
 
-回测入口 :func:`src.core.usecases.run_backtest.run_backtest` 没有行业选池参数，
+回测入口 :func:`src.usecases.run_backtest.run_backtest` 没有行业选池参数，
 ``industry`` / ``industry_map`` 只用于风控的行业权重上限。本模块补上「按行业取
 标的列表」这一层，产出直接喂给 ``ts_codes``。
 

@@ -10,7 +10,7 @@ from src.risk.execution_rules import finite_float
 if TYPE_CHECKING:
     from typing_extensions import TypeIs
 
-    from src.backtest.engine.execution_core import Bar, SignalIntent
+    from src.backtest.engine.execution_types import Bar, SignalIntent
     from src.risk.execution_rules import ExecutionRules
 
 

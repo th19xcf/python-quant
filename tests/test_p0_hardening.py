@@ -36,7 +36,7 @@ from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngin
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.core.usecases.run_backtest import run_backtest
+from src.usecases.run_backtest import run_backtest
 
 
 class _FixedSignalStrategy(BaseStrategy):
@@ -388,7 +388,7 @@ def test_dividend_snapshot_failure_marks_result_degraded(monkeypatch):
         raise OSError('injected corrupted snapshot')
 
     monkeypatch.setattr(
-        'src.backtest.engine.corporate_actions.load_local_dividend_frames', boom)
+        'src.data.services.panel_inputs.load_local_dividend_frames', boom)
     result = run_backtest(
         data=data, strategies={'600000.SH': _FixedSignalStrategy({0: 'buy'})},
         oos_ratio=0, enable_default_risk=False,
@@ -663,7 +663,7 @@ def test_shared_fetcher_close_releases_and_is_idempotent(monkeypatch):
     下一个用例以子进程端到端验证。
     """
     # 包 __init__ 把 run_backtest 导出成同名函数，必须取模块对象而非包的属性
-    rb = importlib.import_module('src.core.usecases.run_backtest')
+    rb = importlib.import_module('src.usecases.run_backtest')
 
     released: list[str] = []
 
@@ -696,7 +696,7 @@ def test_shared_fetcher_is_released_at_interpreter_exit():
     """
     script = (
         'import importlib\n'
-        "rb = importlib.import_module('src.core.usecases.run_backtest')\n"
+        "rb = importlib.import_module('src.usecases.run_backtest')\n"
         'class _F:\n'
         '    def close(self):\n'
         "        print('FETCHER_CLOSED')\n"

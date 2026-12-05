@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 from _advice_synth import build_store
 
-from src.core.usecases.get_daily_recommendations import (
+from src.usecases.get_daily_recommendations import (
     DailyRecommendationBundle,
     DailyRecommendationDTO,
     _to_dto,

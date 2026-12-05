@@ -26,7 +26,7 @@ from src.backtest.costs.cost_model import (
 )
 from src.backtest.engine.holdout import holdout_bounds, split_frame_with_purge
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.core.usecases import run_backtest
+from src.usecases import run_backtest
 from src.risk import (
     DEFAULT_RISK_LIMITS,
     MaxAdvParticipation,

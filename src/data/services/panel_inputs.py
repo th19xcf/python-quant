@@ -1,19 +1,70 @@
 """回测数据准备的中立入口：ST 时间维表与本地分红快照。
 
-从 ``src.core.usecases.run_backtest`` 下沉而来，行为与签名逐位不变；目的是让
+从 ``src.usecases.run_backtest`` 下沉而来，行为与签名逐位不变；目的是让
 ``src.backtest`` / ``src.quant.strategy_lab`` 不再为读取这两类数据反向依赖
 ``src.core`` 的私有函数。
 
-本模块只依赖 data 层与配置；对 ``src.backtest.engine.corporate_actions`` 的引用
-保持在函数内（沿用原实现），不形成导入期依赖。
+本模块只依赖 data 层与配置；分红快照读取（``load_local_dividend_frames``）
+已从 ``src.backtest.engine.corporate_actions`` 下沉到本模块，不再有 data →
+backtest 的反向依赖。
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Union
+from typing import Any, Dict, Iterable, Union
 
 import polars as pl
 from loguru import logger
+
+
+def load_local_dividend_frames(
+    codes: Iterable[str], config: Any = None,
+) -> dict[str, pl.DataFrame]:
+    """从本地分红快照读取各标的的分红记录（只读，失败时返回空表）。
+
+    2026-12-05 从 ``src.backtest.engine.corporate_actions`` 下沉：本函数只读
+    data 层本地列存，不依赖回测引擎，放在 data 层后可消除 data → backtest
+    的反向依赖。运行时主路径只走 ``LocalFactorStore``，不做远程/数据库回退。
+    """
+    from src.data.local_store import get_local_factor_store
+    from src.utils.code_converter import is_index_code
+
+    try:
+        store = get_local_factor_store(config)
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        logger.warning(f"本地分红快照不可用，跳过除权事件: {exc}")
+        return {}
+
+    from src.data.local_store.expectation import MissingLocalDataError  # noqa: PLC0415
+
+    if getattr(store, 'enabled', False) and not store.has_dividend_snapshot():
+        dividend_path = getattr(store, 'dividend_path', None)
+        # 本地列存已启用却没有任何分红快照：回测若按「无除权事件」继续，
+        # 现金分红与送转全部缺失，收益会被系统性虚增（601258.SH 一类问题的
+        # 另一种形态）。此处直接失败，而不是告警后继续。
+        raise MissingLocalDataError(
+            f'[corporate-actions] 本地分红快照不存在: {dividend_path}；'
+            '本地列存已启用，回测不能按「无除权事件」继续')
+    frames: dict[str, pl.DataFrame] = {}
+    missing: list[str] = []
+    for code in codes:
+        if not code or is_index_code(code):
+            continue
+        try:
+            frame = store.dividends(code)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(f"读取 {code} 分红快照失败，跳过: {exc}")
+            continue
+        if frame is not None and not frame.is_empty():
+            frames[code] = frame
+        else:
+            missing.append(code)
+    if missing:
+        logger.warning(
+            f'[corporate-actions] {len(missing)} 只标的未命中分红记录，'
+            f'回测按「无分红」处理（结果可能失真）；示例 {missing[:5]}'
+        )
+    return frames
 
 
 def load_st_status(
@@ -109,7 +160,6 @@ def load_local_dividends(
                 })
             return {}
     try:
-        from src.backtest.engine.corporate_actions import load_local_dividend_frames
         frames = load_local_dividend_frames(codes, config)
         if not frames and warnings_out is not None:
             # 快照整体缺失/未命中不再静默：结果里必须能看到降级标记

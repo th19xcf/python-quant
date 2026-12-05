@@ -169,12 +169,7 @@ def _date_lit(value: date) -> pl.Expr:
     return pl.lit(value, dtype=pl.Date)
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as handle:
-        for block in iter(lambda: handle.read(4 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
+from src.utils.hashing import sha256_file as _sha256
 
 
 # ----------------------------------------------------------------------

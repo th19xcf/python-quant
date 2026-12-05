@@ -46,7 +46,7 @@ import baseline_pv_val_equal_weight as base
 import cross_section_score as css
 import factor_lowvol_quantile as f
 import factor_lowvol_variants as v
-from src.core.usecases.run_backtest import _load_local_dividends, _load_st_status
+from src.usecases.run_backtest import _load_local_dividends, _load_st_status
 
 OUT_DIR = ROOT / 'work' / 'alpha真实性核查_2026-11-21'
 RUN_DIR = ROOT / 'data/local_store/backtest_runs/alpha_auth_20261121'

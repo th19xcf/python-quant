@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 
 # 包级 __init__ 把 run_backtest 函数重新导出了，必须显式加载子模块
-rb = importlib.import_module('src.core.usecases.run_backtest')
+rb = importlib.import_module('src.usecases.run_backtest')
 
 
 def _panel(code: str, n: int = 60) -> pl.DataFrame:

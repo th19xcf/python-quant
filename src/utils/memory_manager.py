@@ -13,7 +13,7 @@ import threading
 import time
 import tracemalloc
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 import psutil
 from loguru import logger
@@ -30,12 +30,22 @@ def mem_trace_requested() -> bool:
     return os.environ.get(MEM_TRACE_ENV, '').strip().lower() in _TRUTHY
 
 
-def _get_caches() -> tuple[Any, Any]:
-    """延迟导入缓存单例，避免 utils 在导入期反向依赖 data / tech_analysis。"""
-    from src.data.data_cache import global_data_cache
-    from src.tech_analysis.indicator_cache import global_indicator_cache
+#: 缓存提供器：由应用入口注册，避免 utils 反向依赖 data / tech_analysis。
+_cache_provider: Callable[[], tuple[Any, Any]] | None = None
 
-    return global_data_cache, global_indicator_cache
+
+def set_cache_provider(provider: Callable[[], tuple[Any, Any]] | None) -> None:
+    """注册缓存提供器（依赖倒置：数据/指标缓存由上层注入）。"""
+    global _cache_provider
+    _cache_provider = provider
+
+
+def _get_caches() -> tuple[Any, Any]:
+    """返回已注册的缓存单例；未注册时返回 ``(None, None)``。"""
+    provider = _cache_provider
+    if provider is None:
+        return None, None
+    return provider()
 
 
 class MemoryManager:
@@ -438,9 +448,11 @@ class MemoryManager:
 
         # 2. 清空所有缓存（统一走缓存的 release_memory 入口，避免外部直接操作内部状态）
         try:
-            global_data_cache, global_indicator_cache = _get_caches()
-            global_data_cache.release_memory(0.0)
-            global_indicator_cache.release_memory(0.0)
+            data_cache, indicator_cache = _get_caches()
+            if data_cache is not None:
+                data_cache.release_memory(0.0)
+            if indicator_cache is not None:
+                indicator_cache.release_memory(0.0)
             logger.info("已清空数据缓存与指标缓存")
         # 兜底理由：清空缓存为旁路操作，失败不得影响主流程
         except Exception as e:  # noqa: BLE001
@@ -561,9 +573,11 @@ class MemoryManager:
                 return
 
         logger.info(f"按目标水位 {target_ratio:.0%} 释放缓存")
-        global_data_cache, global_indicator_cache = _get_caches()
-        global_data_cache.release_memory(target_ratio)
-        global_indicator_cache.release_memory(target_ratio)
+        data_cache, indicator_cache = _get_caches()
+        if data_cache is not None:
+            data_cache.release_memory(target_ratio)
+        if indicator_cache is not None:
+            indicator_cache.release_memory(target_ratio)
 
 # 创建全局内存管理器实例
 global_memory_manager = MemoryManager()

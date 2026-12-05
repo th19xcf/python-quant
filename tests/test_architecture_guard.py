@@ -214,6 +214,59 @@ def test_ui_has_no_tdx_binary_parser_copy():
         'async_processing.py 应通过 DataManager.load_tdx_day_file 委托解析'
 
 
+#: 通用分层守卫：源包 → 禁止依赖的目标包（2026-12-05 从 ui/advice 扩到核心层）
+#: 依赖方向 core/utils → data → backtest/risk → advice → usecases → ui。
+LAYER_GUARD: dict[str, tuple[str, ...]] = {
+    'core': ('data', 'backtest', 'risk', 'advice', 'usecases', 'database',
+             'quant', 'recommendation', 'alpha', 'tech_analysis', 'ui', 'api'),
+    'utils': ('data', 'backtest', 'risk', 'advice', 'usecases', 'database',
+              'quant', 'recommendation', 'alpha', 'tech_analysis', 'ui'),
+    'data': ('backtest', 'advice', 'usecases', 'ui', 'recommendation'),
+    'backtest': ('advice', 'usecases', 'ui', 'recommendation'),
+    'usecases': ('ui',),
+}
+
+# 冻结白名单：(源包/相对路径, 被禁止模块)，只减不增；2026-12-05 初始为空
+LAYER_FROZEN_WHITELIST: frozenset[tuple[str, str]] = frozenset()
+
+
+def _collect_layer_violations() -> set:
+    """扫描分层守卫覆盖的包，返回 (源包/相对路径, 被禁止模块) 集合。"""
+    violations = set()
+    src_root = REPO_ROOT / 'src'
+    for pkg, forbidden in LAYER_GUARD.items():
+        root = src_root / pkg
+        if not root.exists():
+            continue
+        roots = tuple('src.' + name for name in forbidden)
+        for py_file in sorted(root.rglob('*.py')):
+            rel_path = py_file.relative_to(root).as_posix()
+            found = find_forbidden_imports(
+                py_file.read_text(encoding='utf-8-sig'), rel_path, roots, ('src', pkg),
+            )
+            for rel, module in found:
+                violations.add((f'{pkg}/{rel}', module))
+    return violations
+
+
+def test_layer_dependencies_respect_declared_direction():
+    """core/data/backtest/utils/usecases 不得新增对上层包的 import"""
+    current = _collect_layer_violations()
+
+    new_violations = current - LAYER_FROZEN_WHITELIST
+    assert not new_violations, (
+        '检测到跨层反向依赖（违反分层守卫规则）：\n'
+        + '\n'.join(f'  src/{f} -> {m}' for f, m in sorted(new_violations))
+        + '\n请用依赖倒置或移层解决，不要新增白名单（白名单只减不增）。'
+    )
+
+    stale = LAYER_FROZEN_WHITELIST - current
+    assert not stale, (
+        '以下白名单违规已被消除，请同步从 LAYER_FROZEN_WHITELIST 中移除：\n'
+        + '\n'.join(f'  src/{f} -> {m}' for f, m in sorted(stale))
+    )
+
+
 STRATEGY_ROOT = REPO_ROOT / 'src' / 'backtest' / 'strategies'
 
 #: 整段向量化入口：每次回测只调用一次、对整列计算，不是逐 Bar 回调。

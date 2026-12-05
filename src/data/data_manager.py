@@ -3,9 +3,12 @@
 """
 数据获取与管理模块（兼容层）
 
-DataManager 是面向外部调用者的统一入口壳，内部全部委托给 DataService。
+DataManager 是面向外部调用者的统一门面，内部全部委托给 DataService。
 DataService 在 services/data_service.py 中，直接持有 DataFetcher /
 DataUpdater / global_data_cache，无中间包装层。
+
+分层约定：**唯一正式数据读取实现是 DataFetcher**；本类与 DataService 只做
+装配/透传。AsyncDataManager 仅为探测/并发适配，业务代码不得直接引用。
 
 注：2026-10 重构删除了 services/data_provider.py / data_cache_service.py /
 data_updater.py 三层薄包装，统一到 DataService 单一路径。

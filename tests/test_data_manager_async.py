@@ -363,7 +363,7 @@ def test_async_index_data_uses_executor_and_cache(manager):
 
 
 def test_async_batches_and_handles_single_failure(manager):
-    """批量分片执行；单只股票失败返回空表，不影响其余结果。"""
+    """批量分片执行；显式 allow_partial=True 时单只失败返回空表，不影响其余结果。"""
     manager.async_data_manager.close()
     async_manager = _async_manager(manager)
     codes = ['600200.SH', '600201.SH', '600202.SH', 'BAD.SH', '600204.SH']
@@ -377,8 +377,8 @@ def test_async_batches_and_handles_single_failure(manager):
     try:
         result = asyncio.run(
             async_manager.get_multiple_stocks_data_async(
-                codes, '2031-03-01', '2031-03-31', batch_size=2
-            )
+                codes, '2031-03-01', '2031-03-31', batch_size=2,
+                allow_partial=True)
         )
     finally:
         del manager.get_stock_data
@@ -387,6 +387,33 @@ def test_async_batches_and_handles_single_failure(manager):
     assert list(result) == codes
     assert result['BAD.SH'].is_empty()
     assert result['600200.SH'].height == _daily_frame().height
+
+
+def test_async_batch_failure_is_fatal_by_default(manager):
+    """默认 allow_partial=False：单只失败必须抛错，不得静默返回空表。"""
+    from src.utils.exceptions import DataSourceException
+
+    manager.async_data_manager.close()
+    async_manager = _async_manager(manager)
+
+    def _stock(code, *_args, **_kwargs):
+        if code == 'BAD.SH':
+            raise RuntimeError('取数失败')
+        return _daily_frame()
+
+    manager.get_stock_data = _stock
+    try:
+        with pytest.raises(DataSourceException) as excinfo:
+            asyncio.run(
+                async_manager.get_multiple_stocks_data_async(
+                    ['600200.SH', 'BAD.SH'], '2031-03-01', '2031-03-31',
+                    batch_size=2)
+            )
+    finally:
+        del manager.get_stock_data
+        async_manager.close()
+
+    assert 'BAD.SH' in excinfo.value.details['failed']
 
 
 def test_async_weekly_and_monthly_resample(manager):

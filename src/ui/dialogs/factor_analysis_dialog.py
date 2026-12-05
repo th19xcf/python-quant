@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from src.core.usecases import analyze_factors
+from src.usecases import analyze_factors
 from src.utils.logger import logger
 
 

@@ -9,7 +9,7 @@ CLI / GUI / 服务端 都应该调用这个函数，不要各自 new BacktestEng
 需要完全关闭风控时传 enable_default_risk=False。
 
 Usage:
-    from src.core.usecases import run_backtest
+    from src.usecases import run_backtest
     from src.risk import RiskEngine, MaxPositionWeight, MaxDrawdownCircuit
     from src.backtest.strategies.ma_strategy import MAStrategy
 
@@ -781,6 +781,26 @@ def run_backtest(  # noqa: C901 - 用例入口的编排分支，拆分需单独�
 
     if data is None:
         raise ValueError("run_backtest: 必须传 data 或 ts_code")
+
+    # ---- 缺数据闸门：空行情/空股票池必须显式失败 ----
+    # 引擎对「空帧 + schema 齐全」是放行的（设计上允许确实无数据的场景），
+    # 但用例层若把取数失败当成空区间，会产出看似正常的平净值结论。
+    frames = data if isinstance(data, dict) else {ts_code or '__single__': data}
+    if isinstance(data, dict) and not data:
+        raise ValueError(
+            f"回测行情为空：股票池 {len(ts_codes or [])} 只均未取到数据，"
+            "拒绝产出回测结论")
+    empty_codes = [code for code, frame in frames.items()
+                   if frame is None or frame.is_empty()]
+    if frames and len(empty_codes) == len(frames):
+        raise ValueError(
+            f"回测行情为空：{ts_code or '股票池'} 在 "
+            f"{start_date or '起始'}~{end_date or '结束'} 无任何数据，"
+            "拒绝在缺数据的情况下跑完回测")
+    if empty_codes:
+        logger.warning(
+            f"回测行情缺失 {len(empty_codes)}/{len(frames)} 只，"
+            f"这些标的不参与回测: {empty_codes[:10]}")
 
     # ---- 输入契约：装配层统一声明（缺必需列/列名不符/复权退化直接抛错）----
     # 换数据源只改 src.backtest.engine.input_contract 的列映射；

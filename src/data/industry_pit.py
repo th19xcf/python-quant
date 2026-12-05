@@ -109,13 +109,7 @@ def _write_json(path: Path, payload: Any) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2, default=str), path)
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
+from src.utils.hashing import sha256_file as _sha256
 
 #: 同目录其他口径 parquet 的语义与产出方（2026-11-12 补登，避免 manifest 只记 sw 一张）。
 _SIBLING_SPECS: dict[str, tuple[str, str, str]] = {

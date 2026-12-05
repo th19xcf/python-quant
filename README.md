@@ -123,7 +123,8 @@ quant/
     │   └── visualization/      # 回测结果 PySide6 可视化
     │
     ├── quant/                  # analysis/（分析对话框）+ reports/
-    ├── core/usecases/          # 应用用例编排
+    ├── core/                   # 纯领域规则（market_rules）
+    ├── usecases/               # 应用用例编排（Headless API）
     ├── recommendation/         # 多因子选股推荐（stock_recommender.py）
     ├── risk/                   # 风控规则（rules.py）
     ├── plugin/                 # 插件基类 / 注册表 / 管理器
