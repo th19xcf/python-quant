@@ -35,4 +35,4 @@ date,done_rows,total_tool_calls,total_budget_calls,anomaly,note
 2026-12-02,5,unknown,60,backfill;calls_unknown(5);budget_unknown(4),已按提交历史逐笔补录 4 笔，缺口 0；历史补记 2026-12-05；git commit 5 笔、台账 5 行；调用有值 0/5（合计 unknown）；预算有值 1/5（合计 60）；不可回溯记 unknown，不估算
 2026-12-03,11,104,180,backfill;calls_unknown(8);budget_unknown(8),已按提交历史逐笔补录 8 笔，缺口 0；历史补记 2026-12-05；git commit 11 笔、台账 11 行；调用有值 3/11（合计 104）；预算有值 3/11（合计 180）；不可回溯记 unknown，不估算
 2026-12-04,4,unknown,unknown,backfill;calls_unknown(4);budget_unknown(4),按当日 git commit 4 笔、台账 4 行核对；已按提交历史逐笔补录，缺口 0；调用有值 0/4（合计 unknown）；预算有值 0/4；不可回溯记 unknown，不估算
-2026-12-05,38,unknown,unknown,backfill;calls_unknown(38);budget_unknown(38),按当日 git commit 38 笔（含本次收口提交 1 笔）、台账 38 行核对；补记 1 笔（17:45–21:40），修正 1 笔 commit 标记格式；缺口 0；调用有值 0/38（合计 unknown）；预算有值 0/38；不可回溯记 unknown，不估算
+2026-12-05,39,unknown,unknown,backfill;calls_unknown(39);budget_unknown(39),按当日 git commit 39 笔（含本次收口提交 1 笔）、台账 39 行核对；补记 11 笔（17:45–21:44，两轮 10+1），修正 1 笔 commit 标记格式 commit_467fbd0；缺口 0；调用有值 0/39（合计 unknown）；预算有值 0/39；不可回溯记 unknown，不估算
