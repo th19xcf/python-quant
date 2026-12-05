@@ -458,10 +458,15 @@ def append_commit_row(
 
 
 def run_commit_hook(repo: Path, ledger: Path) -> str:
-    """读取 HEAD 元数据并记账；返回 ``written`` / ``duplicate``，异常向外抛。"""
+    """读取 HEAD 元数据并记账；返回 ``written`` / ``duplicate``，异常向外抛。
+
+    标题取提交信息首行而不是 ``%s``：本仓库约定标题与正文之间不留空行，``%s``
+    会把整段正文当成 subject，落进账本标题会变成一大串。
+    """
     repo = Path(repo).resolve()
     commit = _git_out(repo, ['rev-parse', 'HEAD'])[:7]
-    subject = _git_out(repo, ['log', '-1', '--pretty=%s', 'HEAD'])
+    raw = _git_out(repo, ['log', '-1', '--pretty=%B', 'HEAD'])
+    subject = raw.splitlines()[0].strip() if raw else ''
     module = commit_module(repo, commit, subject)
     rows = _read_rows(Path(ledger))
     ident = resolve_commit_task_id(rows, commit)

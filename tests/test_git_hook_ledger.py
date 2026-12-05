@@ -114,6 +114,15 @@ def test_ledger_failure_returns_zero_and_logs(repo):
     assert 'hook_error' in log.read_text(encoding='utf-8')
 
 
+def test_title_uses_first_line_of_multiline_message(repo):
+    """本仓库提交信息标题与正文不留空行，标题必须只取首行。"""
+    install_git_hooks.install(repo)
+    _commit(repo, message='feat(tools): 首行标题\n正文第二行不应进标题')
+
+    rows = task_ledger._read_rows(repo / 'logs' / 'task_ledger.csv')
+    assert rows[0]['title'] == 'feat(tools): 首行标题'
+
+
 def test_module_falls_back_to_changed_top_dirs(repo):
     head = _commit(repo, message='更新若干文档', path='src/app.py')
     module = task_ledger.commit_module(repo, head, '更新若干文档')
