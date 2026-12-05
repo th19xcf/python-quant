@@ -192,9 +192,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # margin（两融明细，T+1）；2026-11-25 新增 suspension（停复牌日表），共 33 步
     # 2026-11-29 起陆续接入周/月频步骤，2026-11-30 新增 data_snapshot
     # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
-    # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命），
-    # 当前共 50 步。
-    assert len(keys) == 50
+    # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
+    # 与 factor_cover（因子覆盖清单对齐，非致命），当前共 51 步。
+    assert len(keys) == 51
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
@@ -202,6 +202,8 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys[-4:] == ['backup', 'gate', 'dataset_health', 'ledger_gate']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert keys.index('build') < keys.index('fund_quote') < keys.index('factor')
+    assert keys.index('factor') < keys.index('factor_cover') < keys.index('dividend_monthly')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['factor_cover']
     assert keys.index('dividend') < keys.index('events') < keys.index('sw_index') < keys.index('clean_set')
     assert keys.index('valuation') < keys.index('margin') < keys.index('index_valuation')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['events']
