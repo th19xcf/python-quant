@@ -30,6 +30,13 @@ append-only——只追加，不重写、不删除历史行。列固定为::
         --phase done --turns 18 --rounds 18 --tool-calls 63 --duration-min 24.5 --apply
     python tools/task_ledger.py top --days 7 --by calls --limit 10
     python tools/task_ledger.py status
+    python tools/task_ledger.py --ledger logs/task_ledger.csv hook --repo .
+
+``hook`` 子命令供 ``.git/hooks/post-commit`` 调用：每次提交后按 HEAD 追加一行
+done（短哈希 / 时间 / 提交标题 / module），预算与调用数取不到写 ``unknown`` +
+``budget=unmeasured``；同一短哈希已记过则跳过；任何异常只写
+``logs/git_hook_ledger.log`` 并返回 0，不阻断、不回滚提交。安装见
+``tools/install_git_hooks.py``。
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ import argparse
 import csv
 import os
 import re
+import subprocess
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -73,6 +81,10 @@ UNKNOWN = 'unknown'
 _COMMIT_RE = re.compile(r'commit\s+([0-9a-fA-F]{7,40})')
 #: 误把 commit 哈希当 title 的判据（大小写十六进制都算哈希）。
 _COMMIT_TITLE_RE = re.compile(r'^[0-9a-f]{7,40}$', re.IGNORECASE)
+#: 会话环境变量：与 ``finalize_commit.SESSION_ENV`` 同口径，供钩子继承派单行。
+SESSION_ENV = ('TRAE_CHAT_SESSION_ID', 'ICUBE_CODEMAIN_SESSION')
+#: 约定式提交的 scope（``type(scope): 描述``），用作钩子行里的 module。
+_SCOPE_RE = re.compile(r'^[A-Za-z]+\(([^)]+)\)!?:')
 
 
 def _validate_write(title: Any, budget_calls: Any,
@@ -319,6 +331,166 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _git_out(repo: Path, args: list[str]) -> str:
+    """在 ``repo`` 执行只读 git 命令并返回去掉首尾空白的 stdout；失败抛 ``RuntimeError``。"""
+    proc = subprocess.run(
+        ['git', '-C', str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f'git {" ".join(args)} 失败：{detail}')
+    return proc.stdout.strip()
+
+
+def _module_from_subject(subject: str) -> str:
+    """从约定式提交标题取 scope；没有 scope 返回空串。"""
+    match = _SCOPE_RE.match(subject or '')
+    return match.group(1).strip() if match else ''
+
+
+def _module_from_paths(paths: list[str]) -> str:
+    """按改动文件的首层目录归并 module，最多列前三个。"""
+    tops: list[str] = []
+    for raw in paths:
+        path = raw.strip()
+        if not path:
+            continue
+        top = path.split('/', 1)[0] if '/' in path else '(root)'
+        if top not in tops:
+            tops.append(top)
+    return '/'.join(tops[:3])
+
+
+def commit_module(repo: Path, commit: str, subject: str) -> str:
+    """提交所属 module：优先取标题里的 scope，否则取改动文件首层目录，取不到用 ``-``。"""
+    scope = _module_from_subject(subject)
+    if scope:
+        return scope
+    out = _git_out(repo, ['show', '--pretty=format:', '--name-only', commit])
+    return _module_from_paths(out.splitlines()) or '-'
+
+
+def resolve_commit_task_id(rows: list[dict[str, Any]], commit: str) -> str:
+    """钩子的任务标识回落：``QUANT_TASK_ID`` → 当前会话派单行 → ``commit_<短哈希>``。
+
+    与 ``finalize_commit.resolve_ledger_title`` 同口径，只少了显式 ``--title``
+    （钩子没有人工参数）。派单行按会话环境变量匹配，取该会话最近一条 dispatch
+    行的任务名，从而沿用它的预算。
+    """
+    task = os.environ.get('QUANT_TASK_ID', '').strip()
+    if task:
+        return task
+    session = ''
+    for name in SESSION_ENV:
+        value = os.environ.get(name, '').strip()
+        if value:
+            session = value
+            break
+    if session:
+        for row in reversed(rows):
+            if str(row.get('phase') or '').strip() != 'dispatch':
+                continue
+            if str(row.get('session_id') or '').strip() != session:
+                continue
+            title = str(row.get('title') or '').strip()
+            if title:
+                return title
+    return f'commit_{commit[:7]}'
+
+
+def append_commit_row(
+    ledger: Path,
+    *,
+    commit: str,
+    subject: str,
+    module: str = '',
+    task_id: str | None = None,
+    when: str | None = None,
+) -> str:
+    """post-commit 记账：追加一行 done；同一短哈希已记过则返回 ``duplicate``。
+
+    行内容：``dispatched_at`` 记时间、``session_id`` 记任务标识（回落见
+    :func:`resolve_commit_task_id`）、``title`` 记提交标题、``note`` 记
+    ``commit <短哈希>; module=<module>``（去重依据）。预算沿用同标识派单行，
+    取不到写 ``unknown`` 并在 note 标 ``budget=unmeasured``；调用数固定
+    ``unknown``（钩子拿不到会话调用数）。所有异常交给调用方快速失败处理。
+    """
+    short = commit[:7]
+    marker = f'commit {short}'
+    try:
+        rows = _read_rows(ledger)
+    except SystemExit as exc:
+        raise RuntimeError(str(exc)) from None
+    if any(marker in str(row.get('note') or '') for row in rows):
+        return 'duplicate'
+    ident = (task_id or '').strip() or f'commit_{short}'
+    title = (subject or '').strip() or ident
+    if _COMMIT_TITLE_RE.match(title):
+        title = ident
+    budget = _prior_budget(rows, ident, ident)
+    try:
+        budget_text = _validate_write(title, budget, allow_unmeasured=True)
+    except ValueError as exc:
+        raise RuntimeError(f'拒绝写入：{exc}') from None
+    note = marker if not module else f'{marker}; module={module}'
+    if budget_text == UNKNOWN:
+        note = f'{note}; budget=unmeasured'
+    matched = [row for row in rows if _same_task(row, ident, ident)]
+    row = {
+        'dispatched_at': when or _now(),
+        'session_id': ident,
+        'title': title,
+        'phase': 'done',
+        'turns': '',
+        'rounds': str(len(matched) + 1) if matched else UNKNOWN,
+        'tool_calls': UNKNOWN,
+        'duration_min': '',
+        'note': note,
+        'budget_calls': budget_text,
+    }
+    _append_rows(ledger, [row])
+    return 'written'
+
+
+def run_commit_hook(repo: Path, ledger: Path) -> str:
+    """读取 HEAD 元数据并记账；返回 ``written`` / ``duplicate``，异常向外抛。"""
+    repo = Path(repo).resolve()
+    commit = _git_out(repo, ['rev-parse', 'HEAD'])[:7]
+    subject = _git_out(repo, ['log', '-1', '--pretty=%s', 'HEAD'])
+    module = commit_module(repo, commit, subject)
+    rows = _read_rows(Path(ledger))
+    ident = resolve_commit_task_id(rows, commit)
+    return append_commit_row(
+        Path(ledger), commit=commit, subject=subject, module=module, task_id=ident)
+
+
+def _append_hook_log(log_path: Path, message: str) -> None:
+    """追加一行钩子错误日志；写日志失败也只吞掉，绝不向外抛。"""
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open('a', encoding='utf-8') as handle:
+            handle.write(f'{_now()} hook_error {message}\n')
+    except OSError:
+        pass
+
+
+def cmd_hook(args: argparse.Namespace) -> int:
+    """post-commit 入口：记账异常只写日志，永远返回 0，不阻断、不回滚提交。"""
+    repo = Path(args.repo).resolve()
+    ledger = Path(args.ledger)
+    try:
+        run_commit_hook(repo, ledger)
+    except BaseException as exc:  # noqa: BLE001 - 钩子必须快速失败，吞掉一切异常
+        _append_hook_log(repo / 'logs' / 'git_hook_ledger.log',
+                         f'{type(exc).__name__}: {exc}')
+    return 0
+
+
 def append_finalize_row(
     ledger: Path,
     *,
@@ -556,11 +728,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser('status', help='每任务一行：轮次/调用/耗时/短哈希（只读）')
 
+    hook = sub.add_parser('hook', help='post-commit 钩子：按 HEAD 追加 done 一行')
+    hook.add_argument('--repo', default=str(ROOT), help='仓库根（缺省当前仓库）')
+
     args = parser.parse_args(argv)
     if args.cmd == 'add':
         return cmd_add(args)
     if args.cmd == 'status':
         return cmd_status(args)
+    if args.cmd == 'hook':
+        return cmd_hook(args)
     return cmd_top(args)
 
 

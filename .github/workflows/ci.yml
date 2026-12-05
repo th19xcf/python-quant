@@ -27,9 +27,11 @@ jobs:
           ruff check tools/maintenance_entry.py tools/daily_update.py \
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
             tools/repair_quote_anomalies.py tools/dispatch_cost_report.py \
-            tools/daily_advice.py
+            tools/daily_advice.py tools/install_git_hooks.py
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
+      - name: Git hook ledger tests
+        run: pytest tests/test_git_hook_ledger.py -q
       - name: Syntax check tools/scripts
         run: python -m compileall -q tools scripts
       - name: Execution boundary golden baseline

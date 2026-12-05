@@ -366,6 +366,29 @@ cp .env.example .env
 
 ---
 
+## Git 提交钩子与任务账本
+
+`logs/task_ledger.csv` 的「提交即记账」由仓库内的 post-commit 钩子完成，钩子文件只存在于
+`.git/hooks/post-commit`（不入库），由入库的安装脚本生成并支持幂等更新：
+
+```bash
+python tools/install_git_hooks.py            # 安装 / 更新（内容未变则不动）
+python tools/install_git_hooks.py --dry-run  # 只打印将写入的钩子内容
+python tools/install_git_hooks.py --force    # 覆盖他方钩子（先备份 .bak）
+```
+
+每次提交后钩子按 HEAD 向账本追加一行 done（短哈希、时间、提交标题、module）：任务标识按
+`QUANT_TASK_ID` → 当前会话派单行 → `commit_<短哈希>` 回落，预算沿用派单行、调用数固定
+`unknown`，取不到预算时标 `budget=unmeasured`。同一短哈希已存在则跳过，因此重复触发及与
+`tools/finalize_commit.py` 并存都不会产生第二行；记账异常只追加到
+`logs/git_hook_ledger.log`，进程恒返回 0，不阻断、不回滚提交。
+
+**`logs/` 维持不入库**：账本是 append-only 本地流水，入库只会带来持续膨胀与合并冲突；
+可靠性由 `docs/token/ledger_daily.csv` 日快照和 `tools/ledger_daily_check.py --gate`
+门禁保证（提交数 − done 行数必须为 0）。本次不改 `.gitignore`。
+
+---
+
 ## 许可证
 
 MIT License

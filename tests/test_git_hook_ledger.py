@@ -1,0 +1,132 @@
+"""post-commit 记账钩子：安装、一次提交一行、去重与失败保护（2026-12-05）。
+
+覆盖四件事：真实提交后钩子追加一行 done；重复触发不重复写；与
+``finalize_commit`` 的 ``append_finalize_row`` 并存也不产生第二行；记账失败只写
+``logs/git_hook_ledger.log`` 且进程返回 0，不影响已完成的提交。
+"""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from tools import install_git_hooks, task_ledger
+
+
+def _git(repo, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ['git', '-C', str(repo), *args],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)
+
+
+def _commit(repo, message: str = 'feat(tools): 钩子测试', path: str = 'a.txt') -> str:
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('x\n', encoding='utf-8')
+    _git(repo, 'add', path)
+    result = _git(repo, 'commit', '-q', '-m', message)
+    assert result.returncode == 0, result.stderr
+    return _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init', '-q')
+    _git(repo, 'config', 'user.email', 'hook-test@example.com')
+    _git(repo, 'config', 'user.name', 'hook-test')
+    return repo
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for name in ('QUANT_TASK_ID', *task_ledger.SESSION_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_install_is_idempotent(repo):
+    state, target = install_git_hooks.install(repo)
+    assert state == 'installed'
+    assert target.is_file()
+    content = target.read_text(encoding='utf-8')
+    assert install_git_hooks.MARKER in content
+    assert 'exit 0' in content
+
+    again, _ = install_git_hooks.install(repo)
+    assert again == 'unchanged'
+
+
+def test_post_commit_appends_one_row(repo):
+    install_git_hooks.install(repo)
+    head = _commit(repo)
+
+    ledger = repo / 'logs' / 'task_ledger.csv'
+    assert ledger.is_file()
+    rows = task_ledger._read_rows(ledger)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['phase'] == 'done'
+    assert row['title'] == 'feat(tools): 钩子测试'
+    assert row['session_id'] == f'commit_{head[:7]}'
+    assert f'commit {head[:7]}' in row['note']
+    assert 'module=tools' in row['note']
+    assert row['tool_calls'] == 'unknown'
+    assert row['budget_calls'] == 'unknown'
+    assert 'budget=unmeasured' in row['note']
+
+
+def test_repeated_hook_skips_existing_hash(repo):
+    install_git_hooks.install(repo)
+    head = _commit(repo)
+    ledger = repo / 'logs' / 'task_ledger.csv'
+
+    state = task_ledger.run_commit_hook(repo, ledger)
+
+    assert state == 'duplicate'
+    assert len(task_ledger._read_rows(ledger)) == 1
+    assert head[:7] in task_ledger._read_rows(ledger)[0]['note']
+
+
+def test_hook_and_finalize_do_not_duplicate(repo):
+    head = _commit(repo)
+    ledger = repo / 'logs' / 'task_ledger.csv'
+    assert task_ledger.run_commit_hook(repo, ledger) == 'written'
+
+    state = task_ledger.append_finalize_row(
+        ledger, commit=head, task_id='钩子并存测试', tool_calls=3)
+
+    assert state == 'duplicate'
+    assert len(task_ledger._read_rows(ledger)) == 1
+
+
+def test_ledger_failure_returns_zero_and_logs(repo):
+    _commit(repo)
+    ledger_dir = repo / 'logs' / 'task_ledger.csv'
+    ledger_dir.mkdir(parents=True)  # 以目录充当账本路径，写入必然失败
+
+    rc = task_ledger.main(['--ledger', str(ledger_dir), 'hook', '--repo', str(repo)])
+
+    assert rc == 0
+    log = repo / 'logs' / 'git_hook_ledger.log'
+    assert log.is_file()
+    assert 'hook_error' in log.read_text(encoding='utf-8')
+
+
+def test_module_falls_back_to_changed_top_dirs(repo):
+    head = _commit(repo, message='更新若干文档', path='src/app.py')
+    module = task_ledger.commit_module(repo, head, '更新若干文档')
+    assert module == 'src'
+
+
+def test_task_id_fallback_env_dispatch_and_commit(monkeypatch):
+    assert task_ledger.resolve_commit_task_id([], 'abcdef1234567') == 'commit_abcdef1'
+
+    monkeypatch.setenv('QUANT_TASK_ID', '显式任务')
+    assert task_ledger.resolve_commit_task_id([], 'abcdef1234567') == '显式任务'
+
+    monkeypatch.delenv('QUANT_TASK_ID')
+    monkeypatch.setenv('TRAE_CHAT_SESSION_ID', 'sess-1')
+    rows = [{'phase': 'dispatch', 'session_id': 'sess-1', 'title': '派单任务'}]
+    assert task_ledger.resolve_commit_task_id(rows, 'abcdef1234567') == '派单任务'

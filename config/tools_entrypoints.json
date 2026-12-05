@@ -110,6 +110,21 @@
       "callers": [
         "人工每日出单"
       ]
+    },
+    {
+      "path": "tools/install_git_hooks.py",
+      "category": "记账与账本",
+      "purpose": "安装 / 幂等更新 post-commit 记账钩子：提交后自动向任务账本追加 done 行。",
+      "usage": [
+        "python tools/install_git_hooks.py --help",
+        "python tools/install_git_hooks.py",
+        "python tools/install_git_hooks.py --dry-run",
+        "python tools/install_git_hooks.py --force"
+      ],
+      "callers": [
+        "人工初始化仓库",
+        "规则 token-efficiency.md 提交即记账"
+      ]
     }
   ],
   "legacy_groups": [
@@ -186,7 +201,7 @@
     {
       "category": "体检、校验与审计",
       "replacement": "tools/dataset_health_check.py",
-      "count": 34,
+      "count": 35,
       "scripts": [
         "tools/a5_limit_reconcile.py",
         "tools/bench_local_store.py",
@@ -212,6 +227,7 @@
         "tools/l2_benchmark_calibration.py",
         "tools/l3_judge_model.py",
         "tools/l3_lineage_check.py",
+        "tools/l3_shadow_guard.py",
         "tools/l3_single_signal_check.py",
         "tools/lineage_writers.py",
         "tools/manifest_tool.py",

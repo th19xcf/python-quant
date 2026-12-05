@@ -43,8 +43,8 @@ def test_registry_covers_all_root_scripts():
     assert official | legacy == on_disk, (
         f'未归类 {sorted(on_disk - official - legacy)}；'
         f'多余 {sorted((official | legacy) - on_disk)}')
-    assert len(official) == 8
-    assert len(legacy) == 184
+    assert len(official) == 9
+    assert len(legacy) == 185
 
 
 def test_registry_doc_matches():
