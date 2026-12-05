@@ -244,9 +244,23 @@ def test_finalize_inherits_budget_by_title_across_session_ids(tmp_path):
     assert 'budget=unmeasured' not in row['note']
 
 
-def test_finalize_rejects_hash_title(tmp_path):
-    """任务标识是提交哈希时仍拒绝写入，不产生账本文件。"""
+def test_finalize_without_task_id_uses_traceable_commit_id(tmp_path, capsys):
+    """未给任务标识时回落 commit_<短哈希>，不再用裸哈希或提交标题。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    state = append_finalize_row(
+        ledger, commit='abc1234def', tool_calls=3, budget_calls=10)
+    assert state == 'written'
+    row = _rows(ledger)[0]
+    assert row['session_id'] == 'commit_abc1234'
+    assert row['title'] == 'commit_abc1234'
+    assert '回落到可追溯标识' in capsys.readouterr().err
+
+
+def test_finalize_rejects_explicit_hash_title(tmp_path):
+    """显式把任务标识传成提交哈希时仍拒绝写入，不产生账本文件。"""
     ledger = tmp_path / 'task_ledger.csv'
     with pytest.raises(RuntimeError):
-        append_finalize_row(ledger, commit='abc1234def', tool_calls=3, budget_calls=10)
+        append_finalize_row(
+            ledger, commit='abc1234def', task_id='abc1234', tool_calls=3,
+            budget_calls=10)
     assert not ledger.exists()

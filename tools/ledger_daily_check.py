@@ -13,9 +13,14 @@
     python tools/ledger_daily_check.py --days 30
     python tools/ledger_daily_check.py --date 2026-11-23
     python tools/ledger_daily_check.py --json
+    python tools/ledger_daily_check.py --gate --days 1   # 可执行门禁
 
 退出码：0 = 全部对齐，或缺口所在日的快照 anomaly 已显式标记 ``backfill`` / ``commit_gap``
 （视为不可回溯，单列输出、不判红）；1 = 存在未标记的缺口或快照缺行。可直接挂进体检。
+
+``--gate`` 为可执行门禁：只看「当日 git commit 数 − 台账 done 行数」，缺口 ≠ 0 即
+退出 1（不认可 anomaly 豁免）；``git log`` 不可用视为无法验证，退出 2。快照行仍打印，
+但不参与门禁判定。
 """
 
 from __future__ import annotations
@@ -96,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--ledger', default=str(DEFAULT_LEDGER))
     parser.add_argument('--daily', default=str(DEFAULT_DAILY))
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--gate', action='store_true',
+                        help='可执行门禁：commit 缺口 ≠ 0 即退出 1，不接受 anomaly 豁免')
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
@@ -128,8 +135,14 @@ def main(argv: list[str] | None = None) -> int:
         return (r['commit_gap'] not in (None, 0)
                 or r['snapshot_gap'] not in (None, 0))
 
-    bad = [r for r in rows if has_gap(r) and not r['acknowledged']]
-    acked = [r for r in rows if has_gap(r) and r['acknowledged']]
+    if args.gate:
+        unverified = [r for r in rows if r['git_commits'] is None]
+        bad = [r for r in rows if r['commit_gap'] not in (None, 0)]
+        acked = []
+    else:
+        unverified = []
+        bad = [r for r in rows if has_gap(r) and not r['acknowledged']]
+        acked = [r for r in rows if has_gap(r) and r['acknowledged']]
 
     if args.json:
         print(json.dumps({'rows': rows, 'mismatched_days': len(bad)}, ensure_ascii=False, indent=2))
@@ -141,7 +154,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{r['date']}  {fmt(r['git_commits']):>11}  {r['ledger_done']:>11}  "
                   f"{fmt(r['commit_gap']):>10}  {fmt(r['snapshot_done']):>13}  "
                   f"{fmt(r['snapshot_gap']):>12}")
-        if bad:
+        if args.gate:
+            if bad:
+                print(f'\n门禁失败：commit 缺口 ≠ 0 共 {len(bad)} 天：'
+                      + '、'.join(r['date'] for r in bad))
+            elif unverified:
+                print(f'\n门禁无法验证：git_commits 取不到 {len(unverified)} 天（'
+                      + '、'.join(r['date'] for r in unverified) + '）')
+            else:
+                print('\n门禁通过：commit 缺口全部为 0。')
+        elif bad:
             print(f'\n不一致 {len(bad)} 天：' + '、'.join(r['date'] for r in bad) +
                   '（commit缺口 ≠ 0 或快照与台账不等，且未标记 backfill/commit_gap）')
         else:
@@ -150,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f'已标记不可考 {len(acked)} 天（anomaly 含 backfill/commit_gap，缺口不算失败）：'
                   + '、'.join(str(r['date']) for r in acked))
 
+    if args.gate and unverified:
+        return 2
     return 1 if bad else 0
 
 

@@ -58,7 +58,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
-from tools.task_ledger import DEFAULT_LEDGER, append_finalize_row  # noqa: E402
+from tools.task_ledger import (  # noqa: E402
+    DEFAULT_LEDGER,
+    _prior_budget,
+    _read_rows,
+    append_finalize_row,
+)
 from tools.task_timing_record import DEFAULT_FILE as TIMING_FILE  # noqa: E402
 from tools.task_timing_record import record_model  # noqa: E402
 
@@ -451,11 +456,45 @@ def commit_backup(
     return short, _push_backup(backup_root)
 
 
-def resolve_ledger_title(args: argparse.Namespace, message: str) -> str:
-    """账本标题：``--title`` > ``--task-id``/``QUANT_TASK_ID`` > 提交信息首行。
+SESSION_ENV = ('TRAE_CHAT_SESSION_ID', 'ICUBE_CODEMAIN_SESSION')
 
-    一律不回落提交短哈希——``task_ledger.append_finalize_row`` 会拒绝哈希标题，
-    以前缺省用短哈希导致记账静默失败。
+
+def _current_session_id() -> str:
+    """当前会话 id：优先 ``TRAE_CHAT_SESSION_ID``，其次 ``ICUBE_CODEMAIN_SESSION``。"""
+    for name in SESSION_ENV:
+        value = os.environ.get(name, '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _dispatch_title(rows: list[dict], session_id: str) -> str:
+    """按会话 id 找最近一条派单行，返回其任务标识；找不到返回空串。"""
+    if not session_id:
+        return ''
+    for row in reversed(rows):
+        if str(row.get('phase') or '').strip() != 'dispatch':
+            continue
+        if str(row.get('session_id') or '').strip() != session_id:
+            continue
+        title = str(row.get('title') or '').strip()
+        if title:
+            return title
+    return ''
+
+
+def resolve_ledger_title(
+    args: argparse.Namespace,
+    *,
+    commit: str = '',
+    rows: list[dict] | None = None,
+) -> str:
+    """账本任务标识：``--title`` > ``--task-id``/``QUANT_TASK_ID`` > 派单行继承。
+
+    派单行按当前会话 id 匹配，同一批次多个子提交因此共用一个 task_id，并沿用
+    该派单行的预算。都取不到时：收口阶段（给了 ``commit``）回落到可追溯标识
+    ``commit_<短哈希>``；提交前解析（无 ``commit``）返回空串，交给调用方跳过，
+    不再把提交标题当任务标识。
     """
     explicit = (getattr(args, 'title', '') or '').strip()
     if explicit:
@@ -463,8 +502,18 @@ def resolve_ledger_title(args: argparse.Namespace, message: str) -> str:
     task_id = (args.task_id or os.environ.get('QUANT_TASK_ID', '')).strip()
     if task_id:
         return task_id
-    subject = message.strip().splitlines()[0].strip() if message.strip() else ''
-    return subject or '未命名任务'
+    inherited = _dispatch_title(rows or [], _current_session_id())
+    if inherited:
+        return inherited
+    if not commit:
+        return ''
+    short = commit[:7]
+    print(
+        f'warning：未取到任务标识（--task-id / QUANT_TASK_ID / 派单行），'
+        f'账本回落到可追溯标识 commit_{short}；建议下次显式指定 --task-id',
+        file=sys.stderr,
+    )
+    return f'commit_{short}'
 
 
 def record_task_model(title: str, selectors: list[str]) -> None:
@@ -489,7 +538,11 @@ def record_task_model(title: str, selectors: list[str]) -> None:
 
 def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     """收口自动记账：向任务账本追加一行；失败不回滚提交，但返回 ``False`` 让调用方报非零。"""
-    title = resolve_ledger_title(args, message)
+    try:
+        rows = _read_rows(DEFAULT_LEDGER)
+    except (OSError, SystemExit):
+        rows = []
+    title = resolve_ledger_title(args, commit=head, rows=rows)
     calls = args.tool_calls
     if calls is None:
         raw = os.environ.get('QUANT_TOOL_CALLS', '').strip()
@@ -497,6 +550,9 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     if calls is None:
         print('warning：调用数取不到，账本写 unknown', file=sys.stderr)
     budget = getattr(args, 'budget_calls', None)
+    if budget is None:
+        prior = _prior_budget(rows, title, title)
+        budget = int(prior) if prior else None
     if budget is None:
         print('warning：预算取不到，账本 budget_calls 记 unknown（未计量）',
               file=sys.stderr)
@@ -536,9 +592,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--message', required=True, help='中文提交信息（不得有空行/BOM）')
     parser.add_argument('--apply', action='store_true', help='真正提交并同步备份（缺省只打印计划）')
     parser.add_argument('--task-id', default='',
-                        help='任务标识（会话 id / 任务名）；缺省取 QUANT_TASK_ID，再缺省用提交信息首行')
+                        help='任务标识（会话 id / 任务名）；缺省取 QUANT_TASK_ID，再按当前会话继承派单行')
     parser.add_argument('--title', default='',
-                        help='任务账本标题；缺省取 --task-id / QUANT_TASK_ID / 提交信息首行，不用短哈希')
+                        help='任务账本标题；缺省取 --task-id / QUANT_TASK_ID / 派单行，最后回落 commit_<短哈希>')
     parser.add_argument('--tool-calls', type=int,
                         help='本任务工具调用数；缺省取 QUANT_TOOL_CALLS，取不到写 unknown')
     parser.add_argument('--budget-calls', type=int,
@@ -550,7 +606,9 @@ def main(argv: list[str] | None = None) -> int:
         selectors = normalize_selectors(args.paths)
         message = validate_message(args.message)
         if args.apply:
-            record_task_model(resolve_ledger_title(args, message), selectors)
+            model_title = resolve_ledger_title(args)
+            if model_title:
+                record_task_model(model_title, selectors)
         changes = list_changes()
         chosen = select_changes(changes, selectors)
         chosen_paths = {change.path for change in chosen}

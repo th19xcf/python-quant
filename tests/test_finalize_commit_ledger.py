@@ -35,16 +35,45 @@ def captured(monkeypatch):
     return calls
 
 
-def test_default_title_is_commit_subject_not_hash(captured, monkeypatch):
+def test_missing_task_id_falls_back_to_traceable_commit_id(captured, monkeypatch, capsys):
+    """拿不到任务标识时不再用提交标题，回落 commit_<短哈希> 并提示。"""
     monkeypatch.delenv('QUANT_TASK_ID', raising=False)
-    message = 'chore(rules): 新增 R18 新路径失败分支必验\n\n正文行不参与标题'
+    monkeypatch.delenv('TRAE_CHAT_SESSION_ID', raising=False)
+    monkeypatch.delenv('ICUBE_CODEMAIN_SESSION', raising=False)
+    message = 'chore(rules): 新增 R18 新路径失败分支必验\n正文行不参与标题'
 
     ok = fc.record_ledger('0263a78abcdef0123456789', _args(), message)
 
     assert ok is True
     title = captured[0]['task_id']
-    assert title == 'chore(rules): 新增 R18 新路径失败分支必验'
+    assert title == 'commit_0263a78'
     assert not _HASH_LIKE.match(title)
+    assert '回落到可追溯标识' in capsys.readouterr().err
+
+
+def test_inherits_dispatch_task_id_and_budget(tmp_path, monkeypatch):
+    """同一批次无显式 task_id 时，按会话 id 继承派单行标题与预算。"""
+    from tools import task_ledger
+
+    ledger = tmp_path / 'task_ledger.csv'
+    task_ledger.main([
+        '--ledger', str(ledger), 'add', '--session-id', 'sess-1',
+        '--title', '批量子提交', '--phase', 'dispatch',
+        '--budget-calls', '30', '--apply',
+    ])
+    monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
+    monkeypatch.setenv('TRAE_CHAT_SESSION_ID', 'sess-1')
+    monkeypatch.setenv('QUANT_TASK_ID', '')
+
+    ok = fc.record_ledger('beef1234abcdef', _args(), 'chore(x): y')
+
+    assert ok is True
+    rows = task_ledger._read_rows(ledger)
+    done = rows[-1]
+    assert done['phase'] == 'done'
+    assert done['session_id'] == '批量子提交'
+    assert done['title'] == '批量子提交'
+    assert done['budget_calls'] == '30'
 
 
 def test_explicit_title_is_used_verbatim(captured):

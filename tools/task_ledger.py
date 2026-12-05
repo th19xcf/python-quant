@@ -326,7 +326,7 @@ def append_finalize_row(
     task_id: str | None = None,
     tool_calls: int | None = None,
     duration_min: float | None = None,
-    rounds: int | None = None,
+    rounds: int | str | None = None,
     budget_calls: int | str | None = None,
     anomaly: str = '',
     when: str | None = None,
@@ -334,16 +334,17 @@ def append_finalize_row(
     """收口自动记账：追加一行 done；同一提交已记过则返回 ``duplicate`` 不重复写。
 
     映射到当前列：``dispatched_at`` 记时间、``session_id`` / ``title`` 记任务标识
-    （缺省用提交短哈希）、``rounds`` 记轮次（显式入参优先，否则取同标识既有行数
-    +1；找不到派单行写 ``unknown`` 并在 stderr 告警、不阻断）、``tool_calls``
-    记调用数（未知写 ``unknown``）、``duration_min`` 记耗时（未知留空）、
-    ``note`` 记 ``commit <短哈希>`` 供去重、``budget_calls`` 沿用同标识派单行的预算。
+    （缺省用可追溯标识 ``commit_<短哈希>``，不再回落到裸哈希或提交标题）、
+    ``rounds`` 记轮次（显式入参优先，可传 ``unknown``；否则取同标识既有行数 +1，
+    找不到派单行写 ``unknown`` 并在 stderr 告警、不阻断）、``tool_calls`` 记调用数
+    （未知写 ``unknown``）、``duration_min`` 记耗时（未知留空）、``note`` 记
+    ``commit <短哈希>`` 供去重、``budget_calls`` 沿用同标识派单行的预算。
 
-    ``title`` 重复 ``session_id``（缺省为提交短哈希）。``budget_calls`` 显式入参优先，
-    否则沿用同标识（同 session_id + title，再按 title 回退）派单行；都取不到时写
-    ``unknown``（未计量）并在 note 标 ``budget=unmeasured``，仍写 done 行、不阻断收口。
-    只有 ``title`` 是 commit 哈希时拒绝写入，抛 ``RuntimeError``（收口侧按
-    「账本异常不阻断提交」处理）。
+    ``title`` 重复 ``session_id``（缺省为 ``commit_<短哈希>``）。``budget_calls``
+    显式入参优先，否则沿用同标识（同 session_id + title，再按 title 回退）派单行；
+    都取不到时写 ``unknown``（未计量）并在 note 标 ``budget=unmeasured``，仍写
+    done 行、不阻断收口。``title`` 若仍是裸 commit 哈希则拒绝写入，抛
+    ``RuntimeError``（收口侧按「账本异常不阻断提交」处理）。
     """
     short = commit[:7]
     marker = f'commit {short}'
@@ -353,7 +354,10 @@ def append_finalize_row(
         raise RuntimeError(str(exc)) from None
     if any(marker in str(row.get('note') or '') for row in rows):
         return 'duplicate'
-    ident = (task_id or '').strip() or short
+    ident = (task_id or '').strip()
+    if not ident:
+        ident = f'commit_{short}'
+        print(f'提示：未提供任务标识，账本回落到可追溯标识 {ident}', file=sys.stderr)
     if rounds is not None:
         rounds_text = str(rounds)
     else:
