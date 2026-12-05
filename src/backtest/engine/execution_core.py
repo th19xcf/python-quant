@@ -1664,6 +1664,73 @@ class StStatusResolver:
         return None
 
 
+class BarPrices(NamedTuple):
+    """单 bar 归一化后的价格与分档输入（bar_columns 一行的标量视图）。"""
+
+    close_price: float | None
+    open_price: float | None
+    high: float | None
+    low: float | None
+    volume: float | None
+    adv_volume: float | None
+    raw_open: float | None
+    raw_close: float | None
+    adv20: float | None
+    total_mv_yi: float | None
+    category: str | None
+    pre_close: float | None
+
+
+class PooledAllocator:
+    """池模式同日资金预分配：只读账本与挂单，产出各买单缺口预算与缩放比例。
+
+    非池模式预扫描返回 None，主循环保持改动前的单趟路径（逐位不变）。
+    """
+
+    @staticmethod
+    def prescan_target_buys(
+        ctx: RunContext, codes: List[str], positions: List[int],
+        bar_columns: Dict[str, tuple],
+    ) -> Dict[str, float] | None:
+        """池模式同日预扫描：算出当日 target_weight 买单各自的缺口预算。
+
+        只收集 ``action='buy'`` 且带 ``target_weight`` 的挂单，按当日开盘
+        成交价计算 ``desired_i = max(0, 目标市值 - 已持仓市值)``；目标市值的
+        权益基数取当日撮合开始前的组合总权益（同日唯一，不随代码序漂移）。
+        返回 {code: desired}；无符合条件的买单或非池模式时返回 None。
+        """
+        if not ctx.book.pooled_cash:
+            return None
+        equity_basis = ctx.book.total_equity()
+        desired: Dict[str, float] = {}
+        for code, pos in zip(codes, positions, strict=True):
+            intent = ctx.pending.get(code)
+            if (intent is None or intent.action != 'buy'
+                    or intent.target_weight is None):
+                continue
+            _close, open_col, _high, _low, _vol, raw_open_col = bar_columns[code][:6]
+            price = (finite_float(raw_open_col[pos])
+                     if raw_open_col is not None else None)
+            if price is None or price <= 0:
+                price = finite_float(open_col[pos]) if open_col is not None else None
+            # 成交价缺失的买单交给原路径按 price_missing 作废，不参与资金分配
+            if price is None or price <= 0:
+                continue
+            gap = (equity_basis * intent.target_weight
+                   - ctx.book.position(code) * price)
+            if gap > 0:
+                desired[code] = gap
+        return desired or None
+
+    @staticmethod
+    def scale_ratio(ctx: RunContext, deferred: List[Tuple[str, int, Bar]],
+                    desired: Dict[str, float]) -> float:
+        """``scale = min(1, 池现金 / 总缺口)``：同一开盘内全部标的共用同一比例。"""
+        total_desired = sum(desired.get(code, 0.0) for code, _pos, _bar in deferred)
+        return (min(1.0, ctx.book.total_cash / total_desired)
+                if total_desired > 0 else 1.0)
+
+
 class EventBacktestRunner:
     """
     通用事件循环：多标的日频回测的唯一撮合实现。
@@ -2339,14 +2406,8 @@ class EventBacktestRunner:
             # 现金计息：按上一交易日收盘现金余额、按**自然日间隔**计提（年化/365 × 天数）。
             # 2026-11-24 修正：原实现每个交易日只计 1/365，周末与节假日不计息，
             # 1.5% 年化实得约 1.04%（252/365）。首日无上一交易日，不计息。
-            if ctx.cash_annual_rate:
-                interest_day = to_trade_date(trade_day)
-                if prev_interest_day is not None and interest_day is not None:
-                    gap = (interest_day - prev_interest_day).days
-                    if gap > 0:
-                        ctx.book.accrue_cash(ctx.cash_annual_rate / 365.0 * gap)
-                if interest_day is not None:
-                    prev_interest_day = interest_day
+            prev_interest_day = self._accrue_cash_interest(
+                ctx, trade_day, prev_interest_day)
             # A11：日期解析从每 bar 一次降到每日一次；无区间表时完全跳过
             st_day = to_trade_date(trade_day) if has_st_intervals else None
             # 除权除息必须在当日撮合之前记账：除权日开盘价已扣权，且送转新增
@@ -2370,101 +2431,23 @@ class EventBacktestRunner:
             # 买单生成缺口预算，买入腿推迟到全部卖出腿执行完之后按统一比例缩量，
             # 避免前序买单按代码序先吃光现金、后序买单整笔作废（等权被破坏）。
             # 非池模式返回 None，主循环与信号记账顺序保持改动前的单趟路径。
-            pooled_desired = self._prescan_pooled_target_buys(
+            pooled_desired = PooledAllocator.prescan_target_buys(
                 ctx, codes_today, positions_today, bar_columns)
             deferred_buys: List[Tuple[str, int, Bar]] = []
 
             for code, pos in zip(codes_today, positions_today, strict=True):
-                # 内联 _extract_bar_prices：热路径少一次函数调用与 6 次 dict.get
-                # （列引用已在 run() 中按标的一次性解析为 bar_columns[code] 元组）
-                (close_col, open_col, high_col, low_col,
-                 volume_col, raw_open_col, raw_close_col,
-                 adv_col, adv20_col, mv_yi_col, category_col,
-                 pre_close_col) = bar_columns[code]
-                # A24：行情值统一归一到有限 float，字符串/Decimal/NaN/inf 不再
-                # 在后续比较或费用计算中抛 TypeError
-                close_price = finite_float(close_col[pos])
-                # open 是契约必需列，不再有「缺列回填 close」的降级路径；
-                # 值缺失（如除权日）保留 None，由 price_missing 显式作废
-                open_price = finite_float(open_col[pos])
-                high = finite_float(high_col[pos]) if high_col is not None else None
-                low = finite_float(low_col[pos]) if low_col is not None else None
-                volume = finite_float(volume_col[pos]) if volume_col is not None else None
-                adv_volume = (
-                    finite_float(adv_col[pos]) if adv_col is not None else None)
-                raw_open = (
-                    finite_float(raw_open_col[pos]) if raw_open_col is not None else None)
-                raw_close = (
-                    finite_float(raw_close_col[pos]) if raw_close_col is not None else None)
-
-                # 区间模式走预排序 + 二分（A11）；静态三态与重叠区间走原线性路径。
-                # 无区间表时热路径只多一次 bool 判断，不增加 dict 查找。
-                intervals = st_intervals.get(code) if has_st_intervals else None
-                if intervals is not None:
-                    is_st = self._resolve_st_intervals(
-                        st_starts[code], intervals, st_day)
-                else:
-                    is_st = self._resolve_st_for_date(
-                        st_status.get(code), trade_day)
-                if is_st is None:
+                if self._process_code_bar(
+                        ctx, code=code, pos=pos, trade_day=trade_day,
+                        day_index=day_index,
+                        has_st_intervals=has_st_intervals,
+                        st_intervals=st_intervals, st_starts=st_starts,
+                        st_status=st_status, st_day=st_day,
+                        bar_columns=bar_columns,
+                        pooled_desired=pooled_desired,
+                        suspended_today=suspended_today,
+                        signal_columns=signal_columns,
+                        deferred_buys=deferred_buys):
                     st_unknown_seen = True
-                    # A14：保留 (标的, 日期)，可审计哪些 bar 的涨跌停判定不可信
-                    ctx.st_unknown_bars.append((code, trade_day))
-
-                pending_intent = ctx.pending.get(code)
-                # 池模式 target_weight 买单：本笔推迟到全部卖出腿执行后统一缩量。
-                # 信号记账也随之推迟（_execute_pending 会清空挂单槽位，若先记
-                # 次日信号再执行今日买单，会把新挂单误清成 None）。
-                defer_buy = (pending_intent is not None
-                             and pooled_desired is not None
-                             and code in pooled_desired)
-                if pending_intent is not None:
-                    bar = Bar(
-                        open_price=open_price, high=high, low=low,
-                        close=close_price, volume=volume, raw_open=raw_open,
-                        raw_close=raw_close,
-                        prev_close=ctx.prev_close.get(code),
-                        prev_close_raw=ctx.prev_raw_close.get(code),
-                        is_st=is_st, suspended=suspended_today,
-                        adv_volume=adv_volume,
-                        # 分档输入只在真正要撮合的 bar 上求值；列不存在时
-                        # 整段开销为 0，避免给无分档数据的回测增加热路径负担
-                        adv20=(finite_float(adv20_col[pos])
-                               if adv20_col is not None else None),
-                        total_mv_yi=(finite_float(mv_yi_col[pos])
-                                     if mv_yi_col is not None else None),
-                        category=(category_col[pos]
-                                  if category_col is not None else None),
-                        # 交易所前收盘（除权调整后）优先用于涨跌停判定，
-                        # 避免除权日把跳空误判成跌停；缺失时判定层回退上一收盘
-                        pre_close=(finite_float(pre_close_col[pos])
-                                   if pre_close_col is not None else None),
-                    )
-                    if defer_buy:
-                        deferred_buys.append((code, pos, bar))
-                    else:
-                        self._execute_pending(
-                            ctx, code=code, date=trade_day, bar=bar,
-                            day_index=day_index,
-                        )
-
-                # 策略基于当日数据生成信号，延迟到该标的下一个交易日执行；
-                # 信号已在主循环前按行序批量生成，此处仅按下标查表
-                if not defer_buy:
-                    self._record_signal(
-                        ctx, code=code, date=trade_day, pos=pos,
-                        signal_columns=signal_columns, day_index=day_index,
-                    )
-
-                # close 缺失 / NaN / inf / ≤0 时，挂单已在 _execute_pending 里过期；
-                # 此处不更新 prev_close / book.mark，保留上一个有效值
-                if close_price is None or close_price <= 0:
-                    continue
-                ctx.prev_close[code] = close_price
-                ctx.prev_raw_close[code] = (
-                    raw_close if raw_close is not None else close_price)
-                # A16：有原始价时按原始价盯市，与原始价成交的现金记账保持同一口径
-                ctx.book.mark(code, raw_close if raw_close is not None else close_price)
 
             # 全部卖出腿执行完之后再下 deferred 买单：按池余额 / 总缺口统一缩量
             if deferred_buys:
@@ -2473,61 +2456,174 @@ class EventBacktestRunner:
                     date=trade_day, day_index=day_index,
                     signal_columns=signal_columns)
 
-            # A10：total_equity 改为增量维护，O(1)
-            equity = ctx.book.total_equity()
-            ctx.equity_curve.append({OUT_DATE: trade_day, 'equity': equity})
-            # 记录层钩子：成交日冻结一次收盘持仓快照（供归因落 positions.parquet），
-            # 只读取账本状态，不参与撮合、成本与净值计算
-            if len(ctx.trades) != trades_before_day:
-                ctx.position_snapshots.append({
-                    'date': trade_day,
-                    'equity': equity,
-                    'positions': {
-                        code: qty for code, qty in ctx.book.positions.items() if qty > 0
-                    },
-                    'prices': {
-                        code: ctx.book.last_prices[code]
-                        for code, qty in ctx.book.positions.items()
-                        if qty > 0 and code in ctx.book.last_prices
-                    },
-                })
+            # A10：total_equity 改为增量维护，O(1)；盘后追加权益与持仓快照
+            self._settle_day(ctx, trade_day, trades_before_day)
 
         return st_unknown_seen, ctx.st_unknown_bars
 
-    def _prescan_pooled_target_buys(
-        self, ctx: RunContext, codes: List[str], positions: List[int],
-        bar_columns: Dict[str, tuple],
-    ) -> Dict[str, float] | None:
-        """池模式同日预扫描：算出当日 target_weight 买单各自的缺口预算。
+    def _process_code_bar(
+        self, ctx: RunContext, *, code: str, pos: int, trade_day: Any,
+        day_index: int, has_st_intervals: bool,
+        st_intervals: Dict[str, List[Tuple[date, date | None, bool]]],
+        st_starts: Dict[str, List[date]], st_status: StStatus,
+        st_day: date | None, bar_columns: Dict[str, tuple],
+        pooled_desired: Dict[str, float] | None,
+        suspended_today: Set[str] | None,
+        signal_columns: Dict[str, list],
+        deferred_buys: List[Tuple[str, int, Bar]],
+    ) -> bool:
+        """处理单标的当日 bar：ST 解析、挂单执行、信号记账与前收/盯市。
 
-        只收集 ``action='buy'`` 且带 ``target_weight`` 的挂单，按当日开盘
-        成交价计算 ``desired_i = max(0, 目标市值 - 已持仓市值)``；目标市值的
-        权益基数取当日撮合开始前的组合总权益（同日唯一，不随代码序漂移）。
-        返回 {code: desired}；无符合条件的买单或非池模式时返回 None，
-        主循环保持改动前的单趟路径（逐位不变）。
+        返回该 bar 的 ST 状态是否未知（调用方据此置 st_unknown_seen）。
         """
-        if not ctx.book.pooled_cash:
-            return None
-        equity_basis = ctx.book.total_equity()
-        desired: Dict[str, float] = {}
-        for code, pos in zip(codes, positions, strict=True):
-            intent = ctx.pending.get(code)
-            if (intent is None or intent.action != 'buy'
-                    or intent.target_weight is None):
-                continue
-            _close, open_col, _high, _low, _vol, raw_open_col = bar_columns[code][:6]
-            price = (finite_float(raw_open_col[pos])
-                     if raw_open_col is not None else None)
-            if price is None or price <= 0:
-                price = finite_float(open_col[pos]) if open_col is not None else None
-            # 成交价缺失的买单交给原路径按 price_missing 作废，不参与资金分配
-            if price is None or price <= 0:
-                continue
-            gap = (equity_basis * intent.target_weight
-                   - ctx.book.position(code) * price)
+        st_unknown_bar = False
+        # 行情列已在 run() 中按标的一次性解析为 bar_columns[code] 元组；
+        # 统一归一为有限 float，再按需构建 Bar（无挂单时不构造）
+        prices = self._extract_bar_prices(bar_columns[code], pos)
+        close_price = prices.close_price
+        raw_close = prices.raw_close
+
+        # 区间模式走预排序 + 二分（A11）；静态三态与重叠区间走原线性路径。
+        # 无区间表时热路径只多一次 bool 判断，不增加 dict 查找。
+        intervals = st_intervals.get(code) if has_st_intervals else None
+        if intervals is not None:
+            is_st = self._resolve_st_intervals(
+                st_starts[code], intervals, st_day)
+        else:
+            is_st = self._resolve_st_for_date(
+                st_status.get(code), trade_day)
+        if is_st is None:
+            st_unknown_bar = True
+            # A14：保留 (标的, 日期)，可审计哪些 bar 的涨跌停判定不可信
+            ctx.st_unknown_bars.append((code, trade_day))
+
+        pending_intent = ctx.pending.get(code)
+        # 池模式 target_weight 买单：本笔推迟到全部卖出腿执行后统一缩量。
+        # 信号记账也随之推迟（_execute_pending 会清空挂单槽位，若先记
+        # 次日信号再执行今日买单，会把新挂单误清成 None）。
+        defer_buy = (pending_intent is not None
+                     and pooled_desired is not None
+                     and code in pooled_desired)
+        if pending_intent is not None:
+            bar = self._build_bar(
+                ctx, code, prices, is_st, suspended_today)
+            if defer_buy:
+                deferred_buys.append((code, pos, bar))
+            else:
+                self._execute_pending(
+                    ctx, code=code, date=trade_day, bar=bar,
+                    day_index=day_index,
+                )
+
+        # 策略基于当日数据生成信号，延迟到该标的下一个交易日执行；
+        # 信号已在主循环前按行序批量生成，此处仅按下标查表
+        if not defer_buy:
+            self._record_signal(
+                ctx, code=code, date=trade_day, pos=pos,
+                signal_columns=signal_columns, day_index=day_index,
+            )
+
+        # close 缺失 / NaN / inf / ≤0 时，挂单已在 _execute_pending 里过期；
+        # 此处不更新 prev_close / book.mark，保留上一个有效值
+        if close_price is None or close_price <= 0:
+            return st_unknown_bar
+        ctx.prev_close[code] = close_price
+        ctx.prev_raw_close[code] = (
+            raw_close if raw_close is not None else close_price)
+        # A16：有原始价时按原始价盯市，与原始价成交的现金记账保持同一口径
+        ctx.book.mark(code, raw_close if raw_close is not None else close_price)
+        return st_unknown_bar
+
+    @staticmethod
+    def _extract_bar_prices(bar_row: tuple, pos: int) -> BarPrices:
+        """A24：把单 bar 的行情值统一归一到有限 float，供构建 Bar 与盯市使用。
+
+        字符串/Decimal/NaN/inf 不再在后续比较或费用计算中抛 TypeError；
+        open 是契约必需列，值缺失（如除权日）保留 None，由 price_missing
+        显式作废，不回填 close。
+        """
+        (close_col, open_col, high_col, low_col, volume_col, raw_open_col,
+         raw_close_col, adv_col, adv20_col, mv_yi_col, category_col,
+         pre_close_col) = bar_row
+        return BarPrices(
+            close_price=finite_float(close_col[pos]),
+            open_price=finite_float(open_col[pos]),
+            high=finite_float(high_col[pos]) if high_col is not None else None,
+            low=finite_float(low_col[pos]) if low_col is not None else None,
+            volume=finite_float(volume_col[pos]) if volume_col is not None else None,
+            adv_volume=finite_float(adv_col[pos]) if adv_col is not None else None,
+            raw_open=(finite_float(raw_open_col[pos])
+                      if raw_open_col is not None else None),
+            raw_close=(finite_float(raw_close_col[pos])
+                       if raw_close_col is not None else None),
+            # 分档输入只在真正要撮合的 bar 上求值；列不存在时为 None，
+            # 热路径与热路径成本模型均跳过
+            adv20=(finite_float(adv20_col[pos])
+                   if adv20_col is not None else None),
+            total_mv_yi=(finite_float(mv_yi_col[pos])
+                         if mv_yi_col is not None else None),
+            category=(category_col[pos]
+                      if category_col is not None else None),
+            # 交易所前收盘（除权调整后）优先用于涨跌停判定，
+            # 避免除权日把跳空误判成跌停；缺失时判定层回退上一收盘
+            pre_close=(finite_float(pre_close_col[pos])
+                       if pre_close_col is not None else None),
+        )
+
+    @staticmethod
+    def _build_bar(ctx: RunContext, code: str, prices: BarPrices,
+                   is_st: bool | None, suspended: Set[str] | None) -> Bar:
+        """用已归一的价格与账户前收构建当日 Bar（无副作用）。"""
+        return Bar(
+            open_price=prices.open_price, high=prices.high, low=prices.low,
+            close=prices.close_price, volume=prices.volume,
+            raw_open=prices.raw_open, raw_close=prices.raw_close,
+            prev_close=ctx.prev_close.get(code),
+            prev_close_raw=ctx.prev_raw_close.get(code),
+            is_st=is_st, suspended=suspended,
+            adv_volume=prices.adv_volume, adv20=prices.adv20,
+            total_mv_yi=prices.total_mv_yi, category=prices.category,
+            pre_close=prices.pre_close,
+        )
+
+    @staticmethod
+    def _accrue_cash_interest(ctx: RunContext, trade_day: Any,
+                              prev_interest_day: date | None) -> date | None:
+        """现金计息：按上一交易日收盘现金、按自然日间隔计提（年化/365×天数）。
+
+        首日无上一交易日不计息；返回更新后的计息基准日。
+        """
+        if not ctx.cash_annual_rate:
+            return prev_interest_day
+        interest_day = to_trade_date(trade_day)
+        if prev_interest_day is not None and interest_day is not None:
+            gap = (interest_day - prev_interest_day).days
             if gap > 0:
-                desired[code] = gap
-        return desired or None
+                ctx.book.accrue_cash(ctx.cash_annual_rate / 365.0 * gap)
+        return interest_day if interest_day is not None else prev_interest_day
+
+    @staticmethod
+    def _settle_day(ctx: RunContext, trade_day: Any,
+                    trades_before_day: int) -> None:
+        """盘后结算：追加当日权益，并在有成交时冻结收盘持仓快照。
+
+        快照只读取账本状态，不参与撮合、成本与净值计算。
+        """
+        equity = ctx.book.total_equity()
+        ctx.equity_curve.append({OUT_DATE: trade_day, 'equity': equity})
+        if len(ctx.trades) != trades_before_day:
+            ctx.position_snapshots.append({
+                'date': trade_day,
+                'equity': equity,
+                'positions': {
+                    code: qty for code, qty in ctx.book.positions.items() if qty > 0
+                },
+                'prices': {
+                    code: ctx.book.last_prices[code]
+                    for code, qty in ctx.book.positions.items()
+                    if qty > 0 and code in ctx.book.last_prices
+                },
+            })
 
     def _execute_deferred_pooled_buys(
         self, ctx: RunContext, *, deferred: List[Tuple[str, int, Bar]],
@@ -2541,9 +2637,7 @@ class EventBacktestRunner:
         的订单计入 ``scaled_buy_orders`` / ``buy_scale_sum``（结果 avg_buy_scale）。
         每笔执行后立即记账当日信号，保持「先执行今日挂单、再登记次日信号」。
         """
-        total_desired = sum(desired.get(code, 0.0) for code, _pos, _bar in deferred)
-        scale = (min(1.0, ctx.book.total_cash / total_desired)
-                 if total_desired > 0 else 1.0)
+        scale = PooledAllocator.scale_ratio(ctx, deferred, desired)
         for code, pos, bar in deferred:
             trades_before = len(ctx.trades)
             self._execute_pending(
