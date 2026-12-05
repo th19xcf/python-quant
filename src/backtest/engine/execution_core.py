@@ -1440,6 +1440,230 @@ class ResultBuilder:
         )
 
 
+class UniversePreprocessor:
+    """标的预处理职责：契约校验、排序与按列导出 Python list。
+
+    只读行情面板并产出 prepared / column_data，不参与策略信号、撮合或账本；
+    列契约与价格口径由构造函数注入，换源只改契约。
+    """
+
+    def __init__(self, input_contract: FrameContract, price_basis: str) -> None:
+        self.input_contract = input_contract
+        self.price_basis = price_basis
+
+    def prepare_universe(
+        self, universe: Dict[str, pl.DataFrame], strategies: Dict[str, Any],
+        portfolio_strategy: Any | None = None,
+    ) -> tuple[Dict[str, pl.DataFrame], Dict[str, Dict[str, list]],
+               Dict[str, Dict[str, str]]] | None:
+        """校验 universe 与策略配置，按日期排序并批量导出各列为 Python list。
+
+        universe 为空或没有任何标的配置策略（且无组合级策略）时返回 None，
+        由调用方提前返回空结果。
+
+        列契约在 ``input_contract`` 里统一声明：缺必需列、列名不符、
+        raw_open/raw_close 不成对、复权因子恒为 1.0 时一律抛
+        ``BacktestInputContractError``，不再回填 close 静默降级。
+        """
+        if not universe:
+            logger.error("回测数据为空")
+            return None
+
+        codes = list(universe.keys())
+        if portfolio_strategy is None and not any(code in strategies for code in codes):
+            logger.error("未设置策略")
+            return None
+
+        # 契约校验放在任何计算之前：错误信息带标的与缺失列，避免算完才报
+        resolved_by_code = validate_universe(
+            universe, contract=self.input_contract,
+            price_basis=self.price_basis, context='行情输入 ',
+        )
+        prepared = {code: self._ensure_sorted(universe[code]) for code in codes}
+
+        column_data: Dict[str, Dict[str, list]] = {
+            code: {name: df[name].to_list() for name in df.columns}
+            for code, df in prepared.items()
+        }
+        # ADV 列：20 日均成交量（手）。min_samples=1，避免上市初期整段为空。
+        # 契约保证 volume 列存在；成交量为空/0 的 bar 由停牌判定与
+        # MaxAdvParticipation 逐笔拒单，不再有"缺列即跳过"的隐式路径。
+        # 注意：风控用的是成交量（手），成本模型用的是成交额（元），两者量纲不同，
+        # 因此下面单独构造 adv20（成交额）列，不能复用 adv_volume。
+        volume_col = self.input_contract.column(ROLE_VOLUME)
+        amount_col = self.input_contract.column(ROLE_AMOUNT)
+        mv_yi_col = self.input_contract.column(ROLE_TOTAL_MV_YI)
+        mv_col = self.input_contract.column(ROLE_TOTAL_MV)
+        category_col = self.input_contract.column(ROLE_CATEGORY)
+        for code, df in prepared.items():
+            adv = (
+                df[volume_col].cast(pl.Float64, strict=False)
+                .rolling_mean(window_size=ExecutionRules.ADV_WINDOW, min_samples=1)
+                .to_list()
+            )
+            column_data[code][ROLE_ADV_VOLUME] = adv
+
+            # ---- 分档滑点输入（P0-1）----
+            # 关键因果约束：订单在 t 日**开盘**成交，而 t 日 amount / total_mv
+            # 要等当日收盘才知道。因此分档输入一律 shift(1)，只用 t-1 及之前
+            # 的信息；否则等于用未来数据给成交成本定价（前视偏差）。
+            # 可选列不存在时**不创建占位列**：给 12.7M 行面板造 3 份 [None]*N
+            # 纯属浪费；bar_columns 用 .get() 得到 None，热路径自动跳过。
+            if amount_col in df.columns:
+                column_data[code][ROLE_ADV20] = (
+                    df[amount_col].cast(pl.Float64, strict=False)
+                    .shift(1)
+                    .rolling_mean(window_size=ExecutionRules.ADV_WINDOW, min_samples=1)
+                    .to_list()
+                )
+
+            if mv_yi_col in df.columns:
+                # 调用方已按「亿元」口径提供，直接使用
+                mv_expr = pl.col(mv_yi_col).cast(pl.Float64, strict=False)
+                column_data[code][ROLE_TOTAL_MV_YI] = (
+                    df.select(mv_expr.shift(1)).to_series().to_list())
+            elif mv_col in df.columns:
+                # 估值快照的 total_mv 常见单位是「元」；兼容已是「亿元」的输入：
+                # 量级 < 1e8 时视为亿元原样使用，否则按 1e8 换算。
+                mv_raw = pl.col(mv_col).cast(pl.Float64, strict=False)
+                mv_yi = (
+                    pl.when(mv_raw >= 1e8).then(mv_raw / 1e8)
+                    .otherwise(mv_raw)
+                )
+                column_data[code][ROLE_TOTAL_MV_YI] = (
+                    df.select(mv_yi.shift(1)).to_series().to_list())
+
+            # category 是品种静态属性（如行业/主题 ETF），不是行情，无需滞后
+            if category_col in df.columns:
+                column_data[code][ROLE_CATEGORY] = df[category_col].to_list()
+        return prepared, column_data, resolved_by_code
+
+    def _ensure_sorted(self, df: pl.DataFrame) -> pl.DataFrame:
+        """按日期升序，保证日期索引与执行顺序一致（日期列名取自契约）。"""
+        date_column = self.input_contract.column(ROLE_DATE)
+        if date_column in df.columns and not df[date_column].is_sorted():
+            return df.sort(date_column)
+        return df
+
+
+class StStatusResolver:
+    """ST 三态与区间表的解析职责（纯函数，不读写订单与账本）。
+
+    三态为 True=ST、False=明确非 ST、None=未知；区间列表按日期查询。
+    未知不代表 ST：涨跌停按板块规则判定，只以 st_unknown / fill_confidence
+    标记数据质量；场内基金没有 ST 概念，一律显式记为「非 ST」。
+    """
+
+    @staticmethod
+    def resolve_status(
+        codes: List[str], st_status: StStatus | None,
+    ) -> tuple[StStatus, bool]:
+        """解析 ST 映射，返回 (st_status, st_unknown)。
+
+        未知不代表 ST：涨跌停按板块规则（与 False 相同）判定，只以
+        st_unknown=True / fill_confidence=low 标记数据质量。
+        """
+        st_status = dict(st_status or {})
+        unknown_st_codes = []
+        for code in codes:
+            if ExecutionRules.is_fund(code):
+                st_status[code] = False
+                continue
+            value = st_status.get(code)
+            if value is None or (isinstance(value, list) and not value):
+                unknown_st_codes.append(code)
+
+        st_unknown = bool(unknown_st_codes)
+        if st_unknown:
+            logger.warning(
+                "ST 状态未知的标的 {} 只（如 {}），回测按 st_unknown_policy=%s "
+                "（板块默认幅度判定）继续撮合，结果标记 st_unknown=True、"
+                "fill_confidence=low；选股/推荐路径默认 %s（fail-closed 剔除），"
+                "两者口径不同源，引用结论时须区分。接入 ST 时间维表后传入"
+                "区间列表即可缩小未知范围。",
+                len(unknown_st_codes), unknown_st_codes[:5],
+                ST_UNKNOWN_POLICY_KEEP, ST_UNKNOWN_POLICY_DROP,
+            )
+        return st_status, st_unknown
+
+    @staticmethod
+    def resolve_for_date(value: StStatusEntry, trade_date: Any) -> bool | None:
+        """按 trade_date 解析单个标的的 ST 状态。
+
+        - bool/None：静态三态，直接返回；
+        - 区间列表：命中区间返回对应 is_st，区间外返回 None（未知）。
+        """
+        if value is None or isinstance(value, bool):
+            return value
+
+        day = to_trade_date(trade_date)
+        if day is None:
+            return None
+
+        for interval in value:
+            start = to_trade_date(interval.get('start_date'))
+            if start is None or day < start:
+                continue
+            end = to_trade_date(interval.get('end_date'))
+            if end is not None and day > end:
+                continue
+            return bool(interval.get('is_st', True))
+        return None
+
+    @staticmethod
+    def prepare_intervals(
+        st_status: StStatus,
+    ) -> tuple[Dict[str, List[Tuple[date, date | None, bool]]], Dict[str, List[date]]]:
+        """A11：把 ST 区间表一次性解析为按 start 升序的 (start, end, is_st)。
+
+        旧实现每根 bar 对每个标的都要重复 ``to_trade_date`` 解析 trade_day 与
+        每条区间的起止日（cProfile 中 5,000 次调用 / 5×1000 组合回测）。
+        预处理后主循环每天只解析一次日期，区间查询走二分。
+
+        区间重叠时保持旧的「按输入顺序返回第一个命中」语义：该标的不进入
+        prepared 字典，主循环回退到 ``resolve_for_date`` 线性扫描。
+        """
+        prepared: Dict[str, List[Tuple[date, date | None, bool]]] = {}
+        starts_map: Dict[str, List[date]] = {}
+        for code, value in st_status.items():
+            if not isinstance(value, list) or not value:
+                continue
+            items: List[Tuple[date, date | None, bool]] = []
+            for interval in value:
+                start = to_trade_date(interval.get('start_date'))
+                if start is None:
+                    continue
+                items.append((start, to_trade_date(interval.get('end_date')),
+                              bool(interval.get('is_st', True))))
+            if not items:
+                continue
+            items.sort(key=lambda item: item[0])
+            overlap = any(
+                items[i][0] <= (items[i - 1][1] or date.max)
+                for i in range(1, len(items))
+            )
+            if overlap:
+                continue
+            prepared[code] = items
+            starts_map[code] = [item[0] for item in items]
+        return prepared, starts_map
+
+    @staticmethod
+    def resolve_intervals(starts: List[date],
+                          intervals: List[Tuple[date, date | None, bool]],
+                          day: date | None) -> bool | None:
+        """在已排序、互不重叠的 ST 区间里二分定位 day 所属区间。"""
+        if day is None:
+            return None
+        index = bisect.bisect_right(starts, day) - 1
+        while index >= 0:
+            _start, end, is_st = intervals[index]
+            if end is None or day <= end:
+                return is_st
+            index -= 1
+        return None
+
+
 class EventBacktestRunner:
     """
     通用事件循环：多标的日频回测的唯一撮合实现。
@@ -1482,6 +1706,7 @@ class EventBacktestRunner:
         self.limit_table = bool(limit_table)
         self.input_contract = input_contract
         self.price_basis = price_basis
+        self.preprocess = UniversePreprocessor(input_contract, price_basis)
         self.signals = SignalAssembler(input_contract)
         self.blocked_sell_ttl_days = blocked_sell_ttl_days
         self.rejection = OrderRejectionPolicy(
@@ -1841,200 +2066,35 @@ class EventBacktestRunner:
         portfolio_strategy: Any | None = None,
     ) -> tuple[Dict[str, pl.DataFrame], Dict[str, Dict[str, list]],
                Dict[str, Dict[str, str]]] | None:
-        """校验 universe 与策略配置，按日期排序并批量导出各列为 Python list。
-
-        universe 为空或没有任何标的配置策略（且无组合级策略）时返回 None，
-        由调用方提前返回空结果。
-
-        列契约在 ``input_contract`` 里统一声明：缺必需列、列名不符、
-        raw_open/raw_close 不成对、复权因子恒为 1.0 时一律抛
-        ``BacktestInputContractError``，不再回填 close 静默降级。
-        """
-        if not universe:
-            logger.error("回测数据为空")
-            return None
-
-        codes = list(universe.keys())
-        if portfolio_strategy is None and not any(code in strategies for code in codes):
-            logger.error("未设置策略")
-            return None
-
-        # 契约校验放在任何计算之前：错误信息带标的与缺失列，避免算完才报
-        resolved_by_code = validate_universe(
-            universe, contract=self.input_contract,
-            price_basis=self.price_basis, context='行情输入 ',
-        )
-        prepared = {code: self._ensure_sorted(universe[code]) for code in codes}
-
-        column_data: Dict[str, Dict[str, list]] = {
-            code: {name: df[name].to_list() for name in df.columns}
-            for code, df in prepared.items()
-        }
-        # ADV 列：20 日均成交量（手）。min_samples=1，避免上市初期整段为空。
-        # 契约保证 volume 列存在；成交量为空/0 的 bar 由停牌判定与
-        # MaxAdvParticipation 逐笔拒单，不再有"缺列即跳过"的隐式路径。
-        # 注意：风控用的是成交量（手），成本模型用的是成交额（元），两者量纲不同，
-        # 因此下面单独构造 adv20（成交额）列，不能复用 adv_volume。
-        volume_col = self.input_contract.column(ROLE_VOLUME)
-        amount_col = self.input_contract.column(ROLE_AMOUNT)
-        mv_yi_col = self.input_contract.column(ROLE_TOTAL_MV_YI)
-        mv_col = self.input_contract.column(ROLE_TOTAL_MV)
-        category_col = self.input_contract.column(ROLE_CATEGORY)
-        for code, df in prepared.items():
-            adv = (
-                df[volume_col].cast(pl.Float64, strict=False)
-                .rolling_mean(window_size=ExecutionRules.ADV_WINDOW, min_samples=1)
-                .to_list()
-            )
-            column_data[code][ROLE_ADV_VOLUME] = adv
-
-            # ---- 分档滑点输入（P0-1）----
-            # 关键因果约束：订单在 t 日**开盘**成交，而 t 日 amount / total_mv
-            # 要等当日收盘才知道。因此分档输入一律 shift(1)，只用 t-1 及之前
-            # 的信息；否则等于用未来数据给成交成本定价（前视偏差）。
-            # 可选列不存在时**不创建占位列**：给 12.7M 行面板造 3 份 [None]*N
-            # 纯属浪费；bar_columns 用 .get() 得到 None，热路径自动跳过。
-            if amount_col in df.columns:
-                column_data[code][ROLE_ADV20] = (
-                    df[amount_col].cast(pl.Float64, strict=False)
-                    .shift(1)
-                    .rolling_mean(window_size=ExecutionRules.ADV_WINDOW, min_samples=1)
-                    .to_list()
-                )
-
-            if mv_yi_col in df.columns:
-                # 调用方已按「亿元」口径提供，直接使用
-                mv_expr = pl.col(mv_yi_col).cast(pl.Float64, strict=False)
-                column_data[code][ROLE_TOTAL_MV_YI] = (
-                    df.select(mv_expr.shift(1)).to_series().to_list())
-            elif mv_col in df.columns:
-                # 估值快照的 total_mv 常见单位是「元」；兼容已是「亿元」的输入：
-                # 量级 < 1e8 时视为亿元原样使用，否则按 1e8 换算。
-                mv_raw = pl.col(mv_col).cast(pl.Float64, strict=False)
-                mv_yi = (
-                    pl.when(mv_raw >= 1e8).then(mv_raw / 1e8)
-                    .otherwise(mv_raw)
-                )
-                column_data[code][ROLE_TOTAL_MV_YI] = (
-                    df.select(mv_yi.shift(1)).to_series().to_list())
-
-            # category 是品种静态属性（如行业/主题 ETF），不是行情，无需滞后
-            if category_col in df.columns:
-                column_data[code][ROLE_CATEGORY] = df[category_col].to_list()
-        return prepared, column_data, resolved_by_code
+        """委托 ``UniversePreprocessor.prepare_universe``（保留同名入口）。"""
+        return self.preprocess.prepare_universe(
+            universe, strategies, portfolio_strategy)
 
     @staticmethod
     def _resolve_st_status(
         codes: List[str], st_status: StStatus | None,
     ) -> tuple[StStatus, bool]:
-        """解析 ST 映射，返回 (st_status, st_unknown)。
-
-        True=ST、False=明确非 ST、None=未知；区间列表表示按日期查询。
-        未知不代表 ST：涨跌停按板块规则（与 False 相同）判定，只以
-        st_unknown=True / fill_confidence=low 标记数据质量。
-
-        场内基金（ETF / LOF / 分级）没有 ST 概念，一律显式记为「非 ST」：
-        既不进入未知统计，也不会把该标的的成交置信度降为 low。
-        """
-        st_status = dict(st_status or {})
-        unknown_st_codes = []
-        for code in codes:
-            if ExecutionRules.is_fund(code):
-                st_status[code] = False
-                continue
-            value = st_status.get(code)
-            if value is None or (isinstance(value, list) and not value):
-                unknown_st_codes.append(code)
-
-        st_unknown = bool(unknown_st_codes)
-        if st_unknown:
-            logger.warning(
-                "ST 状态未知的标的 {} 只（如 {}），回测按 st_unknown_policy=%s "
-                "（板块默认幅度判定）继续撮合，结果标记 st_unknown=True、"
-                "fill_confidence=low；选股/推荐路径默认 %s（fail-closed 剔除），"
-                "两者口径不同源，引用结论时须区分。接入 ST 时间维表后传入"
-                "区间列表即可缩小未知范围。",
-                len(unknown_st_codes), unknown_st_codes[:5],
-                ST_UNKNOWN_POLICY_KEEP, ST_UNKNOWN_POLICY_DROP,
-            )
-        return st_status, st_unknown
+        """委托 ``StStatusResolver.resolve_status``（保留同名入口）。"""
+        return StStatusResolver.resolve_status(codes, st_status)
 
     @staticmethod
     def _resolve_st_for_date(value: StStatusEntry, trade_date: Any) -> bool | None:
-        """按 trade_date 解析单个标的的 ST 状态。
-
-        - bool/None：静态三态，直接返回；
-        - 区间列表：命中区间返回对应 is_st，区间外返回 None（未知）。
-        """
-        if value is None or isinstance(value, bool):
-            return value
-
-        day = to_trade_date(trade_date)
-        if day is None:
-            return None
-
-        for interval in value:
-            start = to_trade_date(interval.get('start_date'))
-            if start is None or day < start:
-                continue
-            end = to_trade_date(interval.get('end_date'))
-            if end is not None and day > end:
-                continue
-            return bool(interval.get('is_st', True))
-        return None
+        """委托 ``StStatusResolver.resolve_for_date``（保留同名入口）。"""
+        return StStatusResolver.resolve_for_date(value, trade_date)
 
     @staticmethod
     def _prepare_st_intervals(
         st_status: StStatus,
     ) -> tuple[Dict[str, List[Tuple[date, date | None, bool]]], Dict[str, List[date]]]:
-        """A11：把 ST 区间表一次性解析为按 start 升序的 (start, end, is_st)。
-
-        旧实现每根 bar 对每个标的都要重复 ``to_trade_date`` 解析 trade_day 与
-        每条区间的起止日（cProfile 中 5,000 次调用 / 5×1000 组合回测）。
-        预处理后主循环每天只解析一次日期，区间查询走二分。
-
-        区间重叠时保持旧的「按输入顺序返回第一个命中」语义：该标的不进入
-        prepared 字典，主循环回退到 ``_resolve_st_for_date`` 线性扫描。
-        """
-        prepared: Dict[str, List[Tuple[date, date | None, bool]]] = {}
-        starts_map: Dict[str, List[date]] = {}
-        for code, value in st_status.items():
-            if not isinstance(value, list) or not value:
-                continue
-            items: List[Tuple[date, date | None, bool]] = []
-            for interval in value:
-                start = to_trade_date(interval.get('start_date'))
-                if start is None:
-                    continue
-                items.append((start, to_trade_date(interval.get('end_date')),
-                              bool(interval.get('is_st', True))))
-            if not items:
-                continue
-            items.sort(key=lambda item: item[0])
-            overlap = any(
-                items[i][0] <= (items[i - 1][1] or date.max)
-                for i in range(1, len(items))
-            )
-            if overlap:
-                continue
-            prepared[code] = items
-            starts_map[code] = [item[0] for item in items]
-        return prepared, starts_map
+        """委托 ``StStatusResolver.prepare_intervals``（保留同名入口）。"""
+        return StStatusResolver.prepare_intervals(st_status)
 
     @staticmethod
     def _resolve_st_intervals(starts: List[date],
                               intervals: List[Tuple[date, date | None, bool]],
                               day: date | None) -> bool | None:
-        """在已排序、互不重叠的 ST 区间里二分定位 day 所属区间。"""
-        if day is None:
-            return None
-        index = bisect.bisect_right(starts, day) - 1
-        while index >= 0:
-            _start, end, is_st = intervals[index]
-            if end is None or day <= end:
-                return is_st
-            index -= 1
-        return None
+        """委托 ``StStatusResolver.resolve_intervals``（保留同名入口）。"""
+        return StStatusResolver.resolve_intervals(starts, intervals, day)
 
     def _build_signal_columns(
         self, codes: List[str], strategies: Dict[str, Any],
@@ -2876,10 +2936,3 @@ class EventBacktestRunner:
             'slippage_rate': self.costs.slippage_rate(code, slip_inputs),
             'fill_confidence': order_confidence,
         })
-
-    def _ensure_sorted(self, df: pl.DataFrame) -> pl.DataFrame:
-        """按日期升序，保证日期索引与执行顺序一致（日期列名取自契约）。"""
-        date_column = self.input_contract.column(ROLE_DATE)
-        if date_column in df.columns and not df[date_column].is_sorted():
-            return df.sort(date_column)
-        return df
