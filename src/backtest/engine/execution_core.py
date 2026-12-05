@@ -831,6 +831,615 @@ class RunContext:
     cash_annual_rate: float = 0.0
 
 
+class ExecutionCostCalculator:
+    """成交成本的唯一计算入口（纯计算，不读写订单与账本）。
+
+    把原先散在 ``_execute_buy`` / ``_execute_sell`` 里的滑点输入组装、
+    费率估算、可负担股数估算、逐手回退与最终费用收敛到一处，确保
+    「估算 → 回退 → 扣费 → 记录」四处口径同源。
+    """
+
+    def __init__(self, cost_model: CostModel) -> None:
+        self.cost_model = cost_model
+
+    @staticmethod
+    def slippage_inputs(bar: Bar) -> SlippageInputs:
+        """P0-1：分档滑点输入，估算/回退/扣费/记录必须共用同一份。"""
+        return {
+            'adv20': bar.adv20,
+            'total_mv_yi': bar.total_mv_yi,
+            'category': bar.category,
+        }
+
+    def buy_cost_rate(self, *, trade_date: Any, ts_code: str,
+                      slip_inputs: SlippageInputs) -> float:
+        """买入费率估算（不含冲击项与最低佣金下限）。"""
+        return self.cost_model.get_buy_cost_rate(
+            trade_date=trade_date, ts_code=ts_code, **slip_inputs)
+
+    @staticmethod
+    def affordable_shares(*, budget: float, price: float,
+                          cost_rate: float, lot_size: int) -> int:
+        """按预算与费率估算整手股数；目标权重已满足时为 0 而不是负股数。"""
+        affordable = (
+            budget / (price * (1 + cost_rate)) if price > 0 else 0.0)
+        affordable = max(affordable, 0.0)
+        return int(affordable // lot_size) * lot_size
+
+    def fit_to_cash(self, *, shares: int, price: float, available: float,
+                    trade_date: Any, ts_code: str, bar: Bar,
+                    slip_inputs: SlippageInputs, lot_size: int) -> int:
+        """费率估算不含最低佣金下限，小单实际成本可能超估算：逐手回退。"""
+        while shares > 0:
+            cost = self.buy_cost(
+                shares=shares, price=price, trade_date=trade_date,
+                ts_code=ts_code, bar=bar, slip_inputs=slip_inputs)
+            if shares * price + cost <= available + CASH_EPS:
+                break
+            shares -= lot_size
+        return shares
+
+    def buy_cost(self, *, shares: int, price: float, trade_date: Any,
+                 ts_code: str, bar: Bar,
+                 slip_inputs: SlippageInputs) -> float:
+        """买入实际成本；V-36：bar.adv20（20 日均成交额，元）为冲击成本分母。"""
+        return self.cost_model.calculate_buy_cost(
+            shares, price, trade_date=trade_date, ts_code=ts_code,
+            adv_amount=bar.adv20, **slip_inputs)
+
+    def sell_cost(self, *, shares: int, price: float, trade_date: Any,
+                  ts_code: str, bar: Bar,
+                  slip_inputs: SlippageInputs) -> float:
+        """卖出实际成本，与买入侧同源（V-36 同上）。"""
+        return self.cost_model.calculate_sell_cost(
+            shares, price, trade_date=trade_date, ts_code=ts_code,
+            adv_amount=bar.adv20, **slip_inputs)
+
+    def slippage_rate(self, code: str,
+                      slip_inputs: SlippageInputs) -> float:
+        """逐笔记录实际生效的滑点档位，可与 cost_model 直接对账。"""
+        return self.cost_model.slippage_rate(code, **slip_inputs)
+
+
+class OrderRejectionPolicy:
+    """订单拒单判定的唯一入口：把「不成交」分支收敛到一处。
+
+    只负责判定与归因（返回原因字符串），不改订单、账本或持仓状态。
+    判定顺序与订单生命周期一致（持仓前置 → 行情 → 涨跌停/停牌 → 成交价），
+    不可调换；状态维护仍由订单簿职责承担。
+    """
+
+    def __init__(self, *, blocked_sell_ttl_days: int) -> None:
+        self.blocked_sell_ttl_days = blocked_sell_ttl_days
+
+    @staticmethod
+    def is_valid_price(price: Any) -> TypeIs[float]:
+        """价格是否有效：None / NaN / inf / ≤0 / 非数值均视为缺失（A24）。"""
+        number = finite_float(price)
+        return number is not None and number > 0
+
+    @staticmethod
+    def select_check_prices(
+        open_price: float | None, prev_close: float | None, close: float | None,
+        open_raw: float | None, prev_close_raw: float | None,
+        close_raw: float | None, pre_close: float | None = None,
+    ) -> tuple[float | None, float | None, float | None]:
+        """涨跌停判定用价：有原始价（hfq 输入）时优先原始价，否则用主列价。
+
+        前收取交易所口径：``pre_close`` 是已按除权除息调整的参考价，优先级
+        最高，避免把除权日跳空误判成涨跌停；缺失/非正时回退上一根 bar 收盘。
+        """
+        check_open = open_raw if open_raw is not None else open_price
+        check_prev: float | None
+        if pre_close is not None and pre_close > 0:
+            check_prev = pre_close
+        else:
+            check_prev = prev_close_raw if prev_close_raw is not None else prev_close
+        check_close = close_raw if close_raw is not None else close
+        return check_open, check_prev, check_close
+
+    def executable_reason(
+        self, *, code: str, intent: SignalIntent, position: int,
+        rules: ExecutionRules, bar: Bar, exec_price: float | None,
+        trade_date: date | None = None,
+    ) -> str | None:
+        """按固定顺序校验订单可执行性，返回作废原因；None 表示可继续撮合。
+
+        判定顺序（与订单生命周期一致，不可调换）：
+            1. 持仓前置：状态型买入已持仓 → already_holding；卖出无持仓 → no_position；
+               显式买入允许持仓上加仓（A12），不做 this 过滤；
+            2. close 缺失 / 非有限 / ≤0 → price_missing；
+            3. 涨跌停 / 停牌（零成交量）→ not_tradable；
+            4. 成交价缺失 / 非有限 / ≤0 → price_missing（不得用 close 伪造成交价）。
+
+        交易所规则定义在原始价上：携带 raw_* 列（hfq 复权输入）时用原始价判定，
+        除权日因子跳变会让复权比值失真；high == low 的一字板等式判断在线性
+        缩放下不变，可直接透传。
+        """
+        # 持仓前置条件不满足：状态型买入已持仓、无持仓的卖出
+        if intent.action == 'buy' and position > 0 and not intent.explicit:
+            return 'already_holding'
+        if intent.action == 'sell' and position == 0:
+            return 'no_position'
+
+        # close 缺失 = 无有效行情，挂单作废（主循环已 continue 跳过整行，
+        # 此处防御性守卫，确保 bar.close=None 不会漏进来）
+        if not self.is_valid_price(bar.close):
+            return 'price_missing'
+
+        check_open, check_prev, check_close = self.select_check_prices(
+            bar.open_price, bar.prev_close, bar.close,
+            bar.raw_open, bar.prev_close_raw, bar.raw_close,
+            bar.pre_close)
+        if not rules.is_tradable(intent.action, prev_close=check_prev,
+                                 open_price=check_open, high=bar.high, low=bar.low,
+                                 close=check_close, volume=bar.volume,
+                                 ts_code=code, is_st=bar.is_st,
+                                 trade_date=trade_date):
+            return 'not_tradable'
+
+        # P0-2 修复：开盘价是集合竞价成交价。open_price 为 None（列存在但值缺失，
+        # 如停牌复牌日、除权日）时，不能用 close 伪造成交价——回测不应发明价格。
+        # open 列整体缺失已由输入契约直接抛错，不会再走到"回填 close"的路径。
+        if not self.is_valid_price(exec_price):
+            return 'price_missing'
+        return None
+
+    def retainable_block_reason(
+        self, *, intent: SignalIntent, code: str, bar: Bar,
+        trade_day: date | None, rules: ExecutionRules,
+    ) -> str | None:
+        """卖单因跌停/停牌卖不出且 TTL 开关打开时返回受阻原因，否则 None。"""
+        if self.blocked_sell_ttl_days <= 0 or intent.action != 'sell':
+            return None
+
+        check_open, check_prev, check_close = self.select_check_prices(
+            bar.open_price, bar.prev_close, bar.close,
+            bar.raw_open, bar.prev_close_raw, bar.raw_close,
+            bar.pre_close)
+        detail = rules.block_reason(
+            intent.action, prev_close=check_prev, open_price=check_open,
+            high=bar.high, low=bar.low, close=check_close, volume=bar.volume,
+            ts_code=code, is_st=bar.is_st, trade_date=trade_day,
+        )
+        # 只接管「卖不出」的两种市场状态；其余不可成交原因照旧当日作废
+        return detail if detail in ('limit_down', 'suspended') else None
+
+    @staticmethod
+    def unaffordable_buy_reason(budget: float) -> str:
+        """买入估算出零股时区分「目标权重已满足」与「资金不足」。"""
+        return 'zero_order' if budget <= 0 else 'insufficient_cash'
+
+
+class PendingOrderBook:
+    """挂单与受阻重试状态的维护职责。
+
+    负责 ``RunContext`` 中 pending / heap / blocked_* 等订单簿字段的生命周期：
+    下单登记到期、逐日到期作废、消费挂单、清理受阻状态，以及跌停/停牌
+    卖单的保留重试。只做状态维护，不判定能否成交（判定见
+    ``OrderRejectionPolicy``），不读写账本（持仓与现金见 ``AccountBook``）。
+    """
+
+    def __init__(self, *, blocked_sell_ttl_days: int,
+                 rejection: OrderRejectionPolicy) -> None:
+        self.blocked_sell_ttl_days = blocked_sell_ttl_days
+        self.rejection = rejection
+
+    @staticmethod
+    def consume(ctx: RunContext, code: str) -> SignalIntent | None:
+        """取出并消费挂单；堆中对应到期条目转为惰性失效。"""
+        intent = ctx.pending.get(code)
+        ctx.pending[code] = None
+        ctx.pending_age[code] = 0
+        ctx.pending_scheduled_expiry.pop(code, None)
+        return intent
+
+    @staticmethod
+    def clear_block_tracking(ctx: RunContext, code: str) -> None:
+        """清理某标的的受阻重试状态（挂单已成交 / 已作废 / 已被新信号替换）。"""
+        ctx.blocked_days.pop(code, None)
+        ctx.blocked_by.pop(code, None)
+
+    @staticmethod
+    def schedule_expiry(ctx: RunContext, code: str, day_index: int) -> None:
+        """A11：挂单产生时一次性算出到期日，推入最小堆。
+
+        旧实现每天遍历 ``ctx.pending`` 的全部槽位（含大量空槽），对当日无
+        行情的标的 age+1，复杂度 O(D×N)。这里用 ``code_days`` 二分找到下一次
+        行情日：只有「连续无行情天数 > ttl」的挂单才需要登记过期，其余会
+        在下一次行情日被撮合消费，无需每日检查。
+
+        ``pending_scheduled_expiry`` 保存当前有效登记，旧堆条目在弹出时因
+        日期不匹配被惰性丢弃（挂单成交/被覆盖/重新登记都会改变该值）。
+        """
+        ctx.pending_scheduled_expiry.pop(code, None)
+        if day_index < 0 or ctx.code_days is None:
+            return
+        ttl = ctx.pending_ttl_days
+        days = ctx.code_days.get(code) or []
+        next_pos = bisect.bisect_right(days, day_index)
+        next_bar = days[next_pos] if next_pos < len(days) else None
+        # 没有后续行情行视为「无行情天数无限」，必然到期
+        gap = (next_bar - day_index - 1) if next_bar is not None else ttl + 1
+        if gap > ttl:
+            expire_day = day_index + ttl + 1
+            heapq.heappush(ctx.pending_heap, (expire_day, code))
+            ctx.pending_scheduled_expiry[code] = expire_day
+
+    @staticmethod
+    def expire_due(ctx: RunContext, day_index: int, trade_day: Any) -> None:
+        """A11：只处理当日到期的挂单，复杂度 O(到期订单数 × log M)。"""
+        while ctx.pending_heap and ctx.pending_heap[0][0] <= day_index:
+            expire_day, code = heapq.heappop(ctx.pending_heap)
+            if ctx.pending_scheduled_expiry.get(code) != expire_day:
+                continue
+            intent = ctx.pending.get(code)
+            if intent is None:
+                ctx.pending_scheduled_expiry.pop(code, None)
+                continue
+            ctx.pending[code] = None
+            ctx.pending_age[code] = 0
+            ctx.pending_scheduled_expiry.pop(code, None)
+            # 数据空洞到期：若该挂单同时处于「跌停卖不出」重试中，一并记录原因，
+            # 否则这类作废会以 pending_ttl 掩盖真实成因
+            blocked_by = ctx.blocked_by.get(code)
+            blocked_days = ctx.blocked_days.get(code, 0)
+            PendingOrderBook.clear_block_tracking(ctx, code)
+            EventBacktestRunner._append_expired(
+                ctx.expired_orders, date=trade_day,
+                side=intent.action, code=code,
+                reason='pending_ttl', fill_confidence='low',
+                blocked_by=blocked_by, blocked_days=blocked_days,
+            )
+
+    def retain_blocked_sell(
+        self, ctx: RunContext, *, intent: SignalIntent, code: str, date: Any,
+        bar: Bar, trade_day: date | None, day_index: int,
+        order_confidence: str,
+    ) -> bool:
+        """3b：卖单因跌停/停牌卖不出时保留 intent，返回是否已处理。
+
+        返回 True 表示「已保留（次日重试）」或「已按超限作废并记账」，
+        调用方不得再走通用作废分支（否则同一天重复记一笔 expired）。
+        ``blocked_sell_ttl_days=0`` 时直接返回 False，退回旧语义。
+        """
+        detail = self.rejection.retainable_block_reason(
+            intent=intent, code=code, bar=bar, trade_day=trade_day,
+            rules=ctx.rules)
+        if detail is None:
+            return False
+
+        blocked_days = ctx.blocked_days.get(code, 0) + 1
+        ctx.blocked_orders.append({
+            OUT_DATE: date, OUT_SIDE: 'sell', OUT_TS_CODE: code,
+            'reason': 'sell_locked', 'blocked_by': detail,
+            'blocked_days': blocked_days,
+            'fill_confidence': order_confidence,
+        })
+        if blocked_days > self.blocked_sell_ttl_days:
+            PendingOrderBook.clear_block_tracking(ctx, code)
+            EventBacktestRunner._append_expired(
+                ctx.expired_orders, date=date, side='sell', code=code,
+                reason='limit_locked_ttl', fill_confidence=order_confidence,
+                blocked_by=detail, blocked_days=blocked_days,
+            )
+            return True
+
+        # 保留 intent：次日行情 bar 继续尝试；同时重新登记数据空洞到期，
+        # 避免该标的此后长期无行情时挂单永久滞留
+        ctx.pending[code] = intent
+        ctx.blocked_days[code] = blocked_days
+        ctx.blocked_by[code] = detail
+        PendingOrderBook.schedule_expiry(ctx, code, day_index)
+        return True
+
+
+class SignalAssembler:
+    """信号装配职责：批量预生成单标的信号并合并组合级（横截面）信号。
+
+    只读取策略对象、行情面板与列数据并写回 ``signal_columns``，不触碰
+    交易、账本或撮合状态；所有降级路径只在此处聚合一条 warning（A9）。
+    """
+
+    def __init__(self, input_contract: FrameContract) -> None:
+        self.input_contract = input_contract
+
+    def build(
+        self, codes: List[str], strategies: Dict[str, Any],
+        prepared: Dict[str, pl.DataFrame],
+        column_data: Dict[str, Dict[str, list]],
+        portfolio_strategy: Any | None = None,
+    ) -> tuple[Dict[str, list], List[Dict[str, str]]]:
+        """按行序批量预生成各标的信号，返回 (signal_columns, slow_path_strategies)。
+
+        三段路径：
+            1. 向量化：策略实现了 generate_signals_vectorized 且非 BaseStrategy 兜底；
+            2. BaseStrategy 的默认兜底实现（is_fallback_impl=True），逐行调用；
+            3. 鸭子类型策略对象没有向量化接口，逐行适配 generate_signal。
+
+        组合级策略（A11）产出的信号优先覆盖同标的的单标的信号。所有降级路径
+        只在此处聚合一条 warning（A9：原实现逐标的打一条，5000 标的即 5000 条）。
+        """
+        signal_columns: Dict[str, list] = {}
+        slow_path_strategies: List[Dict[str, str]] = []
+        for code in codes:
+            strategy = strategies.get(code)
+            if strategy is None:
+                continue
+            vec = getattr(strategy, 'generate_signals_vectorized', None)
+            # BaseStrategy 的默认实现内部就是逐行循环调 generate_signal，
+            # 性能与降级路径同级，不能因为方法存在就当成向量化快路径。
+            is_fallback = vec is not None and getattr(
+                getattr(vec, '__func__', vec), 'is_fallback_impl', False)
+            if vec is not None and not is_fallback:
+                signal_columns[code] = vec(prepared[code]).to_list()
+                continue
+
+            strategy_name = getattr(strategy, 'name', None) or type(strategy).__name__
+            slow_path_strategies.append({OUT_TS_CODE: code, 'strategy': strategy_name})
+            if vec is not None:
+                # BaseStrategy 的逐行兜底实现，语义等价于下方的鸭子类型适配
+                signal_columns[code] = vec(prepared[code]).to_list()
+            else:
+                cols = column_data[code]
+                height = len(next(iter(cols.values()), []))
+                signal_columns[code] = [
+                    strategy.generate_signal(
+                        {name: col[i] for name, col in cols.items()}, i
+                    )
+                    for i in range(height)
+                ]
+
+        if portfolio_strategy is not None:
+            self._merge_portfolio_signals(
+                codes, portfolio_strategy, prepared, column_data,
+                signal_columns, slow_path_strategies,
+            )
+
+        if slow_path_strategies:
+            logger.warning(
+                "{} 个策略未覆写 generate_signals_vectorized，信号生成退化为逐 bar "
+                "Python 调用（slow_path_strategies）：{}",
+                len(slow_path_strategies), slow_path_strategies[:5],
+            )
+        return signal_columns, slow_path_strategies
+
+    def _merge_portfolio_signals(
+        self, codes: List[str], portfolio_strategy: Any,
+        prepared: Dict[str, pl.DataFrame],
+        column_data: Dict[str, Dict[str, list]],
+        signal_columns: Dict[str, list],
+        slow_path_strategies: List[Dict[str, str]],
+    ) -> None:
+        """把组合级（横截面）策略的信号合并进 signal_columns（A11）。
+
+        - 向量化路径：``generate_signals_vectorized(universe)`` 返回
+          {ts_code: 与行序对齐的信号序列}；未返回的标的保留原信号。
+        - 兜底路径：逐日调用 ``generate_signal(universe_rows, index)``，返回
+          {ts_code: 信号}；计入 slow_path_strategies。
+        """
+        name = getattr(portfolio_strategy, 'name', None) or type(portfolio_strategy).__name__
+        vec = getattr(portfolio_strategy, 'generate_signals_vectorized', None)
+        is_fallback = vec is not None and getattr(
+            getattr(vec, '__func__', vec), 'is_fallback_impl', False)
+
+        if vec is not None and not is_fallback:
+            produced = vec(prepared)
+            if not isinstance(produced, Mapping):
+                raise TypeError(
+                    f"组合级策略 {name} 的 generate_signals_vectorized 必须返回 "
+                    f"{{ts_code: 信号序列}}，实际 {type(produced).__name__}"
+                )
+            for code in codes:
+                series = produced.get(code)
+                if series is None:
+                    continue
+                expected = self._height(
+                    column_data[code], self.input_contract.column(ROLE_DATE))
+                values = list(series)
+                if len(values) != expected:
+                    raise ValueError(
+                        f"组合级策略 {name} 给 {code} 的信号长度 {len(values)} "
+                        f"与行情行数 {expected} 不一致"
+                    )
+                signal_columns[code] = values
+            return
+
+        if not hasattr(portfolio_strategy, 'generate_signal'):
+            raise TypeError(
+                f"组合级策略 {name} 缺少 generate_signals_vectorized 或 generate_signal"
+            )
+
+        slow_path_strategies.append({OUT_TS_CODE: '__portfolio__', 'strategy': name})
+        heights = {
+            code: self._height(column_data[code],
+                               self.input_contract.column(ROLE_DATE))
+            for code in codes
+        }
+        # 原地改写调用方传入的字典，避免局部重绑定导致合并结果丢失
+        for code in codes:
+            signal_columns[code] = ['hold'] * heights[code]
+        day_codes, day_positions, sorted_dates = EventBacktestRunner._build_date_index(
+            column_data, self.input_contract.column(ROLE_DATE))
+        for day_index in range(len(sorted_dates)):
+            pos_by_code = dict(zip(day_codes[day_index], day_positions[day_index], strict=True))
+            rows = {
+                code: {name: col[pos] for name, col in column_data[code].items()}
+                for code, pos in pos_by_code.items()
+            }
+            produced = portfolio_strategy.generate_signal(rows, day_index) or {}
+            if not isinstance(produced, Mapping):
+                raise TypeError(
+                    f"组合级策略 {name} 的 generate_signal 必须返回 "
+                    f"{{ts_code: 信号}}，实际 {type(produced).__name__}"
+                )
+            for code, signal in produced.items():
+                pos = pos_by_code.get(code)
+                if pos is not None:
+                    signal_columns[code][pos] = signal
+
+    @staticmethod
+    def _height(cols: Dict[str, list], date_column: str) -> int:
+        """返回该标的的行数（优先用契约声明的日期列，缺失时用任一列）。"""
+        if date_column in cols:
+            return len(cols[date_column])
+        return len(next(iter(cols.values()), []))
+
+
+class ResultBuilder:
+    """结果构建职责：组装回测结果字典、风控摘要与完成日志。
+
+    只读取 ``RunContext`` 的既有状态并计算汇总指标，不参与撮合、成本与
+    账本写入；结果键集合与字段名与委托前逐位一致。
+    """
+
+    def __init__(self, performance_analyzer: PerformanceAnalyzer) -> None:
+        self.performance_analyzer = performance_analyzer
+
+    def build(
+        self, *, initial_capital: float, ctx: RunContext,
+        slow_path_strategies: List[Dict[str, str]],
+        st_unknown: bool, st_unknown_bars: List[Tuple[str, Any]],
+        result_meta: Dict[str, Any] | None,
+    ) -> Dict[str, Any]:
+        """组装结果字典（含 fill_confidence / st_unknown / result_meta 合并）并输出完成日志。"""
+        equity_curve = ctx.equity_curve
+        final_equity = equity_curve[-1]['equity'] if equity_curve else initial_capital
+        total_return = (final_equity - initial_capital) / initial_capital * 100
+
+        performance = self.performance_analyzer.analyze(equity_curve, ctx.trades)
+        risk_summary = self._build_risk_summary(ctx)
+        risk_gate = self._build_risk_gate(ctx)
+
+        result: Dict[str, Any] = {
+            'initial_capital': initial_capital,
+            'final_equity': final_equity,
+            'total_return': total_return,
+            'trades': ctx.trades,
+            'equity_curve': equity_curve,
+            # 记录层：成交日收盘持仓快照（归因落 positions.parquet 用）
+            'position_snapshots': ctx.position_snapshots,
+            'performance': performance,
+            'risk_summary': risk_summary,
+            'risk_gate': risk_gate,
+            'rejected_orders': ctx.rejected_orders,
+            'expired_orders': ctx.expired_orders,
+            # 作废原因计数：让「因跌停/停牌卖不出而作废」可直接统计
+            'expired_reason_counts': dict(
+                Counter(item.get('reason') for item in ctx.expired_orders)),
+            # 3b：跌停/停牌卖不出时的逐次受阻记录与原因计数
+            'blocked_orders': ctx.blocked_orders,
+            'blocked_reason_counts': dict(
+                Counter(item.get('blocked_by') for item in ctx.blocked_orders)),
+            # A20：被新信号覆盖的挂单独立记账，不再混入 expired_orders
+            'overwritten_orders': ctx.overwritten_orders,
+            # A13：被持仓状态过滤、未形成委托的信号
+            'filtered_signals': ctx.filtered_signals,
+            # 最终持仓直接取自 AccountBook 账本（唯一真源），
+            # 不在引擎侧用 trades 反推，避免账本外再维护一份持仓状态
+            'positions': dict(ctx.book.positions),
+            # 慢速路径标记：非空表示这些策略未实现 generate_signals_vectorized，
+            # 信号走了逐 bar Python 调用；空列表表示全部走向量化路径
+            'slow_path_strategies': slow_path_strategies,
+            # 契约摘要：本次回测实际使用的列契约（换源对照 / 审计用）
+            'input_contract': describe_contracts(),
+            # ST 状态未知时成交假设偏乐观/保守不可全信；open 列已由契约强制，
+            # 不再有"缺列回填 close"的降级路径
+            'fill_confidence': 'low' if st_unknown else 'high',
+            # ST 状态是否未知：True 表示本次回测按板块默认幅度判定涨跌停，
+            # 逐笔 fill_confidence 也相应为 low，调用方应据此解读成交假设
+            'st_unknown': st_unknown,
+            # G8：回测的 ST 未知策略固定为 keep（与选股侧默认 drop 不同源），
+            # 显式写入结果，避免消费方把两条路径的宽严口径混用
+            'st_unknown_policy': ST_UNKNOWN_POLICY_KEEP,
+            # A14：逐条 (标的, 日期) 审计记录，替代单一全局 bool 的信息丢失
+            'st_unknown_bars': [
+                {OUT_TS_CODE: code, OUT_DATE: day} for code, day in st_unknown_bars
+            ],
+            # 除权除息逐笔记账日志：现金分红、送转股数、配股认购/放弃，
+            # 未传事件表时为空列表（与修复前结果结构保持兼容）
+            'corporate_actions': ctx.corporate_action_log,
+            # 已实现现金分红合计（税后），供绩效归因直接引用
+            'dividend_cash_total': sum(
+                float(item.get('cash_dividend', 0.0)) for item in ctx.corporate_action_log
+            ),
+            # 现金分红税前总额与代扣税额（个股分档 / 基金免税口径）
+            'dividend_cash_gross_total': sum(
+                float(item.get('cash_dividend_gross', 0.0))
+                for item in ctx.corporate_action_log
+            ),
+            'dividend_tax_total': sum(
+                float(item.get('dividend_tax', 0.0))
+                for item in ctx.corporate_action_log
+            ),
+            'dividend_tax_policy': (
+                ctx.dividend_tax_policy.describe()
+                if ctx.dividend_tax_policy is not None
+                else {'mode': 'flat', 'flat_rate': ctx.dividend_tax_rate}),
+        }
+        if isinstance(ctx.rules, LimitTableRules):
+            # D4：涨跌停表/自算回退与命中拦截计数随结果导出，使「本次回测实际
+            # 用的是表还是 A 侧自算、回退多少」可从产物直接读出，不再只存在于
+            # 进程内的类级可变字典。非表路径不新增键，结果键集合保持逐位一致。
+            result['limit_table_stats'] = ctx.rules.stats_snapshot()
+        if ctx.book.pooled_cash:
+            # 池模式同日资金预分配的缩量统计。这两个键只在池模式下出现：
+            # 非池默认路径的结果键集合必须与改动前逐位一致（序列化 SHA 相等）。
+            result['scaled_buy_orders'] = ctx.scaled_buy_orders
+            result['avg_buy_scale'] = (
+                ctx.buy_scale_sum / ctx.scaled_buy_orders
+                if ctx.scaled_buy_orders else 1.0)
+        if result_meta:
+            result.update(result_meta)
+
+        self._log_completion(ctx, total_return, risk_summary)
+        return result
+
+    def _build_risk_summary(self, ctx: RunContext) -> Dict[str, Any] | None:
+        """汇总生效风控的规则集与逐笔拒单明细；风控未启用时返回 None。"""
+        # 用闸门里实际生效的规则集（可能为 A1 兜底装配），而非构造参数
+        effective_engine = ctx.gate.risk_engine
+        if effective_engine is None:
+            return None
+        return {
+            'rules': [r.name for r in effective_engine.rules],
+            'total_rejected': len(ctx.rejected_orders),
+            # 用 format(**r) 而不是逐字段下标：拒单记录字段名是输出 schema，
+            # 与行情列名无关，不应在引擎内核留下取列式字面量
+            'reject_detail': [
+                '[{date}] {side} {ts_code} qty={qty} → {rule}: {reason}'.format(**r)
+                for r in ctx.rejected_orders
+            ],
+        }
+
+    def _build_risk_gate(self, ctx: RunContext) -> Dict[str, Any]:
+        """组装 risk_gate 摘要：是否启用、缺失口径、是否兜底装配、放行笔数与规则名。"""
+        engine = ctx.gate.risk_engine
+        return {
+            # P0-3：风控是否真正生效必须能从结果直接读出，不允许"放行但无痕"
+            'enabled': engine is not None,
+            'policy': ctx.gate.on_missing,
+            # A1：True 表示规则集由内核兜底装配（ADV 容量闸门），
+            # 不是调用方显式传入
+            'assembled_by_default': ctx.gate.assembled_by_default,
+            'bypassed_orders': ctx.gate.bypassed_orders,
+            'rules': [r.name for r in engine.rules] if engine is not None else [],
+        }
+
+    def _log_completion(self, ctx: RunContext, total_return: float,
+                        risk_summary: Dict[str, Any] | None) -> None:
+        """输出回测完成日志：总收益率与拒单/作废/过滤/未启用放行的计数。"""
+        logger.info(
+            f"回测完成: 总收益率 = {total_return:.2f}%"
+            + (f" | 风控拒单 {len(ctx.rejected_orders)} 笔" if risk_summary else "")
+            + (f" | 挂单作废 {len(ctx.expired_orders)} 笔" if ctx.expired_orders else "")
+            + (f" | 信号被持仓过滤 {len(ctx.filtered_signals)} 条"
+               if ctx.filtered_signals else "")
+            + (f" | [警告] 风控未启用，放行 {ctx.gate.bypassed_orders} 笔"
+               if ctx.gate.risk_engine is None and ctx.gate.bypassed_orders else "")
+        )
+
+
 class EventBacktestRunner:
     """
     通用事件循环：多标的日频回测的唯一撮合实现。
@@ -863,7 +1472,9 @@ class EventBacktestRunner:
             raise ValueError(
                 f'blocked_sell_ttl_days 必须 ≥ 0，实际 {blocked_sell_ttl_days}')
         self.cost_model = cost_model
+        self.costs = ExecutionCostCalculator(cost_model)
         self.performance_analyzer = performance_analyzer
+        self.results = ResultBuilder(performance_analyzer)
         self.risk_engine = risk_engine
         self.on_missing_risk = on_missing_risk
         # 裸引擎默认 A 侧自算（合成数据/单测不读盘）；生产 pipeline 显式
@@ -871,7 +1482,13 @@ class EventBacktestRunner:
         self.limit_table = bool(limit_table)
         self.input_contract = input_contract
         self.price_basis = price_basis
+        self.signals = SignalAssembler(input_contract)
         self.blocked_sell_ttl_days = blocked_sell_ttl_days
+        self.rejection = OrderRejectionPolicy(
+            blocked_sell_ttl_days=blocked_sell_ttl_days)
+        self.orders = PendingOrderBook(
+            blocked_sell_ttl_days=blocked_sell_ttl_days,
+            rejection=self.rejection)
 
     def run(self, universe: Dict[str, pl.DataFrame], strategies: Dict[str, Any],
             initial_capital: float = 1_000_000.0, lot_size: int = 100,
@@ -1425,140 +2042,9 @@ class EventBacktestRunner:
         column_data: Dict[str, Dict[str, list]],
         portfolio_strategy: Any | None = None,
     ) -> tuple[Dict[str, list], List[Dict[str, str]]]:
-        """按行序批量预生成各标的信号，返回 (signal_columns, slow_path_strategies)。
-
-        三段路径：
-            1. 向量化：策略实现了 generate_signals_vectorized 且非 BaseStrategy 兜底；
-            2. BaseStrategy 的默认兜底实现（is_fallback_impl=True），逐行调用；
-            3. 鸭子类型策略对象没有向量化接口，逐行适配 generate_signal。
-
-        组合级策略（A11）产出的信号优先覆盖同标的的单标的信号。所有降级路径
-        只在此处聚合一条 warning（A9：原实现逐标的打一条，5000 标的即 5000 条）。
-        """
-        signal_columns: Dict[str, list] = {}
-        slow_path_strategies: List[Dict[str, str]] = []
-        for code in codes:
-            strategy = strategies.get(code)
-            if strategy is None:
-                continue
-            vec = getattr(strategy, 'generate_signals_vectorized', None)
-            # BaseStrategy 的默认实现内部就是逐行循环调 generate_signal，
-            # 性能与降级路径同级，不能因为方法存在就当成向量化快路径。
-            is_fallback = vec is not None and getattr(
-                getattr(vec, '__func__', vec), 'is_fallback_impl', False)
-            if vec is not None and not is_fallback:
-                signal_columns[code] = vec(prepared[code]).to_list()
-                continue
-
-            strategy_name = getattr(strategy, 'name', None) or type(strategy).__name__
-            slow_path_strategies.append({OUT_TS_CODE: code, 'strategy': strategy_name})
-            if vec is not None:
-                # BaseStrategy 的逐行兜底实现，语义等价于下方的鸭子类型适配
-                signal_columns[code] = vec(prepared[code]).to_list()
-            else:
-                cols = column_data[code]
-                height = len(next(iter(cols.values()), []))
-                signal_columns[code] = [
-                    strategy.generate_signal(
-                        {name: col[i] for name, col in cols.items()}, i
-                    )
-                    for i in range(height)
-                ]
-
-        if portfolio_strategy is not None:
-            self._merge_portfolio_signals(
-                codes, portfolio_strategy, prepared, column_data,
-                signal_columns, slow_path_strategies,
-            )
-
-        if slow_path_strategies:
-            logger.warning(
-                "{} 个策略未覆写 generate_signals_vectorized，信号生成退化为逐 bar "
-                "Python 调用（slow_path_strategies）：{}",
-                len(slow_path_strategies), slow_path_strategies[:5],
-            )
-        return signal_columns, slow_path_strategies
-
-    def _merge_portfolio_signals(
-        self, codes: List[str], portfolio_strategy: Any,
-        prepared: Dict[str, pl.DataFrame],
-        column_data: Dict[str, Dict[str, list]],
-        signal_columns: Dict[str, list],
-        slow_path_strategies: List[Dict[str, str]],
-    ) -> None:
-        """把组合级（横截面）策略的信号合并进 signal_columns（A11）。
-
-        - 向量化路径：``generate_signals_vectorized(universe)`` 返回
-          {ts_code: 与行序对齐的信号序列}；未返回的标的保留原信号。
-        - 兜底路径：逐日调用 ``generate_signal(universe_rows, index)``，返回
-          {ts_code: 信号}；计入 slow_path_strategies。
-        """
-        name = getattr(portfolio_strategy, 'name', None) or type(portfolio_strategy).__name__
-        vec = getattr(portfolio_strategy, 'generate_signals_vectorized', None)
-        is_fallback = vec is not None and getattr(
-            getattr(vec, '__func__', vec), 'is_fallback_impl', False)
-
-        if vec is not None and not is_fallback:
-            produced = vec(prepared)
-            if not isinstance(produced, Mapping):
-                raise TypeError(
-                    f"组合级策略 {name} 的 generate_signals_vectorized 必须返回 "
-                    f"{{ts_code: 信号序列}}，实际 {type(produced).__name__}"
-                )
-            for code in codes:
-                series = produced.get(code)
-                if series is None:
-                    continue
-                expected = self._height(
-                    column_data[code], self.input_contract.column(ROLE_DATE))
-                values = list(series)
-                if len(values) != expected:
-                    raise ValueError(
-                        f"组合级策略 {name} 给 {code} 的信号长度 {len(values)} "
-                        f"与行情行数 {expected} 不一致"
-                    )
-                signal_columns[code] = values
-            return
-
-        if not hasattr(portfolio_strategy, 'generate_signal'):
-            raise TypeError(
-                f"组合级策略 {name} 缺少 generate_signals_vectorized 或 generate_signal"
-            )
-
-        slow_path_strategies.append({OUT_TS_CODE: '__portfolio__', 'strategy': name})
-        heights = {
-            code: self._height(column_data[code],
-                               self.input_contract.column(ROLE_DATE))
-            for code in codes
-        }
-        # 原地改写调用方传入的字典，避免局部重绑定导致合并结果丢失
-        for code in codes:
-            signal_columns[code] = ['hold'] * heights[code]
-        day_codes, day_positions, sorted_dates = self._build_date_index(
-            column_data, self.input_contract.column(ROLE_DATE))
-        for day_index in range(len(sorted_dates)):
-            pos_by_code = dict(zip(day_codes[day_index], day_positions[day_index], strict=True))
-            rows = {
-                code: {name: col[pos] for name, col in column_data[code].items()}
-                for code, pos in pos_by_code.items()
-            }
-            produced = portfolio_strategy.generate_signal(rows, day_index) or {}
-            if not isinstance(produced, Mapping):
-                raise TypeError(
-                    f"组合级策略 {name} 的 generate_signal 必须返回 "
-                    f"{{ts_code: 信号}}，实际 {type(produced).__name__}"
-                )
-            for code, signal in produced.items():
-                pos = pos_by_code.get(code)
-                if pos is not None:
-                    signal_columns[code][pos] = signal
-
-    @staticmethod
-    def _height(cols: Dict[str, list], date_column: str) -> int:
-        """返回该标的的行数（优先用契约声明的日期列，缺失时用任一列）。"""
-        if date_column in cols:
-            return len(cols[date_column])
-        return len(next(iter(cols.values()), []))
+        """委托 ``SignalAssembler.build``（保留同名入口）。"""
+        return self.signals.build(
+            codes, strategies, prepared, column_data, portfolio_strategy)
 
     @staticmethod
     def _build_date_index(
@@ -1722,55 +2208,13 @@ class EventBacktestRunner:
 
     @staticmethod
     def _schedule_pending_expiry(ctx: RunContext, code: str, day_index: int) -> None:
-        """A11：挂单产生时一次性算出到期日，推入最小堆。
-
-        旧实现每天遍历 ``ctx.pending`` 的全部槽位（含大量空槽），对当日无
-        行情的标的 age+1，复杂度 O(D×N)。这里用 ``code_days`` 二分找到下一次
-        行情日：只有「连续无行情天数 > ttl」的挂单才需要登记过期，其余会
-        在下一次行情日被撮合消费，无需每日检查。
-
-        ``pending_scheduled_expiry`` 保存当前有效登记，旧堆条目在弹出时因
-        日期不匹配被惰性丢弃（挂单成交/被覆盖/重新登记都会改变该值）。
-        """
-        ctx.pending_scheduled_expiry.pop(code, None)
-        if day_index < 0 or ctx.code_days is None:
-            return
-        ttl = ctx.pending_ttl_days
-        days = ctx.code_days.get(code) or []
-        next_pos = bisect.bisect_right(days, day_index)
-        next_bar = days[next_pos] if next_pos < len(days) else None
-        # 没有后续行情行视为「无行情天数无限」，必然到期
-        gap = (next_bar - day_index - 1) if next_bar is not None else ttl + 1
-        if gap > ttl:
-            expire_day = day_index + ttl + 1
-            heapq.heappush(ctx.pending_heap, (expire_day, code))
-            ctx.pending_scheduled_expiry[code] = expire_day
+        """委托 ``PendingOrderBook.schedule_expiry``（保留同名入口）。"""
+        PendingOrderBook.schedule_expiry(ctx, code, day_index)
 
     @staticmethod
     def _expire_due_pending(ctx: RunContext, day_index: int, trade_day: Any) -> None:
-        """A11：只处理当日到期的挂单，复杂度 O(到期订单数 × log M)。"""
-        while ctx.pending_heap and ctx.pending_heap[0][0] <= day_index:
-            expire_day, code = heapq.heappop(ctx.pending_heap)
-            if ctx.pending_scheduled_expiry.get(code) != expire_day:
-                continue
-            intent = ctx.pending.get(code)
-            if intent is None:
-                ctx.pending_scheduled_expiry.pop(code, None)
-                continue
-            ctx.pending[code] = None
-            ctx.pending_age[code] = 0
-            ctx.pending_scheduled_expiry.pop(code, None)
-            # 数据空洞到期：若该挂单同时处于「跌停卖不出」重试中，一并记录原因，
-            # 否则这类作废会以 pending_ttl 掩盖真实成因
-            blocked_by = ctx.blocked_by.get(code)
-            blocked_days = ctx.blocked_days.get(code, 0)
-            EventBacktestRunner._clear_block_tracking(ctx, code)
-            EventBacktestRunner._append_expired(
-                ctx.expired_orders, date=trade_day,
-                side=intent.action, code=code,
-                reason='pending_ttl', fill_confidence='low',
-                blocked_by=blocked_by, blocked_days=blocked_days,
-            )
+        """委托 ``PendingOrderBook.expire_due``（保留同名入口）。"""
+        PendingOrderBook.expire_due(ctx, day_index, trade_day)
 
     def _apply_corporate_actions(self, ctx: RunContext, trade_day: Any) -> None:
         """在当日撮合前记账所有已到除权日的事件。
@@ -2060,142 +2504,11 @@ class EventBacktestRunner:
         st_unknown: bool, st_unknown_bars: List[Tuple[str, Any]],
         result_meta: Dict[str, Any] | None,
     ) -> Dict[str, Any]:
-        """组装结果字典（含 fill_confidence / st_unknown / result_meta 合并）并输出完成日志。"""
-        equity_curve = ctx.equity_curve
-        final_equity = equity_curve[-1]['equity'] if equity_curve else initial_capital
-        total_return = (final_equity - initial_capital) / initial_capital * 100
-
-        performance = self.performance_analyzer.analyze(equity_curve, ctx.trades)
-        risk_summary = self._build_risk_summary(ctx)
-        risk_gate = self._build_risk_gate(ctx)
-
-        result: Dict[str, Any] = {
-            'initial_capital': initial_capital,
-            'final_equity': final_equity,
-            'total_return': total_return,
-            'trades': ctx.trades,
-            'equity_curve': equity_curve,
-            # 记录层：成交日收盘持仓快照（归因落 positions.parquet 用）
-            'position_snapshots': ctx.position_snapshots,
-            'performance': performance,
-            'risk_summary': risk_summary,
-            'risk_gate': risk_gate,
-            'rejected_orders': ctx.rejected_orders,
-            'expired_orders': ctx.expired_orders,
-            # 作废原因计数：让「因跌停/停牌卖不出而作废」可直接统计
-            'expired_reason_counts': dict(
-                Counter(item.get('reason') for item in ctx.expired_orders)),
-            # 3b：跌停/停牌卖不出时的逐次受阻记录与原因计数
-            'blocked_orders': ctx.blocked_orders,
-            'blocked_reason_counts': dict(
-                Counter(item.get('blocked_by') for item in ctx.blocked_orders)),
-            # A20：被新信号覆盖的挂单独立记账，不再混入 expired_orders
-            'overwritten_orders': ctx.overwritten_orders,
-            # A13：被持仓状态过滤、未形成委托的信号
-            'filtered_signals': ctx.filtered_signals,
-            # 最终持仓直接取自 AccountBook 账本（唯一真源），
-            # 不在引擎侧用 trades 反推，避免账本外再维护一份持仓状态
-            'positions': dict(ctx.book.positions),
-            # 慢速路径标记：非空表示这些策略未实现 generate_signals_vectorized，
-            # 信号走了逐 bar Python 调用；空列表表示全部走向量化路径
-            'slow_path_strategies': slow_path_strategies,
-            # 契约摘要：本次回测实际使用的列契约（换源对照 / 审计用）
-            'input_contract': describe_contracts(),
-            # ST 状态未知时成交假设偏乐观/保守不可全信；open 列已由契约强制，
-            # 不再有"缺列回填 close"的降级路径
-            'fill_confidence': 'low' if st_unknown else 'high',
-            # ST 状态是否未知：True 表示本次回测按板块默认幅度判定涨跌停，
-            # 逐笔 fill_confidence 也相应为 low，调用方应据此解读成交假设
-            'st_unknown': st_unknown,
-            # G8：回测的 ST 未知策略固定为 keep（与选股侧默认 drop 不同源），
-            # 显式写入结果，避免消费方把两条路径的宽严口径混用
-            'st_unknown_policy': ST_UNKNOWN_POLICY_KEEP,
-            # A14：逐条 (标的, 日期) 审计记录，替代单一全局 bool 的信息丢失
-            'st_unknown_bars': [
-                {OUT_TS_CODE: code, OUT_DATE: day} for code, day in st_unknown_bars
-            ],
-            # 除权除息逐笔记账日志：现金分红、送转股数、配股认购/放弃，
-            # 未传事件表时为空列表（与修复前结果结构保持兼容）
-            'corporate_actions': ctx.corporate_action_log,
-            # 已实现现金分红合计（税后），供绩效归因直接引用
-            'dividend_cash_total': sum(
-                float(item.get('cash_dividend', 0.0)) for item in ctx.corporate_action_log
-            ),
-            # 现金分红税前总额与代扣税额（个股分档 / 基金免税口径）
-            'dividend_cash_gross_total': sum(
-                float(item.get('cash_dividend_gross', 0.0))
-                for item in ctx.corporate_action_log
-            ),
-            'dividend_tax_total': sum(
-                float(item.get('dividend_tax', 0.0))
-                for item in ctx.corporate_action_log
-            ),
-            'dividend_tax_policy': (
-                ctx.dividend_tax_policy.describe()
-                if ctx.dividend_tax_policy is not None
-                else {'mode': 'flat', 'flat_rate': ctx.dividend_tax_rate}),
-        }
-        if isinstance(ctx.rules, LimitTableRules):
-            # D4：涨跌停表/自算回退与命中拦截计数随结果导出，使「本次回测实际
-            # 用的是表还是 A 侧自算、回退多少」可从产物直接读出，不再只存在于
-            # 进程内的类级可变字典。非表路径不新增键，结果键集合保持逐位一致。
-            result['limit_table_stats'] = ctx.rules.stats_snapshot()
-        if ctx.book.pooled_cash:
-            # 池模式同日资金预分配的缩量统计。这两个键只在池模式下出现：
-            # 非池默认路径的结果键集合必须与改动前逐位一致（序列化 SHA 相等）。
-            result['scaled_buy_orders'] = ctx.scaled_buy_orders
-            result['avg_buy_scale'] = (
-                ctx.buy_scale_sum / ctx.scaled_buy_orders
-                if ctx.scaled_buy_orders else 1.0)
-        if result_meta:
-            result.update(result_meta)
-
-        self._log_completion(ctx, total_return, risk_summary)
-        return result
-
-    def _build_risk_summary(self, ctx: RunContext) -> Dict[str, Any] | None:
-        """汇总生效风控的规则集与逐笔拒单明细；风控未启用时返回 None。"""
-        # 用闸门里实际生效的规则集（可能为 A1 兜底装配），而非构造参数
-        effective_engine = ctx.gate.risk_engine
-        if effective_engine is None:
-            return None
-        return {
-            'rules': [r.name for r in effective_engine.rules],
-            'total_rejected': len(ctx.rejected_orders),
-            # 用 format(**r) 而不是逐字段下标：拒单记录字段名是输出 schema，
-            # 与行情列名无关，不应在引擎内核留下取列式字面量
-            'reject_detail': [
-                '[{date}] {side} {ts_code} qty={qty} → {rule}: {reason}'.format(**r)
-                for r in ctx.rejected_orders
-            ],
-        }
-
-    def _build_risk_gate(self, ctx: RunContext) -> Dict[str, Any]:
-        """组装 risk_gate 摘要：是否启用、缺失口径、是否兜底装配、放行笔数与规则名。"""
-        engine = ctx.gate.risk_engine
-        return {
-            # P0-3：风控是否真正生效必须能从结果直接读出，不允许"放行但无痕"
-            'enabled': engine is not None,
-            'policy': ctx.gate.on_missing,
-            # A1：True 表示规则集由内核兜底装配（ADV 容量闸门），
-            # 不是调用方显式传入
-            'assembled_by_default': ctx.gate.assembled_by_default,
-            'bypassed_orders': ctx.gate.bypassed_orders,
-            'rules': [r.name for r in engine.rules] if engine is not None else [],
-        }
-
-    def _log_completion(self, ctx: RunContext, total_return: float,
-                        risk_summary: Dict[str, Any] | None) -> None:
-        """输出回测完成日志：总收益率与拒单/作废/过滤/未启用放行的计数。"""
-        logger.info(
-            f"回测完成: 总收益率 = {total_return:.2f}%"
-            + (f" | 风控拒单 {len(ctx.rejected_orders)} 笔" if risk_summary else "")
-            + (f" | 挂单作废 {len(ctx.expired_orders)} 笔" if ctx.expired_orders else "")
-            + (f" | 信号被持仓过滤 {len(ctx.filtered_signals)} 条"
-               if ctx.filtered_signals else "")
-            + (f" | [警告] 风控未启用，放行 {ctx.gate.bypassed_orders} 笔"
-               if ctx.gate.risk_engine is None and ctx.gate.bypassed_orders else "")
-        )
+        """委托 ``ResultBuilder.build``（保留同名入口）。"""
+        return self.results.build(
+            initial_capital=initial_capital, ctx=ctx,
+            slow_path_strategies=slow_path_strategies, st_unknown=st_unknown,
+            st_unknown_bars=st_unknown_bars, result_meta=result_meta)
 
     # ------------------------------------------------------------------
     # 撮合
@@ -2224,14 +2537,9 @@ class EventBacktestRunner:
         A16：成交价优先用原始价（raw_open），使整手取整与最低佣金落在名义价上；
         无 raw 列时退回复权开盘价。
         """
-        intent = ctx.pending.get(code)
-        ctx.pending[code] = None
-        ctx.pending_age[code] = 0
-        # 挂单已被消费，堆里对应的到期条目转为惰性失效
-        ctx.pending_scheduled_expiry.pop(code, None)
+        intent = self.orders.consume(ctx, code)
         if intent is None:
             return
-
         position = ctx.book.position(code)
         # is_st 为 None 表示 ST 状态未知：该笔订单 fill_confidence 标记为 low
         order_confidence = 'low' if bar.is_st is None else 'high'
@@ -2273,60 +2581,19 @@ class EventBacktestRunner:
 
     @staticmethod
     def _clear_block_tracking(ctx: RunContext, code: str) -> None:
-        """清理某标的的受阻重试状态（挂单已成交 / 已作废 / 已被新信号替换）。"""
-        ctx.blocked_days.pop(code, None)
-        ctx.blocked_by.pop(code, None)
+        """委托 ``PendingOrderBook.clear_block_tracking``（保留同名入口）。"""
+        PendingOrderBook.clear_block_tracking(ctx, code)
 
     def _retain_blocked_sell(
         self, ctx: RunContext, *, intent: SignalIntent, code: str, date: Any,
         bar: Bar, trade_day: date | None, day_index: int,
         order_confidence: str,
     ) -> bool:
-        """3b：卖单因跌停/停牌卖不出时保留 intent，返回是否已处理。
-
-        返回 True 表示「已保留（次日重试）」或「已按超限作废并记账」，
-        调用方不得再走通用作废分支（否则同一天重复记一笔 expired）。
-        ``blocked_sell_ttl_days=0`` 时直接返回 False，退回旧语义。
-        """
-        if self.blocked_sell_ttl_days <= 0 or intent.action != 'sell':
-            return False
-
-        check_open, check_prev, check_close = self._select_check_prices(
-            bar.open_price, bar.prev_close, bar.close,
-            bar.raw_open, bar.prev_close_raw, bar.raw_close,
-            bar.pre_close)
-        detail = ctx.rules.block_reason(
-            intent.action, prev_close=check_prev, open_price=check_open,
-            high=bar.high, low=bar.low, close=check_close, volume=bar.volume,
-            ts_code=code, is_st=bar.is_st, trade_date=trade_day,
-        )
-        # 只接管「卖不出」的两种市场状态；其余不可成交原因照旧当日作废
-        if detail not in ('limit_down', 'suspended'):
-            return False
-
-        blocked_days = ctx.blocked_days.get(code, 0) + 1
-        ctx.blocked_orders.append({
-            OUT_DATE: date, OUT_SIDE: 'sell', OUT_TS_CODE: code,
-            'reason': 'sell_locked', 'blocked_by': detail,
-            'blocked_days': blocked_days,
-            'fill_confidence': order_confidence,
-        })
-        if blocked_days > self.blocked_sell_ttl_days:
-            self._clear_block_tracking(ctx, code)
-            self._append_expired(
-                ctx.expired_orders, date=date, side='sell', code=code,
-                reason='limit_locked_ttl', fill_confidence=order_confidence,
-                blocked_by=detail, blocked_days=blocked_days,
-            )
-            return True
-
-        # 保留 intent：次日行情 bar 继续尝试；同时重新登记数据空洞到期，
-        # 避免该标的此后长期无行情时挂单永久滞留
-        ctx.pending[code] = intent
-        ctx.blocked_days[code] = blocked_days
-        ctx.blocked_by[code] = detail
-        EventBacktestRunner._schedule_pending_expiry(ctx, code, day_index)
-        return True
+        """委托 ``PendingOrderBook.retain_blocked_sell``（保留同名入口）。"""
+        return self.orders.retain_blocked_sell(
+            ctx, intent=intent, code=code, date=date, bar=bar,
+            trade_day=trade_day, day_index=day_index,
+            order_confidence=order_confidence)
 
     def _dispatch_order(
         self, ctx: RunContext, *, intent: SignalIntent, code: str, date: Any,
@@ -2369,8 +2636,7 @@ class EventBacktestRunner:
         价格（涨跌停/成交价计算都要求有限正数），避免下游为通过类型检查再做
         多余判空；运行时仍是同一布尔判定，行为不变。
         """
-        number = finite_float(price)
-        return number is not None and number > 0
+        return OrderRejectionPolicy.is_valid_price(price)
 
     @staticmethod
     def _append_expired(expired_orders: List[Dict[str, Any]], *, date: Any,
@@ -2400,45 +2666,12 @@ class EventBacktestRunner:
     ) -> str | None:
         """按固定顺序校验订单可执行性，返回作废原因；None 表示可继续撮合。
 
-        判定顺序（与订单生命周期一致，不可调换）：
-            1. 持仓前置：状态型买入已持仓 → already_holding；卖出无持仓 → no_position；
-               显式买入允许持仓上加仓（A12），不做 this 过滤；
-            2. close 缺失 / 非有限 / ≤0 → price_missing；
-            3. 涨跌停 / 停牌（零成交量）→ not_tradable；
-            4. 成交价缺失 / 非有限 / ≤0 → price_missing（不得用 close 伪造成交价）。
-
-        交易所规则定义在原始价上：携带 raw_* 列（hfq 复权输入）时用原始价判定，
-        除权日因子跳变会让复权比值失真；high == low 的一字板等式判断在线性
-        缩放下不变，可直接透传。
+        判定逻辑已收敛到 ``OrderRejectionPolicy.executable_reason``，此处保留
+        同名入口供既有调用点与测试使用。
         """
-        # 持仓前置条件不满足：状态型买入已持仓、无持仓的卖出
-        if intent.action == 'buy' and position > 0 and not intent.explicit:
-            return 'already_holding'
-        if intent.action == 'sell' and position == 0:
-            return 'no_position'
-
-        # close 缺失 = 无有效行情，挂单作废（主循环已 continue 跳过整行，
-        # 此处防御性守卫，确保 bar.close=None 不会漏进来）
-        if not self._is_valid_price(bar.close):
-            return 'price_missing'
-
-        check_open, check_prev, check_close = self._select_check_prices(
-            bar.open_price, bar.prev_close, bar.close,
-            bar.raw_open, bar.prev_close_raw, bar.raw_close,
-            bar.pre_close)
-        if not rules.is_tradable(intent.action, prev_close=check_prev,
-                                 open_price=check_open, high=bar.high, low=bar.low,
-                                 close=check_close, volume=bar.volume,
-                                 ts_code=code, is_st=bar.is_st,
-                                 trade_date=trade_date):
-            return 'not_tradable'
-
-        # P0-2 修复：开盘价是集合竞价成交价。open_price 为 None（列存在但值缺失，
-        # 如停牌复牌日、除权日）时，不能用 close 伪造成交价——回测不应发明价格。
-        # open 列整体缺失已由输入契约直接抛错，不会再走到"回填 close"的路径。
-        if not self._is_valid_price(exec_price):
-            return 'price_missing'
-        return None
+        return self.rejection.executable_reason(
+            code=code, intent=intent, position=position, rules=rules, bar=bar,
+            exec_price=exec_price, trade_date=trade_date)
 
     @staticmethod
     def _select_check_prices(
@@ -2446,19 +2679,10 @@ class EventBacktestRunner:
         open_raw: float | None, prev_close_raw: float | None,
         close_raw: float | None, pre_close: float | None = None,
     ) -> tuple[float | None, float | None, float | None]:
-        """涨跌停判定用价：有原始价（hfq 输入）时优先原始价，否则用主列价。
-
-        前收取交易所口径：``pre_close`` 是已按除权除息调整的参考价，优先级
-        最高，避免把除权日跳空误判成涨跌停；缺失/非正时回退上一根 bar 收盘。
-        """
-        check_open = open_raw if open_raw is not None else open_price
-        check_prev: float | None
-        if pre_close is not None and pre_close > 0:
-            check_prev = pre_close
-        else:
-            check_prev = prev_close_raw if prev_close_raw is not None else prev_close
-        check_close = close_raw if close_raw is not None else close
-        return check_open, check_prev, check_close
+        """委托 ``OrderRejectionPolicy.select_check_prices``（保留同名入口）。"""
+        return OrderRejectionPolicy.select_check_prices(
+            open_price, prev_close, close, open_raw, prev_close_raw, close_raw,
+            pre_close)
 
     def _execute_buy(
         self, ctx: RunContext, *, code: str, date: Any, bar: Bar,
@@ -2484,11 +2708,7 @@ class EventBacktestRunner:
         available = book.cash.get(code, 0.0)
         # P0-1：分档滑点输入必须贯穿「可负担股数估算 → 逐手回退 → 实际扣费」
         # 三处，任何一处漏传都会让前后口径不一致（估算按 30bp、扣费按 15bp）。
-        slip_inputs: SlippageInputs = {
-            'adv20': bar.adv20,
-            'total_mv_yi': bar.total_mv_yi,
-            'category': bar.category,
-        }
+        slip_inputs = self.costs.slippage_inputs(bar)
         # V-36：冲击成本的参与率分母 = 20 日均成交额（元，t-1），即 bar.adv20。
         # 此前该列只喂给分档滑点、从未作为 adv_amount 进成本模型，于是
         # CostModel._participation 永远拿到 None、impact_rate 恒为 0，
@@ -2497,11 +2717,10 @@ class EventBacktestRunner:
         # 成交量（手），只给风控容量规则用，不能拿来当 adv_amount。
         # adv20 缺失/为 0 时 CostModel._participation 返回 None → 冲击项为
         # 精确 0（不抛错，见 CostModel.impact_rate 注释）。
-        adv_amount = bar.adv20
         # 注意：费率估算面前还算不出成交额，因而 get_buy_cost_rate 不含冲击项；
         # 下方「逐手回退」用的是 calculate_buy_cost 的实际成本，会兜住这部分差额。
-        cost_rate = ctx.cost_model.get_buy_cost_rate(
-            trade_date=date, ts_code=code, **slip_inputs)
+        cost_rate = self.costs.buy_cost_rate(
+            trade_date=date, ts_code=code, slip_inputs=slip_inputs)
 
         if budget_override is not None:
             # 池模式同日预分配：预算 = desired_i × 当日统一缩放比例
@@ -2517,33 +2736,28 @@ class EventBacktestRunner:
             budget = available * intent.fraction
         budget = min(budget, available)
 
-        affordable = (
-            budget / (exec_price * (1 + cost_rate)) if exec_price > 0 else 0.0)
         # 目标权重已满足（budget ≤ 0）时应成为零单而不是负股数：池模式月度
         # 再平衡会持续对已达权重的标的重发 target_weight 买单。
-        affordable = max(affordable, 0.0)
-        shares = int(affordable // ctx.lot_size) * ctx.lot_size
+        shares = self.costs.affordable_shares(
+            budget=budget, price=exec_price, cost_rate=cost_rate,
+            lot_size=ctx.lot_size)
         # 费率估算不含 min_commission 下限，小单实际成本可能超估算：
         # 按实际成本逐手回退，而不是整笔静默作废
-        while shares > 0:
-            buy_cost = ctx.cost_model.calculate_buy_cost(
-                shares, exec_price, trade_date=date, ts_code=code,
-                adv_amount=adv_amount, **slip_inputs)
-            total_pay = shares * exec_price + buy_cost
-            if total_pay <= available + CASH_EPS:
-                break
-            shares -= ctx.lot_size
+        shares = self.costs.fit_to_cash(
+            shares=shares, price=exec_price, available=available,
+            trade_date=date, ts_code=code, bar=bar,
+            slip_inputs=slip_inputs, lot_size=ctx.lot_size)
         if shares == 0:
             self._append_expired(
                 ctx.expired_orders, date=date, side='buy', code=code,
-                reason='zero_order' if budget <= 0 else 'insufficient_cash',
+                reason=self.rejection.unaffordable_buy_reason(budget),
                 fill_confidence=order_confidence,
             )
             return
 
-        buy_cost = ctx.cost_model.calculate_buy_cost(
-            shares, exec_price, trade_date=date, ts_code=code,
-            adv_amount=adv_amount, **slip_inputs)
+        buy_cost = self.costs.buy_cost(
+            shares=shares, price=exec_price, trade_date=date, ts_code=code,
+            bar=bar, slip_inputs=slip_inputs)
         rejection = ctx.gate.check(
             ts_code=code, side='buy', qty=shares, price=exec_price,
             trade_date=date, book=book, equity_curve=ctx.equity_curve,
@@ -2576,8 +2790,7 @@ class EventBacktestRunner:
             'position': book.position(code),
             'cost': buy_cost,
             # P0-1：逐笔记录实际生效的滑点档位，可与 cost_model 直接对账
-            'slippage_rate': ctx.cost_model.slippage_rate(
-                code, **slip_inputs),
+            'slippage_rate': self.costs.slippage_rate(code, slip_inputs),
             'fill_confidence': order_confidence,
         })
 
@@ -2625,16 +2838,12 @@ class EventBacktestRunner:
             return
 
         # P0-1：与 _execute_buy 同源，三处成本口径必须一致
-        slip_inputs: SlippageInputs = {
-            'adv20': bar.adv20,
-            'total_mv_yi': bar.total_mv_yi,
-            'category': bar.category,
-        }
+        slip_inputs = self.costs.slippage_inputs(bar)
         # V-36：与买入侧同源，bar.adv20（20 日均成交额，元）即冲击成本的
         # 参与率分母；缺失/为 0 时冲击项精确为 0（见 CostModel.impact_rate）。
-        sell_cost = ctx.cost_model.calculate_sell_cost(
-            shares, exec_price, trade_date=date, ts_code=code,
-            adv_amount=bar.adv20, **slip_inputs)
+        sell_cost = self.costs.sell_cost(
+            shares=shares, price=exec_price, trade_date=date, ts_code=code,
+            bar=bar, slip_inputs=slip_inputs)
         rejection = ctx.gate.check(
             ts_code=code, side='sell', qty=shares, price=exec_price,
             trade_date=date, book=book, equity_curve=ctx.equity_curve,
@@ -2664,8 +2873,7 @@ class EventBacktestRunner:
             'capital': book.cash[code],
             'position': book.position(code),
             'cost': sell_cost,
-            'slippage_rate': ctx.cost_model.slippage_rate(
-                code, **slip_inputs),
+            'slippage_rate': self.costs.slippage_rate(code, slip_inputs),
             'fill_confidence': order_confidence,
         })
 

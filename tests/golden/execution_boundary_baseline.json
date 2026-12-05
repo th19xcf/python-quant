@@ -1,0 +1,1868 @@
+{
+ "env": {
+  "pandas": "3.1.0",
+  "polars": "2.1.0",
+  "python": "3.14.10"
+ },
+ "note": "EventBacktestRunner 撮合边界逐笔基线；字段差异即行为漂移",
+ "scenarios": {
+  "blocked_sell_ttl_expired": {
+   "blocked_orders": [
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 1,
+     "code": "600000.SH",
+     "date": "2023-01-04T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 2,
+     "code": "600000.SH",
+     "date": "2023-01-05T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 3,
+     "code": "600000.SH",
+     "date": "2023-01-06T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 4,
+     "code": "600000.SH",
+     "date": "2023-01-09T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 5,
+     "code": "600000.SH",
+     "date": "2023-01-10T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 6,
+     "code": "600000.SH",
+     "date": "2023-01-11T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    }
+   ],
+   "blocked_reason_counts": {
+    "limit_down": 6
+   },
+   "expired_orders": [
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 6,
+     "code": "600000.SH",
+     "date": "2023-01-11T00:00:00",
+     "fill_confidence": "high",
+     "qty": 0,
+     "reason": "limit_locked_ttl",
+     "side": "sell"
+    }
+   ],
+   "expired_reason_counts": {
+    "limit_locked_ttl": 1
+   },
+   "fill_confidence": "high",
+   "final_equity": 532710.1000000001,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 9900
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 6525.099999999977,
+     "code": "600000.SH",
+     "cost": 3474.9,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 9900,
+     "price": 100.0,
+     "shares": 9900,
+     "side": "buy"
+    }
+   ]
+  },
+  "ipo_first_day_no_prev_close": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "high",
+   "final_equity": 996512.464,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 6900
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 2912.4640000000363,
+     "code": "600000.SH",
+     "cost": 3487.536,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 6900,
+     "price": 144.0,
+     "shares": 6900,
+     "side": "buy"
+    }
+   ]
+  },
+  "limit_down_sell_retry_fills": {
+   "blocked_orders": [
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 1,
+     "code": "600000.SH",
+     "date": "2023-01-04T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 2,
+     "code": "600000.SH",
+     "date": "2023-01-05T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    }
+   ],
+   "blocked_reason_counts": {
+    "limit_down": 2
+   },
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "high",
+   "final_equity": 804808.531,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 6525.099999999977,
+     "code": "600000.SH",
+     "cost": 3474.9,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 9900,
+     "price": 100.0,
+     "shares": 9900,
+     "side": "buy"
+    },
+    {
+     "cash": 804808.531,
+     "code": "600000.SH",
+     "cost": 3616.5690000000004,
+     "date": "2023-01-06T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 81.0,
+     "shares": 9900,
+     "side": "sell"
+    }
+   ]
+  },
+  "limit_up_buy_blocked": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [
+    {
+     "code": "600000.SH",
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "qty": 0,
+     "reason": "not_tradable",
+     "side": "buy"
+    }
+   ],
+   "expired_reason_counts": {
+    "not_tradable": 1
+   },
+   "fill_confidence": "high",
+   "final_equity": 1000000.0,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": []
+  },
+  "regular_large_8x250": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "high",
+   "final_equity": 945933.0216991031,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0,
+    "600001.SH": 11600,
+    "600002.SH": 11000,
+    "600003.SH": 10700,
+    "600004.SH": 0,
+    "600005.SH": 10700,
+    "600006.SH": 0,
+    "600007.SH": 0
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 964.9265063748753,
+     "code": "600000.SH",
+     "cost": 435.07200523911877,
+     "date": "2021-02-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 12000,
+     "price": 10.300000124032168,
+     "shares": 12000,
+     "side": "buy"
+    },
+    {
+     "cash": 911.7169770316686,
+     "code": "600002.SH",
+     "cost": 435.2586458076057,
+     "date": "2021-02-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 11900,
+     "price": 10.391010451862245,
+     "shares": 11900,
+     "side": "buy"
+    },
+    {
+     "cash": 170.04657672143367,
+     "code": "600005.SH",
+     "cost": 437.86016825767354,
+     "date": "2021-02-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 12300,
+     "price": 10.113178313416332,
+     "shares": 12300,
+     "side": "buy"
+    },
+    {
+     "cash": 532.8503752211545,
+     "code": "600006.SH",
+     "cost": 436.5875784032421,
+     "date": "2021-02-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 11900,
+     "price": 10.422736306418118,
+     "shares": 11900,
+     "side": "buy"
+    },
+    {
+     "cash": 488.04787032827153,
+     "code": "600003.SH",
+     "cost": 436.74473004668016,
+     "date": "2021-02-11T00:00:00",
+     "fill_confidence": "high",
+     "position": 12800,
+     "price": 9.693375578095708,
+     "shares": 12800,
+     "side": "buy"
+    },
+    {
+     "cash": 126101.15507173298,
+     "code": "600002.SH",
+     "cost": 568.4255436453268,
+     "date": "2021-02-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.567887700701398,
+     "shares": 11900,
+     "side": "sell"
+    },
+    {
+     "cash": 121796.5605891403,
+     "code": "600000.SH",
+     "cost": 548.6388335818899,
+     "date": "2021-02-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.115022743028943,
+     "shares": 12000,
+     "side": "sell"
+    },
+    {
+     "cash": 695.709581175819,
+     "code": "600002.SH",
+     "cost": 439.87879476917374,
+     "date": "2021-02-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 12000,
+     "price": 10.413797224648999,
+     "shares": 12000,
+     "side": "buy"
+    },
+    {
+     "cash": 895.5729588141694,
+     "code": "600004.SH",
+     "cost": 435.3152734225268,
+     "date": "2021-02-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 12800,
+     "price": 9.661649356856508,
+     "shares": 12800,
+     "side": "buy"
+    },
+    {
+     "cash": 124927.89592335583,
+     "code": "600006.SH",
+     "cost": 564.8185858857724,
+     "date": "2021-02-19T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.500828918825247,
+     "shares": 11900,
+     "side": "sell"
+    },
+    {
+     "cash": 125873.6921142358,
+     "code": "600002.SH",
+     "cost": 568.3735294023297,
+     "date": "2021-02-23T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.478863005205193,
+     "shares": 12000,
+     "side": "sell"
+    },
+    {
+     "cash": 126424.66240099011,
+     "code": "600005.SH",
+     "cost": 573.2620078009547,
+     "date": "2021-02-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.311209579843059,
+     "shares": 12300,
+     "side": "sell"
+    },
+    {
+     "cash": 781.8164021545526,
+     "code": "600001.SH",
+     "cost": 435.7142919567283,
+     "date": "2021-02-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 12300,
+     "price": 10.06361539072266,
+     "shares": 12300,
+     "side": "buy"
+    },
+    {
+     "cash": 124172.06524360401,
+     "code": "600003.SH",
+     "cost": 561.5901459870679,
+     "date": "2021-02-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.706688087442407,
+     "shares": 12800,
+     "side": "sell"
+    },
+    {
+     "cash": 117.59222083979694,
+     "code": "600005.SH",
+     "cost": 443.0413813717007,
+     "date": "2021-02-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 12400,
+     "price": 10.150324903127308,
+     "shares": 12400,
+     "side": "buy"
+    },
+    {
+     "cash": 4.8149140423192875,
+     "code": "600007.SH",
+     "cost": 438.43974360508116,
+     "date": "2021-02-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 12400,
+     "price": 10.044898817931662,
+     "shares": 12400,
+     "side": "buy"
+    },
+    {
+     "cash": 125411.05396556776,
+     "code": "600007.SH",
+     "cost": 569.4099334119169,
+     "date": "2021-02-26T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.159326531043336,
+     "shares": 12400,
+     "side": "sell"
+    },
+    {
+     "cash": 943.3052233050112,
+     "code": "600002.SH",
+     "cost": 438.2124540179333,
+     "date": "2021-03-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 11800,
+     "price": 10.550184274314649,
+     "shares": 11800,
+     "side": "buy"
+    },
+    {
+     "cash": 236.47535487149435,
+     "code": "600007.SH",
+     "cost": 439.0689938512943,
+     "date": "2021-03-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 12400,
+     "price": 10.059315291681045,
+     "shares": 12400,
+     "side": "buy"
+    },
+    {
+     "cash": 681.7367660869786,
+     "code": "600003.SH",
+     "cost": 433.1612287157804,
+     "date": "2021-03-02T00:00:00",
+     "fill_confidence": "high",
+     "position": 12700,
+     "price": 9.689540728252068,
+     "shares": 12700,
+     "side": "buy"
+    },
+    {
+     "cash": 65.66819917321845,
+     "code": "600000.SH",
+     "cost": 426.989737337257,
+     "date": "2021-03-04T00:00:00",
+     "fill_confidence": "high",
+     "position": 12000,
+     "price": 10.10865855438582,
+     "shares": 12000,
+     "side": "buy"
+    },
+    {
+     "cash": 123060.77763602922,
+     "code": "600005.SH",
+     "cost": 558.2263813202236,
+     "date": "2021-03-04T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.959791273912069,
+     "shares": 12400,
+     "side": "sell"
+    },
+    {
+     "cash": 123344.18475921347,
+     "code": "600002.SH",
+     "cost": 555.764028912993,
+     "date": "2021-03-05T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.420054539391648,
+     "shares": 11800,
+     "side": "sell"
+    },
+    {
+     "cash": 120916.53206549355,
+     "code": "600003.SH",
+     "cost": 545.928873260455,
+     "date": "2021-03-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.510293241942286,
+     "shares": 12700,
+     "side": "sell"
+    },
+    {
+     "cash": 213.1209447645233,
+     "code": "600005.SH",
+     "cost": 430.9069590573698,
+     "date": "2021-03-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 11800,
+     "price": 10.374300824763333,
+     "shares": 11800,
+     "side": "buy"
+    },
+    {
+     "cash": 119908.02799780777,
+     "code": "600001.SH",
+     "cost": 540.895323273549,
+     "date": "2021-03-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.729033082839575,
+     "shares": 12300,
+     "side": "sell"
+    },
+    {
+     "cash": 476.1152955352736,
+     "code": "600006.SH",
+     "cost": 436.5336692940134,
+     "date": "2021-03-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 12200,
+     "price": 10.165184176928404,
+     "shares": 12200,
+     "side": "buy"
+    },
+    {
+     "cash": 127614.60866295248,
+     "code": "600007.SH",
+     "cost": 578.363364962155,
+     "date": "2021-03-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.319072312342188,
+     "shares": 12400,
+     "side": "sell"
+    },
+    {
+     "cash": 696.1552668276709,
+     "code": "600007.SH",
+     "cost": 445.18590158079496,
+     "date": "2021-03-29T00:00:00",
+     "fill_confidence": "high",
+     "position": 12300,
+     "price": 10.28237947110114,
+     "shares": 12300,
+     "side": "buy"
+    },
+    {
+     "cash": 440.841089275229,
+     "code": "600003.SH",
+     "cost": 422.5869262558678,
+     "date": "2021-03-31T00:00:00",
+     "fill_confidence": "high",
+     "position": 12200,
+     "price": 9.84041836475102,
+     "shares": 12200,
+     "side": "buy"
+    },
+    {
+     "cash": 121747.49544120577,
+     "code": "600007.SH",
+     "cost": 549.6364141802839,
+     "date": "2021-04-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.886258259232388,
+     "shares": 12300,
+     "side": "sell"
+    },
+    {
+     "cash": 123488.92335846595,
+     "code": "600005.SH",
+     "cost": 559.7366365069419,
+     "date": "2021-04-12T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.494537207644777,
+     "shares": 11800,
+     "side": "sell"
+    },
+    {
+     "cash": 124996.1995511233,
+     "code": "600006.SH",
+     "cost": 565.3863270334491,
+     "date": "2021-04-13T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.25290742480504,
+     "shares": 12200,
+     "side": "sell"
+    },
+    {
+     "cash": 120449.16157138598,
+     "code": "600000.SH",
+     "cost": 546.6040403045783,
+     "date": "2021-04-14T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.077508117709778,
+     "shares": 12000,
+     "side": "sell"
+    },
+    {
+     "cash": 485.122775191805,
+     "code": "600002.SH",
+     "cost": 430.94696486742293,
+     "date": "2021-04-21T00:00:00",
+     "fill_confidence": "high",
+     "position": 11800,
+     "price": 10.375263984674088,
+     "shares": 11800,
+     "side": "buy"
+    },
+    {
+     "cash": 270.9240151968406,
+     "code": "600001.SH",
+     "cost": 419.6454540206379,
+     "date": "2021-04-27T00:00:00",
+     "fill_confidence": "high",
+     "position": 12100,
+     "price": 9.852682523023992,
+     "shares": 12100,
+     "side": "buy"
+    },
+    {
+     "cash": 132014.90103647765,
+     "code": "600004.SH",
+     "cost": 595.3503464771154,
+     "date": "2021-04-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.290209251885983,
+     "shares": 12800,
+     "side": "sell"
+    },
+    {
+     "cash": 716.5035179265251,
+     "code": "600005.SH",
+     "cost": 430.64305428760645,
+     "date": "2021-05-05T00:00:00",
+     "fill_confidence": "high",
+     "position": 12000,
+     "price": 10.195148065520986,
+     "shares": 12000,
+     "side": "buy"
+    },
+    {
+     "cash": 410.3274563018931,
+     "code": "600006.SH",
+     "cost": 437.00401563872305,
+     "date": "2021-05-05T00:00:00",
+     "fill_confidence": "high",
+     "position": 12100,
+     "price": 10.260237031337411,
+     "shares": 12100,
+     "side": "buy"
+    },
+    {
+     "cash": 814.5009525718633,
+     "code": "600000.SH",
+     "cost": 419.6368835481362,
+     "date": "2021-05-06T00:00:00",
+     "fill_confidence": "high",
+     "position": 11700,
+     "price": 10.189318267971451,
+     "shares": 11700,
+     "side": "buy"
+    },
+    {
+     "cash": 349.67283487510576,
+     "code": "600007.SH",
+     "cost": 425.8214440910833,
+     "date": "2021-05-06T00:00:00",
+     "fill_confidence": "high",
+     "position": 12000,
+     "price": 10.081000096853298,
+     "shares": 12000,
+     "side": "buy"
+    },
+    {
+     "cash": 120667.47747128198,
+     "code": "600005.SH",
+     "cost": 544.6401758640723,
+     "date": "2021-05-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.04130117743496,
+     "shares": 12000,
+     "side": "sell"
+    },
+    {
+     "cash": 121468.27282277744,
+     "code": "600006.SH",
+     "cost": 549.6664052080097,
+     "date": "2021-05-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.050215848899468,
+     "shares": 12100,
+     "side": "sell"
+    },
+    {
+     "cash": 118716.04704650331,
+     "code": "600000.SH",
+     "cost": 535.3347011939669,
+     "date": "2021-05-12T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.122810324369693,
+     "shares": 11700,
+     "side": "sell"
+    },
+    {
+     "cash": 116033.37204745601,
+     "code": "600001.SH",
+     "cost": 525.6220768933695,
+     "date": "2021-05-12T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.610584306541533,
+     "shares": 12100,
+     "side": "sell"
+    },
+    {
+     "cash": 115431.69148503405,
+     "code": "600007.SH",
+     "cost": 522.5325715219979,
+     "date": "2021-05-14T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.633712601806746,
+     "shares": 12000,
+     "side": "sell"
+    },
+    {
+     "cash": 121476.78768688631,
+     "code": "600002.SH",
+     "cost": 549.3654572677092,
+     "date": "2021-05-19T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.300087319403577,
+     "shares": 11800,
+     "side": "sell"
+    },
+    {
+     "cash": 123161.57635913436,
+     "code": "600003.SH",
+     "cost": 557.2163412823595,
+     "date": "2021-05-20T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.104750132060778,
+     "shares": 12200,
+     "side": "sell"
+    },
+    {
+     "cash": 863.3049246512237,
+     "code": "600001.SH",
+     "cost": 403.9766385047362,
+     "date": "2021-05-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 11600,
+     "price": 9.893628490025867,
+     "shares": 11600,
+     "side": "buy"
+    },
+    {
+     "cash": 953.9471097216447,
+     "code": "600007.SH",
+     "cost": 401.5482105001392,
+     "date": "2021-05-26T00:00:00",
+     "fill_confidence": "high",
+     "position": 11600,
+     "price": 9.834154841794161,
+     "shares": 11600,
+     "side": "buy"
+    },
+    {
+     "cash": 750.4398759829055,
+     "code": "600004.SH",
+     "cost": 460.4301890195925,
+     "date": "2021-05-27T00:00:00",
+     "fill_confidence": "high",
+     "position": 12700,
+     "price": 10.299529997753949,
+     "shares": 12700,
+     "side": "buy"
+    },
+    {
+     "cash": 804.9744739998132,
+     "code": "600002.SH",
+     "cost": 423.2748550196912,
+     "date": "2021-05-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 11500,
+     "price": 10.456394639814505,
+     "shares": 11500,
+     "side": "buy"
+    },
+    {
+     "cash": 806.7853726868489,
+     "code": "600005.SH",
+     "cost": 420.42972356012325,
+     "date": "2021-05-31T00:00:00",
+     "fill_confidence": "high",
+     "position": 11800,
+     "price": 10.122056133477543,
+     "shares": 11800,
+     "side": "buy"
+    },
+    {
+     "cash": 664.7693584757653,
+     "code": "600003.SH",
+     "cost": 429.6763000660856,
+     "date": "2021-06-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 12100,
+     "price": 10.088192619883678,
+     "shares": 12100,
+     "side": "buy"
+    },
+    {
+     "cash": 606.9691228511947,
+     "code": "600006.SH",
+     "cost": 423.939521906629,
+     "date": "2021-06-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 12500,
+     "price": 9.634989134241568,
+     "shares": 12500,
+     "side": "buy"
+    },
+    {
+     "cash": 98.24947830374003,
+     "code": "600000.SH",
+     "cost": 416.07008075580205,
+     "date": "2021-06-04T00:00:00",
+     "fill_confidence": "high",
+     "position": 11700,
+     "price": 10.10271175106357,
+     "shares": 11700,
+     "side": "buy"
+    },
+    {
+     "cash": 111126.32971869013,
+     "code": "600001.SH",
+     "cost": 500.6518182877163,
+     "date": "2021-06-07T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.548592811407469,
+     "shares": 11600,
+     "side": "sell"
+    },
+    {
+     "cash": 117114.006566755,
+     "code": "600005.SH",
+     "cost": 528.0956320540724,
+     "date": "2021-06-07T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.901298036112053,
+     "shares": 11800,
+     "side": "sell"
+    },
+    {
+     "cash": 118442.2130610617,
+     "code": "600002.SH",
+     "cost": 534.1346068364204,
+     "date": "2021-06-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.275771582078114,
+     "shares": 11500,
+     "side": "sell"
+    },
+    {
+     "cash": 114224.19039156329,
+     "code": "600007.SH",
+     "cost": 514.3061634929122,
+     "date": "2021-06-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.809012883218497,
+     "shares": 11600,
+     "side": "sell"
+    },
+    {
+     "cash": 116733.23523275732,
+     "code": "600006.SH",
+     "cost": 527.2740013026637,
+     "date": "2021-06-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.332283208896703,
+     "shares": 12500,
+     "side": "sell"
+    },
+    {
+     "cash": 304.2092948866921,
+     "code": "600007.SH",
+     "cost": 399.59177042839366,
+     "date": "2021-06-21T00:00:00",
+     "fill_confidence": "high",
+     "position": 11300,
+     "price": 10.046052152765327,
+     "shares": 11300,
+     "side": "buy"
+    },
+    {
+     "cash": 384.25013734272216,
+     "code": "600005.SH",
+     "cost": 409.44748747561704,
+     "date": "2021-06-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 11600,
+     "price": 10.027612839822126,
+     "shares": 11600,
+     "side": "buy"
+    },
+    {
+     "cash": 576.9434778934083,
+     "code": "600002.SH",
+     "cost": 413.43047366545,
+     "date": "2021-06-29T00:00:00",
+     "fill_confidence": "high",
+     "position": 10900,
+     "price": 10.775398083440628,
+     "shares": 10900,
+     "side": "buy"
+    },
+    {
+     "cash": 111917.90056417679,
+     "code": "600007.SH",
+     "cost": 506.7845507063841,
+     "date": "2021-06-29T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.9221660017696,
+     "shares": 11300,
+     "side": "sell"
+    },
+    {
+     "cash": 325.23066964811005,
+     "code": "600006.SH",
+     "cost": 408.31889355682443,
+     "date": "2021-06-30T00:00:00",
+     "fill_confidence": "high",
+     "position": 11900,
+     "price": 9.747872745340537,
+     "shares": 11900,
+     "side": "buy"
+    },
+    {
+     "cash": 256.6246213178674,
+     "code": "600007.SH",
+     "cost": 391.6690163812016,
+     "date": "2021-07-02T00:00:00",
+     "fill_confidence": "high",
+     "position": 11300,
+     "price": 9.846867869599798,
+     "shares": 11300,
+     "side": "buy"
+    },
+    {
+     "cash": 114053.09087733229,
+     "code": "600005.SH",
+     "cost": 516.1160044850252,
+     "date": "2021-07-05T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.843530753834017,
+     "shares": 11600,
+     "side": "sell"
+    },
+    {
+     "cash": 110877.62524158269,
+     "code": "600007.SH",
+     "cost": 502.2772158190993,
+     "date": "2021-07-07T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.833918392573798,
+     "shares": 11300,
+     "side": "sell"
+    },
+    {
+     "cash": 112986.79621313003,
+     "code": "600006.SH",
+     "cost": 511.54244812204996,
+     "date": "2021-07-08T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.510345209378485,
+     "shares": 11900,
+     "side": "sell"
+    },
+    {
+     "cash": 136973.8084909705,
+     "code": "600004.SH",
+     "cost": 618.5253607704262,
+     "date": "2021-07-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.77495228155575,
+     "shares": 12700,
+     "side": "sell"
+    },
+    {
+     "cash": 475.0332088623836,
+     "code": "600004.SH",
+     "cost": 478.79034697168026,
+     "date": "2021-07-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 12800,
+     "price": 10.626561323057533,
+     "shares": 12800,
+     "side": "buy"
+    },
+    {
+     "cash": 323.1513682963123,
+     "code": "600007.SH",
+     "cost": 387.78673871369585,
+     "date": "2021-07-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 11300,
+     "price": 9.749264348192273,
+     "shares": 11300,
+     "side": "buy"
+    },
+    {
+     "cash": 136316.38141593817,
+     "code": "600004.SH",
+     "cost": 616.7907882589129,
+     "date": "2021-07-19T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.660792109010524,
+     "shares": 12800,
+     "side": "sell"
+    },
+    {
+     "cash": 110253.83753452131,
+     "code": "600007.SH",
+     "cost": 499.1428270496011,
+     "date": "2021-07-19T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.772551238342885,
+     "shares": 11300,
+     "side": "sell"
+    },
+    {
+     "cash": 867.1496281332802,
+     "code": "600001.SH",
+     "cost": 386.75095057274405,
+     "date": "2021-07-23T00:00:00",
+     "fill_confidence": "high",
+     "position": 12100,
+     "price": 9.080366044626786,
+     "shares": 12100,
+     "side": "buy"
+    },
+    {
+     "cash": 126238.5426506431,
+     "code": "600003.SH",
+     "cost": 570.1706265124326,
+     "date": "2021-07-26T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.425119332122295,
+     "shares": 12100,
+     "side": "sell"
+    },
+    {
+     "cash": 601.2746438902977,
+     "code": "600007.SH",
+     "cost": 384.6231478944328,
+     "date": "2021-07-26T00:00:00",
+     "fill_confidence": "high",
+     "position": 11100,
+     "price": 9.843958535381674,
+     "shares": 11100,
+     "side": "buy"
+    },
+    {
+     "cash": 108765.46586861636,
+     "code": "600007.SH",
+     "cost": 491.12201584739205,
+     "date": "2021-07-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.788766958610221,
+     "shares": 11100,
+     "side": "sell"
+    },
+    {
+     "cash": 128894.3913096149,
+     "code": "600000.SH",
+     "cost": 584.80186550963,
+     "date": "2021-07-29T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.05820031596759,
+     "shares": 11700,
+     "side": "sell"
+    },
+    {
+     "cash": 977.0808210449468,
+     "code": "600000.SH",
+     "cost": 448.689545718836,
+     "date": "2021-08-04T00:00:00",
+     "fill_confidence": "high",
+     "position": 11400,
+     "price": 11.181457977443081,
+     "shares": 11400,
+     "side": "buy"
+    },
+    {
+     "cash": 342.93344442408124,
+     "code": "600006.SH",
+     "cost": 395.11559006880276,
+     "date": "2021-08-04T00:00:00",
+     "fill_confidence": "high",
+     "position": 11800,
+     "price": 9.512605693104843,
+     "shares": 11800,
+     "side": "buy"
+    },
+    {
+     "cash": 126049.59026885322,
+     "code": "600000.SH",
+     "cost": 567.8946264154915,
+     "date": "2021-08-11T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.021088076686295,
+     "shares": 11400,
+     "side": "sell"
+    },
+    {
+     "cash": 981.5200098972709,
+     "code": "600004.SH",
+     "cost": 474.7077409012914,
+     "date": "2021-08-12T00:00:00",
+     "fill_confidence": "high",
+     "position": 12400,
+     "price": 10.875818843962872,
+     "shares": 12400,
+     "side": "buy"
+    },
+    {
+     "cash": 458.32353919924935,
+     "code": "600003.SH",
+     "cost": 441.1933706077431,
+     "date": "2021-08-13T00:00:00",
+     "fill_confidence": "high",
+     "position": 11500,
+     "price": 10.899045716594443,
+     "shares": 11500,
+     "side": "buy"
+    },
+    {
+     "cash": 108596.14205364071,
+     "code": "600001.SH",
+     "cost": 489.14598561828825,
+     "date": "2021-08-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 8.943647802572373,
+     "shares": 12100,
+     "side": "sell"
+    },
+    {
+     "cash": 110761.56951690327,
+     "code": "600006.SH",
+     "cost": 501.35837490216375,
+     "date": "2021-08-16T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.399999529439098,
+     "shares": 11800,
+     "side": "sell"
+    },
+    {
+     "cash": 126942.77538165556,
+     "code": "600002.SH",
+     "cost": 573.7669869861825,
+     "date": "2021-08-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.645834760619113,
+     "shares": 10900,
+     "side": "sell"
+    },
+    {
+     "cash": 1031.55594653124,
+     "code": "600000.SH",
+     "cost": 438.51989079896106,
+     "date": "2021-08-18T00:00:00",
+     "fill_confidence": "high",
+     "position": 11000,
+     "price": 11.32541040286573,
+     "shares": 11000,
+     "side": "buy"
+    },
+    {
+     "cash": 658.2707709440292,
+     "code": "600007.SH",
+     "cost": 379.20253382474345,
+     "date": "2021-08-20T00:00:00",
+     "fill_confidence": "high",
+     "position": 11100,
+     "price": 9.705224555301584,
+     "shares": 11100,
+     "side": "buy"
+    },
+    {
+     "cash": 120608.61826058518,
+     "code": "600003.SH",
+     "cost": 545.5451964285213,
+     "date": "2021-08-23T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.49529042763604,
+     "shares": 11500,
+     "side": "sell"
+    },
+    {
+     "cash": 287.96055922305095,
+     "code": "600005.SH",
+     "cost": 399.0486076209189,
+     "date": "2021-08-30T00:00:00",
+     "fill_confidence": "high",
+     "position": 12300,
+     "price": 9.216754610608806,
+     "shares": 12300,
+     "side": "buy"
+    },
+    {
+     "cash": 848.3895396900189,
+     "code": "600003.SH",
+     "cost": 420.077332885793,
+     "date": "2021-09-02T00:00:00",
+     "fill_confidence": "high",
+     "position": 11000,
+     "price": 10.849104671637216,
+     "shares": 11000,
+     "side": "buy"
+    },
+    {
+     "cash": 145.7493543157907,
+     "code": "600001.SH",
+     "cost": 380.40635194278514,
+     "date": "2021-09-07T00:00:00",
+     "fill_confidence": "high",
+     "position": 11700,
+     "price": 9.23675096986172,
+     "shares": 11700,
+     "side": "buy"
+    },
+    {
+     "cash": 115065.69983589773,
+     "code": "600003.SH",
+     "cost": 518.6063432101688,
+     "date": "2021-09-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.430537876310716,
+     "shares": 11000,
+     "side": "sell"
+    },
+    {
+     "cash": 478.06420204577444,
+     "code": "600006.SH",
+     "cost": 386.8362750202272,
+     "date": "2021-09-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 11400,
+     "price": 9.640058687705023,
+     "shares": 11400,
+     "side": "buy"
+    },
+    {
+     "cash": 107148.69913912797,
+     "code": "600007.SH",
+     "cost": 483.5222568250406,
+     "date": "2021-09-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.637292849099909,
+     "shares": 11100,
+     "side": "sell"
+    },
+    {
+     "cash": 110635.52254694434,
+     "code": "600005.SH",
+     "cost": 501.03566137391033,
+     "date": "2021-09-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.012081109682537,
+     "shares": 12300,
+     "side": "sell"
+    },
+    {
+     "cash": 130960.81263317616,
+     "code": "600000.SH",
+     "cost": 589.9467997585436,
+     "date": "2021-09-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.865382135127588,
+     "shares": 11000,
+     "side": "sell"
+    },
+    {
+     "cash": 758.1079526234244,
+     "code": "600005.SH",
+     "cost": 385.4118496612022,
+     "date": "2021-09-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 11900,
+     "price": 9.201008634005017,
+     "shares": 11900,
+     "side": "buy"
+    },
+    {
+     "cash": 422.705593909297,
+     "code": "600007.SH",
+     "cost": 374.3577579711115,
+     "date": "2021-09-20T00:00:00",
+     "fill_confidence": "high",
+     "position": 11000,
+     "price": 9.668330526113415,
+     "shares": 11000,
+     "side": "buy"
+    },
+    {
+     "cash": 106723.25703234055,
+     "code": "600007.SH",
+     "cost": 482.6601162270556,
+     "date": "2021-09-21T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.70756468678712,
+     "shares": 11000,
+     "side": "sell"
+    },
+    {
+     "cash": 715.7391138393286,
+     "code": "600000.SH",
+     "cost": 456.8545308395106,
+     "date": "2021-09-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 10800,
+     "price": 12.017427684120122,
+     "shares": 10800,
+     "side": "buy"
+    },
+    {
+     "cash": 112015.80017965983,
+     "code": "600005.SH",
+     "cost": 505.1681288084186,
+     "date": "2021-09-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.391837004692842,
+     "shares": 11900,
+     "side": "sell"
+    },
+    {
+     "cash": 179.08754750562366,
+     "code": "600007.SH",
+     "cost": 373.7199822491021,
+     "date": "2021-09-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 10800,
+     "price": 9.830597176165353,
+     "shares": 10800,
+     "side": "buy"
+    },
+    {
+     "cash": 107150.29941606078,
+     "code": "600001.SH",
+     "cost": 485.8566382841317,
+     "date": "2021-09-27T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.187214247865738,
+     "shares": 11700,
+     "side": "sell"
+    },
+    {
+     "cash": 98.39275552723848,
+     "code": "600005.SH",
+     "cost": 392.56743675556714,
+     "date": "2021-09-27T00:00:00",
+     "fill_confidence": "high",
+     "position": 11900,
+     "price": 9.371835293056893,
+     "shares": 11900,
+     "side": "buy"
+    },
+    {
+     "cash": 106630.62149671683,
+     "code": "600006.SH",
+     "cost": 481.9881453890718,
+     "date": "2021-09-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.353907494742117,
+     "shares": 11400,
+     "side": "sell"
+    },
+    {
+     "cash": 127921.48343730472,
+     "code": "600000.SH",
+     "cost": 577.5806287841681,
+     "date": "2021-09-29T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.831789347430515,
+     "shares": 10800,
+     "side": "sell"
+    },
+    {
+     "cash": 104007.70754785792,
+     "code": "600007.SH",
+     "cost": 471.4362542708968,
+     "date": "2021-10-01T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.657412616168815,
+     "shares": 10800,
+     "side": "sell"
+    },
+    {
+     "cash": 805.8327138853492,
+     "code": "600000.SH",
+     "cost": 445.877601389545,
+     "date": "2021-10-06T00:00:00",
+     "fill_confidence": "high",
+     "position": 10600,
+     "price": 11.949978596417909,
+     "shares": 10600,
+     "side": "buy"
+    },
+    {
+     "cash": 876.3501577399438,
+     "code": "600003.SH",
+     "cost": 400.53662195782385,
+     "date": "2021-10-07T00:00:00",
+     "fill_confidence": "high",
+     "position": 11100,
+     "price": 10.251244419477473,
+     "shares": 11100,
+     "side": "buy"
+    },
+    {
+     "cash": 583.2373050286988,
+     "code": "600002.SH",
+     "cost": 443.2254205493927,
+     "date": "2021-10-12T00:00:00",
+     "fill_confidence": "high",
+     "position": 11400,
+     "price": 11.045290583866445,
+     "shares": 11400,
+     "side": "buy"
+    },
+    {
+     "cash": 113693.22319020855,
+     "code": "600003.SH",
+     "cost": 512.2476253734461,
+     "date": "2021-10-21T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.20983068989568,
+     "shares": 11100,
+     "side": "sell"
+    },
+    {
+     "cash": 773.4274028220243,
+     "code": "600007.SH",
+     "cost": 362.11003877404175,
+     "date": "2021-10-22T00:00:00",
+     "fill_confidence": "high",
+     "position": 10700,
+     "price": 9.614221505258117,
+     "shares": 10700,
+     "side": "buy"
+    },
+    {
+     "cash": 124693.869725597,
+     "code": "600000.SH",
+     "cost": 562.5165018814408,
+     "date": "2021-10-25T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.74061825599935,
+     "shares": 10600,
+     "side": "sell"
+    },
+    {
+     "cash": 111160.51378261976,
+     "code": "600005.SH",
+     "cost": 504.28013324472437,
+     "date": "2021-10-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.375327828599769,
+     "shares": 11900,
+     "side": "sell"
+    },
+    {
+     "cash": 3.1556316256610444,
+     "code": "600006.SH",
+     "cost": 374.0121570522969,
+     "date": "2021-10-28T00:00:00",
+     "fill_confidence": "high",
+     "position": 11200,
+     "price": 9.486915509646328,
+     "shares": 11200,
+     "side": "buy"
+    },
+    {
+     "cash": 238.014959651322,
+     "code": "600003.SH",
+     "cost": 397.961508461776,
+     "date": "2021-11-02T00:00:00",
+     "fill_confidence": "high",
+     "position": 10900,
+     "price": 10.372224469917015,
+     "shares": 10900,
+     "side": "buy"
+    },
+    {
+     "cash": 304.16144241319853,
+     "code": "600005.SH",
+     "cost": 388.8456236423062,
+     "date": "2021-11-08T00:00:00",
+     "fill_confidence": "high",
+     "position": 11300,
+     "price": 9.77588555013843,
+     "shares": 11300,
+     "side": "buy"
+    },
+    {
+     "cash": 67.33838916178502,
+     "code": "600001.SH",
+     "cost": 375.60987605098495,
+     "date": "2021-11-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 12300,
+     "price": 8.675394402507967,
+     "shares": 12300,
+     "side": "buy"
+    },
+    {
+     "cash": 101598.88851561751,
+     "code": "600007.SH",
+     "cost": 457.800341774657,
+     "date": "2021-11-09T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.465725369585995,
+     "shares": 10700,
+     "side": "sell"
+    },
+    {
+     "cash": 107482.767006558,
+     "code": "600001.SH",
+     "cost": 487.72224188394637,
+     "date": "2021-11-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 8.772613890998388,
+     "shares": 12300,
+     "side": "sell"
+    },
+    {
+     "cash": 35.73842019049334,
+     "code": "600001.SH",
+     "cost": 376.8868987404473,
+     "date": "2021-11-11T00:00:00",
+     "fill_confidence": "high",
+     "position": 12200,
+     "price": 8.776241121936645,
+     "shares": 12200,
+     "side": "buy"
+    },
+    {
+     "cash": 716.2851468049193,
+     "code": "600000.SH",
+     "cost": 434.87035407101814,
+     "date": "2021-11-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 10600,
+     "price": 11.654973040068025,
+     "shares": 10600,
+     "side": "buy"
+    },
+    {
+     "cash": 59.39112613094039,
+     "code": "600007.SH",
+     "cost": 356.16532885342866,
+     "date": "2021-11-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 10600,
+     "price": 9.545597364210673,
+     "shares": 10600,
+     "side": "buy"
+    },
+    {
+     "cash": 112894.73394210511,
+     "code": "600003.SH",
+     "cost": 511.5204421994326,
+     "date": "2021-11-17T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.382407286665433,
+     "shares": 10900,
+     "side": "sell"
+    },
+    {
+     "cash": 101359.59671312619,
+     "code": "600007.SH",
+     "cost": 459.9559300570765,
+     "date": "2021-11-19T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.600015237457766,
+     "shares": 10600,
+     "side": "sell"
+    },
+    {
+     "cash": 127192.93852472935,
+     "code": "600002.SH",
+     "cost": 574.8742812643619,
+     "date": "2021-11-23T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.156541710610966,
+     "shares": 11400,
+     "side": "sell"
+    },
+    {
+     "cash": 20.021547989788814,
+     "code": "600003.SH",
+     "cost": 395.9253304640524,
+     "date": "2021-11-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 10700,
+     "price": 10.512036174173016,
+     "shares": 10700,
+     "side": "buy"
+    },
+    {
+     "cash": 157209.38703382653,
+     "code": "600004.SH",
+     "cost": 709.3562491945195,
+     "date": "2021-11-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 12.656227683316432,
+     "shares": 12400,
+     "side": "sell"
+    },
+    {
+     "cash": 105781.66273737779,
+     "code": "600006.SH",
+     "cost": 480.28976184152333,
+     "date": "2021-11-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.48739257746372,
+     "shares": 11200,
+     "side": "sell"
+    },
+    {
+     "cash": 30.630363324278733,
+     "code": "600007.SH",
+     "cost": 355.426859007596,
+     "date": "2021-11-24T00:00:00",
+     "fill_confidence": "high",
+     "position": 10200,
+     "price": 9.89936661674454,
+     "shares": 10200,
+     "side": "buy"
+    },
+    {
+     "cash": 104595.73043295734,
+     "code": "600001.SH",
+     "cost": 474.75706583528165,
+     "date": "2021-11-26T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 8.609405662180501,
+     "shares": 12200,
+     "side": "sell"
+    },
+    {
+     "cash": 125497.6898412764,
+     "code": "600000.SH",
+     "cost": 566.5728585396101,
+     "date": "2021-12-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 11.825280901227462,
+     "shares": 10600,
+     "side": "sell"
+    },
+    {
+     "cash": 110134.84949564215,
+     "code": "600005.SH",
+     "cost": 498.6887833011159,
+     "date": "2021-12-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.763661666949563,
+     "shares": 11300,
+     "side": "sell"
+    },
+    {
+     "cash": 536.6814444344345,
+     "code": "600002.SH",
+     "cost": 444.2662078709325,
+     "date": "2021-12-08T00:00:00",
+     "fill_confidence": "high",
+     "position": 11000,
+     "price": 11.473817352038544,
+     "shares": 11000,
+     "side": "buy"
+    },
+    {
+     "cash": 373.94465873487934,
+     "code": "600001.SH",
+     "cost": 365.5738659172344,
+     "date": "2021-12-10T00:00:00",
+     "fill_confidence": "high",
+     "position": 11600,
+     "price": 8.953121716233209,
+     "shares": 11600,
+     "side": "buy"
+    },
+    {
+     "cash": 503.85849247865553,
+     "code": "600005.SH",
+     "cost": 384.5474811973209,
+     "date": "2021-12-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 10700,
+     "price": 10.209947992707118,
+     "shares": 10700,
+     "side": "buy"
+    },
+    {
+     "cash": 97487.27115000166,
+     "code": "600007.SH",
+     "cost": 442.5041350461905,
+     "date": "2021-12-15T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 9.597955384482702,
+     "shares": 10200,
+     "side": "sell"
+    }
+   ]
+  },
+  "st_unknown_gap_up_fills": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "low",
+   "final_equity": 996502.6359999999,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 9400
+   },
+   "rejected_orders": [],
+   "st_unknown": true,
+   "trades": [
+    {
+     "cash": 102.63600000005681,
+     "code": "600000.SH",
+     "cost": 3497.3640000000005,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "low",
+     "position": 9400,
+     "price": 106.0,
+     "shares": 9400,
+     "side": "buy"
+    }
+   ]
+  },
+  "suspended_sell_retry_fills": {
+   "blocked_orders": [
+    {
+     "blocked_by": "suspended",
+     "blocked_days": 1,
+     "code": "600000.SH",
+     "date": "2023-01-04T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    }
+   ],
+   "blocked_reason_counts": {
+    "suspended": 1
+   },
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "high",
+   "final_equity": 992060.2,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 6525.099999999977,
+     "code": "600000.SH",
+     "cost": 3474.9,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 9900,
+     "price": 100.0,
+     "shares": 9900,
+     "side": "buy"
+    },
+    {
+     "cash": 992060.2,
+     "code": "600000.SH",
+     "cost": 4464.9,
+     "date": "2023-01-05T00:00:00",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 100.0,
+     "shares": 9900,
+     "side": "sell"
+    }
+   ]
+  }
+ }
+}
