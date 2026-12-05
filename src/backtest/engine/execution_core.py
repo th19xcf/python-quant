@@ -66,6 +66,7 @@ from src.backtest.engine.execution_constants import (
     CASH_EPS,
     DEFAULT_BLOCKED_SELL_TTL_DAYS,
     DEFAULT_PENDING_TTL_DAYS,
+    DEFAULT_POOLED_CASH,
 )
 from src.backtest.engine.execution_cost_calculator import ExecutionCostCalculator
 from src.backtest.engine.execution_dates import build_date_index, to_trade_date
@@ -186,7 +187,7 @@ class EventBacktestRunner:
             dividend_tax_rate: float | None = None,
             dividend_tax: DividendTaxPolicy | None = None,
             rights_policy: str = 'partial',
-            pooled_cash: bool = False,
+            pooled_cash: bool = DEFAULT_POOLED_CASH,
             cash_annual_rate: float = 0.0) -> Dict[str, Any]:
         """
         执行回测并返回结果字典。
@@ -437,7 +438,7 @@ class EventBacktestRunner:
                                   initial_capital: float, industry_map: Any,
                                   lot_size: int,
                                   portfolio_strategy: Any | None,
-                                  pooled_cash: bool = False,
+                                  pooled_cash: bool = DEFAULT_POOLED_CASH,
                                   track_lots: bool = False) -> tuple[ExecutionRules, AccountBook, RiskGate]:
         """创建撮合规则、账户账本与风控闸门。"""
         # 生产 pipeline 打开 limit_table 后默认读 meta/limit/daily；表缺失行

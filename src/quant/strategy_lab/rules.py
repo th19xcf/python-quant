@@ -23,6 +23,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List
 
+from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
+
 from .fields import FIELDS, NON_NUMERIC_FIELDS, OPERATORS, QUANTILE_OPERATORS, FieldSpec
 
 RULE_VERSION = 'strategy_lab/v1'
@@ -53,7 +55,7 @@ DEFAULT_PORTFOLIO: Dict[str, Any] = {
     'lot_size': 100,
     'cash_buffer': 0.01,
     'cash_annual_rate': 0.0,
-    'pooled_cash': True,
+    'pooled_cash': DEFAULT_POOLED_CASH,
 }
 #: 既有可选基准（本地指数行情齐全的宽基）
 #: 2026-11-24：新增 510880.SH 作为「同标的买入持有」基准（前复权含分红，

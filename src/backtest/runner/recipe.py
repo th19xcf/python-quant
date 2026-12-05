@@ -16,6 +16,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
+
 from . import compute
 from .errors import SpecError
 from .registry import CONDITIONS, FACTORS
@@ -436,7 +438,9 @@ def _parse_cost(rest: str, lineno: int) -> Dict[str, Any]:
 
 def _parse_portfolio(rest: str, lineno: int) -> Dict[str, Any]:
     parts = _clauses(rest)
-    out: Dict[str, Any] = {'cash_buffer': 0.01, 'pooled_cash': True}
+    # 未写「共用/独立现金池」时取统一兜底（False=逐票等额分桶）；仓内配方
+    # 均显式写「共用现金池」，故生产结果不变。
+    out: Dict[str, Any] = {'cash_buffer': 0.01, 'pooled_cash': DEFAULT_POOLED_CASH}
     lot_seen = False
     for i, clause in enumerate(parts):
         if i == 0:

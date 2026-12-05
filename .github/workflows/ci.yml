@@ -32,6 +32,12 @@ jobs:
         run: pytest tests/test_tools_entrypoints.py -q
       - name: Syntax check tools/scripts
         run: python -m compileall -q tools scripts
+      - name: Execution boundary golden baseline
+        # 黄金基线门禁：harness verify 对 7 个撮合边界场景逐笔 diff，
+        # pytest 覆盖基线快照与阴性对照；只读 src/ 与 tests/golden。
+        run: |
+          python tests/execution_boundary_harness.py verify
+          pytest tests/test_execution_boundary_baseline.py -q
       - name: Targeted tests + coverage
         # 最小门禁：审计用的定向套件 + core 用例层；不依赖未入库的本地数据产物。
         # 全量 68% 门禁由本地 `pytest --cov=src --cov-branch` 执行（见 pyproject）。

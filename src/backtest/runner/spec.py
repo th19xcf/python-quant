@@ -10,6 +10,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List
 
+from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
+
 from .errors import SpecError
 from .registry import CONDITIONS, FACTORS
 
@@ -295,10 +297,10 @@ def _portfolio(obj: Any) -> Dict[str, Any]:
     buffer = obj.get('cash_buffer', 0.01)
     if isinstance(buffer, bool) or not isinstance(buffer, (int, float)) or not (0 <= buffer < 1):
         raise SpecError(f'portfolio.cash_buffer 必须在 [0, 1) 内，收到 {buffer!r}')
-    # 与 PortfolioBacktestEngine.run_backtest 的默认值保持一致（False=逐票
-    # 等额分桶）。生产配方/strategy_lab 规则都会显式写 pooled_cash，这里只
-    # 影响手写 JSON 未填该字段时的兜底，不再与引擎默认值相反。
-    pooled = obj.get('pooled_cash', False)
+    # 统一取 DEFAULT_POOLED_CASH（False=逐票等额分桶），与引擎、recipe、
+    # strategy_lab 的兜底同源。生产配方/规则都会显式写 pooled_cash，这里只
+    # 影响手写 JSON 未填该字段时的兜底。
+    pooled = obj.get('pooled_cash', DEFAULT_POOLED_CASH)
     if not isinstance(pooled, bool):
         raise SpecError(f'portfolio.pooled_cash 必须是布尔值，收到 {pooled!r}')
     cash_rate = obj.get('cash_annual_rate', 0.0)

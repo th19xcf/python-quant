@@ -22,7 +22,7 @@ from src.backtest.engine.corporate_actions import (
     CorporateActionSchedule,
 )
 from src.backtest.engine.dividend_tax import DividendTaxPolicy
-from src.backtest.engine.execution_constants import CASH_EPS
+from src.backtest.engine.execution_constants import CASH_EPS, DEFAULT_POOLED_CASH
 from src.backtest.engine.input_contract import (
     OUT_DATE,
     OUT_SIDE,
@@ -187,7 +187,7 @@ class AccountBook:
 
     def __init__(self, initial_capital: float, codes: List[str],
                  industry_map: Dict[str, str] | None = None,
-                 pooled_cash: bool = False,
+                 pooled_cash: bool = DEFAULT_POOLED_CASH,
                  track_lots: bool = False):
         """
         Args:

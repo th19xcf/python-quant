@@ -12,7 +12,10 @@ from loguru import logger
 
 from src.backtest.engine.base_engine import BaseBacktestEngine
 from src.backtest.engine.corporate_actions import CorporateActionSchedule
-from src.backtest.engine.execution_constants import DEFAULT_PENDING_TTL_DAYS
+from src.backtest.engine.execution_constants import (
+    DEFAULT_PENDING_TTL_DAYS,
+    DEFAULT_POOLED_CASH,
+)
 from src.backtest.engine.execution_core import EventBacktestRunner
 from src.backtest.engine.execution_types import StStatus
 from src.backtest.strategies.base_strategy import BaseStrategy
@@ -109,7 +112,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
                      dividend_tax_rate: float | None = None,
                      dividend_tax: Any = None,
                      rights_policy: str = 'partial',
-                     pooled_cash: bool = False,
+                     pooled_cash: bool = DEFAULT_POOLED_CASH,
                      cash_annual_rate: float = 0.0,
                      **params: Any) -> Dict[str, Any]:
         """

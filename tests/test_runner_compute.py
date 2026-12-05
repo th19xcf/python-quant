@@ -435,3 +435,24 @@ def test_spec_pooled_cash_default_matches_engine():
     assert validate_spec(_spec(base))['_resolved']['portfolio']['pooled_cash'] is False
     assert validate_spec(_spec({**base, 'pooled_cash': True}))[
         '_resolved']['portfolio']['pooled_cash'] is True
+
+
+def test_pooled_cash_default_single_source():
+    """未显式填写 pooled_cash 时，各入口兜底必须同源且为 False。"""
+    import inspect
+
+    from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
+    from src.backtest.engine.execution_core import EventBacktestRunner
+    from src.backtest.engine.execution_types import AccountBook
+    from src.backtest.engine.portfolio_backtest_engine import (
+        PortfolioBacktestEngine,
+    )
+    from src.backtest.runner.recipe import _parse_portfolio
+    from src.quant.strategy_lab.rules import DEFAULT_PORTFOLIO
+
+    assert DEFAULT_POOLED_CASH is False
+    assert DEFAULT_PORTFOLIO['pooled_cash'] is DEFAULT_POOLED_CASH
+    assert _parse_portfolio('10 亿,价格取整按手', 1)['pooled_cash'] is DEFAULT_POOLED_CASH
+    for func in (AccountBook.__init__, EventBacktestRunner.run,
+                 PortfolioBacktestEngine.run_backtest):
+        assert inspect.signature(func).parameters['pooled_cash'].default is DEFAULT_POOLED_CASH

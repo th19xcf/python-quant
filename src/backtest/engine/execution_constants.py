@@ -9,6 +9,12 @@ CASH_EPS = 1e-6
 #: 的挂单直接作废，与「当日委托当日有效」更接近。
 DEFAULT_PENDING_TTL_DAYS = 1
 
+#: ``pooled_cash`` 未显式填写时的唯一默认值（False=逐票等额分桶）。
+#: 引擎、spec、recipe、strategy_lab 共用此常量；生产配方与 strategy_lab
+#: 规则均显式写 True（组合共用现金池），故取值结果不变，只有省略该字段的
+#: 手写输入按本默认值处理。
+DEFAULT_POOLED_CASH = False
+
 #: 卖单因跌停/停牌卖不出时保留 intent 的最大重试天数（3b）。
 #: 旧语义是「当日不可成交即作废」，持仓被动锁死且无任何路径建模；新语义
 #: 把 TTL 消耗在受阻重试上：连续跌停期间逐日重试，超过本上限才作废，并在
