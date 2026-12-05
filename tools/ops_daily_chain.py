@@ -235,11 +235,20 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
                 break
         elapsed = time.perf_counter() - started
         status = 'ok' if rc == 0 else 'failed'
-        results.append(StepResult(step, status, rc, elapsed))
+        note = ''
+        if rc == 3 and step.key == 'daily':
+            # maintenance_entry 撞到活跃锁时的退出码：日更已在别的实例里跑，
+            # 不是失败，也不应计入失败数；依赖步骤仍按「数据未就绪」跳过。
+            status = 'skipped'
+            note = '另一实例持锁，日更已在运行'
+        results.append(StepResult(step, status, rc, elapsed, note))
         _append_log(log_path, f'[end] {label} rc={rc} elapsed={elapsed:.1f}s')
         if rc != 0 and step.critical:
             data_ready = False
-            _append_log(log_path, f'[red] {label} critical 失败，后续依赖步骤将跳过')
+            if status == 'skipped':
+                _append_log(log_path, f'[skip] {label} {note}；后续依赖步骤将跳过')
+            else:
+                _append_log(log_path, f'[red] {label} critical 失败，后续依赖步骤将跳过')
     failed = any(item.status == 'failed' for item in results)
     return (1 if failed else 0), results
 

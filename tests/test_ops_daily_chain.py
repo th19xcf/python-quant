@@ -143,6 +143,48 @@ def test_noncritical_failure_continues(tmp_path):
     assert not any('红：' in line for line in lines)
 
 
+def test_daily_rc3_is_lock_skip_not_failure(tmp_path):
+    plan = oc.build_plan(date(2026, 11, 24))
+    runner = FakeRunner({'daily': 3})
+    log_path = tmp_path / 'ops_chain.log'
+
+    rc, results = oc.run_plan(plan, log_path=log_path, runner=runner)
+
+    status = _status(results)
+    assert rc == 0  # 撞锁不算失败，链退出码不为 1
+    assert status['daily'] == 'skipped'
+    assert status['gate'] == 'skipped'
+    assert status['drift'] == 'skipped'
+    assert status['paper'] == 'skipped'
+    assert status['todo'] == 'ok'
+    assert status['backup'] == 'ok'
+    assert all(item.status != 'failed' for item in results)
+
+    lines = oc.summarize(plan, results, log_path)
+    assert any('失败：无' in line for line in lines)
+    assert any('跳过：daily' in line for line in lines)
+    assert not any('红：' in line for line in lines)
+
+    text = log_path.read_text(encoding='utf-8')
+    assert '[skip] 01 daily 另一实例持锁，日更已在运行' in text
+    assert '[red]' not in text
+
+
+def test_daily_other_nonzero_still_failed(tmp_path):
+    plan = oc.build_plan(date(2026, 11, 24))
+    runner = FakeRunner({'daily': 4})
+    log_path = tmp_path / 'ops_chain.log'
+
+    rc, results = oc.run_plan(plan, log_path=log_path, runner=runner)
+
+    status = _status(results)
+    assert rc == 1
+    assert status['daily'] == 'failed'
+    assert status['gate'] == 'skipped'
+    assert any('失败：daily(rc=4)' in line
+               for line in oc.summarize(plan, results, log_path))
+
+
 def test_dry_run_prints_without_executing(capsys, monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError('dry-run 不应执行任何命令')
