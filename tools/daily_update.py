@@ -395,6 +395,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('fund_quote', '基金行情刷新（通达信本地增量）', True),
     ('futures', '期货行情增量（按交易日追加 + 连续合约重建）', False),
     ('factor', '复权因子刷新（个股 + 基金）', True),
+    # 覆盖清单是只在重建收尾增量维护的派生 sidecar：退市码末日不再推进，
+    # 不单独对齐就会永久缺登（2026-12-05 实测差 5 只退市码）。
+    ('factor_cover', '因子覆盖清单对齐（快照代码集 ↔ covered_codes）', False),
     ('dividend_monthly', '月度分红全量（季度/半年度除权除息 + 月度分红 + 因子重建）', False),
     ('dividend', '分红日频增量（基金年度批量 + 个股近两报告期）', False),
     ('events', '公告事件库日更（逐自然日抓取 + 稳定化收敛）', False),
@@ -2515,6 +2518,25 @@ def _repair_quote_factor_copies(plan: _Plan, detail: dict[str, Any]) -> list[str
     return fixed
 
 
+def _step_factor_cover(plan: _Plan) -> tuple[bool, str]:
+    """把 ``covered_codes.txt`` 对齐到因子快照实际代码集（派生 sidecar 自愈）。
+
+    sidecar 只在因子重建收尾按「旧 sidecar ∪ 本批重算」维护；退市码行情末日
+    等于因子末日，日更不会把它们列为待重算，少登一次就永久缺登。本步以快照
+    为唯一权威重写 sidecar，只改这一个派生清单，不动行情/因子内容。
+    """
+    from src.data.local_store.factor_rebuild import reconcile_covered_sidecar  # noqa: PLC0415
+
+    try:
+        info = reconcile_covered_sidecar(plan.factor_store)
+    except Exception as exc:  # noqa: BLE001 - 对齐失败只告警，不阻断后续步骤
+        return False, f'覆盖清单对齐失败：{type(exc).__name__}: {exc}'
+    if info['added'] or info['removed']:
+        return True, (f'已对齐：补登 {info["added"]} 只 / 剔除 {info["removed"]} 只'
+                      f'（快照共 {info["snapshot_codes"]} 只）')
+    return True, f'覆盖清单与快照一致（{info["snapshot_codes"]} 只）'
+
+
 def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     """复权因子刷新 → 收尾复验行情内嵌副本（致命步）。
 
@@ -3565,6 +3587,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'fund_quote': lambda: _step_fund_quotes(plan, args),
         'futures': lambda: _step_futures(plan, args),
         'factor': lambda: _step_factors(plan, args),
+        'factor_cover': lambda: _step_factor_cover(plan),
         'dividend_monthly': lambda: _step_dividend_monthly(plan, args),
         'dividend': lambda: _step_dividend(plan, args),
         'events': lambda: _step_events(plan, args),

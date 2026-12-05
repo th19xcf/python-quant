@@ -37,7 +37,11 @@ from src.data.local_store.build import (
     validate_remote_overwrite,
     verify_incremental_target,
 )
-from src.data.local_store.factor_rebuild import rebuild_factors_from_local
+from src.data.local_store.factor_rebuild import (
+    covered_codes_gap,
+    rebuild_factors_from_local,
+    reconcile_covered_sidecar,
+)
 from src.data.local_store.session_guard import filter_intraday_rows
 from src.data.local_store.store import (
     LocalFactorStore,
@@ -760,6 +764,45 @@ def test_rebuild_does_not_resume_across_chunk_size_change(tmp_path, monkeypatch)
     assert calls == [0, 1]
     snapshot = pl.read_parquet(tmp_path / 'factors' / 'stock_adj_factor.parquet')
     assert snapshot['ts_code'].n_unique() == len(codes)
+
+
+def test_covered_sidecar_reconciles_to_snapshot(tmp_path):
+    """覆盖清单与快照不一致时按快照重写：补缺失码、剔除多余码，二次执行零变更。"""
+    quote_store, factor_store = _rebuild_fixture(tmp_path, ('600000.SH', '000001.SZ'))
+    rebuild_factors_from_local(quote_store, factor_store)
+    sidecar = tmp_path / 'factors' / 'covered_codes.txt'
+    sidecar.write_text('600000.SH\n', encoding='utf-8')
+    assert covered_codes_gap(factor_store) == ({'000001.SZ'}, set())
+
+    info = reconcile_covered_sidecar(factor_store)
+    assert info == {'snapshot_codes': 2, 'added': 1, 'removed': 0}
+    assert set(sidecar.read_text(encoding='utf-8').split()) == {'600000.SH', '000001.SZ'}
+    assert covered_codes_gap(factor_store) == (set(), set())
+
+    again = reconcile_covered_sidecar(factor_store)
+    assert again['added'] == 0 and again['removed'] == 0
+
+    sidecar.write_text('600000.SH\n999999.SZ\n', encoding='utf-8')
+    pruned = reconcile_covered_sidecar(factor_store)
+    assert pruned['removed'] == 1
+    assert '999999.SZ' not in sidecar.read_text(encoding='utf-8')
+
+
+def test_daily_update_runs_factor_cover_step(tmp_path):
+    """日更必须接上覆盖清单对齐步骤，且该步骤能把缺口补为 0。"""
+    import tools.daily_update as du
+
+    keys = [key for key, _, _ in du.STEP_PLAN]
+    assert 'factor_cover' in keys
+    assert keys.index('factor_cover') == keys.index('factor') + 1
+
+    quote_store, factor_store = _rebuild_fixture(tmp_path, ('600000.SH', '000001.SZ'))
+    rebuild_factors_from_local(quote_store, factor_store)
+    (tmp_path / 'factors' / 'covered_codes.txt').write_text('600000.SH\n', encoding='utf-8')
+
+    ok, note = du._step_factor_cover(SimpleNamespace(factor_store=factor_store))
+    assert ok and '补登 1' in note
+    assert covered_codes_gap(factor_store) == (set(), set())
 
 
 def _write_factor_snapshot(store_root: Path, code: str, dates: list[date],

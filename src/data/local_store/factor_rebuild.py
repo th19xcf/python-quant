@@ -97,6 +97,56 @@ def _write_sidecar(factor_store: LocalFactorStore, codes: Iterable[str]) -> None
     write_text_atomic(payload, path)
 
 
+def snapshot_codes(factor_store: LocalFactorStore) -> set[str]:
+    """因子快照实际包含的代码集合（sidecar 唯一权威口径）。"""
+    path = factor_store.factor_path
+    if not path.exists():
+        return set()
+    frame = pl.scan_parquet(path).select('ts_code').unique().collect()
+    return set(frame['ts_code'].to_list())
+
+
+def _read_sidecar(factor_store: LocalFactorStore) -> set[str]:
+    path = _sidecar_path(factor_store)
+    if not path.exists():
+        return set()
+    try:
+        return {
+            line.strip() for line in path.read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        }
+    except OSError:
+        return set()
+
+
+def covered_codes_gap(factor_store: LocalFactorStore) -> tuple[set[str], set[str]]:
+    """返回 ``(快照有但 sidecar 缺, sidecar 有但快照无)``，两项都为空即对齐。"""
+    actual = snapshot_codes(factor_store)
+    sidecar = _read_sidecar(factor_store)
+    return actual - sidecar, sidecar - actual
+
+
+def reconcile_covered_sidecar(factor_store: LocalFactorStore) -> dict[str, int]:
+    """把 ``covered_codes.txt`` 对齐到因子快照实际代码集。
+
+    sidecar 只在重建收尾按「旧 sidecar ∪ 本批重算」维护，退市码的行情末日
+    等于因子末日，日更永远不会把它们列为待重算，历史上少登一次就永久缺登。
+    这里以快照为唯一权威重写 sidecar（派生 sidecar，不改任何行情/因子内容）。
+    """
+    actual = snapshot_codes(factor_store)
+    if not actual:
+        return {'snapshot_codes': 0, 'added': 0, 'removed': 0}
+    sidecar = _read_sidecar(factor_store)
+    added = actual - sidecar
+    removed = sidecar - actual
+    if added or removed:
+        _write_sidecar(factor_store, actual)
+        logger.warning(
+            f'[factor-rebuild] covered_codes 与快照不一致，已对齐：'
+            f'补登 {len(added)} 只 / 剔除 {len(removed)} 只，快照共 {len(actual)} 只')
+    return {'snapshot_codes': len(actual), 'added': len(added), 'removed': len(removed)}
+
+
 def _compute_code_factors(code: str, quote_store: LocalQuoteStore,
                           factor_store: LocalFactorStore) -> pl.DataFrame | None:
     """单标的因子，计算口径与 ``TdxHandler`` 现算路径完全一致。"""
