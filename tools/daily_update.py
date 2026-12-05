@@ -163,6 +163,7 @@ from loguru import logger  # noqa: E402
 
 from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
 from src.data.hash_cache import (  # noqa: E402
+    ENV_CACHE_PATH,
     FactsCache,
     full_recompute_requested,
 )
@@ -173,10 +174,6 @@ from src.data.local_store.store import (  # noqa: E402
     verify_quote_factor_consistency,
 )
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
-from src.utils.env_settings import (  # noqa: E402
-    daily_lock_max_hours,
-    manifest_hash_cache_override,
-)
 
 DATA_SUFFIXES = ('.parquet', '.csv', '.tsv', '.txt')
 STAT_KEYS = ('rows', 'bytes', 'sha256')
@@ -365,7 +362,7 @@ DAILY_LOG = ROOT / 'work' / 'logs' / 'daily_update.log'
 CONSOLE_LOG_DIR = ROOT / 'logs'
 #: 入口锁：同一时间只允许一个写数据进程；持有超过该小时数即判陈旧并归档告警。
 LOCK_PATH = ROOT / '_locks' / 'daily_update.lock'
-LOCK_MAX_AGE_HOURS = daily_lock_max_hours()
+LOCK_MAX_AGE_HOURS = float(os.environ.get('QUANT_DAILY_LOCK_MAX_HOURS', '12'))
 #: 脱离父终端拉起：``--detach`` 经一个「拉起即退出」的中继进程两跳启动，
 #: 最终进程的父进程已消失，父终端的 taskkill /T 与作业对象关闭都追不到它。
 #: 不需要管理员权限（不注册计划任务、不装服务）。
@@ -819,7 +816,7 @@ def _load_codes(args: argparse.Namespace) -> set[str] | None:
 
 def _manifest_facts_cache(force_full: bool = False) -> FactsCache:
     """manifest 事实缓存：日更默认走增量复用，``QUANT_MANIFEST_FULL_HASH=1`` 强制全量重算。"""
-    raw = manifest_hash_cache_override()
+    raw = os.environ.get(ENV_CACHE_PATH, '').strip()
     path = Path(raw) if raw else Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
     return FactsCache(path, read_cached=not (force_full or full_recompute_requested()))
 
@@ -2156,6 +2153,15 @@ class _StepOutcome:
     detail: str
     seconds: float
 
+    @property
+    def status(self) -> str:
+        """步骤状态：ok / warning / failed；账本缺口属告警，不冒充失败。"""
+        if self.ok:
+            return 'ok'
+        if not self.critical and self.key == 'ledger_gate':
+            return 'warning'
+        return 'failed'
+
 
 def _step_exit_code(detail: str) -> int | None:
     """从步骤明细里取子进程退出码（``rc=N``）；无子进程的判据失败返回 None。"""
@@ -2181,13 +2187,14 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
         _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
-                    'critical': critical, 'ok': ok, 'seconds': round(elapsed, 2),
+                    'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
+                    'seconds': round(elapsed, 2),
                     'ts': datetime.now().isoformat(timespec='seconds')})
         if state is not None and not ok and not critical:
             state.setdefault('failed_noncritical', []).append({
                 'step': key, 'name': name, 'exit': _step_exit_code(detail),
                 'detail': detail})
-        logger.info('[daily] 步骤 {} {}：{}', key, 'ok' if ok else '失败', detail)
+        logger.info('[daily] 步骤 {} {}：{}', key, outcomes[-1].status, detail)
     return outcomes
 
 
@@ -3650,13 +3657,17 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
 
 def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                   state: dict[str, Any], seconds: float) -> str:
-    failed = [item for item in outcomes if not item.ok]
+    failed = [item for item in outcomes if item.status == 'failed']
+    warnings = [item for item in outcomes if item.status == 'warning']
     fatal = [item for item in failed if item.critical]
     report = state.get('report') or {}
     changed = len(state.get('changed') or ())
-    return (f'[日更] {plan.range_label} | {len(outcomes)} 步 '
-            f'ok {len(outcomes) - len(failed)} / 失败 {len(failed)}（致命 {len(fatal)}）'
-            f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
+    line = (f'[日更] {plan.range_label} | {len(outcomes)} 步 '
+            f'ok {len(outcomes) - len(failed) - len(warnings)} / 失败 {len(failed)}'
+            f'（致命 {len(fatal)}）')
+    if warnings:
+        line += f' / 告警 {len(warnings)}'
+    return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
             f' | 总耗时 {seconds:.1f}s')
 
 
@@ -3664,7 +3675,9 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
                        state: dict[str, Any], seconds: float) -> int:
     print(_summary_line(plan, outcomes, state, seconds))
     for item in outcomes:
-        if not item.ok:
+        if item.status == 'warning':
+            print(f'[告警] {item.name}（非致命）| {item.detail}')
+        elif item.status == 'failed':
             mark = '致命' if item.critical else '只记录'
             print(f'[失败] {item.name}（{mark}）| {item.detail}')
     for line in _due_not_automated(plan):
@@ -3996,7 +4009,7 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
         code = 1
     done = {item.key for item in outcomes}
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
-                'failed': [item.key for item in outcomes if not item.ok],
+                'failed': [item.key for item in outcomes if item.status == 'failed'],
                 'degraded': degraded,
                 'failed_noncritical': [
                     {'step': item['step'], 'name': item['name'],

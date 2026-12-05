@@ -245,6 +245,35 @@ def test_step_ledger_gate_passes_when_aligned(monkeypatch):
     assert '无缺口' in detail
 
 
+def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):
+    """账本缺口时步骤状态记 warning、日更整体 rc=0、汇总失败数为 0。"""
+    log_file = tmp_path / 'daily_update.log'
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_run_tdx_download', lambda plan, args: (True, 'ok'))
+    detail = '缺口 2 笔（1 天）：2026-12-05 aaaaaaa missing one'
+    steps = [('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False,
+              lambda: (False, detail))]
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: steps)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 5), gaps=[], inputs={},
+                                 range_label='')
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9)
+
+    assert du._run_apply(plan, args) == 0
+
+    out = capsys.readouterr().out
+    assert '失败 0' in out and '告警 1' in out
+    assert '[告警]' in out and '缺口 2 笔' in out and 'aaaaaaa' in out
+
+    events = _read_events(log_file)
+    step = [e for e in events if e.get('event') == 'step_end'][0]
+    assert step['status'] == 'warning' and step['ok'] is False
+    end = [e for e in events if e.get('event') == 'run_end'][0]
+    assert end['exit'] == 0 and end['failed'] == []
+    assert end['failed_noncritical'][0]['step'] == 'ledger_gate'
+
+
 def _write_quotes(root, codes: list[str], end: date) -> None:
     store = LocalQuoteStore(root, enabled=True)
     dates = [date(2026, 11, 12), end] if end > date(2026, 11, 12) else [end]
