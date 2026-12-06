@@ -1033,14 +1033,17 @@ def _annualized(daily: Any) -> float | None:
     x = _finite(daily)
     if x.size == 0:
         return None
-    return float(np.prod(1.0 + x) ** (TRADING_DAYS / x.size) - 1.0)
+    total = 1.0 + float(x.sum())
+    if total <= 0:
+        return -1.0
+    return float(total ** (TRADING_DAYS / x.size) - 1.0)
 
 
 def _drawdown(daily: Any) -> tuple[float | None, int | None]:
     x = _finite(daily)
     if x.size == 0:
         return None, None
-    nav = np.cumprod(1.0 + x)
+    nav = 1.0 + np.cumsum(x)
     peak = np.maximum.accumulate(nav)
     depth = nav / peak - 1.0
     trough = int(np.argmin(depth))
@@ -1063,7 +1066,7 @@ def _year_positive(dates: Sequence[Any], returns: Any) -> float | None:
     if not buckets:
         return None
     positive = sum(1 for values in buckets.values()
-                   if np.prod(1.0 + np.asarray(values)) - 1.0 > 0)
+                   if float(np.asarray(values).sum()) > 0)
     return positive / len(buckets)
 
 

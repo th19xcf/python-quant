@@ -163,3 +163,28 @@ def test_no_accepted_list_is_no_control_not_corr():
 def test_unknown_line_rejected():
     with pytest.raises(ValueError):
         diag.diagnose("cs_short_leg", **_cs_inputs())
+
+
+def test_max_drawdown_uses_arithmetic_not_cumprod():
+    """构造能区分两种聚合的数据：算术净值 1.5→1.0，复利净值 1.5→0.75。"""
+    mdd, recovery = diag.max_drawdown([0.5, -0.5])
+    assert mdd == pytest.approx(-1.0 / 3.0, abs=1e-12)
+    assert recovery is None
+    # 第二实现必须同口径，否则 A/B 对拍会分叉
+    from tools import l3_second_impl as second
+    depth, recovery_b = second._drawdown([0.5, -0.5])
+    assert depth == pytest.approx(-1.0 / 3.0, abs=1e-12)
+    assert recovery_b is None
+
+
+def test_annualized_and_year_positive_use_arithmetic():
+    """0.5 与 -0.45：算术累计 +0.05 为正，Π 复利 0.825 为负。"""
+    expected = 1.05 ** (diag.TRADING_DAYS / 2) - 1.0
+    assert diag.annualized_return([0.5, -0.45]) == pytest.approx(
+        expected, rel=1e-12)
+    assert diag._year_positive_ratio(
+        ['2024-01-02', '2024-01-03'], [0.5, -0.45]) == 1.0
+    from tools import l3_second_impl as second
+    assert second._annualized([0.5, -0.45]) == pytest.approx(expected, rel=1e-12)
+    assert second._year_positive(
+        ['2024-01-02', '2024-01-03'], [0.5, -0.45]) == 1.0

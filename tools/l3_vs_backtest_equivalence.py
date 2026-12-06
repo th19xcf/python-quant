@@ -243,6 +243,48 @@ def _max_abs_diff(left: Sequence[Mapping[str, Any]],
                 for a, b in zip(left, right, strict=True)), default=0.0)
 
 
+def close_marked_equity_curve(
+    trades: Sequence[Mapping[str, Any]], calendar: Sequence[date],
+    closes: Mapping[date, float], initial_capital: float,
+) -> list[tuple[date, float]]:
+    """按既有回测口径逐日收盘盯市重建 L3 权益曲线。
+
+    既有 ``PortfolioBacktestEngine`` 的既定口径是「成交用开盘价、盯市用
+    收盘价」（见 ``docs/回测引擎实现说明_2026-11-30.md`` §7）：每个交易日
+    收盘把持仓按当日收盘价估值并追加 ``equity_curve``。本函数只用 L3 的
+    逐笔成交与收盘价复算同一条日频路径，专门用于比较路径相关的最大回撤，
+    不改写 L3 契约里的逐窗净收益（其 ``net_return`` 仍按开→开归集供 DSR）。
+
+    - 买入：现金减去成交额与成本，持仓增加；卖出反向；
+    - 停牌/缺 bar 日沿用此前最近收盘价，与引擎 ``book.mark`` 保留上一
+      有效价的行为一致；首日之前无收盘价时只计现金。
+    """
+    by_day: dict[date, list[Mapping[str, Any]]] = {}
+    for trade in trades:
+        by_day.setdefault(as_date(trade['date']), []).append(trade)
+    cash = float(initial_capital)
+    shares = 0
+    last_close: float | None = None
+    curve: list[tuple[date, float]] = []
+    for day in calendar:
+        for trade in by_day.get(day, []):
+            quantity = int(trade['shares'])
+            price = float(trade['price'])
+            cost = float(trade.get('cost') or 0.0)
+            if trade['side'] == 'buy':
+                shares += quantity
+                cash -= price * quantity + cost
+            else:
+                shares -= quantity
+                cash += price * quantity - cost
+        close = closes.get(day)
+        if close is not None:
+            last_close = close
+        curve.append((day, cash + shares * last_close if last_close is not None
+                      else cash))
+    return curve
+
+
 def _cumulative_max_drawdown(rows: Sequence[Mapping[str, Any]]
                              ) -> dict[str, float]:
     """按 L3 逐窗净收益的两种口径还原净值与最大回撤。
@@ -313,6 +355,12 @@ def compare(result_l3: Mapping[str, Any], result_engine: Mapping[str, Any],
         return_diff['ok'] = return_diff['net_max_abs_diff'] <= RETURN_TOLERANCE
 
     l3_cum = _cumulative_max_drawdown(l3_returns)
+    l3_curve = close_marked_equity_curve(
+        l3_trades, calendar, closes, SCENARIO['initial_capital'])
+    l3_dd, l3_dd_day = (max_drawdown_curve(l3_curve)
+                        if len(l3_curve) >= 2 else (0.0, None))
+    l3_final = (float(l3_curve[-1][1]) / SCENARIO['initial_capital'] - 1.0
+                if l3_curve else 0.0)
     equity_curve = result_engine.get('equity_curve') or []
     curve = [(as_date(row['date']), float(row['equity'])) for row in equity_curve]
     engine_dd, _day = max_drawdown_curve(curve) if len(curve) >= 2 else (0.0, None)
@@ -338,11 +386,19 @@ def compare(result_l3: Mapping[str, Any], result_engine: Mapping[str, Any],
                 '引擎=期末权益/初始资金−1。Π(1+r) 是错误复利，仅对照展示'),
         },
         'max_drawdown': {
-            'l3_additive_open_mark': l3_cum['additive_max_dd'],
-            'l3_product_open_mark': l3_cum['product_max_dd'],
+            'l3_close_mark': float(l3_dd),
+            'l3_close_mark_day': l3_dd_day,
             'engine_close_mark': float(engine_dd),
-            'additive_diff_pp': (l3_cum['additive_max_dd'] - float(engine_dd)) * 100.0,
-            'definition': 'L3 开→开净值；引擎收盘盯市 equity_curve',
+            'diff_pp': (float(l3_dd) - float(engine_dd)) * 100.0,
+            'l3_close_mark_final_equity': l3_final,
+            'l3_additive_open_mark_legacy': l3_cum['additive_max_dd'],
+            'l3_product_open_mark_legacy': l3_cum['product_max_dd'],
+            'additive_diff_pp_legacy': (
+                l3_cum['additive_max_dd'] - float(engine_dd)) * 100.0,
+            'definition': (
+                'L3 与引擎均按收盘价逐日盯市（成交用开盘价、盯市用收盘价，'
+                '见 docs/回测引擎实现说明_2026-11-30.md §7 / §5 盯市）；'
+                '旧开→开加总净值只留作对照，不再作为 L3 回撤口径'),
         },
         'turnover': {
             'l3': l3_turnover, 'engine_same_definition': engine_turnover,

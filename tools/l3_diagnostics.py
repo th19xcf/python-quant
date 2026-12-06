@@ -71,17 +71,30 @@ def nw_t(values, lag=None):
 
 
 def annualized_return(daily_returns):
+    """把「以初始资金为分母」的日净收益算术累加后年化。
+
+    该序列不是权益相对收益（``net=(PnL−成本)/初始资金``），跨日不可再用
+    ``Π(1+x)`` 复利，否则会多出二阶交叉项；正确累计是 ``1+Σx``。
+    """
     x = _clean(daily_returns)
     if x.size == 0:
         return None
-    return float(np.prod(1.0 + x) ** (TRADING_DAYS / x.size) - 1.0)
+    total = 1.0 + float(x.sum())
+    if total <= 0:
+        return -1.0
+    return float(total ** (TRADING_DAYS / x.size) - 1.0)
 
 
 def max_drawdown(daily_returns):
+    """按算术累加净值计算最大回撤与恢复天数。
+
+    输入为「以初始资金为分母」的日净收益，净值应为 ``1+Σx``（不是
+    ``Π(1+x)``）；后者是错误复利，会把回撤系统性做浅。
+    """
     x = _clean(daily_returns)
     if x.size == 0:
         return None, None
-    nav = np.cumprod(1.0 + x)
+    nav = 1.0 + np.cumsum(x)
     peak = np.maximum.accumulate(nav)
     dd = nav / peak - 1.0
     trough = int(np.argmin(dd))
@@ -104,7 +117,7 @@ def _year_positive_ratio(dates, returns):
     if not buckets:
         return None
     positive = sum(1 for v in buckets.values()
-                   if np.prod(1.0 + np.asarray(v)) - 1.0 > 0)
+                   if float(np.asarray(v).sum()) > 0)
     return positive / len(buckets)
 
 

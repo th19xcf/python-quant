@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import polars as pl
+import pytest
 
 from tools.l3_vs_backtest_equivalence import run_case
 
@@ -55,3 +56,14 @@ def test_l3_matches_existing_engine_on_same_strategy():
     aggregate = report['comparison']['aggregate']
     assert abs(aggregate['cumulative']['additive_diff_pp']) <= 1e-9
     assert abs(aggregate['turnover']['diff']) <= 1e-12
+
+    drawdown = aggregate['max_drawdown']
+    # 收盘盯市后 L3 与引擎回撤应在浮点噪声内一致（目标 ≤0.05pp）
+    assert abs(drawdown['diff_pp']) <= 0.05
+    assert drawdown['diff_pp'] == pytest.approx(0.0, abs=1e-9)
+    # 旧开→开口径仍保留对照，且确实与收盘盯市不同，证明改动不是空操作
+    assert abs(drawdown['additive_diff_pp_legacy']) > 1e-3
+    assert abs(drawdown['diff_pp']) < abs(drawdown['additive_diff_pp_legacy']) / 10
+    assert abs(drawdown['l3_close_mark'] - drawdown['engine_close_mark']) <= 0.05
+    assert drawdown['l3_close_mark_final_equity'] == pytest.approx(
+        aggregate['cumulative']['engine_final_equity'], abs=1e-12)

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
-  "updated_at": "2026-12-01",
+  "updated_at": "2026-12-06",
   "owner": "数据维护者",
   "cadence": "变更时登记；每周复核一次",
   "checker": {
@@ -534,6 +534,33 @@
         "MC-2026-12-01-L3-REVIEW-ROUND2-FIX"
       ],
       "impact_note": "空清单不再是死锁：首个信号可先以 v3=no_control 通过，但清单非空后必须经一次 judge_seq=2 重算 V3；清空/缩短清单会被工具拒绝。历史判决不变：510880 PB 五年分位择时、拐点 2 日信号维持淘汰；PB 历史三次试验仍计入 N。"
+    },
+    {
+      "change_id": "MC-2026-12-06-L3-MTM-DRAWDOWN-AGG",
+      "category": "研究方法口径",
+      "title": "L3 最大回撤改按收盘盯市重建，诊断层对初始资金分母收益改用算术累加",
+      "effective_date": "2026-12-06",
+      "effective_date_note": "登记即生效；只改 L3 侧对拍工具与诊断聚合，既有回测实现未改。L3 契约逐窗净收益 net_return 仍开→开，DSR 输入不变。",
+      "affected_tables": [],
+      "affected_scope": "L3 最大回撤盯市时点与诊断层收益聚合（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "tools/l3_vs_backtest_equivalence.py",
+        "tools/l3_diagnostics.py",
+        "tools/l3_second_impl.py"
+      ],
+      "summary": "① L3 回撤由「开→开加总净值」改为与既有 PortfolioBacktestEngine 同口径的收盘盯市日频权益（成交用开盘价、盯市用收盘价，窗口内走完开→收与隔夜）；② 诊断层 max_drawdown/annualized_return/_year_positive_ratio 对以初始资金为分母的收益序列由 Π(1+x) 改为算术累加，第二实现同步。对拍实测回撤差由 -1.07pp 收敛到 -5.6e-14pp。",
+      "evidence_refs": [
+        "docs/L3与既有回测等价性对拍_2026-12-06.md",
+        "tests/test_l3_vs_backtest_equivalence.py",
+        "tests/test_l3_diagnostics.py",
+        "docs/evidence/methodology_change/MC-2026-12-06-L3-MTM-DRAWDOWN-AGG_影响清单.md"
+      ],
+      "registered_at": "2026-12-06",
+      "status": "applied",
+      "impact_note": "历史 L3 判决状态不变：诊断聚合只影响第 1/6/8 项数值，不改变 DSR、经验 p 值与硬否决；已出 verdict 无需改判，诊断值在下次重跑时按新口径生成。"
     }
   ]
 }
