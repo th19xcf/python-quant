@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（214 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 12 个 L3 工具、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（215 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 20 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **正式入口**：以下 21 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（20 个）
+## 二、正式入口（21 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -33,7 +33,8 @@
 | 17 | `tools/l3_crosscheck.py` | L3 单信号检验 | L3 第二实现对拍（S9）：A/B 逐字段比较窗口、DSR、经验 p、诊断与判定状态，并断言 B 侧不 import A 侧函数。 | `docs/L3_单信号检验_影子试运行方案.md` 双实现对拍 |
 | 18 | `tools/l3_verdict_writer.py` | L3 单信号检验 | L3 契约产物写入器：`preregistration.json` 与 `verdict.md` 的唯一落盘入口，校验 18 字段与首行一致并幂等写入。 | `tools/l3_orchestrator.py` P7；人工预注册与判决落盘 |
 | 19 | `tools/l3_orchestrator.py` | L3 单信号检验 | L3 P0–P7 编排与命中即停：只负责阶段顺序、退出码与影子/正式模式校验，不实现各阶段计算。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
-| 20 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
+| 20 | `tools/l3_diagnostics_chain.py` | L3 单信号检验 | L3 诊断链（S6）：复用十项诊断与四项硬否决，输出否决/放行、契约 evidence 片段与 S7 落账计划。 | `tools/l3_orchestrator.py` P4；`docs/L3_单信号检验_执行流程.md` |
+| 21 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
 
 常用命令：
 
@@ -79,6 +80,8 @@ python tools/l3_verdict_writer.py --help
 python tools/l3_verdict_writer.py --check docs/evidence/<dir>/verdict.md
 python tools/l3_orchestrator.py --help
 python tools/l3_orchestrator.py --dry-run
+python tools/l3_diagnostics_chain.py --help
+python tools/l3_diagnostics_chain.py --input <bundle.json>
 python tools/backup_consistency_check.py --help
 python tools/backup_consistency_check.py --json
 ```

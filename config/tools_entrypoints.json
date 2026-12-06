@@ -263,6 +263,19 @@
       ]
     },
     {
+      "path": "tools/l3_diagnostics_chain.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 诊断链（S6）：复用十项诊断与四项硬否决，输出否决/放行、契约 evidence 片段与 S7 落账计划。",
+      "usage": [
+        "python tools/l3_diagnostics_chain.py --help",
+        "python tools/l3_diagnostics_chain.py --input <bundle.json>"
+      ],
+      "callers": [
+        "tools/l3_orchestrator.py P4",
+        "docs/L3_单信号检验_执行流程.md"
+      ]
+    },
+    {
       "path": "tools/backup_consistency_check.py",
       "category": "体检与校验",
       "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",

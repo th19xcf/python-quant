@@ -405,6 +405,9 @@ def missing_judge_items(line, diag):
 
 
 def diagnose(line, **kwargs):
+    # 控制参数只服务否决判定，不能透传给十项诊断函数（签名不含这两项）。
+    locked_direction = kwargs.pop("locked_direction", 1)
+    no_control_valid = kwargs.pop("no_control_valid", True)
     if line == ts.LINE:
         diag = ts_diagnostics(**kwargs)
         veto = ts_hard_veto(
@@ -412,8 +415,8 @@ def diagnose(line, **kwargs):
             daily_net_returns=kwargs.get("daily_net_returns", ()),
             segments=kwargs.get("segments", ()),
             accepted_net_returns=kwargs.get("accepted_net_returns", ()),
-            locked_direction=kwargs.get("locked_direction", 1),
-            no_control_valid=kwargs.get("no_control_valid", True))
+            locked_direction=locked_direction,
+            no_control_valid=no_control_valid)
     elif line == cs.LINE:
         diag = cs_diagnostics(**kwargs)
         veto = cs_hard_veto(
@@ -421,8 +424,8 @@ def diagnose(line, **kwargs):
             rank_ic=kwargs.get("rank_ic", ()),
             segment_rank_ic=kwargs.get("segment_rank_ic", ()),
             accepted_rank_ic=kwargs.get("accepted_rank_ic", ()),
-            locked_direction=kwargs.get("locked_direction", 1),
-            no_control_valid=kwargs.get("no_control_valid", True))
+            locked_direction=locked_direction,
+            no_control_valid=no_control_valid)
     else:
         raise ValueError(f"未知 L3 线: {line}")
     return {"line": line, "diag_values": diag, "veto": veto,
