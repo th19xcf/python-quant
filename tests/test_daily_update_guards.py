@@ -270,6 +270,22 @@ def test_step_todo_scan_reports_increment_without_failing(monkeypatch):
     assert '新增 2' in detail and '疑似A 1' in detail
 
 
+def test_step_todo_scan_quiet_when_no_increment(monkeypatch):
+    """待办扫描步：无新增、无状态变化的正常态返回成功（rc=0 且 counts 全 0）。"""
+    payload = {'counts': {'new': 0, 'new_suspected_a': 0,
+                          'status_changed': 0, 'disappeared': 0}}
+
+    class _Proc:
+        returncode = 0
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._step_todo_scan(types.SimpleNamespace(root=Path('.')))
+    assert ok is True
+    assert '新增 0' in detail and '疑似A 0' in detail
+
+
 def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):
     """账本缺口时步骤状态记 warning、日更整体 rc=0、汇总失败数为 0。"""
     log_file = tmp_path / 'daily_update.log'
