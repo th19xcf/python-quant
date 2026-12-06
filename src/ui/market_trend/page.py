@@ -21,6 +21,7 @@ from src.quant.analysis.market_trend_state import (
     format_raw_value,
 )
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import (
     HEADER_ROW_HEIGHT,
     MAX_ROW_HEIGHT,
@@ -129,7 +130,7 @@ QTableWidget::item {{
 """
 
 
-class MarketTrendPage(QWidget, SizedTableMixin):
+class MarketTrendPage(BaseTaskPage, SizedTableMixin):
     """市场趋势状态页：结论卡 + 分层表 + 指标表。"""
 
     def __init__(self, host: Any = None, parent: QWidget | None = None) -> None:
@@ -142,9 +143,6 @@ class MarketTrendPage(QWidget, SizedTableMixin):
         self._row_orders: dict[QTableWidget, list[tuple[str, ...]]] = {}
         #: 表头点击计数（按列独立）：0 升序、1 降序、2 取消排序
         self._sort_clicks: dict[QTableWidget, dict[int, int]] = {}
-        self._token = 0
-        self._busy = False
-        self._task_id: str | None = None
         self._state: TrendState | None = None
         self._build_ui()
         self.setStyleSheet(_qss(self.theme))
@@ -266,53 +264,27 @@ class MarketTrendPage(QWidget, SizedTableMixin):
         return card
 
     # -------------------------------------------------------------- loading
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
+    def _task_title(self, token: int) -> str:
+        return f'市场趋势判定#{token}'
 
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
+    def _fetch_callable(self) -> Any:
+        return _fetch_state
 
-    def load_async(self, refresh: bool = False) -> None:
-        """首次打开或点击重新计算时触发后台判定；``refresh`` 强制绕过缓存。"""
-        if self._busy:
-            return
-        self._busy = True
-        self._token += 1
-        self.refresh_button.setEnabled(False)
-        self.refresh_button.setText('计算中…')
-        self.status_label.setText('正在读取本地数据并计算…')
-        self._task_id = self._task_manager.create_task(
-            f'市场趋势判定#{self._token}',
-            _fetch_state,
-            kwargs={'token': self._token, 'refresh': refresh},
-            timeout_seconds=120,
-        )
+    def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
+        return {'token': token, 'refresh': refresh}
 
-    def _on_task_completed(self, task_id: str, result: Any) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        state = result.get('state') if isinstance(result, dict) else None
-        if state is None:
-            self.status_label.setText('未返回结果')
-            return
+    def _task_timeout_seconds(self) -> float | None:
+        return 120
+
+    def _loading_text(self) -> str:
+        return '正在读取本地数据并计算…'
+
+    def _render_result(self, state: TrendState, result: Any) -> None:
         self.render_state(state)
         from src.quant.analysis.analysis_cache import describe
 
         self.status_label.setText(
             self.status_label.text() + describe(result.get('cache')))
-
-    def _on_task_error(self, task_id: str, error_message: str) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        self.status_label.setText(f'计算失败：{error_message}')
-
-    def _finish_busy(self) -> None:
-        self._busy = False
-        self.refresh_button.setEnabled(True)
-        self.refresh_button.setText('重新计算')
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: TrendState) -> None:

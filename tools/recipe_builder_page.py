@@ -29,6 +29,8 @@ for _p in (ROOT, ROOT / 'tools'):
         sys.path.insert(0, str(_p))
 
 from backtest_result_dashboard import CSS_TEXT  # 与其他页面共用视觉变量
+
+from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
 from src.backtest.runner import recipe as R
 from src.backtest.runner.registry import CONDITIONS, FACTORS
 
@@ -635,7 +637,7 @@ JS = r"""
     $('f_capital').value = st.capital === null || st.capital === undefined ? '' : String(st.capital);
     $('f_lot').value = String(st.lot || '100');
     $('f_buffer').value = st.buffer === null || st.buffer === undefined ? '' : String(st.buffer);
-    $('f_pooled').value = st.pooled === false ? 'false' : 'true';
+    $('f_pooled').value = st.pooled === true ? 'true' : 'false';
     syncFactor();
     render();
   }
@@ -794,7 +796,7 @@ def build_default() -> dict:
         'capital': 10,
         'lot': '100',
         'buffer': 1,
-        'pooled': True,
+        'pooled': DEFAULT_POOLED_CASH,
     }
 
 

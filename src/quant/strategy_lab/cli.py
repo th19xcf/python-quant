@@ -61,6 +61,9 @@ SAMPLE_RULE = {
     'rebalance': {'frequency': 'monthly'},
     'period': {'start': '2019-01-04', 'end': '2026-11-13'},
     'benchmark': '000300.SH',
+    # 旧默认曾是 True（组合共用现金池）；统一默认后显式写死，避免 --sample
+    # 的成交语义随兜底值漂移。
+    'portfolio': {'pooled_cash': True},
 }
 
 
