@@ -1213,3 +1213,44 @@ def test_tail_gap_no_registry_when_source_already_latest(tmp_path):
     assert note == ''
     assert not (tmp_path / du.TAIL_GAP_REGISTRY_REL).exists()
 
+
+def test_basic_step_runs_fund_limit_universe_check(monkeypatch):
+    """名录步骤必须每次都校验基金幅度派生索引（漂移走非致命告警）。"""
+    import src.core.fund_limit_universe as universe
+
+    calls: list[object] = []
+
+    def fake_check(root=None):
+        calls.append(root)
+        return {'drift': False}
+
+    monkeypatch.setattr(universe, 'check_fund_universe', fake_check)
+    monkeypatch.setattr(du, '_basic_due', lambda *_args, **_kwargs: {})
+    plan = types.SimpleNamespace(root=Path('data'))
+    args = types.SimpleNamespace(skip_basic_refresh=False, basic_refresh_days=1)
+    ok, detail = du._step_basic(plan, args)
+    assert ok is True
+    assert calls == [Path('data')]
+    assert 'fund_limit=一致' in detail
+
+
+def test_basic_step_reports_fund_limit_drift(monkeypatch):
+    """派生索引漂移时该步判失败（非致命步骤 → 日更记 warning 但继续跑）。"""
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'check_fund_universe', lambda root=None: {
+        'drift': True,
+        'missing_chinext': ['159999.SZ'],
+        'stale_chinext': [],
+        'missing_kechuang': [],
+        'stale_kechuang': [],
+        'missing_excluded': [],
+        'stale_excluded': [],
+    })
+    monkeypatch.setattr(du, '_basic_due', lambda *_args, **_kwargs: {})
+    plan = types.SimpleNamespace(root=Path('data'))
+    args = types.SimpleNamespace(skip_basic_refresh=False, basic_refresh_days=1)
+    ok, detail = du._step_basic(plan, args)
+    assert ok is False
+    assert 'fund_limit 漂移' in detail and '--apply' in detail
+

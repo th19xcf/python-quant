@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
+
+import pytest
 
 from src.core.market_rules import ExecutionRules
 from src.risk import PriceLimitTradable
@@ -82,6 +85,90 @@ def test_unknown_security_falls_back_explicitly():
     # 未知板块返回 None，由调用方显式回退，不得静默套用 10%
     assert ExecutionRules.board_limit_pct('未知板块') is None
     assert ExecutionRules.resolve_limit_pct_by_board('未知板块') is None
+
+
+def test_fund_20_pct_derived_from_name_rule():
+    """派生索引覆盖原白名单外的创业板/双创 ETF（名称含关键词即 20%）。"""
+    newly_covered = (
+        '159964.SZ',   # 创业板ETF平安（旧白名单外）
+        '158011.SZ',   # 创业板软件ETF国泰（158 新号段）
+        '159541.SZ',   # 创业板综ETF万家
+        '159603.SZ',   # 科创创业ETF天弘（深市双创）
+        '159781.SZ',   # 科创创业ETF易方达
+    )
+    for code in newly_covered:
+        assert ExecutionRules.resolve_limit_pct(code, is_st=True) == 0.20
+        assert ExecutionRules.resolve_sector(code, is_st=True) == '创业板'
+        assert ExecutionRules.is_20_pct_fund(code) is True
+
+
+def test_fund_non_20_pct_keeps_default():
+    """名称含科创但非创业板/双创指数、科创债与 LOF 仍取常规 10%。"""
+    cases = (
+        '159335.SZ',   # 央企科创ETF融通（中证诚通央企科技创新，含主板成分）
+        '159110.SZ',   # 科创债ETF万家（债券 ETF）
+        '511120.SH',   # 科创债ETF广发（债券 ETF）
+        '510300.SH',   # 沪深300ETF
+        '160223.SZ',   # 创业板LOF（LOF 需标的指数字段，不按名称外推）
+    )
+    for code in cases:
+        assert ExecutionRules.resolve_limit_pct(code, is_st=True) == 0.10
+        assert ExecutionRules.resolve_sector(code, is_st=True) == '主板'
+        assert ExecutionRules.is_20_pct_fund(code) is False
+
+
+def test_fund_chinext_boundary_follows_reform_date():
+    """创业板 ETF 与股票同口径：2020-08-24 前 10%，当日起 20%。"""
+    assert ExecutionRules.resolve_limit_pct(
+        '159915.SZ', is_st=False, trade_date=CHINEXT_BEFORE) == 0.10
+    assert ExecutionRules.resolve_sector(
+        '159915.SZ', is_st=False, trade_date=CHINEXT_BEFORE) == '主板'
+    assert ExecutionRules.resolve_limit_pct(
+        '159915.SZ', is_st=False, trade_date=CHINEXT_ON) == 0.20
+    assert ExecutionRules.resolve_sector(
+        '159915.SZ', is_st=False, trade_date=CHINEXT_ON) == '创业板'
+    # 双创 ETF 上市即 20%，不受改革日影响
+    assert ExecutionRules.resolve_limit_pct(
+        '159781.SZ', is_st=False, trade_date=CHINEXT_BEFORE) == 0.20
+
+
+def test_fund_name_rule_is_single_source():
+    """名称关键词只在此处定义：ETF + 关键词 → 20%，其余 → 10%。"""
+    assert ExecutionRules.classify_fund_limit('创业板ETF易方达', 'ETF') == (
+        0.20, 'chinext')
+    assert ExecutionRules.classify_fund_limit('科创创业50ETF华夏', 'ETF') == (
+        0.20, 'kechuang')
+    assert ExecutionRules.classify_fund_limit('双创50ETF银华', 'ETF') == (
+        0.20, 'kechuang')
+    assert ExecutionRules.classify_fund_limit('科创债ETF万家', 'ETF') == (
+        0.10, 'default')
+    # LOF 不参与名称判定（「创业板定开」为主动管理，需标的指数信息）
+    assert ExecutionRules.classify_fund_limit('创业板定开南方', 'LOF') == (
+        0.10, 'default')
+
+
+def test_fund_unmatched_uses_last_rule_as_explicit_fallback():
+    """无法判定的基金必须命中表尾兜底规则，并带可读理由（不是静默 10%）。"""
+    fallback = ExecutionRules.FUND_LIMIT_RULES[-1]
+    for code in ('159335.SZ', '510300.SH', '160223.SZ', '159999.SZ'):
+        rule = ExecutionRules.resolve_fund_rule(code)
+        assert rule is fallback
+        assert rule.limit_pct == ExecutionRules.DEFAULT_LIMIT_PCT
+        assert '兜底' in rule.basis
+
+
+def test_fund_limit_universe_matches_fund_basic():
+    """派生索引必须与 fund_basic 的当前名称规则结果一致（数据存在时）。"""
+    root = Path(__file__).resolve().parents[1] / 'data' / 'local_store'
+    if not (root / 'meta' / 'fund_basic.parquet').is_file():
+        pytest.skip('无本地 fund_basic')
+    from src.core.fund_limit_universe import check_fund_universe
+
+    result = check_fund_universe()
+    assert not result['drift'], {
+        key: result[key] for key in result if key.startswith(('missing', 'stale'))
+        and result[key]
+    }
 
 
 def test_risk_table_is_derived_from_same_source():

@@ -1813,15 +1813,33 @@ def _step_limit_daily(plan: _Plan, args: argparse.Namespace,
                 f' | {seconds:.1f}s rc={code}{contract}')
 
 
+def _check_fund_limit_universe(root: Path) -> tuple[bool, str]:
+    """基金 20% 幅度派生索引与 fund_basic 一致性（非致命，漂移只告警）。"""
+    try:
+        from src.core.fund_limit_universe import check_fund_universe
+        result = check_fund_universe(root)
+    except Exception as exc:  # noqa: BLE001 - 索引校验异常不能反噬日更
+        return False, f'fund_limit 校验异常（{type(exc).__name__}）'
+    if not result['drift']:
+        return True, 'fund_limit=一致'
+    drift = {key: len(result[key]) for key in (
+        'missing_chinext', 'stale_chinext', 'missing_kechuang',
+        'stale_kechuang', 'missing_excluded', 'stale_excluded') if result[key]}
+    return False, (f'fund_limit 漂移 {drift}（重跑 '
+                   'python -m src.core.fund_limit_universe --apply）')
+
+
 def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """fund_basic / index_basic 名录每日检查（有变更才落盘）。"""
+    """fund_basic / index_basic 名录每日检查（有变更才落盘）+ 基金幅度索引校验。"""
     if args.skip_basic_refresh:
         return True, '已跳过（--skip-basic-refresh）'
-    due = _basic_due(plan.root, args.basic_refresh_days)
-    if not due:
-        return True, '未到检查周期'
     problems: list[str] = []
     done: list[str] = []
+    index_ok, index_detail = _check_fund_limit_universe(plan.root)
+    (done if index_ok else problems).append(index_detail)
+    due = _basic_due(plan.root, args.basic_refresh_days)
+    if not due:
+        return not problems, ' | '.join(done + problems + ['未到检查周期'])
     for key, rels in due.items():
         flag = '--update-fund' if key == 'fund' else '--update-index'
         code = _run_module([sys.executable, '-m', 'src.main', flag],
