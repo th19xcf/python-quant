@@ -28,6 +28,34 @@ HASH_FIELDS = (
 HEX = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-f]{16})$")
 H64 = re.compile(r"^[0-9a-f]{64}$")
 
+#: 九个判决状态（与 ``tools/l3_contract.py:STATES`` 的判决部分一致）。
+JUDGE_STATES = (
+    "PASS", "STATISTICAL_PASS", "PENDING_REVIEW", "REVIEW_REJECTED",
+    "INVALIDATED", "ELIMINATED", "SUSPENDED", "DATA_INSUFFICIENT",
+    "RETURNED",
+)
+#: 不产生统计结论、不写族表判决事件的状态。
+NONSTATISTICAL_STATES = ("RETURNED", "DATA_INSUFFICIENT")
+#: 首判允许落到的状态：不得越过统计直接进入复核或通过。
+FIRST_OUTCOMES = ("STATISTICAL_PASS", "ELIMINATED", "SUSPENDED",
+                  "DATA_INSUFFICIENT", "RETURNED")
+#: 已产生判决后的合法迁移；RETURNED/DATA_INSUFFICIENT 的恢复走 ``retry()``。
+ALLOWED_TRANSITIONS = frozenset({
+    ("STATISTICAL_PASS", "PASS"),
+    ("STATISTICAL_PASS", "PENDING_REVIEW"),
+    ("STATISTICAL_PASS", "REVIEW_REJECTED"),
+    ("STATISTICAL_PASS", "INVALIDATED"),
+    ("PENDING_REVIEW", "PASS"),
+    ("PENDING_REVIEW", "REVIEW_REJECTED"),
+    ("PENDING_REVIEW", "INVALIDATED"),
+    ("PASS", "INVALIDATED"),
+    ("SUSPENDED", "STATISTICAL_PASS"),
+    ("SUSPENDED", "ELIMINATED"),
+    ("INVALIDATED", "STATISTICAL_PASS"),
+    ("INVALIDATED", "ELIMINATED"),
+    ("INVALIDATED", "SUSPENDED"),
+})
+
 
 def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -257,8 +285,15 @@ class FamilyTable:
 
 # ---------------- 判决状态机 ----------------
 
-def classify(dsr, p, rejudged=False, reopen_first=False):
-    """§3.1-§3.3 固定阈值；dsr=None 表示淘汰第 7 条不可估计。"""
+def classify(dsr, p, rejudged=False, reopen_first=False,
+             data_insufficient=False):
+    """§3.1-§3.3 固定阈值；dsr=None 表示淘汰第 7 条不可估计。
+
+    ``data_insufficient=True`` 时优先返回 ``DATA_INSUFFICIENT``：标准 §0.2
+    规定数据不足优先于硬否决与显著性，此状态不产生统计结论。
+    """
+    if data_insufficient:
+        return "DATA_INSUFFICIENT"
     if dsr is None:
         return "ELIMINATED"
     if dsr >= 0.85 and p <= 0.05:
@@ -273,7 +308,8 @@ def classify(dsr, p, rejudged=False, reopen_first=False):
 
 
 class LineageJudge:
-    def __init__(self, root, spec_hash, lineage_id, start_seq=0):
+    def __init__(self, root, spec_hash, lineage_id, start_seq=0,
+                 parent_lineage_id=None, kind="trial"):
         self.root = root
         self.spec_hash = spec_hash
         self.lineage_id = lineage_id
@@ -282,6 +318,8 @@ class LineageJudge:
         self.rejudge_used = False
         self.state = None
         self.changes = []
+        self.parent_lineage_id = parent_lineage_id
+        self.kind = kind
 
     def _move(self, to, reason, at):
         self.changes.append({"from": self.state, "to": to,
@@ -289,11 +327,22 @@ class LineageJudge:
         self.state = to
 
     def first(self, outcome, at, spec_hash=None, lineage_id=None, reopen=False):
-        if self.seq >= 3:
-            raise Reject("ROOT_LINEAGE_EXHAUSTED")
+        if outcome not in FIRST_OUTCOMES:
+            raise Reject("FIRST_OUTCOME_INVALID")
         if reopen and outcome == "SUSPENDED":
             raise Reject("REOPEN_FIRST_CANNOT_SUSPEND")
-        self.seq += 1
+        if outcome in NONSTATISTICAL_STATES:
+            # 标准 §0.3：退回预注册 / 数据不足不占判决序号。
+            pass
+        elif reopen:
+            # 标准 §0.3：重开首判占 root 内下一个序号；前两条已用完时即为 3。
+            if self.seq >= 3:
+                raise Reject("ROOT_LINEAGE_EXHAUSTED")
+            self.seq += 1
+        else:
+            if self.seq >= 3:
+                raise Reject("ROOT_LINEAGE_EXHAUSTED")
+            self.seq += 1
         self.rerun = 1
         if spec_hash is not None:
             self.spec_hash = spec_hash
@@ -309,22 +358,37 @@ class LineageJudge:
                 and reason not in {"CODE_ERROR", "DATA_ERROR",
                                    "SPEC_MISMATCH", "LOOKAHEAD_RISK"}):
             raise Reject("PASS_INVALIDATION_REASON_INVALID")
-        allowed = {
-            ("STATISTICAL_PASS", "PENDING_REVIEW"),
-            ("PENDING_REVIEW", "PASS"),
-            ("PENDING_REVIEW", "REVIEW_REJECTED"),
-            ("PENDING_REVIEW", "INVALIDATED"),
-            ("PASS", "INVALIDATED"),
-            ("SUSPENDED", "STATISTICAL_PASS"),
-            ("SUSPENDED", "ELIMINATED"),
-            ("INVALIDATED", "STATISTICAL_PASS"),
-            ("INVALIDATED", "ELIMINATED"),
-            ("INVALIDATED", "SUSPENDED"),
-        }
-        if (self.state, to) not in allowed:
+        if (self.state, to) not in ALLOWED_TRANSITIONS:
             raise Reject(f"TRANSITION_INVALID:{self.state}->{to}")
         self._move(to, reason, at)
         return self
+
+    def retry(self, outcome, at):
+        """退回/数据不足后补件重判：未占序号，产生统计结论时才加一。"""
+        if self.state not in NONSTATISTICAL_STATES:
+            raise Reject("RETRY_ONLY_FROM_NONSTATISTICAL")
+        if outcome not in FIRST_OUTCOMES:
+            raise Reject("RETRY_OUTCOME_INVALID")
+        if outcome not in NONSTATISTICAL_STATES:
+            if self.seq >= 3:
+                raise Reject("ROOT_LINEAGE_EXHAUSTED")
+            self.seq += 1
+        self.rerun += 1
+        self._move(outcome, f"retry_after_{self.state.lower()}", at)
+        return self
+
+    def reopen_child(self, lineage_id, spec_hash=None):
+        """淘汰后同根血脉重开：子血脉父指针回指，首判占第 3 序号。"""
+        if self.state != "ELIMINATED":
+            raise Reject("REOPEN_ONLY_FROM_ELIMINATED")
+        if self.seq >= 3:
+            raise Reject("ROOT_LINEAGE_EXHAUSTED")
+        if lineage_id == self.lineage_id:
+            raise Reject("REOPEN_LINEAGE_ID_REUSED")
+        return LineageJudge(
+            self.root, spec_hash if spec_hash is not None else self.spec_hash,
+            lineage_id, start_seq=self.seq,
+            parent_lineage_id=self.lineage_id, kind="reopen")
 
     def rejudge(self, outcome, at):
         if self.state != "SUSPENDED":
@@ -351,6 +415,8 @@ class LineageJudge:
         return {
             "root_lineage_id": self.root,
             "lineage_id": self.lineage_id,
+            "parent_lineage_id": self.parent_lineage_id,
+            "kind": self.kind,
             "spec_hash": self.spec_hash,
             "judge_seq": self.seq,
             "rerun_index": self.rerun,
