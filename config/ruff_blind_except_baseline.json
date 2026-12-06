@@ -3,30 +3,47 @@
   "reason": "遗留冻结、新增禁止：存量盲捕获不修改代码，逐行 `# noqa: BLE001` 冻结；新增裸 except 或 except Exception 由 CI 直接拒绝",
   "increments_2026-12-07": {
     "note": "2026-12-07 实测较 2026-12-06 基线 +5（327→332）。五处均为边界兜底（非 except: pass），且所在文件属在途单（src/data、tools/l3_*）或含未提交改动，本单为门禁-only，不并发改这些文件的实现逻辑，故回写基线并逐条登记缘由；计数回写后必须与实测一致。",
+    "temporary": true,
+    "deadline": "2026-12-21",
     "items": [
       {
         "file": "tools/l3_pipeline.py",
         "line": 780,
+        "anchor": "run_batch",
+        "temporary": true,
+        "deadline": "2026-12-21",
         "reason": "run_batch 批量汇总：单个子项异常不得中断其余 case，转 PipelineError 记入 failed 名单（tools/l3_* 由 L3 在途单所有）"
       },
       {
         "file": "tools/l3_scale_bench.py",
         "line": 108,
+        "anchor": "_coverage",
+        "temporary": true,
+        "deadline": "2026-12-21",
         "reason": "压测采样读取行情分片失败即跳过该分片，取数阶段另行报错，不中断选样（tools/l3_* 在途单所有）"
       },
       {
         "file": "tools/l3_scale_bench.py",
         "line": 130,
+        "anchor": "_verified",
+        "temporary": true,
+        "deadline": "2026-12-21",
         "reason": "批量取数单批失败按整批未通过计入 verified=False，不中断压测（tools/l3_* 在途单所有）"
       },
       {
         "file": "src/data/quality/__main__.py",
         "line": 457,
+        "anchor": "_run_limit_check",
+        "temporary": true,
+        "deadline": "2026-12-21",
         "reason": "只报告的公司行为可追溯性检测失败不阻断契约校验，保留日志与异常类型名（src/data 在途单所有）"
       },
       {
         "file": "tools/build_no_dividend_ledger.py",
         "line": 106,
+        "anchor": "_quote_window",
+        "temporary": true,
+        "deadline": "2026-12-21",
         "reason": "损坏的行情文件按『无窗口』处理，不阻断台账构建；该文件含其它任务未提交改动，本单不并发写"
       }
     ]
@@ -204,1662 +221,1994 @@
     {
       "file": "src/advice/exclusion_layer.py",
       "line": 165,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "ExclusionLayer._prepare_ato"
     },
     {
       "file": "src/alpha/calculator/alpha_calculator.py",
       "line": 33,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "<module>"
     },
     {
       "file": "src/alpha/calculator/alpha_calculator.py",
       "line": 91,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AlphaCalculator.calculate_factors"
     },
     {
       "file": "src/backtest/engine/_parallel_worker.py",
       "line": 27,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "clone_strategy"
     },
     {
       "file": "src/backtest/engine/backtest_engine.py",
       "line": 503,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BacktestEngine._run_process_pool_backtests"
     },
     {
       "file": "src/backtest/engine/backtest_engine.py",
       "line": 532,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BacktestEngine._run_thread_pool_backtests"
     },
     {
       "file": "src/data/async_data_manager.py",
       "line": 279,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AsyncDataManager.get_multiple_stocks_data_async.fetch_with_timeout"
     },
     {
       "file": "src/data/atomic_write.py",
       "line": 176,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_prepare_record"
     },
     {
       "file": "src/data/atomic_write.py",
       "line": 208,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_finish_record"
     },
     {
       "file": "src/data/atomic_write.py",
       "line": 228,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_record_failure"
     },
     {
       "file": "src/data/data_cache.py",
       "line": 236,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataCache.get"
     },
     {
       "file": "src/data/data_cache.py",
       "line": 246,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataCache.get"
     },
     {
       "file": "src/data/data_cache.py",
       "line": 345,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataCache.set"
     },
     {
       "file": "src/data/data_manager.py",
       "line": 335,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataManager._get_basic_data"
     },
     {
       "file": "src/data/data_manager.py",
       "line": 343,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataManager._get_basic_data"
     },
     {
       "file": "src/data/data_manager.py",
       "line": 393,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataManager.list_stock_ts_codes"
     },
     {
       "file": "src/data/data_manager.py",
       "line": 429,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataManager.get_stock_name"
     },
     {
       "file": "src/data/data_manager.py",
       "line": 470,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataManager.list_stock_records"
     },
     {
       "file": "src/data/data_source_health.py",
       "line": 291,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataSourceHealthChecker._monitor_loop"
     },
     {
       "file": "src/data/data_source_health.py",
       "line": 319,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataSourceHealthChecker._perform_health_checks"
     },
     {
       "file": "src/data/data_source_health.py",
       "line": 322,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataSourceHealthChecker._perform_health_checks"
     },
     {
       "file": "src/data/data_version.py",
       "line": 152,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_quotes_component"
     },
     {
       "file": "src/data/dataset_contracts.py",
       "line": 203,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_pid_alive"
     },
     {
       "file": "src/data/financials/collector.py",
       "line": 272,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancialsCollector._safe_call"
     },
     {
       "file": "src/data/financials/collector.py",
       "line": 401,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancialsCollector.collect_statements"
     },
     {
       "file": "src/data/financials/collector.py",
       "line": 437,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancialsCollector.collect_bj_balance"
     },
     {
       "file": "src/data/financials/collector.py",
       "line": 478,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancialsCollector.collect_bj_statements._one"
     },
     {
       "file": "src/data/financials/collector.py",
       "line": 662,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancialsCollector.collect_valuation._one"
     },
     {
       "file": "src/data/financials/store.py",
       "line": 546,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "merge_parts"
     },
     {
       "file": "src/data/local_store/fund_factors.py",
       "line": 144,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_call_with_retry"
     },
     {
       "file": "src/data/local_store/fund_factors.py",
       "line": 255,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_one_share_change"
     },
     {
       "file": "src/data/local_store/share_capital.py",
       "line": 725,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_one"
     },
     {
       "file": "src/data/local_store/share_capital.py",
       "line": 866,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_shares"
     },
     {
       "file": "src/data/local_store/store.py",
       "line": 85,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "factor_lru_capacity"
     },
     {
       "file": "src/data/local_store/turnover.py",
       "line": 453,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_worker_task"
     },
     {
       "file": "src/data/local_store/turnover.py",
       "line": 613,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_chunk"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 341,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_QfqDegradationCollector._write_detail"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 443,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "SourceResolutionMixin._try_source_with_timeout"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 547,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "SourceResolutionMixin._resolve_source_future"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 608,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "SourceResolutionMixin._abort_process_pool"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 616,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "SourceResolutionMixin._abort_process_pool"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 630,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "SourceResolutionMixin._abort_process_pool"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 810,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataFetcher.get_available_sources"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 1578,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataFetcher._get_data_from_database"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 2172,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataFetcher._fetch_from_source"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 2179,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataFetcher._fetch_from_source"
     },
     {
       "file": "src/data/managers/data_fetcher.py",
       "line": 2211,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataFetcher._consume_late_result"
     },
     {
       "file": "src/data/managers/data_updater.py",
       "line": 63,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataUpdater._try_sources"
     },
     {
       "file": "src/data/managers/source_worker.py",
       "line": 70,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "call_source"
     },
     {
       "file": "src/data/quality/__main__.py",
       "line": 443,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_limit_check"
     },
     {
       "file": "src/data/quality/__main__.py",
       "line": 457,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_limit_check"
     },
     {
       "file": "src/data/quality/anomaly_lists.py",
       "line": 296,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_merge_registered_spans"
     },
     {
       "file": "src/data/quality/anomaly_lists.py",
       "line": 475,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "refresh_anomaly_lists"
     },
     {
       "file": "src/data/quality/clean_set.py",
       "line": 211,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fund_etf_codes_from_parquet"
     },
     {
       "file": "src/data/quality/clean_set.py",
       "line": 265,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_fund_etf_codes"
     },
     {
       "file": "src/data/quality/clean_set.py",
       "line": 1309,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "EligibilityEngine._load_implied_suspension"
     },
     {
       "file": "src/data/quality/code_migration.py",
       "line": 310,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_entity_index"
     },
     {
       "file": "src/data/quality/cross_check.py",
       "line": 467,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_compare_one_source"
     },
     {
       "file": "src/data/quality/l0_health.py",
       "line": 277,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_a3"
     },
     {
       "file": "src/data/quality/l0_health.py",
       "line": 799,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_a12"
     },
     {
       "file": "src/data/quality/source_recovery.py",
       "line": 225,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_probe_code"
     },
     {
       "file": "src/data/quality/source_recovery.py",
       "line": 250,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_probe_code"
     },
     {
       "file": "src/data/quality/source_recovery.py",
       "line": 289,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "probe_stale_source"
     },
     {
       "file": "src/data/quality/source_recovery.py",
       "line": 437,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_rebuild"
     },
     {
       "file": "src/data/risk_flags.py",
       "line": 412,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_basic_from_snapshot"
     },
     {
       "file": "src/data/risk_flags.py",
       "line": 438,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_db_basic"
     },
     {
       "file": "src/data/services/data_service.py",
       "line": 98,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataService._init_builtin_datasources"
     },
     {
       "file": "src/data/services/finance_service.py",
       "line": 677,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_collect_financial"
     },
     {
       "file": "src/data/services/finance_service.py",
       "line": 703,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_collect_valuation"
     },
     {
       "file": "src/data/services/finance_service.py",
       "line": 729,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_collect_remote_news"
     },
     {
       "file": "src/data/services/finance_service.py",
       "line": 777,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_build_snapshot"
     },
     {
       "file": "src/data/services/index_service.py",
       "line": 55,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "IndexService._local_basic"
     },
     {
       "file": "src/data/services/indicator_service.py",
       "line": 48,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_breadth"
     },
     {
       "file": "src/data/services/local_store_daily_sync.py",
       "line": 115,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_refresh_anomaly_lists_step"
     },
     {
       "file": "src/data/services/local_store_daily_sync.py",
       "line": 165,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_flush"
     },
     {
       "file": "src/data/services/panel_inputs.py",
       "line": 108,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_st_status"
     },
     {
       "file": "src/data/services/panel_inputs.py",
       "line": 125,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_st_status"
     },
     {
       "file": "src/data/services/panel_inputs.py",
       "line": 153,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_local_dividends"
     },
     {
       "file": "src/data/services/panel_inputs.py",
       "line": 174,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_local_dividends"
     },
     {
       "file": "src/data/services/st_status_service.py",
       "line": 76,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StStatusService.session"
     },
     {
       "file": "src/data/services/st_status_service.py",
       "line": 132,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StStatusService._apply_current_st_rows"
     },
     {
       "file": "src/data/services/st_status_service.py",
       "line": 158,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StStatusService.refresh_current"
     },
     {
       "file": "src/data/services/st_status_service.py",
       "line": 225,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StStatusService.get_status_intervals"
     },
     {
       "file": "src/data/services/stock_daily_fill.py",
       "line": 188,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_flush_batch"
     },
     {
       "file": "src/data/services/sync_common.py",
       "line": 81,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_rollback_poisoned_session"
     },
     {
       "file": "src/data/services/sync_common.py",
       "line": 106,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_sync_each_with_recovery"
     },
     {
       "file": "src/data/services/sync_common.py",
       "line": 117,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_sync_each_with_recovery"
     },
     {
       "file": "src/data/services/sync_fund.py",
       "line": 224,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fill_fund_dates"
     },
     {
       "file": "src/data/services/sync_fund.py",
       "line": 437,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "sync_stock_fund_to_fund_basic"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 54,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_external_stock_basic"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 161,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_collect_board_industry_map"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 181,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_akshare_industry_map"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 241,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_flush_stock_batch"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 279,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_process_single_stock_batch"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 292,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_finalize_database_commit"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 689,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_backfill_list_date"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 898,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_build_repair_industry_map"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 921,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_industry_from_cninfo"
     },
     {
       "file": "src/data/services/sync_stock.py",
       "line": 1048,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "repair_stock_basic.run"
     },
     {
       "file": "src/data/services/tdx_online_source.py",
       "line": 154,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "TdxOnlineClient._ensure_ready"
     },
     {
       "file": "src/data/services/tdx_online_source.py",
       "line": 176,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "TdxOnlineClient.close"
     },
     {
       "file": "src/data/services/tdx_online_source.py",
       "line": 198,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "TdxOnlineClient._call"
     },
     {
       "file": "src/data/snapshot_manifest.py",
       "line": 49,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_date_span"
     },
     {
       "file": "src/data/sources/akshare/dividend.py",
       "line": 247,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AkShareDividendMixin.update_stock_dividend"
     },
     {
       "file": "src/data/sources/akshare/dividend.py",
       "line": 299,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AkShareDividendMixin._fetch_dividend_frame"
     },
     {
       "file": "src/data/sources/akshare/dividend.py",
       "line": 323,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AkShareDividendMixin._build_dividend_rows"
     },
     {
       "file": "src/data/sources/akshare/etf.py",
       "line": 44,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AkShareEtfMixin.update_etf_basic"
     },
     {
       "file": "src/data/sources/akshare/etf.py",
       "line": 108,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AkShareEtfMixin.update_etf_basic"
     },
     {
       "file": "src/data/sources/baostock/index.py",
       "line": 237,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockIndexMixin._sync_index_daily_one"
     },
     {
       "file": "src/data/sources/baostock/minute.py",
       "line": 196,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockMinuteMixin._download_minute_one"
     },
     {
       "file": "src/data/sources/baostock/session.py",
       "line": 48,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockSessionMixin._login_baostock"
     },
     {
       "file": "src/data/sources/baostock/session.py",
       "line": 65,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockSessionMixin._apply_baostock_read_timeout"
     },
     {
       "file": "src/data/sources/baostock/session.py",
       "line": 96,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockSessionMixin._ensure_baostock_login"
     },
     {
       "file": "src/data/sources/baostock/stock.py",
       "line": 203,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "BaostockStockMixin._sync_stock_daily_one"
     },
     {
       "file": "src/data/sources/base.py",
       "line": 56,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DataSourceBase.initialize"
     },
     {
       "file": "src/data/st_history.py",
       "line": 938,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_local_codes"
     },
     {
       "file": "src/data/st_price_infer.py",
       "line": 782,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_impl"
     },
     {
       "file": "src/data/tdx_handler.py",
       "line": 240,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "TdxHandler._scan_tdx_codes"
     },
     {
       "file": "src/database/db_manager.py",
       "line": 222,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DatabaseManager.get_session"
     },
     {
       "file": "src/database/db_manager.py",
       "line": 304,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DatabaseManager.cleanup"
     },
     {
       "file": "src/main.py",
       "line": 613,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_cleanup_system"
     },
     {
       "file": "src/main.py",
       "line": 636,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_cleanup_system"
     },
     {
       "file": "src/main.py",
       "line": 659,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_launch_gui"
     },
     {
       "file": "src/plugin/plugin_base.py",
       "line": 347,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "IndicatorPlugin.calculate_polars"
     },
     {
       "file": "src/plugin/plugin_base.py",
       "line": 359,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "IndicatorPlugin.calculate_polars"
     },
     {
       "file": "src/plugin/plugin_manager.py",
       "line": 815,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginManager.call_plugin_method"
     },
     {
       "file": "src/plugin/plugin_manager.py",
       "line": 820,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginManager.call_plugin_method"
     },
     {
       "file": "src/quant/analysis/analysis_cache.py",
       "line": 113,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "panel_end"
     },
     {
       "file": "src/quant/analysis/analysis_cache.py",
       "line": 127,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "panel_end"
     },
     {
       "file": "src/quant/factor_lib/data.py",
       "line": 135,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_trading_dates"
     },
     {
       "file": "src/quant/learning/data.py",
       "line": 119,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_panel"
     },
     {
       "file": "src/quant/strategy_lab/coverage.py",
       "line": 77,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "dividend_coverage"
     },
     {
       "file": "src/tech_analysis/analyzer/parallel_ops.py",
       "line": 38,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_breadth_for_frame"
     },
     {
       "file": "src/tech_analysis/analyzer/parallel_ops.py",
       "line": 330,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "ParallelIndicatorMixin._calculate_plugins_parallel"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 64,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._plugin_required_columns"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 86,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._build_shared_legacy_source"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 100,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._build_shared_legacy_source"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 114,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._build_shared_legacy_source"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 277,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._calculate_legacy_pandas"
     },
     {
       "file": "src/tech_analysis/analyzer/plugin_ops.py",
       "line": 350,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "PluginIndicatorMixin._run_plugin_calculations"
     },
     {
       "file": "src/tech_analysis/gpu_acceleration.py",
       "line": 62,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "detect_gpu"
     },
     {
       "file": "src/tech_analysis/gpu_acceleration.py",
       "line": 87,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "detect_opencl"
     },
     {
       "file": "src/tech_analysis/gpu_acceleration.py",
       "line": 149,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "GPUAccelerator._init_opencl"
     },
     {
       "file": "src/tech_analysis/indicator_cache.py",
       "line": 76,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "get_formula_version"
     },
     {
       "file": "src/tech_analysis/indicator_cache.py",
       "line": 116,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_hash_polars_data"
     },
     {
       "file": "src/tech_analysis/indicator_cache.py",
       "line": 147,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_canonical_param"
     },
     {
       "file": "src/tech_analysis/indicator_cache.py",
       "line": 158,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_canonical_param"
     },
     {
       "file": "src/tech_analysis/indicator_calculator.py",
       "line": 827,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_benchmark_frame"
     },
     {
       "file": "src/tech_analysis/indicators/market_breadth.py",
       "line": 83,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "get_market_breadth_from_db"
     },
     {
       "file": "src/tech_analysis/streaming_processor.py",
       "line": 122,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StreamingProcessor._calculate_initial"
     },
     {
       "file": "src/tech_analysis/streaming_processor.py",
       "line": 171,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StreamingProcessor._calculate_incremental"
     },
     {
       "file": "src/ui/chart_components/indicator_renderer.py",
       "line": 180,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_breadth_for_frame"
     },
     {
       "file": "src/ui/data_market_renderer.py",
       "line": 203,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MarketTableRenderer._format_color_item"
     },
     {
       "file": "src/ui/dialogs/factor_analysis_dialog.py",
       "line": 265,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FactorAnalysisDialog.run_analysis"
     },
     {
       "file": "src/ui/dialogs/factor_analysis_dialog.py",
       "line": 328,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FactorAnalysisDialog.export_report"
     },
     {
       "file": "src/ui/dialogs/stock_recommendation_dialog.py",
       "line": 347,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StockRecommendationDialog.export_report"
     },
     {
       "file": "src/ui/dialogs/strategy_backtest_dialog.py",
       "line": 372,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StrategyBacktestDialog.export_report"
     },
     {
       "file": "src/ui/dividend_marker.py",
       "line": 227,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "DividendMarkerItem.boundingRect"
     },
     {
       "file": "src/ui/finance/page.py",
       "line": 64,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_finance_task"
     },
     {
       "file": "src/ui/finance/page.py",
       "line": 376,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancePage.load_async"
     },
     {
       "file": "src/ui/finance/page.py",
       "line": 541,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FinancePage._render_snapshot"
     },
     {
       "file": "src/ui/fund_section.py",
       "line": 195,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FundSection._show_funds.on_task_completed"
     },
     {
       "file": "src/ui/fund_section.py",
       "line": 203,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "FundSection._show_funds.on_task_progress"
     },
     {
       "file": "src/ui/main_window_chart_interaction_mixin.py",
       "line": 290,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MainWindowChartInteractionMixin.show_info_box"
     },
     {
       "file": "src/ui/main_window_drawing_mixin.py",
       "line": 171,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MainWindowDrawingMixin._ensure_indicators"
     },
     {
       "file": "src/ui/main_window_event_mixin.py",
       "line": 128,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MainWindowEventMixin.closeEvent"
     },
     {
       "file": "src/ui/main_window_event_mixin.py",
       "line": 136,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MainWindowEventMixin.closeEvent"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 131,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_next_rebalance_note"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 146,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_next_rebalance_note"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 188,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_terminal_note"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 474,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_security_names"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 771,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_RunWorker.run"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 1228,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StrategyLabPage._add_plot"
     },
     {
       "file": "src/ui/strategy_lab/page.py",
       "line": 1439,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "StrategyLabPage._on_save"
     },
     {
       "file": "src/ui/task_manager.py",
       "line": 105,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "TaskRunner.run"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 60,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "<module>"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 422,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "say"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 429,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "read_json"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 436,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "rel"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 443,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "tail_lines"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 519,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AppState._run_job"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 603,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AppState.stop_all"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 607,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "AppState.stop_all"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 767,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "Handler._send"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 803,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "Handler.do_GET"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 814,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "Handler.do_POST"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 821,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "Handler.do_POST"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 861,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "shutdown"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 866,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "shutdown"
     },
     {
       "file": "src/ui/workbench/server.py",
       "line": 879,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_browser_channel"
     },
     {
       "file": "src/ui/workbench/tab.py",
       "line": 16,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "create_workbench_tab"
     },
     {
       "file": "src/usecases/run_backtest.py",
       "line": 96,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_register_builtin_sources"
     },
     {
       "file": "src/usecases/run_backtest.py",
       "line": 549,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_filter_stale_universe"
     },
     {
       "file": "src/usecases/screen_stocks.py",
       "line": 79,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_latest_trade_date"
     },
     {
       "file": "src/utils/config.py",
       "line": 346,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "ConfigManager._watch_config"
     },
     {
       "file": "src/utils/exception_handler.py",
       "line": 237,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "GlobalExceptionHandler._show_error_dialog"
     },
     {
       "file": "src/utils/exception_handler.py",
       "line": 313,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "GlobalExceptionHandler._trigger_alert"
     },
     {
       "file": "src/utils/exception_handler.py",
       "line": 536,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "handle_error_gracefully.decorator.wrapper"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 210,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._monitor_memory"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 297,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._take_memory_snapshot"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 356,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._analyze_memory_snapshot"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 402,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._trim_linecache_cache"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 460,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._take_emergency_measures"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 468,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._take_emergency_measures"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 491,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._take_relief_measures"
     },
     {
       "file": "src/utils/memory_manager.py",
       "line": 529,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryManager._log_memory_crisis"
     },
     {
       "file": "src/utils/memory_optimizer.py",
       "line": 215,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryOptimizer._date_cast_expr"
     },
     {
       "file": "src/utils/memory_optimizer.py",
       "line": 219,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryOptimizer._date_cast_expr"
     },
     {
       "file": "src/utils/memory_optimizer.py",
       "line": 224,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "MemoryOptimizer._date_cast_expr"
     },
     {
       "file": "tests/test_stress_windows.py",
       "line": 98,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_window_data_available"
     },
     {
       "file": "tests/test_stress_windows.py",
       "line": 106,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_window_data_available"
     },
     {
       "file": "tools/_oneshot/backfill_financials_history_sina.py",
       "line": 434,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect"
     },
     {
       "file": "tools/_oneshot/backfill_reference_history.py",
       "line": 97,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_industry"
     },
     {
       "file": "tools/_oneshot/backfill_reference_history.py",
       "line": 147,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_suspension"
     },
     {
       "file": "tools/_oneshot/fix_name_history_end_dates.py",
       "line": 173,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "list_unresolved"
     },
     {
       "file": "tools/alpha_authenticity_check.py",
       "line": 330,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_cache"
     },
     {
       "file": "tools/b_topn_picks.py",
       "line": 121,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_industry_names"
     },
     {
       "file": "tools/backfill_delisted_quotes.py",
       "line": 242,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run"
     },
     {
       "file": "tools/backfill_delisted_shards.py",
       "line": 216,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/backup_critical_assets.py",
       "line": 174,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_resolve_tdx_root"
     },
     {
       "file": "tools/backup_lock.py",
       "line": 55,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_pid_alive"
     },
     {
       "file": "tools/build_breadth_ma.py",
       "line": 205,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_read_chunk"
     },
     {
       "file": "tools/build_futures_continuous.py",
       "line": 329,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/build_multi_asset_etf_pool.py",
       "line": 665,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "apply_staging"
     },
     {
       "file": "tools/build_new_share.py",
       "line": 100,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_retry"
     },
     {
       "file": "tools/build_no_dividend_ledger.py",
       "line": 106,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_quote_window"
     },
     {
       "file": "tools/build_no_dividend_ledger.py",
-      "line": 149,
-      "rule": "BLE001"
+      "line": 155,
+      "rule": "BLE001",
+      "anchor": "probe_fund"
     },
     {
       "file": "tools/build_no_dividend_ledger.py",
-      "line": 158,
-      "rule": "BLE001"
+      "line": 164,
+      "rule": "BLE001",
+      "anchor": "probe_stock"
     },
     {
       "file": "tools/build_st_history_from_tushare.py",
       "line": 215,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_page"
     },
     {
       "file": "tools/build_st_history_from_tushare.py",
       "line": 231,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_page_covers"
     },
     {
       "file": "tools/build_state_vector.py",
       "line": 208,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_read_chunk"
     },
     {
       "file": "tools/build_stock_basic.py",
       "line": 762,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_load_db_basic"
     },
     {
       "file": "tools/build_sw_industry_index.py",
       "line": 93,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_get"
     },
     {
       "file": "tools/build_universe_layers.py",
       "line": 203,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_quote_panel"
     },
     {
       "file": "tools/check_dataset_admission.py",
       "line": 124,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_collect"
     },
     {
       "file": "tools/collect_index_valuation.py",
       "line": 97,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_retry"
     },
     {
       "file": "tools/collect_stock_dividend.py",
       "line": 177,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_period"
     },
     {
       "file": "tools/collect_stock_dividend.py",
       "line": 534,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "cninfo_table"
     },
     {
       "file": "tools/d7_history_check.py",
       "line": 468,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_checks"
     },
     {
       "file": "tools/daily_data_gate.py",
       "line": 163,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_version_audit"
     },
     {
       "file": "tools/daily_data_gate.py",
       "line": 184,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_backups"
     },
     {
       "file": "tools/daily_data_gate.py",
       "line": 197,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_backups"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1061,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_kill_process_tree"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1622,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_breadth"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1889,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_check_fund_limit_universe"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1941,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_source_recovery"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1966,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_dataset_admission"
     },
     {
       "file": "tools/daily_update.py",
       "line": 1989,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_step_data_snapshot"
     },
     {
       "file": "tools/daily_update.py",
       "line": 2009,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_version"
     },
     {
       "file": "tools/daily_update.py",
       "line": 2288,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_steps"
     },
     {
       "file": "tools/daily_update.py",
       "line": 2393,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_run_target_holdings"
     },
     {
       "file": "tools/daily_update.py",
       "line": 2630,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_step_factor_cover"
     },
     {
       "file": "tools/daily_update.py",
       "line": 3137,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_record_sidecar_refresh"
     },
     {
       "file": "tools/daily_update.py",
       "line": 3728,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_cn_bond_since"
     },
     {
       "file": "tools/daily_update.py",
       "line": 4100,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_pid_alive"
     },
     {
       "file": "tools/daily_update.py",
       "line": 4304,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_target_hint"
     },
     {
       "file": "tools/dataset_health_check.py",
-      "line": 289,
-      "rule": "BLE001"
+      "line": 290,
+      "rule": "BLE001",
+      "anchor": "check_dataset"
     },
     {
       "file": "tools/dataset_health_check.py",
-      "line": 295,
-      "rule": "BLE001"
+      "line": 296,
+      "rule": "BLE001",
+      "anchor": "check_dataset"
     },
     {
       "file": "tools/dividend_official_probe.py",
       "line": 69,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_weights"
     },
     {
       "file": "tools/dividend_official_probe.py",
       "line": 98,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_daily"
     },
     {
       "file": "tools/external_rule_monitor.py",
       "line": 683,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_probe"
     },
     {
       "file": "tools/fetch_cn_bond_data.py",
       "line": 138,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_yield_curve"
     },
     {
       "file": "tools/fetch_etf_fee.py",
       "line": 78,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_get"
     },
     {
       "file": "tools/fetch_etf_fee.py",
       "line": 232,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_read_csv"
     },
     {
       "file": "tools/fetch_etf_fee.py",
       "line": 274,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "stage_current"
     },
     {
       "file": "tools/fetch_etf_fee.py",
       "line": 340,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "stage_history"
     },
     {
       "file": "tools/fetch_etf_fee.py",
       "line": 350,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "stage_history"
     },
     {
       "file": "tools/fetch_futures_daily.py",
       "line": 125,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_file_max_date"
     },
     {
       "file": "tools/fetch_futures_daily.py",
       "line": 144,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_covered_through"
     },
     {
       "file": "tools/fetch_futures_daily.py",
       "line": 224,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_incremental"
     },
     {
       "file": "tools/fetch_futures_daily.py",
       "line": 258,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_incremental"
     },
     {
       "file": "tools/fetch_futures_daily.py",
       "line": 302,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_contracts"
     },
     {
       "file": "tools/fetch_margin_detail.py",
       "line": 143,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_retry"
     },
     {
       "file": "tools/fetch_margin_detail.py",
       "line": 344,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/fetch_stock_shares.py",
       "line": 102,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_universe"
     },
     {
       "file": "tools/fetch_stock_shares.py",
       "line": 174,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "check_samples"
     },
     {
       "file": "tools/fetch_stock_shares.py",
       "line": 182,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "check_samples"
     },
     {
       "file": "tools/fill_free_float_shares.py",
       "line": 184,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch"
     },
     {
       "file": "tools/fill_internal_gaps.py",
       "line": 469,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fill"
     },
     {
       "file": "tools/finalize_commit.py",
       "line": 771,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "record_task_model"
     },
     {
       "file": "tools/freshness_parity.py",
       "line": 76,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/l3_pipeline.py",
       "line": 780,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_batch"
     },
     {
       "file": "tools/l3_scale_bench.py",
       "line": 108,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_coverage"
     },
     {
       "file": "tools/l3_scale_bench.py",
       "line": 130,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_verified"
     },
     {
       "file": "tools/lineage/build_inventory.py",
       "line": 58,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "<module>"
     },
     {
       "file": "tools/lineage/build_inventory.py",
       "line": 122,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "<module>"
     },
     {
       "file": "tools/lineage/scan_code.py",
       "line": 134,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_CallVisitor._arg_repr"
     },
     {
       "file": "tools/lineage/scan_producers.py",
       "line": 61,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "manifest_registry"
     },
     {
       "file": "tools/macd_combo_event_study.py",
       "line": 225,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/maintenance_entry.py",
       "line": 79,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_last_trading_day"
     },
     {
       "file": "tools/maintenance_entry.py",
       "line": 141,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_pid_alive"
     },
     {
       "file": "tools/maintenance_entry.py",
       "line": 160,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_market_status"
     },
     {
       "file": "tools/manifest_tool.py",
       "line": 342,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_parquet_meta"
     },
     {
       "file": "tools/manifest_tool.py",
       "line": 348,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_parquet_meta"
     },
     {
       "file": "tools/manifest_tool.py",
       "line": 353,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_parquet_meta"
     },
     {
       "file": "tools/manifest_tool.py",
       "line": 381,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "column_min_max"
     },
     {
       "file": "tools/margin_daily.py",
       "line": 215,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_sse"
     },
     {
       "file": "tools/margin_daily.py",
       "line": 245,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_sz_macro"
     },
     {
       "file": "tools/margin_daily.py",
       "line": 294,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_sz_gaps"
     },
     {
       "file": "tools/ops_daily_chain.py",
       "line": 110,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_market_status"
     },
     {
       "file": "tools/ops_daily_chain.py",
       "line": 185,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_latest_trading_day"
     },
     {
       "file": "tools/patrol_local.py",
       "line": 401,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run"
     },
     {
       "file": "tools/probe_fund_dividend.py",
       "line": 33,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "probe_once"
     },
     {
       "file": "tools/probe_fund_dividend.py",
       "line": 45,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_done"
     },
     {
       "file": "tools/probe_stock_dividend.py",
       "line": 87,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_em"
     },
     {
       "file": "tools/probe_stock_dividend.py",
       "line": 115,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_cninfo"
     },
     {
       "file": "tools/probe_stock_dividend.py",
       "line": 193,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "load_done"
     },
     {
       "file": "tools/probe_stock_dividend.py",
       "line": 289,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/pull_index_weight.py",
       "line": 117,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "fetch_one"
     },
     {
       "file": "tools/rebuild_index_constituents.py",
       "line": 522,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "parse_announcement_files"
     },
     {
       "file": "tools/refresh_dividend_daily.py",
       "line": 212,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_fetch_stock_period"
     },
     {
       "file": "tools/refresh_dividend_daily.py",
       "line": 410,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/refresh_dividend_daily.py",
       "line": 422,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/research/build_new_factors.py",
       "line": 151,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "build_turnover"
     },
     {
       "file": "tools/research/eval_factor_candidates.py",
       "line": 246,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "stage_price"
     },
     {
       "file": "tools/research/prepare_monthly_samples.py",
       "line": 170,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/run_backtest_spec.py",
       "line": 113,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/run_backtest_spec.py",
       "line": 164,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/signal_sweep.py",
       "line": 249,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "process"
     },
     {
       "file": "tools/signal_sweep.py",
       "line": 526,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "pval_t"
     },
     {
       "file": "tools/signal_sweep.py",
       "line": 635,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_fixed"
     },
     {
       "file": "tools/source_drift_probe.py",
       "line": 316,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "is_last_trading_day_of_month"
     },
     {
       "file": "tools/source_drift_probe.py",
       "line": 370,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run_probe"
     },
     {
       "file": "tools/task_ledger.py",
       "line": 588,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "cmd_hook"
     },
     {
       "file": "tools/tdx_eod_download.py",
       "line": 827,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run"
     },
     {
       "file": "tools/tdx_eod_download.py",
       "line": 830,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "run"
     },
     {
       "file": "tools/three_min_flow_backtest.py",
       "line": 205,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "add_flow_indicators"
     },
     {
       "file": "tools/treasury_yield.py",
       "line": 211,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_chinabond"
     },
     {
       "file": "tools/treasury_yield.py",
       "line": 240,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "collect_eastmoney"
     },
     {
       "file": "tools/update_calibrate_stock_dividend.py",
       "line": 279,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_backfill_rights_issue_from_ak_pg"
     },
     {
       "file": "tools/verify_futures_official.py",
       "line": 84,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "main"
     },
     {
       "file": "tools/verify_rights_issue.py",
       "line": 322,
-      "rule": "BLE001"
+      "rule": "BLE001",
+      "anchor": "_verify_code"
     }
   ]
 }

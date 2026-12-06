@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -390,6 +391,27 @@ def render_markdown(results: list[dict[str, Any]], today: date,
     return '\n'.join(lines) + '\n'
 
 
+def _print_baseline_reclaim() -> None:
+    """把 ruff / mypy 基线的可回收检测接到体检告警（只提示，不改退出码）。"""
+    for label, script in (('ruff', 'ruff_blind_except_check.py'),
+                          ('mypy', 'mypy_ratchet.py')):
+        cmd = [sys.executable, str(ROOT / 'tools' / script), '--reclaim']
+        try:
+            proc = subprocess.run(
+                cmd, cwd=str(ROOT), capture_output=True, text=True,
+                encoding='utf-8', errors='replace')
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f'[体检] 基线可回收检测（{label}）跳过：{exc}')
+            continue
+        lines = [line for line in (proc.stdout or '').splitlines() if line.strip()]
+        for line in lines:
+            print(f'[体检] {line}')
+        if not lines and proc.returncode != 0:
+            tail = (proc.stderr or '').strip().splitlines()[-1:]
+            print(f'[体检] 基线可回收检测（{label}）未跑通：'
+                  f'{tail[0][:200] if tail else "无输出"}')
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python tools/dataset_health_check.py',
@@ -483,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
         print('[体检] 基金伪数据台账告警：' + '；'.join(pseudo_issues))
     else:
         print('[体检] 基金伪数据台账一致：段数/行数合计/每基金段数上限均通过')
+    _print_baseline_reclaim()
     return 1 if errors or unregistered or pseudo_issues else 0
 
 

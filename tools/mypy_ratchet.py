@@ -32,6 +32,17 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.ruff_blind_except_check import (  # noqa: E402
+    apply_temporary,
+    classify_entries,
+    enrich_violations,
+    reclaim_summary,
+    render_reclaim,
+)
+
 DEFAULT_BASELINE = REPO_ROOT / 'config' / 'mypy_baseline.json'
 
 
@@ -121,7 +132,21 @@ def _load_baseline(path: Path) -> dict[str, Any]:
     return payload
 
 
-def _write_baseline(path: Path, snapshot: dict[str, Any]) -> None:
+def _violations(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 mypy 错误条目折叠成带位置锚点的基线记录。"""
+    rows = [
+        {
+            'file': _normalize(str(entry.get('file') or '')),
+            'line': int(entry.get('line') or 0),
+            'rule': str(entry.get('code') or ''),
+        }
+        for entry in errors
+    ]
+    return enrich_violations(rows, REPO_ROOT)
+
+
+def _write_baseline(path: Path, snapshot: dict[str, Any],
+                    violations: list[dict[str, Any]]) -> None:
     payload = {
         'measured_at': date.today().isoformat(),
         'measured_by': 'python tools/mypy_ratchet.py --write-baseline',
@@ -133,6 +158,8 @@ def _write_baseline(path: Path, snapshot: dict[str, Any]) -> None:
         'file_count': snapshot['file_count'],
         'by_module': snapshot['by_module'],
         'by_file': snapshot['by_file'],
+        'violations': sorted(
+            violations, key=lambda item: (item['file'], item['line'], item['rule'])),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -168,6 +195,37 @@ def _check(snapshot: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     return failures
 
 
+def _temporary_specs(baseline: dict[str, Any]) -> list[dict[str, Any]]:
+    """从 ``temporary_*`` 段构建临时条规范（按文件批量标记）。"""
+    specs: list[dict[str, Any]] = []
+    for key, section in baseline.items():
+        if not key.startswith('temporary_') or not isinstance(section, dict):
+            continue
+        deadline = section.get('deadline')
+        if not deadline:
+            continue
+        specs.append({
+            'deadline': str(deadline),
+            'files': [str(name) for name in section.get('files') or []],
+            'reason': str(section.get('note') or ''),
+        })
+    return specs
+
+
+def reclaim_entries(baseline_path: str | None = None) -> list[dict[str, Any]]:
+    """实测 mypy 并返回可回收 / 失配 / 临时超期条目（与 ruff 共用同一套检测）。"""
+    path = Path(baseline_path or DEFAULT_BASELINE)
+    baseline = _load_baseline(path)
+    errors, stderr, exit_code = _run_mypy()
+    if exit_code not in (0, 1):
+        raise SystemExit(f'[mypy-ratchet] mypy 执行失败（exit={exit_code}）：'
+                         f'{stderr.strip()[-2000:] or "无输出"}')
+    entries = classify_entries(
+        list(baseline.get('violations') or []), _violations(errors), REPO_ROOT)
+    apply_temporary(entries, _temporary_specs(baseline))
+    return entries
+
+
 def _print_report(snapshot: dict[str, Any]) -> None:
     print(f"mypy 错误总数：{snapshot['total_errors']}（{snapshot['file_count']} 个文件）")
     print('按模块：')
@@ -182,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='mypy 错误数棘轮（A2）')
     parser.add_argument('--baseline', default=str(DEFAULT_BASELINE),
                         help='基线文件路径（默认 config/mypy_baseline.json）')
+    parser.add_argument('--reclaim', action='store_true',
+                        help='可回收检测：报可回收 / 失配 / 临时超期（advisory，不阻断）')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check', action='store_true', help='校验错误数不增长（CI 默认）')
     group.add_argument('--write-baseline', action='store_true', help='重新测量并覆写基线')
@@ -198,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     snapshot = _snapshot(errors)
 
     if args.write_baseline:
-        _write_baseline(baseline_path, snapshot)
+        _write_baseline(baseline_path, snapshot, _violations(errors))
         print(f"[mypy-ratchet] 已写入基线：{baseline_path} "
               f"(total={snapshot['total_errors']}, files={snapshot['file_count']})")
         return 0
@@ -211,6 +271,13 @@ def main(argv: list[str] | None = None) -> int:
     failures = _check(snapshot, baseline)
     print(f"[mypy-ratchet] errors={snapshot['total_errors']}/"
           f"{baseline['total_errors']} files={snapshot['file_count']}")
+    if args.reclaim:
+        entries = classify_entries(
+            list(baseline.get('violations') or []), _violations(errors), REPO_ROOT)
+        apply_temporary(entries, _temporary_specs(baseline))
+        print(reclaim_summary('mypy', entries, date.today()))
+        for line in render_reclaim('mypy', entries, date.today()):
+            print(line)
     if failures:
         for failure in failures:
             print(f'[mypy-ratchet] FAIL {failure}', file=sys.stderr)
