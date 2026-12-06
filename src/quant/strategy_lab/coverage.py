@@ -37,12 +37,8 @@ DIVIDEND_EXEMPT_CODES: Dict[str, str] = {'518880.SH': '黄金 ETF 无分红'}
 def _dividend_codes(path: Path, codes: List[str]) -> Set[str]:
     if not path.exists():
         return set()
-    try:
-        frame = (pl.scan_parquet(str(path)).select('ts_code')
-                 .filter(pl.col('ts_code').is_in(codes)).collect())
-    except Exception as exc:  # noqa: BLE001
-        logger.warning('分红记录表读取失败，按无记录处理：{}（{}）', path, exc)
-        return set()
+    frame = (pl.scan_parquet(str(path)).select('ts_code')
+             .filter(pl.col('ts_code').is_in(codes)).collect())
     return set(frame['ts_code'].unique().to_list())
 
 
@@ -50,17 +46,13 @@ def _step_codes(path: Path, codes: List[str]) -> Set[str]:
     """复权因子发生阶跃的代码：``hfq_factor`` 去重值 > 1 档。"""
     if not path.exists():
         return set()
-    try:
-        frame = (pl.scan_parquet(str(path))
-                 .select(['ts_code', 'hfq_factor'])
-                 .filter(pl.col('ts_code').is_in(codes))
-                 .group_by('ts_code')
-                 .agg(pl.col('hfq_factor').drop_nulls().n_unique().alias('steps'))
-                 .filter(pl.col('steps') > 1)
-                 .collect())
-    except Exception as exc:  # noqa: BLE001
-        logger.warning('复权因子表读取失败，按无阶跃处理：{}（{}）', path, exc)
-        return set()
+    frame = (pl.scan_parquet(str(path))
+             .select(['ts_code', 'hfq_factor'])
+             .filter(pl.col('ts_code').is_in(codes))
+             .group_by('ts_code')
+             .agg(pl.col('hfq_factor').drop_nulls().n_unique().alias('steps'))
+             .filter(pl.col('steps') > 1)
+             .collect())
     return set(frame['ts_code'].to_list())
 
 
@@ -79,8 +71,13 @@ def dividend_coverage(codes: Iterable[str],
 
     div_path = factor_dir / FUND_DIVIDEND_FILENAME
     factor_path = factor_dir / FUND_FACTOR_FILENAME
-    covered = (_dividend_codes(div_path, etfs)
-               | _step_codes(factor_path, etfs))
+    try:
+        covered = (_dividend_codes(div_path, etfs)
+                   | _step_codes(factor_path, etfs))
+    except Exception as exc:  # noqa: BLE001 - 读表失败必须显式回传，不能伪装成「无记录」
+        logger.error('分红/复权表读取失败：{}（{}）', type(exc).__name__, exc)
+        return {'ok': False, 'checked': len(etfs), 'issues': [],
+                'message': f'分红/复权表读取失败：{type(exc).__name__}: {exc}'}
     issues: List[Dict[str, str]] = []
     for code in etfs:
         if code in covered or code in DIVIDEND_EXEMPT_CODES:

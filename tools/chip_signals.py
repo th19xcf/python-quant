@@ -183,8 +183,9 @@ def compute_chip_series(low: np.ndarray, high: np.ndarray, close: np.ndarray,
 def load_stock(path: str) -> tuple[str, pd.DataFrame] | None:
     try:
         raw = pl.read_parquet(path)
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001 - 行情读不出必须显式失败，不能静默缩池
+        print(f"[error] 行情文件无法读取 {path}: {type(exc).__name__}: {exc}", flush=True)
+        raise RuntimeError(f'行情文件无法读取: {path}') from exc
     if raw.height < 120:
         return None
     d = raw.select(

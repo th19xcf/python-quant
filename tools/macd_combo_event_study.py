@@ -97,10 +97,8 @@ def ema(s: pd.Series, span: int) -> pd.Series:
 
 def process_stock(path: str):
     """单票：返回候选信号表 + 基准收益累加器。"""
-    try:
-        raw = pl.read_parquet(path)
-    except Exception:
-        return None, None
+    # 读取失败交由主循环计数并告警，避免静默缩小股票池
+    raw = pl.read_parquet(path)
     if raw.height < 150:
         return None, None
     d = raw.select(

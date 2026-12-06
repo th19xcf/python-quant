@@ -115,8 +115,9 @@ def limit_pct_arr(code, dser: pd.Series, st: np.ndarray) -> np.ndarray:
 def _load(path):
     try:
         raw = pl.read_parquet(path)
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001 - 行情读不出必须显式失败，不能静默缩池
+        print(f"[error] 行情文件无法读取 {path}: {type(exc).__name__}: {exc}", flush=True)
+        raise RuntimeError(f'行情文件无法读取: {path}') from exc
     need = ["date", "ts_code", "open", "high", "low", "close", "pre_close",
             "volume", "amount", "hfq_factor"]
     if raw.height < 120 or any(c not in raw.columns for c in need):
@@ -223,8 +224,9 @@ def _init_worker(m1, m2, m3):
 def market_part(path):
     try:
         d = pl.read_parquet(path, columns=["date", "pre_close", "close", "amount"]).to_pandas()
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001 - 基准行情读不出必须显式失败，不能静默缩池
+        print(f"[error] 基准行情无法读取 {path}: {type(exc).__name__}: {exc}", flush=True)
+        raise RuntimeError(f'基准行情无法读取: {path}') from exc
     if len(d) < 20:
         return None
     d = d.sort_values("date")

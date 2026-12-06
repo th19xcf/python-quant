@@ -138,8 +138,9 @@ def load_extra(codes: list, ref: dict) -> dict:
     for code in codes:
         try:
             ds, c = read(code, mode)
-        except Exception:
-            continue
+        except Exception as exc:  # noqa: BLE001 - 行情读不出必须显式失败，不能静默缩小对账范围
+            print(f'[error] 行情文件无法读取 {code}: {type(exc).__name__}: {exc}', flush=True)
+            raise RuntimeError(f'行情文件无法读取: {code}') from exc
         if ds.size:
             out[code] = (ds, c)
     return out

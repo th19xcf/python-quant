@@ -181,8 +181,9 @@ def load_quotes(codes: list[str], paths: dict[str, Path],
             df = pl.read_parquet(p, columns=[
                 'date', 'open', 'high', 'low', 'close', 'pre_close', 'volume',
                 'hfq_factor'])
-        except Exception:  # noqa: BLE001
-            continue
+        except Exception as exc:  # noqa: BLE001 - 行情读不出必须显式失败，不能静默缩池
+            log(f'行情文件无法读取：{p}（{type(exc).__name__}: {exc}）')
+            raise RuntimeError(f'行情文件无法读取: {p}') from exc
         df = df.filter(pl.col('date') >= since).sort('date')
         if df.height >= 30:
             frames[code] = df
