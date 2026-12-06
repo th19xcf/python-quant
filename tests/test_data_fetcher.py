@@ -1,8 +1,8 @@
 """
 对 data_fetcher 的优化逻辑做最小烟测：
 1. 本地源优先（5s 内拿到就返回）
-2. 远程源并行（命中即取消其他）
-3. 远程源全部超时能及时返回
+2. 远程源按优先级串行 failover（命中即停止，失败/返空落到下一个）
+3. 远程源全部失败能及时返回并抛结构化异常
 """
 import sys
 from pathlib import Path
@@ -111,73 +111,172 @@ def test_local_priority_returns_immediately():
     logger.info(f"  [PASS] test_local_priority_returns_immediately  耗时={elapsed:.2f}s, 远程被调用={remote_called['n']}次")
 
 
-def test_remote_parallel_returns_first_success():
-    """两个远程源同时跑，第一个成功的应被采用，第二个被取消"""
+def test_remote_sequential_stops_on_first_success():
+    """远程源按优先级串行：高优先级成功即停止，低优先级源不被请求"""
     fetcher = make_fetcher()
 
     df = pl.DataFrame({"a": [1, 2, 3]})
 
-    fast = MagicMock()
-    fast.name = "FastRemote"
-    fast.is_local = False
-    def fast_get(**kwargs):
-        time.sleep(0.5)
+    first = MagicMock()
+    first.name = "FirstRemote"
+    first.is_local = False
+    first_called = {"n": 0}
+    def first_get(**kwargs):
+        first_called["n"] += 1
+        time.sleep(0.2)
         return df
-    fast.get_index_data = fast_get
+    first.get_index_data = first_get
 
-    slow = MagicMock()
-    slow.name = "SlowRemote"
-    slow.is_local = False
-    slow_called = {"n": 0}
-    def slow_get(**kwargs):
-        slow_called["n"] += 1
-        time.sleep(5)
+    second = MagicMock()
+    second.name = "SecondRemote"
+    second.is_local = False
+    second_called = {"n": 0}
+    def second_get(**kwargs):
+        second_called["n"] += 1
         return df
-    slow.get_index_data = slow_get
+    second.get_index_data = second_get
 
-    fetcher.register_source(fast)
-    fetcher.register_source(slow)
+    fetcher.register_source(first)
+    fetcher.register_source(second)
 
     t0 = time.time()
     out = fetcher._get_data_from_sources("index", "000001.SH", "20240101", "20241231", "1d")
     elapsed = time.time() - t0
 
     assert out is not None and not out.is_empty()
-    assert elapsed < 3, f"应该约 0.5s 返回，实际={elapsed:.2f}s"
-    # 慢源可能在取消前已 submit，但返回的 future 不应被使用
-    logger.info(f"  [PASS] test_remote_parallel_returns_first_success  耗时={elapsed:.2f}s, 慢源被调用={slow_called['n']}次(取消前可能已起)")
+    assert first_called["n"] == 1, "高优先级源应被调用一次"
+    assert second_called["n"] == 0, "高优先级成功后不得再请求后续源"
+    assert elapsed < 3, f"串行命中应快速返回，实际={elapsed:.2f}s"
+    logger.info(f"  [PASS] test_remote_sequential_stops_on_first_success  耗时={elapsed:.2f}s")
 
 
-def test_remote_all_fail_returns_quickly():
-    """所有远程源都超时，10s 内必须返回（不是每个 future 30s），并抛结构化异常"""
+def test_remote_sequential_failover_on_error_and_empty():
+    """高优先级报错/返回空时依次落到下一个源，最终命中第三源"""
+    fetcher = make_fetcher()
+
+    def boom(**kwargs):
+        raise RuntimeError("source down")
+
+    empty = MagicMock()
+    empty.name = "EmptyRemote"
+    empty.is_local = False
+    empty.get_index_data = lambda **k: pl.DataFrame()
+
+    ok = MagicMock()
+    ok.name = "OkRemote"
+    ok.is_local = False
+    ok.get_index_data = lambda **k: pl.DataFrame({"a": [7]})
+
+    high = MagicMock()
+    high.name = "BoomRemote"
+    high.is_local = False
+    high.get_index_data = boom
+
+    attempts = data_fetcher_module._SourceAttempts()
+    out = fetcher._try_remote_sources_sequential(
+        [high, empty, ok], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
+        per_source_timeout=1, attempts=attempts,
+    )
+
+    assert out["a"].to_list() == [7]
+    assert attempts.tried == ["BoomRemote", "EmptyRemote", "OkRemote"]
+    assert "BoomRemote" in attempts.reasons and "source down" in attempts.reasons["BoomRemote"]
+    logger.info("  [PASS] test_remote_sequential_failover_on_error_and_empty")
+
+
+def test_remote_timeout_falls_through_to_next_source():
+    """高优先级源超时后串行落到下一个源，且超时原因可追溯"""
+    fetcher = make_fetcher()
+
+    hang = MagicMock()
+    hang.name = "HangRemote"
+    hang.is_local = False
+    hang.get_index_data = lambda **k: (time.sleep(2) or pl.DataFrame())
+
+    ok = MagicMock()
+    ok.name = "AfterHang"
+    ok.is_local = False
+    ok.get_index_data = lambda **k: pl.DataFrame({"a": [1]})
+
+    attempts = data_fetcher_module._SourceAttempts()
+    t0 = time.time()
+    out = fetcher._try_remote_sources_sequential(
+        [hang, ok], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
+        per_source_timeout=0.2, attempts=attempts,
+    )
+    elapsed = time.time() - t0
+
+    assert not out.is_empty(), "超时后应落到下一个源"
+    assert elapsed < 3, f"串行超时不应等待挂死源，实际={elapsed:.2f}s"
+    assert attempts.tried == ["HangRemote", "AfterHang"]
+    assert "timeout" in attempts.reasons.get("HangRemote", "")
+    logger.info(f"  [PASS] test_remote_timeout_falls_through_to_next_source  耗时={elapsed:.2f}s")
+
+
+def test_remote_hit_source_reproducible_under_fixed_priority(monkeypatch):
+    """固定优先级下同一请求命中源稳定，不随调用次数漂移"""
+    fetcher = make_fetcher()
+    priorities = {"StableFirst": 0.1, "StableSecond": 0.2}
+    monkeypatch.setattr(fetcher, '_get_source_priority', lambda name: priorities[name])
+
+    hits = {"StableFirst": 0, "StableSecond": 0}
+
+    first = MagicMock()
+    first.name = "StableFirst"
+    first.is_local = False
+    def first_get(**kwargs):
+        hits["StableFirst"] += 1
+        return pl.DataFrame({"src": ["first"]})
+    first.get_index_data = first_get
+
+    second = MagicMock()
+    second.name = "StableSecond"
+    second.is_local = False
+    def second_get(**kwargs):
+        hits["StableSecond"] += 1
+        return pl.DataFrame({"src": ["second"]})
+    second.get_index_data = second_get
+
+    for _ in range(3):
+        out = fetcher._try_remote_sources_sequential(
+            [second, first], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
+            per_source_timeout=1,
+        )
+        assert out["src"].to_list() == ["first"]
+
+    assert hits["StableFirst"] == 3 and hits["StableSecond"] == 0
+    logger.info("  [PASS] test_remote_hit_source_reproducible_under_fixed_priority")
+
+
+def test_remote_all_fail_raises_not_silent_empty():
+    """所有远程源都报错时必须抛结构化异常，不得静默返回空表"""
     from src.utils.exceptions import DataSourceException
 
     fetcher = make_fetcher()
 
-    def hang(**kwargs):
-        time.sleep(60)
-        return pl.DataFrame()
+    def boom(**kwargs):
+        raise RuntimeError("boom")
 
-    src1 = MagicMock(name="H1"); src1.name = "H1"; src1.is_local = False
-    src1.get_index_data = hang
-    src2 = MagicMock(name="H2"); src2.name = "H2"; src2.is_local = False
-    src2.get_index_data = hang
+    src1 = MagicMock(name="F1"); src1.name = "F1"; src1.is_local = False
+    src1.get_index_data = boom
+    src2 = MagicMock(name="F2"); src2.name = "F2"; src2.is_local = False
+    src2.get_index_data = boom
 
     fetcher.register_source(src1)
     fetcher.register_source(src2)
 
     t0 = time.time()
-    # 全部源故障不能静默返回空表：必须抛结构化异常，调用方能区分"源挂了"与"没数据"
     with pytest.raises(DataSourceException) as exc_info:
         fetcher._get_data_from_sources("index", "000001.SH", "20240101", "20241231", "1d")
     elapsed = time.time() - t0
 
     details = exc_info.value.details
     assert details['attempted'] == 2
-    assert set(details['failed_sources']) == {"H1", "H2"}
-    # as_completed timeout = per_source_timeout + 5 = 15s；最坏情况下 2 个源并行 = ~15s
-    assert elapsed < 20, f"全部超时应在 20s 内返回，实际={elapsed:.2f}s"
-    logger.info(f"  [PASS] test_remote_all_fail_returns_quickly  耗时={elapsed:.2f}s")
+    assert set(details['failed_sources']) == {"F1", "F2"}
+    assert details['tried_sources'] == ["F1", "F2"]
+    assert "boom" in details['failure_reasons']['F1']
+    assert elapsed < 5, f"即时失败应立即返回，实际={elapsed:.2f}s"
+    logger.info(f"  [PASS] test_remote_all_fail_raises_not_silent_empty  耗时={elapsed:.2f}s")
 
 
 def test_sources_return_empty_is_not_treated_as_failure():
@@ -403,7 +502,7 @@ def test_subprocess_isolation_returns_data():
     fetcher.register_source(src)
     keys = _enable_isolation(SubprocessOkSource)
     try:
-        out = fetcher._try_remote_sources_parallel(
+        out = fetcher._try_remote_sources_sequential(
             [src], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
             per_source_timeout=5,
         )
@@ -424,7 +523,7 @@ def test_subprocess_config_injected_by_initializer():
     fetcher.register_source(src)
     keys = _enable_isolation(SubprocessConfigProbe)
     try:
-        out = fetcher._try_remote_sources_parallel(
+        out = fetcher._try_remote_sources_sequential(
             [src], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
             per_source_timeout=5,
         )
@@ -446,7 +545,7 @@ def test_subprocess_isolation_timeout_terminates_workers():
     before_pids = {p.pid for p in psutil.Process().children(recursive=True)}
     try:
         t0 = time.time()
-        out = fetcher._try_remote_sources_parallel(
+        out = fetcher._try_remote_sources_sequential(
             [src], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",
             per_source_timeout=2,
         )
@@ -516,7 +615,7 @@ def test_unregistered_source_does_not_raise_keyerror(monkeypatch):
     monkeypatch.setattr(fetcher, '_remote_sources_allowed', lambda: True)
     monkeypatch.setattr(fetcher, '_local_day_file_path', lambda code: None)
     monkeypatch.setattr(fetcher, '_get_candidate_sources', lambda data_type: [unregistered])
-    monkeypatch.setattr(fetcher, '_try_remote_sources_parallel', lambda *a, **k: pl.DataFrame())
+    monkeypatch.setattr(fetcher, '_try_remote_sources_sequential', lambda *a, **k: pl.DataFrame())
 
     out = fetcher._get_data_from_sources("stock", "000001.SZ", "20240101", "20241231", "1d")
     assert out.is_empty()
@@ -729,8 +828,8 @@ def test_qfq_ledger_status_overrides_statistics(monkeypatch):
 if __name__ == "__main__":
     logger.info("== data_fetcher 优化烟测 ==")
     test_local_priority_returns_immediately()
-    test_remote_parallel_returns_first_success()
-    test_remote_all_fail_returns_quickly()
+    test_remote_sequential_stops_on_first_success()
+    test_remote_all_fail_raises_not_silent_empty()
     test_sources_return_empty_is_not_treated_as_failure()
     test_unsupported_source_skipped()
     test_executor_is_single_instance_under_concurrency()
@@ -742,15 +841,15 @@ if __name__ == "__main__":
 
 
 def test_source_resolution_methods_live_in_mixin() -> None:
-    """B-11：源解析/并行/进程隔离段拆到 mixin，方法归属与可导入性不变。"""
+    """B-11：源解析/串行 failover/进程隔离段拆到 mixin，方法归属与可导入性不变。"""
     from src.data.managers.data_fetcher import (
         DataFetcher,
         SourceResolutionMixin,
         _SourceAttempts,
     )
 
-    for name in ('_try_source_with_timeout', '_try_remote_sources_parallel',
-                 '_settle_timeout_futures', '_resolve_source_future',
+    for name in ('_try_source_with_timeout', '_try_remote_sources_sequential',
+                 '_resolve_source_future',
                  '_process_isolation_enabled', '_can_isolate',
                  '_get_process_executor', '_abort_process_pool',
                  '_submit_source_call', '_record_isolated_result'):

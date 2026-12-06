@@ -55,11 +55,19 @@ class _SourceAttempts:
 
     attempted: int = 0
     failed: List[str] = field(default_factory=list)
+    # 尝试过的源序列（含成功源），用于事后追溯本次命中的是哪个源
+    tried: List[str] = field(default_factory=list)
+    # 各源失败原因（源名 -> 原因）；空结果不算故障，不登记原因
+    reasons: dict[str, str] = field(default_factory=dict)
 
-    def record(self, source_name: str, failed: bool) -> None:
+    def record(self, source_name: str, failed: bool,
+               reason: str | None = None) -> None:
         self.attempted += 1
+        self.tried.append(source_name)
         if failed:
             self.failed.append(source_name)
+            if reason:
+                self.reasons[source_name] = reason
 
     @property
     def all_failed(self) -> bool:
@@ -368,7 +376,7 @@ def _qfq_degrade_collection(log_dir: Path | None = None):
 
 
 class SourceResolutionMixin:
-    """多源解析、并行取数与子进程隔离，由 DataFetcher 继承。"""
+    """多源解析、按优先级串行取数与子进程隔离，由 DataFetcher 继承。"""
 
     def _try_source_with_timeout(self, source, data_type, code, start_date, end_date,
                                   frequency, adjustment_type, timeout,
@@ -394,121 +402,118 @@ class SourceResolutionMixin:
                 return result
             # 空结果 = 该源正常但没有这只标的的数据，不算故障
             if attempts is not None:
-                attempts.record(source_name, failed=bool(error))
+                attempts.record(source_name, failed=bool(error), reason=error or None)
             return None
         except concurrent.futures.TimeoutError:
             logger.warning(f"从{source_name}获取数据超时（{timeout}s）",
                            **{"symbol": code, "source": source_name, "timeout": timeout})
             future.cancel()
             if attempts is not None:
-                attempts.record(source_name, failed=True)
+                attempts.record(source_name, failed=True, reason=f"timeout>{timeout}s")
             return None
         # 兜底理由：单数据源取数失败降级为跳过
         except Exception as e:  # noqa: BLE001
             logger.warning(f"从{source_name}获取数据失败: {e}",
                            **{"symbol": code, "source": source_name, "error": str(e)})
             if attempts is not None:
-                attempts.record(source_name, failed=True)
+                attempts.record(source_name, failed=True, reason=str(e))
             return None
 
-    def _try_remote_sources_parallel(self, sources, data_type, code, start_date, end_date,
-                                      frequency, adjustment_type, per_source_timeout=10,
-                                      attempts: _SourceAttempts | None = None) -> pl.DataFrame:
-        """并行调用多个远程源，命中即取消其他"""
-        futures = {}
-        resolved = set()
-        type_name = {'stock': '股票', 'index': '指数', 'fund': '基金'}.get(data_type, data_type)
+    def _try_remote_sources_sequential(self, sources, data_type, code, start_date, end_date,
+                                       frequency, adjustment_type, per_source_timeout=10,
+                                       attempts: _SourceAttempts | None = None) -> pl.DataFrame:
+        """按既定优先级串行尝试远程源：命中即停止，失败或返回空则尝试下一个。
 
-        for src in sources:
+        串行而非并行竞速：同一请求的命中源只由优先级决定，不受网络抖动影响，
+        历史数据的复权口径与缺失补齐口径因此可追溯、可复现。本层不做同源重试：
+        瞬时错误与确定性失败都直接落到下一个源（重试由各 handler / rate_limit
+        层负责），避免对确定性失败做无谓重试。
+        """
+        type_name = {'stock': '股票', 'index': '指数', 'fund': '基金'}.get(data_type, data_type)
+        record = attempts if attempts is not None else _SourceAttempts()
+        ordered = sorted(
+            sources,
+            key=lambda s: self._get_source_priority(getattr(s, 'name', s.__class__.__name__)))
+        started = time.time()
+        tried: List[str] = []
+
+        for src in ordered:
+            source_name = getattr(src, 'name', src.__class__.__name__)
             call = self._build_source_call(src, data_type, code, start_date, end_date,
                                             frequency, adjustment_type)
             if call is None:
                 continue
             method_name, kwargs = call
+            tried.append(source_name)
             future, isolated = self._submit_source_call(src, method_name, kwargs)
-            futures[future] = (src, isolated, time.time())
-            if attempts is not None:
-                attempts.attempted += 1
+            try:
+                result = self._resolve_source_future(
+                    future, src, isolated, time.time(), record,
+                    timeout=per_source_timeout, abort_pool_on_timeout=True,
+                )
+            finally:
+                if not future.done():
+                    future.cancel()
 
-        try:
-            for future in concurrent.futures.as_completed(futures, timeout=per_source_timeout + 5):
-                src, isolated, start_time = futures[future]
-                result = self._resolve_source_future(future, src, isolated, start_time, attempts)
-                resolved.add(future)
-                if result is not None and not result.is_empty():
-                    # 命中：取消其他
-                    for f in futures:
-                        if f is not future and not f.done():
-                            f.cancel()
-                    source_name = getattr(src, 'name', src.__class__.__name__)
-                    logger.info(f"从{source_name}成功获取{type_name}{code}数据",
-                                **{"symbol": code, "source": source_name, "data_type": data_type, "rows": result.height})
-                    return result
-        except concurrent.futures.TimeoutError:
-            # 所有源在 (per_source_timeout + 5) 秒内都没有完成
-            logger.warning(f"远程源全部超时（>{per_source_timeout + 5}s）",
-                           **{"symbol": code, "data_type": data_type, "timeout": per_source_timeout + 5})
-            self._settle_timeout_futures(futures, resolved, attempts, per_source_timeout)
-            # 子进程挂死时线程超时只能"不再等待"，必须真正终止子进程并重建池
-            if any(isolated for _, isolated, _ in futures.values()):
-                self._abort_process_pool()
-        finally:
-            # 确保取消所有未完成的 future
-            for f in futures:
-                if not f.done():
-                    f.cancel()
+            if result is not None and not result.is_empty():
+                route_metrics.record(
+                    route_metrics.ROUTE_SOURCE, hit=True,
+                    elapsed_ms=(time.time() - started) * 1000,
+                )
+                logger.info(f"从{source_name}成功获取{type_name}{code}数据",
+                            **{"symbol": code, "source": source_name,
+                               "data_type": data_type, "rows": result.height,
+                               "tried_sources": tried})
+                return result
 
+            logger.warning(
+                f"远程源{source_name}未返回{type_name}{code}数据，按优先级尝试下一个源",
+                **{"symbol": code, "source": source_name, "data_type": data_type,
+                   "reason": record.reasons.get(source_name, "empty")})
+
+        route_metrics.record(
+            route_metrics.ROUTE_SOURCE, hit=False,
+            elapsed_ms=(time.time() - started) * 1000,
+        )
+        if tried:
+            logger.warning(
+                f"串行尝试{len(tried)}个远程源均未取到{type_name}{code}数据",
+                **{"symbol": code, "data_type": data_type, "tried_sources": tried,
+                   "failure_reasons": dict(record.reasons)})
         return pl.DataFrame()
-
-    def _settle_timeout_futures(self, futures, resolved, attempts: _SourceAttempts | None,
-                                per_source_timeout: int) -> None:
-        """远程源整体超时后的收尾记账：健康检查 + 故障归因"""
-        # 先记账再终止：终止后 future 会变成 broken，无法再判断真实状态
-        pending_isolated = [
-            (getattr(src, 'name', src.__class__.__name__), start_time)
-            for future, (src, isolated, start_time) in futures.items()
-            if isolated and not future.done()
-        ]
-        for source_name, start_time in pending_isolated:
-            self._record_isolated_result(
-                source_name, start_time, False,
-                f"timeout>{per_source_timeout + 5}s",
-            )
-        if attempts is None:
-            return
-        # 未拿到结果的源统一记为失败（已完成的按真实结果记账，避免误判）
-        for future, (src, isolated, start_time) in futures.items():
-            if future in resolved:
-                continue
-            if future.done() and not future.cancelled():
-                self._resolve_source_future(future, src, isolated, start_time, attempts)
-            else:
-                attempts.failed.append(getattr(src, 'name', src.__class__.__name__))
 
     def _resolve_source_future(self, future, src, isolated: bool,
                                start_time: float,
-                               attempts: _SourceAttempts | None = None) -> pl.DataFrame | None:
+                               attempts: _SourceAttempts | None = None,
+                               *, timeout: float = 0.1,
+                               abort_pool_on_timeout: bool = False) -> pl.DataFrame | None:
         """解析单个取数 future，成功返回 DataFrame（可能为空），失败/超时返回 None"""
         source_name = getattr(src, 'name', src.__class__.__name__)
         try:
             if isolated:
                 # 子进程返回 (ok, error, df)，健康统计需在主进程记账
-                success, error, result = future.result(timeout=0.1)
+                success, error, result = future.result(timeout=timeout)
                 self._record_isolated_result(source_name, start_time, success, error)
             else:
-                success, result, error = future.result(timeout=0.1)
+                success, result, error = future.result(timeout=timeout)
 
             if success and result is not None and not result.is_empty():
+                if attempts is not None:
+                    attempts.record(source_name, failed=False)
                 return MemoryOptimizer.optimize_dataframe(result, enable_sparse=True)
-            if attempts is not None and error:
-                # 源报错才算故障；空结果表示该源没有此标的的数据
-                attempts.failed.append(source_name)
+            # 源报错才算故障；空结果表示该源没有此标的的数据
+            if attempts is not None:
+                attempts.record(source_name, failed=bool(error), reason=error or None)
             return None
         except concurrent.futures.TimeoutError:
-            logger.warning(f"从{source_name}获取数据超时",
-                           **{"symbol": source_name})
+            logger.warning(f"从{source_name}获取数据超时（>{timeout}s）",
+                           **{"symbol": source_name, "timeout": timeout})
+            future.cancel()
             if attempts is not None:
-                attempts.failed.append(source_name)
+                attempts.record(source_name, failed=True, reason=f"timeout>{timeout}s")
+            # 子进程挂死时线程超时只能"不再等待"，必须真正终止子进程并重建池
+            if isolated and abort_pool_on_timeout:
+                self._abort_process_pool()
             return None
         # 兜底理由：单数据源结果处理失败降级为跳过
         except Exception as e:  # noqa: BLE001
@@ -517,7 +522,7 @@ class SourceResolutionMixin:
             if isolated:
                 self._record_isolated_result(source_name, start_time, False, str(e))
             if attempts is not None:
-                attempts.failed.append(source_name)
+                attempts.record(source_name, failed=True, reason=str(e))
             return None
 
     # ------------------------------------------------------------------
@@ -1773,7 +1778,9 @@ class DataFetcher(SourceResolutionMixin):
 
         策略：
         1. 优先尝试本地源（TDX）：同步调用，5s 超时，成功即返回
-        2. 本地失败后，并行尝试远程源：每源 10s 超时，第一个成功就取消其他
+        2. 本地失败后，按既定优先级串行尝试远程源：每源 10s 超时，成功即停止，
+           失败或返回空才落到下一个源（并发竞速会让命中源随网络抖动漂移，
+           导致复权口径不可复现）
         3. 远程开关（data.allow_remote_sources）关闭时跳过第 2 步：
            本地 .day 文件缺失立即抛错，不再等待远程超时
 
@@ -1850,12 +1857,11 @@ class DataFetcher(SourceResolutionMixin):
                                 **{"symbol": code, "source": source_name, "data_type": data_type})
                     return data
 
-        # 2. 远程并行（每源 10s 超时，命中即取消）
+        # 2. 远程串行 failover（按优先级依次尝试，每源 10s 超时，命中即停止）
         if remote_sources:
-            remote_sources.sort(key=lambda s: self._get_source_priority(getattr(s, 'name', s.__class__.__name__)))
-            logger.info(f"并行从{len(remote_sources)}个远程源获取{type_name}{code}数据",
+            logger.info(f"按优先级串行从{len(remote_sources)}个远程源获取{type_name}{code}数据",
                         **{"symbol": code, "data_type": data_type, "remote_sources": len(remote_sources)})
-            data = self._try_remote_sources_parallel(
+            data = self._try_remote_sources_sequential(
                 remote_sources, data_type, code, start_date, end_date, frequency, adjustment_type,
                 per_source_timeout=10, attempts=attempts,
             )
@@ -1884,7 +1890,9 @@ class DataFetcher(SourceResolutionMixin):
 
         failed_sources = list(attempts.failed)
         logger.error(f"全部{attempts.attempted}个数据源获取{type_name}{code}均失败",
-                     **{"symbol": code, "data_type": data_type, "failed_sources": failed_sources})
+                     **{"symbol": code, "data_type": data_type, "failed_sources": failed_sources,
+                        "tried_sources": list(attempts.tried),
+                        "failure_reasons": dict(attempts.reasons)})
         raise DataSourceException(
             source=','.join(failed_sources),
             message=f"全部 {attempts.attempted} 个数据源获取{type_name}{code}均失败",
@@ -1893,6 +1901,8 @@ class DataFetcher(SourceResolutionMixin):
                 'data_type': data_type,
                 'attempted': attempts.attempted,
                 'failed_sources': failed_sources,
+                'tried_sources': list(attempts.tried),
+                'failure_reasons': dict(attempts.reasons),
             },
         )
 
