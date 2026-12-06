@@ -113,7 +113,7 @@ python tools/exchange_holiday_probe.py --run --json
 | 类别 | 数量 | 替代入口 |
 |---|---:|---|
 | 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
-| 体检、校验与审计 | 43 | `tools/dataset_health_check.py` |
+| 体检、校验与审计 | 44 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
@@ -139,7 +139,7 @@ refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift
 treasury_yield  update_calibrate_stock_dividend  update_events
 ```
 
-### 体检、校验与审计（43 个）
+### 体检、校验与审计（44 个）
 
 替代入口：`tools/dataset_health_check.py`
 
@@ -147,7 +147,7 @@ treasury_yield  update_calibrate_stock_dividend  update_events
 a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accuracy  check_authority_coverage  check_changelog
 check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
 d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
-l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_contract  l3_diagnostics
+l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_contract  l3_cross_section  l3_diagnostics
 l3_execution  l3_judge_model  l3_lineage_check  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
 l3_thresholds_cs  l3_thresholds_ts  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check
 scan_price_jumps  verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector
@@ -223,9 +223,9 @@ app_main  generate_config_docs  rebuild_index_constituents
 
 `.github/workflows/ci.yml` 现有三步：
 
-1. `Ruff (tools official entrypoints)`：对 22 个正式入口跑 `ruff check`；
+1. `Ruff (tools official entrypoints)`：对 26 个正式入口跑 `ruff check`；
 2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
-3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 216 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 221 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 
