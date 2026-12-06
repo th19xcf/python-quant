@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import cast
@@ -363,6 +363,49 @@ def load_panel(request: PanelRequest | None = None, codes: list[str] | None = No
     return panel
 
 
+def _limit_regime_boundaries() -> tuple[date, ...]:
+    """涨跌停制度变更日（升序）：直接取自 ``market_rules`` 的规则表。
+
+    只用于把 ``resolve_limit_pct`` 的日期维向量化，不新增任何幅度口径；
+    规则表新增 ``effective_from`` 时本函数自动跟随。
+    """
+    return tuple(sorted({
+        rule.effective_from
+        for rules in ExecutionRules.BOARD_LIMIT_RULES.values()
+        for rule in rules
+        if rule.effective_from is not None
+    } | {
+        rule.effective_from
+        for rule in ExecutionRules.FUND_LIMIT_RULES
+        if rule.effective_from is not None
+    }))
+
+
+def _limit_rate_expr(codes: list[str]) -> pl.Expr:
+    """按 ``(ts_code, date)`` 取当日适用涨跌停幅度（复用 ``resolve_limit_pct``）。
+
+    逐行 Python 调用在百万级面板上不可接受，这里按制度变更日切成少量分段：
+    每段对唯一代码各调一次 ``resolve_limit_pct(..., trade_date=段起始日)``，
+    再用 ``pl.when(date >= 变更日)`` 选择。分段结果与逐行调用等价，
+    2020-08-24 创业板改革前后的幅度因此按当日正确取值。
+    """
+    boundaries = _limit_regime_boundaries()
+    before = (boundaries[0] - timedelta(days=1)) if boundaries else None
+    expr = pl.col('ts_code').replace_strict(
+        {code: ExecutionRules.resolve_limit_pct(code, trade_date=before)
+         for code in codes},
+        default=ExecutionRules.DEFAULT_LIMIT_PCT, return_dtype=pl.Float64)
+    for boundary in boundaries:
+        segment = {code: ExecutionRules.resolve_limit_pct(
+            code, trade_date=boundary) for code in codes}
+        expr = pl.when(pl.col('date') >= pl.lit(boundary)).then(
+            pl.col('ts_code').replace_strict(
+                segment, default=ExecutionRules.DEFAULT_LIMIT_PCT,
+                return_dtype=pl.Float64)
+        ).otherwise(expr)
+    return expr
+
+
 def _with_derived(panel: pl.DataFrame) -> pl.DataFrame:
     """补齐派生列：内部行号 ``seq`` 与「次日可否成交」标记。
 
@@ -372,6 +415,9 @@ def _with_derived(panel: pl.DataFrame) -> pl.DataFrame:
       次日成交量 > 0（非停牌），且次日开盘相对当日原始收盘的涨跌幅
       未触及涨跌停（主板 10%、创业板/科创板 20%）；北交所已在股票池中剔除。
       无 ST 标记，ST 股的 5% 限制未单独处理，属于近似口径。
+      涨跌停幅度按 ``(ts_code, 当日 date)`` 从 ``market_rules`` 当日规则取，
+      不再对单只代码固定一个幅度：创业板 2020-08-24 改革前为 10%，
+      改革日起为 20%，跨改革日的样本因此不会被统一按 20% 误判。
     """
     panel = panel.sort(['ts_code', 'date'])
     derived = panel.with_columns(
@@ -380,15 +426,8 @@ def _with_derived(panel: pl.DataFrame) -> pl.DataFrame:
         pl.col('raw_open').shift(-1).over('ts_code').alias('next_raw_open'),
         pl.col('volume').shift(-1).over('ts_code').alias('next_volume'),
     )
-    limit_map = {
-        code: ExecutionRules.resolve_limit_pct(code)
-        for code in panel['ts_code'].unique().to_list()
-        if code
-    }
-    derived = derived.with_columns(
-        pl.col('ts_code').replace_strict(
-            limit_map, default=ExecutionRules.DEFAULT_LIMIT_PCT,
-            return_dtype=pl.Float64).alias('limit_rate'))
+    codes = [code for code in panel['ts_code'].unique().to_list() if code]
+    derived = derived.with_columns(_limit_rate_expr(codes).alias('limit_rate'))
     return derived.with_columns(
         (
             (pl.col('next_volume') > 0)

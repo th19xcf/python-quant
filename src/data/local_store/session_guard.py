@@ -101,7 +101,8 @@ def store_calendar_dates(root: Path | str) -> frozenset[date] | None:
     if calendar.approx_from is not None:
         logger.info(
             f'[calendar] source={calendar.source}，权威段止于 '
-            f'{calendar.authoritative_end}，其后为工作日近似')
+            f'{calendar.authoritative_end}，其后由官方未来日历补齐至 '
+            f'{calendar.coverage_end}')
     return dates
 
 

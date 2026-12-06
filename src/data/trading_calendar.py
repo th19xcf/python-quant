@@ -35,9 +35,13 @@ bar 是否可用另由 ``docs/evidence/g112_nontrading_bars/nontrading_bars_verd
 - ``count(start, end)`` 统计半开区间 ``(start, end]`` 的交易日数——与
   ``freshness._count_trading_days`` 的历史口径一致；
 - ``between(start, end)`` 返回闭区间 ``[start, end]`` 的交易日；
-- 权威日历末端之后的部分用工作日近似补齐（否则「今天比数据晚一天」会被
-  算成 0 个交易日）。``approx_from`` / ``authoritative_end`` 明确标记哪一段
-  是近似值，调用方可据此决定是否拒绝低置信度结论。
+- 权威日历末端之后**不再用工作日近似补齐**：该段只能由官方未来交易日历
+  ``meta/trading_calendar/official_future.parquet``（``tools/build_trading_calendar.py``
+  生成）补齐。官方日历也未覆盖的日期判为「未覆盖」，``is_trading_day`` 返回
+  ``False``、``trading_status`` 返回未覆盖且告警，两档编排走保守分支（维护档），
+  不再把未来工作日节假日静默当成交易日。
+- 全退化（本地基准指数缺失）时仍退化为「工作日 − 配置节假日」近似，并在
+  ``source='weekday_fallback'`` 与告警里显式标明，不影响既有巡检行为。
 
 只读：不写 ``data/**``，缓存按基准文件 ``st_mtime_ns`` + 观察日 + 节假日集合
 失效，不会把过期日历一直留在内存里。
@@ -67,6 +71,9 @@ BENCHMARK_CODES: tuple[str, ...] = (
     '000001.SH', '399001.SZ', '399002.SZ', '399003.SZ', '000300.SH')
 #: 日期级例外台账（唯一一份裁定；普通交易日不落表）。见 tools/build_session_ledger.py。
 SESSION_LEDGER_REL = Path('meta') / 'trading_calendar' / 'session_ledger.parquet'
+#: 官方未来交易日历（唯一未来覆盖来源）。见 tools/build_trading_calendar.py。
+OFFICIAL_FUTURE_REL = (
+    Path('meta') / 'trading_calendar' / 'official_future.parquet')
 #: 近似日历的起点（覆盖沪深交易所开市）。
 FALLBACK_START = date(1990, 1, 1)
 #: 近似尾部向前延伸的天数（覆盖未来一年的巡检/回测窗口）。
@@ -136,6 +143,21 @@ def configured_holidays(path: Path | None = None) -> frozenset[date]:
     return frozenset(d for d in parsed if d is not None)
 
 
+def _read_official_future(root: Path) -> tuple[date, ...]:
+    """读取官方未来交易日历；缺失/损坏/为空返回空元组（不静默近似）。"""
+    path = root / OFFICIAL_FUTURE_REL
+    if not path.is_file():
+        return ()
+    try:
+        frame = pl.read_parquet(path, columns=['trade_date'])
+        values = [_as_date(v) for v in frame['trade_date'].to_list()]
+        parsed = sorted({v for v in values if v is not None})
+    except (OSError, ValueError, TypeError, PolarsError) as exc:
+        logger.warning(f'[calendar] 官方未来交易日历读取失败 {path}: {exc}')
+        return ()
+    return tuple(parsed)
+
+
 @dataclass(frozen=True)
 class TradingCalendar:
     """升序交易日序列 + 来源与置信度标记。"""
@@ -145,11 +167,17 @@ class TradingCalendar:
     authoritative_end: date | None
     approx_from: date | None
     holidays: frozenset[date] = frozenset()
+    #: 日历确认覆盖的最后一天；``None`` 表示全退化近似、不做覆盖上限限制。
+    coverage_end: date | None = None
 
     @property
     def is_authoritative(self) -> bool:
         """是否至少有一段来自本地基准指数的真实交易日。"""
         return self.authoritative_end is not None
+
+    def covers(self, day: date) -> bool:
+        """日期是否落在日历覆盖范围内（全退化近似时不设上限）。"""
+        return self.coverage_end is None or day <= self.coverage_end
 
     def authoritative_dates(self) -> tuple[date, ...]:
         """只返回权威段（不含近似尾部）。全退化时返回空元组。"""
@@ -241,20 +269,29 @@ def _build(root: Path, as_of: date,
         raise RuntimeError('交易日台账排除后日历为空，检查 status=closed 是否误标')
 
     authoritative_end = merged[-1]
-    tail_start = authoritative_end + timedelta(days=1)
-    tail = _weekday_dates(tail_start, horizon, holidays)
-    if tail:
-        logger.debug(
+    # 未来段只认官方未来交易日历；官方未覆盖的日期不再按工作日静默近似。
+    official = tuple(d for d in _read_official_future(root)
+                     if d > authoritative_end)
+    if official:
+        coverage_end = official[-1]
+        logger.info(
             f'[calendar] 权威日历止于 {authoritative_end.isoformat()}，'
-            f'其后 {len(tail)} 个工作日为近似值'
-            f'（union={len(members)} 指数 + 台账 {len(sessions) + len(closed)} 行）'
-        )
+            f'官方未来日历补齐至 {coverage_end.isoformat()}（{len(official)} 天）')
+    else:
+        coverage_end = authoritative_end
+        logger.warning(
+            f'[calendar] 官方未来交易日历缺失、过期或不覆盖 {authoritative_end.isoformat()} '
+            '之后日期：该段判为「未覆盖」，两档编排走保守维护档；'
+            '请运行 tools/build_trading_calendar.py --apply 更新官方日历')
     return TradingCalendar(
-        dates=tuple(merged) + tail,
-        source=f'local_index:union({len(members)})+ledger{len(sessions) + len(closed)}',
+        dates=tuple(merged) + official,
+        source=(f'local_index:union({len(members)})+ledger'
+                f'{len(sessions) + len(closed)}'
+                + (f'+official_future{len(official)}' if official else '')),
         authoritative_end=authoritative_end,
-        approx_from=tail_start if tail else None,
+        approx_from=official[0] if official else None,
         holidays=holidays,
+        coverage_end=coverage_end,
     )
 
 
@@ -273,6 +310,9 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
     ledger = root_path / SESSION_LEDGER_REL
     # 台账必须进 key：它与指数同目录、常常更晚写入，只取 max(stamps) 会漏失效。
     stamps.append(ledger.stat().st_mtime_ns if ledger.is_file() else -1)
+    official = root_path / OFFICIAL_FUTURE_REL
+    # 官方未来日历同样必须进 key：它是未来段唯一来源，更新后旧日历不得命中。
+    stamps.append(official.stat().st_mtime_ns if official.is_file() else -1)
     key = (str(root_path), tuple(stamps), today.toordinal(),
            ','.join(sorted(d.isoformat() for d in hs)))
     if not refresh and key in _CACHE:
@@ -387,6 +427,14 @@ def trading_status(day: date, root: Path | str | None = None, *,
         return True, f'交易日历不可用（{type(exc).__name__}），按工作日回退'
     if calendar.is_trading_day(day):
         return True, f'交易日历命中（{calendar.source}）'
+    if not calendar.covers(day):
+        logger.warning(
+            f'[calendar] {day.isoformat()} 超出交易日历覆盖范围'
+            f'（截至 {calendar.coverage_end.isoformat()}），判为未覆盖；'
+            '两档编排按保守维护档处理，请更新官方未来交易日历')
+        return False, (
+            f'超出交易日历覆盖范围（截至 {calendar.coverage_end.isoformat()}），'
+            '按未覆盖判休市')
     return False, f'交易日历未收录（{calendar.source}）'
 
 
@@ -417,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
         'authoritative_end': (cal.authoritative_end.isoformat()
                               if cal.authoritative_end else None),
         'approx_from': cal.approx_from.isoformat() if cal.approx_from else None,
+        'coverage_end': (cal.coverage_end.isoformat()
+                         if cal.coverage_end else None),
         'dates_total': len(cal.dates),
         'window_start': start.isoformat(),
         'window_end': end.isoformat(),

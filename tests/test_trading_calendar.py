@@ -64,13 +64,14 @@ def test_local_index_is_authoritative_and_excludes_holidays(tmp_path: Path) -> N
     assert cal.is_authoritative
     assert cal.authoritative_end == date(2026, 11, 5)
     assert cal.authoritative_dates() == INDEX_DATES
-    assert cal.approx_from == date(2026, 11, 6)
+    # 官方未来日历缺失时，权威段之后不再是工作日近似，而是「未覆盖」。
+    assert cal.approx_from is None
+    assert cal.coverage_end == date(2026, 11, 5)
 
     for day in HOLIDAY_WEEKDAYS:
         assert not cal.is_trading_day(day), f'节假日 {day} 不应是交易日'
     assert cal.is_trading_day(date(2026, 10, 8))
-    # 权威段末端之后用工作日近似补齐，否则「今天比数据晚一天」会被算成 0
-    assert cal.is_trading_day(date(2026, 11, 6))
+    assert not cal.is_trading_day(date(2026, 11, 6))
 
 
 def test_count_semantics_is_half_open(tmp_path: Path) -> None:
