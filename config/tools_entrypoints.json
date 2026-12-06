@@ -180,6 +180,19 @@
       "callers": [
         ".github/workflows/ci.yml Mypy ratchet 步骤"
       ]
+    },
+    {
+      "path": "tools/ruff_blind_except_check.py",
+      "category": "CI 门禁与质量",
+      "purpose": "裸捕获/盲捕获棘轮：忽略行内 noqa 实测 E722/BLE001，与冻结基线逐文件计数比对，计数增加即失败。",
+      "usage": [
+        "python tools/ruff_blind_except_check.py --help",
+        "python tools/ruff_blind_except_check.py --check",
+        "python tools/ruff_blind_except_check.py --write-baseline"
+      ],
+      "callers": [
+        ".github/workflows/ci.yml Ruff blind-except gate 步骤"
+      ]
     }
   ],
   "legacy_groups": [

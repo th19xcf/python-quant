@@ -28,13 +28,16 @@ jobs:
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
             tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py tools/token_cost_report.py \
             tools/token_log_append.py \
-            tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
+            tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
+            tools/ruff_blind_except_check.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
-        # 遗留冻结、新增禁止：存量 35 条 BLE001（E722 存量 0）已逐行
+        # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
-        # config/ruff_blind_except_baseline.json。新增裸 except 或
-        # except Exception 一律失败；修复时删 noqa 并同步下调基线清单。
-        run: ruff check --select E722,BLE001 .
+        # config/ruff_blind_except_baseline.json。用 --ignore-noqa 实测全量命中
+        # （行内豁免不再生效）再与基线逐文件计数比对：新增裸 except、
+        # except Exception 或任何新增 noqa 都会让计数超出基线并失败；
+        # 修复时删 noqa 并同一下调基线（--write-baseline）。
+        run: python tools/ruff_blind_except_check.py --check
       - name: Mypy ratchet (errors must not grow, new files zero)
         # 存量 17 条错误冻结在 config/mypy_baseline.json：总数不得增加，
         # 基线外文件（含新增文件）必须零错误。清账计划见

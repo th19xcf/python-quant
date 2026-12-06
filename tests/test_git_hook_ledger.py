@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 
 import pytest
 
@@ -139,3 +140,58 @@ def test_task_id_fallback_env_dispatch_and_commit(monkeypatch):
     monkeypatch.setenv('TRAE_CHAT_SESSION_ID', 'sess-1')
     rows = [{'phase': 'dispatch', 'session_id': 'sess-1', 'title': '派单任务'}]
     assert task_ledger.resolve_commit_task_id(rows, 'abcdef1234567') == '派单任务'
+
+
+def _row(index: int) -> dict[str, str]:
+    return {
+        'dispatched_at': '2026-12-06T00:00:00',
+        'session_id': f'sess-{index}',
+        'title': f'task-{index}',
+        'phase': 'done',
+        'turns': '',
+        'rounds': '1',
+        'tool_calls': 'unknown',
+        'duration_min': '',
+        'note': f'commit {index:07d}',
+        'budget_calls': 'unknown',
+    }
+
+
+def test_concurrent_append_keeps_every_row(tmp_path):
+    """并发追加不丢行：写入在独占锁内，行数必须等于写入次数。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    threads = [
+        threading.Thread(target=task_ledger._append_rows, args=(ledger, [_row(i)]))
+        for i in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert len(task_ledger._read_rows(ledger)) == 8
+
+
+def test_append_row_count_mismatch_raises(repo, monkeypatch):
+    """写后行数增量不符必须抛错告警，不得静默通过（真实追加分支）。"""
+    _commit(repo)
+    ledger = repo / 'logs' / 'task_ledger.csv'
+    task_ledger._append_rows(ledger, [_row(0)])  # 先建账本，后续走 open('a') 分支
+    real = task_ledger._count_records
+    monkeypatch.setattr(task_ledger, '_count_records', lambda path: real(path) + 5)
+
+    with pytest.raises(RuntimeError, match='行数不符'):
+        task_ledger.run_commit_hook(repo, ledger)
+
+
+def test_hook_logs_row_count_mismatch(repo, monkeypatch):
+    _commit(repo)
+    ledger = repo / 'logs' / 'task_ledger.csv'
+    task_ledger._append_rows(ledger, [_row(0)])
+    monkeypatch.setattr(task_ledger, '_count_records', lambda path: 999)
+
+    rc = task_ledger.main(['--ledger', str(ledger), 'hook', '--repo', str(repo)])
+
+    assert rc == 0
+    log = (repo / 'logs' / 'git_hook_ledger.log').read_text(encoding='utf-8')
+    assert '行数不符' in log

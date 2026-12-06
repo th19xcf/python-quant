@@ -10,7 +10,7 @@
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（13 个）
+## 二、正式入口（14 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -27,6 +27,7 @@
 | 11 | `tools/install_git_hooks.py` | 记账与账本 | 安装 / 幂等更新 post-commit 记账钩子：提交后自动向任务账本追加 done 行。 | 人工初始化仓库；规则 token-efficiency.md |
 | 12 | `tools/mypy_ratchet.py` | CI 门禁与质量 | mypy 错误数棘轮：错误总数与逐文件数冻结在基线，新增文件必须零错误。 | `.github/workflows/ci.yml` Mypy ratchet 步骤 |
 | 13 | `tools/token_log_append.py` | 记账与账本 | token 流水追加（R22 强制落盘）：字段校验、同日期同主题同调用数去重、旧表自动补项目标识列，支持参数与 JSON 输入。 | 每个会话收口前；规则 token-efficiency.md R22 |
+| 14 | `tools/ruff_blind_except_check.py` | CI 门禁与质量 | 裸捕获/盲捕获棘轮：忽略行内 `noqa` 实测 E722/BLE001，再与冻结基线逐文件计数比对，新增豁免或计数增加即失败。 | `.github/workflows/ci.yml` Ruff blind-except gate 步骤 |
 
 常用命令：
 
@@ -59,6 +60,9 @@ python tools/daily_advice.py
 python tools/install_git_hooks.py --help
 python tools/install_git_hooks.py --dry-run
 python tools/install_git_hooks.py
+python tools/ruff_blind_except_check.py --help
+python tools/ruff_blind_except_check.py --check
+python tools/ruff_blind_except_check.py --write-baseline
 ```
 
 ## 三、legacy 清单（187 个）
@@ -185,7 +189,8 @@ legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新�
 ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health_check.py \
   tools/task_ledger.py tools/todo_ledger.py tools/todo_scan.py tools/repair_quote_anomalies.py \
   tools/dispatch_cost_report.py tools/token_cost_report.py tools/token_log_append.py \
-  tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
+  tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
+  tools/ruff_blind_except_check.py
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```

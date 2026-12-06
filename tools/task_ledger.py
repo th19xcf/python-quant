@@ -36,20 +36,29 @@ append-only——只追加，不重写、不删除历史行。列固定为::
 done（短哈希 / 时间 / 提交标题 / module），预算与调用数取不到写 ``unknown`` +
 ``budget=unmeasured``；同一短哈希已记过则跳过；任何异常只写
 ``logs/git_hook_ledger.log`` 并返回 0，不阻断、不回滚提交。安装见
-``tools/install_git_hooks.py``。
+``tools/install_git_hooks.py``。所有写入都在 ``<账本>.lock`` 独占锁内走真追加
+（``open('a')`` + fsync），写完按 CSV 记录数核对增量，不符即抛错写入日志
+——并发提交丢行必须告警，不得静默通过。
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import os
 import re
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+if os.name == 'nt':  # pragma: no cover - 平台二选一，另一侧在 CI 覆盖
+    import msvcrt
+else:  # pragma: no cover
+    import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
@@ -181,28 +190,115 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_all(path: Path, rows: list[dict[str, Any]]) -> None:
-    """整表写回（仅用于新文件与旧表头升级；行内容原样保留）。"""
+    """整表写回（仅用于新文件与旧表头升级；行内容原样保留）。
+
+    先写同目录临时文件再 ``os.replace``，避免写一半崩溃把历史行截断。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('w', encoding='utf-8', newline='') as handle:
+    tmp = path.with_name(f'{path.name}.tmp')
+    with tmp.open('w', encoding='utf-8', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=FIELDS)
         writer.writeheader()
         for row in rows:
             writer.writerow({field: row.get(field, '') for field in FIELDS})
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
 
 
-def _append_rows(path: Path, new_rows: list[dict[str, Any]]) -> None:
-    """追加行；遇到旧表头先把表头升级为 9 列再整体写回，避免列错位。"""
-    if not path.is_file():
-        _write_all(path, new_rows)
-        return
-    if _read_header(path) == FIELDS:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8', newline='') as handle:
-            writer = csv.DictWriter(handle, fieldnames=FIELDS)
-            for row in new_rows:
-                writer.writerow({field: row.get(field, '') for field in FIELDS})
-        return
-    _write_all(path, _read_rows(path) + new_rows)
+def _lock_path(path: Path) -> Path:
+    """账本锁文件：与账本同目录、同前缀，不碰账本本身。"""
+    return path.with_name(f'{path.name}.lock')
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
+    """独占文件锁（POSIX ``flock`` / Windows ``msvcrt.locking``）。
+
+    锁随进程退出自动释放，进程被杀不会留死锁；等锁超过 ``timeout`` 抛
+    ``TimeoutError``，由调用方（钩子）写日志告警而不是静默跳过。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open('a+b')
+    try:
+        if handle.seek(0, os.SEEK_END) == 0:
+            handle.write(b'\0')
+            handle.flush()
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == 'nt':
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'账本锁等待超时（{timeout:.0f}s）：{path}') from None
+                time.sleep(0.05)
+        yield
+    finally:
+        try:
+            handle.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+
+def _count_records(path: Path) -> int:
+    """按 CSV 记录数计行（不含表头）；quoted 字段里的换行不会多算。"""
+    with path.open('r', encoding='utf-8-sig', newline='') as handle:
+        reader = csv.reader(handle)
+        next(reader, None)
+        return sum(1 for _ in reader)
+
+
+def _append_rows(path: Path, new_rows: list[dict[str, Any]],
+                 *, dedupe_marker: str | None = None) -> str:
+    """在独占锁内追加行并校验增量；返回 ``written`` / ``duplicate``。
+
+    现代表头走真追加（``open('a')`` + fsync），写完对比 CSV 记录数增量，
+    与期望不符抛 ``RuntimeError``（并发丢行必须告警，不得静默通过）；
+    旧表头升级才整表重写，同样校验总行数。``dedupe_marker`` 非空时在锁内
+    复查 ``note`` 是否已含该标记，避免同一提交在并发钩子里写两行。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _file_lock(_lock_path(path)):
+        try:
+            rows = _read_rows(path)
+        except SystemExit as exc:
+            raise RuntimeError(str(exc)) from None
+        if dedupe_marker is not None and any(
+                dedupe_marker in str(row.get('note') or '') for row in rows):
+            return 'duplicate'
+        if path.is_file() and _read_header(path) == FIELDS:
+            with path.open('a', encoding='utf-8', newline='') as handle:
+                writer = csv.DictWriter(handle, fieldnames=FIELDS)
+                for row in new_rows:
+                    writer.writerow({field: row.get(field, '') for field in FIELDS})
+                handle.flush()
+                os.fsync(handle.fileno())
+            after = _count_records(path)
+            actual = after - len(rows)
+        else:
+            merged = rows + new_rows
+            _write_all(path, merged)
+            actual = _count_records(path)
+            after = actual
+            if actual != len(merged):
+                raise RuntimeError(
+                    f'账本重写行数不符：期望 {len(merged)} 行，实际 {actual} 行（{path}）')
+        if actual != len(new_rows):
+            raise RuntimeError(
+                f'账本追加行数不符：期望 +{len(new_rows)} 行，实际 +{actual} 行'
+                f'（当前共 {after} 行，{path}）；可能有并发写入丢行，请检查账本与 '
+                'logs/git_hook_ledger.log')
+        return 'written'
 
 
 
@@ -453,8 +549,7 @@ def append_commit_row(
         'note': note,
         'budget_calls': budget_text,
     }
-    _append_rows(ledger, [row])
-    return 'written'
+    return _append_rows(ledger, [row], dedupe_marker=marker)
 
 
 def run_commit_hook(repo: Path, ledger: Path) -> str:
@@ -567,8 +662,7 @@ def append_finalize_row(
         'note': note,
         'budget_calls': budget_text,
     }
-    _append_rows(ledger, [row])
-    return 'written'
+    return _append_rows(ledger, [row], dedupe_marker=marker)
 
 
 def _fold(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

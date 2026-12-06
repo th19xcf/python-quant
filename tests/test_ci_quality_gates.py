@@ -6,8 +6,9 @@
 - mypy 必须由 `tools/mypy_ratchet.py --check` 执行，基线文件字段自洽；
 - `pyproject.toml [tool.mypy] files` 必须覆盖 `src/usecases` 与 `src/advice`，
   否则新目录会从棘轮里静默逃逸；
-- 裸捕获 / 盲捕获必须由 CI 的 `ruff check --select E722,BLE001` 执行，
-  存量冻结在 `config/ruff_blind_except_baseline.json`，新增写法必须被拦截。
+- 裸捕获 / 盲捕获必须由 CI 的 `tools/ruff_blind_except_check.py --check` 执行：
+  内部用 `ruff --ignore-noqa` 实测后与 `config/ruff_blind_except_baseline.json`
+  逐文件计数比对，新增 noqa 不能绕过，计数增加即失败。
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ CI = ROOT / '.github' / 'workflows' / 'ci.yml'
 PYPROJECT = ROOT / 'pyproject.toml'
 BASELINE = ROOT / 'config' / 'mypy_baseline.json'
 RUFF_BASELINE = ROOT / 'config' / 'ruff_blind_except_baseline.json'
+RUFF_CHECKER = ROOT / 'tools' / 'ruff_blind_except_check.py'
 
 
 def _ci_text() -> str:
@@ -76,8 +78,10 @@ def _ruff_exe() -> str:
 
 def test_ruff_blind_except_gate_wired():
     text = _ci_text()
-    assert 'ruff check --select E722,BLE001' in text, 'CI 未接入裸捕获/盲捕获门禁'
-    assert 'ruff_blind_except_baseline.json' in text, 'CI 步骤未指向冻结基线'
+    assert 'tools/ruff_blind_except_check.py --check' in text, 'CI 未接入裸捕获/盲捕获门禁'
+    tool = RUFF_CHECKER.read_text(encoding='utf-8')
+    assert '--ignore-noqa' in tool, '门禁未忽略行内 noqa，新增豁免仍可绕过'
+    assert 'ruff_blind_except_baseline.json' in tool, '门禁未指向冻结基线'
 
 
 def test_ruff_blind_except_baseline_is_consistent():
@@ -122,3 +126,64 @@ def test_ruff_existing_violations_are_frozen():
         cwd=ROOT, capture_output=True, text=True, encoding='utf-8', check=False,
     )
     assert proc.returncode == 0, f'存量冻结失效或新增违规：{proc.stdout}'
+
+
+#: 两处盲捕获都带行内 noqa：只有 ``--ignore-noqa`` 才能把它们一起数出来。
+_NOQA_SAMPLE = (
+    'def f():\n'
+    '    try:\n'
+    '        return 1\n'
+    '    except Exception:  # noqa: BLE001 - 已冻结\n'
+    '        return 2\n'
+    '\n\n'
+    'def g():\n'
+    '    try:\n'
+    '        return 3\n'
+    '    except Exception:  # noqa: BLE001 - 新增豁免\n'
+    '        return 4\n'
+)
+
+
+def _write_tmp_baseline(tmp_path: Path, by_file: dict[str, int]) -> Path:
+    total = sum(by_file.values())
+    payload = {
+        'measured_at': '2026-12-06',
+        'reason': '测试用基线',
+        'command': 'test',
+        'ruff_version': 'test',
+        'scope': ['.'],
+        'total': total,
+        'by_rule': {'E722': 0, 'BLE001': total},
+        'by_file': by_file,
+        'violations': [],
+    }
+    path = tmp_path / 'baseline.json'
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    return path
+
+
+def _run_checker(root: Path, baseline: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(RUFF_CHECKER), '--check', '--root', str(root),
+         '--baseline', str(baseline), '--scope', '.', '--ruff', _ruff_exe()],
+        cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8', check=False)
+
+
+def test_ruff_checker_blocks_added_noqa(tmp_path):
+    """存量 1 条、实际 2 条（新增一行 noqa）：计数增加必须失败。"""
+    (tmp_path / 'sample.py').write_text(_NOQA_SAMPLE, encoding='utf-8')
+    baseline = _write_tmp_baseline(tmp_path, {'sample.py': 1})
+
+    proc = _run_checker(tmp_path, baseline)
+
+    assert proc.returncode == 1, f'新增 noqa 未被拦截：{proc.stdout}{proc.stderr}'
+    assert 'sample.py' in proc.stderr
+
+
+def test_ruff_checker_passes_when_baseline_matches(tmp_path):
+    (tmp_path / 'sample.py').write_text(_NOQA_SAMPLE, encoding='utf-8')
+    baseline = _write_tmp_baseline(tmp_path, {'sample.py': 2})
+
+    proc = _run_checker(tmp_path, baseline)
+
+    assert proc.returncode == 0, f'基线一致却失败：{proc.stdout}{proc.stderr}'
