@@ -1,5 +1,6 @@
 """L3 第二实现与对拍（TD-B-06 / S9）的定向测试。"""
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -114,8 +115,8 @@ def test_full_chain_matches_pipeline(tmp_path):
     assert report['ok'] is True, report.get('failed_sections')
     assert report['a_state'] == report['b_state']
     for name in ('windows', 'execution', 'cost', 'statistics',
-                 'pipeline_consistency', 'diagnostics', 'veto', 'state',
-                 'verdict'):
+                 'pipeline_consistency', 'statistics_availability',
+                 'diagnostics', 'veto', 'state', 'verdict'):
         assert report['sections'][name]['ok'] is True, name
 
 
@@ -153,3 +154,45 @@ def test_cli_self_check_returns_zero(capsys, tmp_path):
     ]) == 0
     out = capsys.readouterr().out
     assert '"status": "ok"' in out
+
+
+def _limited_stats(p_value=0.0196, b=399, *, missing=True):
+    return {
+        'DSR': 0.9,
+        'p': {'p_empirical': p_value, 'p_first': p_value, 'stage': 'first',
+              'B': b, 'B_final': b, 'unique_null_samples': b,
+              'n_duplicate_null_samples': 0, 'expanded': False,
+              'p_expand_blocked': False},
+        'missing': ({'p_empirical': '样本不足'} if missing else {}),
+    }
+
+
+def test_p_availability_checks_missing_state_not_numbers():
+    """M=399：两侧都不产出 p 即一致；任一侧产出数值必须报差异。"""
+    a_stats = _limited_stats()
+    b_stats = _limited_stats()
+    a_view = cross._p_availability(a_stats)
+    b_view = cross._p_availability(b_stats)
+    assert a_view['p_produced'] is False
+    assert b_view['p_produced'] is False
+    section = cross.compare_section(
+        'availability', a_view, b_view, tolerance=0.0)
+    assert section['ok'] is True, section['differences']
+
+    b_produced = _limited_stats(b=500, missing=False)
+    tampered = cross.compare_section(
+        'availability', a_view, cross._p_availability(b_produced),
+        tolerance=0.0)
+    assert tampered['ok'] is False
+    assert any(item['path'].endswith('p_produced')
+               for item in tampered['differences'])
+
+
+def test_no_fabricated_p_fallback_in_sources():
+    """静态防回归：A 侧与对拍脚本不得再出现 p=1.0 兜底。"""
+    patterns = (r'"p_empirical"\s*:\s*1\.0', r'p_ok\s+else\s+1\.0')
+    paths = (cross.PIPELINE_A, cross.ROOT / 'tools' / 'l3_crosscheck.py')
+    for path in paths:
+        text = path.read_text(encoding='utf-8')
+        for pattern in patterns:
+            assert re.search(pattern, text) is None, (path.name, pattern)

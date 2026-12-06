@@ -148,8 +148,10 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
         payload = json.loads(line[len(EVIDENCE_PREFIX):].strip())
     except json.JSONDecodeError as exc:
         raise ValueError(f'{path}: evidence JSON 非法：{exc}') from exc
-    if not isinstance(payload, dict) or set(payload) != EVIDENCE_KEYS:
-        raise ValueError(f'{path}: evidence 字段必须恰为 {sorted(EVIDENCE_KEYS)}')
+    if not isinstance(payload, dict) or not EVIDENCE_KEYS <= set(payload) \
+            or set(payload) - EVIDENCE_KEYS - {'sample_limited'}:
+        raise ValueError(f'{path}: evidence 字段必须恰为 {sorted(EVIDENCE_KEYS)}'
+                         f'（可选 sample_limited）')
     for key in ('K', 'T_eff', 'h', 'B', 'M_batch', 'v3_n', 'diag_missing',
                 'nw_lag'):
         if not isinstance(payload[key], int) or isinstance(payload[key], bool):
@@ -161,16 +163,25 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
         raise ValueError(f'{path}: evidence.K_seg 必须是三个非负整数')
     if not isinstance(payload['batch_key'], str) or not payload['batch_key']:
         raise ValueError(f'{path}: evidence.batch_key 必须是非空字符串')
-    if not isinstance(payload['p_empirical'], (int, float)):
-        raise TypeError(f'{path}: evidence.p_empirical 必须是数值')
+    limited = bool(payload.get('sample_limited', False))
+    if payload['p_empirical'] == contract.NA:
+        if not limited:
+            raise ValueError(
+                f'{path}: evidence.p_empirical=NA 时 sample_limited 必须为 true')
+    else:
+        if not isinstance(payload['p_empirical'], (int, float)):
+            raise TypeError(f'{path}: evidence.p_empirical 必须是数值或 NA')
+        if not 0.0 <= float(payload['p_empirical']) <= 1.0:
+            raise ValueError(f'{path}: evidence.p_empirical 必须在 [0,1]')
+    if limited and payload['p_empirical'] != contract.NA:
+        raise ValueError(
+            f'{path}: sample_limited=true 时 p_empirical 必须写 NA')
     if payload['veto'] not in VETOES:
         raise ValueError(f'{path}: evidence.veto 非法')
-    if not 0.0 <= float(payload['p_empirical']) <= 1.0:
-        raise ValueError(f'{path}: evidence.p_empirical 必须在 [0,1]')
     if payload['h'] < 1 or payload['T_eff'] < 0 or payload['K'] < 0:
         raise ValueError(f'{path}: evidence.h/T_eff/K 非法')
-    if payload['B'] < 500:
-        raise ValueError(f'{path}: evidence.B 必须 >=500')
+    if payload['B'] < 500 and not limited:
+        raise ValueError(f'{path}: evidence.B 必须 >=500（sample_limited 除外）')
     if payload['M_batch'] < 1:
         raise ValueError(f'{path}: evidence.M_batch 必须 >=1')
     if payload['v3_n'] < 0:
@@ -193,6 +204,7 @@ def _parse_contract_verdict(path: Path, first: str, second: str) -> Verdict:
             raise contract.ContractError(
                 f'{path}: 18 字段 evidence 缺兼容键 {key}')
         compat[key] = payload[key]
+    compat['sample_limited'] = bool(payload.get('sample_limited', False))
     _parse_evidence('evidence: ' + json.dumps(compat, ensure_ascii=False), path)
     dsr = None if fields['DSR'] == contract.NA else float(fields['DSR'])
     v3 = payload.get('v3')
@@ -380,7 +392,11 @@ def _validate_pass(record: Verdict, accepted_signals: list[dict],
         errors.append(f'{record.lineage_id}: pass 不得 DSR=NA')
         return
     evidence = record.evidence
-    if (record.dsr < 0.85 or evidence['p_empirical'] > 0.05
+    p_value = evidence['p_empirical']
+    if p_value == contract.NA:
+        errors.append(f'{record.lineage_id}: pass 不得 p=NA（p 未产出）')
+        return
+    if (record.dsr < 0.85 or p_value > 0.05
             or evidence['veto'] != 'none' or evidence['diag_missing'] != 0):
         errors.append(f'{record.lineage_id}: pass 不满足 DSR>=0.85 / p<=0.05 / '
                       f'veto=none / diag_missing=0')
@@ -398,6 +414,8 @@ def _validate_eliminate(record: Verdict, errors: list[str]) -> None:
     executable = evidence['K'] >= 30 and not _short_segment(evidence)
     if not executable or evidence['veto'] != 'none':
         return
+    if evidence['p_empirical'] == contract.NA:
+        return  # p 未产出不构成「与 p<=0.05 矛盾」
     if record.dsr >= 0.85 and evidence['p_empirical'] <= 0.05:
         errors.append(f'{record.lineage_id}: eliminate 与 DSR/p 证据矛盾')
     elif record.judge_seq == 1 and (

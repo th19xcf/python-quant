@@ -1386,12 +1386,12 @@ def _cs_veto(diag, rank_ic, segment_rank_ic, accepted_rank_ic,
 def recompute_classify(dsr, p, rejudged: bool = False,
                        reopen_first: bool = False,
                        data_insufficient: bool = False) -> str:
-    """九状态判定中统计结论的独立复算。"""
+    """九状态判定中统计结论的独立复算；p=None 表示未产出，不补常数。"""
     if data_insufficient:
         return 'DATA_INSUFFICIENT'
     if dsr is None:
         return 'ELIMINATED'
-    if dsr >= 0.85 and p <= 0.05:
+    if dsr >= 0.85 and p is not None and p <= 0.05:
         return 'STATISTICAL_PASS'
     if reopen_first:
         return 'ELIMINATED'

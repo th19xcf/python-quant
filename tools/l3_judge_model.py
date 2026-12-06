@@ -289,6 +289,9 @@ def classify(dsr, p, rejudged=False, reopen_first=False,
              data_insufficient=False):
     """§3.1-§3.3 固定阈值；dsr=None 表示淘汰第 7 条不可估计。
 
+    ``p=None`` 表示经验 p 未产出（零分布样本不足或不可估计），不得用常数
+    补齐；此时不能判显著，按不显著处理，与 ``p>0.05`` 的判定结果一致。
+
     ``data_insufficient=True`` 时优先返回 ``DATA_INSUFFICIENT``：标准 §0.2
     规定数据不足优先于硬否决与显著性，此状态不产生统计结论。
     """
@@ -296,7 +299,7 @@ def classify(dsr, p, rejudged=False, reopen_first=False,
         return "DATA_INSUFFICIENT"
     if dsr is None:
         return "ELIMINATED"
-    if dsr >= 0.85 and p <= 0.05:
+    if dsr >= 0.85 and p is not None and p <= 0.05:
         return "STATISTICAL_PASS"
     if reopen_first:
         return "ELIMINATED"          # 重开首判只能 PASS 或 ELIMINATED

@@ -148,6 +148,11 @@ def _diff(expected: Any, actual: Any, path: str = '',
                 zip(expected, actual, strict=False)):
             out.extend(_diff(left, right, f'{where}[{index}]', tolerance))
         return out
+    if expected is None or actual is None:
+        if expected is None and actual is None:
+            return []
+        return [{'path': where, 'reason': '一侧未产出', 'a': expected,
+                 'b': actual}]
     if isinstance(expected, float) or isinstance(actual, float):
         left = float(expected)
         right = float(actual)
@@ -640,10 +645,7 @@ def _b_decision(b_stats: Mapping[str, Any], b_diag: Mapping[str, Any],
     missing = list(b_diag['diag_missing'])
     if diag_values.get('9_max_abs_corr', {}).get('status') == 'no_control':
         missing = [item for item in missing if item != '9_max_abs_corr']
-    p_block = b_stats.get('p') or {}
-    p_ok = (b_stats.get('DSR') is not None
-            and p_block.get('p_empirical') is not None
-            and int(p_block.get('B') or 0) >= 500)
+    availability = _p_availability(b_stats)
     if data_reasons:
         state = 'DATA_INSUFFICIENT'
     elif b_diag['veto']:
@@ -651,9 +653,27 @@ def _b_decision(b_stats: Mapping[str, Any], b_diag: Mapping[str, Any],
     elif missing:
         state = 'ELIMINATED'
     else:
-        p_value = float(p_block['p_empirical']) if p_ok else 1.0
+        # p 未产出时传 None，由判定函数显式按「不显著」处理，不补 1.0。
+        p_value = (availability['p_empirical']
+                   if availability['p_produced'] else None)
         state = second.recompute_classify(b_stats.get('DSR'), p_value)
     return state, missing, data_reasons
+
+
+def _p_availability(result: Mapping[str, Any]) -> dict[str, Any]:
+    """统一判定「经验 p 是否产出」：需 DSR 可估、p 非空、B>=500 且无缺失项。
+
+    A/B 两侧各自独立按同一门禁判定，避免共享兜底把差异掩盖。
+    """
+    p_block = result.get('p') or {}
+    value = p_block.get('p_empirical')
+    b = int(p_block.get('B') or 0)
+    produced = (result.get('DSR') is not None
+                and value is not None
+                and b >= 500
+                and 'p_empirical' not in (result.get('missing') or {}))
+    return {'p_produced': produced, 'B': b,
+            'p_empirical': float(value) if produced else None}
 
 
 def _veto_code(codes: Sequence[str]) -> str:
@@ -740,6 +760,8 @@ def run_full_chain(shadow_root: Path | str | None = None,
     b_items = {key: b_diag['diag_values'].get(key) for key in ten_items}
     a_veto = _veto_code(list(a_diag['hard_veto']['codes']))
     pipeline_veto = evidence.get('veto', 'none')
+    a_avail = _p_availability(a_stats)
+    b_avail = _p_availability(b_stats)
     sections = {
         'windows': compare_section(
             'full.windows',
@@ -777,10 +799,18 @@ def run_full_chain(shadow_root: Path | str | None = None,
             tolerance_reason=TOLERANCE_REASON['statistics']),
         'pipeline_consistency': compare_section(
             'full.pipeline_consistency',
-            {'DSR': a_stats.get('DSR'), 'stat': a_stats.get('stat')},
-            {'DSR': evidence.get('DSR'), 'stat': evidence.get('stat')},
+            {'DSR': a_stats.get('DSR'), 'stat': a_stats.get('stat'),
+             'p_empirical': (a_avail['p_empirical']
+                             if a_avail['p_produced'] else contract.NA),
+             'sample_limited': not a_avail['p_produced']},
+            {'DSR': evidence.get('DSR'), 'stat': evidence.get('stat'),
+             'p_empirical': evidence.get('p_empirical'),
+             'sample_limited': bool(evidence.get('sample_limited', False))},
             tolerance=TOLERANCE,
             tolerance_reason=TOLERANCE_REASON['statistics']),
+        'statistics_availability': compare_section(
+            'full.statistics_availability', a_avail, b_avail,
+            tolerance=0.0, tolerance_reason=TOLERANCE_REASON['state']),
         'diagnostics': compare_section(
             'full.diagnostics', a_items, b_items, tolerance=TOLERANCE,
             tolerance_reason=TOLERANCE_REASON['diagnostics']),

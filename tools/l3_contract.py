@@ -187,10 +187,16 @@ for _spec in (
     _f('DSR', 'float_na', '必填；与首行一致，未计算写 NA'),
     _f('n_trials', 'int', '必填；与首行一致', minimum=1),
     _f('stat', 'json', '必填；主统计量，复合结构按 JSON'),
-    _f('p_empirical', 'float', '必填；[0,1]', minimum=0, maximum=1),
+    _f('p_empirical', 'float_na',
+       '必填；[0,1]；样本受限未产出写 NA，不得补 1.0', minimum=0, maximum=1),
     _f('p_stage', 'json', '必填；第一阶段/扩充阶段标记'),
-    _f('B', 'int', '必填；零分布组数', minimum=500),
-    _f('B_final', 'int', '必填；最终组数', minimum=500),
+    _f('B', 'int', '必填；零分布组数；<500 仅限 sample_limited=true',
+       minimum=0),
+    _f('B_final', 'int', '必填；最终组数；<500 仅限 sample_limited=true',
+       minimum=0),
+    # 可选项：p 因零分布样本不足未产出时置 true，此时 p_empirical 必须为 NA
+    _f('sample_limited', 'bool',
+       '可选；p 未产出（样本受限）时为 true', required=False),
     # 计数复核
     _f('epoch_valid_record_ids', 'str_list', '必填；按 record_id 升序'),
     _f('epoch_excluded_records', 'list', '必填；排除记录与原因码'),
@@ -563,6 +569,16 @@ def validate_evidence(payload: dict[str, Any],  # noqa: C901
         raise ContractError('evidence: K_full 不得小于 K')
     if result['B_final'] < result['B']:
         raise ContractError('evidence: B_final 不得小于 B')
+    limited = bool(result.get('sample_limited', False))
+    if result['B'] < 500 and not limited:
+        raise ContractError('evidence: B 不得小于 500（sample_limited 除外）')
+    if result['B_final'] < 500 and not limited:
+        raise ContractError(
+            'evidence: B_final 不得小于 500（sample_limited 除外）')
+    if (result['p_empirical'] == NA) != limited:
+        raise ContractError(
+            'evidence: p_empirical=NA 与 sample_limited 必须同时成立，'
+            'p 未产出时不得写数值，也不得只写 NA 而不标记受限')
     if result['DSR'] == NA and not (
             result['uncomputable_reason']
             or result['veto'] != 'none'

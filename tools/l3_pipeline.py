@@ -67,7 +67,6 @@ THRESHOLD_VERSION = "L3-THRESH-2026-12-06"
 MODES = ("shadow", "formal")
 SNAPSHOT_SUFFIX = "T15:00:00Z"
 EFFECTIVE_SUFFIX = "T09:00:00Z"
-MIN_B = 500
 VERDICT_FOR_STATE = {
     "PASS": "pass",
     "STATISTICAL_PASS": "pass",
@@ -272,7 +271,12 @@ def _diagnostic_inputs(line: str, windows: Mapping[str, Any],
 def _stats_block(result: Mapping[str, Any], spec_hash: str,
                  data_end: str) -> tuple[dict[str, Any], float | None,
                                          float | None, str]:
-    """优先取契约统计块；不可估计时返回 NA 块与原因，不伪造成功。"""
+    """优先取契约统计块；不可估计时返回 NA 块与原因，不伪造成功。
+
+    p 未产出时 ``p_empirical`` 一律写 ``NA`` 并置 ``sample_limited=True``，
+    ``B``/``B_final`` 写实际可用样本数；不得把真实 p 或缺失 p 改写成任何
+    常数（含 1.0）来冒充产出。
+    """
     try:
         block = stats.statistics_evidence(result)
         return block, float(block["DSR"]), float(block["p_empirical"]), ""
@@ -287,15 +291,16 @@ def _stats_block(result: Mapping[str, Any], spec_hash: str,
     block = {
         "DSR": contract.NA if dsr is None else float(dsr),
         "stat": result.get("stat") or {},
-        "p_empirical": 1.0,
+        "p_empirical": contract.NA,
         "p_stage": {
             "stage": p_block.get("stage", "uncomputable"),
             "p_first": p_block.get("p_first"),
             "expanded": bool(p_block.get("expanded", False)),
             "p_expand_blocked": bool(p_block.get("p_expand_blocked", False)),
         },
-        "B": max(int(p_block.get("B") or 0), MIN_B),
-        "B_final": max(int(p_block.get("B_final") or 0), MIN_B),
+        "B": int(p_block.get("B") or 0),
+        "B_final": int(p_block.get("B_final") or 0),
+        "sample_limited": True,
         "rng_algorithm": result.get("rng_algorithm", stats.RNG_ALGORITHM),
         "rng_version": result.get("rng_version", stats.RNG_VERSION),
         "rng_seed": seed,
@@ -651,7 +656,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         if diag["ledger"] is not None:
             state = str(diag["ledger"]["state"])
         else:
-            state = judge_model.classify(ctx["dsr"], ctx["p"] or 1.0)
+            state = judge_model.classify(ctx["dsr"], ctx["p"])
         ctx["state"] = state
         if replay:
             if existing.get("state") != state:
