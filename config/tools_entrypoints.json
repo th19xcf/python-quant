@@ -420,6 +420,7 @@
         "tools/l1_toy_manual_check.py",
         "tools/l2_benchmark_calibration.py",
         "tools/l3_contract.py",
+        "tools/l3_cross_section.py",
         "tools/l3_diagnostics.py",
         "tools/l3_execution.py",
         "tools/l3_judge_model.py",

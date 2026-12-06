@@ -185,6 +185,10 @@ def _rank_ic_rows(signal, forward):
     return out
 
 
+#: 公开别名：横截面输入模块复用逐行 RankIC，不另写第二套。
+rank_ic_rows = _rank_ic_rows
+
+
 def cross_section_null_rank_ic(signal, forward_returns, *, n_perm=500, seed):
     """A.2 第 1 款：同日独立置换信号的横截面零分布。
 
@@ -504,6 +508,30 @@ def evaluate(  # noqa: C901
                 n_perm=n_perm_cross_section, seed=int(seed or 0))
         if cs_block.get('status') != 'ok':
             warnings['cross_section'] = cs_block.get('reason', '不可估计')
+        elif dsr is not None:
+            # A.2 第 1 款：同日独立置换的横截面经验 p 即横截面线的主 p 值。
+            unique = int(cs_block['B']) - int(
+                cs_block.get('n_duplicate_null_samples') or 0)
+            p_block = {
+                'p_empirical': float(cs_block['p_empirical']),
+                'p_first': float(cs_block['p_empirical']),
+                'stage': 'cross_section_permutation',
+                'expanded': False,
+                'B': int(cs_block['B']),
+                'B_final': int(cs_block['B']),
+                'n_duplicate_null_samples': int(
+                    cs_block.get('n_duplicate_null_samples') or 0),
+                'unique_null_samples': unique,
+                'p_expand_blocked': False,
+                'rng_seed': int(seed or 0),
+                'rng_bit_generator': PHILOX_VERSION,
+            }
+            missing.pop('p_empirical', None)
+            p_reason = None
+            if p_block['B'] < MIN_NULL_SAMPLES:
+                p_reason = (f'横截面零分布可用样本 {p_block["B"]} 少于契约'
+                            f'最小 {MIN_NULL_SAMPLES}，不得补足')
+                missing['p_empirical'] = p_reason
     else:
         cs_block = {'status': 'not_applicable', 'p_empirical': None,
                     'reason': '择时线零分布为循环平移，不适用横截面置换'}

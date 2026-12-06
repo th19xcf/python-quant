@@ -51,6 +51,7 @@ from src.backtest.performance.benchmark_eval import (  # noqa: E402
     l3_deflated_sharpe_ratio,
 )
 from tools import l3_contract as contract  # noqa: E402
+from tools import l3_cross_section as cross_section  # noqa: E402
 from tools import l3_diagnostics_chain as diagnostics_chain  # noqa: E402
 from tools import l3_execution as execution  # noqa: E402
 from tools import l3_frozen_sample as frozen_sample  # noqa: E402
@@ -212,11 +213,40 @@ def _shift_evaluator(windows: Mapping[str, Any], daily: Mapping[str, Any],
 def _diagnostic_inputs(line: str, windows: Mapping[str, Any],
                        exec_result: Mapping[str, Any],
                        daily: Mapping[str, Any],
-                       accepted_net_returns) -> dict[str, Any]:
-    if line != "ts_long_flat":
-        raise PipelineError(
-            "P4_diagnostics", "CS_LINE_UNSUPPORTED",
-            "S8 只接了择时线；横截面线需先提供 rank_ic/十组收益等输入")
+                       accepted_net_returns,
+                       *, cs: Mapping[str, Any] | None = None,
+                       accepted_rank_ic=None) -> dict[str, Any]:
+    if line == "cs_top_decile_long":
+        if cs is None:
+            raise PipelineError(
+                "P4_diagnostics", "CS_INPUT_MISSING",
+                "横截面线缺 S4 横截面输入（rank_ic/十组收益等）")
+        by_id = {row["window_id"]: row
+                 for row in exec_result.get("window_returns") or []}
+        costs = []
+        for window_id in cs["window_ids"]:
+            row = by_id.get(window_id)
+            if row is None:
+                costs.append(0.0)
+                continue
+            gross = float(row.get("gross_return") or 0.0)
+            net = float(row.get("net_return") or 0.0)
+            costs.append(max(0.0, gross - net))
+        return {
+            "rank_ic": list(cs["rank_ic"]),
+            "long_excess": list(cs["long_excess"]),
+            "cost": costs,
+            "decile_annual_net_excess": list(cs["decile_annual_net_excess"]),
+            "year_net_excess": list(cs["year_net_excess"]),
+            "segment_rank_ic": [list(segment)
+                                for segment in cs["segment_rank_ic"]],
+            "ic_by_lag": list(cs["ic_by_lag"]),
+            "accepted_rank_ic": list(accepted_rank_ic or []),
+            "stock_counts": list(cs["stock_counts"]),
+            "weights": [list(weight) for weight in cs["weights"]],
+            "n_windows": int(windows["K"]),
+            "n_void_windows": int(windows["K_void"]),
+        }
     round_trip_bps = float(
         exec_result["evidence"]["cost_model"]["round_trip_bps"])
     return {
@@ -489,6 +519,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
 
     ctx: dict[str, Any] = {
         "prereg": None, "frozen": None, "frames": None, "windows": None,
+        "cs": None,
         "exec": None, "stats": None, "stats_block": None, "diag": None,
         "state": None, "dsr": None, "p": None, "uncomputable": "",
         "ledger_status": "replay" if replay else "", "replay": replay,
@@ -529,11 +560,24 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         ctx["windows"] = win
         if not win["data_sufficient"]:
             return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
-        signal = normalize_signal(case.get("signal"), win)
+        if line == "cs_top_decile_long":
+            cs = cross_section.build_cross_section(
+                spec, ctx["frozen"], ctx["frames"], win,
+                factor_field=case.get("factor_field"),
+                list_dates=case.get("list_dates"),
+                delisting_recovery=case.get("delisting_recovery"))
+            if not cs["data_sufficient"]:
+                return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
+            ctx["cs"] = cs
+            signal = case.get("signal") or cs["execution_signal"]
+        else:
+            signal = normalize_signal(case.get("signal"), win)
         ctx["exec"] = execution.execute(
             signal, win, ctx["frames"],
             primary_symbol=case.get("primary_symbol"),
             limit_table=limit_table)
+        if line == "cs_top_decile_long":
+            cross_section.attach_execution_costs(ctx["cs"], ctx["exec"])
         if not replay:
             out = ledger.record_step(
                 ledger_path, trial_id=lineage_id, event="executed",
@@ -548,10 +592,18 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
     def p3():
         win = ctx["windows"]
         daily = _daily_series(win, ctx["exec"])
-        result = stats.evaluate(
-            win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
-            data_end=win["data_end"], v_rule=_v_rule(spec),
-            shift_evaluator=_shift_evaluator(win, daily, 1))
+        if line == "cs_top_decile_long":
+            n_perm = int((spec.get("null_distribution") or {}).get("B") or 500)
+            result = stats.evaluate(
+                win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
+                data_end=win["data_end"], v_rule=_v_rule(spec),
+                cross_section=ctx["cs"]["panel"],
+                n_perm_cross_section=n_perm)
+        else:
+            result = stats.evaluate(
+                win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
+                data_end=win["data_end"], v_rule=_v_rule(spec),
+                shift_evaluator=_shift_evaluator(win, daily, 1))
         ctx["stats"] = result
         if result.get("status") == "data_insufficient":
             return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
@@ -575,7 +627,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         daily = _daily_series(win, ctx["exec"])
         inputs = _diagnostic_inputs(
             line, win, ctx["exec"], daily,
-            case.get("accepted_net_returns"))
+            case.get("accepted_net_returns"),
+            cs=ctx.get("cs"),
+            accepted_rank_ic=case.get("accepted_rank_ic"))
         result = diagnostics_chain.evaluate(
             line, stats=ctx["stats"], locked_direction=_locked_direction(spec),
             **inputs)

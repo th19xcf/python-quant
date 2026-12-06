@@ -714,6 +714,17 @@ def execute(  # noqa: C901
     actual_turnover = (
         (cash['buy_notional'] + cash['sell_notional'])
         / (2.0 * initial_capital))
+    if windows.get('line') == 'cs_top_decile_long':
+        delisting_rule = 'a47_priority_recovery'
+        delisting_basis = (
+            '有整理期成交价按开盘价优先、收盘价次之；有清算价值按清算值；'
+            '都无按最后收盘×0.5 核销并标 basis=折价')
+        delisting_price_rule = 'open_then_close_then_last_close_x0.5'
+    else:
+        delisting_rule = 'window_void_and_last_close_mark'
+        delisting_basis = (
+            'S3 窗内退市作废；末窗剩余持仓按最后可得收盘盯市，不补价、不回收现金')
+        delisting_price_rule = 'last_available_close'
     evidence = {
         'execution_rule': {
             'version': EXECUTION_VERSION,
@@ -744,10 +755,9 @@ def execute(  # noqa: C901
         'turnover_gap': float(actual_turnover - target_turnover),
         'unfilled_orders': unfilled,
         'cash_reconciliation': cash,
-        'delisting_recovery_rule': 'window_void_and_last_close_mark',
-        'delisting_recovery_basis': (
-            'S3 窗内退市作废；末窗剩余持仓按最后可得收盘盯市，不补价、不回收现金'),
-        'delisting_price_rule': 'last_available_close',
+        'delisting_recovery_rule': delisting_rule,
+        'delisting_recovery_basis': delisting_basis,
+        'delisting_price_rule': delisting_price_rule,
         'st_source': ('caller_supplied' if st_status
                       else 'unknown_board_default'),
     }
