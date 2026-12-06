@@ -69,17 +69,20 @@ def test_maintenance_steps_include_required(monkeypatch):
     only = daily[daily.index('--only') + 1].split(',')
     assert only == ['code_table', 'dividend', 'factor_cover',
                     'freshness', 'backup_consistency', 'dataset_health',
-                    'ledger_gate', 'todo_scan', 'calendar_coverage']
+                    'ledger_gate', 'todo_scan', 'calendar_coverage',
+                    'exchange_holiday_probe']
 
 
 def test_calendar_coverage_wired_in_both_tiers():
     """两档都必须跑到交易日历覆盖检查：维护档走 --only 子集，交易日全量走 STEP_PLAN。"""
     from tools import daily_update as du
 
-    assert 'calendar_coverage' in me.MAINTENANCE_ONLY
-    assert 'calendar_coverage' in [key for key, _, _ in du.STEP_PLAN]
+    step_keys = [key for key, _, _ in du.STEP_PLAN]
+    for key in ('calendar_coverage', 'exchange_holiday_probe'):
+        assert key in me.MAINTENANCE_ONLY
+        assert key in step_keys
     # 全量档由 maintenance_entry 的 DAILY_STEPS 调 daily_update 全量执行（不带 --only），
-    # 因此 STEP_PLAN 内的 calendar_coverage 必然被跑到。
+    # 因此 STEP_PLAN 内的 calendar_coverage / exchange_holiday_probe 必然被跑到。
     assert any('daily_update.py' in ' '.join(cmd) for _, cmd in me.DAILY_STEPS)
     assert all('--only' not in cmd for _, cmd in me.DAILY_STEPS)
 

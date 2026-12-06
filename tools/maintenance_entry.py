@@ -3,7 +3,7 @@ r"""数据维护统一入口：按当天是否交易日自动路由「全量日�
 
 两档共用同一个交易日判定入口 ``src.data.trading_calendar.trading_status``：
 
-- **交易日 → 全量**：``tools/daily_update.py --apply --allow-remote``（现有 51 步 STEP_PLAN）；
+- **交易日 → 全量**：``tools/daily_update.py --apply --allow-remote``（现有 55 步 STEP_PLAN）；
 - **休市日 → 维护档**：只跑与行情无关的备份、账本门禁、数据一致性巡检、
   公司行为与名录、代码质量门禁；不跑行情拉取、因子重算、信号与回测类步骤。
 
@@ -86,12 +86,13 @@ def _last_trading_day(day: date) -> date:
 #: 维护档复用日更子集步骤（执行顺序由 ``STEP_PLAN`` 决定，与本元组顺序无关）：
 #: 名录/退市（code_table）、分红除权（dividend）、covered_codes 对齐（factor_cover）、
 #: 数据一致性巡检（freshness / backup_consistency / dataset_health / todo_scan）、
-#: 账本门禁（ledger_gate）与交易日历剩余覆盖告警（calendar_coverage）。
+#: 账本门禁（ledger_gate）、交易日历剩余覆盖告警（calendar_coverage）与
+#: 交易所年度休市公告探测（exchange_holiday_probe，周频非致命）。
 #: 明确不含行情拉取、因子重算、信号与回测类步骤。
 MAINTENANCE_ONLY: tuple[str, ...] = (
     'code_table', 'dividend', 'factor_cover',
     'freshness', 'backup_consistency', 'dataset_health', 'ledger_gate', 'todo_scan',
-    'calendar_coverage')
+    'calendar_coverage', 'exchange_holiday_probe')
 
 
 def maintenance_steps(day: date) -> tuple[tuple[str, list[str]], ...]:
