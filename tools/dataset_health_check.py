@@ -52,6 +52,14 @@ from src.data.quality.freshness_contract import (  # noqa: E402
     TableFrequency,
     require_entry,
 )
+from src.data.quality.l0_health import _check_a11  # noqa: E402
+from src.data.quality.pending_items import (  # noqa: E402
+    DEFAULT_STATE_PATH as PENDING_STATE_PATH,
+)
+from src.data.quality.pending_items import (  # noqa: E402
+    PendingResult,
+    run_pending_state_check,
+)
 
 DEFAULT_ROOT = ROOT / 'data' / 'local_store'
 DEFAULT_OUT_DIR = ROOT / 'artifacts' / 'dataset_health'
@@ -340,7 +348,8 @@ def _fmt_int(value: Any) -> str:
 
 
 def render_markdown(results: list[dict[str, Any]], today: date,
-                    ledger_updated: str | None) -> str:
+                    ledger_updated: str | None,
+                    pending: PendingResult | None = None) -> str:
     errors = sum(r['status'] == 'error' for r in results)
     warns = sum(r['status'] == 'warn' for r in results)
     lines = [
@@ -367,6 +376,17 @@ def render_markdown(results: list[dict[str, Any]], today: date,
         lines += ['', '## 异常与告警明细', '']
         for r, f in details:
             lines.append(f'- [{f["level"]}] {r["key"]} · {f["kind"]}：{f["detail"]}')
+    if pending is not None:
+        lines += ['', '## 待证/挂起项状态变化', '',
+                  f'- 结论：{pending.status}；{pending.detail}',
+                  f'- 快照：`{pending.state_path}`（任一计数变化或标记解除只告警一次）',
+                  '', '| 计数 | 当前值 |', '|---|---:|']
+        for key, value in pending.counts.items():
+            lines.append(f'| {key} | {value if value is not None else "—"} |')
+        if pending.changes:
+            lines += ['', '### 本次变化', '']
+            for change in pending.changes:
+                lines.append(f'- {change.line()}')
     return '\n'.join(lines) + '\n'
 
 
@@ -383,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR,
                         help='报告输出目录，默认 artifacts/dataset_health')
     parser.add_argument('--json', action='store_true', help='同时以 JSON 输出报告')
+    parser.add_argument('--pending-state', type=Path, default=PENDING_STATE_PATH,
+                        help='待证/挂起项计数快照路径，默认 logs/pending_items_state.json')
     args = parser.parse_args(argv)
 
     today = args.as_of or date.today()
@@ -398,6 +420,15 @@ def main(argv: list[str] | None = None) -> int:
     results = [check_dataset(c, args.root, today, ledger) for c in contracts]
     errors = sum(r['status'] == 'error' for r in results)
     warns = sum(r['status'] == 'warn' for r in results)
+
+    # 待证/挂起项只统计计数：A11 复用 l0-health 的同一判据，不另建口径。
+    a11_item = _check_a11(args.root, args.out_dir / 'pending_items')
+    pending = run_pending_state_check(
+        args.root, a11_item.violations, today,
+        state_path=args.pending_state, out_dir=args.out_dir)
+    print(f'[体检] 待证/挂起项：{pending.status}；{pending.detail}')
+    for line in pending.warning_lines():
+        print(f'  {line}')
 
     print(f'[体检] {today.isoformat()} 覆盖 {len(results)} 个数据集：'
           f'异常 {errors} / 告警 {warns} / 健康 {len(results) - errors - warns}')
@@ -416,11 +447,13 @@ def main(argv: list[str] | None = None) -> int:
         'summary': {'datasets': len(results), 'error': errors, 'warn': warns,
                     'ok': len(results) - errors - warns},
         'ledger_updated_at': ledger.get('updated_at'),
+        'pending_items': pending.as_dict(),
         'results': results,
     }
     md_path = args.out_dir / f'{today.isoformat()}.md'
     md_path.write_text(
-        render_markdown(results, today, ledger.get('updated_at')), encoding='utf-8')
+        render_markdown(results, today, ledger.get('updated_at'), pending),
+        encoding='utf-8')
     if args.json:
         json_path = args.out_dir / f'{today.isoformat()}.json'
         json_path.write_text(

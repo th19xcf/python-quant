@@ -3448,6 +3448,15 @@ def _step_dataset_health(plan: _Plan, args: argparse.Namespace,
             else:
                 logger.warning('[daily] {}', line)
 
+    pending = report.get('pending_items') or {}
+    for change in pending.get('changes') or []:
+        line = (f'[WARNING] pending_items · {change.get("item")}：'
+                f'{change.get("before")} -> {change.get("after")}'
+                f'（{change.get("cause")}）')
+        lines.append(line)
+        print(line)
+        logger.warning('[daily] {}', line)
+
     batch_dir = state.get('batch_dir')
     lag_line = _dividend_monthly_lag_warning(
         args.dividend_monthly_days or DEFAULT_DIVIDEND_MONTHLY_DAYS)
