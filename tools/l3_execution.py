@@ -1,0 +1,789 @@
+#!/usr/bin/env python3
+"""L3 执行与成交（S4）：复用回测引擎撮合，把成交归集成窗口净收益。
+
+职责边界：不做统计（S5）、不做诊断（S6）、不做编排（S7/S8）。本模块只做三件事：
+
+1. 把「逐窗目标仓位」翻译成 ``src/backtest`` 既有撮合内核能消费的信号表；
+2. 由 ``PortfolioBacktestEngine`` 完成成交判定（涨跌停、停牌、ST、T+1、整手、
+   成本），L3 不另写成交器；
+3. 把引擎的 ``trades`` / ``expired_orders`` / ``blocked_orders`` 归集成窗口
+   净收益与受限统计，映射到 ``tools/l3_contract.py`` 既有 evidence 键。
+
+执行口径（与回测引擎一致）::
+
+- 信号日 = 窗口首日在交易日历上的紧邻前一交易日（S3 的 ``signal_date``），
+  在信号日收盘生成目标仓位；
+- 生效日 = 窗口首日，成交价 = 该日开盘价（引擎优先 raw_open，无 raw 列用 open）；
+- 成本 = ``src/backtest/costs/cost_model.py`` 的 ``CostModel``；默认参数取
+  研究口径 ETF 往返 16.5bp（佣金 2.5bp×2 + 滑点 5.75bp×2，免印花税/过户费）；
+- 整手向下取整、现金逐手回退；不可成交（涨停买入、跌停卖出、停牌、ST 收窄）
+  时保留原持仓并逐条记录原因与数量，不静默丢弃；
+- 窗口净收益 = ``Π(1 + p·r − cost_rate) − 1``，区间 ``r`` 为后复权开盘价
+  open[t+1]/open[t] − 1，``p`` 为引擎实际成交后的持仓权重，``cost`` 为当日
+  实际成交成本 / 初始资金；口径与 ``work/shadow/fixtures/run_l3_shadow.py``
+  的日区间归集一致，只是把理想仓位换成引擎实际可成交仓位。
+
+显式失败（``L3ExecutionError``）：行情缺执行必需列、窗口信号非法、窗口首日
+无可成交开盘价、信号日不在交易日历内。
+"""
+
+from __future__ import annotations
+
+import math
+from bisect import bisect_left
+from datetime import date, datetime
+from typing import Any, Mapping, Sequence
+
+import polars as pl
+
+from src.backtest.costs.cost_model import RESEARCH_ROUND_TRIP_BPS, CostModel
+from src.backtest.engine.execution_constants import (
+    DEFAULT_BLOCKED_SELL_TTL_DAYS,
+    DEFAULT_PENDING_TTL_DAYS,
+)
+from src.backtest.engine.input_contract import BAR_CONTRACT
+from src.backtest.engine.limit_table_rules import (
+    LimitTableRules,
+    limit_table_enabled,
+)
+from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
+from src.backtest.strategies.base_strategy import BaseStrategy
+from src.core.market_rules import ExecutionRules
+from tools.l3_contract import EVIDENCE_FIELDS
+
+EXECUTION_VERSION = 'L3-EXEC-v1'
+COST_VERSION = 'L3-COST-v1'
+REQUIRED_BAR_FIELDS = ('open', 'high', 'low', 'close', 'volume')
+DEFAULT_INITIAL_CAPITAL = 1_000_000.0
+DEFAULT_LOT_SIZE = 100
+#: 无操作类订单：目标仓位已满足或本来无仓可卖，不是被市场约束拦住。
+NOOP_REASONS = frozenset({'already_holding', 'no_position', 'zero_order'})
+
+EXECUTION_EVIDENCE_KEYS = (
+    'execution_rule',
+    'cost_model',
+    'turnover_model',
+    'target_turnover',
+    'actual_turnover',
+    'turnover_gap',
+    'unfilled_orders',
+    'cash_reconciliation',
+    'delisting_recovery_rule',
+    'delisting_recovery_basis',
+    'delisting_price_rule',
+    'st_source',
+)
+
+
+class L3ExecutionError(ValueError):
+    """执行输入非法或成交归集无法闭合。"""
+
+
+class _WindowSignalStrategy(BaseStrategy):
+    """把「执行日 → 目标仓位」调度表交给既有撮合内核，不参与撮合判定。"""
+
+    def __init__(self, schedule: Mapping[date, dict]) -> None:
+        super().__init__('l3_window_signal')
+        self.schedule = dict(schedule)
+
+    def generate_signal(self, row: Any, index: int) -> Any:
+        return None
+
+    def generate_signals_vectorized(self, df: pl.DataFrame) -> pl.Series:
+        out: list[Any] = []
+        for value in df['date'].to_list():
+            out.append(self.schedule.get(_as_date(value)))
+        return pl.Series('signal', out, dtype=pl.Object)
+
+
+def _as_date(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError as exc:
+        raise L3ExecutionError(f'不是合法日期：{value!r}') from exc
+
+
+def _frame_dates(frame: pl.DataFrame) -> list[date]:
+    dtype = frame.schema['date']
+    if dtype == pl.Date:
+        series = frame['date']
+    elif isinstance(dtype, pl.Datetime):
+        series = frame['date'].dt.date()
+    elif dtype == pl.Utf8:
+        series = frame['date'].str.slice(0, 10).str.to_date('%Y-%m-%d')
+    else:
+        series = frame['date'].cast(pl.Date)
+    return [_as_date(value) for value in series.to_list()]
+
+
+def _normalize_frame(code: str, frame: Any) -> pl.DataFrame:
+    if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+        raise L3ExecutionError(f'{code}: 执行行情必须是非空 DataFrame')
+    missing = [name for name in REQUIRED_BAR_FIELDS if name not in frame.columns]
+    if 'date' not in frame.columns:
+        missing.insert(0, 'date')
+    if missing:
+        raise L3ExecutionError(
+            f'{code}: 执行行情缺列 {missing}；请把 '
+            f'{list(REQUIRED_BAR_FIELDS)} 纳入 '
+            'spec.signal_definition.input_fields 后重新冻结')
+    dates = _frame_dates(frame)
+    if len(set(dates)) != len(dates):
+        raise L3ExecutionError(f'{code}: 行情日期重复')
+    columns = {name: frame[name].to_list() for name in REQUIRED_BAR_FIELDS}
+    return pl.DataFrame({'date': dates, **columns}).sort('date')
+
+
+def default_cost_params() -> dict[str, float]:
+    """研究口径 ETF 往返 16.5bp 的唯一参数来源（与 CostModel 同源）。
+
+    拆法固定为佣金 2.5bp/边 + 滑点 5.75bp/边（ETF 免印花税、免过户费），
+    两边合计 16.5bp；与 ``RESEARCH_ROUND_TRIP_BPS`` 逐位对账。
+    """
+    params = {
+        'commission_rate': 0.00025,
+        'min_commission': 0.0,
+        'stamp_tax_rate': 0.0,
+        'transfer_fee_rate': 0.0,
+        'slippage': 0.000575,
+        'impact_coef': 0.0,
+    }
+    expected = RESEARCH_ROUND_TRIP_BPS / 1e4
+    actual = (params['commission_rate'] + params['slippage']) * 2
+    if not math.isclose(actual, expected, rel_tol=0, abs_tol=1e-12):
+        raise L3ExecutionError(
+            f'默认成本与 RESEARCH_ROUND_TRIP_BPS 不一致：{actual} ≠ {expected}')
+    return params
+
+
+def _normalize_weights(value: Any, codes: Sequence[str]) -> dict[str, float]:
+    shared: Mapping[str, Any] | None = None
+    if isinstance(value, Mapping):
+        shared = value
+        scalar = None
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        scalar = float(value)
+    else:
+        raise L3ExecutionError(f'窗口信号必须是数值或标的→权重对象，实际 {value!r}')
+    weights: dict[str, float] = {}
+    for code in codes:
+        raw = shared.get(code, 0.0) if shared is not None else scalar
+        number = float(raw)
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            raise L3ExecutionError(f'{code}: 目标仓位必须在 [0,1]，实际 {raw!r}')
+        weights[code] = number
+    if shared is not None:
+        unknown = sorted(set(shared) - set(codes))
+        if unknown:
+            raise L3ExecutionError(f'窗口信号含非样本标的：{unknown}')
+    return weights
+
+
+def _build_schedule(
+    windows: Mapping[str, Any],
+    signal: Mapping[str, Any],
+    codes: Sequence[str],
+    primary: str | None,
+    calendar: Sequence[date],
+) -> tuple[dict[str, dict[date, dict]], dict[str, dict[str, float]],
+           float, dict[tuple[date, str], float]]:
+    position = dict.fromkeys(codes, 0.0)
+    schedules: dict[str, dict[date, dict]] = {code: {} for code in codes}
+    targets_by_window: dict[str, dict[str, float]] = {}
+    execution_targets: dict[tuple[date, str], float] = {}
+    target_turnover = 0.0
+    index_of = {day: index for index, day in enumerate(calendar)}
+    for window in windows['windows']:
+        if window['void']:
+            continue
+        targets = _normalize_weights(
+            signal.get(window['window_id'], 0.0), codes)
+        targets_by_window[window['window_id']] = targets
+        target_turnover += 0.5 * math.fsum(
+            abs(targets[code] - position[code]) for code in codes)
+        for code in codes:
+            if math.isclose(targets[code], position[code], abs_tol=1e-12):
+                continue
+            signal_day = window['signal_date']
+            if signal_day is None:
+                raise L3ExecutionError(
+                    f'{window["window_id"]}: 目标仓位变化但无信号日（缺前一交易日）')
+            signal_date = _as_date(signal_day)
+            if signal_date not in index_of:
+                raise L3ExecutionError(
+                    f'{window["window_id"]}: 信号日 {signal_date} 不在交易日历内')
+            next_pos = index_of[signal_date] + 1
+            if next_pos >= len(calendar):
+                raise L3ExecutionError(
+                    f'{window["window_id"]}: 信号日之后没有执行日')
+            execution_day = calendar[next_pos]
+            if execution_day != _as_date(window['start']):
+                raise L3ExecutionError(
+                    f'{window["window_id"]}: 执行日 {execution_day} 与窗口首日 '
+                    f'{window["start"]} 不一致')
+            schedules[code][signal_date] = {
+                'action': 'buy' if targets[code] > position[code] else 'sell',
+                'target_weight': targets[code],
+                'explicit': True,
+            }
+            execution_targets[(execution_day, code)] = targets[code]
+        position = dict(targets)
+    return schedules, targets_by_window, target_turnover, execution_targets
+
+
+def _run_engine(
+    frames: Mapping[str, pl.DataFrame],
+    schedules: Mapping[str, Mapping[date, dict]],
+    *,
+    initial_capital: float,
+    lot_size: int,
+    cost_model: CostModel,
+    st_status: Mapping[str, Any] | None,
+    limit_table: bool,
+    pending_ttl_days: int,
+    blocked_sell_ttl_days: int,
+) -> dict[str, Any]:
+    engine = PortfolioBacktestEngine(dict(frames))
+    engine.input_contract = BAR_CONTRACT
+    engine.price_basis = 'auto'
+    engine.limit_table = bool(limit_table)
+    # 撮合规则已由内核 ExecutionRules/LimitTableRules 承担；这里显式关闭
+    # 可选风控闸门，避免 A 侧 PriceLimitTradable 再用旧口径二次否决。
+    engine.risk_engine = None
+    engine.risk_gate_policy = 'off'
+    engine.blocked_sell_ttl_days = blocked_sell_ttl_days
+    engine.set_strategies({
+        code: _WindowSignalStrategy(schedule)
+        for code, schedule in schedules.items()
+    })
+    engine.set_cost_model(cost_model)
+    return engine.run_backtest(
+        initial_capital=initial_capital,
+        lot_size=lot_size,
+        st_status=dict(st_status) if st_status else None,
+        pending_ttl_days=pending_ttl_days,
+        pooled_cash=len(frames) > 1,
+    )
+
+
+def _normalized_trades(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    trades: list[dict[str, Any]] = []
+    for seq, raw in enumerate(result.get('trades') or []):
+        code = raw.get('stock_code') or raw.get('ts_code')
+        day = _as_date(raw.get('date'))
+        side = str(raw.get('signal'))
+        if side not in ('buy', 'sell'):
+            raise L3ExecutionError(f'成交方向非法：{side!r}')
+        trades.append({
+            'date': day,
+            'ts_code': str(code),
+            'side': side,
+            'price': float(raw['price']),
+            'shares': int(raw['shares']),
+            'cost': float(raw.get('cost') or 0.0),
+            '_seq': seq,
+        })
+    trades.sort(key=lambda row: (row['date'], row['ts_code'], row['_seq']))
+    return trades
+
+
+def _position_curve(
+    trades: Sequence[dict[str, Any]], calendar: Sequence[date],
+    codes: Sequence[str],
+) -> dict[tuple[str, date], int]:
+    by_day: dict[date, list[dict[str, Any]]] = {}
+    for trade in trades:
+        by_day.setdefault(trade['date'], []).append(trade)
+    held = dict.fromkeys(codes, 0)
+    curve: dict[tuple[str, date], int] = {}
+    for day in calendar:
+        for trade in by_day.get(day, []):
+            if trade['ts_code'] not in held:
+                raise L3ExecutionError(f'成交含非样本标的：{trade["ts_code"]}')
+            sign = 1 if trade['side'] == 'buy' else -1
+            held[trade['ts_code']] += sign * trade['shares']
+        for code in codes:
+            curve[(code, day)] = held[code]
+    return curve
+
+
+def _next_calendar(calendar: Sequence[date], day: date) -> date | None:
+    index = bisect_left(calendar, day)
+    if index >= len(calendar) or calendar[index] != day:
+        raise L3ExecutionError(f'{day}: 不在交易日历内')
+    return calendar[index + 1] if index + 1 < len(calendar) else None
+
+
+def _window_returns(  # noqa: C901
+    windows: Mapping[str, Any],
+    trades: Sequence[dict[str, Any]],
+    curve: Mapping[tuple[str, date], int],
+    calendar: Sequence[date],
+    opens: Mapping[str, Mapping[date, float]],
+    closes: Mapping[str, Mapping[date, float]],
+    codes: Sequence[str],
+    *,
+    initial_capital: float,
+) -> list[dict[str, Any]]:
+    cost_by_day: dict[date, float] = {}
+    trade_days: dict[date, int] = {}
+    for trade in trades:
+        cost_by_day[trade['date']] = (
+            cost_by_day.get(trade['date'], 0.0) + trade['cost'])
+        trade_days[trade['date']] = trade_days.get(trade['date'], 0) + 1
+    results: list[dict[str, Any]] = []
+    for window in windows['windows']:
+        if window['void']:
+            continue
+        days = [_as_date(value) for value in window['days']]
+        if not days:
+            raise L3ExecutionError(f'{window["window_id"]}: 窗口无交易日')
+        next_day = _next_calendar(calendar, days[-1])
+        intervals = list(zip(days, days[1:], strict=False))
+        exit_basis = 'next_open'
+        if next_day is None:
+            intervals.append((days[-1], None))
+            exit_basis = 'last_close'
+        else:
+            intervals.append((days[-1], next_day))
+        gross_product = net_product = 1.0
+        weight_start = 0.0
+        for offset, (day, later) in enumerate(intervals):
+            gross = 0.0
+            for code in codes:
+                if later is None:
+                    exit_price = closes[code][day]
+                else:
+                    exit_price = opens[code][later]
+                weight = (curve[(code, day)] * opens[code][day]
+                          / initial_capital)
+                if offset == 0:
+                    weight_start += weight
+                gross += weight * (exit_price / opens[code][day] - 1.0)
+            cost_rate = cost_by_day.get(day, 0.0) / initial_capital
+            gross_product *= 1.0 + gross
+            net_product *= 1.0 + gross - cost_rate
+        results.append({
+            'window_id': window['window_id'],
+            'index': window['index'],
+            'segment': window['segment'],
+            'start': days[0].isoformat(),
+            'end': days[-1].isoformat(),
+            'weight_start': weight_start,
+            'gross_return': gross_product - 1.0,
+            'net_return': net_product - 1.0,
+            'fills': sum(trade_days.get(day, 0) for day in days),
+            'exit_basis': exit_basis,
+        })
+    return results
+
+
+def _bar_values(
+    frames: Mapping[str, pl.DataFrame], code: str, day: date,
+) -> dict[str, Any]:
+    frame = frames[code]
+    rows = frame.filter(pl.col('date') == day)
+    if rows.height == 0:
+        return {}
+    row = rows.row(0, named=True)
+    return {name: row[name] for name in REQUIRED_BAR_FIELDS}
+
+
+def _blocked_reason(
+    rules: ExecutionRules,
+    frames: Mapping[str, pl.DataFrame],
+    calendar: Sequence[date],
+    *,
+    code: str,
+    day: date,
+    side: str,
+    is_st: Any,
+) -> str | None:
+    values = _bar_values(frames, code, day)
+    if not values:
+        return None
+    index = bisect_left(calendar, day)
+    prev_close = None
+    if index > 0:
+        previous = _bar_values(frames, code, calendar[index - 1])
+        prev_close = previous.get('close')
+    return rules.block_reason(
+        side,
+        prev_close=prev_close,
+        open_price=values.get('open'),
+        high=values.get('high'),
+        low=values.get('low'),
+        close=values.get('close'),
+        volume=values.get('volume'),
+        ts_code=code,
+        is_st=is_st,
+        trade_date=day,
+    )
+
+
+def _intended_shares(
+    *,
+    side: str,
+    target: float | None,
+    held_before: int,
+    price: float,
+    code: str,
+    day: date,
+    initial_capital: float,
+    lot_size: int,
+    cost_model: CostModel,
+) -> int:
+    if side == 'sell':
+        return max(int(held_before), 0)
+    if target is None or price <= 0:
+        return 0
+    rate = cost_model.get_buy_cost_rate(trade_date=day, ts_code=code)
+    budget = initial_capital * float(target)
+    affordable = budget / (price * (1.0 + rate)) if price > 0 else 0.0
+    return int(max(affordable, 0.0) // lot_size) * lot_size
+
+
+def _collect_unfilled(  # noqa: C901
+    result: Mapping[str, Any],
+    trades: Sequence[dict[str, Any]],
+    curve: Mapping[tuple[str, date], int],
+    calendar: Sequence[date],
+    frames: Mapping[str, pl.DataFrame],
+    windows: Mapping[str, Any],
+    execution_targets: Mapping[tuple[date, str], float],
+    *,
+    initial_capital: float,
+    lot_size: int,
+    cost_model: CostModel,
+    st_status: Mapping[str, Any] | None,
+    rules: ExecutionRules,
+) -> list[dict[str, Any]]:
+    day_to_window: dict[date, str] = {}
+    for window in windows['windows']:
+        if window['void']:
+            continue
+        for value in window['days']:
+            day_to_window.setdefault(_as_date(value), window['window_id'])
+    events = (
+        list(result.get('expired_orders') or [])
+        + list(result.get('blocked_orders') or [])
+        + list(result.get('rejected_orders') or [])
+    )
+    records: list[dict[str, Any]] = []
+    for raw in events:
+        reason = str(raw.get('reason') or '')
+        if reason in NOOP_REASONS:
+            continue
+        code = str(raw.get('ts_code') or raw.get('stock_code'))
+        day = _as_date(raw.get('date'))
+        side = str(raw.get('side') or ('sell' if reason == 'sell_locked' else 'buy'))
+        index = bisect_left(calendar, day)
+        held_before = curve.get((code, calendar[index - 1]), 0) if index > 0 else 0
+        target = execution_targets.get((day, code))
+        price = float(_bar_values(frames, code, day).get('open') or 0.0)
+        intended = _intended_shares(
+            side=side, target=target, held_before=held_before, price=price,
+            code=code, day=day, initial_capital=initial_capital,
+            lot_size=lot_size, cost_model=cost_model)
+        if side == 'sell':
+            intended = max(intended, int(raw.get('qty') or 0))
+        blocked_by = raw.get('blocked_by')
+        if blocked_by is None and reason not in ('insufficient_cash',):
+            blocked_by = _blocked_reason(
+                rules, frames, calendar, code=code, day=day, side=side,
+                is_st=(st_status or {}).get(code))
+        record = {
+            'date': day.isoformat(),
+            'ts_code': code,
+            'side': side,
+            'reason': reason,
+            'blocked_by': blocked_by or '',
+            'blocked_days': int(raw.get('blocked_days') or 0),
+            'window_id': day_to_window.get(day, ''),
+            'intended_qty': int(intended),
+            'filled_qty': 0,
+            'unfilled_qty': int(intended),
+            'fill_confidence': str(raw.get('fill_confidence') or ''),
+        }
+        records.append(record)
+
+    for trade in trades:
+        held_before = curve.get((trade['ts_code'], trade['date']), 0)
+        if trade['side'] == 'sell':
+            held_before += trade['shares']
+            intended = held_before
+        else:
+            target = execution_targets.get(
+                (trade['date'], trade['ts_code']))
+            intended = _intended_shares(
+                side='buy', target=target, held_before=held_before,
+                price=trade['price'], code=trade['ts_code'], day=trade['date'],
+                initial_capital=initial_capital, lot_size=lot_size,
+                cost_model=cost_model)
+        if intended > trade['shares']:
+            records.append({
+                'date': trade['date'].isoformat(),
+                'ts_code': trade['ts_code'],
+                'side': trade['side'],
+                'reason': 'partial_fill',
+                'blocked_by': '',
+                'blocked_days': 0,
+                'window_id': day_to_window.get(trade['date'], ''),
+                'intended_qty': int(intended),
+                'filled_qty': int(trade['shares']),
+                'unfilled_qty': int(intended - trade['shares']),
+                'fill_confidence': 'high',
+            })
+    records.sort(key=lambda row: (
+        row['date'], row['ts_code'], row['side'], row['reason']))
+    return records
+
+
+def _cash_reconciliation(
+    trades: Sequence[dict[str, Any]],
+    frames: Mapping[str, pl.DataFrame],
+    result: Mapping[str, Any],
+    *,
+    initial_capital: float,
+) -> dict[str, Any]:
+    buy_notional = math.fsum(
+        t['price'] * t['shares'] for t in trades if t['side'] == 'buy')
+    sell_notional = math.fsum(
+        t['price'] * t['shares'] for t in trades if t['side'] == 'sell')
+    buy_cost = math.fsum(t['cost'] for t in trades if t['side'] == 'buy')
+    sell_cost = math.fsum(t['cost'] for t in trades if t['side'] == 'sell')
+    total_cost = buy_cost + sell_cost
+    cash = initial_capital - buy_notional - buy_cost + sell_notional - sell_cost
+    last_close = {
+        code: float(frame['close'].to_list()[-1])
+        for code, frame in frames.items()
+    }
+    positions = {code: int(value) for code, value in
+                 (result.get('positions') or {}).items() if int(value)}
+    residual_value = math.fsum(
+        shares * last_close.get(code, 0.0)
+        for code, shares in positions.items())
+    computed = cash + residual_value
+    engine_equity = float(result.get('final_equity') or 0.0)
+    diff = computed - engine_equity
+    tolerance = 1e-6 * max(1.0, abs(engine_equity))
+    return {
+        'initial_capital': float(initial_capital),
+        'buy_notional': buy_notional,
+        'sell_notional': sell_notional,
+        'buy_cost': buy_cost,
+        'sell_cost': sell_cost,
+        'total_cost': total_cost,
+        'cost_bps_two_way': (
+            total_cost / ((buy_notional + sell_notional) / 2.0) * 1e4
+            if buy_notional + sell_notional else 0.0),
+        'final_cash': cash,
+        'residual_positions': positions,
+        'residual_value': residual_value,
+        'computed_equity': computed,
+        'engine_equity': engine_equity,
+        'identity_diff': diff,
+        'identity_ok': abs(diff) <= tolerance,
+        'trade_count': len(trades),
+    }
+
+
+def execute(  # noqa: C901
+    signal: Mapping[str, Any],
+    windows: Mapping[str, Any],
+    frames: Mapping[str, Any],
+    *,
+    primary_symbol: str | None = None,
+    initial_capital: float = DEFAULT_INITIAL_CAPITAL,
+    lot_size: int = DEFAULT_LOT_SIZE,
+    cost_params: Mapping[str, float] | None = None,
+    st_status: Mapping[str, Any] | None = None,
+    limit_table: bool | None = None,
+    pending_ttl_days: int = DEFAULT_PENDING_TTL_DAYS,
+    blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
+    rules: ExecutionRules | None = None,
+) -> dict[str, Any]:
+    """按窗口信号执行成交并归集窗口净收益与受限统计。
+
+    Args:
+        signal: ``{window_id: 目标仓位}``；目标仓位可为 ``0..1`` 数值（全部标的
+            同权重）或 ``{ts_code: 权重}``。缺省窗口视为空仓。
+        windows: ``tools/l3_windows.build_windows`` 的输出。
+        frames: ``{ts_code: DataFrame}``，必须含 date/open/high/low/close/volume。
+        rules: 可选的外部规则实例；默认按 ``limit_table`` 新建同口径规则。
+    """
+    if not isinstance(windows, Mapping) or 'windows' not in windows:
+        raise L3ExecutionError('windows 必须是 l3_windows.build_windows 的输出')
+    if not isinstance(signal, Mapping):
+        raise L3ExecutionError('signal 必须是 {window_id: 目标仓位} 映射')
+    if not isinstance(frames, Mapping) or not frames:
+        raise L3ExecutionError('frames 必须是非空 {ts_code: DataFrame} 映射')
+    if isinstance(lot_size, bool) or not isinstance(lot_size, int) or lot_size < 1:
+        raise L3ExecutionError(f'lot_size 必须是正整数，实际 {lot_size!r}')
+    if initial_capital <= 0:
+        raise L3ExecutionError(f'initial_capital 必须为正，实际 {initial_capital!r}')
+
+    codes = sorted(frames)
+    normalized = {code: _normalize_frame(code, frames[code]) for code in codes}
+    calendar = sorted({day for frame in normalized.values()
+                       for day in _frame_dates(frame)})
+    if not calendar:
+        raise L3ExecutionError('交易日历为空')
+    primary = primary_symbol or windows.get('primary_symbol') or (
+        codes[0] if len(codes) == 1 else None)
+    if primary is not None and primary not in normalized:
+        raise L3ExecutionError(f'主标的 {primary} 不在 frames 内')
+
+    opens: dict[str, dict[date, float]] = {}
+    closes: dict[str, dict[date, float]] = {}
+    for code, frame in normalized.items():
+        opens[code] = {}
+        closes[code] = {}
+        for row in frame.iter_rows(named=True):
+            day = _as_date(row['date'])
+            price = row['open']
+            if price is None or not math.isfinite(float(price)) or float(price) <= 0:
+                raise L3ExecutionError(f'{code} {day}: 开盘价缺失或非正，禁止成交归集')
+            opens[code][day] = float(price)
+            closes[code][day] = float(row['close'])
+
+    schedules, targets_by_window, target_turnover, execution_targets = (
+        _build_schedule(windows, signal, codes, primary, calendar))
+
+    params = default_cost_params()
+    if cost_params:
+        unknown = sorted(set(cost_params) - set(params))
+        if unknown:
+            raise L3ExecutionError(f'cost_params 含未知键：{unknown}')
+        params.update({key: float(value) for key, value in cost_params.items()})
+    cost_model = CostModel(params)
+
+    use_table = limit_table_enabled() if limit_table is None else bool(limit_table)
+    result = _run_engine(
+        normalized, schedules,
+        initial_capital=initial_capital, lot_size=lot_size,
+        cost_model=cost_model, st_status=st_status,
+        limit_table=use_table, pending_ttl_days=pending_ttl_days,
+        blocked_sell_ttl_days=blocked_sell_ttl_days)
+    if not result:
+        raise L3ExecutionError('回测引擎未返回结果（信号表为空或全部无效）')
+
+    trades = _normalized_trades(result)
+    curve = _position_curve(trades, calendar, codes)
+    window_returns = _window_returns(
+        windows, trades, curve, calendar, opens, closes, codes,
+        initial_capital=initial_capital)
+
+    if rules is None:
+        rules = (LimitTableRules(lot_size=lot_size) if use_table
+                 else ExecutionRules(lot_size=lot_size))
+    unfilled = _collect_unfilled(
+        result, trades, curve, calendar, normalized, windows,
+        execution_targets, initial_capital=initial_capital,
+        lot_size=lot_size, cost_model=cost_model, st_status=st_status,
+        rules=rules)
+    cash = _cash_reconciliation(
+        trades, normalized, result, initial_capital=initial_capital)
+    if not cash['identity_ok']:
+        raise L3ExecutionError(
+            f'现金对账不闭合：差额 {cash["identity_diff"]:.6f}')
+
+    delisting_codes = sorted(
+        code for code, frame in normalized.items()
+        if frame['date'].to_list()[-1] < _as_date(windows['data_end'])
+        and curve.get((code, _as_date(frame['date'].to_list()[-1])), 0) != 0)
+
+    round_trip_bps = (params['commission_rate'] + params['slippage']) * 2 * 1e4
+    cost_record = {
+        'version': COST_VERSION,
+        'round_trip_bps': round(round_trip_bps, 6),
+        'commission_rate': params['commission_rate'],
+        'slippage': params['slippage'],
+        'min_commission': params['min_commission'],
+        'stamp_tax_rate': params['stamp_tax_rate'],
+        'transfer_fee_rate': params['transfer_fee_rate'],
+        'impact_coef': params['impact_coef'],
+        'source': 'src/backtest/costs/cost_model.py::RESEARCH_ROUND_TRIP_BPS',
+        'fill_price_adjustment': 'none（滑点计入成本，不改成交价）',
+    }
+    actual_turnover = (
+        (cash['buy_notional'] + cash['sell_notional'])
+        / (2.0 * initial_capital))
+    evidence = {
+        'execution_rule': {
+            'version': EXECUTION_VERSION,
+            'signal_rule': 'window.signal_date 收盘信号（交易日历紧邻前一交易日）',
+            'fill_rule': 'next_trading_day_open',
+            'price_field': 'open（有 raw_open 时引擎优先 raw_open）',
+            'price_basis': 'qfq 主列；除权日以前一根 bar 收盘为前收',
+            'lot_size': lot_size,
+            'partial_fill': '整手向下取整 + 现金逐手回退；不足一手不成交并记账',
+            'pending_ttl_days': pending_ttl_days,
+            'blocked_sell_ttl_days': blocked_sell_ttl_days,
+            'limit_table': bool(use_table),
+            'limit_table_stats': dict(result.get('limit_table_stats') or {}),
+            't_plus_one': '引擎 AccountBook 守卫：当日买入不可当日卖出',
+            'unfilled_policy': '保留原持仓并逐条记录原因与数量，不静默丢弃',
+            'engine': 'PortfolioBacktestEngine/EventBacktestRunner',
+            'noop_orders_filtered': [
+                'already_holding', 'no_position', 'zero_order'],
+        },
+        'cost_model': cost_record,
+        'turnover_model': {
+            'basis': 'half_turnover_units',
+            'definition': '目标=0.5*Σ|w_t−w_{t−1}|；实际=Σ成交额/(2*初始资金)',
+            'unit': 'round_trip',
+        },
+        'target_turnover': float(target_turnover),
+        'actual_turnover': float(actual_turnover),
+        'turnover_gap': float(actual_turnover - target_turnover),
+        'unfilled_orders': unfilled,
+        'cash_reconciliation': cash,
+        'delisting_recovery_rule': 'window_void_and_last_close_mark',
+        'delisting_recovery_basis': (
+            'S3 窗内退市作废；末窗剩余持仓按最后可得收盘盯市，不补价、不回收现金'),
+        'delisting_price_rule': 'last_available_close',
+        'st_source': ('caller_supplied' if st_status
+                      else 'unknown_board_default'),
+    }
+    missing = [key for key in EXECUTION_EVIDENCE_KEYS if key not in evidence]
+    unknown = [key for key in evidence if key not in EVIDENCE_FIELDS]
+    if missing or unknown:
+        raise L3ExecutionError(
+            f'execution evidence 与契约不一致：缺 {missing} 多 {unknown}')
+
+    return {
+        'evidence': evidence,
+        'window_returns': window_returns,
+        'trades': trades,
+        'targets': targets_by_window,
+        'delisting_codes': delisting_codes,
+        'limit_table_stats': dict(result.get('limit_table_stats') or {}),
+        'fill_confidence': result.get('fill_confidence'),
+        'st_unknown': bool(result.get('st_unknown')),
+        'scaled_buy_orders': int(result.get('scaled_buy_orders') or 0),
+    }
+
+
+def execution_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
+    """只返回 S4 负责的 evidence 键，交给 S7 汇总；不新造字段。"""
+    evidence = result.get('evidence') or {}
+    missing = [key for key in EXECUTION_EVIDENCE_KEYS if key not in evidence]
+    if missing:
+        raise L3ExecutionError(f'execution evidence 缺键：{missing}')
+    return {key: evidence[key] for key in EXECUTION_EVIDENCE_KEYS}
+
+
+__all__ = [
+    'EXECUTION_EVIDENCE_KEYS',
+    'EXECUTION_VERSION',
+    'L3ExecutionError',
+    'REQUIRED_BAR_FIELDS',
+    'default_cost_params',
+    'execute',
+    'execution_evidence',
+]
