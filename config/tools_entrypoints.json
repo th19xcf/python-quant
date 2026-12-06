@@ -307,6 +307,20 @@
       ]
     },
     {
+      "path": "tools/l3_scale_bench.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 规模压测：按真实取数覆盖选样，批量跑单标的 P0–P7，记录耗时、峰值内存、失败率与冻结/窗口/成交/统计/诊断逐阶段占比。",
+      "usage": [
+        "python tools/l3_scale_bench.py --help",
+        "python tools/l3_scale_bench.py select --count 1000 --start 2010-01-04 --data-end 2026-12-04 --out work/l3_scale/symbols.json",
+        "python tools/l3_scale_bench.py run --symbols-file work/l3_scale/symbols.json --start 2010-01-04 --data-end 2026-12-04 --limit 500 --out work/l3_scale/bench_500.json"
+      ],
+      "callers": [
+        "docs/L3正式首跑与规模验证_2026-12-06.md",
+        "人工规模验证"
+      ]
+    },
+    {
       "path": "tools/backup_consistency_check.py",
       "category": "体检与校验",
       "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",

@@ -1,0 +1,78 @@
+{
+  "batch_key": "l3-formal-firstrun-20261206",
+  "family_id": "l3-formal-ts-510050-v1",
+  "spec": {
+    "benchmark_definition": {
+      "name": "fixed_hold",
+      "value": 0.0
+    },
+    "direction": "long",
+    "etf_round_trip_bp": 16.5,
+    "exit_rules": {
+      "eliminate_on_veto": true,
+      "return_on_insufficient": true,
+      "suspend_on_low_power": true
+    },
+    "hold_period_h": 21,
+    "ic_definition": {
+      "method": "spearman"
+    },
+    "n_groups": 10,
+    "nominal_portfolio": {
+      "etf_code": "510050.SH",
+      "etf_round_trip_bp": 16.5,
+      "name": "ts_long_flat"
+    },
+    "null_distribution": {
+      "B": 500,
+      "batch_key": "l3-formal-firstrun-20261206",
+      "block_len": 21,
+      "method": "circular_shift"
+    },
+    "nw_lag_rule": "lag=floor(4*(T_eff/100)^(2/9))",
+    "primary_symbol": "510050.SH",
+    "segment_splits": [
+      [
+        "2010-01-01",
+        "2015-12-31"
+      ],
+      [
+        "2016-01-01",
+        "2020-12-31"
+      ],
+      [
+        "2021-01-01",
+        "2026-12-31"
+      ]
+    ],
+    "signal_definition": {
+      "input_fields": [
+        "close",
+        "high",
+        "low",
+        "open",
+        "volume"
+      ],
+      "lag": 1,
+      "lookback": 20,
+      "transform_params": {
+        "formula_canonicalizer_version": "L3-FORMULA-CANON-v1",
+        "formula_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "formula_digest_algorithm": "sha256",
+        "formula_registry_version": "L3-FORMULA-REG-v1",
+        "missing": "drop",
+        "standardize": "zscore",
+        "winsorize": "none",
+        "winsorize_threshold": null
+      }
+    },
+    "stock_universe": {
+      "codes": [
+        "510050.SH"
+      ],
+      "start": "2010-01-04"
+    },
+    "v_rule": "V1"
+  },
+  "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0"
+}

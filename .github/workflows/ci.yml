@@ -33,7 +33,7 @@ jobs:
             tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
             tools/l3_verdict_writer.py tools/l3_orchestrator.py \
             tools/l3_diagnostics_chain.py tools/l3_ledger.py \
-            tools/l3_pipeline.py \
+            tools/l3_pipeline.py tools/l3_scale_bench.py \
             tools/l3_vs_backtest_equivalence.py \
             tools/backup_consistency_check.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)

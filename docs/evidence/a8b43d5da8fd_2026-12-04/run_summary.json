@@ -1,0 +1,63 @@
+{
+  "DSR": 0.7044720845238465,
+  "code": "VERDICT_WRITTEN",
+  "data_end": "2026-12-04",
+  "exit_code": 0,
+  "family_id": "l3-formal-ts-510050-v1",
+  "ledger_status": "replay",
+  "lineage_id": "a8b43d5da8fd",
+  "mode": "formal",
+  "p_empirical": 0.1,
+  "pipeline_version": "L3-PIPE-v1",
+  "ran": [
+    {
+      "code": "PREREGISTERED",
+      "decision": "continue",
+      "stage": "P0_preregister"
+    },
+    {
+      "code": "FROZEN",
+      "decision": "continue",
+      "stage": "P1_data_freeze"
+    },
+    {
+      "code": "EXECUTED",
+      "decision": "continue",
+      "stage": "P2_windows"
+    },
+    {
+      "code": "STATISTICS",
+      "decision": "continue",
+      "stage": "P3_statistics"
+    },
+    {
+      "code": "DIAGNOSTICS_PASS",
+      "decision": "continue",
+      "stage": "P4_diagnostics"
+    },
+    {
+      "code": "CORRELATION_CHECKED",
+      "decision": "continue",
+      "stage": "P5_correlation"
+    },
+    {
+      "code": "STATE_REPLAYED",
+      "decision": "continue",
+      "stage": "P6_state"
+    },
+    {
+      "code": "VERDICT_WRITTEN",
+      "decision": "continue",
+      "stage": "P7_ledger"
+    }
+  ],
+  "reason": "",
+  "replay": true,
+  "skipped": [],
+  "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0",
+  "stage": "P7_ledger",
+  "state": "ELIMINATED",
+  "status": "ok",
+  "verdict": "eliminate",
+  "verdict_path": "E:\\code\\python\\quant\\docs\\evidence\\a8b43d5da8fd_2026-12-04\\verdict.md"
+}

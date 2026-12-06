@@ -31,7 +31,7 @@
 from __future__ import annotations
 
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from typing import Any, Mapping, Sequence
 
@@ -337,6 +337,18 @@ def _window_returns(  # noqa: C901
             cost_by_day.get(trade['date'], 0.0) + trade['cost'])
         trade_days[trade['date']] = trade_days.get(trade['date'], 0) + 1
     results: list[dict[str, Any]] = []
+    price_dates = {code: sorted(closes[code]) for code in codes}
+
+    def price_on(code: str, day: date) -> float | None:
+        """当日开盘价；停牌/缺行按此前最后一个收盘价计价，无更早数据返回 None。"""
+        value = opens[code].get(day)
+        if value is not None:
+            return value
+        index = bisect_right(price_dates[code], day) - 1
+        if index < 0:
+            return None
+        return closes[code][price_dates[code][index]]
+
     for window in windows['windows']:
         if window['void']:
             continue
@@ -356,15 +368,24 @@ def _window_returns(  # noqa: C901
         for offset, (day, later) in enumerate(intervals):
             gross = 0.0
             for code in codes:
+                if curve[(code, day)] == 0:
+                    continue
+                entry_price = price_on(code, day)
+                if entry_price is None:
+                    continue
                 if later is None:
-                    exit_price = closes[code][day]
+                    exit_price = closes[code].get(day)
+                    if exit_price is None:
+                        exit_price = price_on(code, day)
                 else:
-                    exit_price = opens[code][later]
-                weight = (curve[(code, day)] * opens[code][day]
+                    exit_price = price_on(code, later)
+                if exit_price is None:
+                    continue
+                weight = (curve[(code, day)] * entry_price
                           / initial_capital)
                 if offset == 0:
                     weight_start += weight
-                gross += weight * (exit_price / opens[code][day] - 1.0)
+                gross += weight * (exit_price / entry_price - 1.0)
             cost_rate = cost_by_day.get(day, 0.0) / initial_capital
             gross_product *= 1.0 + gross
             net_product *= 1.0 + gross - cost_rate

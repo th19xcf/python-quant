@@ -187,6 +187,47 @@ def test_suspended_day_blocks_entry():
     assert result['trades'] == []
 
 
+def test_held_stock_suspended_mid_window_uses_last_close():
+    """持仓标的窗内停牌（缺行）时按停牌前收盘计价，不得因缺开盘价中断。"""
+    days = _weekdays(date(2024, 1, 2), 12)
+    suspended = {days[3], days[4]}
+    stock_days = [day for day in days if day not in suspended]
+    frames = {
+        CODE: _frame(days, [10.0] * len(days), [10.0] * len(days)),
+        STOCK: _frame(stock_days, [10.0] * len(stock_days),
+                      [10.0] * len(stock_days)),
+    }
+    payload = {
+        'line': 'cs_top_decile_long',
+        'h': 1,
+        'data_end': days[-1].isoformat(),
+        'windows': [
+            {
+                'window_id': f'w{index:04d}',
+                'index': index,
+                'segment': 0,
+                'start': day.isoformat(),
+                'end': day.isoformat(),
+                'days': [day.isoformat()],
+                'signal_date': days[index - 1].isoformat() if index else None,
+                'void': False,
+            }
+            for index, day in enumerate(days)
+        ],
+    }
+    signal = {
+        payload['windows'][1]['window_id']: {CODE: 0.5, STOCK: 0.5},
+        payload['windows'][6]['window_id']: {},
+    }
+    result = execution.execute(signal, payload, frames, limit_table=False)
+
+    rows = {row['index']: row for row in result['window_returns']}
+    assert len(rows) == len(days)
+    for index in (3, 4):
+        assert rows[index]['gross_return'] == pytest.approx(0.0, abs=1e-12)
+        assert rows[index]['net_return'] == pytest.approx(0.0, abs=1e-12)
+
+
 def test_st_narrowing_changes_fillability():
     days = _weekdays(date(2024, 1, 2), 40)
     opens = [10.0] * len(days)
