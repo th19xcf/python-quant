@@ -283,6 +283,7 @@ max-complexity = 15
 "src/data/margin_quality.py" = ["T201"]
 "src/data/raw_write_scan.py" = ["T201"]
 "src/data/quality/source_recovery.py" = ["T201"]
+"src/data/provisional_calendar.py" = ["T201"]
 # 工作台测试只请求本机 127.0.0.1 的随机端口，不存在 file:/自定义 scheme 输入
 "tests/test_workbench_shell.py" = ["S310"]
 

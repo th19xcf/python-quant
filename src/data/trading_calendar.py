@@ -40,6 +40,11 @@ bar 是否可用另由 ``docs/evidence/g112_nontrading_bars/nontrading_bars_verd
   生成）补齐。官方日历也未覆盖的日期判为「未覆盖」，``is_trading_day`` 返回
   ``False``、``trading_status`` 返回未覆盖且告警，两档编排走保守分支（维护档），
   不再把未来工作日节假日静默当成交易日。
+- 官方来源尚未发布时，可由 ``src/data/provisional_calendar.py`` 生成
+  ``meta/trading_calendar/provisional_future.json``（``provisional=true`` +
+  ``source``）补在官方覆盖终点之后；provisional 段每日告警，且其中的
+  ``uncertain_dates`` 一律按休市处理，不默认成交易日。官方来源覆盖同一日期后
+  provisional 自动让位。
 - 全退化（本地基准指数缺失）时仍退化为「工作日 − 配置节假日」近似，并在
   ``source='weekday_fallback'`` 与告警里显式标明，不影响既有巡检行为。
 
@@ -74,6 +79,11 @@ SESSION_LEDGER_REL = Path('meta') / 'trading_calendar' / 'session_ledger.parquet
 #: 官方未来交易日历（唯一未来覆盖来源）。见 tools/build_trading_calendar.py。
 OFFICIAL_FUTURE_REL = (
     Path('meta') / 'trading_calendar' / 'official_future.parquet')
+#: 临时未来交易日历（provisional）。官方公告/接口未发布前的过渡来源，
+#: 表内 ``provisional=true`` 与 ``source`` 必须能与官方日历区分。见
+#: src/data/provisional_calendar.py。
+PROVISIONAL_FUTURE_REL = (
+    Path('meta') / 'trading_calendar' / 'provisional_future.json')
 #: 近似日历的起点（覆盖沪深交易所开市）。
 FALLBACK_START = date(1990, 1, 1)
 #: 近似尾部向前延伸的天数（覆盖未来一年的巡检/回测窗口）。
@@ -160,6 +170,41 @@ def _read_official_future(root: Path) -> tuple[date, ...]:
     return tuple(parsed)
 
 
+def _read_provisional_future(
+        root: Path) -> tuple[tuple[date, ...], frozenset[date], str | None]:
+    """读取 provisional 临时日历；缺失/损坏/未标记 ``provisional=true`` 返回空。
+
+    临时日历不是官方数据：文件内必须显式 ``provisional=true`` 且带 ``source``
+    来源标识，否则整份拒绝，避免把推测结果当成官方覆盖。
+    """
+    path = root / PROVISIONAL_FUTURE_REL
+    if not path.is_file():
+        return (), frozenset(), None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        logger.warning(f'[calendar] provisional 日历不可读 {path}: {exc}')
+        return (), frozenset(), None
+    if not isinstance(payload, dict) or not payload.get('provisional'):
+        logger.warning(
+            f'[calendar] provisional 日历缺少 provisional=true 标记，拒绝采用: {path}')
+        return (), frozenset(), None
+
+    def _parse(items: Any) -> set[date]:
+        picked: set[date] = set()
+        for item in items or []:
+            raw = item.get('date') if isinstance(item, dict) else item
+            day = _as_date(raw)
+            if day is not None:
+                picked.add(day)
+        return picked
+
+    dates = _parse(payload.get('trading_dates'))
+    uncertain = _parse(payload.get('uncertain_dates'))
+    source = str(payload.get('source') or 'provisional:unknown')
+    return tuple(sorted(dates)), frozenset(uncertain), source
+
+
 @dataclass(frozen=True)
 class TradingCalendar:
     """升序交易日序列 + 来源与置信度标记。"""
@@ -171,6 +216,14 @@ class TradingCalendar:
     holidays: frozenset[date] = frozenset()
     #: 日历确认覆盖的最后一天；``None`` 表示全退化近似、不做覆盖上限限制。
     coverage_end: date | None = None
+    #: 官方来源确认覆盖的最后一天（不含 provisional 段）。
+    official_coverage_end: date | None = None
+    #: 是否仍在使用 provisional 临时日历。
+    provisional: bool = False
+    #: provisional 来源标识（如 ``provisional:gov_cn_2027_notice``）。
+    provisional_source: str | None = None
+    #: provisional 中无法确定、按休市处理的工作日（不得默认成交易日）。
+    uncertain_dates: frozenset[date] = frozenset()
 
     @property
     def is_authoritative(self) -> bool:
@@ -274,8 +327,23 @@ def _build(root: Path, as_of: date,
     # 未来段只认官方未来交易日历；官方未覆盖的日期不再按工作日静默近似。
     official = tuple(d for d in _read_official_future(root)
                      if d > authoritative_end)
-    if official:
-        coverage_end = official[-1]
+    official_end = official[-1] if official else None
+    # provisional 只补在官方覆盖终点之后；官方一旦覆盖到同一日期，临时段自动让位。
+    prov_dates, prov_uncertain, prov_source = _read_provisional_future(root)
+    prov_boundary = official_end or authoritative_end
+    prov_dates = tuple(d for d in prov_dates if d > prov_boundary)
+    prov_uncertain = frozenset(d for d in prov_uncertain if d > prov_boundary)
+    provisional = bool(prov_dates)
+
+    if provisional:
+        coverage_end = max(prov_boundary, prov_dates[-1])
+        logger.warning(
+            f'[calendar] 正在使用 provisional 临时日历（来源 {prov_source}），'
+            f'交易覆盖延至 {coverage_end.isoformat()}；官方覆盖止于 '
+            f'{official_end.isoformat() if official_end else "无"}，'
+            '交易所公告/接口更新后由 official_future 替换')
+    elif official:
+        coverage_end = official_end
         logger.info(
             f'[calendar] 权威日历止于 {authoritative_end.isoformat()}，'
             f'官方未来日历补齐至 {coverage_end.isoformat()}（{len(official)} 天）')
@@ -285,15 +353,23 @@ def _build(root: Path, as_of: date,
             f'[calendar] 官方未来交易日历缺失、过期或不覆盖 {authoritative_end.isoformat()} '
             '之后日期：该段判为「未覆盖」，两档编排走保守维护档；'
             '请运行 tools/build_trading_calendar.py --apply 更新官方日历')
+
+    approx_from = (official[0] if official
+                   else (prov_dates[0] if prov_dates else None))
     return TradingCalendar(
-        dates=tuple(merged) + official,
+        dates=tuple(merged) + official + prov_dates,
         source=(f'local_index:union({len(members)})+ledger'
                 f'{len(sessions) + len(closed)}'
-                + (f'+official_future{len(official)}' if official else '')),
+                + (f'+official_future{len(official)}' if official else '')
+                + (f'+provisional{len(prov_dates)}' if provisional else '')),
         authoritative_end=authoritative_end,
-        approx_from=official[0] if official else None,
+        approx_from=approx_from,
         holidays=holidays,
         coverage_end=coverage_end,
+        official_coverage_end=official_end,
+        provisional=provisional,
+        provisional_source=prov_source if provisional else None,
+        uncertain_dates=prov_uncertain,
     )
 
 
@@ -315,6 +391,9 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
     official = root_path / OFFICIAL_FUTURE_REL
     # 官方未来日历同样必须进 key：它是未来段唯一来源，更新后旧日历不得命中。
     stamps.append(official.stat().st_mtime_ns if official.is_file() else -1)
+    provisional = root_path / PROVISIONAL_FUTURE_REL
+    # provisional 可能先于官方更新，也必须进 key。
+    stamps.append(provisional.stat().st_mtime_ns if provisional.is_file() else -1)
     key = (str(root_path), tuple(stamps), today.toordinal(),
            ','.join(sorted(d.isoformat() for d in hs)))
     if not refresh and key in _CACHE:
@@ -344,13 +423,20 @@ def coverage_status(root: Path | str | None = None, *,
     today = as_of or date.today()
     calendar = get_calendar(root, as_of=today)
     end = calendar.coverage_end
+    official_end = calendar.official_coverage_end
     payload: dict[str, Any] = {
         'as_of': today.isoformat(),
         'source': calendar.source,
         'coverage_end': None,
+        'official_coverage_end': None,
         'remaining_natural_days': None,
         'remaining_trading_days': None,
+        'official_remaining_natural_days': None,
+        'official_remaining_trading_days': None,
         'covered': True,
+        'provisional': calendar.provisional,
+        'provisional_source': calendar.provisional_source,
+        'uncertain_dates': sorted(d.isoformat() for d in calendar.uncertain_dates),
         'warning': False,
     }
     if end is None:
@@ -359,20 +445,39 @@ def coverage_status(root: Path | str | None = None, *,
     natural = (end - today).days
     trading = calendar.count(today, end)
     covered = calendar.covers(today)
+    # 官方覆盖终点的到期检测继续生效；provisional 在用期间另加一条告警。
+    official_natural = ((official_end - today).days
+                        if official_end else natural)
+    official_trading = (calendar.count(today, official_end)
+                        if official_end else trading)
     payload.update({
         'coverage_end': end.isoformat(),
+        'official_coverage_end': (
+            official_end.isoformat() if official_end else None),
         'remaining_natural_days': natural,
         'remaining_trading_days': trading,
+        'official_remaining_natural_days': official_natural,
+        'official_remaining_trading_days': official_trading,
         'covered': covered,
-        'warning': min(natural, trading) < COVERAGE_WARN_DAYS,
+        'warning': (min(official_natural, official_trading) < COVERAGE_WARN_DAYS
+                    or calendar.provisional),
     })
     where = ('已超出覆盖终点（判未覆盖，两档走维护档）'
              if not covered else '覆盖内')
-    payload['detail'] = (
-        f'官方未来交易日历覆盖至 {end.isoformat()}，截至 {today.isoformat()} '
-        f'剩余 {trading} 个交易日 / {natural} 个自然日（{where}；'
-        f'阈值 {COVERAGE_WARN_DAYS} 天，到期前运行 '
-        'tools/build_trading_calendar.py --apply 更新）')
+    if calendar.provisional:
+        payload['detail'] = (
+            f'正在使用 provisional 临时日历（来源 {calendar.provisional_source}），'
+            f'交易覆盖延至 {end.isoformat()}（{where}）；官方覆盖止于 '
+            f'{official_end.isoformat() if official_end else "无"}，'
+            f'官方剩余 {official_trading} 个交易日 / {official_natural} 个自然日；'
+            '交易所休市公告/接口更新后运行 tools/build_trading_calendar.py --apply '
+            '替换为官方日历')
+    else:
+        payload['detail'] = (
+            f'官方未来交易日历覆盖至 {end.isoformat()}，截至 {today.isoformat()} '
+            f'剩余 {trading} 个交易日 / {natural} 个自然日（{where}；'
+            f'阈值 {COVERAGE_WARN_DAYS} 天，到期前运行 '
+            'tools/build_trading_calendar.py --apply 更新）')
     return payload
 
 
@@ -484,6 +589,8 @@ def trading_status(day: date, root: Path | str | None = None, *,
         return False, (
             f'超出交易日历覆盖范围（截至 {calendar.coverage_end.isoformat()}），'
             '按未覆盖判休市')
+    if day in calendar.uncertain_dates:
+        return False, f'临时日历未确定休市（{calendar.source}）'
     return False, f'交易日历未收录（{calendar.source}）'
 
 
