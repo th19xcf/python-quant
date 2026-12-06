@@ -14,6 +14,9 @@
 - append-only 试验事件流（默认 ``config/l3_trial_ledger.json``）与重放函数，
   每步一条事件（registered / executed / statistics / diagnostics / settled /
   reopened），带 payload_sha256 与时间戳，可按 trial 重建注册到终态的全过程；
+- 存储改为追加式 NDJSON：每次落账只追加一个事务批次行并 fsync，进程内按
+  ``(inode, size, mtime)`` 增量解析并维护 trial/spec 索引，读改写均为 O(1)；
+  旧版整表 JSON 首次写入时一次性原子迁移为 NDJSON；半行（未提交）自动截断；
 - 幂等与续账：注册按 spec_hash 去重；步骤事件按 (trial_id, attempt, event)
   去重且内容不一致即冲突；落状态按「上次 settle 后是否已有新步骤」判定新一
   轮，重复落同一状态直接幂等返回，不重复占 judge_seq；重入只补缺失步骤。
@@ -30,11 +33,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -55,10 +61,6 @@ STEP_EVENTS = ("executed", "statistics", "diagnostics")
 LEDGER_EVENTS = ("registered", "reopened", *STEP_EVENTS, "settled")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX12_16 = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-f]{16})$")
-LEDGER_DESC = (
-    "L3 试验生命周期台账（append-only 事件流）。每步一条事件，供 S7 状态机"
-    "落账与重放；按 spec_hash 幂等，不手工改写历史。"
-)
 
 
 class LedgerError(ValueError):
@@ -85,42 +87,187 @@ def _digest(payload) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def load_events(path=LEDGER_PATH) -> list[dict]:
-    path = Path(path)
-    if not path.exists():
-        return []
+class _LedgerView:
+    """单个台账的解析缓存：事件、按 trial/spec 索引与重放状态。
+
+    台账文件是 append-only NDJSON（每行一个事务批次），``offset`` 指向最后
+    一个完整行末尾；``legacy`` 标记首次读到旧版整表 JSON（下次写入时一次性
+    迁移为 NDJSON）。缓存按文件 ``(inode, size, mtime_ns)`` 增量刷新，写入只
+    追加新行，不做整表重写。
+    """
+
+    __slots__ = ("path", "events", "trials", "by_trial", "by_spec",
+                 "offset", "legacy", "sig", "clean_tail", "prepared")
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.events: list[dict] = []
+        self.trials: dict[str, dict] = {}
+        self.by_trial: dict[str, list[dict]] = {}
+        self.by_spec: dict[str, dict] = {}
+        self.offset = 0
+        self.legacy = False
+        self.sig: tuple[int, int, int] | None = None
+        self.clean_tail = True
+        self.prepared = False
+
+
+_CACHE: dict[str, _LedgerView] = {}
+_CACHE_LOCK = threading.RLock()
+_LOCK_FDS: dict[str, int] = {}
+
+
+def _key(path: Path) -> str:
+    return os.path.abspath(path)
+
+
+def _signature(stat: os.stat_result) -> tuple[int, int, int]:
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _lock_fd(key: str) -> int:
+    handle = _LOCK_FDS.get(key)
+    if handle is None:
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        lock_path = Path(tempfile.gettempdir()) / f"l3_ledger_{digest}.lock"
+        handle = os.open(lock_path, os.O_CREAT | os.O_RDWR
+                         | getattr(os, "O_BINARY", 0))
+        if os.fstat(handle).st_size == 0:
+            os.write(handle, b"\0")
+        _LOCK_FDS[key] = handle
+    return handle
+
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    """跨进程 / 线程串行化同一台账的读改写（锁文件放系统临时目录）。"""
+    handle = _lock_fd(_key(path))
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(handle, 0, os.SEEK_SET)
+        msvcrt.locking(handle, msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX)
     try:
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise LedgerError(f"{path}: 台账不可读：{exc}") from exc
-    events = payload.get("events")
-    if not isinstance(events, list):
-        raise LedgerError(f"{path}: events 必须是数组")
+        yield
+    finally:
+        if os.name == "nt":
+            os.lseek(handle, 0, os.SEEK_SET)
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _validate(event: dict, source: Path) -> None:
+    if not isinstance(event, dict) or event.get("event") not in LEDGER_EVENTS:
+        raise LedgerError(f"{source}: 未知事件类型：{event!r}")
+    if not event.get("trial_id"):
+        raise LedgerError(f"{source}: 事件缺 trial_id")
+
+
+def _decode_events(raw: bytes, source: Path) -> tuple[list[dict], bool, int]:
+    """解析台账字节：返回 (事件, 是否旧版整表, 完整行偏移)。"""
+    if not raw.strip():
+        return [], False, 0
+    if raw.lstrip(b"\xef\xbb\xbf").lstrip().startswith(b"{"):
+        try:
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        single_batch = (isinstance(payload, dict)
+                        and "description" not in payload
+                        and b"\n" not in raw.rstrip(b"\r\n"))
+        if (isinstance(payload, dict) and isinstance(payload.get("events"), list)
+                and not single_batch):
+            events = payload["events"]
+            for event in events:
+                _validate(event, source)
+            return list(events), True, len(raw)
+    events: list[dict] = []
+    cut = raw.rfind(b"\n") + 1  # 半行（无换行结尾）视为未提交，直接忽略
+    for line in raw[:cut].splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise LedgerError(f"{source}: 台账行不可解析：{exc}") from exc
+        batch = item.get("events") if isinstance(item, dict) else None
+        if isinstance(batch, list):
+            for event in batch:
+                _validate(event, source)
+                events.append(event)
+        else:
+            _validate(item, source)
+            events.append(item)
+    return events, False, cut
+
+
+def _reset(view: _LedgerView) -> None:
+    view.events = []
+    view.trials = {}
+    view.by_trial = {}
+    view.by_spec = {}
+    view.offset = 0
+    view.legacy = False
+    view.sig = None
+    view.clean_tail = True
+
+
+def _reload(view: _LedgerView) -> None:
+    try:
+        raw = view.path.read_bytes()
+        stat = view.path.stat()
+    except FileNotFoundError:
+        _reset(view)
+        return
+    except OSError as exc:
+        raise LedgerError(f"{view.path}: 台账不可读：{exc}") from exc
+    events, legacy, cut = _decode_events(raw, view.path)
+    _reset(view)
+    view.sig = _signature(stat)
+    view.legacy = legacy
+    view.offset = len(raw) if legacy else cut
+    view.clean_tail = legacy or not raw or raw.endswith(b"\n")
+    _replay_into(view, events)
+
+
+def _refresh(view: _LedgerView) -> None:
+    try:
+        stat = view.path.stat()
+    except FileNotFoundError:
+        if view.events or view.offset:
+            _reset(view)
+        return
+    sig = _signature(stat)
+    if sig == view.sig:
+        return
+    same_file = view.sig is not None and view.sig[0] == stat.st_ino
+    if not view.legacy and same_file and stat.st_size >= view.offset:
+        try:
+            with view.path.open("rb") as handle:
+                handle.seek(view.offset)
+                chunk = handle.read()
+        except OSError as exc:
+            raise LedgerError(f"{view.path}: 台账不可读：{exc}") from exc
+        events, _legacy, cut = _decode_events(chunk, view.path)
+        if cut:
+            _replay_into(view, events)
+            view.offset += cut
+        if cut < len(chunk):
+            view.clean_tail = False
+        view.sig = sig
+        return
+    _reload(view)
+
+
+def _replay_into(view: _LedgerView, events) -> None:
     for event in events:
-        if not isinstance(event, dict) or event.get("event") not in LEDGER_EVENTS:
-            raise LedgerError(f"{path}: 未知事件类型：{event!r}")
-        if not event.get("trial_id"):
-            raise LedgerError(f"{path}: 事件缺 trial_id")
-    return events
-
-
-def _save_events(path, events) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"schema_version": 1, "description": LEDGER_DESC, "events": events}
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n",
-                   encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def replay(events) -> dict[str, dict]:
-    """按事件顺序重建每个 trial 的当前状态、序号与全过程轨迹。"""
-    trials: dict[str, dict] = {}
-    for event in events:
+        view.events.append(event)
         trial_id = event["trial_id"]
         base_seq = event.get("base_seq", 0)
-        trial = trials.setdefault(trial_id, {
+        trial = view.trials.setdefault(trial_id, {
             "trial_id": trial_id,
             "lineage_id": event.get("lineage_id", trial_id),
             "root_lineage_id": event.get("root_lineage_id", trial_id),
@@ -144,6 +291,10 @@ def replay(events) -> dict[str, dict]:
             "at": event.get("at"),
             "payload_sha256": event.get("payload_sha256"),
         })
+        view.by_trial.setdefault(trial_id, []).append(event)
+        if (event["event"] == "registered"
+                and event.get("kind", "trial") == "trial"):
+            view.by_spec.setdefault(event.get("spec_hash"), event)
         if event["event"] == "settled":
             trial["state"] = event["state"]
             trial["judge_seq"] = event["judge_seq"]
@@ -158,7 +309,126 @@ def replay(events) -> dict[str, dict]:
             child = event.get("child_lineage_id")
             if child:
                 trial["children"].append(child)
-    return trials
+
+
+def replay(events) -> dict[str, dict]:
+    """按事件顺序重建每个 trial 的当前状态、序号与全过程轨迹。"""
+    view = _LedgerView(Path("<memory>"))
+    _replay_into(view, list(events))
+    return view.trials
+
+
+def _view_for(path: Path) -> _LedgerView:
+    key = _key(path)
+    view = _CACHE.get(key)
+    if view is None:
+        view = _LedgerView(path)
+        _CACHE[key] = view
+    return view
+
+
+def _read_view(path) -> _LedgerView:
+    path = Path(path)
+    with _CACHE_LOCK:
+        view = _view_for(path)
+        with _locked(path):
+            _refresh(view)
+        return view
+
+
+def _transaction(path, mutate):
+    path = Path(path)
+    with _CACHE_LOCK:
+        view = _view_for(path)
+        with _locked(path):
+            _refresh(view)
+            return mutate(view)
+
+
+def _repair_tail(view: _LedgerView) -> None:
+    """截掉上次崩溃留下的半行（从未提交），保证追加从完整行边界开始。"""
+    try:
+        size = view.path.stat().st_size
+    except FileNotFoundError:
+        return
+    if size == 0:
+        return
+    with view.path.open("rb") as handle:
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) == b"\n":
+            return
+        handle.seek(0)
+        raw = handle.read()
+    cut = raw.rfind(b"\n") + 1
+    os.truncate(view.path, cut)
+    _reload(view)
+    view.clean_tail = True
+
+
+def _rewrite_ndjson(view: _LedgerView) -> None:
+    """旧版整表 JSON 在首次写入时一次性迁移为 NDJSON（原子替换）。"""
+    lines = [
+        json.dumps({"schema_version": 1, "events": [event]},
+                   ensure_ascii=False, separators=(",", ":"))
+        for event in view.events
+    ]
+    body = ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
+    view.path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = view.path.with_name(view.path.name + ".tmp")
+    with open(tmp, "wb") as handle:
+        handle.write(body)
+    os.replace(tmp, view.path)
+    view.legacy = False
+    view.offset = len(body)
+    view.clean_tail = True
+    view.prepared = True
+
+
+def _append(view: _LedgerView, records: list[dict]) -> None:
+    """把一批事件作为一行 NDJSON 追加落盘；失败回滚到追加前长度。"""
+    if not records:
+        return
+    if view.legacy:
+        _rewrite_ndjson(view)
+    if not view.clean_tail:
+        _repair_tail(view)
+    payload = (json.dumps({"schema_version": 1, "events": records},
+                          ensure_ascii=False, separators=(",", ":"))
+               + "\n").encode("utf-8")
+    if not view.prepared:
+        view.path.parent.mkdir(parents=True, exist_ok=True)
+        view.prepared = True
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    handle = os.open(view.path, flags, 0o644)
+    try:
+        before = os.fstat(handle).st_size
+        chunk = payload
+        while chunk:
+            written = os.write(handle, chunk)
+            if written <= 0:
+                raise OSError("台账追加写入返回 0 字节")
+            chunk = chunk[written:]
+        os.fsync(handle)
+    except BaseException:
+        try:
+            os.ftruncate(handle, before)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(handle)
+    _replay_into(view, records)
+    view.offset = before + len(payload)
+    view.clean_tail = True
+    try:
+        view.sig = _signature(view.path.stat())
+    except OSError:
+        view.sig = None
+
+
+def load_events(path=LEDGER_PATH) -> list[dict]:
+    """返回台账全部事件（快照副本，按写入顺序）。"""
+    return list(_read_view(path).events)
 
 
 def _judge_from(trial: dict) -> LineageJudge:
@@ -176,20 +446,25 @@ def _judge_from(trial: dict) -> LineageJudge:
     return judge
 
 
-def _trial_events(events, trial_id: str) -> list[dict]:
-    return [event for event in events if event["trial_id"] == trial_id]
-
-
-def _settle_count(trial_events) -> int:
-    return sum(1 for event in trial_events if event["event"] == "settled")
-
-
 def status(path=LEDGER_PATH, trial_id: str = "") -> dict:
     """返回单个 trial 的状态、序号与从注册到当前的轨迹。"""
-    trials = replay(load_events(path))
+    trials = _read_view(path).trials
     if trial_id not in trials:
         raise LedgerError(f"trial {trial_id} 不在台账")
     return trials[trial_id]
+
+
+def lookup(path=LEDGER_PATH, trial_id: str = "") -> tuple[dict | None, str | None]:
+    """按 trial 取当前状态与最后一次 executed 的 data_end（只读）。"""
+    view = _read_view(path)
+    trial = view.trials.get(trial_id)
+    if trial is None:
+        return None, None
+    data_end = None
+    for event in view.by_trial.get(trial_id, ()):
+        if event["event"] == "executed" and isinstance(event.get("payload"), dict):
+            data_end = event["payload"].get("data_end")
+    return trial, data_end
 
 
 def register(path=LEDGER_PATH, *, family_id: str, spec_hash: str,
@@ -210,37 +485,38 @@ def register(path=LEDGER_PATH, *, family_id: str, spec_hash: str,
     if not HEX12_16.match(root):
         raise LedgerError("root_lineage_id 必须是 12/16 位十六进制")
 
-    events = load_events(path)
-    for event in events:
-        if (event["event"] == "registered"
-                and event.get("kind", "trial") == "trial"
-                and event.get("spec_hash") == spec_hash):
-            if event["trial_id"] == lineage_id:
-                return {"status": "duplicate", "trial": replay(events)[lineage_id]}
+    def mutate(view: _LedgerView) -> dict:
+        existing = view.by_spec.get(spec_hash)
+        if existing is not None:
+            if existing["trial_id"] == lineage_id:
+                return {"status": "duplicate",
+                        "trial": view.trials[lineage_id]}
             raise LedgerConflict(
-                f"spec_hash {spec_hash} 已登记为 {event['trial_id']}，"
+                f"spec_hash {spec_hash} 已登记为 {existing['trial_id']}，"
                 "禁止重复预注册；重开请走 reopen")
 
-    record = {
-        "event": "registered",
-        "trial_id": lineage_id,
-        "lineage_id": lineage_id,
-        "root_lineage_id": root,
-        "parent_lineage_id": parent_lineage_id,
-        "family_id": family_id,
-        "spec_hash": spec_hash,
-        "kind": kind,
-        "batch_key": batch_key,
-        "base_seq": base_seq,
-        "attempt": 1,
-        "payload_sha256": _digest({
-            "family_id": family_id, "spec_hash": spec_hash,
-            "lineage_id": lineage_id, "parent_lineage_id": parent_lineage_id}),
-        "at": _now(at),
-    }
-    events.append(record)
-    _save_events(path, events)
-    return {"status": "registered", "trial": replay(events)[lineage_id]}
+        record = {
+            "event": "registered",
+            "trial_id": lineage_id,
+            "lineage_id": lineage_id,
+            "root_lineage_id": root,
+            "parent_lineage_id": parent_lineage_id,
+            "family_id": family_id,
+            "spec_hash": spec_hash,
+            "kind": kind,
+            "batch_key": batch_key,
+            "base_seq": base_seq,
+            "attempt": 1,
+            "payload_sha256": _digest({
+                "family_id": family_id, "spec_hash": spec_hash,
+                "lineage_id": lineage_id,
+                "parent_lineage_id": parent_lineage_id}),
+            "at": _now(at),
+        }
+        _append(view, [record])
+        return {"status": "registered", "trial": view.trials[lineage_id]}
+
+    return _transaction(path, mutate)
 
 
 def record_step(path=LEDGER_PATH, *, trial_id: str, event: str,
@@ -248,38 +524,41 @@ def record_step(path=LEDGER_PATH, *, trial_id: str, event: str,
     """记录执行 / 统计 / 诊断一步；同一轮同一步重复写入幂等。"""
     if event not in STEP_EVENTS:
         raise LedgerError(f"步骤事件必须是 {STEP_EVENTS} 之一")
-    events = load_events(path)
-    trials = replay(events)
-    if trial_id not in trials:
-        raise LedgerError(f"trial {trial_id} 未注册")
-    trial_events = _trial_events(events, trial_id)
-    attempt = _settle_count(trial_events) + 1
     digest = _digest(payload or {})
 
-    if event in ("statistics", "diagnostics") and not any(
-            item["event"] == "executed" and item.get("attempt") == attempt
-            for item in trial_events):
-        raise LedgerError(f"第 {attempt} 轮 {event} 之前缺少 executed 步骤")
+    def mutate(view: _LedgerView) -> dict:
+        trial = view.trials.get(trial_id)
+        if trial is None:
+            raise LedgerError(f"trial {trial_id} 未注册")
+        trial_events = view.by_trial.get(trial_id, [])
+        attempt = sum(1 for item in trial_events
+                      if item["event"] == "settled") + 1
 
-    for item in trial_events:
-        if (item["event"] == event and item.get("attempt") == attempt):
-            if item.get("payload_sha256") == digest:
-                return {"status": "duplicate", "trial": trials[trial_id]}
-            raise LedgerConflict(
-                f"trial {trial_id} 第 {attempt} 轮 {event} 已存在且内容不同；"
-                "不得覆盖，请先落状态再开新一轮")
+        if event in ("statistics", "diagnostics") and not any(
+                item["event"] == "executed" and item.get("attempt") == attempt
+                for item in trial_events):
+            raise LedgerError(f"第 {attempt} 轮 {event} 之前缺少 executed 步骤")
 
-    record = {
-        "event": event,
-        "trial_id": trial_id,
-        "attempt": attempt,
-        "payload": _jsonable(payload or {}),
-        "payload_sha256": digest,
-        "at": _now(at),
-    }
-    events.append(record)
-    _save_events(path, events)
-    return {"status": "recorded", "trial": replay(events)[trial_id]}
+        for item in trial_events:
+            if item["event"] == event and item.get("attempt") == attempt:
+                if item.get("payload_sha256") == digest:
+                    return {"status": "duplicate", "trial": trial}
+                raise LedgerConflict(
+                    f"trial {trial_id} 第 {attempt} 轮 {event} 已存在且内容不同；"
+                    "不得覆盖，请先落状态再开新一轮")
+
+        record = {
+            "event": event,
+            "trial_id": trial_id,
+            "attempt": attempt,
+            "payload": _jsonable(payload or {}),
+            "payload_sha256": digest,
+            "at": _now(at),
+        }
+        _append(view, [record])
+        return {"status": "recorded", "trial": view.trials[trial_id]}
+
+    return _transaction(path, mutate)
 
 
 #: S6 ``ledger_plan`` 覆盖的否决/数据不足三状态；其余六状态由统计判决输入。
@@ -323,126 +602,129 @@ def settle(path=LEDGER_PATH, *, trial_id: str, state: str | None = None,
         reason = str(s6_result.get("precedence") or "")
     at = _now(at)
 
-    events = load_events(path)
-    trials = replay(events)
-    if trial_id not in trials:
-        raise LedgerError(f"trial {trial_id} 未注册")
-    trial = trials[trial_id]
-    trial_events = _trial_events(events, trial_id)
-    settled_indexes = [i for i, item in enumerate(trial_events)
-                       if item["event"] == "settled"]
-    if settled_indexes:
-        last = trial_events[settled_indexes[-1]]
-        new_steps = any(item["event"] in STEP_EVENTS
-                        for item in trial_events[settled_indexes[-1] + 1:])
-        if not new_steps:
-            if last["state"] == state:
-                return {"status": "duplicate", "trial": trial}
-            raise LedgerConflict(
-                f"trial {trial_id} 已落 {last['state']}，新一轮需先记录步骤事件")
+    def mutate(view: _LedgerView) -> dict:
+        trial = view.trials.get(trial_id)
+        if trial is None:
+            raise LedgerError(f"trial {trial_id} 未注册")
+        trial_events = view.by_trial.get(trial_id, [])
+        settled_indexes = [i for i, item in enumerate(trial_events)
+                           if item["event"] == "settled"]
+        if settled_indexes:
+            last = trial_events[settled_indexes[-1]]
+            new_steps = any(item["event"] in STEP_EVENTS
+                            for item in trial_events[settled_indexes[-1] + 1:])
+            if not new_steps:
+                if last["state"] == state:
+                    return {"status": "duplicate", "trial": trial}
+                raise LedgerConflict(
+                    f"trial {trial_id} 已落 {last['state']}，"
+                    "新一轮需先记录步骤事件")
 
-    attempt = len(settled_indexes) + 1
-    before = trial["state"]
-    judge = _judge_from(trial)
-    try:
-        if trial["state"] is None:
-            judge.first(state, at)
-        elif trial["state"] in contract.NONSTATISTICAL_STATES:
-            judge.retry(state, at)
-        else:
-            judge.move(state, reason or "settle", at)
-    except Reject as exc:
-        raise LedgerError(f"状态迁移被拒绝：{exc.code}") from exc
+        attempt = len(settled_indexes) + 1
+        before = trial["state"]
+        judge = _judge_from(trial)
+        try:
+            if trial["state"] is None:
+                judge.first(state, at)
+            elif trial["state"] in contract.NONSTATISTICAL_STATES:
+                judge.retry(state, at)
+            else:
+                judge.move(state, reason or "settle", at)
+        except Reject as exc:
+            raise LedgerError(f"状态迁移被拒绝：{exc.code}") from exc
 
-    record = {
-        "event": "settled",
-        "trial_id": trial_id,
-        "attempt": attempt,
-        "from": before,
-        "state": judge.state,
-        "reason": reason,
-        "judge_seq": judge.seq,
-        "rerun_index": judge.rerun,
-        "rejudge_used": judge.rejudge_used,
-        "root_lineage_id": trial["root_lineage_id"],
-        "parent_lineage_id": trial["parent_lineage_id"],
-        "plan": expected_plan,
-        "payload_sha256": _digest({
-            "state": judge.state, "reason": reason, "judge_seq": judge.seq,
-            "attempt": attempt}),
-        "at": at,
-    }
-    events.append(record)
-    _save_events(path, events)
-    return {"status": "settled", "trial": replay(events)[trial_id]}
+        record = {
+            "event": "settled",
+            "trial_id": trial_id,
+            "attempt": attempt,
+            "from": before,
+            "state": judge.state,
+            "reason": reason,
+            "judge_seq": judge.seq,
+            "rerun_index": judge.rerun,
+            "rejudge_used": judge.rejudge_used,
+            "root_lineage_id": trial["root_lineage_id"],
+            "parent_lineage_id": trial["parent_lineage_id"],
+            "plan": expected_plan,
+            "payload_sha256": _digest({
+                "state": judge.state, "reason": reason,
+                "judge_seq": judge.seq, "attempt": attempt}),
+            "at": at,
+        }
+        _append(view, [record])
+        return {"status": "settled", "trial": view.trials[trial_id]}
+
+    return _transaction(path, mutate)
 
 
 def reopen(path=LEDGER_PATH, *, parent_trial_id: str,
            child_lineage_id: str | None = None, spec_hash: str | None = None,
            at: str | None = None) -> dict:
     """淘汰后同根重开：新建子血脉，父指针回指，序号续接父血脉。"""
-    events = load_events(path)
-    trials = replay(events)
-    if parent_trial_id not in trials:
-        raise LedgerError(f"trial {parent_trial_id} 未注册")
-    parent = trials[parent_trial_id]
-    parent_events = _trial_events(events, parent_trial_id)
-    if child_lineage_id is not None and child_lineage_id in trials:
-        return {"status": "duplicate", "trial": trials[child_lineage_id],
-                "parent": parent_trial_id}
-    for item in parent_events:
-        if item["event"] != "reopened":
-            continue
-        existing = trials.get(item["child_lineage_id"], {})
-        if existing.get("base_seq") == parent["judge_seq"]:
-            return {"status": "duplicate", "trial": existing,
+    def mutate(view: _LedgerView) -> dict:
+        trials = view.trials
+        if parent_trial_id not in trials:
+            raise LedgerError(f"trial {parent_trial_id} 未注册")
+        parent = trials[parent_trial_id]
+        parent_events = view.by_trial.get(parent_trial_id, [])
+        child_id = child_lineage_id
+        if child_id is not None and child_id in trials:
+            return {"status": "duplicate", "trial": trials[child_id],
                     "parent": parent_trial_id}
-    index = 1 + sum(1 for item in parent_events if item["event"] == "reopened")
-    if child_lineage_id is None:
-        seed = f"{parent['lineage_id']}|reopen|{index}"
-        child_lineage_id = hashlib.sha256(
-            seed.encode("utf-8")).hexdigest()[:12]
-    if not HEX12_16.match(child_lineage_id):
-        raise LedgerError("child_lineage_id 必须是 12/16 位十六进制")
-    if child_lineage_id in trials:
-        return {"status": "duplicate", "trial": trials[child_lineage_id],
+        for item in parent_events:
+            if item["event"] != "reopened":
+                continue
+            existing = trials.get(item["child_lineage_id"], {})
+            if existing.get("base_seq") == parent["judge_seq"]:
+                return {"status": "duplicate", "trial": existing,
+                        "parent": parent_trial_id}
+        index = 1 + sum(1 for item in parent_events
+                        if item["event"] == "reopened")
+        if child_id is None:
+            seed = f"{parent['lineage_id']}|reopen|{index}"
+            child_id = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+        if not HEX12_16.match(child_id):
+            raise LedgerError("child_lineage_id 必须是 12/16 位十六进制")
+        if child_id in trials:
+            return {"status": "duplicate", "trial": trials[child_id],
+                    "parent": parent_trial_id}
+
+        judge = _judge_from(parent)
+        try:
+            child = judge.reopen_child(child_id, spec_hash)
+        except Reject as exc:
+            raise LedgerError(f"重开被拒绝：{exc.code}") from exc
+
+        at_now = _now(at)
+        records = [{
+            "event": "reopened",
+            "trial_id": parent_trial_id,
+            "child_lineage_id": child_id,
+            "attempt": parent["attempt"] + 1,
+            "at": at_now,
+        }, {
+            "event": "registered",
+            "trial_id": child_id,
+            "lineage_id": child_id,
+            "root_lineage_id": parent["root_lineage_id"],
+            "parent_lineage_id": parent["lineage_id"],
+            "family_id": parent["family_id"],
+            "spec_hash": child.spec_hash,
+            "kind": "reopen",
+            "batch_key": "",
+            "base_seq": child.seq,
+            "attempt": 1,
+            "payload_sha256": _digest({
+                "parent_lineage_id": parent["lineage_id"],
+                "child_lineage_id": child_id,
+                "base_seq": child.seq}),
+            "at": at_now,
+        }]
+        _append(view, records)  # 两条事件作为一行批次原子落盘
+        return {"status": "reopened", "trial": view.trials[child_id],
                 "parent": parent_trial_id}
 
-    judge = _judge_from(parent)
-    try:
-        child = judge.reopen_child(child_lineage_id, spec_hash)
-    except Reject as exc:
-        raise LedgerError(f"重开被拒绝：{exc.code}") from exc
-
-    at = _now(at)
-    events.append({
-        "event": "reopened",
-        "trial_id": parent_trial_id,
-        "child_lineage_id": child_lineage_id,
-        "attempt": parent["attempt"] + 1,
-        "at": at,
-    })
-    events.append({
-        "event": "registered",
-        "trial_id": child_lineage_id,
-        "lineage_id": child_lineage_id,
-        "root_lineage_id": parent["root_lineage_id"],
-        "parent_lineage_id": parent["lineage_id"],
-        "family_id": parent["family_id"],
-        "spec_hash": child.spec_hash,
-        "kind": "reopen",
-        "batch_key": "",
-        "base_seq": child.seq,
-        "attempt": 1,
-        "payload_sha256": _digest({
-            "parent_lineage_id": parent["lineage_id"],
-            "child_lineage_id": child_lineage_id,
-            "base_seq": child.seq}),
-        "at": at,
-    })
-    _save_events(path, events)
-    return {"status": "reopened", "trial": replay(events)[child_lineage_id],
-            "parent": parent_trial_id}
+    return _transaction(path, mutate)
 
 
 def _read_input(path) -> dict:

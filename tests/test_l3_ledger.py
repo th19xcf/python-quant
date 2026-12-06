@@ -4,6 +4,11 @@
 重复预注册幂等、失败后重入续账；另加重开父指针与序号上限。
 """
 
+import hashlib
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from tools import l3_diagnostics_chain as chain
@@ -130,6 +135,92 @@ def test_reentry_after_failure_resumes_without_new_seq(tmp_path):
     assert events.count("executed") == 1
     assert events.count("settled") == 1
     assert trial["judge_seq"] == 1
+
+
+def test_same_step_with_different_payload_conflicts(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    ledger.record_step(path, trial_id=LINEAGE, event="executed",
+                       payload={"data_end": "2026-09-30"})
+
+    assert ledger.record_step(path, trial_id=LINEAGE, event="executed",
+                              payload={"data_end": "2026-09-30"})["status"] == "duplicate"
+    with pytest.raises(ledger.LedgerConflict):
+        ledger.record_step(path, trial_id=LINEAGE, event="executed",
+                           payload={"data_end": "2026-12-04"})
+    assert _walk(path) == ["registered", "executed"]
+
+
+def test_concurrent_writes_keep_every_trial(tmp_path):
+    path = _path(tmp_path)
+    count = 16
+
+    def write(index: int) -> None:
+        spec = hashlib.sha256(f"concurrent-{index}".encode()).hexdigest()
+        ledger.register(path, family_id=f"fam-{index}", spec_hash=spec)
+        ledger.record_step(path, trial_id=spec[:12], event="executed",
+                           payload={"index": index})
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write, range(count)))
+
+    events = _events(path)
+    assert sum(e["event"] == "registered" for e in events) == count
+    assert sum(e["event"] == "executed" for e in events) == count
+    for index in range(count):
+        spec = hashlib.sha256(f"concurrent-{index}".encode()).hexdigest()
+        trial = ledger.status(path, spec[:12])
+        assert [step["event"] for step in trial["steps"]] == [
+            "registered", "executed"]
+
+
+def test_legacy_whole_table_file_migrates_without_loss(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    events = _events(path)
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps(
+        {"schema_version": 1, "description": "旧版整表", "events": events},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+
+    ledger.record_step(legacy, trial_id=LINEAGE, event="executed",
+                       payload={"data_end": "2026-12-04"})
+    assert _walk(legacy) == ["registered", "executed"]
+    assert legacy.read_bytes().count(b"\n") == 2  # 一行一个事务批次
+    for line in legacy.read_text(encoding="utf-8").splitlines():
+        assert isinstance(json.loads(line)["events"], list)
+
+
+def test_uncommitted_partial_tail_is_ignored_and_repaired(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    with path.open("ab") as handle:  # 模拟崩溃留下未提交半行
+        handle.write(b'{"schema_version":1,"events":[{"event":"regi')
+
+    assert _walk(path) == ["registered"]
+    ledger.record_step(path, trial_id=LINEAGE, event="executed", payload={})
+    assert _walk(path) == ["registered", "executed"]
+    assert path.read_bytes().endswith(b"\n")
+
+
+def test_append_cost_does_not_grow_quadratically(tmp_path):
+    def measure(n: int) -> float:
+        path = tmp_path / f"perf_{n}.json"
+        ids = []
+        for index in range(n):
+            spec = hashlib.sha256(f"perf-{n}-{index}".encode()).hexdigest()
+            ledger.register(path, family_id="perf", spec_hash=spec)
+            ids.append(spec[:12])
+        started = time.perf_counter()
+        for index, trial_id in enumerate(ids):
+            ledger.record_step(path, trial_id=trial_id, event="executed",
+                               payload={"index": index})
+        return time.perf_counter() - started
+
+    small = measure(64)
+    large = measure(256)  # 4 倍落账次数
+    # 线性约 4 倍；旧实现整表重写在此处会接近 16 倍。
+    assert large < max(small, 0.02) * 8, f"small={small:.4f}s large={large:.4f}s"
 
 
 def test_reopen_links_parent_and_continues_seq(tmp_path):
