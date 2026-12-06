@@ -194,15 +194,18 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
     # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
     # 与 factor_cover（因子覆盖清单对齐，非致命）；2026-12-06 新增 todo_scan
-    # （跨文档待办增量扫描，非致命），当前共 52 步。
-    assert len(keys) == 52
+    # （跨文档待办增量扫描，非致命）与 calendar_coverage（交易日历剩余覆盖告警，
+    # 非致命），当前共 53 步。
+    assert len(keys) == 53
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-5:] == ['backup', 'gate', 'dataset_health', 'ledger_gate', 'todo_scan']
+    assert keys[-6:] == ['backup', 'gate', 'dataset_health', 'ledger_gate',
+                         'todo_scan', 'calendar_coverage']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['todo_scan']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['calendar_coverage']
     assert keys.index('build') < keys.index('fund_quote') < keys.index('factor')
     assert keys.index('factor') < keys.index('factor_cover') < keys.index('dividend_monthly')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['factor_cover']

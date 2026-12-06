@@ -465,6 +465,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
     # 跨文档待办扫描：只读 docs/ 与代码 TODO，与 docs/待办台账.md 比对，只报增量。
     ('todo_scan', '跨文档待办扫描（只报增量，非致命）', False),
+    # 交易日历剩余覆盖告警：官方未来日历到期后日更会全年走维护档（不报错但静默降级），
+    # 剩余不足阈值即按 A 类告警；与 ledger_gate 同走非致命 warning 通道。
+    ('calendar_coverage', '交易日历剩余覆盖（不足告警，非致命）', False),
 )
 
 
@@ -3174,6 +3177,31 @@ def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
     return False, detail
 
 
+def _step_calendar_coverage(plan: _Plan,
+                            today: date | None = None) -> tuple[bool, str]:
+    """官方未来交易日历剩余覆盖告警（非致命）。
+
+    超出 ``coverage_end`` 后交易日判定返回「未覆盖」、两档编排静默落到维护档；
+    剩余不足 ``COVERAGE_WARN_DAYS`` 天（交易日/自然日取小）即返回 False，由
+    ``_run_steps`` 记入 ``failed_noncritical``，再沿收尾体检的 warning 通道汇总。
+    """
+    from src.data.trading_calendar import (  # noqa: PLC0415
+        COVERAGE_WARN_DAYS,
+        coverage_status,
+    )
+
+    try:
+        status = coverage_status(plan.root, as_of=today)
+    except (RuntimeError, OSError, ValueError, TypeError) as exc:
+        return False, f'交易日历覆盖检查失败：{exc}'
+    detail = str(status.get('detail') or '')
+    if status.get('warning'):
+        logger.warning('[daily] 交易日历覆盖告警（阈值 {} 天）：{}',
+                       COVERAGE_WARN_DAYS, detail)
+        return False, detail
+    return True, detail
+
+
 def _step_todo_scan(plan: _Plan) -> tuple[bool, str]:
     """跨文档待办增量扫描（非致命）：只报新增/状态变化/已消失。
 
@@ -3727,6 +3755,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
         'todo_scan': lambda: _step_todo_scan(plan),
+        'calendar_coverage': lambda: _step_calendar_coverage(plan),
     }
     return [(key, name, critical, runners[key])
             for key, name, critical in STEP_PLAN]

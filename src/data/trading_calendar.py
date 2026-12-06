@@ -80,6 +80,8 @@ FALLBACK_START = date(1990, 1, 1)
 FUTURE_HORIZON_DAYS = 366
 #: 节假日配置沿用 freshness registry，避免维护两份节假日清单。
 HOLIDAY_CONFIG = Path(__file__).parent / 'quality' / 'freshness_config.json'
+#: 官方未来日历剩余覆盖告警阈值：交易日与自然日取小值，低于该值按 A 类告警。
+COVERAGE_WARN_DAYS = 30
 
 _CACHE: dict[tuple[str, tuple[int, ...], int, str], TradingCalendar] = {}
 
@@ -325,6 +327,53 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
 def reset_calendar_cache() -> None:
     """清空缓存（测试或基准文件被替换后调用）。"""
     _CACHE.clear()
+
+
+def coverage_status(root: Path | str | None = None, *,
+                    as_of: date | None = None) -> dict[str, Any]:
+    """官方未来交易日历的剩余覆盖诊断（只读，供日更告警与一致性巡检消费）。
+
+    日历超出 ``coverage_end`` 后 ``trading_status`` 判「未覆盖」、两档编排静默
+    落到保守维护档；本函数把剩余窗口显式量化，供日更在到期前告警。
+
+    返回 ``coverage_end`` / ``remaining_natural_days`` /
+    ``remaining_trading_days`` / ``covered`` / ``warning`` / ``detail``。
+    ``coverage_end`` 为 ``None`` 表示全退化近似、不设覆盖上限，此时
+    ``warning`` 恒为 ``False``。
+    """
+    today = as_of or date.today()
+    calendar = get_calendar(root, as_of=today)
+    end = calendar.coverage_end
+    payload: dict[str, Any] = {
+        'as_of': today.isoformat(),
+        'source': calendar.source,
+        'coverage_end': None,
+        'remaining_natural_days': None,
+        'remaining_trading_days': None,
+        'covered': True,
+        'warning': False,
+    }
+    if end is None:
+        payload['detail'] = '交易日历为全退化近似，无覆盖终点可判'
+        return payload
+    natural = (end - today).days
+    trading = calendar.count(today, end)
+    covered = calendar.covers(today)
+    payload.update({
+        'coverage_end': end.isoformat(),
+        'remaining_natural_days': natural,
+        'remaining_trading_days': trading,
+        'covered': covered,
+        'warning': min(natural, trading) < COVERAGE_WARN_DAYS,
+    })
+    where = ('已超出覆盖终点（判未覆盖，两档走维护档）'
+             if not covered else '覆盖内')
+    payload['detail'] = (
+        f'官方未来交易日历覆盖至 {end.isoformat()}，截至 {today.isoformat()} '
+        f'剩余 {trading} 个交易日 / {natural} 个自然日（{where}；'
+        f'阈值 {COVERAGE_WARN_DAYS} 天，到期前运行 '
+        'tools/build_trading_calendar.py --apply 更新）')
+    return payload
 
 
 #: G-112 行级裁定表（``keep`` = 真实成交、``drop`` = 剔除；日历含该日 ≠ 该 bar 有效）。
