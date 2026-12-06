@@ -73,6 +73,24 @@ VIOLATION_BASIS_MISSING = 'basis_missing'
 VIOLATION_NULL_PCT_UNLABELED = 'null_pct_unlabeled'
 VIOLATION_PRICE_MISSING = 'price_missing_for_pct'
 
+#: 公司行为可追溯性检查：源端确认快照（只含已由东财+巨潮双源核对过的事件）
+#: 与原因码。快照缺失时该检查自动跳过，不影响日更。
+DEFAULT_CONFIRM_REGISTRY = 'docs/evidence/corporate_action_trace_20261206/confirmed.csv'
+VIOLATION_SOURCE_MISSING = 'source_missing'
+VIOLATION_CONFIRMED_MISMATCH = 'confirmed_source_mismatch'
+VIOLATION_CONFIRMED_MISSING_LOCAL = 'confirmed_source_missing_local'
+
+_TRACE_VIOLATION_SCHEMA = {
+    'ts_code': pl.Utf8,
+    'ex_date': pl.Utf8,
+    'violation': pl.Utf8,
+    'record_cash': pl.Float64,
+    'record_share': pl.Float64,
+    'expected_cash': pl.Float64,
+    'expected_share': pl.Float64,
+    'detail': pl.Utf8,
+}
+
 
 def scan_limit_consistency(frame: pl.DataFrame) -> pl.DataFrame:
     """检测 ``limit_daily`` 的 basis / 价格一致性，返回违规明细。
@@ -208,15 +226,141 @@ def scan_missing_exdate_from_store(
     return scan_missing_exdate(dividend, keys, asof)
 
 
+def load_source_confirmations(path: Path | str) -> dict[tuple[str, str], tuple[float, float]]:
+    """读取已核对的公司行为快照，返回 ``(ts_code, ex_date) -> (cash_div, share_div)``。
+
+    快照文件不存在或列不全时返回空字典（调用方据此跳过比对，不误报）。
+    """
+    target = Path(path)
+    if not target.is_file():
+        return {}
+    frame = pl.read_csv(target, infer_schema_length=0)
+    required = ('ts_code', 'ex_date', 'cash_div', 'share_div')
+    if any(name not in frame.columns for name in required):
+        return {}
+    out: dict[tuple[str, str], tuple[float, float]] = {}
+    for row in frame.iter_rows(named=True):
+        code, ex = str(row['ts_code'] or ''), str(row['ex_date'] or '')[:10]
+        if not code or not ex:
+            continue
+        out[(code, ex)] = (float(row['cash_div'] or 0), float(row['share_div'] or 0))
+    return out
+
+
+def scan_corporate_action_trace(
+        dividend: pl.DataFrame,
+        confirmations: dict[tuple[str, str], tuple[float, float]],
+        tol: float = 1e-6) -> pl.DataFrame:
+    """检测公司行为记录的「不可追溯」与「与已确认源不一致」。
+
+    两类判据：
+
+    * ``source_missing``：``source`` 为空，记录无法回溯到采集来源；
+    * ``confirmed_source_mismatch`` / ``confirmed_source_missing_local``：
+      与 ``confirmations``（东财+巨潮双源核对快照）按 ``(ts_code, ex_date)``
+      比对，本地同日多行先按分量求和再比，差额超过 ``tol`` 或本地缺记录即报。
+
+    只检测不改数；快照为空时只做第一类。
+    """
+    required = ('ts_code', 'ex_date', 'cash_div', 'share_div', 'source')
+    missing = [name for name in required if name not in dividend.columns]
+    if missing:
+        raise ValueError(f'公司行为可追溯性检查缺少列: {missing}')
+
+    work = dividend.select([
+        pl.col('ts_code').cast(pl.Utf8),
+        pl.col('ex_date').cast(pl.Utf8).str.slice(0, 10).alias('_ex'),
+        pl.col('cash_div').cast(pl.Float64).fill_null(0.0).alias('_cash'),
+        pl.col('share_div').cast(pl.Float64).fill_null(0.0).alias('_share'),
+        pl.col('source').cast(pl.Utf8).fill_null('').alias('_src'),
+    ])
+    rows: list[dict] = []
+    for row in work.filter(pl.col('_src').str.strip_chars() == '').iter_rows(named=True):
+        rows.append({
+            'ts_code': row['ts_code'], 'ex_date': row['_ex'],
+            'violation': VIOLATION_SOURCE_MISSING,
+            'record_cash': row['_cash'], 'record_share': row['_share'],
+            'expected_cash': None, 'expected_share': None,
+            'detail': 'source 为空，记录无法追溯',
+        })
+
+    aggregate: dict[tuple[str, str], list[float]] = {}
+    for row in work.filter(pl.col('_ex').is_not_null()).iter_rows(named=True):
+        key = (row['ts_code'], row['_ex'])
+        acc = aggregate.setdefault(key, [0.0, 0.0, 0.0])
+        acc[0] += row['_cash']
+        acc[1] += row['_share']
+        acc[2] += 1
+
+    for (code, ex), (exp_cash, exp_share) in confirmations.items():
+        if (code, ex) not in aggregate:
+            rows.append({
+                'ts_code': code, 'ex_date': ex,
+                'violation': VIOLATION_CONFIRMED_MISSING_LOCAL,
+                'record_cash': None, 'record_share': None,
+                'expected_cash': exp_cash, 'expected_share': exp_share,
+                'detail': '确认源有该事件，本地无对应记录',
+            })
+            continue
+        rec_cash, rec_share, count = aggregate[(code, ex)]
+        if abs(rec_cash - exp_cash) > tol or abs(rec_share - exp_share) > tol:
+            rows.append({
+                'ts_code': code, 'ex_date': ex,
+                'violation': VIOLATION_CONFIRMED_MISMATCH,
+                'record_cash': rec_cash, 'record_share': rec_share,
+                'expected_cash': exp_cash, 'expected_share': exp_share,
+                'detail': f'本地合计与确认源不一致（{int(count)} 行）',
+            })
+
+    if not rows:
+        return pl.DataFrame(schema=_TRACE_VIOLATION_SCHEMA)
+    return pl.DataFrame(rows, schema=_TRACE_VIOLATION_SCHEMA)
+
+
+def _resolve_registry(root: Path, registry_rel: str) -> Path:
+    """优先按仓库工作目录解析确认快照，其次按列存根目录上溯两级。"""
+    candidate = Path(registry_rel)
+    if candidate.is_absolute():
+        return candidate
+    cwd_path = Path.cwd() / candidate
+    if cwd_path.is_file():
+        return cwd_path
+    resolved_root = Path(root).resolve()
+    if len(resolved_root.parents) >= 2:
+        return resolved_root.parents[1] / candidate
+    return cwd_path
+
+
+def scan_corporate_action_trace_from_store(
+        root: Path | str,
+        registry_rel: str = DEFAULT_CONFIRM_REGISTRY) -> pl.DataFrame:
+    """从本地列存读取派息表与确认快照，做一次公司行为可追溯性检测。"""
+    base = Path(root)
+    div_path = base / 'factors' / 'stock_dividend.parquet'
+    if not div_path.is_file():
+        return pl.DataFrame(schema=_TRACE_VIOLATION_SCHEMA)
+    dividend = pl.read_parquet(div_path, columns=[
+        'ts_code', 'ex_date', 'cash_div', 'share_div', 'source'])
+    confirmations = load_source_confirmations(_resolve_registry(base, registry_rel))
+    return scan_corporate_action_trace(dividend, confirmations)
+
+
 __all__ = [
     'DECIDED_PROGRESS',
+    'DEFAULT_CONFIRM_REGISTRY',
     'DEFAULT_EXDATE_REGISTRY',
     'LIMIT_BEARING_BASES',
     'NO_LIMIT_BASES',
     'VIOLATION_BASIS_MISSING',
+    'VIOLATION_CONFIRMED_MISMATCH',
+    'VIOLATION_CONFIRMED_MISSING_LOCAL',
     'VIOLATION_NULL_PCT_UNLABELED',
     'VIOLATION_PRICE_MISSING',
+    'VIOLATION_SOURCE_MISSING',
     'load_registered_exdate_keys',
+    'load_source_confirmations',
+    'scan_corporate_action_trace',
+    'scan_corporate_action_trace_from_store',
     'scan_limit_consistency',
     'scan_missing_exdate',
     'scan_missing_exdate_from_store',

@@ -1,0 +1,10 @@
+ts_code,ex_date,cash_div,share_div,em_announce_date,cn_announce_date,source_note
+002560.SZ,2026-05-13,0.1,0.4,2026-05-06,2026-05-06,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+002592.SZ,2015-06-02,0.15,0.0,2015-05-27,2015-05-27,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+002908.SZ,2023-06-07,0.1,0.4,2023-06-01,2023-06-01,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+002919.SZ,2023-05-31,0.0,0.3,2023-05-25,2023-05-25,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+002975.SZ,2026-05-11,0.0,0.3,2026-04-29,2026-04-29,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+300873.SZ,2026-07-01,0.33,0.4,2026-06-24,2026-06-24,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+600691.SH,2015-07-09,0.0,0.32,2015-07-03,2015-07-03,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+603661.SH,2022-07-14,1.0,0.4,2022-07-07,2022-07-07,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo
+688368.SH,2026-06-09,1.0,0.4,2026-06-03,2026-06-03,EM:stock_fhps_detail_em; CN:stock_dividend_cninfo

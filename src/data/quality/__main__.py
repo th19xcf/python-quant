@@ -442,6 +442,20 @@ def _run_limit_check(args: argparse.Namespace) -> int:
             logger.warning(f'缺除权日未登记（只报告）: {missing_ex.height} 行')
     except Exception as exc:  # noqa: BLE001 - 报告步骤失败不阻断契约校验
         logger.warning(f'缺除权日检测跳过: {type(exc).__name__}')
+    # 公司行为记录不可追溯 / 与东财+巨潮确认源不一致（只报告）。
+    try:
+        from src.data.quality.limit_residual import (  # noqa: PLC0415
+            scan_corporate_action_trace_from_store,
+        )
+        trace = scan_corporate_action_trace_from_store(root)
+        if trace.height:
+            by_reason = {str(k): int(v) for k, v in
+                         trace.group_by('violation').len()
+                         .sort('len', descending=True).iter_rows()}
+            logger.warning(f'公司行为记录不可追溯/与确认源不一致（只报告）: '
+                           f'{trace.height} 行 {by_reason}')
+    except Exception as exc:  # noqa: BLE001 - 报告步骤失败不阻断契约校验
+        logger.warning(f'公司行为可追溯性检测跳过: {type(exc).__name__}')
     if report.total_violations or report.close_violations.height:
         logger.error(
             f'涨跌停契约违规 {report.total_violations} 行；'

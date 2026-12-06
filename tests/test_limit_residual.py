@@ -9,9 +9,14 @@ import polars as pl
 
 from src.data.quality.limit_residual import (
     VIOLATION_BASIS_MISSING,
+    VIOLATION_CONFIRMED_MISMATCH,
+    VIOLATION_CONFIRMED_MISSING_LOCAL,
     VIOLATION_NULL_PCT_UNLABELED,
     VIOLATION_PRICE_MISSING,
+    VIOLATION_SOURCE_MISSING,
     load_registered_exdate_keys,
+    load_source_confirmations,
+    scan_corporate_action_trace,
     scan_limit_consistency,
     scan_missing_exdate,
 )
@@ -117,6 +122,56 @@ def test_load_registered_exdate_keys(tmp_path: Path) -> None:
     assert load_registered_exdate_keys(tmp_path / 'missing.csv') == set()
 
 
+def _trace_frame(rows: list[dict]) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema={
+        'ts_code': pl.Utf8, 'ex_date': pl.Date, 'cash_div': pl.Float64,
+        'share_div': pl.Float64, 'source': pl.Utf8,
+    })
+
+
+def test_scan_corporate_action_trace_flags_blank_source() -> None:
+    frame = _trace_frame([
+        {'ts_code': '600000.SH', 'ex_date': date(2026, 5, 11), 'cash_div': 0.0,
+         'share_div': 0.3, 'source': ''},
+        {'ts_code': '600001.SH', 'ex_date': date(2026, 5, 11), 'cash_div': 0.1,
+         'share_div': 0.0, 'source': 'akshare_fhps'},
+    ])
+    out = scan_corporate_action_trace(frame, {})
+    assert out['violation'].to_list() == [VIOLATION_SOURCE_MISSING]
+
+
+def test_scan_corporate_action_trace_mismatch_and_missing_local() -> None:
+    frame = _trace_frame([
+        # 与确认源一致
+        {'ts_code': '600000.SH', 'ex_date': date(2026, 5, 11), 'cash_div': 0.0,
+         'share_div': 0.3, 'source': 'akshare_fhps'},
+        # 与确认源不一致
+        {'ts_code': '600001.SH', 'ex_date': date(2026, 6, 9), 'cash_div': 1.0,
+         'share_div': 0.4, 'source': 'mysql_remote'},
+    ])
+    confirmations = {
+        ('600000.SH', '2026-05-11'): (0.0, 0.3),
+        ('600001.SH', '2026-06-09'): (0.63, 0.4),
+        ('600002.SH', '2026-07-01'): (0.33, 0.4),
+    }
+    out = scan_corporate_action_trace(frame, confirmations)
+    reasons = dict(zip(out['ts_code'].to_list(), out['violation'].to_list(),
+                       strict=True))
+    assert reasons == {
+        '600001.SH': VIOLATION_CONFIRMED_MISMATCH,
+        '600002.SH': VIOLATION_CONFIRMED_MISSING_LOCAL,
+    }
+
+
+def test_load_source_confirmations_missing_and_present(tmp_path: Path) -> None:
+    assert load_source_confirmations(tmp_path / 'missing.csv') == {}
+    path = tmp_path / 'confirmed.csv'
+    path.write_text(
+        'ts_code,ex_date,cash_div,share_div\n600000.SH,2026-05-11,0.0,0.3\n',
+        encoding='utf-8')
+    assert load_source_confirmations(path) == {('600000.SH', '2026-05-11'): (0.0, 0.3)}
+
+
 def test_limit_check_entry_wires_residual_scan() -> None:
     base = Path(__file__).resolve().parents[1]
     bounds_src = (base / 'src' / 'data' / 'quality' / 'limit_bounds.py').read_text(
@@ -124,7 +179,8 @@ def test_limit_check_entry_wires_residual_scan() -> None:
     main_src = (base / 'src' / 'data' / 'quality' / '__main__.py').read_text(
         encoding='utf-8')
     daily_src = (base / 'tools' / 'daily_update.py').read_text(encoding='utf-8')
-    # 残差口径挂在涨跌停契约校验里，且日更会调用该入口
+    # 残差口径与公司行为可追溯性都挂在涨跌停契约校验里，且日更会调用该入口
     assert 'scan_limit_consistency' in bounds_src
     assert 'scan_missing_exdate_from_store' in main_src
+    assert 'scan_corporate_action_trace_from_store' in main_src
     assert "'limit-check'" in daily_src or '"limit-check"' in daily_src
