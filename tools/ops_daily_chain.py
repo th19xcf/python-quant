@@ -11,7 +11,10 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
   （备份同步、账本与 ledger_gate、数据一致性巡检、公司行为与名录、代码质量门禁），
   不跑行情拉取、因子重算、信号与回测；
 - 每日备份兜底已并入两档：交易日链尾执行，休市日由维护档首组执行；
-- 首个交易日为月初：追加分红全量刷新与前向月度回填；
+- 首个交易日为月初：追加分红全量刷新与前向月度回填；季度首月追加 A5 对拍；
+- 周期补跑：状态记在 ``work/logs/ops_chain_periodic_state.json``（各周期上次成功日），
+  月首/季度窗口已过且本期尚无成功记录时，在下一个交易日补跑，日志用 ``[catch-up]``
+  标记、汇总里补跑步骤带 ``(补跑)`` 后缀，与当日正常步骤区分；
 - 周一：追加 token 效率复核与 D8 外部规则探测（周频，与是否交易日无关）。
 
 命令一律复用现有脚本，不新增业务实现
@@ -48,6 +51,7 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import time
@@ -74,6 +78,10 @@ class Step:
     commands: tuple[tuple[str, ...], ...]
     critical: bool = False
     needs_data: bool = False
+    #: 周期分组（monthly / quarterly）；非周期步骤为 None，仅周期组全成功才记状态。
+    period: str | None = None
+    #: True 表示正常窗口已过、本次为补跑，用于日志与汇总标记。
+    catch_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,14 +112,66 @@ def _market_status(day: date) -> tuple[bool, str]:
         return day.weekday() < 5, '交易日历不可用，按工作日回退'
 
 
-def _first_trading_day_of_month(day: date) -> date | None:
-    """当月首个交易日（用同一判定入口逐日推进，供月频步骤挂载）。"""
-    cursor = day.replace(day=1)
-    while cursor.month == day.month:
+def _first_trading_day_of(year: int, month: int) -> date | None:
+    """指定年月的首个交易日（用同一判定入口逐日推进，供月频/季频步骤挂载）。"""
+    cursor = date(year, month, 1)
+    while cursor.month == month:
         if _market_status(cursor)[0]:
             return cursor
         cursor += timedelta(days=1)
     return None
+
+
+def _first_trading_day_of_month(day: date) -> date | None:
+    return _first_trading_day_of(day.year, day.month)
+
+
+def _quarter_open(day: date) -> date | None:
+    """当季首个交易日（季首月的首个交易日）。"""
+    first_month = (day.month - 1) // 3 * 3 + 1
+    return _first_trading_day_of(day.year, first_month)
+
+
+def periodic_state_path() -> Path:
+    """周期步骤上次成功日的状态文件（与链日志同目录）。"""
+    return LOG_DIR / 'ops_chain_periodic_state.json'
+
+
+def load_periodic_state(path: Path | str | None = None) -> dict[str, str]:
+    """读取 ``{周期: 上次成功日 ISO 字符串}``；文件缺失/损坏按空状态处理。"""
+    target = Path(path) if path else periodic_state_path()
+    try:
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {key: value for key, value in payload.items() if isinstance(value, str)}
+
+
+def _state_date(state: dict[str, str], period: str) -> date | None:
+    raw = state.get(period)
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _period_done(state: dict[str, str], period: str, day: date,
+                 same_window) -> bool:
+    """本期窗口是否已有成功记录（按月/按季比较，跨期自动重跑）。"""
+    recorded = _state_date(state, period)
+    return recorded is not None and same_window(recorded, day)
+
+
+def _same_month(left: date, right: date) -> bool:
+    return (left.year, left.month) == (right.year, right.month)
+
+
+def _same_quarter(left: date, right: date) -> bool:
+    return (left.year, (left.month - 1) // 3) == (right.year, (right.month - 1) // 3)
 
 
 def _latest_trading_day(day: date) -> date:
@@ -166,14 +226,15 @@ def _maintenance_step(day: date) -> Step:
                 critical=True)
 
 
-def _monthly_steps() -> tuple[Step, ...]:
+def _monthly_steps(*, catch_up: bool = False) -> tuple[Step, ...]:
+    suffix = '（补跑）' if catch_up else ''
     return (
-        Step('dividend', '分红月度全量刷新',
+        Step('dividend', f'分红月度全量刷新{suffix}',
              ((PY, 'tools/refresh_dividend_monthly.py', '--apply'),),
-             needs_data=True),
-        Step('oos', '前向记录月度回填',
+             needs_data=True, period='monthly', catch_up=catch_up),
+        Step('oos', f'前向记录月度回填{suffix}',
              ((PY, 'tools/oos_forward_monthly.py', '--mode', 'auto'),),
-             needs_data=True),
+             needs_data=True, period='monthly', catch_up=catch_up),
     )
 
 
@@ -188,18 +249,26 @@ def _monday_steps() -> tuple[Step, ...]:
     )
 
 
-def _quarterly_steps() -> tuple[Step, ...]:
+def _quarterly_steps(*, catch_up: bool = False) -> tuple[Step, ...]:
+    suffix = '（补跑）' if catch_up else ''
     return (
-        Step('a5_reconcile', 'A5 与 limit-check 定期比对 + 越界归因（季度）',
+        Step('a5_reconcile', f'A5 与 limit-check 定期比对 + 越界归因（季度）{suffix}',
              ((PY, 'tools/a5_limit_reconcile.py', '--mode', 'all',
-               '--output-dir', 'work/a5_reconcile/quarterly'),)),
+               '--output-dir', 'work/a5_reconcile/quarterly'),),
+             period='quarterly', catch_up=catch_up),
     )
 
 
-def build_plan(day: date) -> Plan:
-    """按交易日历选出当日档位与步骤；``gates`` 记录命中的每一条依据。"""
+def build_plan(day: date, state: dict[str, str] | None = None) -> Plan:
+    """按交易日历与周期状态选出当日档位与步骤；``gates`` 记录命中的每一条依据。
+
+    ``state`` 为周期步骤上次成功日（``load_periodic_state`` 的结果）：窗口当天
+    正常执行；窗口已过且本期尚无成功记录时，在下一个交易日补跑；本期已成功则
+    不再重复。
+    """
     gates: list[str] = []
     steps: list[Step] = []
+    periodic_state = dict(state or {})
     trading, reason = _market_status(day)
     if trading:
         tier = 'full'
@@ -212,13 +281,25 @@ def build_plan(day: date) -> Plan:
         gates.append(f'休市日：维护档（{reason}）')
         steps.append(_maintenance_step(day))
 
-    month_open = _first_trading_day_of_month(day)
-    if tier == 'full' and month_open == day:
-        gates.append('月首交易日：追加分红全量刷新与前向月度回填')
-        steps.extend(_monthly_steps())
-        if day.month in (1, 4, 7, 10):
-            gates.append('季度首月：追加 A5 与 limit-check 定期比对')
-            steps.extend(_quarterly_steps())
+    if tier == 'full':
+        month_open = _first_trading_day_of_month(day)
+        if not _period_done(periodic_state, 'monthly', day, _same_month):
+            if month_open == day:
+                gates.append('月首交易日：追加分红全量刷新与前向月度回填')
+                steps.extend(_monthly_steps())
+            elif month_open is not None and month_open < day:
+                gates.append(
+                    f'月频补跑：月首交易日 {month_open.isoformat()} 未完成，本次补跑')
+                steps.extend(_monthly_steps(catch_up=True))
+        quarter_open = _quarter_open(day)
+        if not _period_done(periodic_state, 'quarterly', day, _same_quarter):
+            if quarter_open == day:
+                gates.append('季度首月：追加 A5 与 limit-check 定期比对')
+                steps.extend(_quarterly_steps())
+            elif quarter_open is not None and quarter_open < day:
+                gates.append(
+                    f'季度补跑：季首交易日 {quarter_open.isoformat()} 未完成，本次补跑')
+                steps.extend(_quarterly_steps(catch_up=True))
     if day.weekday() == 0:
         gates.append('周一：追加 token 效率复核与 D8 外部规则探测')
         steps.extend(_monday_steps())
@@ -243,8 +324,13 @@ def _append_log(log_path: Path, line: str) -> None:
 
 
 def run_plan(plan: Plan, *, log_path: Path | None = None,
-             runner=None) -> tuple[int, list[StepResult]]:
-    """顺序执行计划；返回 (退出码, 每步结果)。``runner`` 仅供测试注入。"""
+             runner=None, state_path: Path | None = None
+             ) -> tuple[int, list[StepResult]]:
+    """顺序执行计划；返回 (退出码, 每步结果)。
+
+    ``runner`` 仅供测试注入；``state_path`` 给出时，周期组全部成功才把当日写入
+    状态文件（供下次判断是否补跑），为 None 则只执行不记账。
+    """
     run = runner or subprocess.run
     log_path = log_path or log_path_for(plan.day)
     _append_log(log_path, f'[plan] tier={plan.tier} gates={";".join(plan.gates)} '
@@ -257,6 +343,9 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
             results.append(StepResult(step, 'skipped', None, 0.0, '依赖日更，已跳过'))
             _append_log(log_path, f'[skip] {label} {step.title}（依赖日更，已跳过）')
             continue
+        if step.catch_up:
+            _append_log(log_path,
+                        f'[catch-up] {label} {step.title}（正常窗口已过，本次补跑）')
         _append_log(log_path, f'[start] {label} {step.title}')
         started = time.perf_counter()
         rc = 0
@@ -266,7 +355,7 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
                 break
         elapsed = time.perf_counter() - started
         status = 'ok' if rc == 0 else 'failed'
-        note = ''
+        note = '补跑' if step.catch_up else ''
         if rc == 3 and step.key in ('daily', 'maintenance'):
             # maintenance_entry 撞到活跃锁时的退出码：日更/维护档已在别的实例里跑，
             # 不是失败，也不应计入失败数；依赖步骤仍按「数据未就绪」跳过。
@@ -280,13 +369,43 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
                 _append_log(log_path, f'[skip] {label} {note}；后续依赖步骤将跳过')
             else:
                 _append_log(log_path, f'[red] {label} critical 失败，后续依赖步骤将跳过')
+    if state_path is not None:
+        _record_periodic_success(plan, results, log_path, state_path)
     failed = any(item.status == 'failed' for item in results)
     return (1 if failed else 0), results
 
 
+def _record_periodic_success(plan: Plan, results: list[StepResult],
+                             log_path: Path, state_path: Path) -> None:
+    """周期组全部成功后写入上次成功日；任一步失败/跳过则不记，留待下次补跑。"""
+    state = load_periodic_state(state_path)
+    updated: list[str] = []
+    for period in dict.fromkeys(step.period for step in plan.steps if step.period):
+        members = [item for item in results if item.step.period == period]
+        if not members or any(item.status != 'ok' for item in members):
+            continue
+        if state.get(period) != plan.day.isoformat():
+            state[period] = plan.day.isoformat()
+            updated.append(period)
+    if not updated:
+        return
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_name(state_path.name + '.tmp')
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True)
+                       + '\n', encoding='utf-8')
+        tmp.replace(state_path)
+    except OSError as exc:
+        sys.stderr.write(f'[chain] 周期状态写入失败（{state_path}）：{exc}\n')
+        return
+    _append_log(log_path, '[periodic] 记录成功：' + ', '.join(
+        f'{period}={plan.day.isoformat()}' for period in updated))
+
+
 def summarize(plan: Plan, results: list[StepResult], log_path: Path) -> list[str]:
     """≤6 行汇总：日期/门控、成功、失败、跳过、红、日志路径。"""
-    ok = [item.step.key for item in results if item.status == 'ok']
+    ok = [f'{item.step.key}(补跑)' if item.step.catch_up else item.step.key
+          for item in results if item.status == 'ok']
     failed = [f'{item.step.key}(rc={item.rc})'
               for item in results if item.status == 'failed']
     skipped = [item.step.key for item in results if item.status == 'skipped']
@@ -334,12 +453,13 @@ def main(argv: list[str] | None = None) -> int:
                         help='只打印计划，不执行、不写日志')
     args = parser.parse_args(argv)
     day = args.date or date.today()
-    plan = build_plan(day)
+    plan = build_plan(day, state=load_periodic_state())
     if args.dry_run:
         print_dry_run(plan)
         return 0
     log_path = log_path_for(day)
-    rc, results = run_plan(plan, log_path=log_path)
+    rc, results = run_plan(plan, log_path=log_path,
+                           state_path=periodic_state_path())
     for line in summarize(plan, results, log_path):
         print(line)
     return rc

@@ -3,9 +3,10 @@
 覆盖：
 1. 两档编排：交易日全量 / 休市日维护档（含周六、周日与节假日）；
 2. 月首交易日挂月频、周一挂周频；
-3. critical（日更/维护档）失败后跳过依赖步骤、独立步骤照跑、汇总标红；
-4. 非 critical 失败只记录并继续；
-5. dry-run 只打印、不执行，并显示档位。
+3. 周期补跑：窗口已过未跑则下一交易日补跑、本期已跑则不重复、成功后记状态；
+4. critical（日更/维护档）失败后跳过依赖步骤、独立步骤照跑、汇总标红；
+5. 非 critical 失败只记录并继续；
+6. dry-run 只打印、不执行，并显示档位。
 """
 
 from datetime import date
@@ -16,12 +17,17 @@ from tools import ops_daily_chain as oc
 
 #: 测试用交易日集合（覆盖本文件用到的日期；休市日故意不在内）。
 TRADING_DAYS = {
+    date(2026, 10, 9),   # 周五（10 月/四季度首个交易日）
+    date(2026, 10, 12),  # 周一（季首窗口已过）
     date(2026, 11, 2),   # 周一（11 月首个交易日）
     date(2026, 11, 24),  # 周二
     date(2026, 11, 27),  # 周五
     date(2026, 11, 30),  # 周一
     date(2026, 12, 1),   # 周二（12 月首个交易日）
 }
+
+#: 本期月频/季频已成功，用于只关注基础步骤编排的用例。
+DONE_STATE = {'monthly': '2026-11-02', 'quarterly': '2026-10-12'}
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +61,7 @@ class FakeRunner:
             ('scan.py', 'paper'),
             ('refresh_dividend_monthly.py', 'dividend'),
             ('oos_forward_monthly.py', 'oos'),
+            ('a5_limit_reconcile.py', 'a5_reconcile'),
             ('dispatch_cost_report.py', 'token'),
             ('external_rule_monitor.py', 'external_rule'),
         ):
@@ -77,7 +84,7 @@ def _status(results: list[oc.StepResult]) -> dict[str, str]:
 
 
 def test_plan_trading_day_runs_all_base_steps():
-    plan = oc.build_plan(date(2026, 11, 24))  # 周二
+    plan = oc.build_plan(date(2026, 11, 24), state=DONE_STATE)  # 周二
     assert plan.tier == 'full'
     assert _keys(plan) == ['daily', 'gate', 'todo', 'l3_lineage', 'drift',
                            'paper', 'backup']
@@ -108,7 +115,8 @@ def test_plan_holiday_weekday_runs_maintenance_tier():
 
 
 def test_plan_month_open_appends_monthly_steps():
-    plan = oc.build_plan(date(2026, 12, 1))  # 周二且 12 月首个交易日
+    plan = oc.build_plan(date(2026, 12, 1),  # 周二且 12 月首个交易日
+                         state={'quarterly': '2026-10-12'})
     assert plan.tier == 'full'
     assert _keys(plan) == [
         'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
@@ -125,7 +133,7 @@ def test_plan_month_open_moves_to_first_trading_day():
 
 
 def test_plan_monday_appends_token_review_and_external_rule():
-    plan = oc.build_plan(date(2026, 11, 30))  # 周一
+    plan = oc.build_plan(date(2026, 11, 30), state=DONE_STATE)  # 周一
     assert _keys(plan) == [
         'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
         'token', 'external_rule']
@@ -133,6 +141,77 @@ def test_plan_monday_appends_token_review_and_external_rule():
     external = plan.steps[-1]
     assert len(external.commands) == 2
     assert '--probe' in external.commands[1] and '--strict' in external.commands[1]
+
+
+def test_monthly_catch_up_when_window_missed():
+    """月首交易日未跑：同一月份后面的交易日补跑，并打补跑标记。"""
+    plan = oc.build_plan(date(2026, 11, 24), state={})
+    keys = _keys(plan)
+    assert 'dividend' in keys and 'oos' in keys
+    assert all(step.catch_up for step in plan.steps
+               if step.key in ('dividend', 'oos'))
+    assert any(gate.startswith('月频补跑') for gate in plan.gates)
+
+
+def test_quarterly_catch_up_when_window_missed():
+    """季度首个交易日未跑：当季后续交易日补跑 A5 对拍。"""
+    plan = oc.build_plan(date(2026, 10, 12), state={})
+    target = next(step for step in plan.steps if step.key == 'a5_reconcile')
+    assert target.catch_up
+    assert any(gate.startswith('季度补跑') for gate in plan.gates)
+
+
+def test_period_steps_not_repeated_when_already_done():
+    """本期已有成功记录：不再追加月频/季频步骤。"""
+    plan = oc.build_plan(date(2026, 11, 24), state=DONE_STATE)
+    keys = _keys(plan)
+    assert 'dividend' not in keys and 'oos' not in keys
+    assert 'a5_reconcile' not in keys
+    assert not any('补跑' in gate for gate in plan.gates)
+
+
+def test_month_open_window_runs_normal_not_catch_up():
+    """窗口当天执行属正常步骤，不打补跑标记。"""
+    plan = oc.build_plan(date(2026, 12, 1),  # 12 月首个交易日
+                         state={'quarterly': '2026-10-12'})
+    assert all(not step.catch_up for step in plan.steps
+               if step.key in ('dividend', 'oos'))
+
+
+def test_catch_up_success_recorded_and_not_repeated(tmp_path):
+    """补跑全部成功 → 写入状态；同月再跑不重复，日志与汇总可区分补跑。"""
+    state_path = tmp_path / 'periodic_state.json'
+    log_path = tmp_path / 'ops_chain.log'
+    plan = oc.build_plan(date(2026, 11, 24), state={})
+
+    rc, results = oc.run_plan(plan, log_path=log_path,
+                              runner=FakeRunner(), state_path=state_path)
+
+    assert rc == 0
+    state = oc.load_periodic_state(state_path)
+    assert state['monthly'] == '2026-11-24'
+    assert state['quarterly'] == '2026-11-24'
+    text = log_path.read_text(encoding='utf-8')
+    assert '[catch-up]' in text and '[periodic]' in text
+    assert any('dividend(补跑)' in line for line in
+               oc.summarize(plan, results, log_path))
+
+    later = oc.build_plan(date(2026, 11, 27), state=state)
+    keys = _keys(later)
+    assert 'dividend' not in keys and 'a5_reconcile' not in keys
+
+
+def test_catch_up_failure_not_recorded(tmp_path):
+    """补跑失败不记状态，留待下一次继续补跑。"""
+    state_path = tmp_path / 'periodic_state.json'
+    log_path = tmp_path / 'ops_chain.log'
+    plan = oc.build_plan(date(2026, 11, 24), state={})
+
+    rc, _ = oc.run_plan(plan, log_path=log_path,
+                        runner=FakeRunner({'dividend': 1}), state_path=state_path)
+
+    assert rc == 1
+    assert 'monthly' not in oc.load_periodic_state(state_path)
 
 
 def test_critical_failure_skips_dependents_and_marks_red(tmp_path):
@@ -257,6 +336,7 @@ def test_dry_run_prints_without_executing(capsys, monkeypatch):
         raise AssertionError('dry-run 不应执行任何命令')
 
     monkeypatch.setattr(oc.subprocess, 'run', boom)
+    monkeypatch.setattr(oc, 'load_periodic_state', lambda: {})
     assert oc.main(['--date', '2026-12-01', '--dry-run']) == 0
     out = capsys.readouterr().out
     assert '档位=full' in out
