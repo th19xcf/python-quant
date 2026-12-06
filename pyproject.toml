@@ -186,7 +186,7 @@ select = [
     "W",      # pycodestyle 警告
     "B",      # bugbear：常见 bug（如 __iter__ 返回 None、除以变量、重复异常、有问题的默认参数等）
     # flake8-blind-except：禁止裸 except:（E722）与 except Exception（BLE001）。
-    # 冻结口径（2026-12-06）：存量 35 条 BLE001 已逐行 `# noqa: BLE001` 冻结
+    # 冻结口径（2026-12-06）：存量 327 条 BLE001 已逐行 `# noqa: BLE001` 冻结
     # （E722 存量为 0），清单与行号见 config/ruff_blind_except_baseline.json；
     # 新增行 / 新文件一旦出现这两类写法即被 CI 拒绝，清理时随修复删 noqa。
     "BLE",
@@ -296,7 +296,7 @@ ignore_missing_imports = true
 # 不把尚未收口的依赖模块错误一并暴露（避免门禁被无关存量错误淹没）
 # 2026-12-06：用例层已从 src/core/usecases 迁至 src/usecases，新增 src/advice 目录，
 # 两者一并纳入检查；如漏列，新目录会从 mypy 棘轮中静默逃逸。
-files = ["src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha", "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant", "src/recommendation", "src/ui", "src/usecases", "src/advice"]
+files = ["src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha", "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant", "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/main.py"]
 follow_imports = "silent"
 
 # 分目录加严：核心链路（回测 / 风控 / API）、数据服务层与公共工具层强制函数注解。

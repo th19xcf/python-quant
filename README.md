@@ -4,6 +4,8 @@
 
 **技术栈**：Python 声明 `>=3.12,<3.16`（当前环境仍是 3.14）/ PySide6（可选组 `gui`）/ Polars / SQLAlchemy + MySQL / Loguru / Poetry（`poetry.lock` 锁定全部传递依赖）
 
+**许可证**：[MIT](LICENSE)
+
 ---
 
 ## Quickstart（10 行命令跑通第一次回测）
@@ -351,8 +353,8 @@ cp .env.example .env
 - 测试：pytest 全量回归（`.\.venv\Scripts\python.exe -m pytest tests -q`）
 - 质量门禁（CI 与本地分工，基线见 [工程门禁_覆盖率、mypy 与裸捕获棘轮](docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md)）：
   - `ruff check src` + tools 正式入口（含 `tools/mypy_ratchet.py`），CI 执行；
-  - 裸捕获 / 盲捕获：`ruff check --select E722,BLE001 .`，CI 执行；存量 35 条 `BLE001`（`E722` 为 0）逐行 `# noqa: BLE001` 冻结，清单在 `config/ruff_blind_except_baseline.json`，新增行即失败，清理时删 noqa 并下调清单；
-  - `mypy` 棘轮：`python tools/mypy_ratchet.py --check`，CI 执行；存量 17 条错误冻结在 `config/mypy_baseline.json`，新增文件必须零错误，清零计划见上述文档；
+  - 裸捕获 / 盲捕获：`ruff check --select E722,BLE001 .`，CI 执行；存量 327 条 `BLE001`（`E722` 为 0）逐行 `# noqa: BLE001` 冻结，清单在 `config/ruff_blind_except_baseline.json`，新增行即失败，清理时删 noqa 并下调清单；
+  - `mypy` 棘轮：`python tools/mypy_ratchet.py --check`，CI 执行；存量 0 条错误（2026-12-06 清零）冻结在 `config/mypy_baseline.json`，新增文件必须零错误，清零计划见上述文档；
   - 覆盖率：CI 定向子集用 `--cov-fail-under=0` 出 json，再由 `python tools/check_module_coverage.py --blocks` 判定「整体 73 + 四块分档」（核心计算与撮合 75、风控 88、数据口径 18、core 与 usecases 57；口径为语句 + 分支，含 `src/usecases`），四块实测值与目标 90 的提升计划见上述文档；
   - 全量覆盖率（仅本地，依赖本地数据产物；判定以 `coverage.json` 的 `totals` 为准，仓库根的 `.coverage` 可能来自某次局部运行，不能当全量证据）：
 

@@ -15,6 +15,7 @@ import signal
 import sys
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # 第三方库导入
 from alembic.util.exc import CommandError
@@ -23,6 +24,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 # 添加项目根目录到Python路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+if TYPE_CHECKING:
+    from src.data.data_cache import DataCache
+    from src.tech_analysis.indicator_cache import IndicatorCache
 
 from src.data.data_manager import DataManager
 from src.data.services.sync_service import (
@@ -69,7 +74,7 @@ from src.utils.logger import setup_logger
 from src.utils.memory_manager import global_memory_manager, set_cache_provider
 
 
-def _cache_provider() -> tuple[object, object]:
+def _cache_provider() -> tuple[DataCache, IndicatorCache]:
     """惰性返回数据/指标缓存单例，避免 utils 反向依赖 data/tech_analysis。"""
     from src.data.data_cache import global_data_cache
     from src.tech_analysis.indicator_cache import global_indicator_cache
