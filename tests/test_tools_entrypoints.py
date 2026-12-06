@@ -1,7 +1,9 @@
 """tools 正式入口与 legacy 清单的契约测试（P2-1）。
 
 校验四件事：
-1. ``config/tools_entrypoints.json`` 覆盖 ``tools/*.py`` 全部脚本，且正式与 legacy 不重叠；
+1. ``config/tools_entrypoints.json`` 覆盖 git 已跟踪的 ``tools/*.py`` 全部脚本，
+   工作区未跟踪的新脚本不参与检查（避免并行会话在途文件造成假红），
+   已跟踪但未登记仍会失败；
 2. 每个正式入口 ``--help`` 可调用且退出码为 0；
 3. 每个 legacy 脚本头部有 ``[LEGACY]`` 标记；
 4. CI 对每个正式入口同时接了 ruff 与 ``--help`` 冒烟两步。
@@ -18,13 +20,39 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-REGISTRY = ROOT / 'config' / 'tools_entrypoints.json'
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
 DOC = ROOT / 'docs' / 'tools正式入口与legacy清单_2026-12-05.md'
 
 
+def _git(*args: str) -> str:
+    result = subprocess.run(
+        ['git', *args], cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    assert result.returncode == 0, (
+        f'git {" ".join(args)} 失败：{result.stderr[-800:]}')
+    return result.stdout
+
+
 def _registry() -> dict:
-    return json.loads(REGISTRY.read_text(encoding='utf-8'))
+    # 以已提交版本为准：工作区未提交的注册表改动不参与契约判定，
+    # 与 CI 在干净检出上的输入一致，避免并行会话在途改动造成假红。
+    return json.loads(_git('show', 'HEAD:config/tools_entrypoints.json'))
+
+
+def _tracked_root_scripts() -> set[str]:
+    # 只取 git 已跟踪的顶层 tools/*.py；未跟踪的新脚本不参与检查。
+    prefix = 'tools/'
+    return {
+        line for line in _git('ls-files', '--', 'tools').splitlines()
+        if line.startswith(prefix)
+        and '/' not in line[len(prefix):]
+        and line.endswith('.py')
+    }
+
+
+def _registry_diff(tracked: set[str], official: set[str],
+                   legacy: set[str]) -> tuple[set[str], set[str]]:
+    return tracked - official - legacy, (official | legacy) - tracked
 
 
 def _official_paths() -> list[str]:
@@ -35,16 +63,44 @@ def _legacy_paths() -> list[str]:
     return [p for g in _registry()['legacy_groups'] for p in g['scripts']]
 
 
-def test_registry_covers_all_root_scripts():
-    on_disk = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'tools').glob('*.py')}
+def test_registry_covers_all_tracked_scripts():
+    tracked = _tracked_root_scripts()
     official = set(_official_paths())
     legacy = set(_legacy_paths())
     assert not official & legacy, '正式入口与 legacy 重叠'
-    assert official | legacy == on_disk, (
-        f'未归类 {sorted(on_disk - official - legacy)}；'
-        f'多余 {sorted((official | legacy) - on_disk)}')
-    assert len(official) == 12
+    missing, extra = _registry_diff(tracked, official, legacy)
+    assert not missing, f'已跟踪但未登记 {sorted(missing)}'
+    assert not extra, f'已登记但未跟踪 {sorted(extra)}'
+    assert len(official) == 11
     assert len(legacy) == 185
+
+
+def test_untracked_script_does_not_fail_contract():
+    # 未跟踪文件不参与检查：在 tools/ 下临时落一个未跟踪脚本，
+    # 它不应进入已跟踪集合，覆盖检查也不因此失败。
+    probe = ROOT / 'tools' / '_untracked_entrypoint_probe.py'
+    assert not probe.exists(), f'探针文件已存在，拒绝覆盖：{probe}'
+    probe.write_text('# untracked probe\n', encoding='utf-8')
+    try:
+        tracked = _tracked_root_scripts()
+        assert probe.relative_to(ROOT).as_posix() not in tracked
+        missing, _ = _registry_diff(
+            tracked, set(_official_paths()), set(_legacy_paths()))
+        assert not missing
+    finally:
+        probe.unlink()
+
+
+def test_tracked_but_unregistered_script_fails_contract():
+    # 已跟踪但未登记仍会失败：用合成集合模拟新增已跟踪脚本未登记。
+    missing, extra = _registry_diff(
+        {'tools/registered_a.py', 'tools/registered_b.py',
+         'tools/unregistered_new.py'},
+        {'tools/registered_a.py'},
+        {'tools/registered_b.py'},
+    )
+    assert missing == {'tools/unregistered_new.py'}
+    assert not extra
 
 
 def test_registry_doc_matches():
