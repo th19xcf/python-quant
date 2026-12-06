@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "description": "L3 试验生命周期台账（append-only 事件流）。每步一条事件，供 S7 状态机落账与重放；按 spec_hash 幂等，不手工改写历史。",
+  "events": []
+}

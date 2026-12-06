@@ -5,12 +5,12 @@
 
 ## 一、口径
 
-- **正式入口**：以下 21 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **正式入口**：以下 22 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（21 个）
+## 二、正式入口（22 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -34,7 +34,8 @@
 | 18 | `tools/l3_verdict_writer.py` | L3 单信号检验 | L3 契约产物写入器：`preregistration.json` 与 `verdict.md` 的唯一落盘入口，校验 18 字段与首行一致并幂等写入。 | `tools/l3_orchestrator.py` P7；人工预注册与判决落盘 |
 | 19 | `tools/l3_orchestrator.py` | L3 单信号检验 | L3 P0–P7 编排与命中即停：只负责阶段顺序、退出码与影子/正式模式校验，不实现各阶段计算。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
 | 20 | `tools/l3_diagnostics_chain.py` | L3 单信号检验 | L3 诊断链（S6）：复用十项诊断与四项硬否决，输出否决/放行、契约 evidence 片段与 S7 落账计划。 | `tools/l3_orchestrator.py` P4；`docs/L3_单信号检验_执行流程.md` |
-| 21 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
+| 21 | `tools/l3_ledger.py` | L3 单信号检验 | L3 试验生命周期记账（S7）：注册/执行/统计/诊断/落状态逐步留痕，复用判定状态机与 S6 落账计划，幂等且可重入续账。 | `tools/l3_orchestrator.py` P6–P7；`tools/l3_diagnostics_chain.py` 输出 |
+| 22 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
 
 常用命令：
 
@@ -82,6 +83,10 @@ python tools/l3_orchestrator.py --help
 python tools/l3_orchestrator.py --dry-run
 python tools/l3_diagnostics_chain.py --help
 python tools/l3_diagnostics_chain.py --input <bundle.json>
+python tools/l3_ledger.py --help
+python tools/l3_ledger.py register --input register.json
+python tools/l3_ledger.py settle --input settle.json
+python tools/l3_ledger.py status --trial <lineage_id>
 python tools/backup_consistency_check.py --help
 python tools/backup_consistency_check.py --json
 ```
@@ -136,7 +141,7 @@ verify_stock_daily_consistency
 
 `l3_shadow_guard` 为内部辅助模块（无命令行入口），归属 L3 治理，被 `tools/l3_lineage_check.py` 导入调用。
 
-`l3_contract`、`l3_diagnostics`、`l3_execution`、`l3_second_impl`、`l3_stats`、`l3_thresholds_cs`、`l3_thresholds_ts` 为 L3 内部计算/执行模块（无命令行入口、只被导入），按既有惯例归入本组；对外可执行的 L3 工具已列入正式入口（15–19）。
+`l3_contract`、`l3_diagnostics`、`l3_execution`、`l3_second_impl`、`l3_stats`、`l3_thresholds_cs`、`l3_thresholds_ts` 为 L3 内部计算/执行模块（无命令行入口、只被导入），按既有惯例归入本组；对外可执行的 L3 工具已列入正式入口（15–21）。
 
 `limit_residual_check` 为内部辅助检测脚本（与 `limit-check` 同口径，供人工复跑，无独立正式入口），归属涨跌停残差与缺除权日检测，见 `docs/待办台账.md` TD-A-10。
 
@@ -203,9 +208,9 @@ app_main  generate_config_docs  rebuild_index_constituents
 
 `.github/workflows/ci.yml` 现有三步：
 
-1. `Ruff (tools official entrypoints)`：对 20 个正式入口跑 `ruff check`；
+1. `Ruff (tools official entrypoints)`：对 22 个正式入口跑 `ruff check`；
 2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
-3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 214 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 216 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 
@@ -218,7 +223,8 @@ ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health
   tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
   tools/ruff_blind_except_check.py \
   tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
-  tools/l3_verdict_writer.py tools/l3_orchestrator.py tools/backup_consistency_check.py
+  tools/l3_verdict_writer.py tools/l3_orchestrator.py tools/l3_diagnostics_chain.py \
+  tools/l3_ledger.py tools/backup_consistency_check.py
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```

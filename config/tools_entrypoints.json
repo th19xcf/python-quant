@@ -276,6 +276,23 @@
       ]
     },
     {
+      "path": "tools/l3_ledger.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 试验生命周期记账（S7）：注册/执行/统计/诊断/落状态逐步留痕，复用判定状态机与 S6 落账计划，按 spec_hash 幂等并支持失败后重入续账。",
+      "usage": [
+        "python tools/l3_ledger.py --help",
+        "python tools/l3_ledger.py register --input register.json",
+        "python tools/l3_ledger.py step --input step.json",
+        "python tools/l3_ledger.py settle --input settle.json",
+        "python tools/l3_ledger.py reopen --input reopen.json",
+        "python tools/l3_ledger.py status --trial <lineage_id>"
+      ],
+      "callers": [
+        "tools/l3_orchestrator.py P6–P7",
+        "tools/l3_diagnostics_chain.py 输出"
+      ]
+    },
+    {
       "path": "tools/backup_consistency_check.py",
       "category": "体检与校验",
       "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",
