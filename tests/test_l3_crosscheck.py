@@ -1,0 +1,108 @@
+"""L3 第二实现与对拍（TD-B-06 / S9）的定向测试。"""
+
+import numpy as np
+import pytest
+
+from tools import l3_crosscheck as cross
+from tools import l3_second_impl as second
+from tools import l3_windows as windows_a
+
+
+def test_self_check_all_sections_zero_difference():
+    report = cross.run_self_check()
+    assert report['status'] == 'ok', report
+    assert report['failed_sections'] == []
+    assert report['independence']['ok'] is True
+    for name in ('windows', 'statistics', 'diagnostics', 'state'):
+        assert report['sections'][name]['ok'] is True, name
+        assert report['sections'][name]['difference_count'] == 0
+
+
+def test_window_implementation_matches_a_and_uses_contract_keys():
+    payload = cross.fixture_windows()
+    assert payload['contract_invalid_keys'] == []
+    assert payload['a'] == payload['b']
+    assert payload['b']['T_eff'] == payload['b']['K'] * payload['b']['h']
+    assert sum(payload['b']['K_seg']) == payload['b']['K']
+    assert payload['b']['K_full'] == payload['b']['K'] + payload['b']['K_void']
+
+
+def test_window_implementation_detects_delisting_void():
+    from datetime import date
+
+    days = cross._weekdays(date(2024, 1, 2), 120)
+    series = {'510050.SH': days, '510300.SH': days}
+    frozen, _ = cross._frozen_and_frames(series)
+    frames = {
+        '510050.SH': cross.pl.DataFrame({'date': days[:100]}),
+        '510300.SH': cross.pl.DataFrame({'date': days}),
+    }
+    kwargs = {'h': 2, 'line': 'ts_long_flat', 'primary_symbol': '510050.SH'}
+    a_result = windows_a.build_windows(frozen, frames, **kwargs)
+    b_result = second.recompute_windows(frozen, frames, **kwargs)
+    assert a_result['K_void'] == b_result['K_void'] > 0
+    assert a_result['K_seg'] == b_result['K_seg']
+    assert {item['void_reason'] for item in b_result['windows'] if item['void']} \
+        == {'delisted_in_window'}
+
+
+def test_frozen_resampling_set_yields_same_empirical_p():
+    rng = np.random.default_rng(7)
+    nulls = rng.normal(0.0, 1.0, 5000)
+    for actual in (4.0, 0.0):
+        a_out = cross.stats_a.two_stage_empirical_p(
+            actual, lambda _rng, n: nulls[:n], seed=7)
+        b_out = second.recompute_two_stage_p(actual, nulls)
+        for key in cross.P_STAGE_KEYS:
+            assert a_out[key] == b_out[key], (actual, key)
+    with pytest.raises(second.SecondImplError, match='样本不足'):
+        second.recompute_two_stage_p(0.0, nulls[:100])
+
+
+def test_second_impl_does_not_import_a_statistics_modules():
+    report = cross.independence_report()
+    assert report['ok'] is True, report['violations']
+    for module in cross.FORBIDDEN_IMPORTS:
+        assert module not in report['b_imports']
+
+
+def test_mismatch_is_reported_with_path():
+    section = cross.compare_section(
+        'probe', {'value': 1.0, 'nested': {'x': 2}}, {'value': 1.5,
+                                                     'nested': {'x': 2}})
+    assert section['ok'] is False
+    assert section['difference_count'] == 1
+    assert section['differences'][0]['path'] == 'probe.value'
+
+
+def test_bundle_runner_crosschecks_windows_and_statistics():
+    window_fixture = cross.fixture_windows()
+    from datetime import date
+
+    days = cross._weekdays(date(2024, 1, 2), 240)
+    frozen, _ = cross._frozen_and_frames({'510050.SH': days})
+    bundle = {
+        'windows': {
+            'frozen': frozen,
+            'frames': {'510050.SH': [day.isoformat() for day in days]},
+            'h': 6,
+            'line': 'ts_long_flat',
+        },
+        'statistics': {
+            'sharpe': 0.6 / np.sqrt(252 / 21),
+            'skew': 0.0,
+            'kurtosis': 3.0,
+            'n_windows': 210,
+            'n_trials': 4,
+            'effective_variance': 0.00509,
+        },
+    }
+    report = cross.run_bundle(bundle)
+    assert report['status'] == 'ok', report
+    assert window_fixture['a'] == window_fixture['b']
+
+
+def test_cli_self_check_returns_zero(capsys):
+    assert cross.main(['--self-check', '--json']) == 0
+    out = capsys.readouterr().out
+    assert '"status": "ok"' in out
