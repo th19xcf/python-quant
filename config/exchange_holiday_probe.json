@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "task": "TD-A-11 交易所年度休市公告探测",
+  "doc": "docs/需外部输入待办_2026-12-06.md",
+  "target_year_offset": 1,
+  "failure_alert_threshold": 3,
+  "timeout_seconds": 30,
+  "sources": [
+    {
+      "id": "SSE",
+      "name": "上交所",
+      "adapter": "sse_closed_page",
+      "url": "https://www.sse.com.cn/disclosure/dealinstruc/closed/",
+      "note": "上交所「休市安排」页服务端渲染，以 `YYYY年休市安排` 年度标记与 `关于YYYY年…休市安排的公告` 列表判定。"
+    },
+    {
+      "id": "SZSE",
+      "name": "深交所",
+      "adapter": "szse_calendar_page",
+      "url": "https://www.szse.cn/English/services/trading/calendar/index.html",
+      "note": "深交所中文通知公告列表为 JS 渲染、无稳定解析面，改用官方交易日历页（服务端渲染）的 Holiday Schedule (YYYY) 年份作为发布信号。"
+    }
+  ]
+}

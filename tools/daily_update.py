@@ -472,6 +472,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 交易日历剩余覆盖告警：官方未来日历到期后日更会全年走维护档（不报错但静默降级），
     # 剩余不足阈值即按 A 类告警；与 ledger_gate 同走非致命 warning 通道。
     ('calendar_coverage', '交易日历剩余覆盖（不足告警，非致命）', False),
+    # 交易所年度休市公告探测（TD-A-11）：官方公布下一年度安排后只做标记 + 告警 +
+    # 提示人工确认替换 provisional 日历，不自动抓取公告内容；失败同走 warning 通道。
+    ('exchange_holiday_probe', '交易所年度休市公告探测（周频，非致命）', False),
 )
 
 
@@ -2241,7 +2244,8 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 # 主流程
 # ----------------------------------------------------------------------
-WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency'})
+WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
+                               'exchange_holiday_probe'})
 
 
 @dataclass(frozen=True)
@@ -3299,6 +3303,57 @@ def _step_calendar_coverage(plan: _Plan,
     return True, detail
 
 
+def _step_exchange_holiday_probe(plan: _Plan) -> tuple[bool, str]:
+    """交易所年度休市公告探测（周频，非致命）。
+
+    只判断下一年度休市安排是否已发布：已发布时只返回告警并提示人工确认替换
+    provisional 日历，不抓取公告内容、不改任何交易日历数据；探测失败同走
+    ``WARNING_STEP_KEYS`` 的非致命 warning 通道，不影响日更退出码。
+    """
+    skip, period = _period_gate(plan, 'exchange_holiday_probe', 'weekly')
+    if skip:
+        return True, period
+    target = plan.latest.year + 1
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'exchange_holiday_probe.py'),
+         '--run', '--json', '--store-root', str(plan.root),
+         '--year', str(target),
+         '--cache-dir', str(ROOT / 'work' / 'exchange_holiday_probe')],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace', timeout=900)
+    if proc.returncode not in (0, 1):
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, (f'探测未跑通 rc={proc.returncode}：'
+                       f'{tail[-1][:200] if tail else "无输出"}')
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, (f'探测输出不可解析：'
+                       f'{tail[-1][:200] if tail else "无输出"}')
+    if payload.get('published'):
+        _weekly_mark(plan, 'exchange_holiday_probe', period)
+        names = '、'.join(payload.get('published_sources') or [])
+        item = payload.get('announcement') or {}
+        detail = (f'{target} 年休市安排已发布（{names or "源未解析"}；'
+                  f'{item.get("title") or "标题未解析"}；'
+                  f'{item.get("date") or "日期未发布"}；'
+                  f'{item.get("url") or "链接未解析"}）'
+                  ' → 需人工确认后按 staging→校验→原子替换 更新 official_future')
+        logger.warning('[daily] 交易所年度休市公告已发布：{}', detail)
+        return False, detail
+    failures = int(payload.get('failures') or 0)
+    if failures:
+        prefix = '[升级] ' if payload.get('escalated') else ''
+        detail = (f'{prefix}{failures} 个源探测失败（连续 '
+                  f'{payload.get("max_consecutive_failures")} 次，'
+                  f'目标 {target} 年）')
+        logger.warning('[daily] 交易所休市公告探测告警：{}', detail)
+        return False, detail
+    _weekly_mark(plan, 'exchange_holiday_probe', period)
+    return True, f'{target} 年休市安排未发布（正常）'
+
+
 def _step_todo_scan(plan: _Plan) -> tuple[bool, str]:
     """跨文档待办增量扫描（非致命）：只报新增/状态变化/已消失。
 
@@ -3855,6 +3910,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'backup_consistency': lambda: _step_backup_consistency(plan),
         'todo_scan': lambda: _step_todo_scan(plan),
         'calendar_coverage': lambda: _step_calendar_coverage(plan),
+        'exchange_holiday_probe': lambda: _step_exchange_holiday_probe(plan),
     }
     return [(key, name, critical, runners[key])
             for key, name, critical in STEP_PLAN]

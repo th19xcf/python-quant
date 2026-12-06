@@ -321,6 +321,20 @@
       ]
     },
     {
+      "path": "tools/exchange_holiday_probe.py",
+      "category": "体检与校验",
+      "purpose": "交易所年度休市公告探测（TD-A-11）：每周检查上交所/深交所下一年度休市安排是否已发布，正文落文件只取四字段，发布后只标记与告警，不自动改交易日历。",
+      "usage": [
+        "python tools/exchange_holiday_probe.py --help",
+        "python tools/exchange_holiday_probe.py --check",
+        "python tools/exchange_holiday_probe.py --run --json"
+      ],
+      "callers": [
+        "tools/daily_update.py 维护档 exchange_holiday_probe 步骤",
+        "人工确认替换 provisional 日历前"
+      ]
+    },
+    {
       "path": "tools/backup_consistency_check.py",
       "category": "体检与校验",
       "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",
