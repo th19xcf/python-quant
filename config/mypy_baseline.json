@@ -1,0 +1,26 @@
+{
+  "measured_at": "2026-12-06",
+  "measured_by": "python tools/mypy_ratchet.py --write-baseline",
+  "commit": "5f3ba32",
+  "command": "python -m mypy --output=json（目录取 pyproject [tool.mypy] files）",
+  "mypy_version": "mypy 2.4.1 (compiled: yes)",
+  "python_version": "mypy config 3.12；本地实测解释器 3.14.10",
+  "total_errors": 17,
+  "file_count": 8,
+  "by_module": {
+    "src/data": 12,
+    "src/backtest": 3,
+    "src/tech_analysis": 1,
+    "src/ui": 1
+  },
+  "by_file": {
+    "src/backtest/engine/backtest_engine.py": 1,
+    "src/backtest/engine/execution_core.py": 1,
+    "src/backtest/engine/portfolio_backtest_engine.py": 1,
+    "src/data/dataset_contracts.py": 3,
+    "src/data/quality/l0_health.py": 4,
+    "src/data/quality/source_recovery.py": 5,
+    "src/tech_analysis/indicators/trend.py": 1,
+    "src/ui/chart_context_menu.py": 1
+  }
+}

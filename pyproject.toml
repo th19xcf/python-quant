@@ -286,7 +286,9 @@ explicit_package_bases = true
 ignore_missing_imports = true
 # 已覆盖 src 下全部业务模块；silent 表示只报告列出的目录内的错误，
 # 不把尚未收口的依赖模块错误一并暴露（避免门禁被无关存量错误淹没）
-files = ["src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha", "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant", "src/recommendation", "src/ui"]
+# 2026-12-06：用例层已从 src/core/usecases 迁至 src/usecases，新增 src/advice 目录，
+# 两者一并纳入检查；如漏列，新目录会从 mypy 棘轮中静默逃逸。
+files = ["src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha", "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant", "src/recommendation", "src/ui", "src/usecases", "src/advice"]
 follow_imports = "silent"
 
 # 分目录加严：核心链路（回测 / 风控 / API）、数据服务层与公共工具层强制函数注解。
@@ -315,6 +317,16 @@ branch = true
 #   / (语句 + 分支)：同一套测试为 68.0%（含 11230/19262 分支），故当前 fail_under = 68。
 # 这是度量口径变化而非测试倒退；缺口只能靠补测试恢复，不得靠排除文件或空断言抬数字。
 # 模块门槛（tools/check_module_coverage.py）仍按行口径计算，不受本次切换影响。
+#
+# 2026-12-06 CI 子集口径（与上面的全量 68 不可比，分母只有约 1/13）：
+#   CI test job 跑 12 个定向测试文件 + tests/test_ci_quality_gates.py，口径
+#   `--cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk
+#    --cov=src/core --cov=src/usecases --cov-branch`。
+#   同一提交在不同环境实测：无本地数据（等同 CI 检出）74.94%（3696/4932），
+#   本机有 data/local_store 时 73.38%（因部分测试走数据分支）。下限取两者
+#   向下取整 73，缓冲 0.38–1.94pp；只许上调，不得用排除文件抬数字。
+#   用例层路径已由 src/core/usecases 改为 src/usecases，--cov 必须同步，
+#   否则新增用例层会被漏计。
 fail_under = 68
 show_missing = true
 skip_covered = true

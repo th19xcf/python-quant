@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-05",
+  "updated": "2026-12-06",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -124,6 +124,20 @@
       "callers": [
         "人工初始化仓库",
         "规则 token-efficiency.md 提交即记账"
+      ]
+    },
+    {
+      "path": "tools/mypy_ratchet.py",
+      "category": "CI 门禁与质量",
+      "purpose": "mypy 错误数棘轮：错误总数与逐文件数冻结在基线，新增文件必须零错误。",
+      "usage": [
+        "python tools/mypy_ratchet.py --help",
+        "python tools/mypy_ratchet.py --check",
+        "python tools/mypy_ratchet.py --report",
+        "python tools/mypy_ratchet.py --write-baseline"
+      ],
+      "callers": [
+        ".github/workflows/ci.yml Mypy ratchet 步骤"
       ]
     }
   ],

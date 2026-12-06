@@ -27,7 +27,12 @@ jobs:
           ruff check tools/maintenance_entry.py tools/daily_update.py \
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
             tools/repair_quote_anomalies.py tools/dispatch_cost_report.py \
-            tools/daily_advice.py tools/install_git_hooks.py
+            tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
+      - name: Mypy ratchet (errors must not grow, new files zero)
+        # 存量 17 条错误冻结在 config/mypy_baseline.json：总数不得增加，
+        # 基线外文件（含新增文件）必须零错误。清账计划见
+        # docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
+        run: python tools/mypy_ratchet.py --check
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
       - name: Git hook ledger tests
@@ -42,7 +47,9 @@ jobs:
           pytest tests/test_execution_boundary_baseline.py -q
       - name: Targeted tests + coverage
         # 最小门禁：审计用的定向套件 + core 用例层；不依赖未入库的本地数据产物。
-        # 全量 68% 门禁由本地 `pytest --cov=src --cov-branch` 执行（见 pyproject）。
+        # 覆盖率棘轮：同一提交无数据环境 74.94%、本机有数据 73.38%，
+        # 下限取 73（缓冲 0.38–1.94pp），只许上调；口径含已迁出的 src/usecases。
+        # 全量 68% 门禁仍由本地 `pytest --cov=src --cov-branch` 执行（见 pyproject）。
         run: |
           pytest tests/test_cost_model_rates.py tests/test_cost_impact.py \
             tests/test_execution_core_consistency.py tests/test_engine_equivalence.py \
@@ -50,8 +57,10 @@ jobs:
             tests/test_st_limit_relax_2026.py tests/test_tradability.py \
             tests/test_risk_engine.py tests/test_p0_hardening.py \
             tests/test_core_usecases.py tests/test_optional_dependency_isolation.py \
+            tests/test_ci_quality_gates.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
-            --cov=src/core --cov-branch --cov-report=term-missing --cov-fail-under=0
+            --cov=src/core --cov=src/usecases --cov-branch \
+            --cov-report=term-missing --cov-fail-under=73
 
   ledger-gate:
     # 账本缺口门禁：当日 git commit 数 − 台账 done 行数 ≠ 0 即失败。

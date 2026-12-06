@@ -349,10 +349,11 @@ cp .env.example .env
 - 提交路径：项目目录 `e:\code\python\quant` 为 Git 仓库；每次提交前先同步备份目录 `G:\git\python-quant`（保持相同相对路径）
 - 数据库迁移：Alembic（`.\.venv\Scripts\python.exe -m alembic upgrade head`；改表必须先 `alembic revision --autogenerate -m "..."` 生成脚本，禁止手写 DDL，`create_tables()` 内部已走 `alembic upgrade head`）
 - 测试：pytest 全量回归（`.\.venv\Scripts\python.exe -m pytest tests -q`）
-- 质量门禁（目前只在本地命令执行，仓库未接入 CI）：
-  - `ruff check src tests`（pyflakes / bugbear / bandit / isort / mccabe C901 等全量规则）
-  - `mypy src`（覆盖 src 下全部业务模块，配置见 `pyproject.toml [tool.mypy]`）
-  - 全量覆盖率（可复现命令，判定以 `coverage.json` 的 `totals` 为准；仓库根的 `.coverage` 可能来自某次局部运行，不能当全量证据）：
+- 质量门禁（CI 与本地分工，基线见 [工程门禁_覆盖率与mypy棘轮](docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md)）：
+  - `ruff check src` + tools 正式入口（含 `tools/mypy_ratchet.py`），CI 执行；
+  - `mypy` 棘轮：`python tools/mypy_ratchet.py --check`，CI 执行；存量 17 条错误冻结在 `config/mypy_baseline.json`，新增文件必须零错误，清零计划见上述文档；
+  - 覆盖率：CI 定向子集下限 `--cov-fail-under=73`（同一提交无数据环境 74.94%、本机有数据 73.38%，取向下取整；口径含 `src/usecases`）；
+  - 全量覆盖率（仅本地，依赖本地数据产物；判定以 `coverage.json` 的 `totals` 为准，仓库根的 `.coverage` 可能来自某次局部运行，不能当全量证据）：
 
     ```
     .\.venv\Scripts\python.exe -m pytest tests -q --cov=src --cov-report=json:coverage.json --cov-fail-under=0
@@ -362,7 +363,7 @@ cp .env.example .env
     第一条产出全量报告（`--cov-fail-under=0` 只为让报告先落盘），第二条按 `[tool.coverage-gates]` 逐模块判定。
     2026-11-23 起 `[tool.coverage.run] branch = true`，覆盖率按「语句 + 分支」计：全量实测 68.05%（行口径 70.95%），门禁按新口径重新定基为 `[tool.coverage.report] fail_under = 68`，此后只许上调。（2026-11-22 行口径复测为 70.54%。）
     模块阶梯实测：`src/backtest` 73.21%（门槛 73）/ `src/backtest/engine` 89.52%（89）/ `src/risk` 94.13%（85）/ `src/data/quality` 77.03%（76）/ `src/data/local_store` 88.90%（85），均达标。
-    整包 `src/backtest` 按 73 而非 85 登记，是因为 `src/backtest/runner` 实测仅 47.51%、`src/backtest/visualization` 仅 16.22%；门槛只盯关键路径，撮合内核 `src/backtest/engine` 单列 89。该闸门目前只在本地命令执行，仓库未接入 CI。
+    整包 `src/backtest` 按 73 而非 85 登记，是因为 `src/backtest/runner` 实测仅 47.51%、`src/backtest/visualization` 仅 16.22%；门槛只盯关键路径，撮合内核 `src/backtest/engine` 单列 89。该全量闸门只在本地命令执行；CI 的 73 是定向子集口径，两者分母不同、不可互换。
 
 ---
 
