@@ -61,7 +61,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 import numpy as np
 import polars as pl
@@ -435,6 +435,39 @@ class CodeInfo:
 
 class EligibilitySummaryMixin:
     """静态快照统计：summary_at 与各统计段助手，由 EligibilityEngine 继承。"""
+
+    if TYPE_CHECKING:
+        # 宿主 EligibilityEngine 提供的数据与判定接口；此处只做静态声明，
+        # 运行时不产生属性（全部由子类定义），仅供 mypy 检查本 mixin 的引用。
+        codes: dict[str, CodeInfo]
+        calendar: list[date]
+        _calendar_all: tuple[date, ...]
+        data_last: date | None
+        calendar_latest: date | None
+
+        @property
+        def as_of_date(self) -> date: ...
+
+        def eligible(
+            self,
+            ts_code: str,
+            trade_date: str | date | int,
+            tier: ViewTier = 'strict',
+            *,
+            include_suspected_st: bool | None = None,
+        ) -> tuple[bool, list[str]]: ...
+
+        def layer_at(self, code: str, trade_date: str | date | None = None) -> str: ...
+
+        def _layer_hits(
+            self, code: str, trade_date: str | date | None = None,
+        ) -> set[str]: ...
+
+        def _has_quote(self, info: CodeInfo, o: int) -> bool: ...
+
+        def _has_factor(self, info: CodeInfo, o: int) -> bool: ...
+
+        def _st_status(self, info: CodeInfo, o: int) -> bool | None: ...
 
     def summary_at(self, trade_date: str | date | None = None) -> dict[str, Any]:
         """静态快照统计：三档只数/行数、分层、剔除原因、年份分布。

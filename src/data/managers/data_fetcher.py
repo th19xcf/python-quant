@@ -16,13 +16,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, List, Literal, Union, cast
+from typing import TYPE_CHECKING, Any, List, Literal, Union, cast
 
 import polars as pl
 from loguru import logger
 
 from src.data.data_cache import global_data_cache
-from src.data.data_source_health import get_global_health_checker
+from src.data.data_source_health import (
+    DataSourceHealthChecker,
+    get_global_health_checker,
+)
 from src.data.local_store import get_local_quote_store, remote_database_enabled
 from src.data.local_store import metrics as route_metrics
 from src.data.managers.source_worker import call_source, init_worker
@@ -377,6 +380,31 @@ def _qfq_degrade_collection(log_dir: Path | None = None):
 
 class SourceResolutionMixin:
     """多源解析、按优先级串行取数与子进程隔离，由 DataFetcher 继承。"""
+
+    if TYPE_CHECKING:
+        # 宿主 DataFetcher 提供的配置、线程池与健康检查接口；此处只做静态声明，
+        # 运行时不产生属性（全部由子类 __init__ 定义），仅供 mypy 检查本 mixin。
+        config: Any
+        source_priorities: dict[str, list[float]]
+        _health_checker: DataSourceHealthChecker
+        _process_executor: ProcessPoolExecutor | None
+        _process_lock: threading.Lock
+
+        def _build_source_call(
+            self, source: Any, data_type: str, code: str, start_date: Any,
+            end_date: Any, frequency: Any, adjustment_type: Any,
+        ) -> tuple[str, dict[str, Any]] | None: ...
+
+        def _get_executor(self) -> ThreadPoolExecutor: ...
+
+        def _fetch_from_source(
+            self, source: Any, method_name: str, **kwargs: Any,
+        ) -> tuple[bool, Any, str]: ...
+
+        @staticmethod
+        def _consume_late_result(future: Any) -> None: ...
+
+        def _get_source_priority(self, source_name: str) -> float: ...
 
     def _try_source_with_timeout(self, source, data_type, code, start_date, end_date,
                                   frequency, adjustment_type, timeout,
