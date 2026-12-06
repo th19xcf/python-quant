@@ -185,7 +185,8 @@ def _terminal_note(payload: Dict[str, Any], rule: Dict[str, Any] | None) -> str:
         from src.quant.strategy_lab.backtest import load_benchmark_close
 
         latest = max(load_benchmark_close(rule['benchmark']))
-    except Exception:  # noqa: BLE001 - 日历缺失只影响这一行提示
+    except Exception as exc:  # noqa: BLE001 - 日历缺失只影响这一行提示
+        logger.warning('读取基准指数日历失败，省略终点提示：{}', exc)
         return ''
     if str(end) >= str(latest):
         return ''
