@@ -8,10 +8,9 @@ r"""每日数据集体检：按契约注册表扫磁盘，输出一页可读报�
 2. schema：列集合、列序、dtype；
 3. 日期列：必须存在且为 ``Date``；
 4. 空值率：契约声明的关键列（日期、主键）出现任何空值即异常；
-5. 新鲜度：频率与滞后窗口统一读 ``config/dataset_freshness_contract.json``；
-   日更/周更/月更/季更按日期列滞后判定，按月快照（``month_end``）比「应到月末」，
-   事件表按文件刷新日判停摆，例外台账按 manifest 重建时间判；未登记表按最严格
-   日更口径判定并显式告警 ``unlabeled_freshness``；
+5. ``max_date`` 与 freshness 阈值：滞后超过 ``max_lag_days`` 自然日即异常；
+   按月生成的表（``freshness_rule='month_end'``）改比「应到月末」，
+   月末未到不报、缺一整月才报；
 6. 登记对账（warn，不计入退出码）：ledger 最近一次写入是否落后于磁盘、
    目录级 manifest 登记行数是否落后于磁盘实测（D-01 类滞后会自动暴露）。
 
@@ -41,16 +40,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.dataset_contracts import (  # noqa: E402
+    MONTH_END_PUBLISH_GRACE_DAYS,
     DatasetContract,
     contract_keys,
     iter_contracts,
     registration_summary,
     resolve_files,
     validate_schema,
-)
-from src.data.quality.freshness_contract import (  # noqa: E402
-    TableFrequency,
-    require_entry,
 )
 
 DEFAULT_ROOT = ROOT / 'data' / 'local_store'
@@ -176,25 +172,13 @@ def _due_month_end(today: date, grace_days: int) -> date:
     return reference.replace(day=1) - timedelta(days=1)
 
 
-def _file_refresh_date(files: list[Path]) -> date | None:
-    """表文件最近刷新日（事件表按它判流程是否停摆）。"""
-    dates: list[date] = []
-    for path in files:
-        try:
-            dates.append(datetime.fromtimestamp(path.stat().st_mtime).date())
-        except OSError:
-            continue
-    return max(dates) if dates else None
-
-
-def _check_freshness(contract: DatasetContract, entry: TableFrequency,
-                     payload: dict[str, Any] | None, max_date: date | None,
-                     refresh_date: date | None, today: date, result: dict[str, Any],
+def _check_freshness(contract: DatasetContract, payload: dict[str, Any] | None,
+                     max_date: date | None, today: date, result: dict[str, Any],
                      findings: list[dict[str, str]]) -> None:
-    """按表级频率契约判定新鲜度：日期列、文件刷新日或 manifest 生成时间。"""
+    """按契约声明的基准判定新鲜度：日期列最大值或 manifest 生成时间。"""
     freshness_date = max_date
     freshness_basis = 'max_date'
-    if entry.freshness_source == 'manifest_generated_at':
+    if contract.freshness_source == 'manifest_generated_at':
         stamp, field = _manifest_stamp(payload)
         if stamp is None:
             findings.append({
@@ -205,21 +189,12 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
         else:
             freshness_date = stamp
             freshness_basis = f'manifest.{field}'
-    elif entry.freshness_source == 'file_mtime':
-        if refresh_date is None:
-            findings.append({
-                'level': WARN, 'kind': 'freshness_unknown',
-                'detail': '新鲜度按文件刷新日判定，但取不到文件 mtime'})
-            freshness_date = None
-        else:
-            freshness_date = refresh_date
-            freshness_basis = 'file_mtime'
     result['freshness_date'] = freshness_date.isoformat() if freshness_date else None
     result['freshness_basis'] = freshness_basis
     if freshness_date is None:
         return
-    if entry.freshness_rule == 'month_end':
-        due = _due_month_end(today, entry.grace_days)
+    if contract.freshness_rule == 'month_end':
+        due = _due_month_end(today, MONTH_END_PUBLISH_GRACE_DAYS)
         result['freshness_due'] = due.isoformat()
         # 按月生成的表只比「是否覆盖应到月份」：月末未到不报，缺一整月才报。
         if (freshness_date.year, freshness_date.month) >= (due.year, due.month):
@@ -232,25 +207,19 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
             'detail': f'{freshness_basis}={freshness_date} 缺 {due:%Y-%m} 月末快照'
                       f'（应到 {due}，已落后 {lag} 自然日）'})
         return
-    if entry.max_lag_days is not None:
+    if contract.max_lag_days is not None:
         lag = (today - freshness_date).days
         result['lag_days'] = lag
-        if lag > entry.max_lag_days:
+        if lag > contract.max_lag_days:
             findings.append({
                 'level': ERROR, 'kind': 'stale',
                 'detail': f'{freshness_basis}={freshness_date} 滞后 {lag} 自然日'
-                          f'（阈值 {entry.max_lag_days}，频率 {entry.frequency}）'})
+                          f'（阈值 {contract.max_lag_days}）'})
 
 
 def check_dataset(contract: DatasetContract, root: Path, today: date,
                   ledger: dict[str, Any]) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
-    entry = require_entry(contract.key)
-    if not entry.labeled:
-        findings.append({
-            'level': WARN, 'kind': 'unlabeled_freshness',
-            'detail': (f'未在表级频率契约登记（{contract.key}），'
-                       f'按最严格口径 daily/{entry.max_lag_days} 天判定')})
     files = resolve_files(contract, root)
     result: dict[str, Any] = {
         'key': contract.key,
@@ -263,8 +232,6 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         'min_date': None,
         'max_date': None,
         'lag_days': None,
-        'frequency': entry.frequency,
-        'freshness_rule': entry.freshness_rule,
         'date_column': contract.date_column,
         'null_rates': {},
         'findings': findings,
@@ -302,8 +269,7 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         findings.extend(_record_null_rates(contract, stats, rows, result))
 
     payload, manifest_state = _load_manifest(contract, root, findings)
-    _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
-                     today, result, findings)
+    _check_freshness(contract, payload, max_date, today, result, findings)
 
     entry = (ledger.get('datasets') or {}).get(contract.key) or {}
     last_write = entry.get('last_write') or {}
@@ -349,17 +315,13 @@ def render_markdown(results: list[dict[str, Any]], today: date,
         f'- 覆盖数据集：{len(results)}；异常 {errors}；仅告警 {warns}；健康 {len(results) - errors - warns}',
         f'- 自动登记 ledger 最近更新：{ledger_updated or "（无）"}',
         '- 口径：行数与日期边界按磁盘实测（扫描 parquet），不使用任何人工登记值',
-        '- 频率与滞后规则来自 `config/dataset_freshness_contract.json`；'
-        '未登记表按日更 5 天最严格口径并显式告警',
         '',
-        '| 数据集 | 文件 | 行数 | 频率 | 判定规则 | 日期列 | min_date | max_date '
-        '| 滞后(天) | 状态 |',
-        '|---|---:|---:|---|---|---|---|---|---:|---|',
+        '| 数据集 | 文件 | 行数 | 日期列 | min_date | max_date | 滞后(天) | 状态 |',
+        '|---|---:|---:|---|---|---|---:|---|',
     ]
     for r in results:
         lines.append(
             f'| {r["key"]}（{r["label"]}） | {_fmt_int(r["files"])} | {_fmt_int(r["rows"])} '
-            f'| {r.get("frequency") or "—"} | {r.get("freshness_rule") or "—"} '
             f'| {r["date_column"]} | {r["min_date"] or "—"} | {r["max_date"] or "—"} '
             f'| {r["lag_days"] if r["lag_days"] is not None else "—"} | {r["status"]} |')
     details = [(r, f) for r in results for f in r['findings']]
@@ -404,8 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     for r in results:
         flag = '' if r['status'] == 'ok' else f' <- {r["status"]}'
         print(f'  {r["key"]:<20} files={_fmt_int(r["files"]):>7} rows={_fmt_int(r["rows"]):>12} '
-              f'freq={r.get("frequency") or "—":<9} max_date={r["max_date"] or "—":<10} '
-              f'lag={r["lag_days"]}{flag}')
+              f'max_date={r["max_date"] or "—":<10} lag={r["lag_days"]}{flag}')
         for finding in r['findings']:
             print(f'      [{finding["level"]}] {finding["kind"]}: {finding["detail"]}')
 
