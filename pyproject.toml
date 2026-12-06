@@ -181,11 +181,15 @@ exclude = ["venv", ".venv", "build", "dist"]
 [tool.ruff.lint]
 # 全量规则集：错误 + bugbear + 盲捕异常 + bandit 安全 + 导入排序 + 现代化 + SIM 化简 + try + 复杂度
 select = [
-    "E",      # pycodestyle 错误
+    "E",      # pycodestyle 错误（含 E722 裸 except）
     "F",      # pyflakes（未定义名等）
     "W",      # pycodestyle 警告
     "B",      # bugbear：常见 bug（如 __iter__ 返回 None、除以变量、重复异常、有问题的默认参数等）
-    "BLE",    # flake8-blind-except：禁止裸 except: 和 except Exception
+    # flake8-blind-except：禁止裸 except:（E722）与 except Exception（BLE001）。
+    # 冻结口径（2026-12-06）：存量 35 条 BLE001 已逐行 `# noqa: BLE001` 冻结
+    # （E722 存量为 0），清单与行号见 config/ruff_blind_except_baseline.json；
+    # 新增行 / 新文件一旦出现这两类写法即被 CI 拒绝，清理时随修复删 noqa。
+    "BLE",
     "S",      # bandit：安全（eval/exec/hashlib 弱哈希/path traversal/subprocess 硬编码 shell 等）
     "I",      # isort：导入排序
     "UP",     # pyupgrade：现代化（f-string / .format / %-format / super() 等）
@@ -256,12 +260,15 @@ convention = "google"
 max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
+# 注意：BLE001 不再按目录整体豁免（原 tests/**、src/ui/** 的豁免已移除），
+# 否则同文件新增盲捕获会静默逃过。存量改为逐行 `# noqa: BLE001` 冻结，
+# 新增行一律报错；确属顶层兜底的新增处显式写 `# noqa: BLE001` 并说明理由。
 # 测试文件：允许 assert、允许 monkeypatch 全局
-"tests/**/*.py" = ["S101", "BLE001", "TRY301"]
+"tests/**/*.py" = ["S101", "TRY301"]
 # 命令行工具：报告默认输出到 stdout，允许 print / 路径注入后的延迟 import
 "tools/**/*.py" = ["T201", "E402"]
-# UI 回调：太多方法参数 + 嵌套 if；线程/界面回调顶层必须兜底盲捕，不允许异常穿透退出事件循环
-"src/ui/**/*.py" = ["PLR0913", "PLR0912", "PLR0917", "C901", "F401", "E402", "BLE001"]
+# UI 回调：太多方法参数 + 嵌套 if
+"src/ui/**/*.py" = ["PLR0913", "PLR0912", "PLR0917", "C901", "F401", "E402"]
 # 策略文件：历史包袱的复杂度
 "src/backtest/strategies/**/*.py" = ["C901", "PLR0912", "PLR0915", "PLR0917", "SIM102", "SIM105"]
 # 数据库 upsert：动态 SQL 字符串拼接

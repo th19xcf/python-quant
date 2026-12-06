@@ -57,7 +57,7 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
 try:
     from backtest_result_dashboard import CSS_TEXT
-except Exception:  # pragma: no cover - 极端情况下退回最小样式
+except Exception:  # pragma: no cover - 极端情况下退回最小样式  # noqa: BLE001
     CSS_TEXT = ':root{--bg:#f5f7fa;--panel:#fff;--ink:#15202f;--muted:#657184}'
 
 APP_CSS = r"""
@@ -419,28 +419,28 @@ def say(msg: str) -> None:
         return
     try:
         print(msg, flush=True)  # noqa: T201 - 浏览器通道的控制台输出
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f'工作台控制台输出失败（已忽略）: {type(exc).__name__}: {exc}')
 
 
 def read_json(path: Path):
     try:
         return json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
 def rel(path: Path) -> str:
     try:
         return path.relative_to(ROOT).as_posix()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return str(path)
 
 
 def tail_lines(path: Path, n: int = LOG_TAIL) -> list:
     try:
         lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
     out = []
     for line in lines[-n:]:
@@ -600,11 +600,11 @@ class AppState:
         try:
             proc.terminate()
             proc.wait(timeout=6)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f'工作台终止子进程失败，改为强制结束（PID={proc.pid}）: {type(exc).__name__}: {exc}')
             try:
                 proc.kill()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(f'工作台强制结束子进程失败（PID={proc.pid}）: {type(exc).__name__}: {exc}')
         return '已发送停止；partial 文件由 runner 保留，正式数据未动'
 
@@ -764,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(data)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f'工作台 HTTP 响应写入失败（客户端可能已断开）: {type(exc).__name__}: {exc}')
 
     def _json(self, payload, code: int = 200):
@@ -800,7 +800,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'runs': runs})
             else:
                 self._send(b'not found', 'text/plain; charset=utf-8', 404)
-        except Exception:
+        except Exception:  # noqa: BLE001
             if sys.stderr is not None:
                 traceback.print_exc()
             self._send(b'internal error', 'text/plain; charset=utf-8', 500)
@@ -811,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b'{}'
         try:
             payload = json.loads(body.decode('utf-8') or '{}')
-        except Exception:
+        except Exception:  # noqa: BLE001
             payload = {}
         if path == '/api/run':
             recipe = str(payload.get('recipe') or '')
@@ -858,12 +858,12 @@ def shutdown() -> None:
         httpd, _httpd = _httpd, None
     try:
         STATE.stop_all()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(f'工作台退出时停止回测任务失败: {type(exc).__name__}: {exc}')
     if httpd is not None:
         try:
             httpd.shutdown()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f'工作台关闭本地服务失败: {type(exc).__name__}: {exc}')
     shutil.rmtree(TMP, ignore_errors=True)
 
@@ -876,7 +876,7 @@ def run_browser_channel(open_browser: bool = True) -> int:
     if open_browser:
         try:
             webbrowser.open(url)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f'工作台唤起浏览器失败: {type(exc).__name__}: {exc}')
     try:
         while True:

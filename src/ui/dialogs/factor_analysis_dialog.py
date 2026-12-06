@@ -262,7 +262,7 @@ class FactorAnalysisDialog(QDialog):
             # 启用导出按钮
             self.export_button.setEnabled(True)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"分析失败: {e}")
             self.result_text.setText(f"分析失败: {str(e)}")
         finally:
@@ -325,6 +325,6 @@ class FactorAnalysisDialog(QDialog):
             report_generator.generate_factor_analysis_report(self._analysis_result)
 
             self.result_text.append("\n报告导出成功！")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"导出报告失败: {e}")
             self.result_text.append(f"\n导出报告失败: {str(e)}")

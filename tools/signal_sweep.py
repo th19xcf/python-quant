@@ -246,7 +246,7 @@ def limit_pct_arr(code, dates: pd.Series, st: np.ndarray) -> np.ndarray:
 def process(path, mode="fixed"):
     try:
         raw = pl.read_parquet(path)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
     if raw.height < 120:
         return None
@@ -523,7 +523,7 @@ def pval_t(t, df):
     try:
         from scipy import stats as _st
         return float(2 * _st.t.sf(abs(t), max(df, 1)))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return math.erfc(abs(t) / math.sqrt(2))
 
 
@@ -632,7 +632,7 @@ def run_fixed(files, out_dir):
     for i, f in enumerate(files, 1):
         try:
             r = process(f)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             errs += 1
             if errs <= 5:
                 print(f"[warn] {os.path.basename(f)}: {e}", flush=True)

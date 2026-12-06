@@ -344,7 +344,7 @@ class StockRecommendationDialog(QDialog):
             report_generator.generate_recommendation_report(self._recommendations)
             self.result_table.setRowCount(self.result_table.rowCount() + 1)
             self.result_table.setItem(self.result_table.rowCount() - 1, 0, QTableWidgetItem("报告导出成功！"))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"导出报告失败: {e}")
             self.result_table.setRowCount(self.result_table.rowCount() + 1)
             self.result_table.setItem(self.result_table.rowCount() - 1, 0, QTableWidgetItem(f"导出报告失败: {str(e)}"))

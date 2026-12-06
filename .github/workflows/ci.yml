@@ -28,6 +28,12 @@ jobs:
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
             tools/repair_quote_anomalies.py tools/dispatch_cost_report.py \
             tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
+      - name: Ruff blind-except gate (E722/BLE001 frozen)
+        # 遗留冻结、新增禁止：存量 35 条 BLE001（E722 存量 0）已逐行
+        # `# noqa: BLE001` 冻结，清单与行号见
+        # config/ruff_blind_except_baseline.json。新增裸 except 或
+        # except Exception 一律失败；修复时删 noqa 并同步下调基线清单。
+        run: ruff check --select E722,BLE001 .
       - name: Mypy ratchet (errors must not grow, new files zero)
         # 存量 17 条错误冻结在 config/mypy_baseline.json：总数不得增加，
         # 基线外文件（含新增文件）必须零错误。清账计划见

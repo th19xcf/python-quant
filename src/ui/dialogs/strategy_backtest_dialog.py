@@ -369,6 +369,6 @@ class StrategyBacktestDialog(QDialog):
             report_generator = ReportGenerator()
             report_generator.generate_backtest_report(self._last_result)
             self.result_text.append("\n报告导出成功！")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"导出报告失败: {e}")
             self.result_text.append(f"\n导出报告失败: {str(e)}")

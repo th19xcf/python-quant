@@ -287,7 +287,7 @@ class MainWindowChartInteractionMixin:
                             from datetime import datetime
                             date_obj = datetime.strptime(date_str, '%Y-%m-%d')
                             weekday = date_obj.weekday()
-                        except Exception as e:
+                        except Exception as e:  # noqa: BLE001
                             logger.warning(f"日期解析失败，使用默认周一: {e}", exc_info=True)
                             weekday = 0  # 默认周一
                     weekday_str = ['一', '二', '三', '四', '五', '六', '日'][weekday]

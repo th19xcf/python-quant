@@ -1,16 +1,21 @@
-"""CI 质量门禁接线测试（覆盖率棘轮 + mypy 棘轮）。
+"""CI 质量门禁接线测试（覆盖率棘轮 + mypy 棘轮 + 裸捕获棘轮）。
 
 只校验「入口确实接进了 CI」与基线文件可用，不重新跑 mypy / 覆盖率：
 
 - 覆盖率下限必须是正数，且 `--cov` 口径包含迁出后的 `src/usecases`；
 - mypy 必须由 `tools/mypy_ratchet.py --check` 执行，基线文件字段自洽；
 - `pyproject.toml [tool.mypy] files` 必须覆盖 `src/usecases` 与 `src/advice`，
-  否则新目录会从棘轮里静默逃逸。
+  否则新目录会从棘轮里静默逃逸；
+- 裸捕获 / 盲捕获必须由 CI 的 `ruff check --select E722,BLE001` 执行，
+  存量冻结在 `config/ruff_blind_except_baseline.json`，新增写法必须被拦截。
 """
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -18,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
 PYPROJECT = ROOT / 'pyproject.toml'
 BASELINE = ROOT / 'config' / 'mypy_baseline.json'
+RUFF_BASELINE = ROOT / 'config' / 'ruff_blind_except_baseline.json'
 
 
 def _ci_text() -> str:
@@ -51,3 +57,63 @@ def test_mypy_config_covers_new_layers():
     files = config['tool']['mypy']['files']
     assert 'src/usecases' in files
     assert 'src/advice' in files
+
+
+def _ruff_exe() -> str:
+    found = shutil.which('ruff')
+    if found:
+        return found
+    suffix = '.exe' if sys.platform == 'win32' else ''
+    candidate = Path(sys.executable).with_name(f'ruff{suffix}')
+    assert candidate.exists(), 'ruff 未安装，无法校验裸捕获门禁'
+    return str(candidate)
+
+
+def test_ruff_blind_except_gate_wired():
+    text = _ci_text()
+    assert 'ruff check --select E722,BLE001' in text, 'CI 未接入裸捕获/盲捕获门禁'
+    assert 'ruff_blind_except_baseline.json' in text, 'CI 步骤未指向冻结基线'
+
+
+def test_ruff_blind_except_baseline_is_consistent():
+    payload = json.loads(RUFF_BASELINE.read_text(encoding='utf-8'))
+    for key in ('measured_at', 'reason', 'total', 'by_rule', 'by_file', 'violations'):
+        assert key in payload, f'基线缺少字段 {key}'
+    assert payload['total'] == len(payload['violations'])
+    assert payload['total'] == sum(payload['by_file'].values())
+    assert payload['total'] == sum(payload['by_rule'].values())
+    assert payload['by_rule'].get('E722', 0) == 0
+    for item in payload['violations']:
+        assert item['rule'] in {'E722', 'BLE001'}
+        assert (ROOT / item['file']).is_file(), f"基线文件不存在：{item['file']}"
+
+
+def test_ruff_detects_new_bare_and_blind_except(tmp_path):
+    samples = {
+        'bare_except.py': (
+            'def f():\n    try:\n        return 1\n    except:\n        return 2\n',
+            'E722',
+        ),
+        'blind_except.py': (
+            'def f():\n    try:\n        return 1\n    except Exception:\n        return 2\n',
+            'BLE001',
+        ),
+    }
+    for name, (source, expected) in samples.items():
+        path = tmp_path / name
+        path.write_text(source, encoding='utf-8')
+        proc = subprocess.run(
+            [_ruff_exe(), 'check', '--no-cache', '--config', str(PYPROJECT),
+             '--output-format', 'json', str(path)],
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', check=False,
+        )
+        codes = {item['code'] for item in json.loads(proc.stdout or '[]')}
+        assert expected in codes, f'{name} 未被 {expected} 拦截：{proc.stdout}'
+
+
+def test_ruff_existing_violations_are_frozen():
+    proc = subprocess.run(
+        [_ruff_exe(), 'check', '--no-cache', '--select', 'E722,BLE001', '.'],
+        cwd=ROOT, capture_output=True, text=True, encoding='utf-8', check=False,
+    )
+    assert proc.returncode == 0, f'存量冻结失效或新增违规：{proc.stdout}'

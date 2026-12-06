@@ -327,7 +327,7 @@ def _load_cache() -> Dict[str, Any]:
     if CACHE_PATH.exists():
         try:
             return json.loads(CACHE_PATH.read_text(encoding='utf-8'))
-        except Exception:
+        except Exception:  # noqa: BLE001
             return {}
     return {}
 

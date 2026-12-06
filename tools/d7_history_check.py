@@ -465,7 +465,7 @@ def run_checks(root: Path, registry: dict) -> dict[str, dict[str, Any]]:
     for group in groups:
         try:
             result.update(CHECKS[group](root))
-        except Exception as exc:  # pragma: no cover - 单组失败不影响其余
+        except Exception as exc:  # pragma: no cover - 单组失败不影响其余  # noqa: BLE001
             result[group] = _result('degraded', 0, f'{type(exc).__name__}: {exc}')
     return result
 

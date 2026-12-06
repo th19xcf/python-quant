@@ -222,7 +222,7 @@ def main() -> int:
     for i, f in enumerate(files, 1):
         try:
             c, b = process_stock(f)
-        except Exception as e:  # 单票失败不影响整体
+        except Exception as e:  # 单票失败不影响整体  # noqa: BLE001
             errs += 1
             if errs <= 5:
                 print(f"[warn] {os.path.basename(f)}: {e}", flush=True)

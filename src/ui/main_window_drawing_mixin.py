@@ -168,7 +168,7 @@ class MainWindowDrawingMixin:
                         df_pl = df_pl.drop(drop_cols)
             return ensure_indicator_columns(
                 df_pl, names, overrides=overrides, **build_calc_kwargs(overrides))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"批量补齐指标列失败，按原数据继续渲染: {e}")
             return df_pl
 

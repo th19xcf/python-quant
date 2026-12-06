@@ -66,7 +66,7 @@ def fetch_weights(pro) -> pl.DataFrame:
                     df = pro.index_weight(index_code=code,
                                           start_date=f'{y}0101', end_date=f'{y}1231')
                     break
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     if attempt == 1:
                         print('weight ERR', code, y, str(e)[:120])
                         df = None
@@ -95,7 +95,7 @@ def fetch_daily(pro, dates: List[date], codes: List[str]) -> pl.DataFrame:
                 df = pro.daily_basic(trade_date=ds, fields=(
                     'ts_code,trade_date,pe,pe_ttm,pb,dv_ratio,total_mv'))
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 if attempt == 2:
                     print('daily_basic ERR', ds, str(e)[:120], flush=True)
                 else:

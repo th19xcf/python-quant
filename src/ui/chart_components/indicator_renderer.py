@@ -177,7 +177,7 @@ def _load_breadth_for_frame(df: Any) -> Any:
         from src.data.services.breadth_service import get_breadth
 
         return get_breadth(start, end, warmup=10)
-    except Exception as exc:  # 快照缺失时保留「跳过大势型指标」行为，不拖垮其它指标
+    except Exception as exc:  # 快照缺失时保留「跳过大势型指标」行为，不拖垮其它指标  # noqa: BLE001
         logger.warning(f"加载本地涨跌家数快照失败，跳过大势型指标: {exc}")
         return None
 

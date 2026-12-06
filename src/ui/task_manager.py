@@ -102,7 +102,7 @@ class TaskRunner(QRunnable):
             # 发送任务完成信号
             self.signals.completed.emit(self.task_id, result)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             error_msg = f"任务执行失败: {str(e)}"
             logger.exception(error_msg)
             self.signals.error.emit(self.task_id, error_msg)
