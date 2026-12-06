@@ -713,3 +713,34 @@ if __name__ == "__main__":
     test_subprocess_isolation_returns_data()
     test_subprocess_isolation_timeout_terminates_workers()
     logger.info("== 全部通过 ==")
+
+
+def test_source_resolution_methods_live_in_mixin() -> None:
+    """B-11：源解析/并行/进程隔离段拆到 mixin，方法归属与可导入性不变。"""
+    from src.data.managers.data_fetcher import (
+        DataFetcher,
+        SourceResolutionMixin,
+        _SourceAttempts,
+    )
+
+    for name in ('_try_source_with_timeout', '_try_remote_sources_parallel',
+                 '_settle_timeout_futures', '_resolve_source_future',
+                 '_process_isolation_enabled', '_can_isolate',
+                 '_get_process_executor', '_abort_process_pool',
+                 '_submit_source_call', '_record_isolated_result'):
+        assert getattr(DataFetcher, name) is getattr(SourceResolutionMixin, name), name
+    assert _SourceAttempts is not None
+
+
+def test_data_fetcher_class_size_budget() -> None:
+    """B-11：DataFetcher 拆分后类体不得超过 1600 行。"""
+    import ast
+    import inspect
+
+    import src.data.managers.data_fetcher as module
+
+    tree = ast.parse(inspect.getsource(module))
+    fetcher = next(node for node in tree.body
+                   if isinstance(node, ast.ClassDef)
+                   and node.name == 'DataFetcher')
+    assert fetcher.end_lineno - fetcher.lineno + 1 <= 1600

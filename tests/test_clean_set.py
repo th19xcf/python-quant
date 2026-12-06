@@ -858,3 +858,30 @@ def test_placeholder_full_codes_read_full_column(tmp_path) -> None:
 
     assert engine._placeholder_full_codes == frozenset({'160425.SZ'})
     assert engine._placeholder_codes == {'160425.SZ', '161714.SZ'}
+
+
+def test_summary_methods_live_in_summary_mixin() -> None:
+    """B-11：summary 段从 EligibilityEngine 拆到 mixin，方法归属不变。"""
+    from src.data.quality.clean_set import EligibilitySummaryMixin
+
+    for name in ('summary_at', '_rows_of', '_summary_membership',
+                 '_summary_views', '_summary_layers', '_summary_reasons',
+                 '_summary_vs_full', '_summary_intersection_matrix',
+                 '_summary_defect_breakdown', '_summary_st_counts',
+                 '_summary_year_dist', '_summary_universe'):
+        assert getattr(EligibilityEngine, name) is getattr(
+            EligibilitySummaryMixin, name), name
+
+
+def test_eligibility_engine_class_size_budget() -> None:
+    """B-11：EligibilityEngine 拆分后类体不得超过 1100 行。"""
+    import ast
+    import inspect
+
+    import src.data.quality.clean_set as clean_set
+
+    tree = ast.parse(inspect.getsource(clean_set))
+    engine = next(node for node in tree.body
+                  if isinstance(node, ast.ClassDef)
+                  and node.name == 'EligibilityEngine')
+    assert engine.end_lineno - engine.lineno + 1 <= 1100

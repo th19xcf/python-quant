@@ -462,7 +462,7 @@ def _attach_resume(frame: pl.DataFrame, root: Path,
     return frame
 
 
-def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
+def _ensure_mark_columns(frame: pl.DataFrame) -> pl.DataFrame:
     # 允许单元测试直接传入精简帧：名称/复牌相关列由 _prepare 提供，缺失时按
     # 「无名称史、非复牌」兜底，不影响既有用例。
     for column, dtype, default in (
@@ -471,6 +471,9 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
             ('is_g_code', pl.Boolean, False), ('is_resume', pl.Boolean, False)):
         if column not in frame.columns:
             frame = frame.with_columns(pl.lit(default, dtype=dtype).alias(column))
+    return frame
+
+def _attach_board_pct(frame: pl.DataFrame) -> pl.DataFrame:
     # 先定板块，再按板块推幅度：号段表/家族都推不出板块的代码走 unknown_board，
     # 按最保守的 5% 计算（见 UNKNOWN_BOARD_LIMIT_PCT 注释），不静默默认 10%。
     frame = frame.with_columns(_board_expr())
@@ -485,7 +488,9 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     regular_map = (pct_map.filter(pl.col('st_rank') == 0)
                    .select(['ts_code', 'era', pl.col('pct').alias('pct_regular')]))
     frame = frame.join(regular_map, on=['ts_code', 'era'], how='left')
+    return frame
 
+def _mark_corporate_actions(frame: pl.DataFrame) -> pl.DataFrame:
     # 口径标记：退市整理期 / 股改复牌 / 北交所开市前新三板 / 复牌首日
     name_t = pl.col('name_today')
     name_u = name_t.str.to_uppercase()
@@ -526,7 +531,10 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         pl.when(pl.col('_is_delist') & ~pl.col('_delist_first'))
         .then(pl.col('pct_regular').fill_null(pl.col('pct')))
         .otherwise(pl.col('pct')).alias('pct'))
+    return frame
 
+def _attach_prev_close(frame: pl.DataFrame,
+                           counters: dict[str, Any]) -> pl.DataFrame:
     # 前收盘：原始 pre_close 优先，缺失时用最近收盘补；首日仍缺且非北交所时
     # 用当日开盘价代前收（单禁口径），最后才留空。来源逐行留痕。
     raw_pre = (pl.when((pl.col('pre_close') > 0) & pl.col('pre_close').is_finite())
@@ -551,7 +559,10 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     counters['prev_close_first_day_open'] = int(
         (frame['prev_close_source'] == 'first_day_open').sum())
     counters['prev_close_missing'] = int((frame['prev_close_source'] == 'none').sum())
+    return frame
 
+def _mark_listing_phase(frame: pl.DataFrame,
+                            counters: dict[str, Any]) -> pl.DataFrame:
     exempt = (
         ((pl.col('board') == '科创板')
          & (pl.col('list_date') >= _date_lit(STAR_UNLIMITED_SINCE))
@@ -572,6 +583,14 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     ])
     counters['listing_exempt_rows'] = int((frame['listing_phase'] == 'exempt').sum())
     counters['listing_legacy_rows'] = int((frame['listing_phase'] == 'legacy').sum())
+    return frame
+
+def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
+    frame = _ensure_mark_columns(frame)
+    frame = _attach_board_pct(frame)
+    frame = _mark_corporate_actions(frame)
+    frame = _attach_prev_close(frame, counters)
+    frame = _mark_listing_phase(frame, counters)
 
     valid = (pl.col('prev_close').is_not_null() & (pl.col('prev_close') > 0)
              & (pl.col('listing_phase') == 'normal') & ~pl.col('_no_limit'))

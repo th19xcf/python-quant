@@ -258,3 +258,38 @@ def test_prepare_without_new_share_fills_null_issue_price(tmp_path):
     assert counters['new_share_rows'] == 0
     assert frame['listing_days'].null_count() == counters['listing_days_missing'] == 2
 
+
+def test_apply_marks_delegates_to_extracted_helpers(monkeypatch):
+    """B-11：_apply_marks 只做编排，前段职责必须委派给已抽取的纯函数。"""
+    import src.data.limit_board as lb
+
+    calls: list[str] = []
+    for name in ('_ensure_mark_columns', '_attach_board_pct',
+                 '_mark_corporate_actions', '_attach_prev_close',
+                 '_mark_listing_phase'):
+        original = getattr(lb, name)
+
+        def wrapper(frame, *args, _orig=original, _name=name, **kwargs):
+            calls.append(_name)
+            return _orig(frame, *args, **kwargs)
+
+        monkeypatch.setattr(lb, name, wrapper)
+    lb._apply_marks(_frame({}), {})
+    assert calls == ['_ensure_mark_columns', '_attach_board_pct',
+                     '_mark_corporate_actions', '_attach_prev_close',
+                     '_mark_listing_phase']
+
+
+def test_limit_board_functions_within_size_budget():
+    """B-11：巨函数拆分后单函数不得超过 250 行，防止再次内联膨胀。"""
+    import ast
+    import inspect
+
+    import src.data.limit_board as lb
+
+    tree = ast.parse(inspect.getsource(lb))
+    longest = max(node.end_lineno - node.lineno + 1
+                  for node in ast.walk(tree)
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    assert longest <= 250
+
