@@ -20,6 +20,7 @@ from src.data.trading_calendar import (
     previous_trading_day,
     reset_calendar_cache,
     trading_dates,
+    trading_status,
 )
 
 # 2026 年国庆：10-01~10-07 非交易日，10-08（周四）恢复。
@@ -130,3 +131,39 @@ def test_freshness_uses_real_calendar_not_weekday_approximation(tmp_path: Path) 
     assert weekday_only == 7
     assert with_calendar == 2
     assert with_calendar < weekday_only
+
+
+# ----------------------------------------------------------------------
+# 唯一交易日判定入口 trading_status
+# ----------------------------------------------------------------------
+def test_trading_status_holiday_on_weekday_is_closed(tmp_path: Path) -> None:
+    """法定节假日落在工作日：即使日历文件只覆盖到某日，也判非交易日。"""
+    _write_index(tmp_path, INDEX_DATES)
+    for day in HOLIDAY_WEEKDAYS:
+        trading, reason = trading_status(day, tmp_path)
+        assert not trading, f'节假日 {day} 不应是交易日（{reason}）'
+    assert '未收录' in trading_status(date(2026, 10, 1), tmp_path)[1]
+
+
+def test_trading_status_configured_holiday_beats_calendar(tmp_path: Path) -> None:
+    """配置节假日优先：工作日被登记为节假日即休市（不依赖日历是否有 bar）。"""
+    _write_index(tmp_path, INDEX_DATES)
+    holiday = date(2026, 10, 8)  # 日历里的真实交易日，人为声明休市
+    trading, reason = trading_status(holiday, tmp_path, holidays=[holiday])
+    assert not trading
+    assert '法定节假日' in reason
+
+
+def test_trading_status_weekend_is_closed(tmp_path: Path) -> None:
+    _write_index(tmp_path, INDEX_DATES)
+    for day in (date(2026, 11, 28), date(2026, 11, 29)):  # 周六、周日
+        trading, reason = trading_status(day, tmp_path)
+        assert not trading
+        assert '周末' in reason
+
+
+def test_trading_status_trading_day(tmp_path: Path) -> None:
+    _write_index(tmp_path, INDEX_DATES)
+    trading, reason = trading_status(date(2026, 10, 8), tmp_path)
+    assert trading
+    assert '交易日历命中' in reason

@@ -362,6 +362,34 @@ def is_trading_day(day: date, root: Path | str | None = None,
     return get_calendar(root, **kwargs).is_trading_day(day)
 
 
+def trading_status(day: date, root: Path | str | None = None, *,
+                   holidays: Iterable[date] | None = None) -> tuple[bool, str]:
+    """**唯一交易日判定入口**：返回 ``(是否交易日, 依据说明)``。
+
+    判定顺序固定为「周末 → 法定节假日 → 交易日历」，因此：
+
+    - 周六、周日一律休市；
+    - 法定节假日即使落在工作日也按休市（不依赖指数当日是否漏出 bar）；
+    - 其余日期以交易日历为准（本地基准指数实际交易日 ∪ 台账例外）。
+
+    日历不可用（台账缺失等）时退回「工作日 − 配置节假日」近似并在依据里标明，
+    避免运维链因日历文件问题整体失效。
+    """
+    hs = frozenset(holidays) if holidays is not None else configured_holidays()
+    if day.weekday() >= 5:
+        return False, '周末休市'
+    if day in hs:
+        return False, '法定节假日休市'
+    try:
+        calendar = get_calendar(root, holidays=hs)
+    except (RuntimeError, OSError, ValueError, TypeError, PolarsError) as exc:
+        logger.warning(f'[calendar] 交易日历不可用，按工作日回退: {exc}')
+        return True, f'交易日历不可用（{type(exc).__name__}），按工作日回退'
+    if calendar.is_trading_day(day):
+        return True, f'交易日历命中（{calendar.source}）'
+    return False, f'交易日历未收录（{calendar.source}）'
+
+
 def previous_trading_day(day: date, root: Path | str | None = None, *,
                          inclusive: bool = False, **kwargs: Any) -> date | None:
     return get_calendar(root, **kwargs).previous(day, inclusive=inclusive)
