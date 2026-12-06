@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+
+"""涨跌停残差与「已宣告但缺除权日」的检测（只读）。
+
+本模块把两类长期台账缺口固化成可复跑的判据，供日更与测试调用：
+
+1. **涨跌停 basis 置空后未重建**：``meta/limit/daily`` 里每一行都必须
+   「有明确 basis」；``limit_pct`` 为空时 ``limit_basis`` 必须是显式的不设
+   涨跌幅口径（见 :data:`NO_LIMIT_BASES`），不能是普通 ``board`` / ``st``
+   这类「本应有涨跌幅」的 basis；``limit_pct`` 非空时两个价格必须同时落地。
+   这三条分别对应「basis 空」「置空未标依据」「有幅度没价格」。
+2. **已宣告但缺除权日**：``stock_dividend`` 中进度已到「董事会/股东大会
+   决议通过」、有现金或送转分量、报告期已过去 ``min_age_days`` 天，但
+   ``ex_date`` 为空且未登记在显式 unresolved 清单里的行，视为待补除权日。
+
+判据只做检测，不修数据；修复仍走既有补数 / 重建流程。纯函数便于单测，
+I/O 只在 :func:`load_registered_exdate_keys` 与调用方读取 parquet 时发生。
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+
+import polars as pl
+
+#: 允许 ``limit_pct`` 为空的显式「不设涨跌幅 / 不可重建」basis。
+#: 不在本集合里的 basis（如 ``board`` / ``st``）出现空 ``limit_pct``
+#: 即说明「被置空但没按 basis 重建」。
+NO_LIMIT_BASES = frozenset({
+    'new_stock_exempt',
+    'new_stock_legacy_no_limit',
+    'new_stock_legacy_44_36',
+    'new_stock_legacy_first_day_open',
+    'new_stock_legacy_unpriced',
+    'bse_neeq_no_limit',
+    'delisting_initial',
+    'g_share_reform',
+    'resume_reference_reset',
+    'g_share_unresolved',
+})
+
+#: 本应同时落地涨跌停价与幅度的普通口径 basis。``limit_pct`` 非空时
+#: 这两类 basis 必须带价格；no-limit 口径（新股豁免/复牌/股改等）按设计
+#: 允许价格为空，不参与「有幅度没价格」判定。
+LIMIT_BEARING_BASES = frozenset({
+    'board', 'st', 'st_wide', 'st_unknown', 'delist_consolidation',
+})
+
+#: 已进入分配实施流程的进度值（此时仍缺 ex_date 视为待补）。
+DECIDED_PROGRESS = ('董事会决议通过', '股东大会决议通过', '实施', '已实施')
+
+_LIMIT_VIOLATION_SCHEMA = {
+    'trade_date': pl.Date,
+    'ts_code': pl.Utf8,
+    'limit_basis': pl.Utf8,
+    'limit_pct': pl.Float64,
+    'limit_up_price': pl.Float64,
+    'limit_down_price': pl.Float64,
+    'violation': pl.Utf8,
+}
+
+_EXDATE_VIOLATION_SCHEMA = {
+    'ts_code': pl.Utf8,
+    'report_date': pl.Utf8,
+    'progress': pl.Utf8,
+    'cash_div': pl.Float64,
+    'share_div': pl.Float64,
+}
+
+#: 违规原因码
+VIOLATION_BASIS_MISSING = 'basis_missing'
+VIOLATION_NULL_PCT_UNLABELED = 'null_pct_unlabeled'
+VIOLATION_PRICE_MISSING = 'price_missing_for_pct'
+
+
+def scan_limit_consistency(frame: pl.DataFrame) -> pl.DataFrame:
+    """检测 ``limit_daily`` 的 basis / 价格一致性，返回违规明细。
+
+    需要列：``trade_date`` / ``ts_code`` / ``limit_basis`` / ``limit_pct`` /
+    ``limit_up_price`` / ``limit_down_price``。缺列直接抛错，避免静默放过。
+    """
+    required = ('trade_date', 'ts_code', 'limit_basis', 'limit_pct',
+                'limit_up_price', 'limit_down_price')
+    missing = [name for name in required if name not in frame.columns]
+    if missing:
+        raise ValueError(f'涨跌停一致性检查缺少列: {missing}')
+
+    basis = pl.col('limit_basis').cast(pl.Utf8)
+    basis_text = basis.fill_null('')
+
+    masks = {
+        # basis 为空：无法判断该行是否应设涨跌幅
+        VIOLATION_BASIS_MISSING: basis_text == '',
+        # limit_pct 为空但 basis 属于「本应有涨跌幅」的普通口径
+        VIOLATION_NULL_PCT_UNLABELED:
+            pl.col('limit_pct').is_null()
+            & (basis_text != '')
+            & ~basis_text.is_in(list(NO_LIMIT_BASES)),
+        # limit_pct 有值却缺价格：置空后没有重建（仅对「本应有涨跌幅」口径）
+        VIOLATION_PRICE_MISSING:
+            pl.col('limit_pct').is_not_null()
+            & basis_text.is_in(list(LIMIT_BEARING_BASES))
+            & (pl.col('limit_up_price').is_null()
+               | pl.col('limit_down_price').is_null()),
+    }
+
+    outputs: list[pl.DataFrame] = []
+    for reason, mask in masks.items():
+        hit = frame.filter(mask)
+        if hit.is_empty():
+            continue
+        outputs.append(hit.select([
+            pl.col('trade_date').cast(pl.Date),
+            pl.col('ts_code').cast(pl.Utf8),
+            basis.alias('limit_basis'),
+            pl.col('limit_pct'),
+            pl.col('limit_up_price'),
+            pl.col('limit_down_price'),
+            pl.lit(reason).alias('violation'),
+        ]))
+    if not outputs:
+        return pl.DataFrame(schema=_LIMIT_VIOLATION_SCHEMA)
+    return pl.concat(outputs, how='vertical_relaxed').select(
+        list(_LIMIT_VIOLATION_SCHEMA))
+
+
+def _report_date_expr() -> pl.Expr:
+    return (pl.col('report_date').cast(pl.Utf8)
+            .str.strptime(pl.Date, '%Y-%m-%d', strict=False))
+
+
+def scan_missing_exdate(dividend: pl.DataFrame,
+                        registered_keys: set[tuple[str, str]],
+                        asof: date,
+                        min_age_days: int = 90) -> pl.DataFrame:
+    """检测「已宣告但缺 ex_date 且未登记」的派息/送转事件。
+
+    ``registered_keys`` 为 ``(ts_code, report_date_str)`` 集合，来自显式
+    unresolved 清单；命中清单的行不再重复报，避免把已兜底标识的当新缺口。
+    """
+    required = ('ts_code', 'report_date', 'ex_date', 'progress',
+                'cash_div', 'share_div')
+    missing = [name for name in required if name not in dividend.columns]
+    if missing:
+        raise ValueError(f'缺除权日检查缺少列: {missing}')
+
+    cutoff = asof - timedelta(days=min_age_days)
+    work = dividend.with_columns(_report_date_expr().alias('_rd'))
+    flagged = work.filter(
+        pl.col('ex_date').is_null()
+        & pl.col('progress').is_in(list(DECIDED_PROGRESS))
+        & ((pl.col('cash_div').fill_null(0) > 0)
+           | (pl.col('share_div').fill_null(0) > 0))
+        & pl.col('_rd').is_not_null()
+        & (pl.col('_rd') <= cutoff)
+    )
+    if flagged.is_empty():
+        return pl.DataFrame(schema=_EXDATE_VIOLATION_SCHEMA)
+
+    rows = [row for row in flagged.to_dicts()
+            if (row['ts_code'], str(row['_rd'])) not in registered_keys]
+    if not rows:
+        return pl.DataFrame(schema=_EXDATE_VIOLATION_SCHEMA)
+    return pl.DataFrame([
+        {
+            'ts_code': row['ts_code'],
+            'report_date': str(row['_rd']),
+            'progress': row['progress'],
+            'cash_div': row['cash_div'],
+            'share_div': row['share_div'],
+        }
+        for row in rows
+    ], schema=_EXDATE_VIOLATION_SCHEMA)
+
+
+def load_registered_exdate_keys(path: Path | str) -> set[tuple[str, str]]:
+    """读取 unresolved 清单，返回 ``(ts_code, report_date)`` 键集合。
+
+    文件不存在时返回空集（调用方据此判断「全部待补」还是「已兜底」）。
+    """
+    target = Path(path)
+    if not target.is_file():
+        return set()
+    frame = pl.read_csv(target, infer_schema_length=0)
+    required = ('ts_code', 'report_date')
+    if any(name not in frame.columns for name in required):
+        return set()
+    return {(str(code), str(day)) for code, day in zip(
+        frame['ts_code'].to_list(), frame['report_date'].to_list(), strict=False)
+        if code and day}
+
+
+DEFAULT_EXDATE_REGISTRY = 'meta/registry/stock_dividend_exdate_unresolved_20261130.csv'
+
+
+def scan_missing_exdate_from_store(
+        root: Path | str, asof: date,
+        registry_rel: str = DEFAULT_EXDATE_REGISTRY) -> pl.DataFrame:
+    """从本地列存读取派息表与 unresolved 清单，做一次缺除权日检测。"""
+    base = Path(root)
+    div_path = base / 'factors' / 'stock_dividend.parquet'
+    if not div_path.is_file():
+        return pl.DataFrame(schema=_EXDATE_VIOLATION_SCHEMA)
+    dividend = pl.read_parquet(div_path, columns=[
+        'ts_code', 'report_date', 'ex_date', 'progress', 'cash_div', 'share_div'])
+    keys = load_registered_exdate_keys(base / registry_rel)
+    return scan_missing_exdate(dividend, keys, asof)
+
+
+__all__ = [
+    'DECIDED_PROGRESS',
+    'DEFAULT_EXDATE_REGISTRY',
+    'LIMIT_BEARING_BASES',
+    'NO_LIMIT_BASES',
+    'VIOLATION_BASIS_MISSING',
+    'VIOLATION_NULL_PCT_UNLABELED',
+    'VIOLATION_PRICE_MISSING',
+    'load_registered_exdate_keys',
+    'scan_limit_consistency',
+    'scan_missing_exdate',
+    'scan_missing_exdate_from_store',
+]

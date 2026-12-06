@@ -417,15 +417,31 @@ def _resolve_root(args: argparse.Namespace) -> Path:
 
 def _run_limit_check(args: argparse.Namespace) -> int:
     from src.data.quality.limit_bounds import scan_limit_bounds, write_report  # noqa: PLC0415
+    from src.data.quality.limit_residual import scan_missing_exdate_from_store  # noqa: PLC0415
 
+    root = _resolve_root(args)
     months = [args.month] if args.month else None
-    report = scan_limit_bounds(_resolve_root(args), months=months,
+    report = scan_limit_bounds(root, months=months,
                                check_close=not args.skip_close)
     logger.info(f'涨跌停价契约: {report.summary()}')
     if not args.dry_run and (report.total_violations
                              or report.close_violations.height):
         for name, path in write_report(report, args.output_dir).items():
             logger.info(f'  报告 {name}: {path}')
+    # 残差口径（只报告，不阻断日更）：basis 为空 / 有幅度没价格 / 置空未标依据。
+    if report.residual_violations.height:
+        by_reason = {str(k): int(v) for k, v in
+                     report.residual_violations.group_by('violation').len()
+                     .sort('len', descending=True).iter_rows()}
+        logger.warning(f'涨跌停残差（只报告）: {report.residual_violations.height} 行 {by_reason}')
+    # 已宣告但缺除权日且未登记（只报告）。
+    try:
+        from datetime import date  # noqa: PLC0415
+        missing_ex = scan_missing_exdate_from_store(root, date.today())
+        if missing_ex.height:
+            logger.warning(f'缺除权日未登记（只报告）: {missing_ex.height} 行')
+    except Exception as exc:  # noqa: BLE001 - 报告步骤失败不阻断契约校验
+        logger.warning(f'缺除权日检测跳过: {type(exc).__name__}')
     if report.total_violations or report.close_violations.height:
         logger.error(
             f'涨跌停契约违规 {report.total_violations} 行；'

@@ -90,6 +90,7 @@ class LimitBoundsReport:
     close_exempt_by_reason: dict[str, int] = field(default_factory=dict)
     close_violations: pl.DataFrame = field(
         default_factory=lambda: pl.DataFrame(schema=_CLOSE_VIOLATION_SCHEMA))
+    residual_violations: pl.DataFrame = field(default_factory=pl.DataFrame)
     report_files: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -393,8 +394,11 @@ def scan_limit_bounds(root: Path | str,
         raise FileNotFoundError(f'涨跌停月分区文件均不存在: {files[:3]}')
 
     frame = (pl.scan_parquet([str(path) for path in present])
-             .select(list(_REQUIRED)).collect())
+             .select(list(_REQUIRED) + ['limit_basis']).collect())
     checked, violations = evaluate_limit_bounds(frame)
+    # 残差口径：basis 为空 / 有幅度没价格 / 置空未标依据（只报告，不阻断契约）
+    from src.data.quality.limit_residual import scan_limit_consistency  # noqa: PLC0415
+    residual_violations = scan_limit_consistency(frame)
     up_mismatch = int((violations['field'] == 'limit_up_price').sum())
     down_mismatch = int((violations['field'] == 'limit_down_price').sum())
     order_violations = int((violations['field'] == 'limit_order').sum())
@@ -418,6 +422,7 @@ def scan_limit_bounds(root: Path | str,
         close_exempt=close_exempt,
         close_exempt_by_reason=close_counts,
         close_violations=close_violations,
+        residual_violations=residual_violations,
     )
 
 
