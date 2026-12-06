@@ -711,18 +711,33 @@ def test_refresh_manifest_without_mapping_or_manifest(tmp_path):
 def test_main_cli_build_refresh_and_verify(tmp_path, monkeypatch):
     root = tmp_path / 'store'
     _write_full_store(root, **_pair_store_sources())
+    evidence = (root.parents[1] / 'docs' / 'evidence' / 'code_migration_verify'
+                / 'code_migration_verify.json')
 
     monkeypatch.setattr(
         sys, 'argv', ['code_migration', '--store-root', str(root), 'build'])
     assert code_migration.main() == 0
+    rows = pl.read_parquet(mapping_path(root)).to_dicts()
+    assert [(row['old_ts_code'], row['new_ts_code']) for row in rows] == [
+        ('600001.SH', '601001.SH')]
+    assert rows[0]['confidence'] == 'high'
+
     monkeypatch.setattr(
         sys, 'argv',
         ['code_migration', '--store-root', str(root), 'refresh-manifest'])
     assert code_migration.main() == 0
+    manifest = json.loads(
+        code_migration.manifest_path(root).read_text(encoding='utf-8'))
+    assert manifest['mappings'] == 1
+    assert manifest['integrity']['ok'] is True
+
     monkeypatch.setattr(
         sys, 'argv',
         ['code_migration', '--store-root', str(root), 'verify', '--sample', '5'])
     assert code_migration.main() == 0
+    verified = json.loads(evidence.read_text(encoding='utf-8'))
+    assert verified['mappings'] == 1 and verified['sample_size'] == 1
+    assert verified['sampled'][0]['old_ts_code'] == '600001.SH'
 
 
 def test_entity_index_treats_incomplete_window_as_unresolved(tmp_path):

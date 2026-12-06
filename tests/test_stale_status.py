@@ -175,6 +175,7 @@ def test_rebuild_invalidates_cached_frame(tmp_path) -> None:
     build_stale_status(root, AS_OF)
     first = load_stale_status(root)
     assert first is not None
+    assert int(first['is_stale'].sum()) == 1
 
     index = pl.read_parquet(root / 'meta' / 'daily_index.parquet')
     updated = index.with_columns(
@@ -185,6 +186,7 @@ def test_rebuild_invalidates_cached_frame(tmp_path) -> None:
 
     second = load_stale_status(root)
     assert second is not None and second is not first
+    assert int(second['is_stale'].sum()) == 0
     assert stale_codes(root) == set()
 
 
@@ -199,3 +201,8 @@ def test_main_cli_builds_status(tmp_path) -> None:
     root, _ = _make_store(tmp_path, {'600000.SH': AS_OF})
     assert _main(['--store-root', str(root), '--as-of', AS_OF.isoformat()]) == 0
     assert status_path(root).is_file()
+    frame = load_stale_status(root)
+    assert frame is not None
+    assert frame['ts_code'].to_list() == ['600000.SH']
+    assert frame['detected_at'].to_list() == [AS_OF]
+    assert int(frame['is_stale'].sum()) == 0
