@@ -206,7 +206,8 @@ def _case(code: str, start: str) -> dict[str, Any]:
 
 
 def run_scale(symbols: list[str], *, start: str, data_end: str,
-              out_root: Path | None = None) -> dict[str, Any]:
+              out_root: Path | None = None,
+              stats_snapshot: Path | None = None) -> dict[str, Any]:
     timers = _Timers()
     originals = [
         (name, module, attr, getattr(module, attr))
@@ -227,6 +228,30 @@ def run_scale(symbols: list[str], *, start: str, data_end: str,
     if out_root is None:
         out_root = guard.SHADOW_ROOT / "runs" / "scale_bench"
     out_root = Path(out_root)
+    snapshot: dict[str, Any] | None = (
+        {} if stats_snapshot is not None else None)
+    current: dict[str, Any] = {"family_id": None}
+    original_run_case = pipeline.run_case
+    if snapshot is not None:
+        # 只记录每个 case 的 P3 完整返回（stats.evaluate），不改任何计算。
+        captured_eval = stats.evaluate
+
+        def _track_case(case, **kwargs):
+            current["family_id"] = case.get("family_id")
+            try:
+                return original_run_case(case, **kwargs)
+            finally:
+                current["family_id"] = None
+
+        def _capture(*args, **kwargs):
+            result = captured_eval(*args, **kwargs)
+            key = current["family_id"]
+            if key is not None:
+                snapshot[key] = result
+            return result
+
+        pipeline.run_case = _track_case
+        stats.evaluate = _capture
     try:
         with _PeakMemory() as memory:
             started = time.perf_counter()
@@ -238,6 +263,19 @@ def run_scale(symbols: list[str], *, start: str, data_end: str,
     finally:
         for _name, module, attr, func in originals:
             setattr(module, attr, func)
+        pipeline.run_case = original_run_case
+
+    if snapshot is not None:
+        stats_snapshot = Path(stats_snapshot)
+        stats_snapshot.parent.mkdir(parents=True, exist_ok=True)
+        import gzip
+
+        with gzip.open(stats_snapshot, "wt", encoding="utf-8") as handle:
+            json.dump({"version": BENCH_VERSION, "start": start,
+                       "data_end": data_end, "n": len(cases),
+                       "cases": snapshot}, handle, ensure_ascii=False,
+                      sort_keys=True)
+            handle.write("\n")
 
     results = summary["cases"]
     failed = [row for row in results if row.get("status") == "failed"]
@@ -290,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--limit", type=int)
     run.add_argument("--out-root", type=Path)
     run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--stats-snapshot", type=Path,
+                     help="可选：把每个 case 的 P3 stats.evaluate 完整返回写入 "
+                          "gzip JSON，用于优化前后逐字段比对")
     args = parser.parse_args(argv)
 
     if args.cmd == "select":
@@ -311,7 +352,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         symbols = symbols[:args.limit]
     result = run_scale(symbols, start=args.start, data_end=args.data_end,
-                       out_root=args.out_root)
+                       out_root=args.out_root,
+                       stats_snapshot=args.stats_snapshot)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2)
                         + "\n", encoding="utf-8")

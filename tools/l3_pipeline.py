@@ -207,6 +207,12 @@ def _shift_evaluator(windows: Mapping[str, Any], daily: Mapping[str, Any],
         agg = np.prod(1.0 + window_returns, axis=1) - 1.0
         return _dsr_from_returns(agg, n_trials, h, t_eff)
 
+    def evaluate_many(shifts):
+        """批量向量化入口：同一批平移一次算完，供 S5 sampler 使用。"""
+        return stats.shift_null_dsr_batch(
+            values, shifts, h=h, k=k, t_eff=t_eff, n_trials=n_trials)
+
+    evaluator.evaluate_many = evaluate_many
     return evaluator
 
 
@@ -455,17 +461,7 @@ def _case(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _existing_trial(ledger_path: Path, lineage_id: str):
-    events = ledger.load_events(ledger_path)
-    trials = ledger.replay(events)
-    trial = trials.get(lineage_id)
-    if trial is None:
-        return None, None
-    data_end = None
-    for event in events:
-        if (event["trial_id"] == lineage_id and event["event"] == "executed"
-                and isinstance(event.get("payload"), dict)):
-            data_end = event["payload"].get("data_end")
-    return trial, data_end
+    return ledger.lookup(ledger_path, lineage_id)
 
 
 def _guard_stage(stage: str, func: Callable[[], Any]) -> Callable[[], Any]:

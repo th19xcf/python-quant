@@ -277,21 +277,86 @@ def ts_null_shifts(t_eff, h, seed, *, n_first=N_FIRST,
 
 def ts_shift_sampler(shifts: Sequence[int],
                      evaluator: Callable[[int], float]) -> Callable:
-    """把平移量方案包成两阶段 p 的 sampler；同一平移量只复算一次。"""
+    """把平移量方案包成两阶段 p 的 sampler；同一平移量只复算一次。
+
+    若 ``evaluator`` 提供 ``evaluate_many(shifts)``（批量向量化实现），
+    同一批未缓存的平移量一次算完；否则回退到逐次调用，语义与逐次完全一致。
+    """
     plan = [int(shift) for shift in shifts]
     cache: dict[int, float] = {}
+    batch = getattr(evaluator, 'evaluate_many', None)
 
     def sampler(_rng, n):
         take = min(int(n), len(plan))
-        values = []
-        for shift in plan[:take]:
-            if shift not in cache:
-                value = float(evaluator(shift))
-                cache[shift] = value if np.isfinite(value) else float('nan')
-            values.append(cache[shift])
-        return np.asarray(values, dtype=float)
+        pending = [shift for shift in plan[:take] if shift not in cache]
+        if pending:
+            if batch is not None:
+                values = np.asarray(batch(pending), dtype=float)
+                for shift, value in zip(pending, values, strict=True):
+                    cache[shift] = (float(value) if np.isfinite(value)
+                                    else float('nan'))
+            else:
+                for shift in pending:
+                    value = float(evaluator(shift))
+                    cache[shift] = (value if np.isfinite(value)
+                                    else float('nan'))
+        return np.asarray([cache[shift] for shift in plan[:take]], dtype=float)
 
     return sampler
+
+
+def shift_null_dsr_batch(values, shifts, *, h, k, t_eff, n_trials,
+                         batch_size: int = 256):
+    """A.2 循环平移植零分布：批量复算平移后窗口 DSR。
+
+    与 ``l3_pipeline._shift_evaluator`` 的单次实现同式：同一 ``np.roll``
+    取数、同一 ``prod(1+r)-1`` 逐窗聚合、同一偏度/峰度与 DSR 公式；区别只在
+    把逐平移的 Python 循环改成按批矩阵运算。返回与 ``shifts`` 同序的 DSR
+    数组，不可估计（非有限、分母非正、窗口少于 3）为 NaN。
+
+    输入逐日序列在上游契约里已保证有限，故批量路径不再逐行剔除非有限值。
+    """
+    import math
+
+    from scipy.stats import kurtosis, norm, skew
+
+    from src.backtest.performance.benchmark_eval import EULER_GAMMA
+
+    plan = np.asarray([int(shift) for shift in shifts], dtype=np.int64)
+    out = np.full(plan.size, np.nan, dtype=float)
+    series = np.asarray(values, dtype=float)
+    span = int(k) * int(h)
+    if plan.size == 0 or series.size == 0 or span <= 0:
+        return out
+    if int(k) < 3 or int(t_eff) <= 0:
+        return out
+    if int(n_trials) <= 1:
+        sr0 = 0.0
+    else:
+        sr0 = math.sqrt(float(h) / float(t_eff)) * (
+            (1.0 - EULER_GAMMA) * norm.ppf(1.0 - 1.0 / n_trials)
+            + EULER_GAMMA * norm.ppf(1.0 - 1.0 / (n_trials * math.e)))
+    base = np.arange(span)
+    step = max(1, int(batch_size))
+    for start in range(0, plan.size, step):
+        chunk = plan[start:start + step]
+        # np.roll(series, shift)[i] == series[(i - shift) % T]；一次取整批。
+        index = (base[None, :] - chunk[:, None]) % series.size
+        block = series[index].reshape(chunk.size, int(k), int(h))
+        aggregated = np.prod(1.0 + block, axis=2) - 1.0
+        mean = aggregated.mean(axis=1)
+        sd = aggregated.std(axis=1, ddof=1)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            sharpe = np.where(sd > 0, mean / sd, np.nan)
+            g3 = skew(aggregated, axis=1, bias=False)
+            g4 = kurtosis(aggregated, axis=1, fisher=False, bias=False)
+            denom = (1.0 - g3 * sharpe
+                     + (g4 - 1.0) / 4.0 * sharpe * sharpe)
+            z = (sharpe - sr0) * math.sqrt(int(k) - 1) / np.sqrt(denom)
+            dsr = norm.cdf(z)
+        usable = (denom > 0) & np.isfinite(dsr)
+        out[start:start + chunk.size] = np.where(usable, dsr, np.nan)
+    return out
 
 
 def _frozen_sampler(values) -> Callable:

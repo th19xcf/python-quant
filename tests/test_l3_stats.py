@@ -210,3 +210,110 @@ def test_evaluate_rejects_misaligned_execution():
     execution['window_returns'] = execution['window_returns'][:2]
     with pytest.raises(st.StatisticsError, match='不一致'):
         st.evaluate(windows, execution, n_trials=1, seed=1)
+
+
+def _shift_series(n=200):
+    index = np.arange(n)
+    return (0.0012 * np.sin(index / 7.0)
+            + 0.0004 * np.cos(index / 3.0) + 0.0002)
+
+
+def _scalar_shift_dsr(values, shifts, *, h, k, t_eff, n_trials=1):
+    """优化前的单次实现（逐平移 np.roll + 逐窗聚合 + 逐次 DSR），作对拍基准。"""
+    from tools import l3_pipeline as pipeline
+
+    values = np.asarray(values, dtype=float)
+    out = []
+    for shift in shifts:
+        shifted = np.roll(values, int(shift))
+        aggregated = np.prod(1.0 + shifted[:k * h].reshape(k, h), axis=1) - 1.0
+        out.append(pipeline._dsr_from_returns(aggregated, n_trials, h, t_eff))
+    return np.asarray(out)
+
+
+def test_shift_null_dsr_batch_matches_single_shift():
+    values = _shift_series(205)
+    shifts = [7, 23, 61, 100, 137]
+    expected = _scalar_shift_dsr(values, shifts, h=5, k=40, t_eff=200)
+    got = st.shift_null_dsr_batch(values, shifts, h=5, k=40, t_eff=200,
+                                  n_trials=1)
+    # 固定输入的钉值：与优化前单次实现逐位一致
+    assert got.tolist() == pytest.approx([
+        0.9643961348455115, 0.9658456020042752, 0.9585174112760548,
+        0.9580295914417614, 0.9692864208403201], abs=1e-12)
+    assert np.array_equal(got, expected)
+    # 批次切分不影响结果
+    small = st.shift_null_dsr_batch(values, shifts, h=5, k=40, t_eff=200,
+                                    n_trials=1, batch_size=2)
+    assert np.array_equal(small, got)
+
+
+def test_ts_shift_sampler_prefers_batch_and_keeps_prefix():
+    calls = []
+
+    def evaluate_many(shifts):
+        calls.append(list(shifts))
+        return np.arange(len(shifts), dtype=float)
+
+    def evaluator(_shift):
+        raise AssertionError('提供批量入口时不得逐次调用')
+
+    evaluator.evaluate_many = evaluate_many
+    sampler = st.ts_shift_sampler([10, 20, 30, 40], evaluator)
+    assert sampler(None, 2).tolist() == [0.0, 1.0]
+    assert calls == [[10, 20]]
+    # 扩样只补未缓存部分，前 500 个前缀保持不变
+    assert sampler(None, 4).tolist() == [0.0, 1.0, 0.0, 1.0]
+    assert calls == [[10, 20], [30, 40]]
+
+
+def test_ts_shift_sampler_falls_back_to_single_calls():
+    seen = []
+
+    def evaluator(shift):
+        seen.append(shift)
+        return float(shift)
+
+    sampler = st.ts_shift_sampler([3, 4], evaluator)
+    assert sampler(None, 2).tolist() == [3.0, 4.0]
+    assert sampler(None, 2).tolist() == [3.0, 4.0]
+    assert seen == [3, 4]
+
+
+def test_evaluate_shift_batch_matches_scalar_semantics():
+    h, k, t_eff = 5, 40, 200
+    values = _shift_series(t_eff)
+    windows = {
+        'line': 'ts_long_flat', 'h': h, 'K': k, 'K_full': k, 'K_void': 0,
+        'K_void_ratio': 0.0, 'K_seg': [k, 0, 0], 'K_void_seg': [0, 0, 0],
+        'T_eff': t_eff, 'tail_days': 0, 'shift_count': t_eff - 2 * h + 1,
+        'data_state': '数据充分', 'data_sufficient': True,
+        'data_insufficient_reasons': [],
+    }
+    returns = 0.0018 * np.sin(np.arange(k) / 4.0) + 0.0006
+    execution = {'window_returns': [
+        {'window_id': f'ts_long_flat#{index:04d}', 'index': index,
+         'segment': 0, 'net_return': float(value)}
+        for index, value in enumerate(returns)]}
+
+    def make_evaluator(use_batch):
+        def evaluator(shift):
+            return float(_scalar_shift_dsr(
+                values, [shift], h=h, k=k, t_eff=t_eff)[0])
+
+        if use_batch:
+            evaluator.evaluate_many = lambda shifts: st.shift_null_dsr_batch(
+                values, shifts, h=h, k=k, t_eff=t_eff, n_trials=1)
+        return evaluator
+
+    scalar = st.evaluate(windows, execution, n_trials=1, seed=99,
+                         shift_evaluator=make_evaluator(False))
+    batch = st.evaluate(windows, execution, n_trials=1, seed=99,
+                        shift_evaluator=make_evaluator(True))
+    # 钉值：优化前单次实现的实际结果
+    assert batch['DSR'] == pytest.approx(0.9999702510375841, abs=1e-12)
+    assert batch['p']['p_empirical'] == pytest.approx(0.125, abs=1e-15)
+    assert batch['p']['stage'] == 'first'
+    assert batch['p'] == scalar['p']
+    assert batch['DSR'] == scalar['DSR']
+    assert batch['bootstrap']['v_boot'] == scalar['bootstrap']['v_boot']
