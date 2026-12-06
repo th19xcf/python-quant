@@ -192,12 +192,41 @@ def test_frozen_with_degradation_replays():
     assert set(frames) == {'510050.SH'}
 
 
+# 显式豁免：只允许下列两个工具直接读取 parquet，均仅限标定/验证场景，
+# 不得进入生产取数路径。理由与边界逐条写死，禁止通配符、目录级或数量级豁免；
+# 新增任何文件都必须先经评审并同步本表与 test_parquet_direct_read_exemptions_do_not_grow。
+PARQUET_DIRECT_READ_EXEMPTIONS: dict[str, str] = {
+    'l3_scale_bench.py': (
+        '规模压测标定：需要未经取数层加工的原始 parquet 度量真实 IO/内存与'
+        '逐阶段耗时，走取数层会引入缓存与额外开销、破坏标定口径；'
+        '仅用于压测标定，不得进入生产取数路径'),
+    'l3_vs_backtest_equivalence.py': (
+        '回测对拍参照系：直接读取原始行情以绕开被测的取数与回测实现，'
+        '避免把被测逻辑带进参照侧、造成自证循环；'
+        '仅用于等价性验证，不得进入生产取数路径'),
+}
+
+
 def test_l3_tools_do_not_read_parquet_directly():
     root = Path(__file__).resolve().parents[1]
-    legacy = {'l3_single_signal_check.py'}
+    legacy = {'l3_single_signal_check.py'}  # 已标 [LEGACY] 的退役脚本，另行登记
+    allowed = legacy | set(PARQUET_DIRECT_READ_EXEMPTIONS)
     offenders = [
         path.name for path in sorted((root / 'tools').glob('l3_*.py'))
-        if path.name not in legacy
+        if path.name not in allowed
         and 'read_parquet' in path.read_text(encoding='utf-8')
     ]
-    assert offenders == []
+    assert offenders == [], (
+        f'以下 L3 工具直接读取 parquet 且未获显式豁免：{offenders}；'
+        '如确需直读，须在 PARQUET_DIRECT_READ_EXEMPTIONS 写明文件路径、理由与边界')
+
+
+def test_parquet_direct_read_exemptions_do_not_grow():
+    expected = {'l3_scale_bench.py', 'l3_vs_backtest_equivalence.py'}
+    assert set(PARQUET_DIRECT_READ_EXEMPTIONS) == expected, (
+        '豁免名单不得扩大：只允许压测与对拍两个工具，'
+        f'实际为 {sorted(PARQUET_DIRECT_READ_EXEMPTIONS)}')
+    for name, reason in PARQUET_DIRECT_READ_EXEMPTIONS.items():
+        assert not any(ch in name for ch in '*?[]'), f'豁免不得使用通配符：{name}'
+        assert reason.strip(), f'{name} 的豁免理由不得为空'
+        assert '不得进入生产取数路径' in reason, f'{name} 的豁免缺少适用边界'
