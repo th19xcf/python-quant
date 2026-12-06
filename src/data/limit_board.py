@@ -116,8 +116,9 @@ UNKNOWN_BOARD_LIMIT_PCT = ExecutionRules.ST_LIMIT_PCT
 #: 0.02~0.31 元（基准价本身经复权公式复算正确，只是略高于本地涨停价），
 #: 形态上即涨停 / 触板。基准价尚未被交易所原始参考价证实，但也不应把涨停
 #: 日当成可买入，故只把 ``can_buy`` 置 False，保留 ``limit_basis =
-#: 'g_share_unresolved'`` 以便追溯与日后重算。与这 8 行同属 unresolved 的
-#: 另外 77 行是股改 / 复牌类，不在此列、保持原样。明细与依据见
+#: 'g_share_unresolved'`` 以便追溯与日后重算。同属 unresolved 的其余行里，
+#: 5 行「已登记除权、当日封涨停」的放行错误另见
+#: ``RELEASE_ERROR_LIMIT_UP_UNRESOLVED``，剩余保持原样。明细与依据见
 #: ``docs/evidence/limit_unresolved_buy_20261206/README.md``（TD-A-12）。
 #: 600691.SH（2015-07-09）单独保留：*ST 5% 档与当日 +10.63% 冲突，
 #: 须等交易所 *ST 档起始公告与官方参考价，本名单不收。
@@ -132,6 +133,22 @@ SUSPECTED_LIMIT_UP_UNRESOLVED = frozenset({
     ('2026-07-01', '300873.SZ'),
 })
 _SUSPECTED_LIMIT_UP_KEYS = [f'{day}|{code}' for day, code in SUSPECTED_LIMIT_UP_UNRESOLVED]
+
+#: 除权类 ``g_share_unresolved`` 中「已登记除权、当日封涨停」的放行错误名单。
+#: 按交易所口径除权日仍设涨跌幅限制（以除权参考价为基准），当日收盘封在涨停，
+#: 原判 ``can_buy=True`` 等于允许涨停买入，属放行错误
+#: （理由标记：应设涨跌幅限制、原判放行有误）。只把 ``can_buy`` 置 False，
+#: 保留 ``limit_basis='g_share_unresolved'`` 与置空涨跌停价以便追溯。
+#: 逐行判定见 ``docs/涨跌停股改复牌放行规则核查_2026-12-06.md`` 第五节。
+RELEASE_ERROR_LIMIT_UP_UNRESOLVED = frozenset({
+    ('2019-04-10', '002099.SZ'),
+    ('2024-05-30', '002970.SZ'),
+    ('2024-11-28', '001228.SZ'),
+    ('2024-11-28', '300577.SZ'),
+    ('2026-05-20', '002407.SZ'),
+})
+_RELEASE_ERROR_LIMIT_UP_KEYS = [
+    f'{day}|{code}' for day, code in RELEASE_ERROR_LIMIT_UP_UNRESOLVED]
 OUTPUT_COLUMNS = [
     'trade_date', 'ts_code', 'board', 'st_status', 'listing_days',
     'listing_phase', 'prev_close', 'prev_close_source', 'limit_pct',
@@ -779,6 +796,12 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
     ).is_in(_SUSPECTED_LIMIT_UP_KEYS)
     can_buy = (pl.when(_suspected & (limit_basis == pl.lit('g_share_unresolved')))
+               .then(pl.lit(False)).otherwise(can_buy))
+    # 已登记除权、当日封涨停却被当无涨跌停放行：按规则应设限，只禁买。
+    _release_error = pl.concat_str(
+        [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
+    ).is_in(_RELEASE_ERROR_LIMIT_UP_KEYS)
+    can_buy = (pl.when(_release_error & (limit_basis == pl.lit('g_share_unresolved')))
                .then(pl.lit(False)).otherwise(can_buy))
     frame = frame.with_columns([
         touch_up.alias('touch_up'), touch_down.alias('touch_down'),

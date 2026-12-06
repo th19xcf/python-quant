@@ -174,6 +174,27 @@ def test_suspected_limit_up_list_scope_is_eight_and_excludes_600691():
     assert ('2015-07-09', '600691.SH') not in SUSPECTED_LIMIT_UP_UNRESOLVED
 
 
+def test_release_error_limit_up_blocks_buy_only():
+    """已登记除权、当日封涨停的放行错误行：只禁买、保留 basis。"""
+    row = _mark({'ts_code': '002099.SZ', 'date': date(2019, 4, 10),
+                 'pre_close': 9.71, 'open': 10.0, 'high': 10.69,
+                 'low': 9.9, 'close': 10.69})
+    assert row['limit_basis'] == 'g_share_unresolved'
+    assert row['can_buy'] is False
+    assert row['can_sell'] is True
+
+
+def test_release_error_list_scope_is_five_and_excludes_pending_rows():
+    from src.data.limit_board import RELEASE_ERROR_LIMIT_UP_UNRESOLVED
+
+    assert len(RELEASE_ERROR_LIMIT_UP_UNRESOLVED) == 5
+    assert {code for _, code in RELEASE_ERROR_LIMIT_UP_UNRESOLVED} == {
+        '002099.SZ', '002970.SZ', '001228.SZ', '300577.SZ', '002407.SZ'}
+    # 跌停侧依据不足 2 行只登记待证，不改数值
+    assert ('2010-05-07', '000776.SZ') not in RELEASE_ERROR_LIMIT_UP_UNRESOLVED
+    assert ('2014-09-25', '000536.SZ') not in RELEASE_ERROR_LIMIT_UP_UNRESOLVED
+
+
 
 def test_star_board_listing_exempt_leaves_prices_empty():
     row = _mark({'ts_code': '688001.SH', 'board': '科创板',

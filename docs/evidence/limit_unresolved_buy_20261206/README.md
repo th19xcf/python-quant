@@ -20,6 +20,9 @@
 | 600691.SH | 2015-07-09 | 4.09 | 3.89 | 0.20 | 否 | **不动**：*ST 5% 档与当日 +10.63% 冲突，待 *ST 档起始公告与官方参考价 |
 
 - 另外 77 行 unresolved 属股改 / 复牌类，本单**未动**，仍保持 `can_buy=True`。
+  后续核查（`docs/涨跌停股改复牌放行规则核查_2026-12-06.md`）已把其中 5 行
+  「已登记除权、当日封涨停」的放行错误置 `can_buy=False`（名单
+  `RELEASE_ERROR_LIMIT_UP_UNRESOLVED`），其余保持原样。
 - 名单唯一真源：`src/data/limit_board.py::SUSPECTED_LIMIT_UP_UNRESOLVED`（8 项），
   重建时按 `trade_date + ts_code` 命中且 `limit_basis='g_share_unresolved'` 才置 `can_buy=False`，可复现。
 
