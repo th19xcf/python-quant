@@ -1,7 +1,7 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（199 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append` 与 `limit_residual_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（200 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check` 与 `backup_lock`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
@@ -61,7 +61,7 @@ python tools/install_git_hooks.py --dry-run
 python tools/install_git_hooks.py
 ```
 
-## 三、legacy 清单（186 个）
+## 三、legacy 清单（187 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
@@ -71,7 +71,7 @@ python tools/install_git_hooks.py
 | 体检、校验与审计 | 36 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
-| 运维、备份与巡检 | 9 | `tools/maintenance_entry.py` |
+| 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
 | 研究与回测试验（只读，冻结） | 60 | 无 |
 | 报告与展示（非运维周报） | 3 | 无 |
 | 一次性迁移与内部工具 | 3 | 无 |
@@ -128,12 +128,12 @@ reconcile_p2_metadata
 data_version  dispatch_precheck  ledger_daily_check  task_timing_record  task_timing_report
 ```
 
-### 运维、备份与巡检（9 个）
+### 运维、备份与巡检（10 个）
 
 替代入口：`tools/maintenance_entry.py`
 
 ```text
-backup_critical_assets  backup_root  data_asset_snapshot  finalize_commit  mirror_backup  ops_daily_chain
+backup_critical_assets  backup_lock  backup_root  data_asset_snapshot  finalize_commit  mirror_backup  ops_daily_chain
 patrol_local  sync_daily_non_git  sync_work_backup
 ```
 
@@ -175,7 +175,7 @@ app_main  generate_config_docs  rebuild_index_constituents
 `.github/workflows/ci.yml` 新增两步：
 
 1. `Ruff (tools official entrypoints)`：对 13 个正式入口跑 `ruff check`；
-2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 199 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 200 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 

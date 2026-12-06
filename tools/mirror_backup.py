@@ -20,6 +20,10 @@
 git-clean 之类的外部清理命令。备份侧独有文件意味着「源侧已删、备份侧还在」，
 必须由人工核对是否为唯一副本后另行裁定，工具不得替代该判断。
 
+同步过程持有备份互斥锁（:mod:`tools.backup_lock`）：并发会话同时触发时后到者
+不等待、直接退出（退出码 3）并提示「已有备份在进行」，不得并行写同一备份仓。
+同步完成后对源侧全部文件逐个复算 SHA256，任一不一致即返回非零，不静默通过。
+
 备份仓根目录不写死盘符，一律经 :func:`tools.backup_root.resolve_backup_root` 解析并
 校验（``QUANT_BACKUP_ROOT`` → ``.trae/backup.local.json`` → 报错）。
 
@@ -42,6 +46,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.backup_lock import (  # noqa: E402
+    EXIT_LOCK_BUSY,
+    BackupBusy,
+    acquire,
+    release,
+)
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
 
 #: 默认范围：代码与文档（src/tests/tools/docs）+ 数据资产 + 报告。
@@ -138,31 +148,55 @@ def mirror_subdir(
         for rel in sorted(rel_files(src_root) & rel_files(dst_root)):
             if sha256(src_root / rel) != sha256(dst_root / rel):
                 shutil.copy2(src_root / rel, dst_root / rel)
-                if sha256(src_root / rel) != sha256(dst_root / rel):
-                    result.mismatch.append(rel)
+        # 同步后全量复核：源侧每个文件都必须存在且 SHA256 一致。
+        # 选择全量而非抽样：备份范围是代码、文档与权威数据，逐文件哈希是可接受的
+        # 成本，且这里只读校验、不涉及删除，不会扩大影响面。
+        result.mismatch = verify_subdir(subdir, src_base=src_base, dst_base=dst_base)
     return result
+
+
+def verify_subdir(subdir: str, *, src_base: Path, dst_base: Path) -> list[str]:
+    """返回源侧文件在备份侧缺失或 SHA256 不一致的相对路径清单。"""
+    src_root = src_base / subdir
+    dst_root = dst_base / subdir
+    bad: list[str] = []
+    for rel in sorted(rel_files(src_root)):
+        target = dst_root / rel
+        if not target.is_file() or sha256(src_root / rel) != sha256(target):
+            bad.append(rel)
+    return bad
 
 
 def run(
     *, src_base: Path = ROOT, dst_base: Path | None = None,
     subdirs: tuple[str, ...] = DEFAULT_SUBDIRS, dry_run: bool = False,
+    use_lock: bool = True,
 ) -> list[MirrorResult]:
     if dst_base is None:
         dst_base = resolve_backup_root()
-    results = []
-    for subdir in subdirs:
-        result = mirror_subdir(subdir, src_base=src_base, dst_base=dst_base, dry_run=dry_run)
-        results.append(result)
-        print(
-            f'{subdir}: 源 {result.src_count} 备份 {result.dst_count} '
-            f'补缺 {len(result.copied)} 仅备份存在 {len(result.extra)} '
-            f'SHA256 不一致 {len(result.mismatch)}'
-        )
-        for rel in result.extra:
-            print(f'  仅备份存在（未删除，需人工裁定）: {subdir}/{rel}')
-        for rel in result.mismatch:
-            print(f'  MISMATCH {subdir}/{rel}')
-    return results
+    lock = None
+    if use_lock and not dry_run:
+        lock = acquire('mirror_backup')
+        if lock is None:
+            raise BackupBusy('已有备份在进行（backup.lock），本次不执行')
+    try:
+        results = []
+        for subdir in subdirs:
+            result = mirror_subdir(subdir, src_base=src_base, dst_base=dst_base, dry_run=dry_run)
+            results.append(result)
+            print(
+                f'{subdir}: 源 {result.src_count} 备份 {result.dst_count} '
+                f'补缺 {len(result.copied)} 仅备份存在 {len(result.extra)} '
+                f'SHA256 不一致 {len(result.mismatch)}'
+            )
+            for rel in result.extra:
+                print(f'  仅备份存在（未删除，需人工裁定）: {subdir}/{rel}')
+            for rel in result.mismatch:
+                print(f'  MISMATCH {subdir}/{rel}')
+        return results
+    finally:
+        if lock is not None:
+            release(lock)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
             subdirs=tuple(args.subdirs) if args.subdirs else DEFAULT_SUBDIRS,
             dry_run=args.dry_run,
         )
+    except BackupBusy:
+        print('已有备份在进行（backup.lock），本次退出，避免并发写同一备份仓', file=sys.stderr)
+        return EXIT_LOCK_BUSY
     except BackupRootError as exc:
         print(f'备份仓解析失败：{exc}', file=sys.stderr)
         return 2

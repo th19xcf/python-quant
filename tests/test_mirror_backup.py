@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tools.mirror_backup import is_bytecode_artifact, mirror_subdir, plan, rel_files
+from tools.backup_lock import acquire, release
+from tools.mirror_backup import (
+    is_bytecode_artifact,
+    main,
+    mirror_subdir,
+    plan,
+    rel_files,
+    verify_subdir,
+)
 
 
 def _write(path: Path, text: str) -> None:
@@ -109,3 +117,34 @@ def test_module_has_no_delete_calls() -> None:
     text = source.read_text(encoding='utf-8')
     for token in ('unlink(', 'rmtree(', 'os.remove(', '.remove(', 'git clean'):
         assert token not in text, f'mirror_backup.py 出现删除调用 {token}'
+
+
+def test_verify_subdir_reports_hash_mismatch(tmp_path: Path) -> None:
+    """同步后复核必须能发现内容不一致（同大小也算）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'r' / 'same_size.csv', 'aaaa')
+    _write(dst / 'reports' / 'r' / 'same_size.csv', 'bbbb')
+    _write(src / 'reports' / 'r' / 'missing.csv', 'x')
+
+    assert verify_subdir('reports', src_base=src, dst_base=dst) == [
+        'r/missing.csv', 'r/same_size.csv']
+    _write(dst / 'reports' / 'r' / 'same_size.csv', 'aaaa')
+    _write(dst / 'reports' / 'r' / 'missing.csv', 'x')
+    assert verify_subdir('reports', src_base=src, dst_base=dst) == []
+
+
+def test_concurrent_run_exits_busy(tmp_path: Path, monkeypatch, capsys) -> None:
+    """已有备份持锁时，第二个触发者退出码 3，且不写备份侧。"""
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / '_locks' / 'backup.lock'))
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'r' / 'a.csv', 'payload')
+    holder = acquire('other_session')
+    assert holder is not None
+    try:
+        rc = main(['--src', str(src), '--dst', str(dst), '--sub', 'reports'])
+    finally:
+        release(holder)
+
+    assert rc == 3
+    assert '已有备份在进行' in capsys.readouterr().err
+    assert not (dst / 'reports' / 'r' / 'a.csv').exists(), '撞锁时禁止写备份侧'

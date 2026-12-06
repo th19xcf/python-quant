@@ -325,9 +325,10 @@
     {
       "category": "运维、备份与巡检",
       "replacement": "tools/maintenance_entry.py",
-      "count": 9,
+      "count": 10,
       "scripts": [
         "tools/backup_critical_assets.py",
+        "tools/backup_lock.py",
         "tools/backup_root.py",
         "tools/data_asset_snapshot.py",
         "tools/finalize_commit.py",
