@@ -2,7 +2,7 @@
   "adjustment": "qfq",
   "as_of": "2026-12-04",
   "data_end": "2026-12-04",
-  "fingerprint": "917ee0a1365a519e716009468323d5c595fed77b30cb3ab30767fc8b6a8ad8be",
+  "fingerprint": "0b344ac70be359adf03af94df5ded9839daae3b9d8813744adb3eeaea574f0d1",
   "freeze_version": "L3-FREEZE-v1",
   "frequency": "1d",
   "input_fields": [
@@ -13,6 +13,10 @@
     "volume"
   ],
   "price_source": "local_store_qfq_asof",
+  "qfq_degradation": {
+    "codes": [],
+    "count": 0
+  },
   "sample_start": "2010-01-04",
   "series_hash": "af9e8ddcf670cfe92459aa4fd733b9e38b91102e688a42a001569cb5d33a51f2",
   "symbols": [

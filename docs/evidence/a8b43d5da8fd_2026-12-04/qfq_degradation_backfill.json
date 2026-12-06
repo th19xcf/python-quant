@@ -1,0 +1,17 @@
+{
+  "archived_at": "2026-12-06T20:04:38+08:00",
+  "data_end": "2026-12-04",
+  "evidence": "a8b43d5da8fd_2026-12-04",
+  "fingerprint_new": "0b344ac70be359adf03af94df5ded9839daae3b9d8813744adb3eeaea574f0d1",
+  "fingerprint_old": "917ee0a1365a519e716009468323d5c595fed77b30cb3ab30767fc8b6a8ad8be",
+  "method": "backfilled_from_logs",
+  "note": "qfq_degradation 由 logs 回填（不是重新计算）；200 标的重放核对一致。统计数字与 verdict 未改动；fingerprint 因纳入 qfq_degradation 而重算。",
+  "qfq_degradation": {
+    "codes": [],
+    "count": 0
+  },
+  "replay_command": "python tools/l3_frozen_sample.py verify --frozen docs/evidence/a8b43d5da8fd_2026-12-04/frozen.json",
+  "replay_result": "replayed=1, degradation=0",
+  "source_log": "logs/qfq_degradation_2026-12-06.csv",
+  "source_run_window": "2026-12-06T19:23:50~19:26:21（归档前 L3 冻结重放批次）"
+}

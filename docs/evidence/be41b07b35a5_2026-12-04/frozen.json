@@ -2,7 +2,7 @@
   "adjustment": "qfq",
   "as_of": "2026-12-04",
   "data_end": "2026-12-04",
-  "fingerprint": "c851c6c05f1300db4bad946ec31cc5b26e0a972007170bffe18f9c4787f02913",
+  "fingerprint": "76882ee4b63a471173054489dd16f8951a28e46b3a253faf7500bf8574a37e3f",
   "freeze_version": "L3-FREEZE-v1",
   "frequency": "1d",
   "input_fields": [
@@ -13,6 +13,27 @@
     "volume"
   ],
   "price_source": "local_store_qfq_asof",
+  "qfq_degradation": {
+    "codes": [
+      "000010.SZ",
+      "000020.SZ",
+      "000068.SZ",
+      "000504.SZ",
+      "000509.SZ",
+      "000518.SZ",
+      "000520.SZ",
+      "000586.SZ",
+      "000632.SZ",
+      "000633.SZ",
+      "000663.SZ",
+      "000677.SZ",
+      "000678.SZ",
+      "000691.SZ",
+      "000695.SZ",
+      "000702.SZ"
+    ],
+    "count": 16
+  },
   "sample_start": "2010-01-04",
   "series_hash": "a534b270d4088f20835a71ebad14a91ee2005b913e6869348060af71ffaab5c2",
   "symbols": [
