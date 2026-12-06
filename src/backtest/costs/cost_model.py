@@ -105,6 +105,13 @@ STOCK_SLIPPAGE_TIERS_YI: Tuple[Tuple[float, float], ...] = (
 
 TradeDate = Union[date, datetime, str, None]
 
+#: 日期解析回退比例达到该阈值即按 degraded 处理（强提示）。
+#: 依据：回退样本使用现行静态费率，与历史档位最多相差数倍（如 2007-05-30 前
+#: 印花税双边 0.3% vs 现行卖出 0.05%）。个别脏日期的影响在 1bp 量级，低于 5%
+#: 视为零散脏数据；达到或超过 5% 说明 trade_date 已成片解析失败、历史费率
+#: 时间表实际未生效，净值不可直接用于决策，必须按 degraded 下调置信度。
+DATE_FALLBACK_DEGRADED_RATIO = 0.05
+
 
 def _as_date(value: TradeDate) -> date | None:
     """把 date/datetime/'YYYY-MM-DD'/时间戳对象归一为 date；无法解析时返回 None。
@@ -140,6 +147,11 @@ class CostModel:
             self.params.update(overrides)
         #: 非 None 的 trade_date 解析失败、退回静态费率的次数（可观测降级计数）。
         self.date_fallback_count = 0
+        #: 非 None 的 trade_date 进入费率解析的总次数（含成功与失败），
+        #: 用于计算回退比例，避免「只数失败、不知道分母」。
+        self._date_resolved_total = 0
+        #: 回退样本（原始取值的前 5 个），随 risk flag 一起输出。
+        self._date_fallback_samples: list[str] = []
         self._date_fallback_warned: set[str] = set()
 
     def set_params(self, params: Dict[str, Any]) -> None:
@@ -320,16 +332,63 @@ class CostModel:
         ``date_fallback_count``，同一取值方法只告警一次，避免逐笔刷屏。
         """
         self.date_fallback_count += 1
+        if len(self._date_fallback_samples) < 5:
+            self._date_fallback_samples.append(repr(trade_date))
         if method not in self._date_fallback_warned:
             self._date_fallback_warned.add(method)
             logger.warning('trade_date 无法解析，按静态费率兜底: trade_date={!r} ({})',
                            trade_date, method)
+
+    def date_fallback_summary(self) -> Dict[str, Any] | None:
+        """返回日期回退汇总；从未发生回退时返回 ``None``（不产出空 flag）。
+
+        字段：``count`` 回退次数、``dated_lookups`` 有无日期的费率解析总次数、
+        ``ratio`` 回退比例、``samples`` 前 5 个原始取值、``methods`` 触发方法、
+        ``degraded`` 是否达到 ``DATE_FALLBACK_DEGRADED_RATIO`` 强提示阈值。
+        """
+        if self.date_fallback_count <= 0:
+            return None
+        # 分母至少为回退数：防御调用方在回退后重置过计数导致的比例失真
+        total = max(self._date_resolved_total, self.date_fallback_count)
+        ratio = self.date_fallback_count / total
+        return {
+            'count': self.date_fallback_count,
+            'dated_lookups': total,
+            'ratio': ratio,
+            'samples': list(self._date_fallback_samples),
+            'methods': sorted(self._date_fallback_warned),
+            'degraded': ratio >= DATE_FALLBACK_DEGRADED_RATIO,
+        }
+
+    def date_fallback_flag(self) -> Dict[str, Any] | None:
+        """把日期回退转成既有 ``data_quality.warnings`` 结构的 risk flag。
+
+        沿用仓库既有条目字段（``stage`` / ``severity`` / ``impact`` / ``error``），
+        不新造一套；无回退时返回 ``None``。``severity='degraded'`` 会由用例层
+        折算成 ``data_quality.degraded=True`` 并把 ``fill_confidence`` 降为 low。
+        """
+        summary = self.date_fallback_summary()
+        if summary is None:
+            return None
+        severity = 'degraded' if summary['degraded'] else 'warning'
+        count = summary['count']
+        total = summary['dated_lookups']
+        ratio = summary['ratio']
+        return {
+            'stage': 'cost_date_fallback',
+            'severity': severity,
+            'impact': (f'trade_date 解析失败 {count}/{total} 次（{ratio:.1%}），'
+                       '这些样本的历史印花税/过户费时间表未生效，已退回静态费率'),
+            'error': 'samples: ' + ', '.join(summary['samples']),
+        }
 
     def _stamp_tax_rate(self, trade_date: TradeDate, side: str,
                         ts_code: str = '') -> float:
         """按交易日、方向与品种取印花税率；ETF/LOF 买卖均豁免。"""
         if self._is_fund(ts_code):
             return 0.0
+        if trade_date is not None:
+            self._date_resolved_total += 1
         day = _as_date(trade_date)
         if day is None:
             if trade_date is not None:
@@ -354,6 +413,8 @@ class CostModel:
         """
         if self._is_fund(ts_code):
             return 0.0
+        if trade_date is not None:
+            self._date_resolved_total += 1
         day = _as_date(trade_date)
         if day is None:
             if trade_date is not None:

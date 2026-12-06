@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,23 @@ def test_registry_covers_all_tracked_scripts():
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
     assert len(official) == 26
     assert len(legacy) == 195
+
+
+def _mypy_files() -> list[str]:
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    return list(data['tool']['mypy']['files'])
+
+
+def test_official_entrypoints_are_in_mypy_scope():
+    """正式入口必须逐个进入 mypy 检查范围，且不得把整个 tools/ 或 legacy 粗放纳入。"""
+    mypy_files = set(_mypy_files())
+    official = set(_official_paths())
+    legacy = set(_legacy_paths())
+    missing = sorted(official - mypy_files)
+    assert not missing, f'正式入口未纳入 mypy：{missing}'
+    assert 'tools' not in mypy_files, '禁止整目录纳入 tools/（会把 legacy 存量错误灌入门禁）'
+    leaked = sorted(mypy_files & legacy)
+    assert not leaked, f'legacy 脚本不得纳入 mypy：{leaked}'
 
 
 def test_untracked_script_does_not_fail_contract():

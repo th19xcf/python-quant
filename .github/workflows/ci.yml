@@ -46,9 +46,10 @@ jobs:
         # 修复时删 noqa 并同一下调基线（--write-baseline）。
         run: python tools/ruff_blind_except_check.py --check
       - name: Mypy ratchet (errors must not grow, new files zero)
-        # 存量 0 条错误（2026-12-06 清零）冻结在 config/mypy_baseline.json：总数不得增加，
-        # 基线外文件（含新增文件）必须零错误。清账计划见
-        # docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
+        # src 存量 0 条错误（2026-12-06 清零）；2026-12-07 起 26 个 tools 正式入口
+        # 纳入检查，实测 90 条（10 个入口脚本，l3_* 与平台差异为主）已冻结进
+        # config/mypy_baseline.json：总数不得增加，基线外文件（含新增文件）必须零错误。
+        # 清账计划见 docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
         run: python tools/mypy_ratchet.py --check
       - name: Raw write gate (dataset writes must not exceed baseline)
         # 数据集裸写处数只允许下降：超出 docs/裸写替换清单_2026-11-22.md 的

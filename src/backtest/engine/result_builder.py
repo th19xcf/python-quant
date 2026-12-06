@@ -126,6 +126,18 @@ class ResultBuilder:
         if result_meta:
             result.update(result_meta)
 
+        # 成本模型的日期回退必须可观测：转成既有 data_quality.warnings 结构
+        # （stage/severity/impact/error），无回退时不产出该键，既有结果逐位不变。
+        fallback_flag = ctx.cost_model.date_fallback_flag()
+        if fallback_flag is not None:
+            result['data_quality'] = {
+                'degraded': fallback_flag['severity'] == 'degraded',
+                'warnings': [fallback_flag],
+            }
+            if fallback_flag['severity'] == 'degraded':
+                logger.warning('成本模型日期回退已达强提示阈值：{}',
+                               fallback_flag['impact'])
+
         self._log_completion(ctx, total_return, risk_summary)
         return result
 

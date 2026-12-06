@@ -179,6 +179,32 @@ def test_cost_model_date_parsing_handles_third_party_timestamps():
         COST_DEFAULTS['stamp_tax_rate'])
 
 
+def test_cost_date_fallback_surfaces_in_result(monkeypatch):
+    """成本模型日期回退必须进入结果 data_quality，而不是只留在进程内计数。"""
+    original_init = PortfolioBacktestEngine.__init__
+
+    def seeded_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        for index in range(10):
+            self.cost_model._note_unparsed_date(
+                f'bad-date-{index}', '_stamp_tax_rate')
+
+    monkeypatch.setattr(PortfolioBacktestEngine, '__init__', seeded_init)
+    result = run_backtest(
+        data=_panel(days=6),
+        strategies={'600000.SH': _FixedSignalStrategy({0: 'buy'})},
+        oos_ratio=0, enable_default_risk=False,
+    )
+
+    warnings = result['data_quality']['warnings']
+    flag = next(w for w in warnings if w['stage'] == 'cost_date_fallback')
+    assert flag['severity'] == 'degraded'
+    assert '10/' in flag['impact']
+    assert 'bad-date-0' in flag['error']
+    assert result['data_quality']['degraded'] is True
+    assert result['fill_confidence'] == 'low'
+
+
 # ---------------------------------------------------------------------------
 # P0-2 参数优化信息泄漏
 # ---------------------------------------------------------------------------

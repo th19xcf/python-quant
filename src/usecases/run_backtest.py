@@ -901,6 +901,11 @@ def run_backtest(  # noqa: C901 - 用例入口的编排分支，拆分需单独�
 
     result = run_segment(data)
     result['risk_profile'] = risk_profile
+    # 引擎层（成本模型日期回退）已写入 data_quality.warnings 的条目必须保留，
+    # 不能被用例层重建的 data_quality 覆盖掉；合并后统一重算 degraded。
+    engine_warnings = list((result.get('data_quality') or {}).get('warnings') or [])
+    if engine_warnings:
+        data_warnings = engine_warnings + data_warnings
     degraded = any(w.get('severity') == 'degraded' for w in data_warnings)
     result['data_quality'] = {
         'degraded': degraded,

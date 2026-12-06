@@ -15,6 +15,7 @@ import pytest
 
 from src.backtest.costs.cost_model import (
     COST_DEFAULTS,
+    DATE_FALLBACK_DEGRADED_RATIO,
     ETF_SLIPPAGE_TIERS,
     STOCK_SLIPPAGE_TIERS_YI,
     TRANSFER_FEE_RATE_SH_LEGACY,
@@ -146,6 +147,45 @@ class TestDateParseFallback:
         model._stamp_tax_rate(None, 'sell', '600000.SH')
         model._transfer_fee_rate(None, '600000.SH')
         assert model.date_fallback_count == 0
+
+
+class TestDateFallbackFlag:
+    """日期回退必须进入既有 risk flag 结构（data_quality.warnings 条目）。"""
+
+    def test_no_fallback_produces_no_flag(self, model):
+        model._stamp_tax_rate(date(2010, 6, 1), 'sell', '600000.SH')
+        model._transfer_fee_rate(date(2010, 6, 1), '600000.SH')
+        assert model.date_fallback_summary() is None
+        assert model.date_fallback_flag() is None
+
+    def test_summary_and_flag_match_count(self, model):
+        model._stamp_tax_rate('not-a-date', 'sell', '600000.SH')
+        model._transfer_fee_rate('also-bad', '600000.SH')
+        summary = model.date_fallback_summary()
+        assert summary is not None
+        assert summary['count'] == model.date_fallback_count == 2
+        assert summary['dated_lookups'] == 2
+        assert summary['ratio'] == pytest.approx(1.0)
+        assert len(summary['samples']) == 2
+
+        flag = model.date_fallback_flag()
+        assert flag is not None
+        assert flag['stage'] == 'cost_date_fallback'
+        assert flag['severity'] == 'degraded'
+        assert '2/2' in flag['impact']
+        assert 'not-a-date' in flag['error']
+
+    def test_severity_boundary_uses_documented_threshold(self, model):
+        # 1/21 ≈ 4.8% < 5% → warning；2/22 ≈ 9.1% ≥ 5% → degraded
+        model._stamp_tax_rate('bad', 'sell', '600000.SH')
+        for _ in range(20):
+            model._stamp_tax_rate(date(2010, 6, 1), 'sell', '600000.SH')
+        assert model.date_fallback_flag()['severity'] == 'warning'
+
+        model._stamp_tax_rate('bad-2', 'sell', '600000.SH')
+        summary = model.date_fallback_summary()
+        assert summary['ratio'] >= DATE_FALLBACK_DEGRADED_RATIO
+        assert model.date_fallback_flag()['severity'] == 'degraded'
 
 
 class TestSlippageTiers:

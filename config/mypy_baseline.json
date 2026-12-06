@@ -1,12 +1,25 @@
 {
-  "measured_at": "2026-12-06",
+  "measured_at": "2026-12-07",
   "measured_by": "python tools/mypy_ratchet.py --write-baseline",
-  "commit": "7cc4a41",
+  "commit": "2304698",
   "command": "python -m mypy --output=json（目录取 pyproject [tool.mypy] files）",
   "mypy_version": "mypy 2.4.1 (compiled: yes)",
   "python_version": "mypy config 3.12；本地实测解释器 3.14.10",
-  "total_errors": 0,
-  "file_count": 0,
-  "by_module": {},
-  "by_file": {}
+  "total_errors": 90,
+  "file_count": 10,
+  "by_module": {
+    "tools": 90
+  },
+  "by_file": {
+    "tools/daily_update.py": 21,
+    "tools/dataset_health_check.py": 2,
+    "tools/dispatch_cost_report.py": 2,
+    "tools/l3_crosscheck.py": 21,
+    "tools/l3_ledger.py": 5,
+    "tools/l3_pipeline.py": 2,
+    "tools/l3_scale_bench.py": 1,
+    "tools/l3_vs_backtest_equivalence.py": 27,
+    "tools/task_ledger.py": 5,
+    "tools/token_cost_report.py": 4
+  }
 }

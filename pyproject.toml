@@ -297,7 +297,41 @@ ignore_missing_imports = true
 # 不把尚未收口的依赖模块错误一并暴露（避免门禁被无关存量错误淹没）
 # 2026-12-06：用例层已从 src/core/usecases 迁至 src/usecases，新增 src/advice 目录，
 # 两者一并纳入检查；如漏列，新目录会从 mypy 棘轮中静默逃逸。
-files = ["src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha", "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant", "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/main.py"]
+files = [
+    "src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha",
+    "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant",
+    "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/main.py",
+    # tools 正式入口（config/tools_entrypoints.json 的 official_entrypoints）。
+    # 精确到清单而非整个 tools/：195 个 legacy 脚本只保证 compileall 可编译，
+    # 不纳入类型门禁，边界见 docs/tools正式入口与legacy清单_2026-12-05.md。
+    # 新增正式入口必须同步此清单，tests/test_tools_entrypoints.py 会校验一致性。
+    "tools/maintenance_entry.py",
+    "tools/daily_update.py",
+    "tools/dataset_health_check.py",
+    "tools/task_ledger.py",
+    "tools/todo_ledger.py",
+    "tools/todo_scan.py",
+    "tools/repair_quote_anomalies.py",
+    "tools/dispatch_cost_report.py",
+    "tools/token_cost_report.py",
+    "tools/token_log_append.py",
+    "tools/daily_advice.py",
+    "tools/install_git_hooks.py",
+    "tools/mypy_ratchet.py",
+    "tools/ruff_blind_except_check.py",
+    "tools/l3_frozen_sample.py",
+    "tools/l3_windows.py",
+    "tools/l3_crosscheck.py",
+    "tools/l3_verdict_writer.py",
+    "tools/l3_orchestrator.py",
+    "tools/l3_diagnostics_chain.py",
+    "tools/l3_ledger.py",
+    "tools/l3_pipeline.py",
+    "tools/l3_scale_bench.py",
+    "tools/l3_vs_backtest_equivalence.py",
+    "tools/exchange_holiday_probe.py",
+    "tools/backup_consistency_check.py",
+]
 follow_imports = "silent"
 
 # 分目录加严：核心链路（回测 / 风控 / API）、数据服务层与公共工具层强制函数注解。

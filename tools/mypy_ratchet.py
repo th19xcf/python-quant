@@ -27,6 +27,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +123,7 @@ def _load_baseline(path: Path) -> dict[str, Any]:
 
 def _write_baseline(path: Path, snapshot: dict[str, Any]) -> None:
     payload = {
-        'measured_at': '2026-12-06',
+        'measured_at': date.today().isoformat(),
         'measured_by': 'python tools/mypy_ratchet.py --write-baseline',
         'commit': _git_head(),
         'command': 'python -m mypy --output=json（目录取 pyproject [tool.mypy] files）',
