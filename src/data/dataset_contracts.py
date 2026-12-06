@@ -373,6 +373,10 @@ class DatasetContract:
     open_ended_sentinel: str | None = None
     #: 是否可用作回测输入（PIT 语义）；None 表示未声明
     pit_usable: bool | None = None
+    #: 新鲜度判定基准：``max_date``（默认，取日期列最大值）或
+    #: ``manifest_generated_at``（取目录级 manifest 的生成时间）。后者用于只登记
+    #: 例外、日期最大值不随普通交易日前进的表（如 session_ledger）。
+    freshness_source: str = 'max_date'
 
 
 def _quote_contract(kind: str, label: str) -> DatasetContract:
@@ -906,7 +910,12 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         max_lag_days=LAG_TIERS['monthly'],
         update_frequency='monthly',
         strict=True,
-        note='特殊交易日裁定台账（74 行例外，非全量日历），仅有新例外时追加，故按 35 天档',
+        manifest='meta/trading_calendar/manifest.json',
+        # 普通交易日不入表，max_date 只在出现新例外时前进；以月频重写 manifest
+        # 的生成时间为新鲜度基准，避免「无新例外」被误判为停更。
+        freshness_source='manifest_generated_at',
+        note='特殊交易日裁定台账（74 行例外，非全量日历），仅有新例外时追加；'
+             '新鲜度按 manifest.generated_at 判月度重建',
     ),
     DatasetContract(
         key='trading_calendar',

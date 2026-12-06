@@ -116,7 +116,9 @@ def fetch_weights(pro: Any, code: str, start_year: int, end_year: int) -> pl.Dat
     frames: List[pl.DataFrame] = []
     for year in range(start_year, end_year + 1):
         path = _weight_cache(code, year)
-        if path.is_file():
+        # 当年缓存必须重取：源端按月增量发布，年初缓存不含后续月份快照。
+        # 历史年份保持缓存，避免每次全量重抓。
+        if path.is_file() and year != end_year:
             frame = pl.read_parquet(path)
         else:
             raw = _retry(pro.index_weight, index_code=code,
@@ -124,15 +126,20 @@ def fetch_weights(pro: Any, code: str, start_year: int, end_year: int) -> pl.Dat
             time.sleep(BATCH_SLEEP)
             if raw is None or raw.shape[0] == 0:
                 logger.warning('index_weight 空返回：{} {}', code, year)
-                continue
-            frame = (pl.from_pandas(raw)
-                     .with_columns(pl.col('trade_date').str.strptime(pl.Date, '%Y%m%d'))
-                     .select(['index_code', 'con_code',
-                              pl.col('trade_date').alias('trade_date'),
-                              pl.col('weight').cast(pl.Float64)]))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # TODO(write_dataset): 指数估值未登记契约
-            write_parquet_atomic(frame, path)
+                if path.is_file():
+                    logger.warning('沿用缓存：{} {}', code, year)
+                    frame = pl.read_parquet(path)
+                else:
+                    continue
+            else:
+                frame = (pl.from_pandas(raw)
+                         .with_columns(pl.col('trade_date').str.strptime(pl.Date, '%Y%m%d'))
+                         .select(['index_code', 'con_code',
+                                  pl.col('trade_date').alias('trade_date'),
+                                  pl.col('weight').cast(pl.Float64)]))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # TODO(write_dataset): 指数估值未登记契约
+                write_parquet_atomic(frame, path)
         frames.append(frame)
     if not frames:
         return pl.DataFrame(schema={'index_code': pl.Utf8, 'con_code': pl.Utf8,

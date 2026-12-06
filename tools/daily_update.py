@@ -1501,13 +1501,65 @@ def _run_index_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, s
         return True, '已跳过（--skip-index-valuation）'
     if not args.allow_remote:
         return True, '未允许联网，跳过（只告警）'
-    if not _is_month_end_signal(plan.root, plan.latest):
-        return True, f'{plan.latest} 非月末，跳过'
+    due, why = _index_valuation_due(plan.root, plan.latest)
+    if not due:
+        return True, why
     plan.expected.update(AUX_INDEX_VALUATION_OUTPUTS)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'collect_index_valuation.py'),
          '--apply'], '指数月末估值', timeout=600)
-    return code == 0, f'{plan.latest} 月末快照 | rc={code}'
+    return code == 0, f'{why} | rc={code}'
+
+
+#: 月末快照补采宽限：源端月末当日可能尚未发布，上一月末后第 N 个自然日起仍未
+#: 入库即每天重试，直到补齐；不把「一次月末没取到」拖成整月停更。
+INDEX_VALUATION_CATCHUP_GRACE_DAYS = 3
+
+
+def _last_trading_day_of_month(root: Path, year: int, month: int) -> date | None:
+    import calendar as _calendar  # noqa: PLC0415
+    from src.data.trading_calendar import is_trading_day  # noqa: PLC0415
+
+    day = date(year, month, _calendar.monthrange(year, month)[1])
+    while day.month == month:
+        if is_trading_day(day, root):
+            return day
+        day -= timedelta(days=1)
+    return None
+
+
+def _index_valuation_table_max(root: Path) -> date | None:
+    path = root / 'meta' / 'index_valuation' / 'index_valuation.parquet'
+    if not path.is_file():
+        return None
+    try:
+        value = pl.scan_parquet(str(path)).select(
+            pl.col('trade_date').max()).collect().item()
+    # 兜底理由：读取失败按「表缺失」处理并触发补采重试，不能中断日更链
+    except (OSError, ValueError, TypeError, pl.exceptions.PolarsError):
+        return None
+    return value if isinstance(value, date) else None
+
+
+def _index_valuation_due(root: Path, latest: date) -> tuple[bool, str]:
+    """月末快照是否应采集：月末当天，或上一月末快照在宽限期后仍缺失（补采重试）。"""
+    if _is_month_end_signal(root, latest):
+        return True, f'{latest} 月末快照'
+    if latest.month == 1:
+        prev_year, prev_month = latest.year - 1, 12
+    else:
+        prev_year, prev_month = latest.year, latest.month - 1
+    expected = _last_trading_day_of_month(root, prev_year, prev_month)
+    if expected is None:
+        return False, f'{latest} 非月末，无法定位上一月末交易日'
+    if latest < expected + timedelta(days=INDEX_VALUATION_CATCHUP_GRACE_DAYS):
+        return False, f'{latest} 非月末，补采窗口未到（上一月末 {expected}）'
+    last = _index_valuation_table_max(root)
+    if last is None:
+        return True, '上一月末快照缺失（表不存在），补采重试'
+    if last < expected:
+        return True, f'上一月末快照缺失（表末日 {last} < 应有 {expected}），补采重试'
+    return False, f'{latest} 上一月末快照已就绪（{last}），跳过'
 
 
 def _step_factor_panel(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:

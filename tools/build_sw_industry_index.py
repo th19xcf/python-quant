@@ -369,6 +369,19 @@ def update_index_basic(frames: dict[str, pl.DataFrame], stage: Path) -> dict:
             'added': len(ROSTER), 'ts_codes': sorted(codes)[:3]}
 
 
+def _sync_quotes_manifest(store_root: Path) -> None:
+    """申万指数写入 quotes/index/sh 分片后回写目录级总账，避免 manifest 滞后。"""
+    from src.data.local_store.build import refresh_quotes_manifest  # noqa: PLC0415
+
+    try:
+        result = refresh_quotes_manifest(store_root)
+        if result.get('changed'):
+            print(f"quotes/manifest.json 已回写：rows={result.get('rows')}")
+    # 兜底理由：总账回写失败不能反噬已完成的行情落盘；次日体检会继续暴露
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        print(f'警告：quotes/manifest.json 回写失败（{type(exc).__name__}: {exc}）')
+
+
 def main(argv=None) -> int:
     global STORE, QUOTES_INDEX, META
     ap = argparse.ArgumentParser(description=__doc__)
@@ -475,6 +488,7 @@ def main(argv=None) -> int:
         local_last = max(local_last or final['date'][-1], final['date'][-1])
     if any(added_rows.values()):
         store.flush_meta()
+        _sync_quotes_manifest(STORE)
     if not args.re_pull:
         ib = update_index_basic(frames, stage)
         print(f"index_basic {ib['rows_before']}->{ib['rows_after']}")

@@ -76,6 +76,16 @@ def _as_date(value: Any) -> date | None:
         return None
 
 
+def _manifest_stamp(payload: dict[str, Any] | None) -> tuple[date | None, str | None]:
+    """取目录 manifest 的生成时间（generated_at 优先，其次 built_at）。"""
+    for key in ('generated_at', 'built_at'):
+        if isinstance(payload, dict):
+            parsed = _as_date(payload.get(key))
+            if parsed is not None:
+                return parsed, key
+    return None, None
+
+
 def _manifest_rows(payload: dict[str, Any], contract: DatasetContract) -> int | None:
     """从目录级 manifest 取本数据集的登记行数（取不到返回 None）。"""
     if contract.key.startswith('quotes_'):
@@ -131,6 +141,53 @@ def _record_null_rates(contract: DatasetContract, stats: dict[str, Any], rows: i
     return findings
 
 
+def _load_manifest(contract: DatasetContract, root: Path,
+                   findings: list[dict[str, str]]) -> tuple[dict[str, Any] | None, str]:
+    """读目录级 manifest，返回 (payload, absent|invalid|ok)。"""
+    if not contract.manifest:
+        return None, 'absent'
+    manifest_path = root / contract.manifest
+    if not manifest_path.is_file():
+        return None, 'absent'
+    try:
+        return json.loads(manifest_path.read_text(encoding='utf-8')), 'ok'
+    # 兜底理由：manifest 损坏必须显式告警，不能被当成「未登记」静默跳过
+    except (OSError, ValueError) as exc:
+        findings.append({
+            'level': WARN, 'kind': 'manifest_invalid',
+            'detail': f'{contract.manifest} 无法解析：{exc}'})
+        return None, 'invalid'
+
+
+def _check_freshness(contract: DatasetContract, payload: dict[str, Any] | None,
+                     max_date: date | None, today: date, result: dict[str, Any],
+                     findings: list[dict[str, str]]) -> None:
+    """按契约声明的基准判定新鲜度：日期列最大值或 manifest 生成时间。"""
+    freshness_date = max_date
+    freshness_basis = 'max_date'
+    if contract.freshness_source == 'manifest_generated_at':
+        stamp, field = _manifest_stamp(payload)
+        if stamp is None:
+            findings.append({
+                'level': WARN, 'kind': 'freshness_unknown',
+                'detail': f'新鲜度按 {contract.manifest} 生成时间判定，'
+                          '但取不到 generated_at/built_at'})
+            freshness_date = None
+        else:
+            freshness_date = stamp
+            freshness_basis = f'manifest.{field}'
+    result['freshness_date'] = freshness_date.isoformat() if freshness_date else None
+    result['freshness_basis'] = freshness_basis
+    if freshness_date is not None and contract.max_lag_days is not None:
+        lag = (today - freshness_date).days
+        result['lag_days'] = lag
+        if lag > contract.max_lag_days:
+            findings.append({
+                'level': ERROR, 'kind': 'stale',
+                'detail': f'{freshness_basis}={freshness_date} 滞后 {lag} 自然日'
+                          f'（阈值 {contract.max_lag_days}）'})
+
+
 def check_dataset(contract: DatasetContract, root: Path, today: date,
                   ledger: dict[str, Any]) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
@@ -182,14 +239,8 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
     if rows:
         findings.extend(_record_null_rates(contract, stats, rows, result))
 
-    if max_date is not None and contract.max_lag_days is not None:
-        lag = (today - max_date).days
-        result['lag_days'] = lag
-        if lag > contract.max_lag_days:
-            findings.append({
-                'level': ERROR, 'kind': 'stale',
-                'detail': f'max_date={max_date} 滞后 {lag} 自然日'
-                          f'（阈值 {contract.max_lag_days}）'})
+    payload, manifest_state = _load_manifest(contract, root, findings)
+    _check_freshness(contract, payload, max_date, today, result, findings)
 
     entry = (ledger.get('datasets') or {}).get(contract.key) or {}
     last_write = entry.get('last_write') or {}
@@ -204,24 +255,15 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
             'detail': f'ledger max_date={last_write["max_date"]} < 磁盘 {result["max_date"]}'})
 
     if contract.manifest:
-        manifest_path = root / contract.manifest
-        if manifest_path.is_file():
-            try:
-                payload = json.loads(manifest_path.read_text(encoding='utf-8'))
-            # 兜底理由：manifest 损坏必须显式告警，不能被当成「未登记」静默跳过
-            except (OSError, ValueError) as exc:
-                payload = None
-                findings.append({
-                    'level': WARN, 'kind': 'manifest_invalid',
-                    'detail': f'{contract.manifest} 无法解析：{exc}'})
-            declared = _manifest_rows(payload, contract) if payload is not None else None
+        if manifest_state == 'ok' and payload is not None:
+            declared = _manifest_rows(payload, contract)
             result['manifest_rows'] = declared
             if declared is not None and rows and declared != rows:
                 findings.append({
                     'level': WARN, 'kind': 'manifest_lag',
                     'detail': f'{contract.manifest} 登记 {declared:,} 行，磁盘实测 {rows:,} 行'
                               f'（差 {rows - declared:+,}）'})
-        else:
+        elif manifest_state == 'absent':
             findings.append({'level': WARN, 'kind': 'manifest_missing',
                              'detail': f'缺少目录级 manifest：{contract.manifest}'})
 
