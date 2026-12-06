@@ -1,0 +1,4 @@
+ts_code,name,dividend_year,report_date,ex_date,cash_div,share_div,progress,status,missing_type,evidence
+603435.SH,嘉德利,2026,2026-09-30,MISSING,0.13,0.0,董事会决议通过,ex_date_missing_unusable_for_factor,ex_date_missing_unusable_for_factor,meta/registry/stock_dividend_exdate_unresolved_20261130.csv
+688835.SH,高凯技术,2026,2026-09-30,MISSING,0.4,0.0,董事会决议通过,ex_date_missing_unusable_for_factor,ex_date_missing_unusable_for_factor,meta/registry/stock_dividend_exdate_unresolved_20261130.csv
+920138.BJ,杰理科技,2026,2026-09-30,MISSING,0.35000000000000003,0.0,董事会决议通过,ex_date_missing_unusable_for_factor,ex_date_missing_unusable_for_factor,meta/registry/stock_dividend_exdate_unresolved_20261130.csv
