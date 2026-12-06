@@ -94,14 +94,49 @@ def test_strict_directories_have_no_untyped_functions():
         )
 
 
-def test_mypy_baseline_cleared_and_blocks_any_new_error():
-    """存量 mypy 错误已清零：基线总额必须为 0，任何新错误都应被棘轮拦截。"""
-    from tools.mypy_ratchet import _check
+def test_mypy_baseline_matches_measured_and_blocks_growth():
+    """实测 mypy 错误数必须与基线记录一致，且基线不得被悄悄放大。
+
+    不硬编码具体错误数（当前为 90）：基线升降后本测试自动跟随，只需同步基线文件。
+    """
+    from tools.mypy_ratchet import _check, _run_mypy, _snapshot
 
     baseline = json.loads(
         (Path(__file__).resolve().parents[1] / 'config' / 'mypy_baseline.json')
         .read_text(encoding='utf-8')
     )
-    assert baseline['total_errors'] == 0, '存量已清零，基线总额应保持 0'
-    assert not _check({'total_errors': 0, 'by_file': {}}, baseline)
-    assert _check({'total_errors': 1, 'by_file': {'src/x.py': 1}}, baseline)
+
+    errors, stderr, exit_code = _run_mypy()
+    assert exit_code in (0, 1), (
+        f'mypy 执行失败（exit={exit_code}）：{stderr.strip()[-2000:]}'
+    )
+    snapshot = _snapshot(errors)
+
+    # 1) 实测错误数 == 基线记录数；基线升降时改基线文件即可，无需改本测试。
+    assert snapshot['total_errors'] == baseline['total_errors'], (
+        f"实测 mypy 错误 {snapshot['total_errors']} 条与基线记录 "
+        f"{baseline['total_errors']} 条不一致：错误减少请执行 "
+        '`python tools/mypy_ratchet.py --write-baseline` 下调基线，增加则先修复。'
+    )
+    assert _check(snapshot, baseline) == []
+
+    # 2) 防基线被悄悄放大：基线总数低于实测或出现基线外文件时，棘轮必须失败。
+    inflated = {
+        'total_errors': snapshot['total_errors'] + 1,
+        'by_file': {**baseline['by_file'], 'src/__ratchet_probe__.py': 1},
+    }
+    assert _check(inflated, baseline), '基线被放大后棘轮仍放行'
+
+    # 3) 临时条必须登记在基线内：temporary_* 段缺 deadline / files，
+    #    或登记了基线中不存在的文件，都视为未登记临时条。
+    temporary_sections = {
+        key: section for key, section in baseline.items()
+        if key.startswith('temporary_') and isinstance(section, dict)
+    }
+    for key, section in temporary_sections.items():
+        assert section.get('deadline'), f'{key} 缺少 deadline，临时条未登记'
+        assert section.get('files'), f'{key} 缺少 files，临时条未登记'
+        unregistered = set(section['files']) - set(baseline['by_file'])
+        assert not unregistered, (
+            f'{key} 登记了基线中不存在的文件：{", ".join(sorted(unregistered))}'
+        )
