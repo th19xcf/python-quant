@@ -1829,24 +1829,28 @@ def _check_fund_limit_universe(root: Path) -> tuple[bool, str]:
         return False, f'fund_limit 校验异常（{type(exc).__name__}）'
     if not result['drift']:
         return True, 'fund_limit=一致'
-    drift = {key: len(result[key]) for key in (
+    drift: dict[str, object] = {key: len(result[key]) for key in (
         'missing_chinext', 'stale_chinext', 'missing_kechuang',
         'stale_kechuang', 'missing_excluded', 'stale_excluded') if result[key]}
+    if not result.get('source_sha256_match', True):
+        drift['source_sha256'] = 'mismatch'
+    if not result.get('rule_signature_match', True):
+        drift['rule_signature'] = 'mismatch'
     return False, (f'fund_limit 漂移 {drift}（重跑 '
                    'python -m src.core.fund_limit_universe --apply）')
 
 
 def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """fund_basic / index_basic 名录每日检查（有变更才落盘）+ 基金幅度索引校验。"""
+    """fund_basic / index_basic 名录每日检查（有变更才落盘）+ 基金幅度索引校验。
+
+    顺序固定为先刷新名录、再做派生索引漂移校验：否则当日新增或改名 ETF 造成
+    的漂移要等下一轮才报，期间仍按旧 10%/20% 口径运行。
+    """
     if args.skip_basic_refresh:
         return True, '已跳过（--skip-basic-refresh）'
     problems: list[str] = []
     done: list[str] = []
-    index_ok, index_detail = _check_fund_limit_universe(plan.root)
-    (done if index_ok else problems).append(index_detail)
     due = _basic_due(plan.root, args.basic_refresh_days)
-    if not due:
-        return not problems, ' | '.join(done + problems + ['未到检查周期'])
     for key, rels in due.items():
         flag = '--update-fund' if key == 'fund' else '--update-index'
         code = _run_module([sys.executable, '-m', 'src.main', flag],
@@ -1859,6 +1863,10 @@ def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
             problems.append(f'{key} rc={code}（检查日期未推进）')
         else:
             done.append(f'{key}={"有变更" if changed else "无变更"}')
+    index_ok, index_detail = _check_fund_limit_universe(plan.root)
+    (done if index_ok else problems).append(index_detail)
+    if not due:
+        done.append('未到检查周期')
     return not problems, ' | '.join(done + problems) or '无到期名录'
 
 

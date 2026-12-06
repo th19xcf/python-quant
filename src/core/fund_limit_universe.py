@@ -200,7 +200,10 @@ def scan(root: Path | str | None = None) -> dict[str, Any]:
     """
     import pandas as pd  # noqa: PLC0415 - 仅本工具路径需要读 parquet
 
-    from src.core.market_rules import ExecutionRules  # noqa: PLC0415 - 打破循环导入
+    from src.core.market_rules import (  # noqa: PLC0415 - 打破循环导入
+        FUND_LIMIT_NAME_RULE_SIGNATURE,
+        ExecutionRules,
+    )
 
     base = _DEFAULT_ROOT if root is None else Path(root)
     path = base / SOURCE_PATH
@@ -232,13 +235,17 @@ def scan(root: Path | str | None = None) -> dict[str, Any]:
         'source_path': SOURCE_PATH,
         'source_sha256': _sha256(path),
         'source_rows': int(len(frame)),
+        'rule_signature': FUND_LIMIT_NAME_RULE_SIGNATURE,
     }
 
 
 def check_fund_universe(root: Path | str | None = None) -> dict[str, Any]:
     """比对派生索引与 ``fund_basic`` 的当前名称规则结果，返回漂移清单。
 
-    ``drift=False`` 表示索引与数据一致；漂移只报告，不自动改文件。
+    ``drift=False`` 表示索引与数据一致；漂移只报告，不自动改文件。除代码集
+    差异外，还比较来源文件 SHA256 与名称规则签名：``fund_basic`` 内容变化但
+    20% 代码集不变（如同类 ETF 改名）时，来源元数据同样判为过期，避免静默
+    沿用旧口径。
     """
     current = scan(root)
     missing_chinext = sorted(current['chinext'] - CHINEXT_CODES)
@@ -247,8 +254,11 @@ def check_fund_universe(root: Path | str | None = None) -> dict[str, Any]:
     stale_kechuang = sorted(KECHUANG_CODES - current['kechuang'])
     missing_excluded = sorted(set(current['excluded']) - set(EXCLUDED_CODES))
     stale_excluded = sorted(set(EXCLUDED_CODES) - set(current['excluded']))
+    source_sha256_match = current['source_sha256'] == SOURCE_SHA256
+    rule_signature_match = current['rule_signature'] == RULE_SIGNATURE
     drift = any((missing_chinext, stale_chinext, missing_kechuang,
-                 stale_kechuang, missing_excluded, stale_excluded))
+                 stale_kechuang, missing_excluded, stale_excluded,
+                 not source_sha256_match, not rule_signature_match))
     return {
         'drift': drift,
         'missing_chinext': missing_chinext,
@@ -257,7 +267,12 @@ def check_fund_universe(root: Path | str | None = None) -> dict[str, Any]:
         'stale_kechuang': stale_kechuang,
         'missing_excluded': missing_excluded,
         'stale_excluded': stale_excluded,
+        'source_sha256_match': source_sha256_match,
+        'rule_signature_match': rule_signature_match,
         'source_sha256': current['source_sha256'],
+        'rule_signature': current['rule_signature'],
+        'expected_source_sha256': SOURCE_SHA256,
+        'expected_rule_signature': RULE_SIGNATURE,
     }
 
 
@@ -276,7 +291,7 @@ def _render_block(payload: dict[str, Any]) -> str:
         f"SOURCE_PATH = '{payload['source_path']}'",
         f"SOURCE_SHA256 = '{payload['source_sha256']}'",
         f"SOURCE_ROWS = {payload['source_rows']}",
-        "RULE_SIGNATURE = 'fund-limit-name-rule-v1'",
+        f"RULE_SIGNATURE = '{payload['rule_signature']}'",
         f"GENERATED_AT = '{payload['generated_at']}'",
         '',
         '#: 创业板指数型 ETF：2020-08-24 起 20%，此前 10%',
@@ -330,6 +345,12 @@ def main(argv: list[str] | None = None) -> int:
                     'stale_kechuang', 'missing_excluded', 'stale_excluded'):
             if result[key]:
                 print(f'{key}: {",".join(result[key])}')
+        if not result['source_sha256_match']:
+            print(f"source_sha256: 期望 {result['expected_source_sha256']}，"
+                  f"实际 {result['source_sha256']}")
+        if not result['rule_signature_match']:
+            print(f"rule_signature: 期望 {result['expected_rule_signature']}，"
+                  f"实际 {result['rule_signature']}")
         print('基金幅度索引漂移，请运行 --apply 并提交')
         return 1
     print('基金幅度索引与 fund_basic 一致')

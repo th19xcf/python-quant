@@ -1275,3 +1275,45 @@ def test_basic_step_reports_fund_limit_drift(monkeypatch):
     assert ok is False
     assert 'fund_limit 漂移' in detail and '--apply' in detail
 
+
+def test_basic_step_refreshes_before_universe_check(monkeypatch):
+    """必须先刷新 fund/index 名录，再校验派生索引：当日新增 ETF 当轮即可报漂移。"""
+    import src.core.fund_limit_universe as universe
+
+    events: list[str] = []
+    refreshed = {'done': False}
+
+    def fake_run(cmd, label, timeout=900):
+        events.append(label)
+        refreshed['done'] = True
+        return 0
+
+    def fake_check(root=None):
+        assert refreshed['done'], '派生索引校验必须晚于名录刷新'
+        return {
+            'drift': True,
+            'missing_chinext': ['159999.SZ'],
+            'stale_chinext': [],
+            'missing_kechuang': [],
+            'stale_kechuang': [],
+            'missing_excluded': [],
+            'stale_excluded': [],
+            'source_sha256_match': True,
+            'rule_signature_match': True,
+        }
+
+    monkeypatch.setattr(du, '_basic_due', lambda *_args, **_kwargs: {
+        'fund': ('meta/fund_basic.parquet', 'meta/fund_basic.manifest.json'),
+        'index': ('meta/index_basic.parquet', 'meta/index_basic.manifest.json'),
+    })
+    monkeypatch.setattr(du, '_run_module', fake_run)
+    monkeypatch.setattr(du, '_basic_check_record', lambda *_args, **_kwargs: {
+        'last_checked_at': date.today().isoformat(), 'changed': True})
+    monkeypatch.setattr(universe, 'check_fund_universe', fake_check)
+    plan = types.SimpleNamespace(root=Path('data'))
+    args = types.SimpleNamespace(skip_basic_refresh=False, basic_refresh_days=1)
+    ok, detail = du._step_basic(plan, args)
+    assert ok is False
+    assert events == ['fund_basic 名录检查', 'index_basic 名录检查']
+    assert 'fund_limit 漂移' in detail
+

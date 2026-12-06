@@ -171,6 +171,65 @@ def test_fund_limit_universe_matches_fund_basic():
     }
 
 
+def _stable_universe_payload(**overrides):
+    """以生成文件的常量构造「代码集完全一致」的 scan 结果。"""
+    import src.core.fund_limit_universe as universe
+
+    payload = {
+        'chinext': universe.CHINEXT_CODES,
+        'kechuang': universe.KECHUANG_CODES,
+        'excluded': dict(universe.EXCLUDED_CODES),
+        'source_path': universe.SOURCE_PATH,
+        'source_sha256': universe.SOURCE_SHA256,
+        'source_rows': universe.SOURCE_ROWS,
+        'rule_signature': universe.RULE_SIGNATURE,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_fund_limit_universe_detects_source_sha_drift(monkeypatch):
+    """代码集不变但来源 SHA 变化，也必须判漂移（来源元数据不能静默过期）。"""
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload(
+        source_sha256='0' * 64))
+    result = universe.check_fund_universe()
+    assert result['drift'] is True
+    assert result['source_sha256_match'] is False
+    assert result['rule_signature_match'] is True
+    assert not any(result[key] for key in (
+        'missing_chinext', 'stale_chinext', 'missing_kechuang',
+        'stale_kechuang', 'missing_excluded', 'stale_excluded'))
+
+
+def test_fund_limit_universe_detects_rule_signature_drift(monkeypatch):
+    """名称规则签名变化时，即使代码集与来源都不变也必须判漂移。"""
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload(
+        rule_signature='fund-limit-name-rule-v2'))
+    result = universe.check_fund_universe()
+    assert result['drift'] is True
+    assert result['rule_signature_match'] is False
+    assert result['source_sha256_match'] is True
+
+
+def test_fund_limit_universe_reports_source_change_with_stable_codes(monkeypatch):
+    """名单不变、仅来源变化时也能报出漂移（不被代码集比较掩盖）。"""
+    import src.core.fund_limit_universe as universe
+
+    changed = _stable_universe_payload(
+        source_sha256='1' * 64,
+        rule_signature='fund-limit-name-rule-v2')
+    monkeypatch.setattr(universe, 'scan', lambda root=None: changed)
+    result = universe.check_fund_universe()
+    assert result['drift'] is True
+    assert 'source_sha256' in result
+    assert result['expected_source_sha256'] == universe.SOURCE_SHA256
+    assert result['expected_rule_signature'] == universe.RULE_SIGNATURE
+
+
 def test_risk_table_is_derived_from_same_source():
     limits = PriceLimitTradable.DEFAULT_LIMITS
     probes = {

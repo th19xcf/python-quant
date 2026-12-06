@@ -62,13 +62,22 @@ class LimitRule:
     effective_from: date | None = None
 
 
+#: 场内基金名称规则签名：``classify_fund_limit`` 的匹配关键词或判定顺序变化时
+#: 必须同步提升该版本号。``fund_limit_universe`` 的派生数据块会写入本签名，
+#: 漂移检查据此判定「生成索引时的规则」与「当前代码规则」是否一致，避免只凭
+#: 代码集比较而漏掉同类 ETF 改名但代码集未变的场景。
+FUND_LIMIT_NAME_RULE_SIGNATURE = 'fund-limit-name-rule-v1'
+
+
 @dataclass(frozen=True)
 class FundLimitRule:
-    """一条场内基金幅度规则：代码段 / 派生索引 / 名称关键词 → 幅度 + 风控板块标签。
+    """一条场内基金幅度规则：代码段 / 派生索引 → 幅度 + 风控板块标签。
 
     ``basis`` 记录制度依据，供差异清单与测试核对；最后一条规则不带任何匹配
     条件，作为未列名基金的显式兜底。``effective_from`` 非空表示该幅度自该日
-    起生效（此前按基金常规 10%）。
+    起生效（此前按基金常规 10%）。名称关键词统一由 ``classify_fund_limit``
+    消费并固化为派生索引，本规则表不再保留声明式 ``name_keywords`` 字段，
+    避免出现「写了规则但判定不读」的静默失效。
     """
 
     board: str
@@ -76,7 +85,6 @@ class FundLimitRule:
     basis: str = ''
     prefixes: tuple[str, ...] = ()
     codes: frozenset[str] = frozenset()
-    name_keywords: tuple[str, ...] = ()
     effective_from: date | None = None
 
 
@@ -157,12 +165,11 @@ class ExecutionRules:
             basis='科创板基金号段：上交所《交易规则》科创板相关基金 20%'),
         FundLimitRule(
             '创业板', CHINEXT_LIMIT_PCT, codes=CHINEXT_CODES,
-            name_keywords=('创业板',), effective_from=CHINEXT_REG_DATE,
+            effective_from=CHINEXT_REG_DATE,
             basis=('深交所《创业板交易特别规定》2.9：跟踪指数成份股仅为创业板'
                   '或其他 20% 股票的 ETF；2020-08-24 起由 10% 调为 20%')),
         FundLimitRule(
             '创业板', CHINEXT_LIMIT_PCT, codes=KECHUANG_CODES,
-            name_keywords=('双创', '科创创业'),
             basis=('双创/科创创业指数 ETF：成份股为科创板 + 创业板（均 20%），'
                   '深交所同类基金上市即 20%')),
         FundLimitRule(
