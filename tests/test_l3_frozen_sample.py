@@ -160,6 +160,38 @@ def test_frozen_evidence_maps_into_contract_keys():
     assert contract.EVIDENCE_FIELDS['data_end'].kind == 'date'
 
 
+def test_qfq_degradation_lands_inside_adjustment_audit():
+    records = [
+        {'ts_code': '510050.SH', 'verdict': 'dividend_no_factor', 'kind': 'ETF'},
+        {'ts_code': '510300.SH', 'verdict': 'unconfirmed_coverage', 'kind': 'ETF'},
+    ]
+
+    def provider(codes, start, end, frequency, adjustment, as_of):
+        return _frames(), records
+
+    frozen = freeze.build_frozen_sample(_spec(), END, provider=provider)
+    assert frozen['qfq_degradation'] == {
+        'count': 2, 'codes': ['510050.SH', '510300.SH']}
+    evidence = freeze.frozen_evidence(frozen)
+    assert evidence['adjustment_audit']['qfq_degradation'] == {
+        'count': 2, 'codes': ['510050.SH', '510300.SH']}
+    assert 'qfq_degradation' not in evidence
+
+
+def test_provider_without_degradation_writes_empty_audit():
+    frozen = freeze.build_frozen_sample(_spec(), END, provider=_provider())
+    assert frozen['qfq_degradation'] == {'count': 0, 'codes': []}
+
+
+def test_frozen_with_degradation_replays():
+    def provider(codes, start, end, frequency, adjustment, as_of):
+        return _frames(), [{'ts_code': '510050.SH'}]
+
+    frozen = freeze.build_frozen_sample(_spec(), END, provider=provider)
+    frames = freeze.load_frozen_sample(frozen, provider=_provider())
+    assert set(frames) == {'510050.SH'}
+
+
 def test_l3_tools_do_not_read_parquet_directly():
     root = Path(__file__).resolve().parents[1]
     legacy = {'l3_single_signal_check.py'}

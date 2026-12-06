@@ -101,8 +101,14 @@ def ensure_shadow_layout(root=SHADOW_ROOT) -> Path:
     return root
 
 
-def write_shadow_json(relative_path, payload, root=SHADOW_ROOT) -> Path:
-    """把带影子标记的 JSON 写到 work/shadow 内，越界或指向证据目录即报错。"""
+SIGNAL_FIELDS = frozenset({'security_code', 'trade_date', 'signal_version'})
+
+
+def _is_signal_record(payload) -> bool:
+    return isinstance(payload, dict) and SIGNAL_FIELDS <= set(payload)
+
+
+def _resolve_shadow_target(relative_path, root) -> tuple[Path, Path]:
     root = ensure_shadow_layout(root)
     target = (root / relative_path).resolve()
     try:
@@ -113,6 +119,56 @@ def write_shadow_json(relative_path, payload, root=SHADOW_ROOT) -> Path:
     if is_evidence_path(target):
         raise ShadowIsolationError(
             f'影子产物禁止写入 docs/evidence：{target}')
+    return root, target
+
+
+def write_shadow_signal(relative_path, signal, root=SHADOW_ROOT) -> Path:
+    """写单条影子信号，按 ``shadow_idempotency_key`` 去重。
+
+    目标文件是 ``{"shadow_only": true, "signals": [...]}`` 信号表；同一
+    (证券代码, 交易日, 信号版本) 重复写入不产生第二条记录。
+    """
+    from tools.l3_contract import shadow_idempotency_key
+
+    if not isinstance(signal, dict):
+        raise ShadowIsolationError('影子信号必须是对象')
+    missing = sorted(SIGNAL_FIELDS - set(signal))
+    if missing:
+        raise ShadowIsolationError(f'影子信号缺字段：{missing}')
+    key = shadow_idempotency_key(
+        signal['security_code'], signal['trade_date'], signal['signal_version'])
+
+    _root, target = _resolve_shadow_target(relative_path, root)
+    if target.exists():
+        document = json.loads(target.read_text(encoding='utf-8'))
+        if not isinstance(document, dict) or not isinstance(
+                document.get('signals'), list):
+            raise ShadowIsolationError(f'影子信号表结构非法：{target}')
+    else:
+        document = {'signals': []}
+    existing = {
+        shadow_idempotency_key(item['security_code'], item['trade_date'],
+                               item['signal_version'])
+        for item in document['signals']}
+    if key not in existing:
+        document['signals'].append(signal)
+    document[SHADOW_FLAG] = True
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2) + '\n',
+        encoding='utf-8')
+    return target
+
+
+def write_shadow_json(relative_path, payload, root=SHADOW_ROOT) -> Path:
+    """把带影子标记的 JSON 写到 work/shadow 内，越界或指向证据目录即报错。
+
+    载荷是影子信号（含 ``security_code`` / ``trade_date`` / ``signal_version``）
+    时转交 :func:`write_shadow_signal`，按幂等键去重追加。
+    """
+    if _is_signal_record(payload):
+        return write_shadow_signal(relative_path, payload, root=root)
+    _root, target = _resolve_shadow_target(relative_path, root)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps(mark_shadow(payload), ensure_ascii=False, indent=2) + '\n',
@@ -129,4 +185,5 @@ __all__ = [
     'mark_shadow',
     'shadow_family_id',
     'write_shadow_json',
+    'write_shadow_signal',
 ]

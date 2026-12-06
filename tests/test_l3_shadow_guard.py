@@ -62,6 +62,23 @@ def test_write_shadow_json_rejects_escape(tmp_path):
         guard.write_shadow_json('../outside.json', {'a': 1}, root=root)
 
 
+def test_write_shadow_signal_deduplicates_by_key(tmp_path):
+    root = tmp_path / 'shadow'
+    signal = {'security_code': '510300', 'trade_date': '2026-12-05',
+              'signal_version': 'v1', 'weight': 1.0}
+    first = guard.write_shadow_json('signals/fam.json', signal, root=root)
+    second = guard.write_shadow_json('signals/fam.json', signal, root=root)
+    assert first == second
+    payload = json.loads(first.read_text(encoding='utf-8'))
+    assert payload['shadow_only'] is True
+    assert len(payload['signals']) == 1
+
+    guard.write_shadow_json(
+        'signals/fam.json', {**signal, 'signal_version': 'v2'}, root=root)
+    payload = json.loads(first.read_text(encoding='utf-8'))
+    assert len(payload['signals']) == 2
+
+
 def test_append_event_blocks_shadow_in_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, 'EVIDENCE_DIR', tmp_path / 'docs' / 'evidence')
     target = tmp_path / 'docs' / 'evidence' / 'families.json'

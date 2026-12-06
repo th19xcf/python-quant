@@ -69,16 +69,21 @@ SECURITY_CODE = re.compile(r'[0-9]{6}(?:\.[A-Za-z]{2})?')
 
 SOURCE_KEYS = ('codes', 'ts_codes', 'symbols', 'universe')
 START_KEYS = ('start', 'start_date', 'analysis_start')
+#: 复权降级审计（可选键）：{count: 降级次数, codes: 受影响标的升序清单}
+QFQ_DEGRADATION_KEY = 'qfq_degradation'
 FREEZE_KEYS = frozenset({
     'freeze_version', 'price_source', 'adjustment', 'as_of', 'frequency',
     'sample_start', 'data_end', 'input_fields', 'universe', 'universe_hash',
-    'symbols', 'series_hash', 'fingerprint',
+    'symbols', 'series_hash', 'fingerprint', QFQ_DEGRADATION_KEY,
 })
+#: 旧冻结描述没有降级审计，读取时保持向后兼容
+FREEZE_OPTIONAL_KEYS = frozenset({QFQ_DEGRADATION_KEY})
 SYMBOL_KEYS = frozenset({
     'ts_code', 'rows', 'start', 'end', 'input_fields', 'sha256',
 })
 
-Provider = Callable[[list[str], str, str, str, str, str], dict[str, Any]]
+Provider = Callable[[list[str], str, str, str, str, str],
+                    dict[str, Any] | tuple[dict[str, Any], list[dict[str, Any]]]]
 
 
 class FreezeError(ValueError):
@@ -254,6 +259,7 @@ def _prepare_frame(
 def _default_provider(
     codes: list[str], start: str, end: str, frequency: str,
     adjustment: str, as_of: str,
+    degradation_sink: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """生产取数：复用回测取数单入口，不在此处直接读 parquet。"""
     from src.usecases.run_backtest import _get_shared_data_fetcher
@@ -263,7 +269,28 @@ def _default_provider(
         list(codes), start, end, frequency=frequency,
         adjustment_type=adjustment,
         as_of=date.fromisoformat(as_of) if as_of else None,
+        degradation_sink=degradation_sink,
     )
+
+
+def _split_provider_result(result: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """取数结果可带复权降级记录：(frames, degradation)；默认只有 frames。"""
+    if isinstance(result, tuple):
+        if len(result) != 2:
+            raise FreezeDataError('取数结果 tuple 必须是 (frames, degradation)')
+        frames, degradation = result
+        if not isinstance(degradation, list):
+            raise FreezeDataError('取数返回的降级记录必须是数组')
+        return frames, degradation
+    return result, []
+
+
+def _summarize_qfq_degradation(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """降级记录 → evidence.adjustment_audit 内的降级次数与受影响标的清单。"""
+    codes = sorted({
+        str(item['ts_code']) for item in records
+        if isinstance(item, dict) and item.get('ts_code')})
+    return {'count': len(records), 'codes': codes}
 
 
 def build_frozen_sample(
@@ -290,9 +317,13 @@ def build_frozen_sample(
             f'样本起点 {start_date.isoformat()} 不得晚于终点 {end_date.isoformat()}')
     fields = _extract_fields(spec)
 
-    fetch = provider or _default_provider
-    frames = fetch(universe, start_date.isoformat(), end_date.isoformat(),
-                   frequency, ADJUSTMENT, end_date.isoformat())
+    args = (universe, start_date.isoformat(), end_date.isoformat(),
+            frequency, ADJUSTMENT, end_date.isoformat())
+    if provider is None:
+        degradation: list[dict[str, Any]] = []
+        frames = _default_provider(*args, degradation_sink=degradation)
+    else:
+        frames, degradation = _split_provider_result(provider(*args))
 
     symbols: list[dict[str, Any]] = []
     for code in universe:
@@ -316,6 +347,7 @@ def build_frozen_sample(
         'universe_hash': _sha256_text(canonical_json(universe)),
         'symbols': symbols,
         'series_hash': _sha256_text(canonical_json(symbols)),
+        QFQ_DEGRADATION_KEY: _summarize_qfq_degradation(degradation),
     }
     return {**base, 'fingerprint': _sha256_text(canonical_json(base))}
 
@@ -392,14 +424,40 @@ def _validate_hashes(frozen: dict, universe: list[str]) -> None:
         raise FreezeMismatchError('frozen.fingerprint 与冻结描述重算不一致')
 
 
+def _validate_qfq_degradation(frozen: dict) -> None:
+    """校验可选的复权降级审计；旧冻结描述缺失该键时保持向后兼容。"""
+    audit = frozen.get(QFQ_DEGRADATION_KEY)
+    if audit is None:
+        return
+    if not isinstance(audit, dict):
+        raise FreezeError(f'frozen.{QFQ_DEGRADATION_KEY} 必须是对象')
+    unknown = sorted(set(audit) - {'count', 'codes'})
+    missing = sorted({'count', 'codes'} - set(audit))
+    if unknown or missing:
+        raise FreezeError(
+            f'frozen.{QFQ_DEGRADATION_KEY} 键不合法：多 {unknown} 缺 {missing}')
+    count = audit['count']
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise FreezeError(
+            f'frozen.{QFQ_DEGRADATION_KEY}.count 必须是非负整数')
+    codes = audit['codes']
+    if (not isinstance(codes, list)
+            or any(not isinstance(code, str) or not TOKEN.fullmatch(code)
+                   for code in codes)
+            or codes != sorted(set(codes))):
+        raise FreezeError(
+            f'frozen.{QFQ_DEGRADATION_KEY}.codes 必须是去重升序的标的数组')
+
+
 def _validate_frozen(frozen: Any) -> dict[str, Any]:
     if not isinstance(frozen, dict):
         raise FreezeError('冻结描述必须是对象')
     unknown = sorted(set(frozen) - FREEZE_KEYS)
-    missing = sorted(FREEZE_KEYS - set(frozen))
+    missing = sorted((FREEZE_KEYS - FREEZE_OPTIONAL_KEYS) - set(frozen))
     if unknown or missing:
         raise FreezeError(f'冻结描述键不合法：多 {unknown} 缺 {missing}')
     _validate_header(frozen)
+    _validate_qfq_degradation(frozen)
     fields, universe = _validate_fields_universe(frozen)
     symbols = frozen['symbols']
     if not isinstance(symbols, list):
@@ -425,8 +483,9 @@ def load_frozen_sample(
     """
     doc = _validate_frozen(frozen)
     fetch = provider or _default_provider
-    frames = fetch(list(doc['universe']), doc['sample_start'], doc['data_end'],
-                   doc['frequency'], doc['adjustment'], doc['as_of'])
+    frames, _degradation = _split_provider_result(
+        fetch(list(doc['universe']), doc['sample_start'], doc['data_end'],
+              doc['frequency'], doc['adjustment'], doc['as_of']))
     if not isinstance(frames, dict):
         raise FreezeDataError('取数结果必须是 {ts_code: DataFrame} 映射')
 

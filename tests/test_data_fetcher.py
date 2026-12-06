@@ -614,6 +614,32 @@ def test_qfq_batch_aggregates_one_summary_and_detail_rows(monkeypatch, tmp_path)
     assert len(rows) - 1 == 3, rows
 
 
+def test_get_stock_batch_forwards_qfq_degradation_sink(monkeypatch):
+    """批量取数把复权降级记录回传给调用方，供 L3 evidence 审计。"""
+    fetcher = make_fetcher()
+    records = [{'ts_code': '600000.SH', 'verdict': 'coverage_gap'}]
+
+    class _Collector:
+        def __init__(self):
+            self.records = records
+
+    class _Collection:
+        def __enter__(self):
+            return _Collector()
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(data_fetcher_module, '_qfq_degrade_collection',
+                        lambda log_dir=None: _Collection())
+    monkeypatch.setattr(fetcher, '_get_stock_batch_impl', lambda *a, **k: {})
+    sink: list = []
+    out = fetcher.get_stock_batch(['600000.SH'], '20240101', '20241231',
+                                  '1d', 'qfq', degradation_sink=sink)
+    assert out == {}
+    assert sink == records
+
+
 def test_batch_skips_delisted_before_request(monkeypatch):
     """退市标的在取数前被剔除：不发起取数、INFO 说明跳过几只。
 

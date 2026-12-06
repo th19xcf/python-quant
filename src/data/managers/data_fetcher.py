@@ -1018,7 +1018,9 @@ class DataFetcher(SourceResolutionMixin):
 
     def get_stock_batch(self, stock_codes: List[str], start_date: str, end_date: str,
                         frequency: str = '1d', adjustment_type: str = 'hfq',
-                        as_of: date | None = None) -> dict[str, pl.DataFrame]:
+                        as_of: date | None = None,
+                        degradation_sink: List[dict[str, Any]] | None = None
+                        ) -> dict[str, pl.DataFrame]:
         """批量取多票日线（组合回测/横截面一次加载，避免每票重复路由开销）。
 
         与 ``get_stock_data`` 保持同一路由优先级与同一出口复权：
@@ -1029,11 +1031,17 @@ class DataFetcher(SourceResolutionMixin):
         退市标的按 ``meta/stock_basic.parquet`` 的 ``status != 'L'`` 在取数前剔除，
         打一条 INFO 汇总；在市标的取数失败仍逐条 WARNING。
         复权降级（因子全 1.0）在批量场景只汇总成一条日志，逐只明细落
-        ``logs/qfq_degradation_<日期>.csv``。
+        ``logs/qfq_degradation_<日期>.csv``；传入 ``degradation_sink`` 时把
+        本次降级记录追加给调用方（供 L3 evidence 审计）。
         """
-        with _qfq_degrade_collection():
-            return self._get_stock_batch_impl(
-                stock_codes, start_date, end_date, frequency, adjustment_type, as_of)
+        with _qfq_degrade_collection() as collector:
+            try:
+                return self._get_stock_batch_impl(
+                    stock_codes, start_date, end_date, frequency, adjustment_type,
+                    as_of)
+            finally:
+                if degradation_sink is not None:
+                    degradation_sink.extend(collector.records)
 
     def _route_batch_prefetch(self, stock_codes: List[str], start_date: str,
                               end_date: str, frequency: str, adjustment_type: str,
