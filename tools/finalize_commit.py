@@ -18,17 +18,21 @@
    ``read-tree before`` 种子化 → ``update-index -z --add --remove --stdin`` →
    ``git diff --cached`` 与预期清单逐条比对 → 提交前复核 HEAD 未变；提交后
    **另起进程**（不带 ``GIT_INDEX_FILE``）执行 ``git read-tree HEAD`` 回填共享索引；
-4. 备份同步：经 :func:`tools.backup_root.resolve_backup_root` 解析备份仓，
-   ``copy2`` 变更文件、对位删除源端已删文件，逐文件 SHA256 校验，并核对
-   「改动清单条数 == 已处理条数」；入库范围 = 本次提交清单 ∪ 备份仓自身
-   ``git status`` 里且在源仓存在的文件，此前只复制未入库的漏带不会永久挂 ``M``；
+4. 备份同步：经 :func:`tools.backup_root.resolve_backup_root` 解析备份仓并持有
+   ``_locks/backup.lock``（撞锁退出码 3），逐文件判定后再写（见
+   :func:`decide_sync`）：目标缺失 → 拷贝；两侧一致 → 跳过；源较新 → 拷贝；
+   目标较新或双方都变了 → 跳过并告警、输出清单交人工/后续对账。禁止整目录覆盖，
+   绝不删除目标侧独有文件；源端已删文件对位删除前先确认目标侧无未提交修改。
+   入库范围 = 本次提交清单 ∪ 备份仓自身 ``git status`` 里且在源仓存在的文件；
 5. 自证：``git diff-tree --no-commit-id --name-status -r HEAD`` 与预期清单逐条比对，
    多出或少掉即非零退出；
-6. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
+6. 对账：同步结束后自动跑 ``tools/backup_consistency_check.py``，与同步决策一起
+   写入 ``work/logs/backup_sync_<时间戳>.json``（同一份日志），不一致只告警；
+7. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
    耗时 / 提交短哈希），同一提交重复收口不重复写；调用数取不到写 ``unknown``
    并告警，预算取不到（如无派单行）时 ``budget_calls`` 写 ``unknown``（未计量）
    并在 note 标 ``budget=unmeasured``，都不阻断收口；
-7. 输出：正常十行以内。
+8. 输出：正常十行以内。
 
 安全边界：不改任何业务逻辑与数据。共享暂存区若已有本次范围外的已暂存条目，
 ``--apply`` 直接停止——回填 ``read-tree HEAD`` 会清掉它们的暂存状态。
@@ -46,6 +50,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import json
 import os
 import shutil
 import socket
@@ -53,7 +58,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +66,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.utils.env_settings import tool_calls_override  # noqa: E402
+from tools.backup_lock import (  # noqa: E402
+    EXIT_LOCK_BUSY,
+    BackupBusy,
+    acquire,
+    release,
+)
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
 from tools.task_ledger import (  # noqa: E402
     DEFAULT_LEDGER,
@@ -89,6 +100,8 @@ FAMILY_ORDER = (
 PROXY_HOST = '127.0.0.1'
 PROXY_PORT = 10808
 BOM = b'\xef\xbb\xbf'
+CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
+SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 
 
 class FinalizeError(RuntimeError):
@@ -351,32 +364,237 @@ def verify_commit(head: str, expected: list[str]) -> list[Change]:
     return changes
 
 
-def sync_backup(backup_root: Path, changes: list[Change]) -> tuple[int, int, int]:
-    """同步本次提交文件到备份仓：复制 + 对位删除 + SHA256；返回 (已处理, 复制, 删除)。"""
-    copied = deleted = processed = 0
+def _git_stdout(args: list[str], *, cwd: Path = ROOT) -> str | None:
+    """跑一条只读 git 查询，成功返回 strip 后 stdout，失败返回 ``None``（不抛错）。"""
+    proc = _git(args, cwd=cwd, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _blob_id(root: Path, rel: str) -> str | None:
+    """工作区文件内容的 git blob 哈希；文件不存在或未跟踪时返回 ``None``。"""
+    return _git_stdout(['hash-object', '--', rel], cwd=root)
+
+
+def _head_blob(root: Path, rel: str) -> str | None:
+    """``HEAD:<rel>`` 的 blob 哈希；该路径不在 HEAD 中时返回 ``None``。"""
+    return _git_stdout(['rev-parse', '--verify', f'HEAD:{rel}'], cwd=root)
+
+
+def _last_change_ts(root: Path, rel: str) -> int | None:
+    """该路径在本仓最后一次提交的提交时间（Unix 秒）；无记录返回 ``None``。"""
+    raw = _git_stdout(['log', '-1', '--format=%ct', '--', rel], cwd=root)
+    return int(raw) if raw and raw.isdigit() else None
+
+
+@dataclass(frozen=True)
+class SyncDecision:
+    """单个备份同步文件的写入判定，供打印、告警与同一份日志落盘。"""
+
+    path: str
+    action: str
+    reason: str
+    src_sha256: str | None = None
+    dst_sha256: str | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            'path': self.path,
+            'action': self.action,
+            'reason': self.reason,
+            'src_sha256': self.src_sha256,
+            'dst_sha256': self.dst_sha256,
+        }
+
+
+def decide_sync(
+    source: Path,
+    target: Path,
+    *,
+    backup_root: Path,
+    source_root: Path = ROOT,
+) -> SyncDecision:
+    """写入前逐文件判定，堵住「旧覆盖新」：只有能证明源较新才允许 ``copy``。
+
+    判定顺序与标准（``action`` 取值）：
+
+    1. 内容 SHA256 相同 → ``same``（跳过）；
+    2. 源文件在源仓已跟踪但工作区 ≠ ``HEAD:<path>`` → ``conflict``
+       （在途修改不得外溢到备份仓）；
+    3. 目标文件在备份仓已跟踪但工作区 ≠ ``HEAD:<path>`` → ``conflict``
+       （保护目标侧未提交的新内容）；
+    4. 两侧都在各仓 HEAD 内且工作区干净 → 用「该路径在各仓最后一次提交时间」
+       作版本序：源更晚 → ``copy``；目标更晚 → ``conflict``（目标较新）；
+       时间相同 → ``conflict``（双方都变了，无法定序）；
+    5. 任一侧无提交记录（未跟踪/只在磁盘）→ 回退到文件 mtime：源更晚 → ``copy``，
+       否则 ``conflict``。
+    """
+    rel = source.relative_to(source_root).as_posix()
+    src_sha = _sha256(source)
+    dst_sha = _sha256(target)
+    if src_sha == dst_sha:
+        return SyncDecision(rel, 'same', '内容一致', src_sha, dst_sha)
+
+    src_head = _head_blob(source_root, rel)
+    if src_head is not None:
+        if _blob_id(source_root, rel) != src_head:
+            return SyncDecision(
+                rel, 'conflict', '源仓工作区与 HEAD 不一致（在途修改），不覆盖目标',
+                src_sha, dst_sha,
+            )
+        dst_head = _head_blob(backup_root, rel)
+        if dst_head is not None:
+            if _blob_id(backup_root, rel) != dst_head:
+                return SyncDecision(
+                    rel, 'conflict', '目标侧有未提交修改，保留目标内容',
+                    src_sha, dst_sha,
+                )
+            src_ts = _last_change_ts(source_root, rel)
+            dst_ts = _last_change_ts(backup_root, rel)
+            if src_ts is not None and dst_ts is not None:
+                if src_ts > dst_ts:
+                    return SyncDecision(
+                        rel, 'copy', f'源提交较新（{src_ts} > {dst_ts}）', src_sha, dst_sha,
+                    )
+                if src_ts < dst_ts:
+                    return SyncDecision(
+                        rel, 'conflict',
+                        f'目标侧较新（{dst_ts} > {src_ts}），跳过交人工对账',
+                        src_sha, dst_sha,
+                    )
+                return SyncDecision(
+                    rel, 'conflict', '两侧最新提交时间相同但内容不同，无法定序',
+                    src_sha, dst_sha,
+                )
+
+    if source.stat().st_mtime > target.stat().st_mtime:
+        return SyncDecision(
+            rel, 'copy', '源文件 mtime 较新（任一侧无提交记录，按 mtime 判定）',
+            src_sha, dst_sha,
+        )
+    return SyncDecision(
+        rel, 'conflict', '按 mtime 无法判定源较新，跳过交人工对账', src_sha, dst_sha,
+    )
+
+
+def sync_backup(
+    backup_root: Path,
+    changes: list[Change],
+    *,
+    source_root: Path = ROOT,
+) -> list[SyncDecision]:
+    """同步本次提交文件到备份仓：逐文件判定后复制/跳过，源端已删才对位删除。
+
+    返回每个路径的判定清单（``copy`` / ``same`` / ``conflict`` / ``delete`` /
+    ``absent``）；``conflict`` 不写盘、不报错，由调用方告警并落同一份日志。
+    目标侧独有文件不在 ``changes`` 内，本函数不会删除它们。
+    """
+    decisions: list[SyncDecision] = []
     for change in changes:
-        source = ROOT / change.path
+        source = source_root / change.path
         target = backup_root / change.path
         if change.status == 'D':
-            if target.is_file():
-                target.unlink()
-                deleted += 1
-        else:
-            if not source.is_file():
-                raise FinalizeError(f'备份同步失败：源文件不存在 {change.path}')
+            if not target.is_file():
+                decisions.append(SyncDecision(change.path, 'absent', '目标已不存在'))
+                continue
+            dst_head = _head_blob(backup_root, change.path)
+            if dst_head is not None and _blob_id(backup_root, change.path) != dst_head:
+                decisions.append(SyncDecision(
+                    change.path, 'conflict', '目标侧有未提交修改，保留不删',
+                    None, _sha256(target),
+                ))
+                continue
+            target.unlink()
+            decisions.append(SyncDecision(change.path, 'delete', '源端已删，对位删除'))
+            continue
+
+        if not source.is_file():
+            raise FinalizeError(f'备份同步失败：源文件不存在 {change.path}')
+        if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
             if _sha256(source) != _sha256(target):
                 raise FinalizeError(f'备份同步失败：SHA256 不一致 {change.path}')
-            copied += 1
-        processed += 1
-    if processed != len(changes):
+            decisions.append(SyncDecision(
+                change.path, 'copy', '目标缺失，补齐', _sha256(source), None,
+            ))
+            continue
+
+        decision = decide_sync(
+            source, target, backup_root=backup_root, source_root=source_root,
+        )
+        if decision.action == 'copy':
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            if _sha256(source) != _sha256(target):
+                raise FinalizeError(f'备份同步失败：SHA256 不一致 {change.path}')
+        decisions.append(decision)
+
+    if len(decisions) != len(changes):
         raise FinalizeError(
-            f'备份条数核对不等：清单 {len(changes)} 条，已处理 {processed} 条，'
-            f'差 {len(changes) - processed} 条未同步。'
+            f'备份条数核对不等：清单 {len(changes)} 条，已判定 {len(decisions)} 条，'
+            f'差 {len(changes) - len(decisions)} 条未同步。'
             '提示：检查备份仓同名路径是否存在且可写，修正后重跑本命令。'
         )
-    return processed, copied, deleted
+    return decisions
+
+
+def run_consistency_check() -> dict | str:
+    """跑两仓一致性对账并把结果整理成字典；失败返回说明字符串（不阻断收口）。"""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(CONSISTENCY_SCRIPT), '--json'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            check=False,
+        )
+    except OSError as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
+        return f'运行失败：{exc}'
+    payload: dict | None = None
+    for line in reversed(proc.stdout.splitlines()):
+        text = line.strip()
+        if not text.startswith('{'):
+            continue
+        try:
+            payload = json.loads(text)
+            break
+        except json.JSONDecodeError:
+            continue
+    if payload is None:
+        detail = (proc.stderr or proc.stdout).strip()[:200]
+        return f'返回码 {proc.returncode}，未解析到 JSON：{detail}'
+    payload['exit_code'] = proc.returncode
+    return payload
+
+
+def write_sync_log(
+    head: str, decisions: list[SyncDecision], consistency: dict | str,
+) -> Path:
+    """把同步决策与对账结果写进同一份日志 ``work/logs/backup_sync_<时间戳>.json``。"""
+    SYNC_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    path = SYNC_LOG_DIR / f'backup_sync_{datetime.now():%Y%m%d_%H%M%S}.json'
+    payload = {
+        'generated_at': datetime.now().isoformat(timespec='seconds'),
+        'source_head': head,
+        'same_count': sum(1 for item in decisions if item.action == 'same'),
+        'decisions': [
+            item.as_dict() for item in decisions if item.action != 'same'
+        ],
+        'consistency': consistency,
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
+    return path
+
+
+def describe_decisions(decisions: list[SyncDecision]) -> tuple[str, list[SyncDecision]]:
+    """汇总判定结果：返回 (同步计数行, 冲突清单) 供打印与告警。"""
+    copied = sum(1 for item in decisions if item.action == 'copy')
+    same = sum(1 for item in decisions if item.action == 'same')
+    deleted = sum(1 for item in decisions if item.action == 'delete')
+    conflicts = [item for item in decisions if item.action == 'conflict']
+    line = (
+        f'备份同步：{len(decisions)} 项（复制 {copied}，一致跳过 {same}，'
+        f'冲突跳过 {len(conflicts)}，对位删除 {deleted}）'
+    )
+    return line, conflicts
 
 
 def backup_dirty_changes(backup_root: Path, *, source_root: Path = ROOT) -> list[Change]:
@@ -433,10 +651,13 @@ def _push_backup(backup_root: Path) -> str:
 
 
 def commit_backup(
-    backup_root: Path, changes: list[Change], source_head: str
+    backup_root: Path, paths: list[str], source_head: str
 ) -> tuple[str, str]:
-    """备份仓按路径限定提交并推送；返回 (短哈希, 推送状态)。"""
-    paths = sorted({change.path for change in changes})
+    """备份仓按路径限定提交并推送；只提交本次实际写入/删除的路径。"""
+    paths = sorted(set(paths))
+    if not paths:
+        short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
+        return short, '备份仓无实际写入，未提交'
     pending = _nul_items(
         _git(['status', '--porcelain', '-z', '--', *paths], cwd=backup_root).stdout
     )
@@ -587,6 +808,59 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
     return True
 
 
+def finalize_apply(
+    args: argparse.Namespace,
+    backup_root: Path,
+    expected: list[str],
+    message: str,
+    changes: list[Change],
+    chosen: list[Change],
+) -> int:
+    """``--apply`` 主链：提交 → 自证 → 备份逐文件同步 → 对账日志 → 记账。"""
+    head = commit_paths(expected, message)
+    actual = verify_commit(head, expected)
+    short = _git(['rev-parse', '--short', 'HEAD']).stdout.strip()
+    print(f'提交 {short}｜{len(actual)} 个文件')
+    print(f'自证：diff-tree {len(actual)} 项 == 预期 {len(expected)} 项（一致）')
+    committed = {change.path for change in actual}
+    sweep = [
+        change
+        for change in backup_dirty_changes(backup_root)
+        if change.path not in committed
+    ]
+    merged = sorted([*actual, *sweep], key=lambda change: change.path)
+    decisions = sync_backup(backup_root, merged)
+    line, conflicts = describe_decisions(decisions)
+    print(line)
+    for item in conflicts[:10]:
+        print(f'  跳过 {item.path}：{item.reason}', file=sys.stderr)
+    if len(conflicts) > 10:
+        print(f'  另 {len(conflicts) - 10} 项冲突跳过，详见同步日志', file=sys.stderr)
+    if sweep:
+        paths = _format_paths([change.path for change in sweep])
+        print(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
+    written = sorted(
+        {item.path for item in decisions if item.action in {'copy', 'delete'}}
+    )
+    backup_short, push_state = commit_backup(backup_root, written, head)
+    print(f'备份仓 {backup_short}｜{push_state}')
+    consistency = run_consistency_check()
+    log_path = write_sync_log(head, decisions, consistency)
+    log_rel = log_path.relative_to(ROOT).as_posix()
+    if isinstance(consistency, dict):
+        print(f'两仓对账：检查 {consistency.get("checked")} 个文件，'
+              f'缺失 {consistency.get("missing_count")} / '
+              f'落后 {consistency.get("behind_count")} / '
+              f'只在备份侧 {consistency.get("extra_count")}｜日志 {log_rel}')
+    else:
+        print(f'两仓对账：{consistency}｜日志 {log_rel}', file=sys.stderr)
+    print(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
+    if not record_ledger(head, args, message):
+        print('收口未完整：提交与备份已完成，但记账失败（见上）', file=sys.stderr)
+        return 3
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='提交收尾一条命令（默认 dry-run）')
     parser.add_argument(
@@ -605,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--duration-min', type=float, help='本任务耗时（分钟），未知留空')
     args = parser.parse_args(argv)
 
+    lock = None
     try:
         selectors = normalize_selectors(args.paths)
         message = validate_message(args.message)
@@ -632,36 +907,24 @@ def main(argv: list[str] | None = None) -> int:
         if not args.apply:
             print('[dry-run] 未写入任何内容；确认无误后加 --apply 执行')
             return 0
-        head = commit_paths(expected, message)
-        actual = verify_commit(head, expected)
-        short = _git(['rev-parse', '--short', 'HEAD']).stdout.strip()
-        print(f'提交 {short}｜{len(actual)} 个文件')
-        print(f'自证：diff-tree {len(actual)} 项 == 预期 {len(expected)} 项（一致）')
-        committed = {change.path for change in actual}
-        sweep = [
-            change
-            for change in backup_dirty_changes(backup_root)
-            if change.path not in committed
-        ]
-        merged = sorted([*actual, *sweep], key=lambda change: change.path)
-        processed, copied, deleted = sync_backup(backup_root, merged)
-        print(f'备份同步：{processed}/{len(merged)}（复制 {copied}，对位删除 {deleted}）')
-        if sweep:
-            paths = _format_paths([change.path for change in sweep])
-            print(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
-        backup_short, push_state = commit_backup(backup_root, merged, head)
-        print(f'备份仓 {backup_short}｜{push_state}')
-        print(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
-        if not record_ledger(head, args, message):
-            print('收口未完整：提交与备份已完成，但记账失败（见上）', file=sys.stderr)
-            return 3
-        return 0
+        try:
+            lock = acquire('finalize_commit')
+        except BackupBusy as exc:
+            raise FinalizeError(f'备份锁不可用：{exc}') from exc
+        if lock is None:
+            print('已有备份在进行（backup.lock），本次退出，避免并发写同一备份仓',
+                  file=sys.stderr)
+            return EXIT_LOCK_BUSY
+        return finalize_apply(args, backup_root, expected, message, changes, chosen)
     except BackupRootError as exc:
         print(f'备份仓解析失败：{exc}', file=sys.stderr)
         return 2
     except FinalizeError as exc:
         print(f'错误：{exc}', file=sys.stderr)
         return 1
+    finally:
+        if lock is not None:
+            release(lock)
 
 
 if __name__ == '__main__':
