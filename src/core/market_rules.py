@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -45,6 +46,31 @@ PRICE_TICK = Decimal('0.01')
 #: ``fill_confidence=low`` 标记；选股路径用 ``DROP``：fail-closed 不进买入候选。
 ST_UNKNOWN_POLICY_KEEP = 'keep'
 ST_UNKNOWN_POLICY_DROP = 'drop'
+
+
+@dataclass(frozen=True)
+class LimitRule:
+    """一条板块常规幅度规则：制度生效日 + 幅度。
+
+    ``effective_from=None`` 表示制度变更前的基准值（首条规则必须为该形态）；
+    其余规则按日期升序排列，交易日落在其生效日及之后即采用该幅度。
+    """
+
+    limit_pct: float
+    effective_from: date | None = None
+
+
+@dataclass(frozen=True)
+class FundLimitRule:
+    """一条场内基金幅度规则：代码段 / 显式代码 → 幅度 + 风控板块标签。
+
+    最后一条规则不带 ``prefixes`` / ``codes``，作为未列名基金的显式兜底。
+    """
+
+    board: str
+    limit_pct: float
+    prefixes: tuple[str, ...] = ()
+    codes: frozenset[str] = frozenset()
 
 
 def finite_float(value: Any) -> float | None:
@@ -86,40 +112,51 @@ class ExecutionRules:
     #: 无法从证券代码推导时的兜底涨跌停幅度（主板默认）
     DEFAULT_LIMIT_PCT = 0.10
 
+    #: 各板块常规幅度（唯一定义处，业务逻辑不再写 0.10/0.20/0.30 字面量）
+    STAR_LIMIT_PCT = 0.20
+    CHINEXT_LIMIT_PCT = 0.20
+    BSE_LIMIT_PCT = 0.30
+
     #: 场内基金（ETF / LOF / 分级）代码段：沪市 5 开头，深市 15/16/18 开头。
     #: 基金份额没有 ST 概念，涨跌停按基金自身规则判定（常规 10%），
     #: 不套用个股板块与 ST 收窄逻辑。
     FUND_PREFIXES = ('5', '15', '16', '18')
-
-    #: 20% 幅度的基金：上交所科创板 ETF（588 / 589 段），与科创板股票同为 20%。
-    FUND_20_PCT_PREFIXES = ('588', '589')
-
-    #: 跟踪创业板 / 双创指数的深市 ETF：深市 ETF 共用 159/158 号段，无法按
-    #: 代码段区分跟踪指数，故显式列举（来源：``fund_basic.parquet`` 中名称含
-    #: 「创业板 / 双创」且已进入 ETF 池的代码，2026-11-18 按本地行情核对；
-    #: 新增同类 ETF 需同步追加，未列入的深市基金按常规 10% 处理）。
-    FUND_20_PCT_CODES = frozenset({
-        '159107.SZ', '159205.SZ', '159242.SZ', '159246.SZ', '159256.SZ',
-        '159279.SZ', '159363.SZ', '159368.SZ', '159369.SZ', '159381.SZ',
-        '159382.SZ', '159387.SZ', '159388.SZ', '159597.SZ', '159681.SZ',
-        '159682.SZ', '159782.SZ', '159908.SZ', '159915.SZ', '159948.SZ',
-        '159949.SZ', '159952.SZ', '159955.SZ', '159957.SZ', '159967.SZ',
-        '159971.SZ', '159977.SZ',
-    })
 
     #: 创业板注册制改革正式实施日：此前创业板涨跌停幅度为 10%，当日起放宽为 20%。
     #: 历史回测必须按交易日落到改革前后分别取阈值，否则改革前固定用 20% 会把
     #: 实际已封板（>+10%）的开盘价误判为可成交，系统性虚增收益。
     CHINEXT_REG_DATE = date(2020, 8, 24)
 
-    #: 显式代码段表：(代码前缀元组, 涨跌停幅度, 板块名)，按顺序匹配、最长前缀优先。
-    #: 900/200 沪深的 B 股必须显式列出为 10%——否则 900xxx 会被更早的北交所
-    #: 判定吞掉，30% 阈值等于取消 B 股的涨跌停约束。
-    BOARD_RULES = (
-        (('688', '689'), 0.20, 'STAR'),        # 科创板（689 为 CDR 段）
-        (('300', '301', '302'), 0.20, 'CHINEXT'),  # 创业板（302 为新号段）：注册制后 20%，改革前按 trade_date 回退 10%
-        (('900',), 0.10, 'SH_B'),              # 沪市 B 股
-        (('200',), 0.10, 'SZ_B'),              # 深市 B 股
+    #: 板块常规幅度规则表（唯一真源）：板块标签 → 按生效日升序的规则序列。
+    #: 首条 ``effective_from=None`` 是制度变更前的基准值；``trade_date=None``
+    #: （无日期上下文）取最后一条，与历史行为一致。新增制度变更只改本表。
+    BOARD_LIMIT_RULES: dict[str, tuple[LimitRule, ...]] = {
+        '沪市主板': (LimitRule(DEFAULT_LIMIT_PCT),),
+        '深市主板': (LimitRule(DEFAULT_LIMIT_PCT),),
+        '科创板': (LimitRule(STAR_LIMIT_PCT),),
+        '创业板': (LimitRule(DEFAULT_LIMIT_PCT),
+                    LimitRule(CHINEXT_LIMIT_PCT,
+                              effective_from=CHINEXT_REG_DATE)),
+        '北交所': (LimitRule(BSE_LIMIT_PCT),),
+    }
+
+    #: 场内基金幅度规则表（唯一真源）：按顺序匹配代码段或显式代码，最后一条
+    #: 无匹配条件，作为所有未列名基金的显式兜底（常规 10%）。
+    #: 科创板 ETF（588/589 段）与跟踪创业板/双创指数的深市 ETF 为 20%；
+    #: 深市 ETF 共用 159/158 号段，无法按代码段区分跟踪指数，故显式列举
+    #: （来源：``fund_basic.parquet`` 中名称含「创业板 / 双创」且已进入 ETF 池
+    #: 的代码，2026-11-18 按本地行情核对；新增同类 ETF 需同步追加）。
+    FUND_LIMIT_RULES: tuple[FundLimitRule, ...] = (
+        FundLimitRule('科创板', STAR_LIMIT_PCT, prefixes=('588', '589')),
+        FundLimitRule('创业板', CHINEXT_LIMIT_PCT, codes=frozenset({
+            '159107.SZ', '159205.SZ', '159242.SZ', '159246.SZ', '159256.SZ',
+            '159279.SZ', '159363.SZ', '159368.SZ', '159369.SZ', '159381.SZ',
+            '159382.SZ', '159387.SZ', '159388.SZ', '159597.SZ', '159681.SZ',
+            '159682.SZ', '159782.SZ', '159908.SZ', '159915.SZ', '159948.SZ',
+            '159949.SZ', '159952.SZ', '159955.SZ', '159957.SZ', '159967.SZ',
+            '159971.SZ', '159977.SZ',
+        })),
+        FundLimitRule('主板', DEFAULT_LIMIT_PCT),
     )
 
     #: 无交易所后缀时的北交所号段兜底。不再使用 '4'/'8'/'9' 宽泛前缀：
@@ -216,18 +253,48 @@ class ExecutionRules:
         return code.startswith(ExecutionRules.FUND_PREFIXES)
 
     @staticmethod
-    def is_20_pct_fund(ts_code: str = '') -> bool:
-        """是否 20% 幅度的场内基金（全仓唯一判定点，勿在别处重写该条件）。
+    def resolve_fund_rule(ts_code: str = '') -> FundLimitRule | None:
+        """场内基金 → 幅度规则（唯一判定点，勿在别处重写匹配条件）。
 
-        科创板 ETF（588/589 段）与显式登记的深市创业板/双创 ETF 为 20%，
-        其余 ETF/LOF/分级为常规 10%；非基金一律返回 False。
+        按 ``FUND_LIMIT_RULES`` 顺序匹配代码段或显式代码；表最后一条无匹配
+        条件，作为所有未列名基金的显式兜底（常规 10%）。非基金返回 ``None``。
         """
         ts_code = (ts_code or '').strip().upper()
         if not ExecutionRules.is_fund(ts_code):
-            return False
+            return None
         code = ts_code.split('.')[0]
-        return (code.startswith(ExecutionRules.FUND_20_PCT_PREFIXES)
-                or ts_code in ExecutionRules.FUND_20_PCT_CODES)
+        for rule in ExecutionRules.FUND_LIMIT_RULES:
+            if rule.prefixes and code.startswith(rule.prefixes):
+                return rule
+            if rule.codes and ts_code in rule.codes:
+                return rule
+        return ExecutionRules.FUND_LIMIT_RULES[-1]
+
+    @staticmethod
+    def is_20_pct_fund(ts_code: str = '') -> bool:
+        """是否 20% 幅度的场内基金（全仓唯一判定点，勿在别处重写该条件）。"""
+        rule = ExecutionRules.resolve_fund_rule(ts_code)
+        return rule is not None and rule.limit_pct == (
+            ExecutionRules.STAR_LIMIT_PCT)
+
+    @staticmethod
+    def board_limit_pct(board: str = '',
+                        trade_date: date | None = None) -> float | None:
+        """按板块标签取常规幅度；未知板块返回 ``None``（调用方须显式兜底）。
+
+        规则来自 ``BOARD_LIMIT_RULES``：``trade_date=None`` 取该板块最后一条
+        规则（当前制度）；有日期时取生效日不晚于该日的最后一条。
+        """
+        rules = ExecutionRules.BOARD_LIMIT_RULES.get((board or '').strip())
+        if not rules:
+            return None
+        if trade_date is None:
+            return rules[-1].limit_pct
+        active = rules[0].limit_pct
+        for rule in rules:
+            if rule.effective_from is not None and trade_date >= rule.effective_from:
+                active = rule.limit_pct
+        return active
 
     @staticmethod
     def _resolve_board_limit_pct(ts_code: str, trade_date: date | None) -> float:
@@ -236,37 +303,27 @@ class ExecutionRules:
         统一以 ts_code 为唯一标识符（A22：不再同时接收 code 与 ts_code），
         代码段由 ts_code 内部派生。
 
-        判定顺序固定：场内基金 → 北交所后缀 → 号段表推出的板块
-        （科创板 / 创业板含注册制改革日切换 / 北交所 / 沪深主板）→ 默认 10%。
-        号段由 ``resolve_board_label`` 统一解析（已登记表 + 号段家族自动补充），
-        基金不走个股板块规则：科创板 ETF（588/589）与跟踪创业板/双创指数的
-        深市 ETF 为 20%，其余 ETF/LOF/分级为常规 10%。
+        判定顺序固定：场内基金 → 北交所后缀 → 号段表推出的板块 → 默认 10%。
+        幅度全部取自 ``FUND_LIMIT_RULES`` / ``BOARD_LIMIT_RULES``，本方法不再
+        写任何比例字面量；未知板块显式回退 ``DEFAULT_LIMIT_PCT``（数据构建侧
+        另由 ``limit_board`` 标 ``unknown_board`` 并按最保守 5% 计算）。
         """
         ts_code = (ts_code or '').strip().upper()
         code = ts_code.split('.')[0]
         if not code:
             return ExecutionRules.DEFAULT_LIMIT_PCT
 
-        # 场内基金：无 ST 概念，按基金自身规则判定
+        # 场内基金：无 ST 概念，按基金规则表判定（表尾为显式兜底）
         if ExecutionRules.is_fund(ts_code):
-            return 0.20 if ExecutionRules.is_20_pct_fund(ts_code) else 0.10
+            rule = ExecutionRules.resolve_fund_rule(ts_code)
+            return (rule.limit_pct if rule is not None
+                    else ExecutionRules.DEFAULT_LIMIT_PCT)
 
         # 北交所：交易所后缀最可靠（代码段会新增），无后缀时回退号段表
-        if ts_code.endswith('.BJ'):
-            return 0.30
-        board = ExecutionRules.resolve_board_label(ts_code)
-        if board == '科创板':
-            return 0.20
-        # 创业板注册制改革前按 10%，改革日及之后按 20%
-        if board == '创业板':
-            if trade_date is not None and trade_date < ExecutionRules.CHINEXT_REG_DATE:
-                return 0.10
-            return 0.20
-        if board == '北交所':
-            return 0.30
-        if board in ('沪市主板', '深市主板'):
-            return 0.10
-        return ExecutionRules.DEFAULT_LIMIT_PCT
+        board = ('北交所' if ts_code.endswith('.BJ')
+                 else ExecutionRules.resolve_board_label(ts_code))
+        limit = ExecutionRules.board_limit_pct(board, trade_date)
+        return ExecutionRules.DEFAULT_LIMIT_PCT if limit is None else limit
 
     @staticmethod
     def resolve_limit_pct(ts_code: str = '', is_st: bool | None = None,
@@ -405,18 +462,15 @@ class ExecutionRules:
         # 场内基金没有 ST 概念：20% 的科创板/创业板 ETF 映射到同幅度板块标签，
         # 其余基金按主板 10% 档位审查
         if is_fund:
-            if ExecutionRules.is_20_pct_fund(ts_code):
-                return ('科创板'
-                        if code.startswith(ExecutionRules.FUND_20_PCT_PREFIXES)
-                        else '创业板')
-            return '主板'
+            rule = ExecutionRules.resolve_fund_rule(ts_code)
+            return rule.board if rule is not None else ExecutionRules.SECTOR_MAIN
 
-        board = ExecutionRules.resolve_board_label(ts_code)
         if board == '科创板':
             return '科创板'
         if board == '创业板':
             # 注册制改革前的创业板常规幅度为 10%，按主板档位审查
-            return '创业板' if regular == 0.20 else '主板'
+            return ('创业板' if regular == ExecutionRules.CHINEXT_LIMIT_PCT
+                    else '主板')
         if board == '北交所':
             return '北交所'
         # 沪深主板与 B 股在风控侧统一按主板 10% 口径
@@ -447,7 +501,8 @@ class ExecutionRules:
             return ExecutionRules.SECTOR_STAR
         if label == '创业板':
             return (ExecutionRules.SECTOR_CHINEXT
-                    if regular == 0.20 else ExecutionRules.SECTOR_MAIN)
+                    if regular == ExecutionRules.CHINEXT_LIMIT_PCT
+                    else ExecutionRules.SECTOR_MAIN)
         if label == '北交所':
             return ExecutionRules.SECTOR_BSE
         return ExecutionRules.SECTOR_MAIN

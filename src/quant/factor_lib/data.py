@@ -44,6 +44,7 @@ from typing import cast
 import polars as pl
 from loguru import logger
 
+from src.core.market_rules import ExecutionRules
 from src.data.local_store.store import LocalQuoteStore, get_local_quote_store
 from src.data.managers.data_fetcher import DataFetcher
 from src.data.quality.code_migration import load_entity_index
@@ -379,16 +380,16 @@ def _with_derived(panel: pl.DataFrame) -> pl.DataFrame:
         pl.col('raw_open').shift(-1).over('ts_code').alias('next_raw_open'),
         pl.col('volume').shift(-1).over('ts_code').alias('next_volume'),
     )
-    limit_rate = (
-        pl.when(
-            pl.col('ts_code').str.starts_with('688')
-            | pl.col('ts_code').str.starts_with('300')
-            | pl.col('ts_code').str.starts_with('301')
-        )
-        .then(0.20)
-        .otherwise(0.10)
-    )
-    return derived.with_columns(limit_rate.alias('limit_rate')).with_columns(
+    limit_map = {
+        code: ExecutionRules.resolve_limit_pct(code)
+        for code in panel['ts_code'].unique().to_list()
+        if code
+    }
+    derived = derived.with_columns(
+        pl.col('ts_code').replace_strict(
+            limit_map, default=ExecutionRules.DEFAULT_LIMIT_PCT,
+            return_dtype=pl.Float64).alias('limit_rate'))
+    return derived.with_columns(
         (
             (pl.col('next_volume') > 0)
             & (

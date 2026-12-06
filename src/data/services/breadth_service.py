@@ -269,7 +269,8 @@ def _daily_from_quotes(
     hist = hist.with_columns(era.alias('era'))
     pct_map = _limit_pct_map(hist['ts_code'].unique().to_list())
     hist = hist.join(pct_map, on=['ts_code', 'era', 'is_st'], how='left')
-    hist = hist.with_columns(pl.col('limit_pct').fill_null(10).cast(pl.Int64))
+    hist = hist.with_columns(pl.col('limit_pct').fill_null(
+        int(round(ExecutionRules.DEFAULT_LIMIT_PCT * 100))).cast(pl.Int64))
 
     # 价格口径：以「分」为单位的整数四舍五入（等价 Decimal ROUND_HALF_UP）
     pre_cents = (pl.col('pre_close') * 100).round(0).cast(pl.Int64)

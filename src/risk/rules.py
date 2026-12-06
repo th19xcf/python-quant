@@ -585,7 +585,11 @@ class PriceLimitTradable(Rule):
     name = 'price_limit_tradable'
 
     DEFAULT_LIMITS: Dict[str, float] = {
-        '主板': 0.10, '创业板': 0.20, '科创板': 0.20, '北交所': 0.30, 'ST': 0.05,
+        MarketRules.SECTOR_MAIN: MarketRules.DEFAULT_LIMIT_PCT,
+        MarketRules.SECTOR_CHINEXT: MarketRules.CHINEXT_LIMIT_PCT,
+        MarketRules.SECTOR_STAR: MarketRules.STAR_LIMIT_PCT,
+        MarketRules.SECTOR_BSE: MarketRules.BSE_LIMIT_PCT,
+        MarketRules.SECTOR_ST: MarketRules.ST_LIMIT_PCT,
     }
 
     def __init__(self, limits: Dict[str, float] | None = None):

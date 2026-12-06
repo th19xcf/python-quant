@@ -870,7 +870,8 @@ def _compare(marks: pl.DataFrame, root: Path,
         pct_map.filter(pl.col('st_rank') != 2).rename({'pct': 'b_pct'}),
         left_on=['ts_code', 'era', 'b_st_rank'],
         right_on=['ts_code', 'era', 'st_rank'], how='left')
-    quotes = quotes.with_columns(pl.col('b_pct').fill_null(10).cast(pl.Int64))
+    quotes = quotes.with_columns(pl.col('b_pct').fill_null(
+        int(round(ExecutionRules.DEFAULT_LIMIT_PCT * 100))).cast(pl.Int64))
 
     valid = ((pl.col('volume') > 0) & (pl.col('pre_close') > 0)
              & pl.col('pre_close').is_not_null() & pl.col('close').is_not_null())
