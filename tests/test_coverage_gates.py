@@ -32,11 +32,12 @@ EXPECTED_MODULE_GATES = {
 
 # 2026-12-06 分档门槛（CI 定向子集，语句 + 分支口径）。当前四块均 <90，
 # 门槛取「有数据 / 无数据」两次实测的较小值向下取整；整体 73 不变。
+# 数据口径块 2026-12-06 随 f66d7ce 实测上调 18 → 95（只允许上调，不得回调）。
 EXPECTED_OVERALL_FLOOR = 73
 EXPECTED_BLOCK_FLOORS = {
     'core_execution': 75,
     'risk': 88,
-    'data_contracts': 18,
+    'data_contracts': 95,
     'core_usecases': 57,
 }
 
@@ -170,7 +171,7 @@ def _passing_block_files(*, core_execution: int = 75, risk: int = 88,
                          core_usecases: tuple[int, int] = (57, 100)) -> dict:
     """构造四块恰好达标的报告：核心 75/100、风控 88/100、core 用例按给定值。
 
-    整体 = (75 + 88 + 57) / 300 = 73.33% ≥ 73；数据口径只让 panel_inputs 有 18/100。
+    整体 = (75 + 88 + 57) / 300 = 73.33% ≥ 73；数据口径只让 panel_inputs 有 95/100。
     """
     core_covered, core_total = core_usecases
     files = {
@@ -180,7 +181,7 @@ def _passing_block_files(*, core_execution: int = 75, risk: int = 88,
         'src\\usecases\\run_backtest.py': _branch_summary(0, 0),
     }
     for scope in _DATA_SCOPES:
-        files[scope] = _branch_summary(18, 100) if scope.endswith('panel_inputs.py') \
+        files[scope] = _branch_summary(95, 100) if scope.endswith('panel_inputs.py') \
             else _branch_summary(0, 0)
     return files
 

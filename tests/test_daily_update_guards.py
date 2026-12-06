@@ -195,15 +195,18 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
     # 与 factor_cover（因子覆盖清单对齐，非致命）；2026-12-06 新增 todo_scan
     # （跨文档待办增量扫描，非致命）与 calendar_coverage（交易日历剩余覆盖告警，
-    # 非致命）；2026-12-06 新增 backup_consistency（两仓一致性对账，非致命），
-    # 当前共 54 步。
-    assert len(keys) == 54
+    # 非致命）；2026-12-06 新增 backup_consistency（两仓一致性对账，非致命）；
+    # 2026-12-07 新增 exchange_holiday_probe（交易所年度休市公告探测，周频非致命，
+    # 追加在 calendar_coverage 之后），当前共 55 步。
+    assert len(keys) == 55
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-7:] == ['backup', 'gate', 'backup_consistency', 'dataset_health',
-                         'ledger_gate', 'todo_scan', 'calendar_coverage']
+    assert keys[-8:] == ['backup', 'gate', 'backup_consistency', 'dataset_health',
+                         'ledger_gate', 'todo_scan', 'calendar_coverage',
+                         'exchange_holiday_probe']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['exchange_holiday_probe']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['backup_consistency']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['todo_scan']
