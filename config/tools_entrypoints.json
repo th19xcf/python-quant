@@ -7,22 +7,22 @@
     {
       "path": "tools/maintenance_entry.py",
       "category": "日更与数据管线",
-      "purpose": "交易日跑日更 / 非交易日跑周度维护的统一路由入口，带入口锁与 dry-run。",
+      "purpose": "交易日跑全量日更 / 休市日跑维护档的统一路由入口，带入口锁与 dry-run。",
       "usage": [
         "python tools/maintenance_entry.py --help",
         "python tools/maintenance_entry.py --dry-run",
         "python tools/maintenance_entry.py --force daily",
-        "python tools/maintenance_entry.py --force weekly"
+        "python tools/maintenance_entry.py --force maintenance"
       ],
       "callers": [
-        "cron 日更",
-        "周六周度维护定时任务"
+        "cron 日更（tools/ops_daily_chain.py）",
+        "人工补跑"
       ]
     },
     {
       "path": "tools/daily_update.py",
       "category": "日更与数据管线",
-      "purpose": "日更主流程（35 步 STEP_PLAN）：行情、因子、分红、估值、派生表、备份与门禁。",
+      "purpose": "日更主流程（51 步 STEP_PLAN）：行情、因子、分红、估值、派生表、备份与门禁。",
       "usage": [
         "python tools/daily_update.py --help",
         "python tools/daily_update.py --dry-run",
@@ -125,6 +125,19 @@
       ],
       "callers": [
         "token 消耗每 5 单 / 每周复核定时任务"
+      ]
+    },
+    {
+      "path": "tools/token_log_append.py",
+      "category": "记账与账本",
+      "purpose": "token 流水追加（R22 强制落盘）：字段校验、同日期同主题同调用数去重、旧表自动补项目标识列，支持参数与 JSON 输入。",
+      "usage": [
+        "python tools/token_log_append.py --help",
+        "python tools/token_log_append.py --topic <主题> --kind <类型> --calls <N> --duration <M|unknown> --apply",
+        "python tools/token_log_append.py --json work/token_row.json --apply"
+      ],
+      "callers": [
+        "每个会话收口前；rules/token-efficiency.md R22"
       ]
     },
     {

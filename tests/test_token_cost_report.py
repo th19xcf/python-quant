@@ -159,6 +159,24 @@ def test_metric_missing_detection(tmp_path, capsys):
     assert 'A 类' in out
 
 
+def test_project_distribution_and_legacy_blank(tmp_path, capsys):
+    header = HEADER + ',项目标识'
+    rows = [
+        ['2026-12-01', 'Q1', '索引维护', 10, 5, '否', '-', '量化'],
+        ['2026-12-02', 'Q2', '索引维护', 12, 6, '否', '-', '量化'],
+        ['2026-12-03', 'A1', '索引维护', 11, 5, '否', '-', '资产中心'],
+        ['2026-12-04', 'L1', '索引维护', 10, 5, '否', '-', ''],
+    ]
+    lines = [header] + [','.join(str(item) for item in row) for row in rows]
+    (tmp_path / 'token_log.csv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    assert _run(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert '项目分布：' in out
+    assert '量化 2 单' in out
+    assert '资产中心 1 单' in out
+    assert '未标注 1 单' in out
+
+
 def test_json_output_structure(tmp_path, capsys):
     _write(tmp_path / 'token_log.csv', [
         ['2026-12-01', 'A1', '索引维护', 10, 5, '否', '-'],

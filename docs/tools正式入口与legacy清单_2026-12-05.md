@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（198 个；2026-12-06 新增 `todo_scan`、`token_cost_report` 与 `limit_residual_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（199 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append` 与 `limit_residual_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 12 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **正式入口**：以下 13 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（12 个）
+## 二、正式入口（13 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -26,6 +26,7 @@
 | 10 | `tools/daily_advice.py` | 生产建议 | 每日推荐一键入口：行情 → 因子 → 打分 → IC 门禁 → 风控/事件冷却 → 清单。 | 人工每日出单 |
 | 11 | `tools/install_git_hooks.py` | 记账与账本 | 安装 / 幂等更新 post-commit 记账钩子：提交后自动向任务账本追加 done 行。 | 人工初始化仓库；规则 token-efficiency.md |
 | 12 | `tools/mypy_ratchet.py` | CI 门禁与质量 | mypy 错误数棘轮：错误总数与逐文件数冻结在基线，新增文件必须零错误。 | `.github/workflows/ci.yml` Mypy ratchet 步骤 |
+| 13 | `tools/token_log_append.py` | 记账与账本 | token 流水追加（R22 强制落盘）：字段校验、同日期同主题同调用数去重、旧表自动补项目标识列，支持参数与 JSON 输入。 | 每个会话收口前；规则 token-efficiency.md R22 |
 
 常用命令：
 
@@ -50,6 +51,9 @@ python tools/dispatch_cost_report.py --json
 python tools/token_cost_report.py --help
 python tools/token_cost_report.py --json
 python tools/token_cost_report.py --reminder
+python tools/token_log_append.py --help
+python tools/token_log_append.py --topic <主题> --kind <类型> --calls <N> --duration <M|unknown> --apply
+python tools/token_log_append.py --json work/token_row.json --apply
 python tools/daily_advice.py --help
 python tools/daily_advice.py
 python tools/install_git_hooks.py --help
@@ -170,8 +174,8 @@ app_main  generate_config_docs  rebuild_index_constituents
 
 `.github/workflows/ci.yml` 新增两步：
 
-1. `Ruff (tools official entrypoints)`：对 12 个正式入口跑 `ruff check`；
-2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 198 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+1. `Ruff (tools official entrypoints)`：对 13 个正式入口跑 `ruff check`；
+2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 199 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 
@@ -180,8 +184,8 @@ legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新�
 ```bash
 ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health_check.py \
   tools/task_ledger.py tools/todo_ledger.py tools/todo_scan.py tools/repair_quote_anomalies.py \
-  tools/dispatch_cost_report.py tools/token_cost_report.py tools/daily_advice.py \
-  tools/install_git_hooks.py tools/mypy_ratchet.py
+  tools/dispatch_cost_report.py tools/token_cost_report.py tools/token_log_append.py \
+  tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```

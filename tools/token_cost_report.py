@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """token 消耗复核报告（只读，标准库）。
 
-读取 token 流水 CSV（字段：日期、会话主题、类型、工具调用数、耗时分钟、是否超支、归因类别），
+读取 token 流水 CSV（字段：日期、会话主题、类型、工具调用数、耗时分钟、是否超支、归因类别、项目标识），
 输出四项复核结论，供「每 5 单 / 每周（以先到为准）」的强制复核使用：
 
 1. 按类型的单均调用数与单均耗时；
@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import os
 import sys
 from dataclasses import dataclass
 from datetime import date
@@ -34,8 +33,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LOG = Path(
-    os.environ.get('QUANT_TOKEN_LOG', r'G:\data\资产中心\work\token_log.csv'))
+# 默认只读本项目流水（与 logs/task_ledger.csv 同级，按 .gitignore 不入库）；
+# 跨项目汇总必须显式传 --log 指向另一张表，不做隐式合并。
+DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
 DEFAULT_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
 
 COLUMNS = {
@@ -46,8 +46,10 @@ COLUMNS = {
     'duration': '耗时分钟',
     'overrun': '是否超支',
     'attribution': '归因类别',
+    'project': '项目标识',
 }
 REQUIRED = ('date', 'topic', 'kind', 'calls', 'duration')
+UNLABELED_PROJECT = '未标注'
 ATTRIBUTIONS = ('重复摸底', '上下文重建', '回报灌水', '无效重试')
 UNKNOWN_VALUES = {'', '-', 'unknown', 'none', 'null', 'unmeasured'}
 OVERRUN_FACTOR = 1.5
@@ -67,6 +69,7 @@ class Task:
     duration: float | None
     overrun_flag: bool
     attribution: str
+    project: str
 
 
 def _num(value: Any) -> float | None:
@@ -135,6 +138,7 @@ def read_rows(path: Path) -> tuple[list[Task], str]:
                     duration=_num(row.get(COLUMNS['duration'])),
                     overrun_flag=row.get(COLUMNS['overrun'], '') == '是',
                     attribution=row.get(COLUMNS['attribution'], '') or '-',
+                    project=row.get(COLUMNS['project'], '') or UNLABELED_PROJECT,
                 ))
     except OSError as exc:
         return [], f'读取失败：{exc}'
@@ -194,6 +198,14 @@ def compute_overruns(tasks: list[Task]) -> list[dict[str, Any]]:
             'classified': classified,
         })
     return results
+
+
+def project_counts(tasks: list[Task]) -> dict[str, int]:
+    """按项目标识计数，用于观察「量化项目单数与流水行数」的覆盖率。"""
+    counts: dict[str, int] = {}
+    for task in tasks:
+        counts[task.project] = counts.get(task.project, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def per_type_stats(tasks: list[Task],
@@ -337,6 +349,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
     return {
         'source': str(source),
         'rows': len(tasks),
+        'projects': project_counts(tasks),
         'per_type': per_type_stats(tasks, rule_overruns),
         'overruns': overruns,
         'overrun_total': len(rule_overruns),
@@ -362,8 +375,10 @@ def _one_line(report: dict[str, Any]) -> str:
     else:
         round_text = f"近两轮{rounds['verdict']}"
     unclassified = len(report['unclassified'])
+    projects = ' '.join(f'{name}:{count}' for name, count in report['projects'].items())
     return (f"[token-cost] {date.today().isoformat()} 复核 | "
             f"{report['rows']} 单（{len(report['per_type'])} 类）| "
+            f"项目 {projects or '无'} | "
             f"超支 {report['overrun_total']} 单（未归类 {unclassified}）| "
             f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}）| "
             f"{round_text} | 异常 {len(report['anomalies'])} 个 | "
@@ -386,6 +401,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 记录 {report['rows']} 单 / {len(report['per_type'])} 类；"
         f"超支 {report['overrun_total']} 单；未归类 {len(report['unclassified'])} 单；"
         f"异常 {len(report['anomalies'])} 个；判定 **{report['verdict']}**",
+        '- 项目分布：' + (
+            ' / '.join(f'{name} {count} 单'
+                       for name, count in report['projects'].items())
+            or '无'),
         f"- 度量缺失：缺调用 {report['missing_calls']} 单 / 缺耗时 "
         f"{report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单，"
         f"缺失率 {report['missing_rate']:.1%}",
@@ -527,8 +546,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f'无数据：{error}', file=sys.stderr)
         print(render_markdown({
-            'source': str(log_path), 'rows': 0, 'per_type': [], 'overruns': [],
-            'overrun_total': 0, 'attribution': dict.fromkeys(ATTRIBUTIONS, 0),
+            'source': str(log_path), 'rows': 0, 'projects': {}, 'per_type': [],
+            'overruns': [], 'overrun_total': 0,
+            'attribution': dict.fromkeys(ATTRIBUTIONS, 0),
             'unclassified': [], 'mismatch': [],
             'missing_calls': 0, 'missing_duration': 0,
             'missing_rows': 0, 'missing_rate': 0.0,
