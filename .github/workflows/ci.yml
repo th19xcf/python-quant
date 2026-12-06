@@ -34,6 +34,7 @@ jobs:
             tools/l3_verdict_writer.py tools/l3_orchestrator.py \
             tools/l3_diagnostics_chain.py tools/l3_ledger.py \
             tools/l3_pipeline.py \
+            tools/l3_vs_backtest_equivalence.py \
             tools/backup_consistency_check.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行

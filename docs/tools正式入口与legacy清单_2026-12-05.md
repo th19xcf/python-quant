@@ -1,7 +1,7 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（216 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（217 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
@@ -37,6 +37,7 @@
 | 21 | `tools/l3_ledger.py` | L3 单信号检验 | L3 试验生命周期记账（S7）：注册/执行/统计/诊断/落状态逐步留痕，复用判定状态机与 S6 落账计划，幂等且可重入续账。 | `tools/l3_orchestrator.py` P6–P7；`tools/l3_diagnostics_chain.py` 输出 |
 | 22 | `tools/l3_pipeline.py` | L3 单信号检验 | L3 端到端编排（S8）：P0–P7 单命令串起 S1–S7，影子/正式模式隔离写入，重跑字节稳定且账目幂等，批量部分失败可汇总。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
 | 23 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
+| 24 | `tools/l3_vs_backtest_equivalence.py` | 体检与校验 | L3 流水线与既有回测引擎的等价性对拍（只读）：同一 ETF、同一策略、同一成本，逐笔成交/逐窗净收益/累计/换手/回撤对照。 | `tests/test_l3_vs_backtest_equivalence.py`；人工交叉验证 |
 
 常用命令：
 
@@ -93,6 +94,8 @@ python tools/l3_pipeline.py --spec <case.json> --data-end <YYYY-MM-DD> --mode sh
 python tools/l3_pipeline.py --bundle <batch.json> --dry-run
 python tools/backup_consistency_check.py --help
 python tools/backup_consistency_check.py --json
+python tools/l3_vs_backtest_equivalence.py --help
+python tools/l3_vs_backtest_equivalence.py --json
 ```
 
 ## 三、legacy 清单（194 个）
@@ -228,7 +231,8 @@ ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health
   tools/ruff_blind_except_check.py \
   tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
   tools/l3_verdict_writer.py tools/l3_orchestrator.py tools/l3_diagnostics_chain.py \
-  tools/l3_ledger.py tools/backup_consistency_check.py
+  tools/l3_ledger.py tools/backup_consistency_check.py \
+  tools/l3_vs_backtest_equivalence.py
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```

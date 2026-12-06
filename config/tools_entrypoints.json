@@ -319,6 +319,19 @@
         "tools/daily_update.py 维护档 backup_consistency 步骤",
         "tools/maintenance_entry.py 维护档"
       ]
+    },
+    {
+      "path": "tools/l3_vs_backtest_equivalence.py",
+      "category": "体检与校验",
+      "purpose": "L3 流水线与既有回测引擎的等价性对拍（只读）：同一 ETF、同一策略、同一成本，逐笔成交/逐窗净收益/累计/换手/回撤对照。",
+      "usage": [
+        "python tools/l3_vs_backtest_equivalence.py --help",
+        "python tools/l3_vs_backtest_equivalence.py --json"
+      ],
+      "callers": [
+        "tests/test_l3_vs_backtest_equivalence.py",
+        "人工交叉验证"
+      ]
     }
   ],
   "legacy_groups": [
