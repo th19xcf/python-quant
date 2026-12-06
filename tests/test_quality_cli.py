@@ -392,13 +392,19 @@ def _patch_limit_deps(monkeypatch: pytest.MonkeyPatch, report: object) -> list[o
     written: list[object] = []
     monkeypatch.setattr('src.data.quality.limit_bounds.write_report',
                         lambda rep, out: written.append(out) or {'csv': 'x.csv'})
+    # 残差口径只报告，不参与退出码；这里钉住为空，避免读到真实 store。
+    monkeypatch.setattr('src.data.quality.limit_residual.scan_missing_exdate_from_store',
+                        lambda root, today: pl.DataFrame({'violation': []}))
+    monkeypatch.setattr('src.data.quality.limit_residual.scan_corporate_action_trace_from_store',
+                        lambda root: pl.DataFrame({'violation': []}))
     return written
 
 
 def test_limit_check_exits_1_on_violations_and_writes(monkeypatch: pytest.MonkeyPatch,
                                                       tmp_path: Path) -> None:
     report = SimpleNamespace(total_violations=2, close_violations=_CloseViolations(1),
-                             close_exempt=0, summary=lambda: 's')
+                             close_exempt=0, summary=lambda: 's',
+                             residual_violations=pl.DataFrame({'violation': ['basis_empty']}))
     written = _patch_limit_deps(monkeypatch, report)
     args = argparse.Namespace(month=None, skip_close=False, dry_run=False,
                               output_dir=str(tmp_path), root=None)
@@ -409,7 +415,8 @@ def test_limit_check_exits_1_on_violations_and_writes(monkeypatch: pytest.Monkey
 def test_limit_check_clean_dry_run_returns_0(monkeypatch: pytest.MonkeyPatch,
                                              tmp_path: Path) -> None:
     report = SimpleNamespace(total_violations=0, close_violations=_CloseViolations(0),
-                             close_exempt=0, summary=lambda: 's')
+                             close_exempt=0, summary=lambda: 's',
+                             residual_violations=pl.DataFrame({'violation': []}))
     written = _patch_limit_deps(monkeypatch, report)
     args = argparse.Namespace(month='202401', skip_close=True, dry_run=True,
                               output_dir=str(tmp_path), root=None)
