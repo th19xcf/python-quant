@@ -110,6 +110,28 @@ UNKNOWN_BOARD = 'unknown_board'
 #: 幅度越小，涨/跌停价越贴近前收，越容易判为封板而禁止买卖；这只可能
 #: 少算可成交，不会凭空制造可成交收益，方向对策略不利（不会虚增收益）。
 UNKNOWN_BOARD_LIMIT_PCT = ExecutionRules.ST_LIMIT_PCT
+
+#: 除权类 ``g_share_unresolved`` 中「疑涨停、基准待外部证实」的显式名单。
+#: 这些行当日 ``close == high``，且收盘比按本地除权参考价推出的涨停价高
+#: 0.02~0.31 元（基准价本身经复权公式复算正确，只是略高于本地涨停价），
+#: 形态上即涨停 / 触板。基准价尚未被交易所原始参考价证实，但也不应把涨停
+#: 日当成可买入，故只把 ``can_buy`` 置 False，保留 ``limit_basis =
+#: 'g_share_unresolved'`` 以便追溯与日后重算。与这 8 行同属 unresolved 的
+#: 另外 77 行是股改 / 复牌类，不在此列、保持原样。明细与依据见
+#: ``docs/evidence/limit_unresolved_buy_20261206/README.md``（TD-A-12）。
+#: 600691.SH（2015-07-09）单独保留：*ST 5% 档与当日 +10.63% 冲突，
+#: 须等交易所 *ST 档起始公告与官方参考价，本名单不收。
+SUSPECTED_LIMIT_UP_UNRESOLVED = frozenset({
+    ('2015-06-02', '002592.SZ'),
+    ('2022-07-14', '603661.SH'),
+    ('2023-05-31', '002919.SZ'),
+    ('2023-06-07', '002908.SZ'),
+    ('2026-05-11', '002975.SZ'),
+    ('2026-05-13', '002560.SZ'),
+    ('2026-06-09', '688368.SH'),
+    ('2026-07-01', '300873.SZ'),
+})
+_SUSPECTED_LIMIT_UP_KEYS = [f'{day}|{code}' for day, code in SUSPECTED_LIMIT_UP_UNRESOLVED]
 OUTPUT_COLUMNS = [
     'trade_date', 'ts_code', 'board', 'st_status', 'listing_days',
     'listing_phase', 'prev_close', 'prev_close_source', 'limit_pct',
@@ -751,6 +773,13 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('st_rank') == 1).then(pl.lit('st_wide'))
         .otherwise(pl.lit('board'))
     )
+    # 疑涨停、基准待外部证实：除权类 unresolved 里 close==high 的显式名单，
+    # 只禁买不禁卖，保留 g_share_unresolved 以便追溯（见模块常量说明）。
+    _suspected = pl.concat_str(
+        [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
+    ).is_in(_SUSPECTED_LIMIT_UP_KEYS)
+    can_buy = (pl.when(_suspected & (limit_basis == pl.lit('g_share_unresolved')))
+               .then(pl.lit(False)).otherwise(can_buy))
     frame = frame.with_columns([
         touch_up.alias('touch_up'), touch_down.alias('touch_down'),
         close_up.alias('close_at_up'), close_down.alias('close_at_down'),

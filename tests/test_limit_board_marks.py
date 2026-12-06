@@ -148,6 +148,33 @@ def test_suspended_row_blocks_both_sides():
     assert row['can_buy'] is False and row['can_sell'] is False
 
 
+def test_suspected_limit_up_unresolved_blocks_buy_only():
+    """除权类 unresolved 中 close==high 的显式名单：只禁买、保留 basis。"""
+    row = _mark({'ts_code': '002975.SZ', 'date': date(2026, 5, 11),
+                 'pre_close': 10.0, 'open': 10.1, 'high': 11.5,
+                 'low': 10.0, 'close': 11.5})
+    assert row['limit_basis'] == 'g_share_unresolved'
+    assert row['can_buy'] is False
+    assert row['can_sell'] is True
+
+
+def test_unresolved_not_in_suspected_list_keeps_tradable():
+    """同一形态但不在名单内的 unresolved 行保持原行为，证明本单只动 8 行。"""
+    row = _mark({'ts_code': '002975.SZ', 'date': date(2026, 5, 12),
+                 'pre_close': 10.0, 'open': 10.1, 'high': 11.5,
+                 'low': 10.0, 'close': 11.5})
+    assert row['limit_basis'] == 'g_share_unresolved'
+    assert row['can_buy'] is True and row['can_sell'] is True
+
+
+def test_suspected_limit_up_list_scope_is_eight_and_excludes_600691():
+    from src.data.limit_board import SUSPECTED_LIMIT_UP_UNRESOLVED
+
+    assert len(SUSPECTED_LIMIT_UP_UNRESOLVED) == 8
+    assert ('2015-07-09', '600691.SH') not in SUSPECTED_LIMIT_UP_UNRESOLVED
+
+
+
 def test_star_board_listing_exempt_leaves_prices_empty():
     row = _mark({'ts_code': '688001.SH', 'board': '科创板',
                  'list_date': date(2024, 1, 2), 'date': date(2024, 1, 4),
