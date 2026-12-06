@@ -85,11 +85,11 @@ def _last_trading_day(day: date) -> date:
 
 #: 维护档复用日更子集步骤（顺序即 ``STEP_PLAN`` 顺序）：
 #: 名录/退市（code_table）、分红除权（dividend）、covered_codes 对齐（factor_cover）、
-#: 数据一致性巡检（freshness / dataset_health / todo_scan）、账本门禁（ledger_gate）。
-#: 明确不含行情拉取、因子重算、信号与回测类步骤。
+#: 数据一致性巡检（freshness / backup_consistency / dataset_health / todo_scan）、
+#: 账本门禁（ledger_gate）。明确不含行情拉取、因子重算、信号与回测类步骤。
 MAINTENANCE_ONLY: tuple[str, ...] = (
     'code_table', 'dividend', 'factor_cover',
-    'freshness', 'dataset_health', 'ledger_gate', 'todo_scan')
+    'freshness', 'backup_consistency', 'dataset_health', 'ledger_gate', 'todo_scan')
 
 
 def maintenance_steps(day: date) -> tuple[tuple[str, list[str]], ...]:

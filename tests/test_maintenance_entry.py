@@ -68,7 +68,8 @@ def test_maintenance_steps_include_required(monkeypatch):
     assert '--end' in daily and daily[daily.index('--end') + 1] == '2026-11-27'
     only = daily[daily.index('--only') + 1].split(',')
     assert only == ['code_table', 'dividend', 'factor_cover',
-                    'freshness', 'dataset_health', 'ledger_gate', 'todo_scan']
+                    'freshness', 'backup_consistency', 'dataset_health',
+                    'ledger_gate', 'todo_scan']
 
 
 def test_maintenance_steps_exclude_market_mutating():

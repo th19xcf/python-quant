@@ -458,6 +458,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('version', '数据版本记录', False),
     ('backup', '不可重建资产备份', True),
     ('gate', '每日数据门禁', True),
+    # 两仓一致性对账：备份同步之后逐文件比 SHA256，落后/缺失只告警不改退出码；
+    # 放在 dataset_health 之前，使告警并入同一份体检 warning 汇总。
+    ('backup_consistency', '两仓一致性对账（落后/缺失告警，非致命）', False),
     # 只读收尾闸门：放在门禁之后，异常只改退出码，不回滚已完成的入库步骤。
     ('dataset_health', '数据集体检（一页摘要入日更日志）', True),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
@@ -2183,6 +2186,9 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 # 主流程
 # ----------------------------------------------------------------------
+WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency'})
+
+
 @dataclass(frozen=True)
 class _StepOutcome:
     key: str
@@ -2194,10 +2200,10 @@ class _StepOutcome:
 
     @property
     def status(self) -> str:
-        """步骤状态：ok / warning / failed；账本缺口属告警，不冒充失败。"""
+        """步骤状态：ok / warning / failed；非致命告警步不冒充失败。"""
         if self.ok:
             return 'ok'
-        if not self.critical and self.key == 'ledger_gate':
+        if not self.critical and self.key in WARNING_STEP_KEYS:
             return 'warning'
         return 'failed'
 
@@ -3185,6 +3191,34 @@ def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
     return False, detail
 
 
+def _step_backup_consistency(plan: _Plan) -> tuple[bool, str]:
+    """两仓一致性对账（非致命告警步）：逐文件比 SHA256，落后或缺失即告警。
+
+    清单由 ``tools/backup_consistency_check.py`` 写入 ``work/logs/``；本步只读，
+    不改日更退出码，命中差异时由 ``_run_steps`` 记入 ``failed_noncritical``，
+    再沿收尾体检的 warning 通道汇总（与 ``ledger_gate`` 同一通道）。
+    """
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'backup_consistency_check.py'), '--json'],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    if proc.returncode == 0:
+        return True, '两仓逐文件 SHA256 一致'
+    if proc.returncode == 2:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'对账未跑通 rc={proc.returncode}：{tail[-1][:200] if tail else "无输出"}'
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'对账输出不可解析：{tail[-1][:200] if tail else "无输出"}'
+    detail = (f"落后 {payload.get('behind_count', 0)} / 缺失 {payload.get('missing_count', 0)}"
+              f" / 只在备份侧 {payload.get('extra_count', 0)}"
+              f"；清单 {payload.get('report_path', '?')}")
+    logger.warning('[daily] 两仓一致性告警：{}', detail)
+    return False, detail
+
+
 def _step_calendar_coverage(plan: _Plan,
                             today: date | None = None) -> tuple[bool, str]:
     """官方未来交易日历剩余覆盖告警（非致命）。
@@ -3762,6 +3796,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'gate': lambda: _step_gate(plan),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
+        'backup_consistency': lambda: _step_backup_consistency(plan),
         'todo_scan': lambda: _step_todo_scan(plan),
         'calendar_coverage': lambda: _step_calendar_coverage(plan),
     }

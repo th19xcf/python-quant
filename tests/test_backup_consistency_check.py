@@ -1,0 +1,117 @@
+"""两仓一致性对账：一致通过、落后告警、缺失告警。"""
+
+from __future__ import annotations
+
+import json
+import types
+from pathlib import Path
+
+import pytest
+
+import tools.daily_update as du
+from tools import backup_consistency_check as bcc
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+
+
+def test_compare_passes_when_identical(tmp_path: Path) -> None:
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'tools' / 'a.py', 'print(1)\n')
+    _write(dst / 'tools' / 'a.py', 'print(1)\n')
+
+    report = bcc.compare(src, dst, ['tools/a.py'])
+
+    assert report.ok
+    assert report.checked == 1
+    assert report.missing == [] and report.behind == []
+
+
+def test_compare_reports_behind_file(tmp_path: Path) -> None:
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'config' / 'b.json', '{"v": 2}\n')
+    _write(dst / 'config' / 'b.json', '{"v": 1}\n')
+
+    report = bcc.compare(src, dst, ['config/b.json'])
+
+    assert not report.ok
+    assert report.behind == ['config/b.json']
+    assert report.missing == []
+
+
+def test_compare_reports_missing_file(tmp_path: Path) -> None:
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'tools' / 'new_tool.py', 'x = 1\n')
+    dst.mkdir()
+
+    report = bcc.compare(src, dst, ['tools/new_tool.py'])
+
+    assert not report.ok
+    assert report.missing == ['tools/new_tool.py']
+
+
+def test_compare_backup_only_file_is_extra_not_failure(tmp_path: Path) -> None:
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    _write(dst / 'docs' / 'old.md', 'only backup\n')
+
+    report = bcc.compare(src, dst, ['docs/old.md'])
+
+    assert report.ok
+    assert report.extra == ['docs/old.md']
+
+
+def test_is_excluded_covers_rule_exclusions() -> None:
+    for rel in ('data/local_store/x.parquet', 'work/logs/x.json', '_locks/a.lock',
+                '_backup/snapshots/a', '.env', '.trae/attachments/a.md',
+                'docs/evidence/summary/summary.json', 'tools/__pycache__/a.pyc'):
+        assert bcc.is_excluded(rel), rel
+    for rel in ('tools/a.py', 'config/b.json', 'docs/c.md'):
+        assert not bcc.is_excluded(rel), rel
+
+
+def test_write_report_contains_mismatch_lists(tmp_path: Path) -> None:
+    report = bcc.ConsistencyReport(checked=2, missing=['m.py'], behind=['b.py'])
+    path = bcc.write_report(report, out_dir=tmp_path)
+
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    assert payload['missing'] == ['m.py']
+    assert payload['behind'] == ['b.py']
+    assert payload['ok'] is False
+
+
+def test_daily_step_reports_warning_on_mismatch(monkeypatch, tmp_path: Path) -> None:
+    payload = {'behind_count': 1, 'missing_count': 0, 'extra_count': 0,
+               'report_path': str(tmp_path / 'r.json')}
+
+    def fake_run(*_args, **_kwargs):
+        return types.SimpleNamespace(returncode=1, stdout=json.dumps(payload),
+                                     stderr='')
+
+    monkeypatch.setattr(du.subprocess, 'run', fake_run)
+    ok, detail = du._step_backup_consistency(types.SimpleNamespace(root=tmp_path))
+
+    assert not ok
+    assert '落后 1' in detail
+    outcome = du._StepOutcome('backup_consistency', '两仓一致性对账', False,
+                              ok, detail, 0.1)
+    assert outcome.status == 'warning'
+
+
+def test_daily_step_passes_when_consistent(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(
+        returncode=0, stdout='{}', stderr=''))
+
+    ok, detail = du._step_backup_consistency(types.SimpleNamespace(root=tmp_path))
+
+    assert ok
+    assert '一致' in detail
+
+
+@pytest.mark.parametrize('key', ['backup', 'gate', 'backup_consistency', 'dataset_health'])
+def test_step_ordering_places_check_after_backup(key: str) -> None:
+    keys = [item[0] for item in du.STEP_PLAN]
+    assert keys.index('backup') < keys.index('backup_consistency')
+    assert keys.index('backup_consistency') < keys.index('dataset_health')
