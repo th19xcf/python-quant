@@ -30,6 +30,24 @@ EXPECTED_MODULE_GATES = {
     'src/data/local_store': 85,
 }
 
+# 2026-12-06 分档门槛（CI 定向子集，语句 + 分支口径）。当前四块均 <90，
+# 门槛取「有数据 / 无数据」两次实测的较小值向下取整；整体 73 不变。
+EXPECTED_OVERALL_FLOOR = 73
+EXPECTED_BLOCK_FLOORS = {
+    'core_execution': 75,
+    'risk': 88,
+    'data_contracts': 18,
+    'core_usecases': 57,
+}
+
+# 各块在测试里至少命中的文件（数据口径按单文件精确匹配，路径写错即 n/a）。
+_BLOCK_FILES = {
+    'core_execution': 'src\\backtest\\engine\\x.py',
+    'risk': 'src\\risk\\rules.py',
+    'data_contracts': 'src\\data\\services\\panel_inputs.py',
+    'core_usecases': 'src\\core\\x.py',
+}
+
 
 def _pyproject() -> dict:
     return tomllib.loads(PYPROJECT.read_text(encoding='utf-8'))
@@ -129,6 +147,115 @@ def test_gate_fails_when_report_missing(tmp_path):
     """覆盖率报告缺失时必须退出 1，不能被当成「全达标」"""
     assert gate.main(['--coverage-json', str(tmp_path / 'nope.json'),
                       '--pyproject', str(PYPROJECT)]) == 1
+
+
+def _branch_summary(covered: int, total: int, covered_branches: int = 0,
+                    num_branches: int = 0) -> dict:
+    """构造含分支字段的 summary（分档门槛按语句 + 分支判定）。"""
+    return {'summary': {'covered_lines': covered, 'num_statements': total,
+                        'covered_branches': covered_branches, 'num_branches': num_branches,
+                        'missing_lines': total - covered}}
+
+
+_DATA_SCOPES = (
+    'src\\data\\services\\panel_inputs.py',
+    'src\\data\\services\\st_status_service.py',
+    'src\\data\\quality\\code_migration.py',
+    'src\\data\\quality\\quarantine.py',
+    'src\\data\\quality\\stale_status.py',
+)
+
+
+def _passing_block_files(*, core_execution: int = 75, risk: int = 88,
+                         core_usecases: tuple[int, int] = (57, 100)) -> dict:
+    """构造四块恰好达标的报告：核心 75/100、风控 88/100、core 用例按给定值。
+
+    整体 = (75 + 88 + 57) / 300 = 73.33% ≥ 73；数据口径只让 panel_inputs 有 18/100。
+    """
+    core_covered, core_total = core_usecases
+    files = {
+        _BLOCK_FILES['core_execution']: _branch_summary(core_execution, 100),
+        _BLOCK_FILES['risk']: _branch_summary(risk, 100),
+        'src\\core\\market_rules.py': _branch_summary(core_covered, core_total),
+        'src\\usecases\\run_backtest.py': _branch_summary(0, 0),
+    }
+    for scope in _DATA_SCOPES:
+        files[scope] = _branch_summary(18, 100) if scope.endswith('panel_inputs.py') \
+            else _branch_summary(0, 0)
+    return files
+
+
+def test_block_gates_registry_is_pinned():
+    """四块门槛与整体 73 必须与已确认清单逐项相等（改小即判红）"""
+    overall, blocks = gate.load_block_config(PYPROJECT)
+    assert overall['floor'] == EXPECTED_OVERALL_FLOOR
+    assert {name: config['floor'] for name, config in blocks.items()} == EXPECTED_BLOCK_FLOORS
+    for name, config in blocks.items():
+        assert config['scopes'], f'{name} 的 scopes 不得为空'
+
+
+def test_block_gates_pass_at_thresholds(tmp_path):
+    """四块与整体恰好达线时全部通过"""
+    cov = tmp_path / 'coverage.json'
+    _write_coverage_json(cov, _passing_block_files())
+    assert gate.main(['--blocks', '--coverage-json', str(cov),
+                      '--pyproject', str(PYPROJECT)]) == 0
+
+
+def test_block_gate_fails_below_own_floor(tmp_path, capsys):
+    """某块低于各自下限时退出 1，并打印块名、当前值、下限
+
+    整体此时 (75 + 87 + 57) / 300 = 73.0% 仍达标，用于验证分档失败不被整体掩盖。
+    """
+    cov = tmp_path / 'coverage.json'
+    _write_coverage_json(cov, _passing_block_files(risk=87))
+    assert gate.main(['--blocks', '--coverage-json', str(cov),
+                      '--pyproject', str(PYPROJECT)]) == 1
+    out = capsys.readouterr().out
+    assert 'PASS 整体' in out
+    assert 'FAIL 风控' in out
+    assert '87/100' in out
+    assert '下限 88%' in out
+
+
+def test_block_gate_uses_statement_plus_branch(tmp_path, capsys):
+    """语句全绿但分支不足同样判红：口径是语句 + 分支，不是纯行覆盖"""
+    cov = tmp_path / 'coverage.json'
+    files = _passing_block_files()
+    files[_BLOCK_FILES['risk']] = _branch_summary(100, 100, covered_branches=0, num_branches=100)
+    _write_coverage_json(cov, files)
+    assert gate.main(['--blocks', '--coverage-json', str(cov),
+                      '--pyproject', str(PYPROJECT)]) == 1
+    assert 'FAIL 风控' in capsys.readouterr().out
+
+
+def test_overall_floor_enforced_even_when_blocks_pass(tmp_path, capsys):
+    """四块均达标但整体跌破 73 时仍退出 1：整体下限不被分档覆盖
+
+    core 用例分母放到 1,000 且只有 57%，整体 = 733 / 1,200 = 61.1%。
+    """
+    cov = tmp_path / 'coverage.json'
+    _write_coverage_json(cov, _passing_block_files(core_usecases=(570, 1000)))
+    assert gate.main(['--blocks', '--coverage-json', str(cov),
+                      '--pyproject', str(PYPROJECT)]) == 1
+    out = capsys.readouterr().out
+    assert 'FAIL 整体' in out
+    assert 'PASS 风控' in out
+    assert 'PASS core 与 usecases' in out
+
+
+def test_block_fails_when_scope_missing(tmp_path, capsys):
+    """某块一条文件都没命中（路径写错 / 改名）时必须判红，不能按 100% 静默通过"""
+    cov = tmp_path / 'coverage.json'
+    files = _passing_block_files()
+    for scope in _DATA_SCOPES:
+        files.pop(scope)
+    _write_coverage_json(cov, files)
+    assert gate.main(['--blocks', '--coverage-json', str(cov),
+                      '--pyproject', str(PYPROJECT)]) == 1
+    out = capsys.readouterr().out
+    assert 'FAIL 数据口径' in out
+    assert 'n/a' in out
 
 
 def test_gate_fails_when_module_not_present_in_report(tmp_path, capsys):

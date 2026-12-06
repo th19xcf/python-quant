@@ -32,9 +32,14 @@ def _ci_text() -> str:
 
 def test_coverage_ratchet_wired_with_current_scope():
     text = _ci_text()
-    assert '--cov-fail-under=73' in text, 'CI 覆盖率下限未设或与基线不一致'
+    # 整体 73 与四块分档统一由 --blocks 判定，pytest 侧关掉单一合计下限：
+    # data 关键文件的分母并入后合计会失真，不能再用 --cov-fail-under=73 代判。
+    assert 'tools/check_module_coverage.py --blocks' in text, 'CI 未接入覆盖率分档门槛'
+    assert '--cov-report=json:coverage.json' in text, 'CI 未产出分档判定所需的 json'
+    assert '--cov-fail-under=0' in text, '整体 73 已改由 --blocks 判定，不得再设单一合计下限'
     assert '--cov=src/usecases' in text, '覆盖率口径漏掉迁出的 src/usecases'
     assert '--cov=src/core' in text
+    assert '--cov=src/data/services' in text, '数据口径分档缺少 data 读入口所在目录'
     assert '--cov-branch' in text
 
 
