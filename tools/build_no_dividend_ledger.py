@@ -6,6 +6,9 @@
 判定门槛（严格）：
 * ``confirmed_no_dividend``：只认独立证据——分红接口对该代码返回明确空记录
   （代码在本地名录中存在、接口正常返回 0 行）。由 ``--probe`` 逐只串行取证。
+* ``local_dividend_missing``：股本变动表显示该代码在本地行情区间内有
+  「送股/转增上市」生效日，但本地分红表无记录——属本地缺行，需按股本表补录
+  送转并补采现金分红，**不是**源端未覆盖。
 * ``unconfirmed_coverage``：其余无分红记录的标的。因子全 1 或全市场年度分红表
   无该代码都不算「确认无分红」，只能是「源端未覆盖/无法区分」。
 
@@ -38,6 +41,12 @@ FUND_PROBE_SOURCE = 'akshare:fund_open_fund_info_em(分红送配详情)'
 #: 个股两源：东财详情（akshare 同源，``result=None`` 空结果已修正）+ 巨潮历史分红
 STOCK_PROBE_SOURCE = ('em:RPT_SHAREBONUS_DET(akshare:stock_fhps_detail_em 同源，'
                       '空结果修正)+akshare:stock_dividend_cninfo')
+#: 股本变动表里「送股/转增上市」的变动原因关键字。依据：股本区间事实表的
+#: ``effective_date`` 取除权日（见 ``src/data/local_store/share_capital.py``
+#: 模块文档「生效日选择」），因此该行落在本地行情区间内，就等价于本代码在
+#: 区间内确实发生过送转除权，本地分红表必须有对应行。
+SPLIT_REASON_PATTERN = r'送股|转增'
+SHARES_SOURCE = 'meta/factors/stock_shares.parquet(change_reason 含送股/转增)'
 
 
 def load_evidence(csv_path: str) -> dict[str, dict]:
@@ -77,13 +86,65 @@ def all_one_codes(path: Path, factor_col: str = 'qfq_factor') -> dict[str, int]:
     )
     hit = grouped.filter(
         (pl.col('lo') == 1.0) & (pl.col('hi') == 1.0) & (pl.col('nulls') == 0))
-    return dict(zip(hit['ts_code'].to_list(), hit['rows'].to_list()))
+    return dict(zip(hit['ts_code'].to_list(), hit['rows'].to_list(), strict=False))
 
 
 def dividend_counts(path: Path) -> dict[str, int]:
     frame = pl.read_parquet(path, columns=['ts_code'])
     grouped = frame.group_by('ts_code').len()
-    return dict(zip(grouped['ts_code'].to_list(), grouped['len'].to_list()))
+    return dict(zip(grouped['ts_code'].to_list(), grouped['len'].to_list(), strict=False))
+
+
+def _quote_window(quote_root: Path, code: str) -> tuple[date, date] | None:
+    """本代码本地行情的 [首日, 末日]；无行情文件或空文件返回 None。"""
+    market = code.rsplit('.', 1)[-1].lower()
+    path = quote_root / market / f'{code}.parquet'
+    if not path.exists():
+        return None
+    try:
+        dates = pl.read_parquet(path, columns=['date'])['date']
+    except Exception:  # noqa: BLE001 - 行情文件损坏按「无窗口」处理，不阻断台账
+        return None
+    if dates.len() == 0:
+        return None
+    return dates.min(), dates.max()
+
+
+def share_split_codes(shares_path: Path, quote_root: Path,
+                      codes: set[str] | None = None) -> dict[str, list[str]]:
+    """股本表在本地行情区间内有「送股/转增上市」的代码 → 生效日列表。
+
+    这条规则替代「无分红记录就归 unconfirmed_coverage」的旧口径：股本变动表
+    的生效日取除权日，事件落在行情区间内说明本代码确实送转过，本地分红表
+    缺行属可补录，不应继续挂在「等外部」。命中后由调用方判
+    ``local_dividend_missing``。
+    """
+    if not shares_path.exists():
+        return {}
+    frame = pl.read_parquet(
+        shares_path, columns=['ts_code', 'effective_date', 'total_share', 'change_reason'])
+    frame = frame.sort(['ts_code', 'effective_date']).with_columns(
+        (pl.col('total_share') / pl.col('total_share').shift(1).over('ts_code') - 1)
+        .alias('_ratio'))
+    # 只认总股本确实增加的送转（ratio>0）。股权分置改革等「送股上市」常伴随
+    # 总股本不变（ratio=0），不构成除权，不能据此判本地分红缺行。
+    hit = frame.filter(
+        pl.col('change_reason').fill_null('').str.contains(SPLIT_REASON_PATTERN)
+        & (pl.col('_ratio') > 0.001))
+    if codes is not None:
+        hit = hit.filter(pl.col('ts_code').is_in(sorted(codes)))
+    out: dict[str, list[str]] = {}
+    for code in hit['ts_code'].unique().to_list():
+        window = _quote_window(quote_root, code)
+        if window is None:
+            continue
+        lo, hi = window
+        dates = hit.filter(pl.col('ts_code') == code)['effective_date']
+        inside = sorted({d.isoformat() for d in dates
+                         if d is not None and lo <= d <= hi})
+        if inside:
+            out[code] = inside
+    return out
 
 
 def probe_fund(symbol: str) -> tuple[str, int | None, str]:
@@ -113,12 +174,15 @@ def write_ledger_manifest() -> None:
         'dataset': ('「已确认无分红 / 未确认覆盖」判定清单：一行 = 一只标的在某一判定状态下'
                     '的一条判定记录，字段说明见同目录 README.md。'),
         'source': ('由 tools/build_no_dividend_ledger.py 生成：confirmed_no_dividend 只认'
-                   '独立探针取证（接口明确返回空记录），其余归 unconfirmed_coverage；'
+                   '独立探针取证（接口明确返回空记录）；股本表区间内送股/转增上市的判'
+                   'local_dividend_missing（可补录）；其余归 unconfirmed_coverage。'
                    '本侧车只记录该表的磁盘实测统计（rows/bytes/sha256）。'),
         'authority': ('tools/build_no_dividend_ledger.py 是该清单的唯一产者，'
                       'src/data/managers/data_fetcher.py 只读消费；本侧车是分片记账，不自立权威。'),
-        'semantics': ('一行 = 一条判定记录；status 只有 confirmed_no_dividend / '
-                      'unconfirmed_coverage 两值，「因子全 1」或「年度分红表无该代码」都不构成'
+        'semantics': ('一行 = 一条判定记录；status 取值 confirmed_no_dividend / '
+                      'local_dividend_missing / unconfirmed_coverage。confirmed_no_dividend 只认'
+                      '独立探针明确空返；local_dividend_missing 表示源端已有证据（分红记录或'
+                      '股本表送转）而本地缺行、可补录；「因子全 1」或「年度分红表无该代码」都不构成'
                       '确认无分红，不得据此改写 status。'),
         'rows': facts['rows'],
         'bytes': facts['bytes'],
@@ -139,11 +203,12 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
     window_rejected = window_rejected or {}
     stock_basic = pl.read_parquet(STORE / 'meta' / 'stock_basic.parquet',
                                   columns=['ts_code', 'name'])
-    fund_names = dict(zip(fund_basic['ts_code'].to_list(), fund_basic['name'].to_list()))
+    fund_names = dict(zip(fund_basic['ts_code'].to_list(), fund_basic['name'].to_list(),
+                          strict=False))
     fund_types = dict(zip(fund_basic['ts_code'].to_list(),
-                          fund_basic['fund_type'].to_list()))
+                          fund_basic['fund_type'].to_list(), strict=False))
     stock_names = dict(zip(stock_basic['ts_code'].to_list(),
-                           stock_basic['name'].to_list()))
+                           stock_basic['name'].to_list(), strict=False))
     stock_status = {
         rec['ts_code']: (rec['status'], rec['delist_date'])
         for rec in pl.read_parquet(
@@ -155,6 +220,11 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
     stock_one = all_one_codes(STORE / 'factors' / 'stock_adj_factor.parquet')
     fund_div = dividend_counts(STORE / 'factors' / 'fund_dividend.parquet')
     stock_div = dividend_counts(STORE / 'factors' / 'stock_dividend.parquet')
+    # 只为「无分红记录」的个股算，避免给全市场读行情窗口
+    split_codes = share_split_codes(
+        STORE / 'meta' / 'factors' / 'stock_shares.parquet',
+        STORE / 'quotes' / 'stock',
+        codes={c for c in stock_one if stock_div.get(c, 0) == 0})
 
     decided = date.today().isoformat()
     probed_evidence: dict[str, dict] = {}
@@ -249,7 +319,17 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         src = (ev.get('source') if ev else '') or STOCK_PROBE_SOURCE
         list_status, delist_date = stock_status.get(code, ('', None))
         win = window_rejected.get(code)
-        if win is not None:
+        split_dates = split_codes.get(code)
+        if split_dates:
+            # 股本表已证区间内送转过：本地分红缺行，可补录，不能归「等外部」
+            shown = '、'.join(split_dates[:5]) + (
+                ' 等' if len(split_dates) > 5 else '')
+            status = 'local_dividend_missing'
+            basis = (f'股本变动表显示本代码在本地行情区间内有 {len(split_dates)} 次'
+                     f'「送股/转增上市」生效（{shown}），但本地 stock_dividend 无记录；'
+                     '属本地分红缺行，需按股本表补录送转并补采现金分红')
+            source, ev_date = SHARES_SOURCE, split_dates[-1]
+        elif win is not None and (not list_status or list_status == 'L'):
             # 源端记录全部早于本代码本地行情起点（上市前/前身代码，北交所代码换段）：
             # 本代码行情区间内无分红事件，因子全 1.0 正确；外部历史记录不写入本表
             status = 'confirmed_no_dividend'
@@ -258,7 +338,13 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
                      f'本地行情起点（{win["reason"].split("起点")[-1].strip()}），'
                      f'本代码行情区间内无分红事件，因子 {factor_rows} 行全 1.0 正确；'
                      '上市前/前身代码（含北交所代码换段）的历史记录不写入本地分红表')
-            source, ev_date = src, ev['date']
+            source, ev_date = src, (ev['date'] if ev else None)
+        elif win is not None:
+            # 退市股不适用销标记：即使源端记录都早于行情起点，也需原始件
+            status = 'unconfirmed_coverage'
+            basis = (f'{src} 返回 {win["records"]} 条记录但均在行情区间之前，'
+                     f'该代码已于 {delist_date} 退市；按退市股规则保留待原始件')
+            source, ev_date = src, (ev['date'] if ev else None)
         elif result == 'empty' and (not list_status or list_status != 'L'):
             # 退市股/名录未收录：两源空返不能区分「无分红」与「源端未覆盖」
             status = 'unconfirmed_coverage'
