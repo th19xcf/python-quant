@@ -314,6 +314,10 @@ LAG_TIERS: dict[str, int] = {
     'quarterly': 200,
 }
 
+#: 月末快照的发布宽限（自然日）：源端月末当日可能尚未发布，过宽限仍未补齐
+#: 才判「缺一个月末快照」。生成侧（daily_update）与体检侧共用同一口径。
+MONTH_END_PUBLISH_GRACE_DAYS = 3
+
 #: 有意不纳入契约/体检的目录（有 parquet 但非研究数据表）：路径 -> 理由
 NON_CONTRACT_DIRS: dict[str, str] = {
     'meta/dividend_status': '无分红台账（tools/build_no_dividend_ledger.py 逐只取证产物，'
@@ -377,6 +381,10 @@ class DatasetContract:
     #: ``manifest_generated_at``（取目录级 manifest 的生成时间）。后者用于只登记
     #: 例外、日期最大值不随普通交易日前进的表（如 session_ledger）。
     freshness_source: str = 'max_date'
+    #: 新鲜度判定规则：``lag_days``（默认，按 ``max_date`` 距观察日的自然日差）
+    #: 或 ``month_end``（按月生成，比较是否覆盖「应到月末」而非日历日差；
+    #: 月末未到不报，缺一整月才报）。
+    freshness_rule: str = 'lag_days'
 
 
 def _quote_contract(kind: str, label: str) -> DatasetContract:
@@ -943,8 +951,10 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         non_nullable=('index_code', 'trade_date',),
         max_lag_days=LAG_TIERS['monthly'],
         update_frequency='monthly',
+        freshness_rule='month_end',
         strict=True,
-        note='逐指数逐日估值（源端按月更新，新鲜度按 35 天档）；pe_cov 为覆盖度',
+        note='一行 = 指数 × 月末 PIT 快照；新鲜度按「应到月末」判定，月末未到不报、'
+             '缺一整月才报（发布宽限 3 天）；pe_cov 为覆盖度',
     ),
     DatasetContract(
         key='etf_fee',

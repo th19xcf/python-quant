@@ -139,3 +139,41 @@ def test_sw_index_write_syncs_quotes_manifest(tmp_path):
     payload = json.loads(manifest.read_text(encoding='utf-8'))
     assert payload['universe']['index']['rows'] == 2
     assert payload['rows'] == 2
+
+
+def _index_valuation_ledger(last: date) -> dict:
+    return {'datasets': {'index_valuation': {'last_write': {'max_date': last.isoformat()}}}}
+
+
+def _write_index_valuation_full(root: Path, last: date) -> None:
+    """写一份满足 index_valuation 严格契约的最小夹具。"""
+    contract = contract_for_key('index_valuation')
+    target = root / 'meta' / 'index_valuation'
+    target.mkdir(parents=True, exist_ok=True)
+    frame = pl.DataFrame([{
+        'index_code': '000300.SH', 'trade_date': last, 'pe': 1.0, 'pe_ttm': 1.0,
+        'pb': 1.0, 'dividend_yield': 1.0, 'pe_cov': 1.0, 'n': 10, 'source': 'test',
+    }])
+    _cast(frame, contract).write_parquet(target / 'index_valuation.parquet')
+
+
+@pytest.mark.parametrize('as_of, last, expect_stale, expect_lag', [
+    (date(2026, 12, 6), date(2026, 11, 30), False, 0),   # 12 月未到月末，11 月快照即应到
+    (date(2026, 12, 1), date(2026, 11, 30), False, 0),   # 正常月度数据
+    (date(2026, 12, 6), date(2026, 10, 30), True, 37),   # 真缺 11 月快照
+    (date(2027, 1, 2), date(2026, 11, 30), False, 0),    # 跨年 3 天宽限内不报
+    (date(2027, 1, 4), date(2026, 11, 30), True, 35),    # 宽限已过，缺 12 月快照
+])
+def test_index_valuation_month_end_rule(tmp_path, as_of, last, expect_stale, expect_lag):
+    """按月生成的表按「应到月末」判定：月末未到不报，缺整月才报。"""
+    _write_index_valuation_full(tmp_path, last)
+    result = check_dataset(contract_for_key('index_valuation'), tmp_path, as_of,
+                           _index_valuation_ledger(last))
+    stale = [f for f in result['findings'] if f['kind'] == 'stale']
+    assert bool(stale) is expect_stale
+    assert result['status'] == ('error' if expect_stale else 'ok')
+    assert result['lag_days'] == expect_lag
+    assert result['freshness_due'] is not None
+    if expect_stale:
+        assert '缺' in stale[0]['detail'] and '月末快照' in stale[0]['detail']
+

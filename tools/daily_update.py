@@ -164,6 +164,7 @@ import polars as pl  # noqa: E402
 from loguru import logger  # noqa: E402
 
 from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
+from src.data.dataset_contracts import MONTH_END_PUBLISH_GRACE_DAYS  # noqa: E402
 from src.data.hash_cache import (  # noqa: E402
     FactsCache,
     full_recompute_requested,
@@ -1513,11 +1514,13 @@ def _run_index_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, s
 
 #: 月末快照补采宽限：源端月末当日可能尚未发布，上一月末后第 N 个自然日起仍未
 #: 入库即每天重试，直到补齐；不把「一次月末没取到」拖成整月停更。
-INDEX_VALUATION_CATCHUP_GRACE_DAYS = 3
+#: 与体检侧（``dataset_health_check``）共用 ``MONTH_END_PUBLISH_GRACE_DAYS``。
+INDEX_VALUATION_CATCHUP_GRACE_DAYS = MONTH_END_PUBLISH_GRACE_DAYS
 
 
 def _last_trading_day_of_month(root: Path, year: int, month: int) -> date | None:
     import calendar as _calendar  # noqa: PLC0415
+
     from src.data.trading_calendar import is_trading_day  # noqa: PLC0415
 
     day = date(year, month, _calendar.monthrange(year, month)[1])
@@ -3341,7 +3344,8 @@ def _step_dataset_health(plan: _Plan, args: argparse.Namespace,
     分级沿用 ``tools/dataset_health_check.py``：契约违规 / schema 不符 / 空表 /
     关键列空值 / ``max_date`` 滞后超阈值算异常；ledger 未登记、目录级 manifest
     缺失或滞后算告警。滞后阈值取契约里的 ``max_lag_days``（与
-    ``freshness`` 表体检 ``LAG_WARN_MAX`` 同为 5 自然日），不另造一套。
+    ``freshness`` 表体检 ``LAG_WARN_MAX`` 同为 5 自然日），不另造一套；
+    按月生成的表（``freshness_rule='month_end'``）比较「应到月末」，不看日历日差。
     """
     out_dir = ROOT / 'artifacts' / 'dataset_health'
     proc = subprocess.run(

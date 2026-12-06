@@ -9,6 +9,8 @@ r"""每日数据集体检：按契约注册表扫磁盘，输出一页可读报�
 3. 日期列：必须存在且为 ``Date``；
 4. 空值率：契约声明的关键列（日期、主键）出现任何空值即异常；
 5. ``max_date`` 与 freshness 阈值：滞后超过 ``max_lag_days`` 自然日即异常；
+   按月生成的表（``freshness_rule='month_end'``）改比「应到月末」，
+   月末未到不报、缺一整月才报；
 6. 登记对账（warn，不计入退出码）：ledger 最近一次写入是否落后于磁盘、
    目录级 manifest 登记行数是否落后于磁盘实测（D-01 类滞后会自动暴露）。
 
@@ -27,7 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.dataset_contracts import (  # noqa: E402
+    MONTH_END_PUBLISH_GRACE_DAYS,
     DatasetContract,
     contract_keys,
     iter_contracts,
@@ -159,6 +162,16 @@ def _load_manifest(contract: DatasetContract, root: Path,
         return None, 'invalid'
 
 
+def _due_month_end(today: date, grace_days: int) -> date:
+    """最近应到月末：月末后过 ``grace_days`` 天才把该月计入「应到」。
+
+    例：观察日 2026-12-06、宽限 3 天 -> 应到 2026-11-30；观察日 2027-01-02
+    仍在宽限内 -> 应到 2026-11-30；2027-01-04 -> 应到 2026-12-31。
+    """
+    reference = today - timedelta(days=grace_days)
+    return reference.replace(day=1) - timedelta(days=1)
+
+
 def _check_freshness(contract: DatasetContract, payload: dict[str, Any] | None,
                      max_date: date | None, today: date, result: dict[str, Any],
                      findings: list[dict[str, str]]) -> None:
@@ -178,7 +191,23 @@ def _check_freshness(contract: DatasetContract, payload: dict[str, Any] | None,
             freshness_basis = f'manifest.{field}'
     result['freshness_date'] = freshness_date.isoformat() if freshness_date else None
     result['freshness_basis'] = freshness_basis
-    if freshness_date is not None and contract.max_lag_days is not None:
+    if freshness_date is None:
+        return
+    if contract.freshness_rule == 'month_end':
+        due = _due_month_end(today, MONTH_END_PUBLISH_GRACE_DAYS)
+        result['freshness_due'] = due.isoformat()
+        # 按月生成的表只比「是否覆盖应到月份」：月末未到不报，缺一整月才报。
+        if (freshness_date.year, freshness_date.month) >= (due.year, due.month):
+            result['lag_days'] = 0
+            return
+        lag = (today - freshness_date).days
+        result['lag_days'] = lag
+        findings.append({
+            'level': ERROR, 'kind': 'stale',
+            'detail': f'{freshness_basis}={freshness_date} 缺 {due:%Y-%m} 月末快照'
+                      f'（应到 {due}，已落后 {lag} 自然日）'})
+        return
+    if contract.max_lag_days is not None:
         lag = (today - freshness_date).days
         result['lag_days'] = lag
         if lag > contract.max_lag_days:
