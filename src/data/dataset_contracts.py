@@ -1466,7 +1466,7 @@ CONTRACTS = _apply_semantic_rules(CONTRACTS)
 _BY_KEY = {c.key: c for c in CONTRACTS}
 
 
-def semantic_inventory() -> dict[str, list[str]]:
+def semantic_inventory() -> dict[str, Any]:
     """语义契约覆盖清单：已声明 / 未声明 / 仅有语义无表契约。"""
     declared = sorted(r.key for r in SEMANTIC_RULES.values() if r.declared)
     undeclared = sorted(c.key for c in CONTRACTS
@@ -1543,7 +1543,8 @@ def validate_semantics_incremental(  # noqa: C901 - 历史契约校验分支，�
                              'severity': 'warning',
                              'message': f'{column}（{unit}）全为空，无法校验量级'})
             continue
-        median = float(series.abs().median() or 0.0)
+        median_raw = series.abs().median()
+        median = float(median_raw) if isinstance(median_raw, (int, float)) else 0.0
         if median == 0.0:
             findings.append({'kind': 'unit_magnitude', 'column': column,
                              'severity': 'warning',

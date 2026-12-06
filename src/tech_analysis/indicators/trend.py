@@ -30,7 +30,7 @@ import polars as pl
 try:
     from numba import njit
 except ImportError:  # pragma: no cover - 仅在可选加速依赖缺失时走兜底
-    def njit(*_args: Any, **_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    def njit(*_args: Any, **_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:  # type: ignore[no-redef]
         """numba 缺失时的兜底装饰器：模块可导入，只有真正计算 SAR 才报清晰错误。"""
         def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
             @functools.wraps(func)

@@ -472,12 +472,12 @@ def _check_a8(root: Path) -> Item:
     impl = pl.read_parquet(root / 'meta' / 'suspension' / 'implied_suspension.parquet')
     as_of_days = sts['as_of'].n_unique()
     detail = (f"ST 区间表 st_intervals：{sti.height} 行 / {sti['ts_code'].n_unique()} 只，"
-              f"起始 {sti['start_date'].min()}；ST 快照表 st_status_history："
+              f"起始 {str(sti['start_date'].min())}；ST 快照表 st_status_history："
               f"{sts.height} 行但仅 {as_of_days} 个快照日"
-              f"（{sts['as_of'].min()}..{sts['as_of'].max()}），只能作锚点，"
+              f"（{str(sts['as_of'].min())}..{str(sts['as_of'].max())}），只能作锚点，"
               f"不得当历史序列。停牌：显式 {susp.height} 行 / "
               f"{susp['ts_code'].n_unique()} 只 + 隐含 {impl.height} 行，"
-              f"覆盖 {susp['trade_date'].min()}..{susp['trade_date'].max()}。")
+              f"覆盖 {str(susp['trade_date'].min())}..{str(susp['trade_date'].max())}。")
     return Item(
         key='A8', title='ST/停牌', status='pass', violations=0, detail=detail,
         criteria=('ST 与停牌用带起止日的区间/逐日台账，不用少数快照日拼历史；'
@@ -874,7 +874,7 @@ def _check_a13(root: Path, out: Path) -> Item:
             masks = {'<=2017': years <= 2017,
                      '2018-2025': (years >= 2018) & (years <= 2025),
                      '>=2026': years >= 2026}
-            for column, segments in rule.null_ratio_segments.items():
+            for column, segments in (rule.null_ratio_segments or {}).items():
                 if column not in frame.columns:
                     continue
                 for segment, limit in segments.items():

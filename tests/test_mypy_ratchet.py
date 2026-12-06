@@ -18,6 +18,7 @@ disallow_untyped_defs（这两处必须恒为 0），其余模块无法一次性
 """
 
 import ast
+import json
 from pathlib import Path
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / 'src'
@@ -91,3 +92,16 @@ def test_strict_directories_have_no_untyped_functions():
             f'src/{directory} 仍有 {count} 个无注解函数，'
             f'与 pyproject 的 disallow_untyped_defs 门禁不一致'
         )
+
+
+def test_mypy_baseline_cleared_and_blocks_any_new_error():
+    """存量 mypy 错误已清零：基线总额必须为 0，任何新错误都应被棘轮拦截。"""
+    from tools.mypy_ratchet import _check
+
+    baseline = json.loads(
+        (Path(__file__).resolve().parents[1] / 'config' / 'mypy_baseline.json')
+        .read_text(encoding='utf-8')
+    )
+    assert baseline['total_errors'] == 0, '存量已清零，基线总额应保持 0'
+    assert not _check({'total_errors': 0, 'by_file': {}}, baseline)
+    assert _check({'total_errors': 1, 'by_file': {'src/x.py': 1}}, baseline)

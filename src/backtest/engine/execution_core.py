@@ -1047,6 +1047,7 @@ class EventBacktestRunner:
             return
 
         # executable_reason 已在末尾校验过成交价，故 None 即代表 exec_price 有效
+        assert exec_price is not None
         PendingOrderBook.clear_block_tracking(ctx, code)
         self._dispatch_order(
             ctx, intent=intent, code=code, date=date, bar=bar,

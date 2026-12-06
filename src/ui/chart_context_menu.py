@@ -462,9 +462,9 @@ class IndicatorParamsDialog(QDialog):
             self._sync_ma_rows()
             return
         for key, _label, default, _low, _high in PARAM_SPECS.get(self.indicator, []):
-            edit = self._edits.get(key)
-            if edit is not None:
-                edit.setText(str(default))
+            field = self._edits.get(key)
+            if field is not None:
+                field.setText(str(default))
 
     def values(self) -> dict[str, float]:
         """解析普通指标的输入框内容；非法输入抛出带可读消息的 ValueError。"""

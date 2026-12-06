@@ -342,7 +342,7 @@ def _build(root: Path, as_of: date,
             f'交易覆盖延至 {coverage_end.isoformat()}；官方覆盖止于 '
             f'{official_end.isoformat() if official_end else "无"}，'
             '交易所公告/接口更新后由 official_future 替换')
-    elif official:
+    elif official_end is not None:
         coverage_end = official_end
         logger.info(
             f'[calendar] 权威日历止于 {authoritative_end.isoformat()}，'
@@ -582,12 +582,14 @@ def trading_status(day: date, root: Path | str | None = None, *,
     if calendar.is_trading_day(day):
         return True, f'交易日历命中（{calendar.source}）'
     if not calendar.covers(day):
+        coverage_end = calendar.coverage_end
+        end_text = coverage_end.isoformat() if coverage_end is not None else '未知'
         logger.warning(
             f'[calendar] {day.isoformat()} 超出交易日历覆盖范围'
-            f'（截至 {calendar.coverage_end.isoformat()}），判为未覆盖；'
+            f'（截至 {end_text}），判为未覆盖；'
             '两档编排按保守维护档处理，请更新官方未来交易日历')
         return False, (
-            f'超出交易日历覆盖范围（截至 {calendar.coverage_end.isoformat()}），'
+            f'超出交易日历覆盖范围（截至 {end_text}），'
             '按未覆盖判休市')
     if day in calendar.uncertain_dates:
         return False, f'临时日历未确定休市（{calendar.source}）'

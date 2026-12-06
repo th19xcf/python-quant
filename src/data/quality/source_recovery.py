@@ -179,7 +179,9 @@ def record_probe(state: dict[str, dict[str, Any]], key: str, result: ProbeResult
 
 
 def _probed_this_week(record: dict[str, Any] | None, week: str) -> bool:
-    return bool(record) and record.get('last_probe_week') == week
+    if not record:
+        return False
+    return record.get('last_probe_week') == week
 
 
 # ----------------------------------------------------------------------
@@ -302,6 +304,26 @@ def probe_stale_source(key: str, since: str) -> ProbeResult:
 # ----------------------------------------------------------------------
 # 扫描 / 撤销
 # ----------------------------------------------------------------------
+def _make_unserved_probe(
+    code_probe: Callable[[str, str, str], ProbeResult], code: str,
+    entry: dict[str, Any],
+) -> Callable[[], ProbeResult]:
+    """把 unserved 登记项绑定成无参探测闭包（显式类型，避免 lambda 推断失败）。"""
+    def _probe() -> ProbeResult:
+        return code_probe(code, str(entry.get('data_type') or 'stock'),
+                          str(entry['local_end']))
+    return _probe
+
+
+def _make_stale_probe(
+    stale_probe: Callable[[str, str], ProbeResult], name: str, since: str,
+) -> Callable[[], ProbeResult]:
+    """把 stale 登记项绑定成无参探测闭包。"""
+    def _probe() -> ProbeResult:
+        return stale_probe(name, since)
+    return _probe
+
+
 def scan(store_root: Path | str, *, unserved_probe: Callable[[str, str, str], ProbeResult] | None = None,
          stale_probe: Callable[[str, str], ProbeResult] | None = None,
          now: date | datetime | None = None, force: bool = False,
@@ -329,15 +351,14 @@ def scan(store_root: Path | str, *, unserved_probe: Callable[[str, str, str], Pr
             if not isinstance(entry, dict) or not entry.get('local_end'):
                 continue
             tasks.append((f'unserved:{code}', 'unserved',
-                          lambda c=code, e=entry: code_probe(
-                              c, str(e.get('data_type') or 'stock'), str(e['local_end']))))
+                          _make_unserved_probe(code_probe, code, entry)))
     for name, entry in sorted(STALE.items()):
         if name not in PROBEABLE_STALE:
             outcomes.append({'key': f'stale:{name}', 'status': 'skipped',
                              'detail': f'not_probeable:{entry.status}'})
             continue
         tasks.append((f'stale:{name}', 'stale',
-                      lambda n=name, s=entry.since: stale_probe_fn(n, s)))
+                      _make_stale_probe(stale_probe_fn, name, entry.since)))
 
     def _recency(task: tuple[str, str, Callable[[], ProbeResult]]) -> tuple[str, str]:
         probe = (state.get(task[0]) or {}).get('last_probe') or {}
@@ -457,7 +478,7 @@ def apply_revocations(store_root: Path | str, state: dict[str, dict[str, Any]], 
             logger.warning('[源端恢复] 撤销代码级缺口 {}：{} → 源端 {}；证据 {}',
                            name, entry.get('local_end'),
                            (record.get('last_probe') or {}).get('source_end'),
-                           ','.join(evidence['hit_weeks']))
+                           ','.join(str(w) for w in (evidence['hit_weeks'] or [])))
             actions.append({'action': 'revoke_unserved', 'key': name, **evidence})
             state.pop(key, None)
         elif kind == 'stale' and name in STALE:
@@ -474,7 +495,7 @@ def apply_revocations(store_root: Path | str, state: dict[str, dict[str, Any]], 
             logger.warning('[源端恢复] 清除停更标记 {}：since={} 源端 {}；证据 {}',
                            name, STALE[name].since,
                            (record.get('last_probe') or {}).get('source_end'),
-                           ','.join(evidence['hit_weeks']))
+                           ','.join(str(w) for w in (evidence['hit_weeks'] or [])))
             actions.append({'action': 'revoke_stale', 'key': name, **evidence})
             state.pop(key, None)
             rebuild_targets.append(name)
