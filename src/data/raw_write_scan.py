@@ -149,6 +149,8 @@ def scan_raw_writes(root: Path | str | None = None) -> dict[str, Any]:
 
 
 if __name__ == '__main__':
+    import sys
+
     result = scan_raw_writes()
     print(f'数据集裸写 tools {result["tools_files"]} 文件 / {result["tools_calls"]} 处；'
           f'src {result["src_files"]} 文件 / {result["src_calls"]} 处；'
@@ -158,3 +160,5 @@ if __name__ == '__main__':
           f'{"新增裸写异常" if result["new_writes"] else "未超基线"}')
     for item in result['remaining']:
         print(f'  剩余 {item["file"]}:{item["line"]} {item["text"]}')
+    if '--check' in sys.argv and result['new_writes']:
+        raise SystemExit(1)

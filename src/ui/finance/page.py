@@ -38,6 +38,7 @@ from src.data.services.finance_service import (
     normalize_security_code,
 )
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import SizedTableMixin
 from src.ui.theme_manager import is_dark_palette
 from src.utils.code_converter import is_index_code
@@ -67,7 +68,7 @@ def _fetch_finance_task(code: str, name: str, token: int, refresh: bool = False,
     return {'token': token, 'code': code, 'snapshot': snapshot, 'error': ''}
 
 
-class FinancePage(QWidget, SizedTableMixin):
+class FinancePage(BaseTaskPage, SizedTableMixin):
     """财务分析主页面。"""
 
     #: 两张表都在可拉伸的 QSplitter 里，高度交给外层布局，不钉死到内容高度
@@ -86,8 +87,6 @@ class FinancePage(QWidget, SizedTableMixin):
         self._loaded_code = ''
         self._dirty = False
         self._loading = False
-        self._task_id: str | None = None
-        self._token = 0
         self._alive = True
         self._news_items: list[dict[str, Any]] = []
         self._metric_labels: dict[str, QLabel] = {}
@@ -337,7 +336,12 @@ class FinancePage(QWidget, SizedTableMixin):
 
     # ------------------------------------------------------------ 异步加载
     def load_async(self, force: bool = False) -> None:
-        """后台加载当前标的；不阻塞 UI 线程。"""
+        """后台加载当前标的；不阻塞 UI 线程。
+
+        覆盖基类：本页按「当前标的」而非固定任务入口取数，结果用 ``snapshot``
+        字段回投，且有标的/任务管理器前置校验、状态页切换与 ``force`` 语义，
+        基类的固定 token/state 模板无法表达。
+        """
         if not self._alive:
             logger.warning('[finance-ui] 页面已销毁，忽略加载请求')
             return
@@ -387,6 +391,7 @@ class FinancePage(QWidget, SizedTableMixin):
         logger.info(f'[finance-ui] 已提交后台取数 task_id={task_id} code={code} token={token}')
 
     def _connect_task_signals(self) -> None:
+        """覆盖基类：除完成/错误外还需接 ``task_finished`` 兜底无结果结束。"""
         manager = self._task_manager
         with contextlib.suppress(RuntimeError, TypeError):
             manager.task_completed.connect(self._on_task_completed)
@@ -429,6 +434,7 @@ class FinancePage(QWidget, SizedTableMixin):
 
     # ------------------------------------------------------- 全局任务回调
     def _on_task_completed(self, task_id: str, result: Any) -> None:
+        """覆盖基类：结果用 snapshot/token 协议，且每次完成要断开信号防重复回调。"""
         # 全局信号：其他任务完成时也会触发，必须先按 task_id 过滤
         if task_id != self._task_id:
             return
@@ -482,6 +488,7 @@ class FinancePage(QWidget, SizedTableMixin):
         self._render_snapshot(snapshot)
 
     def _on_task_error(self, task_id: str, error_message: str) -> None:
+        """覆盖基类：错误以状态页展示，并断开本次绑定的任务信号。"""
         if task_id != self._task_id:
             return
         if not self._alive:

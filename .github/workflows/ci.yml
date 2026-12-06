@@ -43,6 +43,10 @@ jobs:
         # 基线外文件（含新增文件）必须零错误。清账计划见
         # docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
         run: python tools/mypy_ratchet.py --check
+      - name: Raw write gate (dataset writes must not exceed baseline)
+        # 数据集裸写处数只允许下降：超出 docs/裸写替换清单_2026-11-22.md 的
+        # tools 侧基线即非零退出；研究/staging/原始证据走 config/raw_write_exemptions.json。
+        run: python src/data/raw_write_scan.py --check
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
       - name: Git hook ledger tests

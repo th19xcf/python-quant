@@ -455,6 +455,18 @@
       "text": "write_parquet_atomic(frame, OUT_PATH, compression='zstd', statistics=True)",
       "count": 1,
       "reason": "写非契约取证台账 meta/dividend_status/（无契约、无下游，定版 §1 已豁免）"
+    },
+    {
+      "file": "tools/fix_st_open_intervals.py",
+      "text": "merged_cl.write_parquet(RAW / 'closure_evidence.parquet')",
+      "count": 1,
+      "reason": "ST 开区间闭合证据入 meta/st/raw/，非 47 张契约数据集，供 build_store 覆盖层读取"
+    },
+    {
+      "file": "tools/fix_st_open_intervals.py",
+      "text": "merged_rv.write_parquet(RAW / 'reviewed_conflicts.parquet')",
+      "count": 1,
+      "reason": "ST 复核冲突区间入 meta/st/raw/，非契约数据集，供 build_store 覆盖层读取"
     }
   ]
 }

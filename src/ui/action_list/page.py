@@ -26,6 +26,7 @@ from src.quant.analysis.action_list_state import (
     ActionRow,
 )
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import (
     FIXED_ROW_HEIGHT,
     FIXED_ROW_HEIGHT_THRESHOLD,
@@ -158,7 +159,7 @@ QTableWidget::item {{
 """
 
 
-class ActionListPage(QWidget):
+class ActionListPage(BaseTaskPage):
     """模型操作清单页：结论卡 + 逐标的动作表。"""
 
     def __init__(self, host: Any = None, parent: QWidget | None = None) -> None:
@@ -167,9 +168,6 @@ class ActionListPage(QWidget):
         self._host = host
         self.theme = 'dark' if is_dark_palette() else 'light'
         self._pal = palette_for(self.theme)
-        self._token = 0
-        self._busy = False
-        self._task_id: str | None = None
         self._state: ActionListState | None = None
         self._rows: list[ActionRow] = []
         self._sort_col: int | None = None
@@ -276,54 +274,27 @@ class ActionListPage(QWidget):
         return card
 
     # ------------------------------------------------------------ loading
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
+    def _task_title(self, token: int) -> str:
+        return f'模型操作清单#{token}'
 
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
+    def _fetch_callable(self) -> Any:
+        return _fetch_state
 
-    def load_async(self, refresh: bool = False) -> None:
-        """首次打开或点击重新计算时触发后台计算；``refresh`` 强制绕过缓存。"""
-        if self._busy:
-            return
-        self._busy = True
-        self._token += 1
-        self.refresh_button.setEnabled(False)
-        self.refresh_button.setText('计算中…')
-        self.status_label.setText('正在读取台账与三层状态…')
-        self._task_id = self._task_manager.create_task(
-            f'模型操作清单#{self._token}',
-            _fetch_state,
-            kwargs={'token': self._token, 'capital': self.capital,
-                    'refresh': refresh},
-            timeout_seconds=300,
-        )
+    def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
+        return {'token': token, 'capital': self.capital, 'refresh': refresh}
 
-    def _on_task_completed(self, task_id: str, result: Any) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        state = result.get('state') if isinstance(result, dict) else None
-        if state is None:
-            self.status_label.setText('未返回结果')
-            return
+    def _task_timeout_seconds(self) -> float | None:
+        return 300
+
+    def _loading_text(self) -> str:
+        return '正在读取台账与三层状态…'
+
+    def _render_result(self, state: ActionListState, result: Any) -> None:
         self.render_state(state)
         from src.quant.analysis.analysis_cache import describe
 
         self.status_label.setText(
             self.status_label.text() + describe(result.get('cache')))
-
-    def _on_task_error(self, task_id: str, error_message: str) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        self.status_label.setText(f'计算失败：{error_message}')
-
-    def _finish_busy(self) -> None:
-        self._busy = False
-        self.refresh_button.setEnabled(True)
-        self.refresh_button.setText('重新计算')
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: ActionListState) -> None:

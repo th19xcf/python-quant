@@ -52,6 +52,7 @@ from src.ui.advice.widgets import (
     SegmentedControl,
     SkeletonWidget,
 )
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import apply_measured_column_widths
 from src.usecases.get_daily_recommendations import (
     DailyRecommendationBundle,
@@ -69,7 +70,7 @@ def _fetch_bundle(token: int, refresh: bool, task_id: str | None = None,
     return {'token': token, 'bundle': bundle}
 
 
-class AdvicePage(QWidget):
+class AdvicePage(BaseTaskPage):
     """每日推荐主页面。"""
 
     theme_changed = Signal(str)
@@ -83,8 +84,6 @@ class AdvicePage(QWidget):
         self._pal = palette_for(self.theme)
         self._bundle: DailyRecommendationBundle | None = None
         self._tier = 'mid'
-        self._busy = False
-        self._token = 0
         self._kpi_accents: dict[str, str] = {}
         self._build_ui()
         self.set_theme(self.theme)
@@ -283,12 +282,6 @@ class AdvicePage(QWidget):
         group.idClicked.connect(lambda idx: callback(payload[idx]))
         return group
 
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
-
     # --------------------------------------------------------------- theme
     def set_theme(self, theme: str) -> None:
         from src.ui.advice.tokens import advice_qss
@@ -311,7 +304,11 @@ class AdvicePage(QWidget):
 
     # -------------------------------------------------------------- loading
     def load_async(self, refresh: bool = False) -> None:
-        """后台加载/生成推荐，完成后由全局任务信号回投主线程。"""
+        """后台加载/生成推荐，完成后由全局任务信号回投主线程。
+
+        覆盖基类：本页不按 task_id 关联结果（完成回调按 token 过滤），且需要
+        切换骨架屏、刷新新鲜度标签，基类模板无法表达这两处差异。
+        """
         if self._busy:
             return
         self._busy = True
@@ -367,6 +364,7 @@ class AdvicePage(QWidget):
         self.set_bundle(bundle)
 
     def _on_task_completed(self, task_id: str, result: Any) -> None:
+        """覆盖基类：结果按 payload token 过滤（不存 task_id），完成后灌 bundle 并刷新历史。"""
         if not isinstance(result, dict):
             return
         token = result.get('token')
@@ -381,6 +379,7 @@ class AdvicePage(QWidget):
         self._populate_history()
 
     def _on_task_error(self, task_id: str, error_message: str) -> None:
+        """覆盖基类：无 task_id 可过滤，按 busy 状态判重，并切到空状态页。"""
         if not self._busy:
             return
         self._finish_busy()
@@ -389,6 +388,7 @@ class AdvicePage(QWidget):
         self.stack.setCurrentWidget(self.empty_state)
 
     def _finish_busy(self) -> None:
+        """覆盖基类：按钮文案为「重新生成」，且需要额外停止骨架屏动画。"""
         self._busy = False
         self.refresh_button.setEnabled(True)
         self.refresh_button.setText('重新生成')

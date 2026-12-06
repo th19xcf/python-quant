@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from src.quant.analysis.attribution_state import AttributionState
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import (
     FIXED_ROW_HEIGHT,
     TABLE_FONT_SIZE_PX,
@@ -145,7 +146,7 @@ QTableWidget::item {{
 """
 
 
-class AttributionPage(QWidget, SizedTableMixin):
+class AttributionPage(BaseTaskPage, SizedTableMixin):
     """收益归因页：降级说明 + run 超额 + 行业暴露 + 风格暴露。"""
 
     #: 表高交给外层布局拉伸（原页面实现不钉表高）
@@ -163,9 +164,6 @@ class AttributionPage(QWidget, SizedTableMixin):
         self._row_orders: dict[QTableWidget, list[tuple[str, ...]]] = {}
         #: 表头点击计数（按列独立）：0 升序、1 降序、2 取消排序
         self._sort_clicks: dict[QTableWidget, dict[int, int]] = {}
-        self._token = 0
-        self._busy = False
-        self._task_id: str | None = None
         self._state: AttributionState | None = None
         self._build_ui()
         self.setStyleSheet(_qss(self.theme))
@@ -320,29 +318,28 @@ class AttributionPage(QWidget, SizedTableMixin):
         return card
 
     # -------------------------------------------------------------- loading
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
+    def _task_title(self, token: int) -> str:
+        return f'收益归因#{token}'
 
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
+    def _fetch_callable(self) -> Any:
+        return _fetch_state
 
-    def load_async(self, refresh: bool = False) -> None:
-        """首次打开或点击重新计算时触发后台归因；``refresh`` 强制绕过缓存。"""
-        if self._busy:
-            return
-        self._busy = True
-        self._token += 1
-        self.refresh_button.setEnabled(False)
-        self.refresh_button.setText('计算中…')
-        self.status_label.setText('正在读取回测 run 与持仓…')
-        self._task_id = self._task_manager.create_task(
-            f'收益归因#{self._token}',
-            _fetch_state,
-            kwargs={'token': self._token, 'benchmark': self._benchmark_mode(),
-                    'refresh': refresh},
-            timeout_seconds=600,
-        )
+    def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
+        return {'token': token, 'benchmark': self._benchmark_mode(),
+                'refresh': refresh}
+
+    def _task_timeout_seconds(self) -> float | None:
+        return 600
+
+    def _loading_text(self) -> str:
+        return '正在读取回测 run 与持仓…'
+
+    def _render_result(self, state: AttributionState, result: Any) -> None:
+        self.render_state(state)
+        from src.quant.analysis.analysis_cache import describe
+
+        self.status_label.setText(
+            self.status_label.text() + describe(result.get('cache')))
 
     def _benchmark_mode(self) -> str:
         data = self.benchmark_box.currentData()
@@ -352,31 +349,6 @@ class AttributionPage(QWidget, SizedTableMixin):
         if self._state is None:
             return
         self.load_async()
-
-    def _on_task_completed(self, task_id: str, result: Any) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        state = result.get('state') if isinstance(result, dict) else None
-        if state is None:
-            self.status_label.setText('未返回结果')
-            return
-        self.render_state(state)
-        from src.quant.analysis.analysis_cache import describe
-
-        self.status_label.setText(
-            self.status_label.text() + describe(result.get('cache')))
-
-    def _on_task_error(self, task_id: str, error_message: str) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        self.status_label.setText(f'计算失败：{error_message}')
-
-    def _finish_busy(self) -> None:
-        self._busy = False
-        self.refresh_button.setEnabled(True)
-        self.refresh_button.setText('重新计算')
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: AttributionState) -> None:

@@ -32,16 +32,50 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any
 
 from src.core.fund_limit_universe import CHINEXT_CODES, KECHUANG_CODES
 
 #: A 股最小价格变动单位（1 分），交易所涨跌停价的取整单位
 PRICE_TICK = Decimal('0.01')
+
+#: 执行规则关键日期注册表：制度日期统一在 config 里复核，代码不再各写一处。
+RULE_CONSTANTS_PATH = Path(__file__).resolve().parents[2] / 'config' / 'execution_rules.json'
+
+#: 注册表缺失时的内置默认值，必须与迁移前代码逐字一致。
+DEFAULT_RULE_DATES: dict[str, date] = {
+    'st_main_relax_date': date(2026, 7, 6),
+    'chinext_reg_date': date(2020, 8, 24),
+}
+
+
+def load_rule_dates(path: Path | str | None = None) -> dict[str, date]:
+    """读取执行规则关键日期；文件缺失用内置默认，日期非法直接抛错。"""
+    target = Path(path) if path is not None else RULE_CONSTANTS_PATH
+    try:
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return dict(DEFAULT_RULE_DATES)
+    values = dict(DEFAULT_RULE_DATES)
+    for key in values:
+        raw = payload.get(key)
+        if raw is None:
+            continue
+        try:
+            values[key] = date.fromisoformat(str(raw))
+        except ValueError as exc:
+            raise ValueError(
+                f'config/execution_rules.json 的 {key}={raw!r} 不是 YYYY-MM-DD') from exc
+    return values
+
+
+_RULE_DATES = load_rule_dates()
 
 #: ST 状态未知时的处理策略取值（唯一词表）。
 #: 回测路径用 ``KEEP``：按板块常规幅度判定，仅打 ``st_unknown`` /
@@ -122,7 +156,9 @@ class ExecutionRules:
     #: 依据：上交所《交易规则》2026-04-24 修订、2026-07-06 实施；
     #: 新华网 2026-07-06「A股交易新规今起落地」；创业板/科创板 ST 仍为 20%、
     #: 北交所 ST 仍为 30%，不收窄，故本日期只影响常规幅度 10% 的主板 ST。
-    ST_MAIN_RELAX_DATE = date(2026, 7, 6)
+    #: 取值来自 ``config/execution_rules.json``，与
+    #: ``config/external_rule_registry.json`` 的登记日交叉校验。
+    ST_MAIN_RELAX_DATE = _RULE_DATES['st_main_relax_date']
 
     #: 无法从证券代码推导时的兜底涨跌停幅度（主板默认）
     DEFAULT_LIMIT_PCT = 0.10
@@ -140,7 +176,7 @@ class ExecutionRules:
     #: 创业板注册制改革正式实施日：此前创业板涨跌停幅度为 10%，当日起放宽为 20%。
     #: 历史回测必须按交易日落到改革前后分别取阈值，否则改革前固定用 20% 会把
     #: 实际已封板（>+10%）的开盘价误判为可成交，系统性虚增收益。
-    CHINEXT_REG_DATE = date(2020, 8, 24)
+    CHINEXT_REG_DATE = _RULE_DATES['chinext_reg_date']
 
     #: 板块常规幅度规则表（唯一真源）：板块标签 → 按生效日升序的规则序列。
     #: 首条 ``effective_from=None`` 是制度变更前的基准值；``trade_date=None``

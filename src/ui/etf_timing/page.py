@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import (
     TABLE_FONT_SIZE_PX,
     SizedTableMixin,
@@ -116,7 +117,7 @@ QTableWidget::item {{
 """
 
 
-class EtfTimingPage(QWidget, SizedTableMixin):
+class EtfTimingPage(BaseTaskPage, SizedTableMixin):
     """ETF 仓位择时页：结论卡 + ETF 明细表 + 阈值卡。"""
 
     def __init__(self, host: Any = None, parent: QWidget | None = None) -> None:
@@ -127,9 +128,6 @@ class EtfTimingPage(QWidget, SizedTableMixin):
         self._pal = palette_for(self.theme)
         self._row_orders: dict[QTableWidget, list[tuple[str, ...]]] = {}
         self._sort_clicks: dict[QTableWidget, dict[int, int]] = {}
-        self._token = 0
-        self._busy = False
-        self._task_id: str | None = None
         self._state: Any = None
         self._capital = 1_000_000.0
         self._build_ui()
@@ -250,48 +248,20 @@ class EtfTimingPage(QWidget, SizedTableMixin):
         return card
 
     # -------------------------------------------------------------- loading
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
+    def _task_title(self, token: int) -> str:
+        return f'ETF仓位择时#{token}'
 
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
+    def _fetch_callable(self) -> Any:
+        return _fetch_state
 
-    def load_async(self, refresh: bool = False) -> None:
-        if self._busy:
-            return
-        self._busy = True
-        self._token += 1
-        self.refresh_button.setEnabled(False)
-        self.refresh_button.setText('计算中…')
-        self.status_label.setText('正在读取本地数据并计算…')
-        self._task_id = self._task_manager.create_task(
-            f'ETF仓位择时#{self._token}',
-            _fetch_state,
-            kwargs={'token': self._token, 'capital': self._capital, 'refresh': refresh},
-            timeout_seconds=300,
-        )
+    def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
+        return {'token': token, 'capital': self._capital, 'refresh': refresh}
 
-    def _on_task_completed(self, task_id: str, result: Any) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        state = result.get('state') if isinstance(result, dict) else None
-        if state is None:
-            self.status_label.setText('未返回结果')
-            return
-        self.render_state(state)
+    def _task_timeout_seconds(self) -> float | None:
+        return 300
 
-    def _on_task_error(self, task_id: str, error_message: str) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        self.status_label.setText(f'计算失败：{error_message}')
-
-    def _finish_busy(self) -> None:
-        self._busy = False
-        self.refresh_button.setEnabled(True)
-        self.refresh_button.setText('重新计算')
+    def _loading_text(self) -> str:
+        return '正在读取本地数据并计算…'
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: Any) -> None:

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from src.quant.analysis.industry_heat_state import HEAT_LABELS, IndustryHeatState
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.base_task_page import BaseTaskPage
 from src.ui.table_sizing import (
     TABLE_FONT_SIZE_PX,
     SizedTableMixin,
@@ -135,7 +136,7 @@ QTableWidget::item {{
 """
 
 
-class IndustryHeatPage(QWidget, SizedTableMixin):
+class IndustryHeatPage(BaseTaskPage, SizedTableMixin):
     """行业热度页：结论卡 + 逐行业表。"""
 
     #: 表高交给外层布局拉伸（原页面实现不钉表高）
@@ -153,9 +154,6 @@ class IndustryHeatPage(QWidget, SizedTableMixin):
         self._row_orders: dict[QTableWidget, list[tuple[str, ...]]] = {}
         #: 表头点击计数（按列独立）：0 升序、1 降序、2 取消排序
         self._sort_clicks: dict[QTableWidget, dict[int, int]] = {}
-        self._token = 0
-        self._busy = False
-        self._task_id: str | None = None
         self._state: IndustryHeatState | None = None
         self._build_ui()
         self.setStyleSheet(_qss(self.theme))
@@ -240,53 +238,27 @@ class IndustryHeatPage(QWidget, SizedTableMixin):
         return card
 
     # -------------------------------------------------------------- loading
-    def _connect_task_signals(self) -> None:
-        from src.ui.task_manager import global_task_manager
+    def _task_title(self, token: int) -> str:
+        return f'行业热度判定#{token}'
 
-        self._task_manager = global_task_manager
-        global_task_manager.task_completed.connect(self._on_task_completed)
-        global_task_manager.task_error.connect(self._on_task_error)
+    def _fetch_callable(self) -> Any:
+        return _fetch_state
 
-    def load_async(self, refresh: bool = False) -> None:
-        """首次打开或点击重新计算时触发后台判定；``refresh`` 强制绕过缓存。"""
-        if self._busy:
-            return
-        self._busy = True
-        self._token += 1
-        self.refresh_button.setEnabled(False)
-        self.refresh_button.setText('计算中…')
-        self.status_label.setText('正在聚合个股行情并计算…')
-        self._task_id = self._task_manager.create_task(
-            f'行业热度判定#{self._token}',
-            _fetch_state,
-            kwargs={'token': self._token, 'refresh': refresh},
-            timeout_seconds=180,
-        )
+    def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
+        return {'token': token, 'refresh': refresh}
 
-    def _on_task_completed(self, task_id: str, result: Any) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        state = result.get('state') if isinstance(result, dict) else None
-        if state is None:
-            self.status_label.setText('未返回结果')
-            return
+    def _task_timeout_seconds(self) -> float | None:
+        return 180
+
+    def _loading_text(self) -> str:
+        return '正在聚合个股行情并计算…'
+
+    def _render_result(self, state: IndustryHeatState, result: Any) -> None:
         self.render_state(state)
         from src.quant.analysis.analysis_cache import describe
 
         self.status_label.setText(
             self.status_label.text() + describe(result.get('cache')))
-
-    def _on_task_error(self, task_id: str, error_message: str) -> None:
-        if task_id != self._task_id:
-            return
-        self._finish_busy()
-        self.status_label.setText(f'计算失败：{error_message}')
-
-    def _finish_busy(self) -> None:
-        self._busy = False
-        self.refresh_button.setEnabled(True)
-        self.refresh_button.setText('重新计算')
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: IndustryHeatState) -> None:
