@@ -412,6 +412,24 @@ def _print_baseline_reclaim() -> None:
                   f'{tail[0][:200] if tail else "无输出"}')
 
 
+def _print_adj_dependency(root: Path) -> None:
+    """复权因子版本与下游产物记录对不上时提示需重跑（只提示，不改退出码）。"""
+    from src.data.adj_factor_dependency import stale_products  # noqa: PLC0415
+
+    if not (root / 'factors' / 'stock_adj_factor.parquet').is_file():
+        return
+    issues = stale_products(root)
+    if not issues:
+        print('[体检] 复权因子依赖一致：breadth_daily / breadth_ma_daily 记录版本与当前一致')
+        return
+    for item in issues:
+        if item['state'] == 'stale':
+            detail = f'记录 {item["recorded"]} != 当前 {item["current"]}，需重跑'
+        else:
+            detail = '未记录因子版本，建议重跑以写入指纹'
+        print(f'[体检] 下游产物需重跑：{item["product"]}（{item["state"]}，{detail}）')
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python tools/dataset_health_check.py',
@@ -505,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         print('[体检] 基金伪数据台账告警：' + '；'.join(pseudo_issues))
     else:
         print('[体检] 基金伪数据台账一致：段数/行数合计/每基金段数上限均通过')
+    _print_adj_dependency(args.root)
     _print_baseline_reclaim()
     return 1 if errors or unregistered or pseudo_issues else 0
 

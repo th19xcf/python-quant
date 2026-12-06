@@ -509,6 +509,8 @@ def write_manifest(
     failed_rows: list[dict[str, str]],
 ) -> Path:
     target = target_path(store)
+    from src.data.adj_factor_dependency import adj_factor_fingerprint  # noqa: PLC0415
+
     sources = [
         'quotes/stock/**/*.parquet',
         'meta/stock_basic.parquet',
@@ -521,6 +523,8 @@ def write_manifest(
         'method_version': METHOD_VERSION,
         'produced_by': 'tools/build_breadth_ma.py',
         'generated_at': datetime.now().isoformat(timespec='seconds'),
+        # 均线与新高新低都基于 close×hfq_factor；记下因子版本，因子重建后可识别需重跑
+        'source_dependencies': {'stock_adj_factor': adj_factor_fingerprint(store)},
         'rows': daily.height,
         'date_range': [str(daily['date'].min()), str(daily['date'].max())],
         'universe': {

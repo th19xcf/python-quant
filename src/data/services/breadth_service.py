@@ -367,6 +367,8 @@ def build_full(store_root: Path | str | None = None) -> pl.DataFrame:
 
 
 def _write_snapshot(root: Path, frame: pl.DataFrame) -> None:
+    from src.data.adj_factor_dependency import adj_factor_fingerprint  # noqa: PLC0415
+
     path = snapshot_path(root)
     _write_parquet_atomic(frame, path)
     first = _as_date(frame['trade_date'].min()) if frame.height else None
@@ -378,6 +380,9 @@ def _write_snapshot(root: Path, frame: pl.DataFrame) -> None:
         'rows': frame.height,
         'built_at': datetime.now().isoformat(timespec='seconds'),
         'rolling_window': ROLLING_WINDOW,
+        # new_high_250/new_low_250 用 close×qfq_factor，记下所依赖因子版本，
+        # 因子重建后可由 src.data.adj_factor_dependency.stale_products 识别为需重跑
+        'source_adj_factor': adj_factor_fingerprint(root),
         'note': '本地日线收盘口径；MySQL market_breadth 为盘中实时快照，不可作为收盘日频广度来源',
     }
     write_text_atomic(
