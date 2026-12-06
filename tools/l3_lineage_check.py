@@ -4,7 +4,15 @@
 # 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """L3 lineage 机械校验与族表登记。
 
-首行 schema::
+首行 schema（新，18 字段，见 ``tools/l3_contract.py``）::
+
+    root_lineage_id=... lineage_id=... parent_lineage_id=...
+    family_id=... family_epoch=... family_snapshot_hash=...
+    family_snapshot_at=... family_snapshot_head=... judge_seq=...
+    rerun_index=... state=... verdict=... DSR=...|NA n_trials=...
+    data_end=... unfreeze=... spec_hash=... judged_at=...
+
+旧 10 字段 schema（兼容读取）::
 
     lineage_id=<12或16hex> parent_lineage_id=<12或16hex|none> family_id=<token>
     judge_seq=<1|2|3> verdict=<pass|eliminate|suspend> DSR=<0..1> n_trials=<>=1>
@@ -50,7 +58,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import re
 import sys
 from collections import defaultdict
@@ -61,6 +68,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools import l3_contract as contract  # noqa: E402
 from tools.l3_shadow_guard import (  # noqa: E402
     ShadowIsolationError,
     guard_no_evidence_write,
@@ -95,59 +103,24 @@ _PATTERN = re.compile(
     rf'\s+unfreeze=(?P<unfreeze>none|extend_K30_judge2|extend_data)'
     rf'\s+v3=(?P<v3>compared|no_control)\s*$'
 )
-EVIDENCE_KEYS = {'K', 'T_eff', 'h', 'K_seg', 'B', 'batch_key',
-                 'p_empirical', 'M_batch', 'v3_n', 'veto', 'diag_missing',
-                 'nw_lag'}
+EVIDENCE_KEYS = set(contract.EVIDENCE_KEYS_LEGACY)
 VETOES = {'none', 'V1', 'V2', 'V3', 'uncomputable'}
 V3_STATES = {'compared', 'no_control'}
 FAMILY_EVENTS = {'preregister', 'verdict', 'accepted'}
 NEW_DATA_UNFREEZES = {'extend_K30_judge2', 'extend_data'}
-NW_LAG_RULE = 'floor(4*(T_eff/100)^(2/9))'
-SEGMENT_SPLITS = [
-    '2010-01-01~2015-12-31',
-    '2016-01-01~2020-12-31',
-    '2021-01-01~data_end',
-]
-EXIT_RULES = {
-    'pass_dsr': 0.85,
-    'eliminate_dsr': 0.80,
-    'p_empirical_max': 0.05,
-    'l6_dsr': 0.95,
-    'rejudge_limit': 1,
-}
-SPEC_REQUIRED = {
-    'hold_period_h', 'signal_definition', 'ic_definition', 'stock_universe',
-    'nw_lag_rule', 'n_groups', 'segment_splits', 'nominal_portfolio',
-    'null_distribution', 'exit_rules', 'etf_round_trip_bp', 'direction',
-    'v_rule', 'benchmark_definition',
-}
-SIGNAL_REQUIRED = {'input_fields', 'lookback', 'lag', 'transform_params'}
-TRANSFORM_REQUIRED = {'winsorize', 'winsorize_threshold', 'standardize',
-                      'missing'}
-FORMULA_CANON_VERSION = 'L3-FORMULA-CANON-v1'
-FORMULA_DIGEST_ALGORITHM = 'sha256'
-BENCHMARK_REQUIRED = {
-    'benchmark_code', 'benchmark_return_type', 'benchmark_weighting',
-    'benchmark_rebalance', 'benchmark_dividend',
-}
-BENCHMARK_FIXED = {
-    'ts_long_flat': {
-        'benchmark_code': 'cash_0',
-        'benchmark_return_type': 'zero',
-        'benchmark_weighting': 'none',
-        'benchmark_rebalance': 'none',
-        'benchmark_dividend': 'none',
-    },
-    'cs_top_decile_long': {
-        'benchmark_code': 'equal_weight_all_market',
-        'benchmark_return_type': 'total_return',
-        'benchmark_weighting': 'equal_weight',
-        'benchmark_dividend': 'reinvest_on_ex_date',
-    },
-}
-UNCOMPUTABLE_REASONS = {'点估计无定义', '尾概率无定义', '协方差不可逆'}
-TOP_LEVEL_REQUIRED = {'family_id', 'spec', 'spec_hash', 'batch_key'}
-HASH_EXCLUDED = {'M_batch', 'N_family', 'data_end'}
+NW_LAG_RULE = contract.NW_LAG_RULE
+SEGMENT_SPLITS = contract.SEGMENT_SPLITS
+EXIT_RULES = contract.EXIT_RULES
+SPEC_REQUIRED = contract.SPEC_REQUIRED
+SIGNAL_REQUIRED = contract.SIGNAL_REQUIRED
+TRANSFORM_REQUIRED = contract.TRANSFORM_REQUIRED
+FORMULA_CANON_VERSION = contract.FORMULA_CANON_VERSION
+FORMULA_DIGEST_ALGORITHM = contract.FORMULA_DIGEST_ALGORITHM
+BENCHMARK_REQUIRED = contract.BENCHMARK_REQUIRED
+BENCHMARK_FIXED = contract.BENCHMARK_FIXED
+UNCOMPUTABLE_REASONS = contract.UNCOMPUTABLE_REASONS
+TOP_LEVEL_REQUIRED = contract.TOP_LEVEL_REQUIRED
+HASH_EXCLUDED = contract.HASH_EXCLUDED
 
 
 @dataclass(frozen=True)
@@ -158,12 +131,14 @@ class Verdict:
     family_id: str
     judge_seq: int
     verdict: str
-    dsr: float
+    dsr: float | None
     n_trials: int
     data_end: str
     unfreeze: str
     v3: str
     evidence: dict
+    state: str | None = None
+    spec_hash: str | None = None
 
 
 def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
@@ -207,6 +182,41 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
     return payload
 
 
+def _parse_contract_verdict(path: Path, first: str, second: str) -> Verdict:
+    """解析 18 字段 schema，并把 evidence 映射为既有 Verdict 结构。"""
+    fields = contract.parse_verdict_line(first)
+    payload = contract.parse_evidence_line(second)
+    contract.validate_evidence(payload, fields)
+    compat = {}
+    for key in EVIDENCE_KEYS:
+        if key not in payload:
+            raise contract.ContractError(
+                f'{path}: 18 字段 evidence 缺兼容键 {key}')
+        compat[key] = payload[key]
+    _parse_evidence('evidence: ' + json.dumps(compat, ensure_ascii=False), path)
+    dsr = None if fields['DSR'] == contract.NA else float(fields['DSR'])
+    v3 = payload.get('v3')
+    if v3 is None:
+        accepted = payload.get('accepted_list_hash')
+        v3 = 'no_control' if accepted in (None, '', 'none') else 'compared'
+    return Verdict(
+        path=path,
+        lineage_id=fields['lineage_id'],
+        parent_lineage_id=fields['parent_lineage_id'],
+        family_id=fields['family_id'],
+        judge_seq=fields['judge_seq'],
+        verdict=fields['verdict'],
+        dsr=dsr,
+        n_trials=fields['n_trials'],
+        data_end=fields['data_end'],
+        unfreeze=fields['unfreeze'],
+        v3=v3,
+        evidence=payload,
+        state=fields['state'],
+        spec_hash=fields['spec_hash'],
+    )
+
+
 def parse_verdict(path: Path) -> Verdict | None:
     """解析 verdict 首行与 evidence 行；历史白名单返回 None。"""
     if path.resolve() in LEGACY_VERDICTS:
@@ -217,6 +227,8 @@ def parse_verdict(path: Path) -> Verdict | None:
             second = handle.readline().strip()
     except OSError as exc:
         raise ValueError(f'{path}: 读取失败：{exc}') from exc
+    if first.startswith(contract.VERDICT_PREFIX):
+        return _parse_contract_verdict(path, first, second)
     if not first.startswith(SCHEMA_PREFIX):
         raise ValueError(f'{path}: 首行不是 lineage schema：{first!r}')
     match = _PATTERN.match(first)
@@ -356,8 +368,17 @@ def _short_segment(evidence: dict) -> bool:
     return any(item < 30 for item in evidence['K_seg'])
 
 
+def _nonstatistical(record: Verdict) -> bool:
+    """退回预注册与数据不足不产生统计结论，也不占判决序号。"""
+    return (record.verdict == 'none'
+            or record.state in contract.NONSTATISTICAL_STATES)
+
+
 def _validate_pass(record: Verdict, accepted_signals: list[dict],
                    errors: list[str]) -> None:
+    if record.dsr is None:
+        errors.append(f'{record.lineage_id}: pass 不得 DSR=NA')
+        return
     evidence = record.evidence
     if (record.dsr < 0.85 or evidence['p_empirical'] > 0.05
             or evidence['veto'] != 'none' or evidence['diag_missing'] != 0):
@@ -371,6 +392,8 @@ def _validate_pass(record: Verdict, accepted_signals: list[dict],
 
 
 def _validate_eliminate(record: Verdict, errors: list[str]) -> None:
+    if record.dsr is None:
+        return
     evidence = record.evidence
     executable = evidence['K'] >= 30 and not _short_segment(evidence)
     if not executable or evidence['veto'] != 'none':
@@ -393,7 +416,8 @@ def _validate_suspend(record: Verdict, errors: list[str]) -> None:
         errors.append(f'{record.lineage_id}: K/K_seg<30 的挂起必须 extend_K30_judge2')
     if not short and record.unfreeze == 'extend_K30_judge2':
         errors.append(f'{record.lineage_id}: extend_K30_judge2 但 K>=30 且 K_seg>=30')
-    if not short and evidence['veto'] == 'none' and record.dsr < 0.80:
+    if not short and evidence['veto'] == 'none' and (
+            record.dsr is not None and record.dsr < 0.80):
         errors.append(f'{record.lineage_id}: DSR<0.80 应淘汰而非挂起')
 
 
@@ -406,14 +430,8 @@ def _validate_ledger(record: Verdict, events: list[dict],
     prereg = preregs[0]
     if prereg['family_id'] != record.family_id:
         errors.append(f'{record.lineage_id}: 族表 family 与 verdict 不一致')
-    verdict_rows = _verdict_events(record.lineage_id, events, record.judge_seq)
-    if not verdict_rows:
-        errors.append(f'{record.lineage_id}: 族表缺 judge_seq={record.judge_seq} 判决事件')
-    else:
-        expected = verdict_rows[-1]['n_trials']
-        if record.n_trials != expected:
-            errors.append(f'{record.lineage_id}: n_trials={record.n_trials} '
-                          f'!= 族表判决事件 {expected}')
+    if record.spec_hash is not None and record.spec_hash != prereg['spec_hash']:
+        errors.append(f'{record.lineage_id}: verdict spec_hash 与族表预注册不一致')
     if record.evidence['batch_key'] != prereg['batch_key']:
         errors.append(f'{record.lineage_id}: evidence.batch_key 与族表不一致')
     batch_key = prereg['batch_key']
@@ -423,6 +441,16 @@ def _validate_ledger(record: Verdict, events: list[dict],
     if record.evidence['M_batch'] != batch_count:
         errors.append(f'{record.lineage_id}: M_batch={record.evidence["M_batch"]} '
                       f'!= batch {batch_key} 的预注册数 {batch_count}')
+    if _nonstatistical(record):
+        return
+    verdict_rows = _verdict_events(record.lineage_id, events, record.judge_seq)
+    if not verdict_rows:
+        errors.append(f'{record.lineage_id}: 族表缺 judge_seq={record.judge_seq} 判决事件')
+    else:
+        expected = verdict_rows[-1]['n_trials']
+        if record.n_trials != expected:
+            errors.append(f'{record.lineage_id}: n_trials={record.n_trials} '
+                          f'!= 族表判决事件 {expected}')
 
 
 def _root_lineage(record: Verdict, by_lineage: dict[str, Verdict],
@@ -456,7 +484,8 @@ def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C
     all_lineages = set(grouped)
     n_accepted = len(accepted_signals)
     revalidated = {lineage_id for lineage_id, items in grouped.items()
-                   if len(items) == 2}
+                   if len([item for item in items
+                           if not _nonstatistical(item)]) == 2}
     for record in records:
         if record.parent_lineage_id != 'none':
             if record.parent_lineage_id == record.lineage_id:
@@ -464,6 +493,8 @@ def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C
             elif record.parent_lineage_id not in all_lineages:
                 errors.append(f'{record.lineage_id}: parent '
                               f'{record.parent_lineage_id} 不存在')
+        if _nonstatistical(record):
+            continue
         v3_n = record.evidence['v3_n']
         if record.v3 == 'no_control':
             if v3_n != 0:
@@ -510,14 +541,17 @@ def validate(records: list[Verdict], errors: list[str] | None = None,  # noqa: C
                     break
 
     for lineage_id, items in grouped.items():
-        if len(items) == 2 and {item.judge_seq for item in items} == {1, 2}:
-            _validate_pair(lineage_id, items, errors, accepted_signals)
+        statistical = [item for item in items if not _nonstatistical(item)]
+        if len(statistical) == 2 and {item.judge_seq for item in statistical} == {1, 2}:
+            _validate_pair(lineage_id, statistical, errors, accepted_signals)
 
     by_lineage: dict[str, Verdict] = {}
     for record in records:
         by_lineage.setdefault(record.lineage_id, record)
     root_groups: dict[str, list[Verdict]] = defaultdict(list)
     for record in records:
+        if _nonstatistical(record):
+            continue
         root_groups[_root_lineage(record, by_lineage)].append(record)
     for root, items in root_groups.items():
         if len(items) > MAX_PER_ROOT:
@@ -566,24 +600,8 @@ def _validate_pair(lineage_id: str, items: list[Verdict],
             errors.append(f'{lineage_id}: extend_data 要求 data_end/K/K_seg 严格增加')
 
 
-def _canonical(value):
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError('spec 含非有限浮点')
-        return format(value, '.12g')
-    if isinstance(value, dict):
-        return {str(key): _canonical(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_canonical(item) for item in value]
-    if isinstance(value, (str, int, bool)) or value is None:
-        return value
-    raise ValueError(f'spec 含不支持的类型：{type(value).__name__}')
-
-
-def canonical_spec_hash(spec: dict) -> str:
-    canonical = json.dumps(_canonical(spec), sort_keys=True,
-                           separators=(',', ':'), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+_canonical = contract.canonical_value
+canonical_spec_hash = contract.canonical_spec_hash
 
 
 def _validate_spec(spec: dict, batch_key: str) -> list[str]:  # noqa: C901
@@ -922,12 +940,19 @@ def _run_verdict(args, records: list[Verdict], errors: list[str],
         return 1
     try:
         candidate = parse_verdict(args.verdict)
+    except contract.ContractError as exc:
+        print(f'[l3-lineage] {exc}')
+        return 2
     except (OSError, ValueError) as exc:
         print(f'[l3-lineage] {exc}')
         return 1
     if candidate is None or candidate.judge_seq != args.judge_seq:
         print('[l3-lineage] --judge-seq 与文件首行不一致')
         return 1
+    if candidate.verdict == 'none':
+        print('[l3-lineage] 非统计结论（退回/数据不足）不写族表判决事件，'
+              '由 S7 状态机接管')
+        return 2
     existing = [r for r in records if r.path != candidate.path]
     allowed, reason, expected = verdict_status(
         candidate.lineage_id, candidate.judge_seq, candidate.unfreeze,
