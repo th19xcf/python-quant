@@ -245,6 +245,337 @@ def cross_section_null_rank_ic(signal, forward_returns, *, n_perm=500, seed):
             "null_distribution": "cross_section_independent_permutation"}
 
 
+def derive_seed(spec_hash, data_end, *, salt=RESAMPLE_VERSION) -> int:
+    """§2.2.1：``spec_hash|data_end|固定串`` 的 sha256 前 16 位转 uint64。"""
+    text = f'{spec_hash}|{data_end}|{salt}'
+    return int(hashlib.sha256(text.encode('utf-8')).hexdigest()[:16], 16)
+
+
+def ts_null_shifts(t_eff, h, seed, *, n_first=N_FIRST,
+                   n_final=N_FINAL) -> dict[str, Any]:
+    """A.2 第 2 款：择时线循环平移植的无放回抽样方案。
+
+    平移量范围 ``[h, T_eff-h]``，共 ``M = T_eff-2h+1`` 个；M 不足档位时
+    枚举全部 M 个，不重复抽样凑数。返回方案按同一排列取前缀，前 500 个
+    在扩样时保持不变。
+    """
+    if isinstance(h, bool) or not isinstance(h, int) or h < 1:
+        raise StatisticsError(f'h 必须是正整数，实际 {h!r}')
+    total = int(t_eff) - 2 * int(h) + 1
+    if total < 1:
+        return {'M': total, 'shifts': [], 'n_first': 0, 'n_final': 0,
+                'reason': '可用循环平移量 M<1，按数据不足处理'}
+    order = philox(seed).permutation(total)
+    take = min(int(n_final), total)
+    return {'M': total, 'shifts': [int(h) + int(index) for index in order[:take]],
+            'n_first': min(int(n_first), take), 'n_final': take, 'reason': ''}
+
+
+def ts_shift_sampler(shifts: Sequence[int],
+                     evaluator: Callable[[int], float]) -> Callable:
+    """把平移量方案包成两阶段 p 的 sampler；同一平移量只复算一次。"""
+    plan = [int(shift) for shift in shifts]
+    cache: dict[int, float] = {}
+
+    def sampler(_rng, n):
+        take = min(int(n), len(plan))
+        values = []
+        for shift in plan[:take]:
+            if shift not in cache:
+                value = float(evaluator(shift))
+                cache[shift] = value if np.isfinite(value) else float('nan')
+            values.append(cache[shift])
+        return np.asarray(values, dtype=float)
+
+    return sampler
+
+
+def _frozen_sampler(values) -> Callable:
+    """在已冻结的零分布序列上取前缀；扩样时保留前 500 个不变。"""
+    frozen = np.asarray(values, dtype=float)
+
+    def sampler(_rng, n):
+        return frozen[:min(int(n), frozen.size)]
+
+    return sampler
+
+
+def _assemble_windows(windows: Mapping[str, Any],
+                      execution: Mapping[str, Any]) -> dict[str, Any]:
+    """校验 S3 样本键与 S4 窗口净收益逐窗对齐，不做任何补齐。"""
+    if not isinstance(windows, Mapping):
+        raise StatisticsError('windows 必须是 l3_windows.build_windows 的输出')
+    required = ('line', 'h', 'data_state', *SAMPLE_FIELDS)
+    missing = [key for key in required if key not in windows]
+    if missing:
+        raise StatisticsError(f'S3 窗口结果缺键：{missing}')
+    h = windows['h']
+    k = windows['K']
+    if isinstance(h, bool) or not isinstance(h, int) or h < 1:
+        raise StatisticsError(f'h 必须是正整数，实际 {h!r}')
+    if k != windows['T_eff'] // h:
+        raise StatisticsError('样本恒等式失败：K 必须等于 floor(T_eff/h)')
+    if sum(windows['K_seg']) != k:
+        raise StatisticsError('样本恒等式失败：K_seg 之和必须等于 K')
+    if sum(windows['K_void_seg']) != windows['K_void']:
+        raise StatisticsError('样本恒等式失败：K_void_seg 之和必须等于 K_void')
+    if windows['K_full'] != k + windows['K_void']:
+        raise StatisticsError('样本恒等式失败：K_full 必须等于 K+K_void')
+    if not isinstance(execution, Mapping) or 'window_returns' not in execution:
+        raise StatisticsError('execution 必须是 l3_execution.execute 的输出')
+    rows = sorted(execution['window_returns'], key=lambda row: row['index'])
+    if len(rows) != k:
+        raise StatisticsError(
+            f'S4 窗口净收益 {len(rows)} 条与 S3 有效窗口 K={k} 不一致')
+    returns = []
+    segments = []
+    for row in rows:
+        value = float(row['net_return'])
+        if not np.isfinite(value):
+            raise StatisticsError(
+                f'{row.get("window_id", "<unknown>")}: 窗口净收益非有限')
+        returns.append(value)
+        segments.append(int(row.get('segment', 0)))
+    sufficient = bool(windows.get(
+        'data_sufficient', windows['data_state'] == '数据充分'))
+    reasons = list(windows.get('data_insufficient_reasons') or [])
+    return {
+        'line': str(windows['line']),
+        **{key: windows[key] for key in SAMPLE_FIELDS},
+        'data_state': str(windows['data_state']),
+        'data_sufficient': sufficient,
+        'data_insufficient_reasons': reasons,
+        'net_returns': returns,
+        'segments': segments,
+    }
+
+
+def _summary_stats(returns: Sequence[float], h: int) -> dict[str, Any]:
+    """窗口净收益的典型统计量；不可估计的项保持 None，不填默认值。"""
+    x = np.asarray(returns, dtype=float)
+    out: dict[str, Any] = dict.fromkeys(SUMMARY_FIELDS)
+    out['n_windows'] = int(x.size)
+    if x.size == 0:
+        return out
+    out['mean'] = float(x.mean())
+    out['win_rate'] = float(np.count_nonzero(x > 0) / x.size)
+    if x.size >= 2:
+        sd = float(x.std(ddof=1))
+        out['std'] = sd
+        if sd > 0:
+            sharpe = float(x.mean() / sd)
+            out['sharpe'] = sharpe
+            out['annualized_net_sharpe'] = float(
+                sharpe * np.sqrt(TRADING_DAYS / h))
+    if x.size >= 3:
+        from scipy.stats import kurtosis, skew
+
+        g3 = float(skew(x, bias=False))
+        g4 = float(kurtosis(x, fisher=False, bias=False))
+        out['skew'] = g3 if np.isfinite(g3) else None
+        out['kurtosis'] = g4 if np.isfinite(g4) else None
+    return out
+
+
+def _bootstrap_seed(seed: int, spec_hash, data_end) -> int:
+    if spec_hash is not None and data_end is not None:
+        return derive_seed(spec_hash, data_end, salt=BOOT_SALT)
+    return int(seed)
+
+
+def evaluate(  # noqa: C901
+    windows: Mapping[str, Any],
+    execution: Mapping[str, Any],
+    *,
+    n_trials: int,
+    seed: int | None = None,
+    spec_hash: str | None = None,
+    data_end: Any = None,
+    v_rule: str = 'V1',
+    n_boot: int = N_BOOT,
+    frozen_null_samples=None,
+    null_sampler: Callable | None = None,
+    shift_evaluator: Callable[[int], float] | None = None,
+    cross_section: Mapping[str, Any] | None = None,
+    n_perm_cross_section: int = 500,
+) -> dict[str, Any]:
+    """把 S3 窗口与 S4 窗口净收益汇总成契约统计字段。
+
+    零分布来源优先级：``null_sampler`` > ``frozen_null_samples`` >
+    ``shift_evaluator``（仅择时线，按 A.2 循环平移逐次复算）。任何一项不可
+    估计都写 ``missing`` 原因并保持 None，禁止用 0 或经验值补齐。
+    """
+    if isinstance(n_trials, bool) or not isinstance(n_trials, int) or n_trials < 1:
+        raise StatisticsError(f'n_trials 必须是正整数，实际 {n_trials!r}')
+    if v_rule not in ('V1', 'V3'):
+        raise StatisticsError(f'v_rule 必须是 V1 或 V3，实际 {v_rule!r}')
+    if seed is None:
+        if spec_hash is not None and data_end is not None:
+            seed = derive_seed(spec_hash, data_end)
+        elif null_sampler is not None or shift_evaluator is not None:
+            raise StatisticsError('缺少种子：需显式 seed 或 spec_hash+data_end')
+    base = _assemble_windows(windows, execution)
+    h = base['h']
+    stat = _summary_stats(base['net_returns'], h)
+    missing: dict[str, str] = {}
+    warnings: dict[str, str] = {}
+
+    bootstrap = (v3_variance_bootstrap(
+        base['net_returns'], n_boot=n_boot,
+        seed=_bootstrap_seed(seed or 0, spec_hash, data_end))
+        if stat['n_windows'] >= 3 else
+        {'v_boot': None, 'p05': None, 'p95': None, 'n_boot': 0,
+         'status': 'unestimable', 'reason': '有效窗口少于 3'})
+    if bootstrap['status'] != 'ok':
+        warnings['bootstrap'] = bootstrap.get('reason', '不可估计')
+
+    dsr = None
+    dsr_reason = None
+    variance = None
+    if not base['data_sufficient']:
+        dsr_reason = ('数据不足：' + ';'.join(
+            base['data_insufficient_reasons']
+            or [f'data_state={base["data_state"]}']))
+    elif stat['n_windows'] < 3:
+        dsr_reason = '有效窗口少于 3，DSR 不可估计'
+    elif stat['sharpe'] is None:
+        dsr_reason = '窗口净收益波动为 0 或不足 2 个，Sharpe 不可估计'
+    elif stat['skew'] is None or stat['kurtosis'] is None:
+        dsr_reason = '偏度或峰度不可估计'
+    elif v_rule == 'V1':
+        variance = h / base['T_eff'] if base['T_eff'] else None
+        if variance is None:
+            dsr_reason = 'T_eff=0，无法计算 V1 方差'
+    else:
+        variance = bootstrap.get('v_boot')
+        if variance is None:
+            dsr_reason = 'V3 bootstrap 不可估计，无法得到跨试验方差'
+    if dsr_reason is None:
+        from src.backtest.performance.benchmark_eval import (
+            l3_deflated_sharpe_ratio,
+        )
+
+        value = l3_deflated_sharpe_ratio(
+            stat['sharpe'], stat['skew'], stat['kurtosis'],
+            stat['n_windows'], n_trials, float(variance))
+        if np.isfinite(value):
+            dsr = float(value)
+        else:
+            dsr_reason = 'DSR 函数返回非有限值（分母非正或样本不足）'
+    if dsr is None:
+        missing['DSR'] = dsr_reason or 'DSR 不可估计'
+
+    sampler = null_sampler
+    p_reason = None
+    if sampler is None and frozen_null_samples is not None:
+        sampler = _frozen_sampler(frozen_null_samples)
+    if sampler is None and shift_evaluator is not None:
+        if base['line'] != 'ts_long_flat':
+            raise StatisticsError('shift_evaluator 仅适用于择时线')
+        plan = ts_null_shifts(base['T_eff'], h, int(seed or 0))
+        if not plan['shifts']:
+            p_reason = plan['reason']
+        else:
+            sampler = ts_shift_sampler(plan['shifts'], shift_evaluator)
+    p_block = None
+    if dsr is None:
+        p_reason = '实际 DSR 不可估计，经验 p 无定义'
+    elif sampler is None:
+        p_reason = ('未提供零分布（frozen_null_samples / null_sampler / '
+                    'shift_evaluator 均缺失）')
+    else:
+        p_block = two_stage_empirical_p(dsr, sampler, seed=int(seed or 0))
+        if p_block['p_empirical'] is None:
+            p_reason = '零分布不可计算'
+        elif p_block['B'] < MIN_NULL_SAMPLES:
+            p_reason = (f'零分布可用样本 {p_block["B"]} 少于契约最小 '
+                        f'{MIN_NULL_SAMPLES}，不得补足')
+    if p_reason is not None:
+        missing['p_empirical'] = p_reason
+
+    if base['line'] == 'cs_top_decile_long':
+        if cross_section is None:
+            cs_block = {'status': 'unestimable', 'p_empirical': None,
+                        'reason': '未提供横截面 signal/forward_returns 面板',
+                        'B': 0}
+        else:
+            cs_block = cross_section_null_rank_ic(
+                cross_section['signal'], cross_section['forward_returns'],
+                n_perm=n_perm_cross_section, seed=int(seed or 0))
+        if cs_block.get('status') != 'ok':
+            warnings['cross_section'] = cs_block.get('reason', '不可估计')
+    else:
+        cs_block = {'status': 'not_applicable', 'p_empirical': None,
+                    'reason': '择时线零分布为循环平移，不适用横截面置换'}
+
+    status = 'ok'
+    if not base['data_sufficient']:
+        status = 'data_insufficient'
+    elif dsr is None or p_block is None:
+        status = 'partial'
+    elif missing:
+        status = 'partial'
+
+    return {
+        'line': base['line'],
+        'h': h,
+        'n_trials': int(n_trials),
+        'seed': int(seed) if seed is not None else None,
+        'rng_algorithm': RNG_ALGORITHM,
+        'rng_version': RNG_VERSION,
+        'resample_version': RESAMPLE_VERSION,
+        'samples': {key: base[key] for key in SAMPLE_FIELDS},
+        'data_state': base['data_state'],
+        'data_sufficient': base['data_sufficient'],
+        'data_insufficient_reasons': base['data_insufficient_reasons'],
+        'stat': stat,
+        'DSR': dsr,
+        'DSR_missing_reason': dsr_reason,
+        'v_rule': v_rule,
+        'effective_variance': variance,
+        'bootstrap': bootstrap,
+        'p': p_block,
+        'p_missing_reason': p_reason,
+        'cross_section': cs_block,
+        'status': status,
+        'missing': missing,
+        'warnings': warnings,
+    }
+
+
+def statistics_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
+    """把统计结果映射到契约 evidence 键；不可估计时抛错，不补齐。"""
+    missing = dict(result.get('missing') or {})
+    if result.get('status') != 'ok' or missing:
+        reasons = [f'{key}: {value}' for key, value in missing.items()]
+        raise StatisticsUnavailable(
+            '统计段不满足 evidence 条件：' + ('; '.join(reasons) or 'unknown'),
+            reasons)
+    p_block = result['p']
+    samples = result['samples']
+    return {
+        'DSR': float(result['DSR']),
+        'stat': dict(result['stat']),
+        'p_empirical': float(p_block['p_empirical']),
+        'p_stage': {
+            'stage': p_block['stage'],
+            'p_first': p_block['p_first'],
+            'expanded': bool(p_block['expanded']),
+            'p_expand_blocked': bool(p_block['p_expand_blocked']),
+        },
+        'B': int(p_block['B']),
+        'B_final': int(p_block['B_final']),
+        'rng_algorithm': RNG_ALGORITHM,
+        'rng_version': RNG_VERSION,
+        'rng_seed': int(result['seed']),
+        'resample_version': RESAMPLE_VERSION,
+        'n_unique_null_samples': int(p_block['unique_null_samples']),
+        'n_duplicate_null_samples': int(p_block['n_duplicate_null_samples']),
+        'p_expand_blocked': bool(p_block['p_expand_blocked']),
+        **{key: samples[key] for key in SAMPLE_FIELDS},
+    }
+
+
 def perf_report(*, n_perm=N_FINAL, n_dates=20, n_stocks=300, seed=20261206):
     """统计模块性能基准：两阶段 p、V3 bootstrap、横截面零分布各跑一次。"""
     rng = philox(seed)

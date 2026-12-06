@@ -13,9 +13,17 @@ def test_self_check_all_sections_zero_difference():
     assert report['status'] == 'ok', report
     assert report['failed_sections'] == []
     assert report['independence']['ok'] is True
-    for name in ('windows', 'statistics', 'diagnostics', 'state'):
+    for name in ('windows', 'statistics', 'statistics_engine', 'diagnostics',
+                 'state'):
         assert report['sections'][name]['ok'] is True, name
         assert report['sections'][name]['difference_count'] == 0
+
+
+def test_statistics_engine_matches_second_impl():
+    payload = cross.fixture_statistics_engine()
+    section = cross._summarise_statistics_engine(payload)
+    assert section['ok'] is True, section['differences'][:5]
+    assert section['difference_count'] == 0
 
 
 def test_window_implementation_matches_a_and_uses_contract_keys():

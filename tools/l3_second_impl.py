@@ -338,8 +338,13 @@ def _p_from_nulls(actual: float,
 
 def recompute_two_stage_p(actual: float, null_samples: Any, *,
                           n_first: int = 500, n_final: int = 5000,
-                          expand_max_p: float = 0.10) -> dict[str, Any]:
-    """在给定冻结零分布样本上独立复算两阶段经验 p。"""
+                          expand_min_p: float = 0.03,
+                          expand_max_p: float = 0.07) -> dict[str, Any]:
+    """在给定冻结零分布样本上独立复算两阶段经验 p。
+
+    §2.2：仅当第一阶段 p 落在 ``[expand_min_p, expand_max_p]`` 才扩样；
+    可用样本不足请求档位时按实际数量判决并置 ``p_expand_blocked``。
+    """
     if n_first <= 0 or n_final < n_first:
         raise SecondImplError('档位必须满足 0 < n_first <= n_final')
     values = np.asarray(null_samples, dtype=float)
@@ -350,25 +355,191 @@ def recompute_two_stage_p(actual: float, null_samples: Any, *,
                                                      values[:n_first])
     if p_first is None:
         return {'p_empirical': None, 'stage': 'uncomputable',
-                'B': 0, 'B_final': 0,
+                'B': int(values[:n_first].size),
+                'B_final': int(values[:n_first].size),
                 'n_duplicate_null_samples': dup_first,
-                'p_first': None, 'expanded': False}
-    expanded = p_first <= expand_max_p
+                'p_first': None, 'expanded': False,
+                'p_expand_blocked': False}
+    expanded = expand_min_p <= p_first <= expand_max_p
     if expanded:
-        if values.size < n_final:
-            raise SecondImplError(
-                f'冻结零分布样本不足：{values.size} < {n_final}')
-        p, unique, dup = _p_from_nulls(actual, values[:n_final])
-        b_final = n_final
+        total = values[:n_final]
+        p, unique, dup = _p_from_nulls(actual, total)
+        b_final = int(total.size)
+        blocked = b_final < n_final
     else:
         p, unique, dup = p_first, unique_first, dup_first
-        b_final = n_first
+        b_final = int(values[:n_first].size)
+        blocked = False
     return {'p_empirical': float(p), 'p_first': float(p_first),
             'stage': 'expanded' if expanded else 'first',
-            'B': int(n_first), 'B_final': int(b_final),
+            'B': int(values[:n_first].size), 'B_final': int(b_final),
             'n_duplicate_null_samples': int(dup),
             'unique_null_samples': int(unique),
-            'expanded': expanded}
+            'expanded': expanded, 'p_expand_blocked': bool(blocked)}
+
+
+# ---------------- 统计汇总（S5 对拍） ----------------
+
+PHILOX_VERSION = 'philox-mt-64-v1'
+
+
+def recompute_statistics(  # noqa: C901
+        window_returns: Any, *, h: int, n_trials: int,
+        effective_variance: float | None = None,
+        v_rule: str = 'V1', n_boot: int = 1000,
+        bootstrap_seed: int | None = None) -> dict[str, Any]:
+    """独立复算窗口净收益的典型统计量与 DSR，供 S5 对拍。
+
+    不可估计项保持 ``None`` 并给出原因，不填 0 或经验值。
+    """
+    if isinstance(h, bool) or not isinstance(h, int) or h < 1:
+        raise SecondImplError(f'h 必须是正整数，实际 {h!r}')
+    if isinstance(n_trials, bool) or not isinstance(n_trials, int) or n_trials < 1:
+        raise SecondImplError('n_trials 必须是正整数')
+    x = np.asarray(list(window_returns), dtype=float)
+    x = x[np.isfinite(x)]
+    n = int(x.size)
+    stat: dict[str, Any] = {
+        'n_windows': n, 'mean': None, 'std': None, 'sharpe': None,
+        'annualized_net_sharpe': None, 'skew': None, 'kurtosis': None,
+        'win_rate': None,
+    }
+    if n:
+        stat['mean'] = float(x.mean())
+        stat['win_rate'] = float(np.count_nonzero(x > 0) / n)
+    if n >= 2:
+        sd = float(x.std(ddof=1))
+        stat['std'] = sd
+        if sd > 0:
+            sharpe = float(x.mean() / sd)
+            stat['sharpe'] = sharpe
+            stat['annualized_net_sharpe'] = (
+                sharpe * math.sqrt(TRADING_DAYS / h))
+    if n >= 3:
+        from scipy.stats import kurtosis, skew
+
+        g3 = float(skew(x, bias=False))
+        g4 = float(kurtosis(x, fisher=False, bias=False))
+        stat['skew'] = g3 if np.isfinite(g3) else None
+        stat['kurtosis'] = g4 if np.isfinite(g4) else None
+    dsr = None
+    reason = None
+    variance = None
+    if n < 3:
+        reason = '有效窗口少于 3，DSR 不可估计'
+    elif stat['sharpe'] is None:
+        reason = '窗口净收益波动为 0 或不足 2 个，Sharpe 不可估计'
+    elif stat['skew'] is None or stat['kurtosis'] is None:
+        reason = '偏度或峰度不可估计'
+    elif v_rule == 'V1':
+        variance = effective_variance
+        if variance is None:
+            reason = 'V1 需要 effective_variance'
+    elif v_rule == 'V3':
+        boot = recompute_v3_bootstrap(
+            x, n_boot=n_boot,
+            seed=int(bootstrap_seed if bootstrap_seed is not None else 0))
+        variance = boot['v_boot']
+        if variance is None:
+            reason = 'V3 bootstrap 不可估计'
+    else:
+        reason = f'v_rule={v_rule} 未实现'
+    if reason is None:
+        value = recompute_dsr(
+            stat['sharpe'], stat['skew'], stat['kurtosis'], n, n_trials,
+            float(variance))
+        if np.isfinite(value):
+            dsr = float(value)
+        else:
+            reason = 'DSR 返回非有限值'
+    return {'stat': stat, 'DSR': dsr, 'DSR_missing_reason': reason,
+            'v_rule': v_rule, 'effective_variance': variance}
+
+
+def recompute_v3_bootstrap(window_returns: Any, *, n_boot: int = 1000,
+                           seed: int) -> dict[str, Any]:
+    """独立复算 A.1 V3 方差 bootstrap（同种子逐位可比）。"""
+    x = np.asarray(list(window_returns), dtype=float)
+    x = x[np.isfinite(x)]
+    if x.size < 3:
+        return {'v_boot': None, 'p05': None, 'p95': None, 'n_boot': 0,
+                'status': 'unestimable', 'reason': '有效窗口少于 3'}
+    rng = np.random.Generator(np.random.Philox(key=int(seed)))
+    idx = rng.integers(0, x.size, size=(int(n_boot), x.size))
+    samples = x[idx]
+    sd = samples.std(axis=1, ddof=1)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        sharpe = np.where(sd > 0, samples.mean(axis=1) / sd, np.nan)
+    sharpe = sharpe[np.isfinite(sharpe)]
+    if sharpe.size < 3:
+        return {'v_boot': None, 'p05': None, 'p95': None,
+                'n_boot': int(n_boot), 'status': 'unestimable',
+                'reason': '有效重采样少于 3'}
+    return {'v_boot': float(np.var(sharpe, ddof=1)),
+            'p05': float(np.percentile(sharpe, 5)),
+            'p95': float(np.percentile(sharpe, 95)),
+            'n_boot': int(n_boot), 'status': 'ok',
+            'rng_seed': int(seed), 'rng_bit_generator': PHILOX_VERSION,
+            'resample_version': 'L3-VRULE-BOOT-v1'}
+
+
+def _row_rank_ic(signal: np.ndarray, forward: np.ndarray) -> np.ndarray:
+    """逐行 RankIC；独立于 A 侧实现，行内有效样本少于 3 返回 NaN。"""
+    from scipy.stats import rankdata
+
+    out = np.full(signal.shape[0], np.nan)
+    for index in range(signal.shape[0]):
+        left = signal[index]
+        right = forward[index]
+        mask = np.isfinite(left) & np.isfinite(right)
+        if int(mask.sum()) < 3:
+            continue
+        a = rankdata(left[mask])
+        b = rankdata(right[mask])
+        if a.std() == 0 or b.std() == 0:
+            continue
+        out[index] = float(np.corrcoef(a, b)[0, 1])
+    return out
+
+
+def recompute_cross_section_null(signal: Any, forward_returns: Any, *,
+                                 n_perm: int = 500,
+                                 seed: int) -> dict[str, Any]:
+    """独立复算 A.2 第 1 款横截面同日独立置换零分布。"""
+    s = np.asarray(signal, dtype=float)
+    f = np.asarray(forward_returns, dtype=float)
+    if s.shape != f.shape or s.ndim != 2:
+        raise SecondImplError('signal 与 forward_returns 必须是同形状二维数组')
+    actual_rows = _row_rank_ic(s, f)
+    actual = (float(np.nanmean(actual_rows))
+              if np.isfinite(actual_rows).any() else None)
+    if actual is None:
+        return {'p_empirical': None, 'status': 'unestimable',
+                'reason': '实际 RankIC 不可计算', 'B': 0}
+    rng = np.random.Generator(np.random.Philox(key=int(seed)))
+    n_dates, n_stocks = s.shape
+    base = np.tile(np.arange(n_stocks), (n_dates, 1))
+    null_means = np.empty(int(n_perm), dtype=float)
+    for index in range(int(n_perm)):
+        perm = rng.permuted(base, axis=1)
+        shuffled = np.take_along_axis(s, perm, axis=1)
+        rows = _row_rank_ic(shuffled, f)
+        null_means[index] = (float(np.nanmean(rows))
+                             if np.isfinite(rows).any() else np.nan)
+    valid = null_means[np.isfinite(null_means)]
+    if valid.size == 0:
+        return {'p_empirical': None, 'status': 'unestimable',
+                'reason': '零分布为空', 'B': 0}
+    unique = np.unique(valid)
+    p = (1 + int(np.count_nonzero(unique >= actual))) / (1 + unique.size)
+    return {'p_empirical': float(p), 'actual': float(actual),
+            'null_mean': float(valid.mean()),
+            'null_p95': float(np.percentile(valid, 95)),
+            'B': int(valid.size),
+            'n_duplicate_null_samples': int(valid.size - unique.size),
+            'status': 'ok', 'rng_seed': int(seed),
+            'rng_bit_generator': PHILOX_VERSION,
+            'null_distribution': 'cross_section_independent_permutation'}
 
 
 # ---------------- 诊断 ----------------

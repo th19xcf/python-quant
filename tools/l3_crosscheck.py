@@ -5,9 +5,9 @@ A 侧：``tools/l3_windows.py``、``tools/l3_stats.py``、``tools/l3_diagnostics
 ``tools/l3_judge_model.py``、``src/backtest/performance/benchmark_eval.py``。
 B 侧：``tools/l3_second_impl.py``（禁止 import A 的任何统计函数）。
 
-对拍输入：S1 契约字段名 + 固定冻结重采样集；输出 JSON 差异报告，差异非零
-退出码 2。成交与成本属 S4，待该段落地后追加；本脚本当前覆盖窗口、DSR、
-两阶段经验 p、诊断与判定状态。
+对拍输入：S1 契约字段名 + 固定冻结重采样集；S5 汇总段同时喂入 S3 形状的窗口
+键与 S4 形状的窗口净收益，逐字段比较典型统计量、DSR、两阶段 p、V3 bootstrap
+与横截面零分布。输出 JSON 差异报告，差异非零退出码 2。
 
 用法::
 
@@ -61,7 +61,11 @@ A_SIDE_FILES = (
     'src/backtest/performance/benchmark_eval.py',
 )
 P_STAGE_KEYS = ('p_empirical', 'p_first', 'stage', 'B', 'B_final',
-                'expanded', 'n_duplicate_null_samples')
+                'expanded', 'n_duplicate_null_samples',
+                'unique_null_samples', 'p_expand_blocked')
+BOOT_KEYS = ('v_boot', 'p05', 'p95', 'status')
+CROSS_SECTION_KEYS = ('p_empirical', 'actual', 'null_mean', 'null_p95', 'B',
+                      'status')
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -227,6 +231,80 @@ def fixture_statistics() -> dict[str, Any]:
     return {'dsr': dsr_cases, 'empirical_p': p_cases}
 
 
+def _windows_payload(returns: Sequence[float], *, h: int,
+                     line: str = 'ts_long_flat') -> dict[str, Any]:
+    k = len(returns)
+    return {
+        'line': line, 'h': h, 'K': k, 'K_full': k, 'K_void': 0,
+        'K_void_ratio': 0.0, 'K_seg': [k, 0, 0], 'K_void_seg': [0, 0, 0],
+        'T_eff': k * h, 'tail_days': 3,
+        'shift_count': max(k * h - 2 * h + 1, 0),
+        'data_state': '数据充分', 'data_sufficient': True,
+        'data_insufficient_reasons': [],
+    }
+
+
+def _execution_payload(returns: Sequence[float],
+                       line: str = 'ts_long_flat') -> dict[str, Any]:
+    total = max(len(returns), 1)
+    rows = []
+    for index, value in enumerate(returns):
+        rows.append({
+            'window_id': f'{line}#{index:04d}',
+            'index': index,
+            'segment': min(2, index * 3 // total),
+            'net_return': float(value),
+        })
+    return {'window_returns': rows}
+
+
+def fixture_statistics_engine() -> dict[str, Any]:
+    """S5 汇总段：S3 窗口键 + S4 窗口净收益 → 典型统计/DSR/p/bootstrap/零分布。"""
+    rng = np.random.default_rng(20261206)
+    returns = rng.normal(0.004, 0.03, 210)
+    h = 21
+    spec_hash = 'a' * 64
+    data_end = '2026-12-04'
+    seed = stats_a.derive_seed(spec_hash, data_end)
+    boot_seed = stats_a.derive_seed(spec_hash, data_end,
+                                    salt=stats_a.BOOT_SALT)
+    nulls = np.random.default_rng(7).normal(0.0, 1.0, 5000)
+    windows = _windows_payload(returns.tolist(), h=h)
+    execution = _execution_payload(returns.tolist())
+    a_out = stats_a.evaluate(
+        windows, execution, n_trials=4, seed=seed, spec_hash=spec_hash,
+        data_end=data_end, frozen_null_samples=nulls, n_boot=1000)
+    b_out = second.recompute_statistics(
+        returns, h=h, n_trials=4, effective_variance=h / (210 * h),
+        v_rule='V1', n_boot=1000, bootstrap_seed=boot_seed)
+    b_p = second.recompute_two_stage_p(float(a_out['DSR']), nulls)
+    a_boot = stats_a.v3_variance_bootstrap(
+        returns, n_boot=1000, seed=boot_seed)
+    b_boot = second.recompute_v3_bootstrap(
+        returns, n_boot=1000, seed=boot_seed)
+    signal = np.random.default_rng(11).normal(size=(20, 60))
+    forward = (0.05 * signal
+               + np.random.default_rng(12).normal(size=(20, 60)))
+    a_cs = stats_a.cross_section_null_rank_ic(
+        signal, forward, n_perm=199, seed=17)
+    b_cs = second.recompute_cross_section_null(
+        signal, forward, n_perm=199, seed=17)
+    return {
+        'a': {
+            'stat': a_out['stat'], 'DSR': a_out['DSR'],
+            'p': {key: a_out['p'].get(key) for key in P_STAGE_KEYS},
+            'bootstrap': {key: a_boot[key] for key in BOOT_KEYS},
+            'cross_section': {key: a_cs[key] for key in CROSS_SECTION_KEYS},
+        },
+        'b': {
+            'stat': b_out['stat'], 'DSR': b_out['DSR'],
+            'p': {key: b_p.get(key) for key in P_STAGE_KEYS},
+            'bootstrap': {key: b_boot[key] for key in BOOT_KEYS},
+            'cross_section': {key: b_cs[key] for key in CROSS_SECTION_KEYS},
+        },
+    }
+
+
 def fixture_diagnostics() -> dict[str, Any]:
     from datetime import date, timedelta
 
@@ -333,15 +411,21 @@ def _summarise_state(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                            [row['b'] for row in rows])
 
 
+def _summarise_statistics_engine(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return compare_section('statistics_engine', payload['a'], payload['b'])
+
+
 def run_self_check() -> dict[str, Any]:
     """用内置固定输入跑全部 A/B 对拍，返回差异报告。"""
     windows = fixture_windows()
     statistics = fixture_statistics()
+    engine = fixture_statistics_engine()
     diagnostics = fixture_diagnostics()
     state = fixture_state()
     sections = {
         'windows': _summarise_windows(windows),
         'statistics': _summarise_statistics(statistics),
+        'statistics_engine': _summarise_statistics_engine(engine),
         'diagnostics': _summarise_diagnostics(diagnostics),
         'state': _summarise_state(state),
     }
@@ -394,6 +478,56 @@ def _run_statistics_bundle(spec: Mapping[str, Any]) -> dict[str, Any]:
     return compare_section('statistics', expected, actual)
 
 
+def _run_statistics_engine_bundle(spec: Mapping[str, Any]) -> dict[str, Any]:
+    returns = np.asarray(spec['window_returns'], dtype=float)
+    h = int(spec.get('h', 21))
+    n_trials = int(spec.get('n_trials', 4))
+    spec_hash = spec.get('spec_hash', 'a' * 64)
+    data_end = spec.get('data_end', '2026-12-04')
+    seed = int(spec.get('seed', stats_a.derive_seed(spec_hash, data_end)))
+    boot_seed = int(spec.get(
+        'bootstrap_seed',
+        stats_a.derive_seed(spec_hash, data_end, salt=stats_a.BOOT_SALT)))
+    n_boot = int(spec.get('n_boot', 1000))
+    v_rule = spec.get('v_rule', 'V1')
+    windows = _windows_payload(returns.tolist(), h=h,
+                               line=spec.get('line', 'ts_long_flat'))
+    execution = _execution_payload(returns.tolist(),
+                                   spec.get('line', 'ts_long_flat'))
+    nulls = (np.asarray(spec['null_samples'], dtype=float)
+             if 'null_samples' in spec else None)
+    a_out = stats_a.evaluate(
+        windows, execution, n_trials=n_trials, seed=seed,
+        spec_hash=spec_hash, data_end=data_end, v_rule=v_rule,
+        n_boot=n_boot, frozen_null_samples=nulls)
+    effective_variance = (float(spec['effective_variance'])
+                          if 'effective_variance' in spec
+                          else h / (len(returns) * h))
+    b_out = second.recompute_statistics(
+        returns, h=h, n_trials=n_trials,
+        effective_variance=effective_variance, v_rule=v_rule,
+        n_boot=n_boot, bootstrap_seed=boot_seed)
+    a_boot = stats_a.v3_variance_bootstrap(
+        returns, n_boot=n_boot, seed=boot_seed)
+    b_boot = second.recompute_v3_bootstrap(
+        returns, n_boot=n_boot, seed=boot_seed)
+    a_p = a_out['p'] or {}
+    b_p = (second.recompute_two_stage_p(float(a_out['DSR']), nulls)
+           if nulls is not None and a_out['DSR'] is not None else {})
+    return _summarise_statistics_engine({
+        'a': {
+            'stat': a_out['stat'], 'DSR': a_out['DSR'],
+            'p': {key: a_p.get(key) for key in P_STAGE_KEYS},
+            'bootstrap': {key: a_boot[key] for key in BOOT_KEYS},
+        },
+        'b': {
+            'stat': b_out['stat'], 'DSR': b_out['DSR'],
+            'p': {key: b_p.get(key) for key in P_STAGE_KEYS},
+            'bootstrap': {key: b_boot[key] for key in BOOT_KEYS},
+        },
+    })
+
+
 def _run_diagnostics_bundle(spec: Mapping[str, Any]) -> dict[str, Any]:
     line = spec['line']
     inputs = spec['inputs']
@@ -419,14 +553,17 @@ def run_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     if 'statistics' in bundle:
         sections['statistics'] = _run_statistics_bundle(
             bundle['statistics'])
+    if 'statistics_engine' in bundle:
+        sections['statistics_engine'] = _run_statistics_engine_bundle(
+            bundle['statistics_engine'])
     if 'diagnostics' in bundle:
         sections['diagnostics'] = _run_diagnostics_bundle(
             bundle['diagnostics'])
     if 'state' in bundle:
         sections['state'] = _run_state_bundle(bundle['state'])
     if not sections:
-        raise ValueError('bundle 至少需要 windows/statistics/diagnostics/state '
-                         '之一')
+        raise ValueError('bundle 至少需要 windows/statistics/statistics_engine/'
+                         'diagnostics/state 之一')
     return _report(sections)
 
 

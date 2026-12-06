@@ -1,8 +1,31 @@
-"""L3 统计引擎的回归测试：两阶段 p、V3 bootstrap、横截面零分布（TD-B-08）。"""
+"""L3 统计引擎的回归测试：两阶段 p、V3 bootstrap、横截面零分布与 S5 汇总。"""
+
+import hashlib
 
 import numpy as np
+import pytest
 
+from tools import l3_contract as contract
 from tools import l3_stats as st
+
+
+def _windows_and_execution(returns, *, h=21, data_sufficient=True):
+    k = len(returns)
+    windows = {
+        'line': 'ts_long_flat', 'h': h, 'K': k, 'K_full': k, 'K_void': 0,
+        'K_void_ratio': 0.0, 'K_seg': [k, 0, 0], 'K_void_seg': [0, 0, 0],
+        'T_eff': k * h, 'tail_days': 3,
+        'shift_count': max(k * h - 2 * h + 1, 0),
+        'data_state': '数据充分' if data_sufficient else '数据不足',
+        'data_sufficient': data_sufficient,
+        'data_insufficient_reasons': ([] if data_sufficient
+                                      else ['segment_windows_lt_30']),
+    }
+    execution = {'window_returns': [
+        {'window_id': f'ts_long_flat#{index:04d}', 'index': index,
+         'segment': 0, 'net_return': float(value)}
+        for index, value in enumerate(returns)]}
+    return windows, execution
 
 
 def test_philox_is_reproducible_and_seed_sensitive():
@@ -13,15 +36,26 @@ def test_philox_is_reproducible_and_seed_sensitive():
     assert not np.array_equal(a, c)
 
 
-def test_two_stage_expands_when_first_stage_is_promising():
-    out = st.two_stage_empirical_p(
-        10.0, lambda rng, n: rng.normal(0.0, 1.0, n), seed=7)
+def test_two_stage_expands_inside_critical_interval():
+    def sampler(_rng, n):
+        return np.linspace(0.0, 1.0, n)
+
+    # p_first = 21/501 ≈ 0.0419，落在 §2.2 的 [0.03, 0.07] 临界区间。
+    out = st.two_stage_empirical_p(0.96, sampler, seed=7)
     assert out["expanded"] is True
     assert out["stage"] == "expanded"
     assert out["B_final"] == st.N_FINAL
-    assert out["p_empirical"] <= 0.01
+    assert out["p_expand_blocked"] is False
     assert out["rng_seed"] == 7
     assert out["rng_bit_generator"] == st.PHILOX_VERSION
+
+
+def test_two_stage_does_not_expand_outside_critical_interval():
+    out = st.two_stage_empirical_p(
+        10.0, lambda rng, n: rng.normal(0.0, 1.0, n), seed=7)
+    assert out["expanded"] is False
+    assert out["stage"] == "first"
+    assert out["B_final"] == st.N_FIRST
 
 
 def test_two_stage_stays_at_first_stage_when_not_significant():
@@ -92,3 +126,87 @@ def test_perf_report_shape_and_nonnegative():
         assert out[key] >= 0
     assert out["n_perm"] == 100
     assert out["seconds_total"] >= out["seconds_cross_section_null"]
+
+
+def test_derive_seed_matches_standard_formula():
+    text = 'a' * 64 + '|2026-12-04|L3-RESAMPLE-v1'
+    expected = int(hashlib.sha256(text.encode('utf-8')).hexdigest()[:16], 16)
+    assert st.derive_seed('a' * 64, '2026-12-04') == expected
+    assert st.derive_seed('a' * 64, '2026-12-04',
+                          salt=st.BOOT_SALT) != expected
+
+
+def test_ts_null_shifts_unique_and_inside_range():
+    plan = st.ts_null_shifts(4410, 21, 3)
+    assert plan['M'] == 4410 - 2 * 21 + 1
+    assert len(plan['shifts']) == min(st.N_FINAL, plan['M'])
+    assert len(set(plan['shifts'])) == len(plan['shifts'])
+    assert min(plan['shifts']) >= 21
+    assert max(plan['shifts']) <= 4410 - 21
+
+
+def test_evaluate_normal_sample_produces_contract_fields():
+    rng = np.random.default_rng(20261206)
+    returns = rng.normal(0.004, 0.03, 210)
+    windows, execution = _windows_and_execution(returns.tolist())
+    spec_hash, data_end = 'a' * 64, '2026-12-04'
+    seed = st.derive_seed(spec_hash, data_end)
+    nulls = np.random.default_rng(7).normal(0.0, 1.0, 5000)
+    out = st.evaluate(windows, execution, n_trials=4, seed=seed,
+                      spec_hash=spec_hash, data_end=data_end,
+                      frozen_null_samples=nulls)
+    assert out['status'] == 'ok', out['missing']
+    assert 0.0 <= out['DSR'] <= 1.0
+    assert 0.0 < out['p']['p_empirical'] <= 1.0
+    assert out['samples']['K'] == 210
+    assert out['samples']['T_eff'] == 210 * 21
+    evidence = st.statistics_evidence(out)
+    assert set(evidence) <= set(contract.EVIDENCE_FIELDS)
+    assert evidence['K'] == evidence['T_eff'] // evidence['h']
+    assert evidence['rng_algorithm'] == 'philox-4x32-10'
+    assert evidence['B'] >= st.MIN_NULL_SAMPLES
+
+
+def test_evaluate_single_window_marks_dsr_unestimable():
+    windows, execution = _windows_and_execution([0.01])
+    out = st.evaluate(windows, execution, n_trials=1, seed=1)
+    assert out['DSR'] is None
+    assert out['p'] is None
+    assert 'DSR' in out['missing']
+    assert out['stat']['mean'] == pytest.approx(0.01)
+    assert out['stat']['sharpe'] is None
+    with pytest.raises(st.StatisticsUnavailable):
+        st.statistics_evidence(out)
+
+
+def test_evaluate_all_void_windows_flags_data_insufficient():
+    windows = {
+        'line': 'ts_long_flat', 'h': 21, 'K': 0, 'K_full': 5, 'K_void': 5,
+        'K_void_ratio': 1.0, 'K_seg': [0, 0, 0], 'K_void_seg': [2, 2, 1],
+        'T_eff': 0, 'tail_days': 0, 'shift_count': 0,
+        'data_state': '数据不足', 'data_sufficient': False,
+        'data_insufficient_reasons': ['void_ratio_gt_30pct'],
+    }
+    out = st.evaluate(windows, {'window_returns': []}, n_trials=1, seed=1)
+    assert out['status'] == 'data_insufficient'
+    assert out['DSR'] is None and out['p'] is None
+    assert out['stat']['n_windows'] == 0
+    assert out['missing']['DSR'].startswith('数据不足')
+    with pytest.raises(st.StatisticsUnavailable):
+        st.statistics_evidence(out)
+
+
+def test_evaluate_short_series_never_fills_defaults():
+    windows, execution = _windows_and_execution([0.01, -0.02])
+    out = st.evaluate(windows, execution, n_trials=1, seed=1)
+    assert out['DSR'] is None and out['p'] is None
+    assert out['stat']['sharpe'] is not None
+    assert out['bootstrap']['status'] == 'unestimable'
+    assert 'DSR' in out['missing']
+
+
+def test_evaluate_rejects_misaligned_execution():
+    windows, execution = _windows_and_execution([0.01, 0.02, 0.03])
+    execution['window_returns'] = execution['window_returns'][:2]
+    with pytest.raises(st.StatisticsError, match='不一致'):
+        st.evaluate(windows, execution, n_trials=1, seed=1)
