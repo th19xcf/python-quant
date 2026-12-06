@@ -1,7 +1,7 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（197 个；2026-12-06 新增 `todo_scan` 与 `token_cost_report`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（198 个；2026-12-06 新增 `todo_scan`、`token_cost_report` 与 `limit_residual_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
@@ -57,14 +57,14 @@ python tools/install_git_hooks.py --dry-run
 python tools/install_git_hooks.py
 ```
 
-## 三、legacy 清单（185 个）
+## 三、legacy 清单（186 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
 | 类别 | 数量 | 替代入口 |
 |---|---:|---|
 | 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
-| 体检、校验与审计 | 35 | `tools/dataset_health_check.py` |
+| 体检、校验与审计 | 36 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 9 | `tools/maintenance_entry.py` |
@@ -90,7 +90,7 @@ refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift
 treasury_yield  update_calibrate_stock_dividend  update_events
 ```
 
-### 体检、校验与审计（35 个）
+### 体检、校验与审计（36 个）
 
 替代入口：`tools/dataset_health_check.py`
 
@@ -99,11 +99,13 @@ a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accura
 check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
 d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
 l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_judge_model  l3_lineage_check
-l3_shadow_guard  l3_single_signal_check  lineage_writers  manifest_tool  methodology_change_check  scan_price_jumps
+l3_shadow_guard  l3_single_signal_check  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check  scan_price_jumps
 verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector  verify_stock_daily_consistency
 ```
 
 `l3_shadow_guard` 为内部辅助模块（无命令行入口），归属 L3 治理，被 `tools/l3_lineage_check.py` 导入调用。
+
+`limit_residual_check` 为内部辅助检测脚本（与 `limit-check` 同口径，供人工复跑，无独立正式入口），归属涨跌停残差与缺除权日检测，见 `docs/待办台账.md` TD-A-10。
 
 ### 数据修复（7 个）
 
@@ -169,7 +171,7 @@ app_main  generate_config_docs  rebuild_index_constituents
 `.github/workflows/ci.yml` 新增两步：
 
 1. `Ruff (tools official entrypoints)`：对 12 个正式入口跑 `ruff check`；
-2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 197 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 198 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 

@@ -72,7 +72,7 @@ def test_registry_covers_all_tracked_scripts():
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
     assert len(official) == 12
-    assert len(legacy) == 185
+    assert len(legacy) == 186
 
 
 def test_untracked_script_does_not_fail_contract():

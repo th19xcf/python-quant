@@ -243,7 +243,7 @@
     {
       "category": "体检、校验与审计",
       "replacement": "tools/dataset_health_check.py",
-      "count": 35,
+      "count": 36,
       "scripts": [
         "tools/a5_limit_reconcile.py",
         "tools/bench_local_store.py",
@@ -271,6 +271,7 @@
         "tools/l3_lineage_check.py",
         "tools/l3_shadow_guard.py",
         "tools/l3_single_signal_check.py",
+        "tools/limit_residual_check.py",
         "tools/lineage_writers.py",
         "tools/manifest_tool.py",
         "tools/methodology_change_check.py",
