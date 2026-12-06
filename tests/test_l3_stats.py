@@ -75,6 +75,22 @@ def test_two_stage_deduplicates_null_samples():
     assert out["p_empirical"] == 1.0
 
 
+def test_two_stage_dedupes_by_shift_identity_not_value():
+    """A.2：择时零分布按平移量去重，数值相同但平移量不同不算重复。"""
+    shifts = [21, 22, 23, 24, 25]
+
+    def sampler(_rng, n):
+        return np.full(min(int(n), len(shifts)), 0.5)
+
+    out = st.two_stage_empirical_p(
+        0.3, sampler, seed=7, dedupe_keys=lambda n: shifts[:int(n)])
+    assert out["B"] == out["B_final"] == 5
+    assert out["unique_null_samples"] == 5
+    assert out["n_duplicate_null_samples"] == 0
+    # 5 个不同平移量的统计量都 ≥ actual：p=(1+5)/(1+5)。
+    assert out["p_empirical"] == pytest.approx(1.0)
+
+
 def test_v3_bootstrap_reproducible_and_variance_positive():
     rng = np.random.default_rng(3)
     windows = rng.normal(0.004, 0.03, 210)
@@ -280,6 +296,32 @@ def test_ts_shift_sampler_falls_back_to_single_calls():
     assert seen == [3, 4]
 
 
+def test_evaluate_m191_shift_produces_limited_evidence():
+    """M=191<500：按实际平移量出证据，标 sample_limited，不降级数据不足。"""
+    h, k, t_eff = 5, 40, 200
+    values = _shift_series(t_eff)
+    windows, execution = _windows_and_execution(
+        (0.0018 * np.sin(np.arange(k) / 4.0) + 0.0006).tolist(), h=h)
+    assert windows['shift_count'] == t_eff - 2 * h + 1 == 191
+
+    def evaluator(shifts):
+        return st.shift_null_dsr_batch(
+            values, shifts, h=h, k=k, t_eff=t_eff, n_trials=1)
+
+    evaluator.evaluate_many = evaluator
+    out = st.evaluate(windows, execution, n_trials=1, seed=99,
+                      shift_evaluator=evaluator)
+    assert out['status'] == 'ok'
+    assert out['data_sufficient'] is True
+    assert out['p']['B'] == out['p']['B_final'] == 191
+    assert out['p']['unique_null_samples'] == 191
+    assert out['p']['n_duplicate_null_samples'] == 0
+    assert 'p_empirical' not in out['missing']
+    evidence = st.statistics_evidence(out)
+    assert evidence['sample_limited'] is True
+    assert evidence['B'] == 191
+
+
 def test_evaluate_shift_batch_matches_scalar_semantics():
     h, k, t_eff = 5, 40, 200
     values = _shift_series(t_eff)
@@ -312,7 +354,11 @@ def test_evaluate_shift_batch_matches_scalar_semantics():
                         shift_evaluator=make_evaluator(True))
     # 钉值：优化前单次实现的实际结果
     assert batch['DSR'] == pytest.approx(0.9999702510375841, abs=1e-12)
-    assert batch['p']['p_empirical'] == pytest.approx(0.125, abs=1e-15)
+    # M=191 按平移量去重：p=(1+0)/(1+191)，不再按 29 个不同 DSR 数值计算。
+    assert batch['p']['p_empirical'] == pytest.approx(
+        1.0 / 192.0, abs=1e-15)
+    assert batch['p']['unique_null_samples'] == 191
+    assert batch['p']['n_duplicate_null_samples'] == 0
     assert batch['p']['stage'] == 'first'
     assert batch['p'] == scalar['p']
     assert batch['DSR'] == scalar['DSR']

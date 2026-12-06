@@ -234,6 +234,18 @@ def test_line_and_evidence_version_mismatch_rejected():
         contract.build_verdict_document(fields, evidence)
 
 
+def test_below_500_requires_sample_limited_but_allows_numeric_p():
+    fields = _fields()
+    evidence = _evidence(B=399, B_final=399, sample_limited=True)
+    validated = contract.validate_evidence(evidence, fields)
+    assert validated['sample_limited'] is True
+    assert validated['p_empirical'] == pytest.approx(0.01)
+
+    del evidence['sample_limited']
+    with pytest.raises(contract.ContractError, match='sample_limited'):
+        contract.validate_evidence(evidence, fields)
+
+
 def test_evidence_missing_field_rejected():
     fields, evidence = _fields(), _evidence()
     del evidence['data_end']

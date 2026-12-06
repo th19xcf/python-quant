@@ -661,18 +661,19 @@ def _b_decision(b_stats: Mapping[str, Any], b_diag: Mapping[str, Any],
 
 
 def _p_availability(result: Mapping[str, Any]) -> dict[str, Any]:
-    """统一判定「经验 p 是否产出」：需 DSR 可估、p 非空、B>=500 且无缺失项。
+    """统一判定「经验 p 是否产出」：需 DSR 可估、p 非空且无缺失项。
 
-    A/B 两侧各自独立按同一门禁判定，避免共享兜底把差异掩盖。
+    B<500 不再视为「p 未产出」：按实际 M 出 p，只标记样本受限并在进入
+    信号清单前触发人工复核。A/B 两侧各自独立按同一门禁判定。
     """
     p_block = result.get('p') or {}
     value = p_block.get('p_empirical')
     b = int(p_block.get('B') or 0)
     produced = (result.get('DSR') is not None
                 and value is not None
-                and b >= 500
                 and 'p_empirical' not in (result.get('missing') or {}))
     return {'p_produced': produced, 'B': b,
+            'sample_limited': b < 500,
             'p_empirical': float(value) if produced else None}
 
 
@@ -802,7 +803,7 @@ def run_full_chain(shadow_root: Path | str | None = None,
             {'DSR': a_stats.get('DSR'), 'stat': a_stats.get('stat'),
              'p_empirical': (a_avail['p_empirical']
                              if a_avail['p_produced'] else contract.NA),
-             'sample_limited': not a_avail['p_produced']},
+             'sample_limited': a_avail['sample_limited']},
             {'DSR': evidence.get('DSR'), 'stat': evidence.get('stat'),
              'p_empirical': evidence.get('p_empirical'),
              'sample_limited': bool(evidence.get('sample_limited', False))},

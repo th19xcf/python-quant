@@ -644,16 +644,28 @@ def recompute_dsr(sharpe: float, skew: float, kurtosis: float,
     return float(norm.cdf(z))
 
 
-def _p_from_nulls(actual: float,
-                  nulls: Any) -> tuple[float | None, int, int]:
+def _p_from_nulls(actual: float, nulls: Any,
+                  keys: Any = None) -> tuple[float | None, int, int]:
+    """经验 p 与去重计数；给 ``keys`` 时按其身份去重（择时按平移量）。"""
     x = np.asarray(nulls, dtype=float)
-    x = x[np.isfinite(x)]
-    unique = np.unique(x)
-    if unique.size == 0:
-        return None, 0, 0
-    hits = int(np.count_nonzero(unique >= actual))
-    return (1 + hits) / (1 + unique.size), int(unique.size), int(
-        x.size - unique.size)
+    mask = np.isfinite(x)
+    x = x[mask]
+    if keys is not None:
+        key_array = np.asarray(keys)[:mask.size][mask]
+        if x.size == 0 or key_array.size != x.size:
+            return None, 0, 0
+        _, first = np.unique(key_array, return_index=True)
+        unique_values = x[first]
+        unique_count = int(unique_values.size)
+        duplicates = int(x.size - unique_count)
+    else:
+        unique_values = np.unique(x)
+        if unique_values.size == 0:
+            return None, 0, 0
+        unique_count = int(unique_values.size)
+        duplicates = int(x.size - unique_count)
+    hits = int(np.count_nonzero(unique_values >= actual))
+    return (1 + hits) / (1 + unique_count), unique_count, duplicates
 
 
 def recompute_two_stage_p(actual: float, null_samples: Any, *,
@@ -751,7 +763,9 @@ def recompute_shift_null(daily_returns: Any, *, h: int, t_eff: int,
         1.0 + values[:k * int(h)].reshape(k, int(h)), axis=1) - 1.0,
         n_trials, h, t_eff)
     first = nulls[:min(int(n_first), take)]
-    p_first, unique_first, dup_first = _p_from_nulls(actual, first)
+    first_shifts = shifts[:first.size]
+    p_first, unique_first, dup_first = _p_from_nulls(
+        actual, first, first_shifts)
     if p_first is None:
         return {'p_empirical': None, 'p_first': None, 'stage': 'uncomputable',
                 'B': int(first.size), 'B_final': int(first.size),
@@ -760,7 +774,7 @@ def recompute_shift_null(daily_returns: Any, *, h: int, t_eff: int,
                 'p_expand_blocked': False, 'shifts': int(take)}
     expanded = 0.03 <= p_first <= 0.07
     if expanded:
-        p, unique, dup = _p_from_nulls(actual, nulls)
+        p, unique, dup = _p_from_nulls(actual, nulls, shifts)
         b_final = int(nulls.size)
         blocked = b_final < int(n_final)
     else:

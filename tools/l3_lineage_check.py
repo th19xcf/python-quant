@@ -173,15 +173,13 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
             raise TypeError(f'{path}: evidence.p_empirical 必须是数值或 NA')
         if not 0.0 <= float(payload['p_empirical']) <= 1.0:
             raise ValueError(f'{path}: evidence.p_empirical 必须在 [0,1]')
-    if limited and payload['p_empirical'] != contract.NA:
-        raise ValueError(
-            f'{path}: sample_limited=true 时 p_empirical 必须写 NA')
     if payload['veto'] not in VETOES:
         raise ValueError(f'{path}: evidence.veto 非法')
     if payload['h'] < 1 or payload['T_eff'] < 0 or payload['K'] < 0:
         raise ValueError(f'{path}: evidence.h/T_eff/K 非法')
     if payload['B'] < 500 and not limited:
-        raise ValueError(f'{path}: evidence.B 必须 >=500（sample_limited 除外）')
+        raise ValueError(f'{path}: evidence.B 小于 500 时必须 sample_limited=true'
+                         '（进入信号清单前须人工复核）')
     if payload['M_batch'] < 1:
         raise ValueError(f'{path}: evidence.M_batch 必须 >=1')
     if payload['v3_n'] < 0:
@@ -384,6 +382,13 @@ def _nonstatistical(record: Verdict) -> bool:
     """退回预注册与数据不足不产生统计结论，也不占判决序号。"""
     return (record.verdict == 'none'
             or record.state in contract.NONSTATISTICAL_STATES)
+
+
+def _manual_reviewed(evidence: dict) -> bool:
+    """B<500 的受限证据是否已完成人工复核；旧 schema 无该键视为未复核。"""
+    passed = ('未复核', None, '')
+    return (evidence.get('manual_review') not in passed
+            or evidence.get('review_status') not in passed)
 
 
 def _validate_pass(record: Verdict, accepted_signals: list[dict],
@@ -1026,6 +1031,13 @@ def _run_accept(args, records: list[Verdict], errors: list[str],
     if not preregs:
         print(f'[l3-lineage] lineage {lineage_id} 未在族表预注册，不能接受')
         return 1
+    record = next((item for item in records
+                   if item.lineage_id == lineage_id and item.judge_seq == 1), None)
+    if (record is not None and int(record.evidence.get('B') or 0) < 500
+            and not _manual_reviewed(record.evidence)):
+        print(f'[l3-lineage] lineage {lineage_id} 零分布 B<500（样本受限），'
+              '进入信号清单前必须完成人工复核')
+        return 2
     if any(item['lineage_id'] == lineage_id for item in accepted_signals):
         print(f'[l3-lineage] lineage {lineage_id} 已在清单，清单只增不减')
         return 2

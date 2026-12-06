@@ -561,6 +561,42 @@
       "registered_at": "2026-12-06",
       "status": "applied",
       "impact_note": "历史 L3 判决状态不变：诊断聚合只影响第 1/6/8 项数值，不改变 DSR、经验 p 值与硬否决；已出 verdict 无需改判，诊断值在下次重跑时按新口径生成。"
+    },
+    {
+      "change_id": "MC-2026-12-06-L3-P-SAMPLE-DEDUPE",
+      "category": "研究方法口径",
+      "title": "L3 经验 p 零分布按平移量去重；B≥500 由出证据硬门槛改为进入信号清单前的人工复核触发条件",
+      "effective_date": "2026-12-06",
+      "effective_date_note": "登记即生效；2026-12-06 裁决，仅影响经验 p 的去重与样本受限处理，不改 DSR、硬否决与三段切分。已出判决按同一 lineage 重跑统计段，结论不变者不改判。",
+      "affected_tables": [],
+      "affected_scope": "L3 经验 p 的零分布去重口径、B<500 的证据产出与人工复核门禁（非数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
+        "docs/L3契约与产物骨架_2026-12-06.md",
+        "tools/l3_stats.py",
+        "tools/l3_second_impl.py",
+        "tools/l3_contract.py",
+        "tools/l3_lineage_check.py",
+        "tools/l3_crosscheck.py",
+        ".trae/rules/research-discipline.md",
+        ".trae/rules/99-index.md"
+      ],
+      "summary": "① 择时线零分布按平移量身份去重：n_unique_null_samples 记实际不同平移量数、n_duplicate_null_samples 固定 0，统计量数值相同但平移量不同不再算重复；横截面仍按伪信号数值去重。② B≥500 不再是出证据硬门槛：M<500 时枚举全部 M、按实际 M 出 p_empirical 并写 sample_limited=true 与 p_expand_blocked，不把 p 置 NA、不降级 DATA_INSUFFICIENT；STATISTICAL_PASS 允许带受限标记，但 --accept-signal 前必须完成人工复核。量化依据：M=100/300/499/500 的 p 95% 区间 [0.040,0.119]/[0.050,0.096]/[0.054,0.090]/[0.054,0.090]，真尾 0.069 时误通过率 17.0%/7.9%/3.2%/3.2%；DSR 与 M 无关。",
+      "evidence_refs": [
+        "docs/回测验收阶梯_L3_单信号检验标准.md",
+        "docs/L3契约与产物骨架_2026-12-06.md",
+        "docs/evidence/methodology_change/MC-2026-12-06-L3-P-SAMPLE-DEDUPE_影响清单.md",
+        "tests/test_l3_stats.py",
+        "tests/test_l3_contract.py",
+        "tests/test_l3_lineage_check.py",
+        "tests/test_l3_pipeline.py"
+      ],
+      "registered_at": "2026-12-06",
+      "status": "applied",
+      "impact_note": "择时线 a8b43d5da8fd：p 0.100→0.0481、unique 29→4054、dup 471→0，p 首档 0.0519 落入扩样区间后扩到全部 4054 个平移量，结论仍 ELIMINATED（DSR 0.7045<0.85）。横截面 be41b07b35a5 p=1.000 为真实计算结果（500 个唯一样本、dup=0），本次不改。其余 evidence 不改动。"
     }
   ]
 }

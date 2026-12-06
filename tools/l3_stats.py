@@ -36,7 +36,8 @@ N_FINAL = 5000
 #: §2.2：仅当第一阶段 p 落在 [0.03, 0.07] 临界区间才扩样。
 EXPAND_MIN_P = 0.03
 EXPAND_MAX_P = 0.07
-#: 契约 evidence 中 `B` 的最小值；可用伪样本少于该值时不得伪造补足。
+#: 进入已接受信号清单前的人工复核触发阈值；B 小于该值仍按实际 M 出证据，
+#: 只置 ``sample_limited=True`` 并触发人工复核，不再阻断 p 与判决。
 MIN_NULL_SAMPLES = 500
 #: 年化交易日数，用于把窗口 Sharpe 换算成年化净 Sharpe。
 TRADING_DAYS = 252
@@ -73,19 +74,37 @@ def philox(seed: int) -> np.random.Generator:
     return np.random.Generator(np.random.Philox(key=int(seed)))
 
 
-def _pvalue(actual, nulls):
+def _pvalue(actual, nulls, keys=None):
+    """经验 p 与去重计数。
+
+    ``keys`` 为 None 时按统计量数值去重（横截面/随机零分布）；给出与
+    ``nulls`` 对齐的平移量等身份键时按身份去重（A.2 第 2 款：择时按平移量
+    去重、``n_duplicate_null_samples`` 固定为 0），同一身份只保留首次出现。
+    """
     x = np.asarray(nulls, dtype=float)
-    x = x[np.isfinite(x)]
-    unique = np.unique(x)
-    if unique.size == 0:
-        return None, 0, 0
-    hits = int(np.count_nonzero(unique >= actual))
-    return (1 + hits) / (1 + unique.size), int(unique.size), int(x.size - unique.size)
+    mask = np.isfinite(x)
+    x = x[mask]
+    if keys is not None:
+        key_array = np.asarray(keys)[:mask.size][mask]
+        if x.size == 0 or key_array.size != x.size:
+            return None, 0, 0
+        _, first = np.unique(key_array, return_index=True)
+        unique_values = x[first]
+        unique_count = int(unique_values.size)
+        duplicates = int(x.size - unique_count)
+    else:
+        unique_values = np.unique(x)
+        if unique_values.size == 0:
+            return None, 0, 0
+        unique_count = int(unique_values.size)
+        duplicates = int(x.size - unique_count)
+    hits = int(np.count_nonzero(unique_values >= actual))
+    return (1 + hits) / (1 + unique_count), unique_count, duplicates
 
 
 def two_stage_empirical_p(actual, sampler, *, seed, n_first=N_FIRST,
                           n_final=N_FINAL, expand_min_p=EXPAND_MIN_P,
-                          expand_max_p=EXPAND_MAX_P):
+                          expand_max_p=EXPAND_MAX_P, dedupe_keys=None):
     """两阶段经验 p 值。
 
     ``sampler(rng, n) -> ndarray`` 生成 n 组零分布统计量。先在 ``n_first``
@@ -94,13 +113,21 @@ def two_stage_empirical_p(actual, sampler, *, seed, n_first=N_FIRST,
     「实际不同伪样本数 + 1」，重复样本只计一次。
 
     可用伪样本少于请求档位时按实际数量判决，并置 ``p_expand_blocked``，
-    不得重复抽样凑数、也不得用预设档位虚报 ``B_final``。
+    不得重复抽样凑数、也不得用预设档位虚报 ``B_final``。``dedupe_keys``
+    给出与伪样本同序的身份键（如择时平移量），按身份去重；不给时按数值去重。
     """
     if n_first <= 0 or n_final < n_first:
         raise ValueError("档位必须满足 0 < n_first <= n_final")
+
+    def _keys(size):
+        if dedupe_keys is None:
+            return None
+        source = dedupe_keys(size) if callable(dedupe_keys) else dedupe_keys
+        return list(source)[:int(size)]
+
     rng = philox(seed)
     first = np.asarray(sampler(rng, n_first), dtype=float)
-    p1, unique1, dup1 = _pvalue(actual, first)
+    p1, unique1, dup1 = _pvalue(actual, first, _keys(first.size))
     if p1 is None:
         return {"p_empirical": None, "stage": "uncomputable",
                 "B": int(first.size), "B_final": int(first.size),
@@ -111,7 +138,7 @@ def two_stage_empirical_p(actual, sampler, *, seed, n_first=N_FIRST,
     expanded = expand_min_p <= p1 <= expand_max_p
     if expanded:
         total = np.asarray(sampler(rng, n_final), dtype=float)
-        p, unique, dup = _pvalue(actual, total)
+        p, unique, dup = _pvalue(actual, total, _keys(total.size))
         b_final = int(total.size)
         blocked = b_final < n_final
     else:
@@ -535,6 +562,7 @@ def evaluate(  # noqa: C901
         missing['DSR'] = dsr_reason or 'DSR 不可估计'
 
     sampler = null_sampler
+    dedupe_keys = None
     p_reason = None
     if sampler is None and frozen_null_samples is not None:
         sampler = _frozen_sampler(frozen_null_samples)
@@ -546,6 +574,10 @@ def evaluate(  # noqa: C901
             p_reason = plan['reason']
         else:
             sampler = ts_shift_sampler(plan['shifts'], shift_evaluator)
+            shifts = list(plan['shifts'])
+            # A.2 第 2 款：择时零分布按平移量去重，dup 固定 0。
+            dedupe_keys = lambda size, values=shifts: values[:min(  # noqa: E731
+                int(size), len(values))]
     p_block = None
     if dsr is None:
         p_reason = '实际 DSR 不可估计，经验 p 无定义'
@@ -553,12 +585,12 @@ def evaluate(  # noqa: C901
         p_reason = ('未提供零分布（frozen_null_samples / null_sampler / '
                     'shift_evaluator 均缺失）')
     else:
-        p_block = two_stage_empirical_p(dsr, sampler, seed=int(seed or 0))
+        # B<500 不再阻断出 p：按实际可用样本判决，受限标记与人工复核
+        # 触发由 statistics_evidence/契约层处理。
+        p_block = two_stage_empirical_p(
+            dsr, sampler, seed=int(seed or 0), dedupe_keys=dedupe_keys)
         if p_block['p_empirical'] is None:
             p_reason = '零分布不可计算'
-        elif p_block['B'] < MIN_NULL_SAMPLES:
-            p_reason = (f'零分布可用样本 {p_block["B"]} 少于契约最小 '
-                        f'{MIN_NULL_SAMPLES}，不得补足')
     if p_reason is not None:
         missing['p_empirical'] = p_reason
 
@@ -593,10 +625,6 @@ def evaluate(  # noqa: C901
             }
             missing.pop('p_empirical', None)
             p_reason = None
-            if p_block['B'] < MIN_NULL_SAMPLES:
-                p_reason = (f'横截面零分布可用样本 {p_block["B"]} 少于契约'
-                            f'最小 {MIN_NULL_SAMPLES}，不得补足')
-                missing['p_empirical'] = p_reason
     else:
         cs_block = {'status': 'not_applicable', 'p_empirical': None,
                     'reason': '择时线零分布为循环平移，不适用横截面置换'}
@@ -646,7 +674,9 @@ def statistics_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
             reasons)
     p_block = result['p']
     samples = result['samples']
-    return {
+    limited = (int(p_block['B']) < MIN_NULL_SAMPLES
+               or int(p_block['B_final']) < MIN_NULL_SAMPLES)
+    evidence = {
         'DSR': float(result['DSR']),
         'stat': dict(result['stat']),
         'p_empirical': float(p_block['p_empirical']),
@@ -667,6 +697,9 @@ def statistics_evidence(result: Mapping[str, Any]) -> dict[str, Any]:
         'p_expand_blocked': bool(p_block['p_expand_blocked']),
         **{key: samples[key] for key in SAMPLE_FIELDS},
     }
+    if limited:
+        evidence['sample_limited'] = True
+    return evidence
 
 
 def perf_report(*, n_perm=N_FINAL, n_dates=20, n_stocks=300, seed=20261206):

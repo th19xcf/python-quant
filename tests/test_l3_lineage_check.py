@@ -25,7 +25,7 @@ def _write_verdict(root, name, lineage, seq, verdict, *, family=FAM,
                    dsr=0.86, n_trials=1, data_end=D1, unfreeze='none',
                    v3='compared', K=90, T_eff=180, h=2, K_seg=None, B=500,
                    batch_key=BATCH, p=0.01, M_batch=1, v3_n=1, veto='none',
-                   diag=0, parent='none', nw_lag=6):
+                   diag=0, parent='none', nw_lag=6, sample_limited=None):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     first = (f'lineage_id={lineage} parent_lineage_id={parent} '
@@ -37,6 +37,8 @@ def _write_verdict(root, name, lineage, seq, verdict, *, family=FAM,
                 'B': B, 'batch_key': batch_key, 'p_empirical': p,
                 'M_batch': M_batch, 'v3_n': v3_n, 'veto': veto,
                 'diag_missing': diag, 'nw_lag': nw_lag}
+    if sample_limited is not None:
+        evidence['sample_limited'] = sample_limited
     path.write_text(first + '\nevidence: ' + json.dumps(evidence) + '\n',
                     encoding='utf-8')
     return path
@@ -219,11 +221,36 @@ def test_empty_family_table_rejects_verdict(tmp_path):
     assert any('未在族表登记' in message for message in errors)
 
 
-def test_pass_rejects_below_500_bootstrap(tmp_path):
+def test_below_500_bootstrap_requires_sample_limited(tmp_path):
     evidence = tmp_path / 'evidence'
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass', B=100)
     _, errors = l3.load_verdicts(evidence)
-    assert any('B 必须 >=500' in message for message in errors)
+    assert any('B 小于 500' in message and '人工复核' in message
+               for message in errors)
+
+    limited = tmp_path / 'limited'
+    _write_verdict(limited, 'a/verdict.md', L1, 1, 'pass', B=100,
+                   sample_limited=True)
+    _, limited_errors = l3.load_verdicts(limited)
+    assert not any('B 小于 500' in message for message in limited_errors)
+
+
+def test_accept_signal_rejects_below_500_without_manual_review(
+        tmp_path, capsys):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass', B=100,
+                   sample_limited=True)
+    _write_verdict(evidence, 'b/verdict.md', L2, 1, 'pass', B=100,
+                   sample_limited=True)
+    ledger = _write_ledger(tmp_path, [_prereg(lineage=L2)])
+    accepted = _write_accepted(tmp_path, signals=[])
+    signal = tmp_path / 'signal.json'
+    signal.write_text(json.dumps({k: v for k, v in ACCEPTED.items()
+                                  if k != 'seq'}), encoding='utf-8')
+    code = l3.main(['--dir', str(evidence), '--accept-signal', str(signal),
+                    '--families', str(ledger), '--accepted', str(accepted)])
+    assert code == 2
+    assert 'B<500' in capsys.readouterr().out
 
 
 def test_pass_rejects_batch_key_mismatch(tmp_path):

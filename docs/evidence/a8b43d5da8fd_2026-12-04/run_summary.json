@@ -7,7 +7,7 @@
   "ledger_status": "replay",
   "lineage_id": "a8b43d5da8fd",
   "mode": "formal",
-  "p_empirical": 0.1,
+  "p_empirical": 0.04808877928483354,
   "pipeline_version": "L3-PIPE-v1",
   "ran": [
     {

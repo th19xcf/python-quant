@@ -195,8 +195,8 @@ def test_rerun_is_byte_stable_and_ledger_idempotent(shadow_env):
     assert len(ledger.load_events(ledger_path)) == first_events
 
 
-def test_m399_stats_block_writes_na_and_keeps_real_p():
-    """M=399 样本受限：evidence 不得把真实 p=0.0196 改写成 1.0。"""
+def test_m399_stats_block_keeps_real_p_with_limited_marker():
+    """M=399 按实际样本出证据：保留真实 p，并标 sample_limited。"""
     result = {
         "DSR": 0.9123,
         "stat": {"n_windows": 400},
@@ -206,22 +206,20 @@ def test_m399_stats_block_writes_na_and_keeps_real_p():
               "n_duplicate_null_samples": 0, "rng_seed": 11},
         "samples": dict.fromkeys(pipeline.stats.SAMPLE_FIELDS, 0),
         "seed": 11,
-        "status": "partial",
-        "missing": {
-            "p_empirical": "零分布可用样本 399 少于契约最小 500，不得补足"},
+        "status": "ok",
+        "missing": {},
     }
     block, dsr, p_value, reason = pipeline._stats_block(
         result, "a" * 64, DATA_END)
-    assert block["p_empirical"] == contract.NA
+    assert block["p_empirical"] == pytest.approx(0.0196)
     assert block["sample_limited"] is True
     assert block["B"] == 399 and block["B_final"] == 399
-    assert p_value is None and dsr == 0.9123
-    assert reason
-    assert result["p"]["p_empirical"] == 0.0196
+    assert p_value == pytest.approx(0.0196) and dsr == 0.9123
+    assert reason == ""
 
 
-def test_evaluate_m399_marks_partial_without_rewriting_p():
-    """统计层 M=399 仍保留真实 p，只把 p 标为缺失，不写 1.0。"""
+def test_evaluate_m399_produces_evidence_not_data_insufficient():
+    """统计层 M=399 按实际样本出 p，不得降级成 DATA_INSUFFICIENT。"""
     k, h = 400, 1
     returns = np.random.default_rng(20261206).normal(0.004, 0.03, k)
     windows = {
@@ -239,8 +237,13 @@ def test_evaluate_m399_marks_partial_without_rewriting_p():
         windows, execution, n_trials=1, seed=11,
         spec_hash="a" * 64, data_end=DATA_END,
         frozen_null_samples=np.linspace(0.01, 0.99, 399))
-    assert out["status"] == "partial"
+    assert out["status"] == "ok"
+    assert out["data_sufficient"] is True
     assert out["p"]["B"] == 399
     assert out["p"]["p_empirical"] is not None
     assert out["p"]["p_empirical"] != 1.0
-    assert "p_empirical" in out["missing"]
+    assert "p_empirical" not in out["missing"]
+    evidence = pipeline.stats.statistics_evidence(out)
+    assert evidence["sample_limited"] is True
+    assert evidence["p_empirical"] == pytest.approx(
+        out["p"]["p_empirical"])
