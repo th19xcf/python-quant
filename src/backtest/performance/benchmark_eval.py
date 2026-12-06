@@ -90,6 +90,11 @@ def deflated_sharpe_ratio(returns: Iterable[float], *, n_trials: int = 1,
 
     ``n_trials`` 为同一研究内的独立尝试次数；``n_trials=1`` 时退化为
     单次试验的 PSR（阈值取 0）。返回值是「真实夏普 > 0」的概率。
+
+    口径提示：本函数用单序列近似 ``sr0 = sqrt(denom/(n-1)) * (...)``，
+    与 L3 验收链 V1 口径 ``sr0 = sqrt(V) * (...)``（``V=h/T_eff``，见
+    :func:`l3_deflated_sharpe_ratio`）**不是同一算法**，两者结果不可互换；
+    ``periods_per_year`` 目前不参与计算，仅为兼容既有调用方保留。
     """
     from scipy.stats import kurtosis, norm, skew
 
@@ -117,6 +122,71 @@ def deflated_sharpe_ratio(returns: Iterable[float], *, n_trials: int = 1,
             + EULER_GAMMA * norm.ppf(1.0 - 1.0 / (n_trials * math.e)))
     z = (sr - sr0) * math.sqrt(n - 1) / math.sqrt(denom)
     return float(norm.cdf(z))
+
+
+#: L3 验收链 V1 口径的持有期与年化交易日数（``sr = 年化 / sqrt(252/h)``）。
+L3_HOLDING_BARS = 21
+L3_ANNUAL_BARS = 252
+#: 四行对拍固定使用的有效方差 ``V = h / T_eff``。
+L3_CALIBRATION_V = 0.00509
+#: N=1 零基准样例的文档值（标准附录 B）。
+L3_N1_ZERO_BASELINE = 0.947587
+
+
+def l3_deflated_sharpe_ratio(sharpe: float, skew: float, kurtosis: float,
+                             n_windows: int, n_trials: int,
+                             effective_variance: float) -> float:
+    """L3 验收链 V1 口径的 DSR。
+
+    与通用 :func:`deflated_sharpe_ratio` 的区别只在零基准：这里用
+    ``sr0 = sqrt(V) * (...)``，``V`` 为 ``effective_variance``（即 ``h/T_eff``）；
+    通用实现用 ``sqrt(denom/(n-1))`` 的单序列近似。``n_trials=1`` 时两者
+    都退化为 ``sr0=0``。返回值是「真实夏普 > 0」的概率，输入非法返回 NaN。
+    """
+    from scipy.stats import norm
+
+    denom = 1.0 - skew * sharpe + (kurtosis - 1.0) / 4.0 * sharpe * sharpe
+    if denom <= 0 or n_windows < 3:
+        return float('nan')
+    if n_trials <= 1:
+        sr0 = 0.0
+    else:
+        sr0 = math.sqrt(effective_variance) * (
+            (1.0 - EULER_GAMMA) * norm.ppf(1.0 - 1.0 / n_trials)
+            + EULER_GAMMA * norm.ppf(1.0 - 1.0 / (n_trials * math.e)))
+    z = (sharpe - sr0) * math.sqrt(n_windows - 1) / math.sqrt(denom)
+    return float(norm.cdf(z))
+
+
+def l3_calibration_gate(tolerance: float = 0.005) -> list[dict[str, object]]:
+    """L3 数学校准门禁：四行对拍 + N=1 零基准，返回逐行结果。
+
+    四行表与 0.947587 零基准来自 L3 单信号检验标准的影子试运行方案，
+    原来只写在一次性脚本里；此处产品化，供测试与工具复用。
+    """
+    rows = [(210, 4, 0.66, 0.950), (210, 4, 0.51, 0.850),
+            (210, 10, 0.79, 0.950), (210, 20, 0.87, 0.950)]
+    results: list[dict[str, object]] = []
+    for n_windows, n_trials, annual, expected in rows:
+        sharpe = annual / math.sqrt(L3_ANNUAL_BARS / L3_HOLDING_BARS)
+        got = l3_deflated_sharpe_ratio(
+            sharpe, 0.0, 3.0, n_windows, n_trials, L3_CALIBRATION_V)
+        results.append({
+            'case': f'K={n_windows},N={n_trials},ann={annual}',
+            'expected': expected, 'got': round(got, 6),
+            'diff': round(abs(got - expected), 6),
+            'pass': abs(got - expected) <= tolerance,
+        })
+    sharpe_n1 = 0.60 / math.sqrt(L3_ANNUAL_BARS / L3_HOLDING_BARS)
+    got_n1 = l3_deflated_sharpe_ratio(
+        sharpe_n1, 0.0, 3.0, 90, 1, 0.0)
+    results.append({
+        'case': 'N=1,K=90,ann=0.60', 'expected': L3_N1_ZERO_BASELINE,
+        'got': round(got_n1, 6),
+        'diff': round(abs(got_n1 - L3_N1_ZERO_BASELINE), 6),
+        'pass': abs(got_n1 - L3_N1_ZERO_BASELINE) <= tolerance,
+    })
+    return results
 
 
 def excess_deflated_sharpe(strategy_returns: Iterable[float],
