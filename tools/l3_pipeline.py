@@ -369,6 +369,8 @@ def assemble_evidence(*, spec: Mapping[str, Any], spec_hash: str,
         "M_batch": max(int(batch_size), 1),
         "v3_n": 0,
         "v3": "no_control",
+        "crosscheck": {"status": "not_run", "report": "",
+                       "report_sha256": ""},
     }
     evidence.update(stats_block)
     evidence.update(frozen_sample.frozen_evidence(frozen))

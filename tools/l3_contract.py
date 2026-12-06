@@ -281,6 +281,8 @@ for _spec in (
     # 可选项：旧工具用 v3 状态，可由 accepted_list_hash 推导
     _f('v3', 'enum', '可选；compared/no_control', required=False,
        choices=('compared', 'no_control')),
+    # 可选项：Gate 0 A/B 对拍结论（S9），未跑写 status=not_run
+    _f('crosscheck', 'json', '可选；Gate 0 对拍状态/容差/报告路径', required=False),
 ):
     EVIDENCE_FIELDS[_spec.name] = _spec
 EVIDENCE_FIELD_NAMES = tuple(EVIDENCE_FIELDS)

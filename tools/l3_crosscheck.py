@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import math
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -36,14 +38,31 @@ from src.backtest.performance.benchmark_eval import (  # noqa: E402
 )
 from tools import l3_contract as contract  # noqa: E402
 from tools import l3_diagnostics as diag_a  # noqa: E402
+from tools import l3_diagnostics_chain as diag_chain_a  # noqa: E402
+from tools import l3_execution as execution_a  # noqa: E402
 from tools import l3_frozen_sample as freeze  # noqa: E402
 from tools import l3_judge_model as judge_a  # noqa: E402
+from tools import l3_pipeline as pipeline_a  # noqa: E402
 from tools import l3_second_impl as second  # noqa: E402
+from tools import l3_shadow_guard as guard  # noqa: E402
 from tools import l3_stats as stats_a  # noqa: E402
 from tools import l3_windows as windows_a  # noqa: E402
 
 TOLERANCE = 1e-12
+#: 成本逐笔为同一算式，允许浮点重排误差；窗口净收益为多日连乘，放宽到 1e-10。
+COST_TOLERANCE = 1e-12
+EXECUTION_TOLERANCE = 1e-10
+TOLERANCE_REASON = {
+    'cost': '逐笔佣金/滑点均为 amount×费率，允许浮点重排误差 1e-12',
+    'execution': '窗口净收益为多日 (1+gross-cost) 连乘，允许 1e-10 绝对/相对误差',
+    'statistics': '统计量/DSR/p 用同一冻结样本与种子，允许 1e-12',
+    'diagnostics': '诊断量为同一输入下的确定性函数，允许 1e-12',
+    'windows': '窗口键与计数为整数/字符串，要求逐字段相等',
+    'state': '状态与 verdict 为离散取值，要求完全相等',
+}
 SECOND_IMPL = ROOT / 'tools' / 'l3_second_impl.py'
+EXECUTION_A = ROOT / 'tools' / 'l3_execution.py'
+PIPELINE_A = ROOT / 'tools' / 'l3_pipeline.py'
 FORBIDDEN_IMPORTS = (
     'tools.l3_windows',
     'tools.l3_stats',
@@ -51,6 +70,10 @@ FORBIDDEN_IMPORTS = (
     'tools.l3_judge_model',
     'tools.l3_thresholds_ts',
     'tools.l3_thresholds_cs',
+    'tools.l3_execution',
+    'tools.l3_pipeline',
+    'tools.l3_contract',
+    'tools.l3_frozen_sample',
     'src.backtest.performance.benchmark_eval',
 )
 A_SIDE_FILES = (
@@ -58,6 +81,10 @@ A_SIDE_FILES = (
     'tools/l3_stats.py',
     'tools/l3_diagnostics.py',
     'tools/l3_judge_model.py',
+    'tools/l3_execution.py',
+    'tools/l3_pipeline.py',
+    'tools/l3_frozen_sample.py',
+    'tools/l3_contract.py',
     'src/backtest/performance/benchmark_eval.py',
 )
 P_STAGE_KEYS = ('p_empirical', 'p_first', 'stage', 'B', 'B_final',
@@ -76,16 +103,19 @@ def _imported_modules(path: Path) -> set[str]:
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             found.add(node.module)
+            found.update(f'{node.module}.{alias.name}'
+                         for alias in node.names if alias.name != '*')
     return found
 
 
-def independence_report() -> dict[str, Any]:
-    """B 不 import A 统计模块，A 也不 import B。"""
+def independence_report(
+        second_path: Path = SECOND_IMPL) -> dict[str, Any]:
+    """B 不 import A 统计/执行/编排模块，A 也不 import B。"""
     violations: list[str] = []
-    imported = _imported_modules(SECOND_IMPL)
+    imported = _imported_modules(second_path)
     for module in FORBIDDEN_IMPORTS:
         if module in imported:
-            violations.append(f'{SECOND_IMPL.name} 导入了 {module}')
+            violations.append(f'{second_path.name} 导入了 {module}')
     for relative in A_SIDE_FILES:
         text = (ROOT / relative).read_text(encoding='utf-8-sig',
                                            errors='ignore')
@@ -95,8 +125,8 @@ def independence_report() -> dict[str, Any]:
             'b_imports': sorted(imported)}
 
 
-def _diff(expected: Any, actual: Any,
-          path: str = '') -> list[dict[str, Any]]:
+def _diff(expected: Any, actual: Any, path: str = '',
+          tolerance: float = TOLERANCE) -> list[dict[str, Any]]:
     where = path or '<root>'
     if isinstance(expected, Mapping) and isinstance(actual, Mapping):
         out: list[dict[str, Any]] = []
@@ -106,7 +136,8 @@ def _diff(expected: Any, actual: Any,
             elif key not in actual:
                 out.append({'path': f'{where}.{key}', 'reason': 'B 缺字段'})
             else:
-                out.extend(_diff(expected[key], actual[key], f'{where}.{key}'))
+                out.extend(_diff(expected[key], actual[key],
+                                 f'{where}.{key}', tolerance))
         return out
     if isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
         if len(expected) != len(actual):
@@ -115,7 +146,7 @@ def _diff(expected: Any, actual: Any,
         out = []
         for index, (left, right) in enumerate(
                 zip(expected, actual, strict=False)):
-            out.extend(_diff(left, right, f'{where}[{index}]'))
+            out.extend(_diff(left, right, f'{where}[{index}]', tolerance))
         return out
     if isinstance(expected, float) or isinstance(actual, float):
         left = float(expected)
@@ -123,7 +154,7 @@ def _diff(expected: Any, actual: Any,
         if math.isnan(left) and math.isnan(right):
             return []
         if math.isnan(left) or math.isnan(right) or not math.isclose(
-                left, right, rel_tol=TOLERANCE, abs_tol=TOLERANCE):
+                left, right, rel_tol=tolerance, abs_tol=tolerance):
             return [{'path': where, 'reason': '数值不同',
                      'a': expected, 'b': actual}]
         return []
@@ -133,11 +164,16 @@ def _diff(expected: Any, actual: Any,
     return []
 
 
-def compare_section(name: str, expected: Any,
-                    actual: Any) -> dict[str, Any]:
-    differences = _diff(expected, actual, name)
-    return {'ok': not differences, 'differences': differences[:50],
-            'difference_count': len(differences)}
+def compare_section(name: str, expected: Any, actual: Any, *,
+                    tolerance: float = TOLERANCE,
+                    tolerance_reason: str = '') -> dict[str, Any]:
+    differences = _diff(expected, actual, name, tolerance)
+    section = {'ok': not differences, 'differences': differences[:50],
+               'difference_count': len(differences),
+               'tolerance': tolerance}
+    if tolerance_reason:
+        section['tolerance_reason'] = tolerance_reason
+    return section
 
 
 def _weekdays(start: Any, count: int) -> list[Any]:
@@ -415,21 +451,394 @@ def _summarise_statistics_engine(payload: Mapping[str, Any]) -> dict[str, Any]:
     return compare_section('statistics_engine', payload['a'], payload['b'])
 
 
-def run_self_check() -> dict[str, Any]:
+def _synthetic_frame(days: Sequence[Any], seed: int = 20261206):
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0.0, 0.008, len(days))
+    close = 100.0 * np.cumprod(1.0 + 0.0002 + noise)
+    open_ = close * (1.0 + rng.normal(0.0, 0.0008, len(days)))
+    return pl.DataFrame({
+        'date': list(days),
+        'open': open_,
+        'high': np.maximum(open_, close) * 1.002,
+        'low': np.minimum(open_, close) * 0.998,
+        'close': close,
+        'volume': np.full(len(days), 1_000_000.0),
+    })
+
+
+def _frozen_from_frames(frames: Mapping[str, Any],
+                        h: int = 5) -> dict[str, Any]:
+    codes = sorted(frames)
+    dates = frames[codes[0]]['date'].to_list()
+    start = min(dates)
+    end = max(dates)
+    spec = {
+        'hold_period_h': h,
+        'signal_definition': {'input_fields': ['close']},
+        'stock_universe': {'codes': codes, 'start': str(start)[:10]},
+    }
+
+    def provider(requested, _start, _end, _frequency, _adjustment, _as_of):
+        return {code: frames[code] for code in requested}
+
+    return freeze.build_frozen_sample(
+        spec, str(end)[:10], start=str(start)[:10], provider=provider)
+
+
+def _trades_view(trades: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [{'date': str(row['date'])[:10], 'ts_code': row['ts_code'],
+             'side': row['side'], 'price': float(row['price']),
+             'shares': int(row['shares']), 'cost': float(row['cost'])}
+            for row in sorted(trades, key=lambda item: (
+                str(item['date'])[:10], item['ts_code'], item['side']))]
+
+
+def compare_costs(a_trades: Sequence[Mapping[str, Any]],
+                  b_trades: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """逐笔比较 A 实际总成本与 B 独立佣金+滑点+税费合计。"""
+    expected = _trades_view(a_trades)
+    actual = _trades_view(b_trades)
+    section = compare_section(
+        'cost.trades', expected, actual, tolerance=COST_TOLERANCE,
+        tolerance_reason=TOLERANCE_REASON['cost'])
+    fee_diffs = []
+    for row in b_trades:
+        notional = float(row['price']) * int(row['shares'])
+        commission = max(notional * second.DEFAULT_COST_PARAMS['commission_rate'],
+                         second.DEFAULT_COST_PARAMS['min_commission'])
+        slippage = notional * second.DEFAULT_COST_PARAMS['slippage']
+        if not math.isclose(float(row['commission']), commission,
+                            rel_tol=COST_TOLERANCE, abs_tol=COST_TOLERANCE):
+            fee_diffs.append({'path': f"{row['date']}.commission",
+                              'a': commission, 'b': row['commission']})
+        if not math.isclose(float(row['slippage']), slippage,
+                            rel_tol=COST_TOLERANCE, abs_tol=COST_TOLERANCE):
+            fee_diffs.append({'path': f"{row['date']}.slippage",
+                              'a': slippage, 'b': row['slippage']})
+    section['fee_differences'] = fee_diffs[:50]
+    section['fee_difference_count'] = len(fee_diffs)
+    section['trade_count'] = len(actual)
+    return section
+
+
+def fixture_cost() -> dict[str, Any]:
+    """清洁 ETF 样本上独立复算成交与费用（无涨跌停/停牌约束）。"""
+    from datetime import date
+
+    days = _weekdays(date(2024, 1, 2), 160)
+    frame = _synthetic_frame(days)
+    code = '510050.SH'
+    frozen = _frozen_from_frames({code: frame})
+    kwargs = {
+        'h': 5, 'line': 'ts_long_flat', 'segment_rule': 'alternative_three',
+        'segment_boundaries': [days[50].isoformat(), days[100].isoformat()],
+    }
+    a_win = windows_a.build_windows(frozen, {code: frame}, **kwargs)
+    b_win = second.recompute_windows(frozen, {code: frame}, **kwargs)
+    signal = [0.0 if (index // 5) % 2 == 0 else 1.0 for index in range(100)]
+    a_norm = pipeline_a.normalize_signal(signal, a_win)
+    a_exec = execution_a.execute(a_norm, a_win, {code: frame},
+                                 limit_table=False)
+    b_exec = second.recompute_execution(signal, b_win, {code: frame})
+    return {
+        'a': a_exec, 'b': b_exec,
+        'windows': compare_section(
+            'cost.windows',
+            [{'window_id': row['window_id'], 'net_return': row['net_return'],
+              'gross_return': row['gross_return']}
+             for row in a_exec['window_returns']],
+            [{'window_id': row['window_id'], 'net_return': row['net_return'],
+              'gross_return': row['gross_return']}
+             for row in b_exec['window_returns']],
+            tolerance=EXECUTION_TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['execution']),
+        'turnover': compare_section(
+            'cost.turnover',
+            {'target': a_exec['evidence']['target_turnover'],
+             'actual': a_exec['evidence']['actual_turnover'],
+             'gap': a_exec['evidence']['turnover_gap']},
+            {'target': b_exec['target_turnover'],
+             'actual': b_exec['actual_turnover'],
+             'gap': b_exec['turnover_gap']},
+            tolerance=COST_TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['cost']),
+        'trades': compare_costs(a_exec['trades'], b_exec['trades']),
+    }
+
+
+def _summarise_cost(payload: Mapping[str, Any]) -> dict[str, Any]:
+    parts = {key: payload[key] for key in ('windows', 'turnover', 'trades')}
+    failed = [name for name, value in parts.items() if not value['ok']]
+    return {'ok': not failed, 'failed_parts': failed, 'parts': parts,
+            'tolerance': COST_TOLERANCE,
+            'tolerance_reason': TOLERANCE_REASON['cost']}
+
+
+def _full_chain_case() -> tuple[dict[str, Any], list[Any], pl.DataFrame,
+                                Any]:
+    from datetime import date
+
+    days = _weekdays(date(2022, 1, 3), 780)
+    frame = _synthetic_frame(days)
+    code = '510050.SH'
+    spec = {
+        'hold_period_h': 5,
+        'signal_definition': {
+            'input_fields': ['close', 'high', 'low', 'open', 'volume'],
+            'lookback': 20, 'lag': 1,
+            'transform_params': {
+                'winsorize': 'none', 'winsorize_threshold': None,
+                'standardize': 'zscore', 'missing': 'drop',
+                'formula_digest': 'a' * 64,
+                'formula_canonicalizer_version': contract.FORMULA_CANON_VERSION,
+                'formula_digest_algorithm': contract.FORMULA_DIGEST_ALGORITHM,
+                'formula_registry_version': 'L3-FORMULA-REG-v1',
+            },
+        },
+        'ic_definition': {'method': 'spearman'},
+        'stock_universe': {'codes': [code], 'start': days[0].isoformat()},
+        'nw_lag_rule': contract.NW_LAG_RULE,
+        'n_groups': 10,
+        'segment_splits': list(contract.SEGMENT_SPLITS),
+        'nominal_portfolio': {
+            'name': 'ts_long_flat', 'etf_code': code,
+            'etf_round_trip_bp': 16.5,
+        },
+        'null_distribution': {
+            'method': 'circular_shift', 'B': 500, 'block_len': 5,
+            'batch_key': 'b-crosscheck',
+        },
+        'exit_rules': dict(contract.EXIT_RULES),
+        'etf_round_trip_bp': 16.5, 'direction': 'long', 'v_rule': 'V1',
+        'benchmark_definition': dict(contract.BENCHMARK_FIXED['ts_long_flat']),
+    }
+    signal = [0.0 if (index // 5) % 2 == 0 else 1.0 for index in range(200)]
+    case = {
+        'family_id': 'fam-crosscheck', 'batch_key': 'b-crosscheck',
+        'spec': spec, 'signal': signal,
+        'sample_start': days[0].isoformat(),
+        'segment_rule': 'alternative_three',
+        'segment_boundaries': [days[260].isoformat(), days[520].isoformat()],
+        'primary_symbol': code,
+    }
+
+    def provider(requested, _start, _end, _frequency, _adjustment, _as_of):
+        return dict.fromkeys(requested, frame)
+
+    return case, days, frame, provider
+
+
+def _b_decision(b_stats: Mapping[str, Any], b_diag: Mapping[str, Any],
+                windows: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
+    diag_values = b_diag['diag_values']
+    data_reasons = []
+    if not windows.get('data_sufficient', True):
+        data_reasons.extend(windows.get('data_insufficient_reasons') or [])
+    for name, row in diag_values.items():
+        if isinstance(row, Mapping) and row.get('status') == 'data_insufficient':
+            data_reasons.append(f'{name}: {row.get("reason", "")}')
+    missing = list(b_diag['diag_missing'])
+    if diag_values.get('9_max_abs_corr', {}).get('status') == 'no_control':
+        missing = [item for item in missing if item != '9_max_abs_corr']
+    p_block = b_stats.get('p') or {}
+    p_ok = (b_stats.get('DSR') is not None
+            and p_block.get('p_empirical') is not None
+            and int(p_block.get('B') or 0) >= 500)
+    if data_reasons:
+        state = 'DATA_INSUFFICIENT'
+    elif b_diag['veto']:
+        state = 'ELIMINATED'
+    elif missing:
+        state = 'ELIMINATED'
+    else:
+        p_value = float(p_block['p_empirical']) if p_ok else 1.0
+        state = second.recompute_classify(b_stats.get('DSR'), p_value)
+    return state, missing, data_reasons
+
+
+def _veto_code(codes: Sequence[str]) -> str:
+    mapping = {'DIRECTION_FLIP': 'V1', 'SEGMENT_REVERSE': 'V2',
+               'CORR_LIMIT': 'V3', 'NO_CONTROL_INVALID': 'uncomputable'}
+    return mapping.get(codes[0], 'none') if codes else 'none'
+
+
+def _statistics_view(result: Mapping[str, Any]) -> dict[str, Any]:
+    p_block = result.get('p') or {}
+    return {
+        'stat': result.get('stat') or {},
+        'DSR': result.get('DSR'),
+        'p': {key: p_block.get(key) for key in P_STAGE_KEYS},
+    }
+
+
+def run_full_chain(shadow_root: Path | str | None = None,
+                   data_end: str | None = None) -> dict[str, Any]:
+    """同一冻结样本上跑 A（l3_pipeline）与 B（第二实现）全链对拍。"""
+    case, days, frame, provider = _full_chain_case()
+    data_end = data_end or days[-1].isoformat()
+    root = Path(shadow_root) if shadow_root is not None else guard.SHADOW_ROOT
+    out_root = root / 'runs' / 'l3_crosscheck'
+    ledger_path = out_root / 'trial_ledger.json'
+    old_guard, old_contract = guard.SHADOW_ROOT, contract.SHADOW_ROOT
+    if shadow_root is not None:
+        guard.SHADOW_ROOT = root
+        contract.SHADOW_ROOT = root
+    try:
+        a_run = pipeline_a.run_case(
+            case, data_end=data_end, mode='shadow', provider=provider,
+            out_root=out_root, ledger_path=ledger_path, limit_table=False)
+    finally:
+        guard.SHADOW_ROOT = old_guard
+        contract.SHADOW_ROOT = old_contract
+    if a_run['status'] != 'ok' or not a_run.get('verdict_path'):
+        return {'ok': False, 'reason': 'A 侧 pipeline 未完成',
+                'a_run': a_run, 'differences': []}
+    out_dir = Path(a_run['verdict_path']).parent
+    frozen = json.loads((out_dir / 'frozen.json').read_text(encoding='utf-8'))
+    evidence = json.loads(
+        (out_dir / 'evidence.json').read_text(encoding='utf-8'))
+    frames = {case['spec']['stock_universe']['codes'][0]: frame}
+    kwargs = {
+        'h': int(case['spec']['hold_period_h']), 'line': 'ts_long_flat',
+        'segment_rule': case['segment_rule'],
+        'segment_boundaries': case['segment_boundaries'],
+        'primary_symbol': case['primary_symbol'],
+    }
+    a_win = windows_a.build_windows(frozen, frames, **kwargs)
+    b_win = second.recompute_windows(frozen, frames, **kwargs)
+    a_signal = pipeline_a.normalize_signal(case['signal'], a_win)
+    a_exec = execution_a.execute(a_signal, a_win, frames, limit_table=False)
+    b_exec = second.recompute_execution(case['signal'], b_win, frames)
+    a_daily = pipeline_a._daily_series(a_win, a_exec)
+    a_stats = stats_a.evaluate(
+        a_win, a_exec, n_trials=1, spec_hash=a_run['spec_hash'],
+        data_end=data_end, v_rule='V1',
+        shift_evaluator=pipeline_a._shift_evaluator(a_win, a_daily, 1))
+    a_diag_inputs = pipeline_a._diagnostic_inputs(
+        'ts_long_flat', a_win, a_exec, a_daily,
+        case.get('accepted_net_returns'))
+    a_diag = diag_chain_a.evaluate(
+        'ts_long_flat', stats=a_stats, locked_direction=1, **a_diag_inputs)
+    b_stats = second.recompute_statistics_chain(
+        b_win, b_exec, n_trials=1, spec_hash=a_run['spec_hash'],
+        data_end=data_end)
+    b_daily = b_stats['daily']
+    round_trip_bps = float(b_exec['cost_model']['round_trip_bps'])
+    b_diag = second.recompute_diagnose(
+        'ts_long_flat', daily_net_returns=b_daily['returns'],
+        position=b_daily['positions'], dates=b_daily['dates'],
+        turnover_events=len(b_exec['trades']),
+        one_way_cost=round_trip_bps / 2.0 / 1e4,
+        segments=b_daily['segments'], accepted_net_returns=[],
+        n_windows=int(b_win['K']), n_void_windows=int(b_win['K_void']),
+        shift_count=int(b_win['shift_count']))
+    b_state, b_missing, b_data_reasons = _b_decision(b_stats, b_diag, b_win)
+
+    ten_items = second.JUDGE_ITEMS['ts_long_flat']
+    a_items = {key: a_diag['diagnostics']['diag_values'].get(key)
+               for key in ten_items}
+    b_items = {key: b_diag['diag_values'].get(key) for key in ten_items}
+    a_veto = _veto_code(list(a_diag['hard_veto']['codes']))
+    pipeline_veto = evidence.get('veto', 'none')
+    sections = {
+        'windows': compare_section(
+            'full.windows',
+            windows_a.window_evidence(a_win),
+            {key: b_win[key] for key in second.WINDOW_EVIDENCE_KEYS},
+            tolerance=0.0,
+            tolerance_reason=TOLERANCE_REASON['windows']),
+        'execution': compare_section(
+            'full.execution',
+            {'window_returns': [
+                {'window_id': row['window_id'],
+                 'net_return': row['net_return'],
+                 'gross_return': row['gross_return'],
+                 'weight_start': row['weight_start']}
+                for row in a_exec['window_returns']],
+             'target_turnover': a_exec['evidence']['target_turnover'],
+             'actual_turnover': a_exec['evidence']['actual_turnover'],
+             'round_trip_bps': a_exec['evidence']['cost_model'][
+                 'round_trip_bps']},
+            {'window_returns': [
+                {'window_id': row['window_id'],
+                 'net_return': row['net_return'],
+                 'gross_return': row['gross_return'],
+                 'weight_start': row['weight_start']}
+                for row in b_exec['window_returns']],
+             'target_turnover': b_exec['target_turnover'],
+             'actual_turnover': b_exec['actual_turnover'],
+             'round_trip_bps': b_exec['cost_model']['round_trip_bps']},
+            tolerance=EXECUTION_TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['execution']),
+        'cost': compare_costs(a_exec['trades'], b_exec['trades']),
+        'statistics': compare_section(
+            'full.statistics', _statistics_view(a_stats),
+            _statistics_view(b_stats), tolerance=TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['statistics']),
+        'pipeline_consistency': compare_section(
+            'full.pipeline_consistency',
+            {'DSR': a_stats.get('DSR'), 'stat': a_stats.get('stat')},
+            {'DSR': evidence.get('DSR'), 'stat': evidence.get('stat')},
+            tolerance=TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['statistics']),
+        'diagnostics': compare_section(
+            'full.diagnostics', a_items, b_items, tolerance=TOLERANCE,
+            tolerance_reason=TOLERANCE_REASON['diagnostics']),
+        'veto': compare_section(
+            'full.veto',
+            {'veto': a_veto, 'pipeline_veto': pipeline_veto,
+             'diag_missing': a_diag['evidence']['diag_missing'],
+             'data_state': a_diag['evidence']['data_state']},
+            {'veto': _veto_code(b_diag['veto']), 'pipeline_veto': pipeline_veto,
+             'diag_missing': len(b_missing),
+             'data_state': '数据不足' if b_data_reasons else '数据充分'},
+            tolerance=0.0, tolerance_reason=TOLERANCE_REASON['state']),
+        'state': compare_section(
+            'full.state', {'state': a_run['state']}, {'state': b_state},
+            tolerance=0.0, tolerance_reason=TOLERANCE_REASON['state']),
+        'verdict': compare_section(
+            'full.verdict', {'verdict': a_run['verdict']},
+            {'verdict': second.recompute_verdict(b_state)},
+            tolerance=0.0, tolerance_reason=TOLERANCE_REASON['state']),
+    }
+    failed = [name for name, value in sections.items() if not value['ok']]
+    return {'ok': not failed, 'failed_sections': failed,
+            'sections': sections, 'a_state': a_run['state'],
+            'b_state': b_state, 'tolerance': {
+                'execution': EXECUTION_TOLERANCE, 'cost': COST_TOLERANCE,
+                'statistics': TOLERANCE, 'diagnostics': TOLERANCE},
+            'tolerance_reason': TOLERANCE_REASON}
+
+
+def run_self_check(shadow_root: Path | str | None = None) -> dict[str, Any]:
     """用内置固定输入跑全部 A/B 对拍，返回差异报告。"""
     windows = fixture_windows()
     statistics = fixture_statistics()
     engine = fixture_statistics_engine()
     diagnostics = fixture_diagnostics()
     state = fixture_state()
+    cost = fixture_cost()
+    full = run_full_chain(shadow_root=shadow_root)
     sections = {
         'windows': _summarise_windows(windows),
         'statistics': _summarise_statistics(statistics),
         'statistics_engine': _summarise_statistics_engine(engine),
         'diagnostics': _summarise_diagnostics(diagnostics),
         'state': _summarise_state(state),
+        'cost': _summarise_cost(cost),
+        'full_chain': {
+            'ok': bool(full.get('ok')),
+            'failed_sections': full.get('failed_sections', []),
+            'reason': full.get('reason', ''),
+            'sections': full.get('sections', {}),
+            'a_state': full.get('a_state'),
+            'b_state': full.get('b_state'),
+            'tolerance': full.get('tolerance', {}),
+        },
     }
-    return _report(sections)
+    report = _report(sections)
+    report['tolerance_reason'] = TOLERANCE_REASON
+    return report
 
 
 def _report(sections: Mapping[str, Any]) -> dict[str, Any]:
@@ -567,18 +976,51 @@ def run_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     return _report(sections)
 
 
+def write_report(report: Mapping[str, Any],
+                 report_dir: Path | str = ROOT / 'work' / 'l3_crosscheck'
+                 ) -> Path:
+    """把对拍报告落盘，并返回契约 evidence 片段（status/路径/哈希）。"""
+    directory = Path(report_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    target = directory / f'l3_crosscheck_{stamp}.json'
+    body = json.dumps(report, ensure_ascii=False, sort_keys=True)
+    contract_block = {
+        'status': report.get('status'),
+        'failed_sections': report.get('failed_sections', []),
+        'tolerance': report.get('tolerance_reason', {}),
+        'report': str(target),
+        'report_sha256': hashlib.sha256(body.encode('utf-8')).hexdigest(),
+    }
+    document = dict(report)
+    document['contract_evidence'] = {'crosscheck': contract_block}
+    text = json.dumps(document, ensure_ascii=False, sort_keys=True) + '\n'
+    target.write_text(text, encoding='utf-8')
+    (directory / 'latest.json').write_text(text, encoding='utf-8')
+    return target
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='L3 A/B 第二实现对拍')
     parser.add_argument('--self-check', action='store_true',
                         help='用内置固定输入跑全部对拍')
     parser.add_argument('--input', help='对拍输入 bundle JSON')
     parser.add_argument('--json', action='store_true', help='输出 JSON 报告')
+    parser.add_argument('--report-dir', type=Path,
+                        default=ROOT / 'work' / 'l3_crosscheck',
+                        help='对拍报告输出目录（默认 work/l3_crosscheck）')
+    parser.add_argument('--shadow-root', type=Path, help='A 侧影子产物根目录')
+    parser.add_argument('--no-report', action='store_true',
+                        help='只比较不落盘（调试用）')
     args = parser.parse_args(argv)
     if args.input:
         bundle = json.loads(Path(args.input).read_text(encoding='utf-8-sig'))
         report = run_bundle(bundle)
     else:
-        report = run_self_check()
+        report = run_self_check(shadow_root=args.shadow_root)
+    if not args.no_report:
+        target = write_report(report, args.report_dir)
+        report['report_path'] = str(target)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     else:

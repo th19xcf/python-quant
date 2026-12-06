@@ -10,13 +10,15 @@ benchmark_eval.l3_deflated_sharpe_ratio``、``tools/l3_stats.py``、
 import 断言。
 
 口径来源：``docs/回测验收阶梯_L3_单信号检验标准.md``、``docs/L3契约与产物
-骨架_2026-12-06.md`` 第五节 S9。成交与成本属 S4，本模块不重复实现，待该段
-落地后再追加对拍。
+骨架_2026-12-06.md`` 第五节 S9。成交与成本按 S4 文档口径独立复算（信号日
+收盘、次日开盘成交、整手向下取整、ETF 往返 16.5bp），不 import
+``tools.l3_execution`` 或回测引擎。
 
 本模块只做纯计算：不取数、不写产物、不做编排。
 """
 from __future__ import annotations
 
+import hashlib
 import math
 from datetime import date, datetime
 from typing import Any, Mapping, Sequence
@@ -34,6 +36,19 @@ MAX_CONSECUTIVE_SUSPEND = 5
 DEFAULT_MIN_VALID_STOCKS = 100
 TRADING_DAYS = 252
 EULER_GAMMA = 0.5772156649015329
+DEFAULT_INITIAL_CAPITAL = 1_000_000.0
+DEFAULT_LOT_SIZE = 100
+DEFAULT_COST_PARAMS = {
+    'commission_rate': 0.00025,
+    'min_commission': 0.0,
+    'stamp_tax_rate': 0.0,
+    'transfer_fee_rate': 0.0,
+    'slippage': 0.000575,
+    'impact_coef': 0.0,
+}
+#: 本研究口径的独立常数：佣金 2.5bp/边 + 滑点 5.75bp/边 = 16.5bp 往返。
+ROUND_TRIP_BPS = 16.5
+RESAMPLE_SALT = 'L3-RESAMPLE-v1'
 
 WINDOW_EVIDENCE_KEYS = (
     'K', 'K_full', 'K_void', 'K_void_ratio', 'K_seg', 'K_void_seg',
@@ -302,6 +317,311 @@ def _data_state(k: int, k_seg: Sequence[int], ratio: float, t_eff: int,
     return '数据不足', reasons, 'extend_data'
 
 
+# ---------------- 成交与成本 ----------------
+
+def _is_fund(ts_code: str) -> bool:
+    """ETF/LOF 判定：沪市 5 开头，深市 15/16/18 开头。"""
+    code = (ts_code or '').upper().split('.')[0]
+    return code.startswith('5') or code.startswith(('15', '16', '18'))
+
+
+def recompute_trade_cost(price: float, shares: int, side: str,
+                         ts_code: str, params: Mapping[str, float] | None = None
+                         ) -> dict[str, float]:
+    """单笔费用独立复算：佣金、滑点、印花税、过户费与合计。"""
+    if side not in ('buy', 'sell'):
+        raise SecondImplError(f'成交方向非法：{side!r}')
+    values = dict(DEFAULT_COST_PARAMS)
+    if params:
+        values.update({key: float(value) for key, value in params.items()})
+    amount = float(price) * int(shares)
+    commission = max(amount * values['commission_rate'],
+                     values['min_commission'])
+    slippage = amount * values['slippage']
+    if _is_fund(ts_code):
+        tax = 0.0
+        transfer = 0.0
+    else:
+        tax = amount * values['stamp_tax_rate'] if side == 'sell' else 0.0
+        transfer = amount * values['transfer_fee_rate']
+    total = commission + slippage + tax + transfer
+    return {'notional': amount, 'commission': commission,
+            'slippage': slippage, 'tax': tax, 'transfer': transfer,
+            'total': total}
+
+
+def _symbol_bars(code: str, frame: Any) -> dict[str, dict[date, float]]:
+    if frame is None or not hasattr(frame, 'columns'):
+        raise SecondImplError(f'{code}: 行情必须是带 columns 的表')
+    for name in ('date', 'open', 'close'):
+        if name not in frame.columns:
+            raise SecondImplError(f'{code}: 行情缺 {name} 列')
+    dates = [_to_date(value, f'{code}.date') for value in frame['date'].to_list()]
+    if len(set(dates)) != len(dates):
+        raise SecondImplError(f'{code}: 行情日期重复')
+    opens = {}
+    closes = {}
+    for day, open_price, close_price in zip(
+            dates, frame['open'].to_list(), frame['close'].to_list(),
+            strict=False):
+        value = float(open_price)
+        if not math.isfinite(value) or value <= 0:
+            raise SecondImplError(f'{code} {day}: 开盘价缺失或非正')
+        opens[day] = value
+        closes[day] = float(close_price)
+    return {'open': opens, 'close': closes}
+
+
+def _window_signal_map(signal: Any,
+                       windows: Mapping[str, Any]) -> dict[str, Any]:
+    """把 ``weight/start_index``、window_id 映射或数组统一成逐窗目标。"""
+    ids = [row['window_id'] for row in windows['windows'] if not row['void']]
+    if isinstance(signal, Mapping):
+        if 'weight' in signal:
+            weight = float(signal['weight'])
+            start = int(signal.get('start_index', 0))
+            return {wid: (weight if index >= start else 0.0)
+                    for index, wid in enumerate(ids)}
+        return {wid: signal.get(wid, 0.0) for wid in ids}
+    if isinstance(signal, (list, tuple)):
+        return {wid: float(signal[index]) for index, wid in enumerate(ids)
+                if index < len(signal)}
+    raise SecondImplError(f'signal 必须是对象或数组：{type(signal).__name__}')
+
+
+def _window_targets(value: Any, codes: Sequence[str]) -> dict[str, float]:
+    if isinstance(value, Mapping):
+        unknown = sorted(set(value) - set(codes))
+        if unknown:
+            raise SecondImplError(f'窗口信号含样本外标的：{unknown}')
+        targets = {code: float(value.get(code, 0.0)) for code in codes}
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        targets = {code: float(value) for code in codes}
+    else:
+        raise SecondImplError(f'窗口信号必须是数值或标的权重对象：{value!r}')
+    for code, weight in targets.items():
+        if not math.isfinite(weight) or not 0.0 <= weight <= 1.0:
+            raise SecondImplError(f'{code}: 目标仓位必须在 [0,1]：{weight!r}')
+    return targets
+
+
+def _next_calendar(calendar: Sequence[date], day: date) -> date | None:
+    from bisect import bisect_left
+
+    index = bisect_left(calendar, day)
+    if index >= len(calendar) or calendar[index] != day:
+        raise SecondImplError(f'{day}: 不在交易日历内')
+    return calendar[index + 1] if index + 1 < len(calendar) else None
+
+
+def recompute_execution(  # noqa: C901
+        signal: Mapping[str, Any], windows: Mapping[str, Any],
+        frames: Mapping[str, Any], *, initial_capital: float =
+        DEFAULT_INITIAL_CAPITAL, lot_size: int = DEFAULT_LOT_SIZE,
+        cost_params: Mapping[str, float] | None = None) -> dict[str, Any]:
+    """按 S4 文档口径独立复算成交与窗口净收益（清洁成交场景）。
+
+    只覆盖全进全出或 0↔正仓位切换；部分调仓不在对拍范围，遇到即显式失败，
+    避免用猜测代码掩盖引擎的真实行为。涨跌停/停牌/ST 约束属 A 侧引擎，
+    本函数不复制，对拍样本须为可自由成交的 ETF。
+    """
+    if not isinstance(windows, Mapping) or 'windows' not in windows:
+        raise SecondImplError('windows 必须是 l3_windows.build_windows 的输出')
+    if not isinstance(frames, Mapping) or not frames:
+        raise SecondImplError('frames 必须是非空映射')
+    if isinstance(lot_size, bool) or not isinstance(lot_size, int) or lot_size < 1:
+        raise SecondImplError('lot_size 必须是正整数')
+    if initial_capital <= 0:
+        raise SecondImplError('initial_capital 必须为正')
+
+    codes = sorted(frames)
+    params = dict(DEFAULT_COST_PARAMS)
+    if cost_params:
+        unknown = sorted(set(cost_params) - set(params))
+        if unknown:
+            raise SecondImplError(f'cost_params 含未知键：{unknown}')
+        params.update({key: float(value) for key, value in cost_params.items()})
+    bars = {code: _symbol_bars(code, frames[code]) for code in codes}
+    calendar = sorted({day for item in bars.values() for day in item['open']})
+    if not calendar:
+        raise SecondImplError('交易日历为空')
+    targets_by_window = _window_signal_map(signal, windows)
+
+    held = dict.fromkeys(codes, 0)
+    previous = dict.fromkeys(codes, 0.0)
+    cash = float(initial_capital)
+    trades: list[dict[str, Any]] = []
+    cost_by_day: dict[date, float] = {}
+    target_turnover = 0.0
+    buy_rate = params['commission_rate'] + params['slippage']
+    for window in sorted(windows['windows'], key=lambda row: row['index']):
+        if window['void']:
+            continue
+        targets = _window_targets(
+            targets_by_window.get(window['window_id'], 0.0), codes)
+        target_turnover += 0.5 * math.fsum(
+            abs(targets[code] - previous[code]) for code in codes)
+        day = _to_date(window['start'], f'{window["window_id"]}.start')
+        for code in codes:
+            delta = targets[code] - previous[code]
+            if abs(delta) <= 1e-12:
+                continue
+            if previous[code] > 0 and targets[code] > 0:
+                raise SecondImplError(
+                    f'{window["window_id"]} {code}: 部分调仓不在第二实现对拍范围')
+            price = bars[code]['open'].get(day)
+            if price is None:
+                raise SecondImplError(f'{code} {day}: 窗口首日无开盘价')
+            if targets[code] > 0:
+                # 与引擎一致：桶权益 = 可用现金 + 持仓市值，预算扣掉既有持仓。
+                bucket_equity = cash + held[code] * price
+                budget = min(bucket_equity * targets[code]
+                             - held[code] * price, cash)
+                affordable = max(budget, 0.0) / (price * (1.0 + buy_rate))
+                shares = int(affordable // lot_size) * lot_size
+                while shares > 0:
+                    detail = recompute_trade_cost(price, shares, 'buy', code,
+                                                  params)
+                    if shares * price + detail['total'] <= cash:
+                        break
+                    shares -= lot_size
+                if shares <= 0:
+                    raise SecondImplError(f'{code} {day}: 目标仓位不足一手')
+                side = 'buy'
+                detail = recompute_trade_cost(price, shares, 'buy', code,
+                                              params)
+                cash -= shares * price + detail['total']
+                held[code] += shares
+            else:
+                shares = held[code]
+                if shares <= 0:
+                    continue
+                side = 'sell'
+                detail = recompute_trade_cost(price, shares, 'sell', code,
+                                              params)
+                cash += shares * price - detail['total']
+                held[code] -= shares
+            cost_by_day[day] = cost_by_day.get(day, 0.0) + detail['total']
+            trades.append({
+                'date': day.isoformat(), 'ts_code': code, 'side': side,
+                'price': float(price), 'shares': int(shares),
+                'notional': detail['notional'],
+                'commission': detail['commission'],
+                'slippage': detail['slippage'],
+                'tax': detail['tax'], 'transfer': detail['transfer'],
+                'cost': detail['total'],
+            })
+        previous = targets
+
+    curve: dict[tuple[str, date], int] = {}
+    by_day: dict[date, list[dict[str, Any]]] = {}
+    for trade in trades:
+        by_day.setdefault(_to_date(trade['date'], 'trade.date'), []).append(trade)
+    running = dict.fromkeys(codes, 0)
+    for day in calendar:
+        for trade in by_day.get(day, []):
+            sign = 1 if trade['side'] == 'buy' else -1
+            running[trade['ts_code']] += sign * int(trade['shares'])
+        for code in codes:
+            curve[(code, day)] = running[code]
+
+    window_returns = []
+    for window in sorted(windows['windows'], key=lambda row: row['index']):
+        if window['void']:
+            continue
+        days = [_to_date(value, 'window.days') for value in window['days']]
+        if not days:
+            raise SecondImplError(f'{window["window_id"]}: 窗口无交易日')
+        next_day = _next_calendar(calendar, days[-1])
+        intervals = list(zip(days, days[1:], strict=False))
+        exit_basis = 'next_open'
+        if next_day is None:
+            intervals.append((days[-1], None))
+            exit_basis = 'last_close'
+        else:
+            intervals.append((days[-1], next_day))
+        gross_product = net_product = 1.0
+        weight_start = 0.0
+        for offset, (day, later) in enumerate(intervals):
+            gross = 0.0
+            for code in codes:
+                exit_price = (bars[code]['close'][day] if later is None
+                              else bars[code]['open'][later])
+                weight = (curve[(code, day)] * bars[code]['open'][day]
+                          / initial_capital)
+                if offset == 0:
+                    weight_start += weight
+                gross += weight * (exit_price / bars[code]['open'][day] - 1.0)
+            cost_rate = cost_by_day.get(day, 0.0) / initial_capital
+            gross_product *= 1.0 + gross
+            net_product *= 1.0 + gross - cost_rate
+        window_returns.append({
+            'window_id': window['window_id'], 'index': window['index'],
+            'segment': window['segment'], 'start': days[0].isoformat(),
+            'end': days[-1].isoformat(), 'weight_start': weight_start,
+            'gross_return': gross_product - 1.0,
+            'net_return': net_product - 1.0,
+            'fills': sum(1 for trade in trades
+                         if days[0] <= _to_date(trade['date'], '') <= days[-1]),
+            'exit_basis': exit_basis,
+        })
+
+    buy_notional = math.fsum(t['notional'] for t in trades if t['side'] == 'buy')
+    sell_notional = math.fsum(t['notional'] for t in trades if t['side'] == 'sell')
+    actual_turnover = ((buy_notional + sell_notional)
+                       / (2.0 * initial_capital))
+    round_trip_bps = (params['commission_rate'] + params['slippage']) * 2 * 1e4
+    return {
+        'trades': sorted(trades, key=lambda row: (
+            row['date'], row['ts_code'], row['side'])),
+        'window_returns': window_returns,
+        'target_turnover': float(target_turnover),
+        'actual_turnover': float(actual_turnover),
+        'turnover_gap': float(actual_turnover - target_turnover),
+        'cost_model': {
+            'round_trip_bps': round_trip_bps,
+            'commission_rate': params['commission_rate'],
+            'slippage': params['slippage'],
+            'min_commission': params['min_commission'],
+            'stamp_tax_rate': params['stamp_tax_rate'],
+            'transfer_fee_rate': params['transfer_fee_rate'],
+        },
+    }
+
+
+def recompute_daily_series(windows: Mapping[str, Any],
+                           execution: Mapping[str, Any]) -> dict[str, Any]:
+    """把窗口净收益按几何等比分摊到逐日，供诊断与平移零分布使用。"""
+    by_id = {row['window_id']: row for row in execution['window_returns']}
+    dates: list[str] = []
+    returns: list[float] = []
+    positions: list[float] = []
+    segments: list[int] = []
+    for window in windows['windows']:
+        if window['void']:
+            continue
+        row = by_id.get(window['window_id'])
+        if row is None:
+            raise SecondImplError(f'{window["window_id"]}: 缺窗口净收益')
+        days = list(window['days'])
+        net = float(row['net_return'])
+        daily = (1.0 + net) ** (1.0 / len(days)) - 1.0 if 1.0 + net > 0 else 0.0
+        weight = float(row.get('weight_start', 0.0))
+        for day in days:
+            dates.append(day)
+            returns.append(daily)
+            positions.append(weight)
+            segments.append(int(window['segment']))
+    return {
+        'dates': dates,
+        'returns': np.asarray(returns, dtype=float),
+        'positions': np.asarray(positions, dtype=float),
+        'segments': [np.asarray([value for value, segment in zip(
+            returns, segments, strict=False) if segment == index], dtype=float)
+            for index in range(3)],
+    }
+
+
 # ---------------- DSR 与经验 p ----------------
 
 def recompute_dsr(sharpe: float, skew: float, kurtosis: float,
@@ -376,6 +696,125 @@ def recompute_two_stage_p(actual: float, null_samples: Any, *,
             'n_duplicate_null_samples': int(dup),
             'unique_null_samples': int(unique),
             'expanded': expanded, 'p_expand_blocked': bool(blocked)}
+
+
+def recompute_derive_seed(spec_hash: str, data_end: str,
+                          salt: str = RESAMPLE_SALT) -> int:
+    """固定种子：``sha256(spec_hash|data_end|salt)[:16]`` 转 uint64。"""
+    text = f'{spec_hash}|{data_end}|{salt}'
+    return int(hashlib.sha256(text.encode('utf-8')).hexdigest()[:16], 16)
+
+
+def _dsr_from_windows(values: Any, n_trials: int, h: int,
+                      t_eff: int) -> float:
+    x = np.asarray(values, dtype=float)
+    x = x[np.isfinite(x)]
+    if x.size < 3 or t_eff <= 0:
+        return float('nan')
+    sd = float(np.std(x, ddof=1))
+    if sd <= 0:
+        return float('nan')
+    from scipy.stats import kurtosis, skew
+
+    sharpe = float(np.mean(x) / sd)
+    g3 = float(skew(x, bias=False))
+    g4 = float(kurtosis(x, fisher=False, bias=False))
+    value = recompute_dsr(sharpe, g3, g4, int(x.size), int(n_trials),
+                          float(h) / float(t_eff))
+    return float(value) if np.isfinite(value) else float('nan')
+
+
+def recompute_shift_null(daily_returns: Any, *, h: int, t_eff: int,
+                         n_trials: int, seed: int, n_first: int = 500,
+                         n_final: int = 5000) -> dict[str, Any]:
+    """择时线循环平移零分布的独立复算（含两阶段经验 p）。"""
+    values = np.asarray(daily_returns, dtype=float)
+    values = values[np.isfinite(values)]
+    total = int(t_eff) - 2 * int(h) + 1
+    if total < 1 or values.size < int(t_eff):
+        return {'p_empirical': None, 'p_first': None, 'stage': 'uncomputable',
+                'B': 0, 'B_final': 0, 'n_duplicate_null_samples': 0,
+                'unique_null_samples': 0, 'expanded': False,
+                'p_expand_blocked': False, 'shifts': 0}
+    order = np.random.Generator(np.random.Philox(key=int(seed))).permutation(
+        total)
+    take = min(int(n_final), total)
+    shifts = [int(h) + int(index) for index in order[:take]]
+    k = int(t_eff) // int(h)
+    nulls = np.empty(take, dtype=float)
+    for index, shift in enumerate(shifts):
+        shifted = np.roll(values, shift)
+        windows = shifted[:k * int(h)].reshape(k, int(h))
+        aggregated = np.prod(1.0 + windows, axis=1) - 1.0
+        nulls[index] = _dsr_from_windows(aggregated, n_trials, h, t_eff)
+    actual = _dsr_from_windows(np.prod(
+        1.0 + values[:k * int(h)].reshape(k, int(h)), axis=1) - 1.0,
+        n_trials, h, t_eff)
+    first = nulls[:min(int(n_first), take)]
+    p_first, unique_first, dup_first = _p_from_nulls(actual, first)
+    if p_first is None:
+        return {'p_empirical': None, 'p_first': None, 'stage': 'uncomputable',
+                'B': int(first.size), 'B_final': int(first.size),
+                'n_duplicate_null_samples': int(dup_first),
+                'unique_null_samples': 0, 'expanded': False,
+                'p_expand_blocked': False, 'shifts': int(take)}
+    expanded = 0.03 <= p_first <= 0.07
+    if expanded:
+        p, unique, dup = _p_from_nulls(actual, nulls)
+        b_final = int(nulls.size)
+        blocked = b_final < int(n_final)
+    else:
+        p, unique, dup = p_first, unique_first, dup_first
+        b_final = int(first.size)
+        blocked = False
+    return {'p_empirical': float(p), 'p_first': float(p_first),
+            'stage': 'expanded' if expanded else 'first',
+            'B': int(first.size), 'B_final': int(b_final),
+            'n_duplicate_null_samples': int(dup),
+            'unique_null_samples': int(unique),
+            'expanded': expanded, 'p_expand_blocked': bool(blocked),
+            'shifts': int(take), 'actual': float(actual)}
+
+
+def recompute_statistics_chain(
+        windows: Mapping[str, Any], execution: Mapping[str, Any], *,
+        n_trials: int, spec_hash: str, data_end: str) -> dict[str, Any]:
+    """从 S3 窗口与 S4 成交独立复算统计段与平移零分布。"""
+    rows = sorted(execution['window_returns'], key=lambda row: row['index'])
+    returns = [float(row['net_return']) for row in rows]
+    h = int(windows['h'])
+    t_eff = int(windows['T_eff'])
+    stat = recompute_statistics(
+        returns, h=h, n_trials=n_trials,
+        effective_variance=(h / t_eff if t_eff else None), v_rule='V1')
+    daily = recompute_daily_series(windows, execution)
+    seed = recompute_derive_seed(spec_hash, data_end)
+    p_block = None
+    if stat['DSR'] is not None and windows.get('data_sufficient', True):
+        p_block = recompute_shift_null(
+            daily['returns'], h=h, t_eff=t_eff, n_trials=n_trials, seed=seed)
+    return {
+        'stat': stat['stat'], 'DSR': stat['DSR'],
+        'DSR_missing_reason': stat['DSR_missing_reason'],
+        'p': p_block, 'seed': seed,
+        'effective_variance': (h / t_eff if t_eff else None),
+        'daily': daily,
+    }
+
+
+VERDICT_FOR_STATE = {
+    'PASS': 'pass', 'STATISTICAL_PASS': 'pass', 'PENDING_REVIEW': 'pass',
+    'ELIMINATED': 'eliminate', 'REVIEW_REJECTED': 'eliminate',
+    'INVALIDATED': 'eliminate', 'SUSPENDED': 'suspend',
+    'DATA_INSUFFICIENT': 'none', 'RETURNED': 'none',
+}
+
+
+def recompute_verdict(state: str) -> str:
+    """判决状态 → verdict 取值，独立复算。"""
+    if state not in VERDICT_FOR_STATE:
+        raise SecondImplError(f'未知判决状态：{state!r}')
+    return VERDICT_FOR_STATE[state]
 
 
 # ---------------- 统计汇总（S5 对拍） ----------------
@@ -961,12 +1400,20 @@ def recompute_classify(dsr, p, rejudged: bool = False,
 
 
 __all__ = [
+    'DEFAULT_COST_PARAMS',
     'SecondImplError',
     'recompute_windows',
+    'recompute_execution',
+    'recompute_trade_cost',
+    'recompute_daily_series',
+    'recompute_derive_seed',
+    'recompute_shift_null',
+    'recompute_statistics_chain',
     'recompute_dsr',
     'recompute_two_stage_p',
     'recompute_ts_diagnostics',
     'recompute_cs_diagnostics',
     'recompute_diagnose',
     'recompute_classify',
+    'recompute_verdict',
 ]
