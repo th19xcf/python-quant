@@ -13,6 +13,7 @@ import pytest
 from src.advice.universe import list_local_stock_codes
 from src.data.quality.stale_status import (
     TDX_FREEZE_DATE,
+    _main,
     build_stale_status,
     is_stale_code,
     load_stale_status,
@@ -141,3 +142,60 @@ def test_negative_lag_is_signed_not_clamped_to_zero(tmp_path) -> None:
     assert stale_codes(root) == set()
     # 负 lag 若被钳成 0，上述三条会同时失效；这里再加一条分布断言防回归
     assert frame.filter(pl.col('lag_calendar_days') < 0).height == 2
+
+
+def test_index_without_valid_end_raises(tmp_path) -> None:
+    _make_store(tmp_path, {'600000.SH': None})
+    with pytest.raises(ValueError, match='没有任何有效 end 日期'):
+        build_stale_status(tmp_path, AS_OF)
+
+
+def test_rows_with_null_end_are_skipped(tmp_path) -> None:
+    root, _ = _make_store(tmp_path, {'600000.SH': AS_OF})
+    pl.DataFrame({
+        'ts_code': ['600000.SH', '600001.SH'],
+        'data_type': ['stock', 'stock'],
+        'market': ['sh', 'sh'],
+        'rows': [100, 0],
+        'end': [AS_OF, None],
+    }, schema={'ts_code': pl.Utf8, 'data_type': pl.Utf8, 'market': pl.Utf8,
+               'rows': pl.Int64, 'end': pl.Date}, strict=False).write_parquet(
+        root / 'meta' / 'daily_index.parquet')
+    frame = build_stale_status(root, AS_OF)
+    assert frame.height == 1
+    assert frame['ts_code'].to_list() == ['600000.SH']
+    assert frame['last_rows'].to_list() == [100]
+
+
+def test_rebuild_invalidates_cached_frame(tmp_path) -> None:
+    root, _ = _make_store(tmp_path, {
+        '600000.SH': AS_OF,
+        '600068.SH': date(2021, 9, 13),
+    })
+    build_stale_status(root, AS_OF)
+    first = load_stale_status(root)
+    assert first is not None
+
+    index = pl.read_parquet(root / 'meta' / 'daily_index.parquet')
+    updated = index.with_columns(
+        pl.when(pl.col('ts_code') == '600068.SH')
+        .then(pl.lit(AS_OF)).otherwise(pl.col('end')).alias('end'))
+    updated.write_parquet(root / 'meta' / 'daily_index.parquet')
+    build_stale_status(root, AS_OF)
+
+    second = load_stale_status(root)
+    assert second is not None and second is not first
+    assert stale_codes(root) == set()
+
+
+def test_status_without_action_column_returns_empty_set(tmp_path) -> None:
+    path = status_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600000.SH']}).write_parquet(path)
+    assert stale_codes(tmp_path) == set()
+
+
+def test_main_cli_builds_status(tmp_path) -> None:
+    root, _ = _make_store(tmp_path, {'600000.SH': AS_OF})
+    assert _main(['--store-root', str(root), '--as-of', AS_OF.isoformat()]) == 0
+    assert status_path(root).is_file()

@@ -68,6 +68,9 @@ jobs:
             tests/test_risk_engine.py tests/test_p0_hardening.py \
             tests/test_core_usecases.py tests/test_optional_dependency_isolation.py \
             tests/test_ci_quality_gates.py \
+            tests/test_code_migration.py tests/test_quote_quarantine.py \
+            tests/test_stale_status.py tests/test_panel_inputs_offline.py \
+            tests/test_st_status_service_offline.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov=src/usecases \
             --cov=src/data/services --cov=src/data/quality --cov-branch \

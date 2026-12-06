@@ -1,5 +1,7 @@
 """证券代码迁移映射的离线单测（不连数据库、不写业务数据）。"""
 
+import json
+import sys
 from datetime import date, datetime
 from pathlib import Path
 
@@ -305,3 +307,505 @@ def test_real_store_supersedes_fully_covered_old_codes():
     # test_entity_index_keeps_old_code_when_new_has_no_quotes 单独覆盖。
     assert '300114.SZ' in index.superseded
     assert index.dedupe(['000043.SZ', '001914.SZ', '300114.SZ']) == ['001914.SZ']
+
+
+# ----------------------------------------------------------------------
+# 来源加载、证据判定与产物写入（覆盖口径边界）
+# ----------------------------------------------------------------------
+_STOCK_BASIC_SCHEMA = {
+    'ts_code': pl.Utf8, 'name': pl.Utf8, 'list_date': pl.Date,
+    'delist_date': pl.Date, 'status': pl.Utf8,
+}
+_DAILY_INDEX_SCHEMA = {
+    'ts_code': pl.Utf8, 'data_type': pl.Utf8, 'start': pl.Date, 'end': pl.Date,
+}
+_EM_SCHEMA = {
+    'secucode': pl.Utf8, 'name': pl.Utf8, 'former_names': pl.Utf8,
+    'org_name': pl.Utf8, 'listing_date': pl.Date,
+}
+_NOTICE_SCHEMA = {
+    'sec_code': pl.Utf8, 'sec_name': pl.Utf8, 'publish_date': pl.Date,
+}
+
+
+def _write_full_store(root: Path, *, stock_basic=None, daily_index=None,
+                      names=None, em=None, notices=None) -> None:
+    """构造带四类来源的最小本地列存。"""
+    meta = root / 'meta'
+    meta.mkdir(parents=True, exist_ok=True)
+    if stock_basic is not None:
+        pl.DataFrame(stock_basic, schema=_STOCK_BASIC_SCHEMA, strict=False).write_parquet(
+            meta / 'stock_basic.parquet')
+    if daily_index is not None:
+        pl.DataFrame(daily_index, schema=_DAILY_INDEX_SCHEMA, strict=False).write_parquet(
+            meta / 'daily_index.parquet')
+    if names is not None:
+        (meta / 'names.json').write_text(
+            json.dumps(names, ensure_ascii=False), encoding='utf-8')
+    raw = meta / 'st' / 'raw'
+    if em is not None:
+        raw.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame(em, schema=_EM_SCHEMA, strict=False).write_parquet(
+            raw / 'em_org_basic.parquet')
+    if notices is not None:
+        raw.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame(notices, schema=_NOTICE_SCHEMA, strict=False).write_parquet(
+            raw / 'cninfo_notices.parquet')
+
+
+def _pair_store_sources() -> dict:
+    return {
+        'stock_basic': [
+            {'ts_code': '600001.SH', 'name': '旧甲', 'list_date': date(1998, 1, 1),
+             'delist_date': date(2009, 12, 31), 'status': 'D'},
+            {'ts_code': '601001.SH', 'name': '新甲', 'list_date': date(2010, 1, 1),
+             'delist_date': None, 'status': 'L'},
+        ],
+        'daily_index': [
+            {'ts_code': '600001.SH', 'data_type': 'stock',
+             'start': date(1998, 1, 1), 'end': date(2009, 12, 31)},
+            {'ts_code': '601001.SH', 'data_type': 'stock',
+             'start': date(2010, 1, 1), 'end': date(2026, 1, 1)},
+        ],
+        'names': {},
+        'em': [
+            {'secucode': '600001.SH', 'name': '旧甲', 'former_names': '',
+             'org_name': '甲公司', 'listing_date': date(1998, 1, 1)},
+            {'secucode': '601001.SH', 'name': '新甲', 'former_names': '旧甲',
+             'org_name': '甲公司', 'listing_date': date(2010, 1, 1)},
+        ],
+        'notices': [],
+    }
+
+
+def test_mapping_path_helpers_and_load_mapping_cache(tmp_path):
+    assert mapping_path(tmp_path) == tmp_path / 'meta' / 'code_migration.parquet'
+    assert code_migration.unresolved_path(tmp_path) == (
+        tmp_path / 'meta' / 'code_migration_unresolved.csv')
+    assert code_migration.manifest_path(tmp_path) == (
+        tmp_path / 'meta' / 'code_migration_manifest.json')
+
+    empty = load_mapping(tmp_path)
+    assert empty.height == 0
+    assert empty.columns == list(code_migration._MAPPING_SCHEMA)
+
+    _write_pairs(tmp_path, [('830001.BJ', '920001.BJ')])
+    assert load_mapping(tmp_path) is load_mapping(tmp_path)
+
+
+def test_dedupe_skips_blank_superseded_and_duplicate_codes():
+    index = EntityIndex(canonical={'OLD': 'NEW'}, superseded=frozenset({'OLD'}))
+    assert index.entity_key(' old ') == 'NEW'
+    assert index.is_superseded(' old ')
+    assert index.dedupe(['', ' old ', 'OLD', 'NEW', 'new']) == ['NEW']
+
+
+def test_date_normalization_variants():
+    parse = code_migration._date
+    assert parse(None) is None and parse('') is None
+    assert parse(datetime(2024, 5, 6, 7, 8)) == date(2024, 5, 6)
+    assert parse(date(2024, 5, 6)) == date(2024, 5, 6)
+    assert parse('2024-05-06T09:30:00') == date(2024, 5, 6)
+    assert parse('2024/05/06') is None
+    assert parse('not-a-date') is None
+
+
+def test_norm_chain_and_notice_rollup():
+    assert code_migration._norm(None) == ''
+    assert code_migration._norm(' *st　甲（乙） ') == '*ST甲(乙)'
+    assert code_migration._chain({'former_names': '甲→乙', 'name': '丙'}) == {
+        '甲', '乙', '丙'}
+    assert code_migration._chain({}) == set()
+
+    assert code_migration._notice_rollup(pl.DataFrame(schema=_NOTICE_SCHEMA)) == {}
+    roll = code_migration._notice_rollup(pl.DataFrame([
+        {'sec_code': '830001', 'sec_name': '甲', 'publish_date': date(2025, 1, 2)},
+        {'sec_code': '830001', 'sec_name': None, 'publish_date': None},
+        {'sec_code': '830001', 'sec_name': '乙', 'publish_date': date(2025, 3, 1)},
+    ], schema=_NOTICE_SCHEMA, strict=False))
+    assert roll['830001']['count'] == 3
+    assert roll['830001']['names'] == {'甲', '乙'}
+    assert roll['830001']['first'] == date(2025, 1, 2)
+    assert roll['830001']['last'] == date(2025, 3, 1)
+
+
+def test_facts_separates_nq_and_excludes_non_a_share():
+    sources = _sources(
+        em=[
+            {'secucode': '830001.NQ', 'name': '甲', 'former_names': '',
+             'org_name': '甲司', 'listing_date': None},
+            {'secucode': '900945.SH', 'name': 'B股', 'former_names': '',
+             'org_name': '乙司', 'listing_date': None},
+            {'secucode': '920001.BJ', 'name': '甲新', 'former_names': '',
+             'org_name': '甲司', 'listing_date': None},
+        ],
+        stock_basic=[{'ts_code': '920001.BJ', 'name': '甲新',
+                      'list_date': date(2021, 1, 1), 'delist_date': None,
+                      'status': 'L'}],
+        notices=[{'sec_code': '830001', 'sec_name': '甲',
+                  'publish_date': date(2025, 1, 1)}],
+    )
+    facts = code_migration._facts(sources)
+    assert '830001.NQ' in facts.em_nq and '830001.NQ' not in facts.em
+    assert '900945.SH' not in facts.em
+    assert '830001.BJ' in facts.notice
+    assert facts.active == {'920001.BJ'}
+    assert code_migration._local_universe(sources) == {'920001.BJ'}
+
+
+def test_facts_and_build_mapping_empty_sources():
+    sources = _sources(em=[])
+    facts = code_migration._facts(sources)
+    assert facts.em == {} and facts.em_nq == {} and facts.active == set()
+    assert code_migration._local_universe(sources) == set()
+    mapping, unresolved = build_mapping(sources)
+    assert mapping.height == 0 and unresolved.height == 0
+    assert mapping.columns == list(code_migration._MAPPING_SCHEMA)
+
+
+def test_code_span_combines_db_quote_and_notice():
+    facts = code_migration._Facts(
+        em={},
+        db={'830001.BJ': {'list_date': date(2020, 5, 1),
+                          'delist_date': date(2020, 6, 1)}},
+        quote={'830001.BJ': (date(2020, 4, 1), date(2020, 5, 15))},
+        notice={'830001.BJ': {'last': date(2020, 7, 1)}},
+        active=set(),
+    )
+    assert code_migration._code_span('830001.BJ', facts) == (
+        date(2020, 4, 1), date(2020, 7, 1))
+    assert code_migration._code_span('999999.SZ', facts) == (None, None)
+
+
+def test_order_pair_direction_branches():
+    order = code_migration._order_pair
+
+    def facts(**kwargs):
+        base = {'em': {}, 'db': {}, 'quote': {}, 'notice': {}, 'active': set()}
+        base.update(kwargs)
+        return code_migration._Facts(**base)
+
+    empty = facts()
+    assert order('830001.BJ', '920001.BJ', empty) == ('830001.BJ', '920001.BJ')
+    assert order('920001.BJ', '830001.BJ', empty) == ('830001.BJ', '920001.BJ')
+    assert order('600001.SH', '600002.SH', empty) is None
+
+    assert order('920001.BJ', '600002.SH',
+                 facts(active={'920001.BJ'})) == ('600002.SH', '920001.BJ')
+    assert order('920001.BJ', '600002.SH',
+                 facts(active={'600002.SH'})) == ('920001.BJ', '600002.SH')
+
+    starts = facts(db={'600001.SH': {'list_date': date(2010, 1, 1),
+                                     'delist_date': None},
+                       '600002.SH': {'list_date': date(2000, 1, 1),
+                                     'delist_date': None}})
+    assert order('600001.SH', '600002.SH', starts) == ('600002.SH', '600001.SH')
+
+    ends = facts(db={'600001.SH': {'list_date': None,
+                                   'delist_date': date(2011, 1, 1)},
+                     '600002.SH': {'list_date': None,
+                                   'delist_date': None}})
+    assert order('600001.SH', '600002.SH', ends) == ('600001.SH', '600002.SH')
+    assert order('600002.SH', '600001.SH', ends) == ('600001.SH', '600002.SH')
+
+    both_ends = facts(db={'600001.SH': {'list_date': None,
+                                        'delist_date': date(2011, 1, 1)},
+                          '600002.SH': {'list_date': None,
+                                        'delist_date': date(2012, 1, 1)}})
+    assert order('600001.SH', '600002.SH', both_ends) == ('600001.SH', '600002.SH')
+
+
+def test_pair_record_confidence_and_evidence_variants():
+    facts = code_migration._Facts(
+        em={
+            '600001.SH': {'name': '旧甲', 'former_names': '', 'org_name': '甲司',
+                          'listing_date': date(1998, 1, 1)},
+            '601001.SH': {'name': '新甲', 'former_names': '旧甲', 'org_name': '甲司',
+                          'listing_date': date(2010, 1, 1)},
+        },
+        db={'600001.SH': {'list_date': date(1998, 1, 1),
+                          'delist_date': date(2009, 12, 31)},
+            '601001.SH': {'list_date': date(2010, 1, 1), 'delist_date': None}},
+        quote={'600001.SH': (date(1998, 1, 1), date(2009, 12, 31)),
+               '601001.SH': (date(2010, 1, 1), date(2026, 1, 1))},
+        notice={}, active={'601001.SH'},
+    )
+    row = code_migration._pair_record(
+        '600001.SH', '601001.SH', facts, source='test')
+    assert row['confidence'] == 'high'
+    assert row['org_name_exact'] is True
+    assert row['name_exact'] is False  # 当前简称不同，靠曾用名交集通过
+    assert row['name_in_history'] is True
+    assert row['dates_ordered'] is True
+    assert row['quote_non_overlap'] is True and row['quote_overlap_days'] == 0
+    assert '行情不重叠' in row['evidence']
+
+    # 旧北交所码只有 .NQ 登记：名称证据只能取曾用名交集，且缺日期/行情 → low
+    low_facts = code_migration._Facts(
+        em={
+            '830001.BJ': {},
+            '830001.NQ': {'name': '乙', 'former_names': '', 'org_name': '乙司',
+                          'listing_date': None},
+            '920001.BJ': {'name': '丙', 'former_names': '乙', 'org_name': '丙司',
+                          'listing_date': None},
+        },
+        db={}, quote={}, notice={}, active=set(),
+    )
+    low = code_migration._pair_record(
+        '830001.BJ', '920001.BJ', low_facts, source='test',
+        extra_names={'乙'})
+    assert low['confidence'] == 'low'
+    assert low['name_in_history'] is True and low['name_exact'] is False
+    assert '旧代码无本地行情' in low['evidence']
+
+    overlap_facts = code_migration._Facts(
+        em={
+            '600001.SH': {'name': '同甲', 'former_names': '', 'org_name': '',
+                          'listing_date': None},
+            '601001.SH': {'name': '同甲', 'former_names': '', 'org_name': '',
+                          'listing_date': None},
+        },
+        db={},
+        quote={'600001.SH': (date(2010, 1, 1), date(2015, 12, 31)),
+               '601001.SH': (date(2013, 1, 1), date(2020, 12, 31))},
+        notice={}, active=set(),
+    )
+    overlap = code_migration._pair_record(
+        '600001.SH', '601001.SH', overlap_facts, source='test')
+    assert overlap['quote_non_overlap'] is False
+    assert overlap['quote_overlap_days'] == (
+        date(2015, 12, 31) - date(2013, 1, 1)).days + 1
+    assert '行情重叠' in overlap['evidence']
+
+
+def test_scan_org_groups_reports_multiple_and_undecidable():
+    multi = _sources(
+        em=[{'secucode': code, 'name': f'股{index}', 'former_names': '',
+             'org_name': '同一法人', 'listing_date': None}
+            for index, code in enumerate(('600010.SH', '600011.SH', '600012.SH'))],
+        stock_basic=[{'ts_code': '600010.SH', 'name': '股0',
+                      'list_date': date(2020, 1, 1), 'delist_date': None,
+                      'status': 'L'}],
+    )
+    facts = code_migration._facts(multi)
+    records, unresolved, used = code_migration._scan_org_groups(
+        multi, facts, code_migration._local_universe(multi))
+    assert records == [] and used == set()
+    assert [row['reason'] for row in unresolved] == ['multiple_codes_same_org']
+
+    two = _sources(em=[
+        {'secucode': '600010.SH', 'name': '甲', 'former_names': '',
+         'org_name': '同一法人', 'listing_date': date(2020, 1, 1)},
+        {'secucode': '600011.SH', 'name': '乙', 'former_names': '',
+         'org_name': '同一法人', 'listing_date': date(2020, 1, 1)},
+    ])
+    records, unresolved, _ = code_migration._scan_org_groups(
+        two, code_migration._facts(two), {'600010.SH'})
+    assert records == []
+    assert [row['reason'] for row in unresolved] == ['direction_undecidable']
+
+
+def test_scan_old_bse_skips_used_and_non_old_prefix():
+    facts = code_migration._Facts(
+        em={'920003.BJ': {'name': '丁丁', 'former_names': '',
+                          'org_name': '丁司', 'listing_date': None}},
+        db={}, quote={}, active=set(),
+        notice={
+            '830001.BJ': {'names': {'甲甲'}, 'last': None},
+            '920002.BJ': {'names': {'乙乙'}, 'last': None},
+            '832222.BJ': {'names': {'丙丙'}, 'last': None},
+        },
+    )
+    records, unresolved = code_migration._scan_old_bse(facts, {'830001.BJ'})
+    assert records == []
+    assert [row['old_ts_code'] for row in unresolved] == ['832222.BJ']
+    assert unresolved[0]['reason'] == 'no_name_match'
+
+
+def test_load_sources_reads_all_local_sides(tmp_path):
+    _write_full_store(
+        tmp_path,
+        stock_basic=[
+            {'ts_code': '600001.SH', 'name': None, 'list_date': date(1998, 1, 1),
+             'delist_date': date(2009, 12, 31), 'status': None},
+            {'ts_code': '601001.SH', 'name': '新甲', 'list_date': date(2010, 1, 1),
+             'delist_date': None, 'status': 'L'},
+        ],
+        daily_index=[
+            {'ts_code': '600001.SH', 'data_type': 'stock',
+             'start': date(1998, 1, 1), 'end': date(2009, 12, 31)},
+            {'ts_code': '000001.SH', 'data_type': 'index',
+             'start': date(1998, 1, 1), 'end': date(2026, 1, 1)},
+        ],
+        names={'600001.SH': '旧甲'},
+        em=[{'secucode': '600001.SH', 'name': '旧甲', 'former_names': '',
+             'org_name': '甲司', 'listing_date': date(1998, 1, 1)}],
+        notices=[{'sec_code': '830001', 'sec_name': '乙乙',
+                  'publish_date': date(2025, 1, 1)}],
+    )
+    sources = code_migration.load_sources(tmp_path)
+    assert sources.stock_basic.height == 2
+    assert sources.stock_basic['name'][0] == ''
+    assert sources.stock_basic['status'][0] == ''
+    assert sources.stock_basic['list_date'].dtype == pl.Date
+    assert sources.daily_index.height == 1  # 指数行被过滤
+    assert sources.names == {'600001.SH': '旧甲'}
+    assert sources.em.height == 1 and sources.notices.height == 1
+
+
+def test_load_sources_optional_files_absent(tmp_path):
+    _write_full_store(
+        tmp_path,
+        stock_basic=[{'ts_code': '600000.SH', 'name': '浦发',
+                      'list_date': date(1999, 11, 10), 'delist_date': None,
+                      'status': 'L'}],
+        daily_index=[{'ts_code': '600000.SH', 'data_type': 'stock',
+                      'start': date(1999, 11, 10), 'end': date(2026, 1, 1)}],
+    )
+    sources = code_migration.load_sources(tmp_path)
+    assert sources.names == {}
+    assert sources.em.height == 0 and sources.notices.height == 0
+    assert sources.em.columns == list(code_migration._EM_SCHEMA)
+
+
+def test_build_and_write_refresh_manifest_and_verify(tmp_path):
+    root = tmp_path / 'store'
+    _write_full_store(root, **_pair_store_sources())
+
+    summary = code_migration.build_and_write(root)
+    assert summary['mappings'] == 1 and summary['unresolved'] == 0
+    assert summary['integrity']['ok'] is True
+    assert mapping_path(root).is_file()
+    assert code_migration.unresolved_path(root).is_file()
+    manifest = json.loads(
+        code_migration.manifest_path(root).read_text(encoding='utf-8'))
+    assert manifest['mappings'] == 1
+
+    # 幂等重建：同一对 + 同证据，不改变 verified_at
+    stamp = pl.read_parquet(mapping_path(root))['verified_at'].to_list()
+    code_migration.build_and_write(root)
+    assert pl.read_parquet(mapping_path(root))['verified_at'].to_list() == stamp
+
+    # manifest 损坏时按空字典重算，不影响映射表
+    code_migration.manifest_path(root).write_text('{bad json', encoding='utf-8')
+    refreshed = code_migration.refresh_manifest(root)
+    assert refreshed['mappings'] == 1 and refreshed['integrity']['ok'] is True
+
+    result = code_migration.verify(root, sample=5)
+    assert result['mappings'] == 1 and result['sample_size'] == 1
+    assert result['sampled'][0]['old_ts_code'] == '600001.SH'
+    out = (root.parents[1] / 'docs' / 'evidence' / 'code_migration_verify'
+           / 'code_migration_verify.json')
+    assert out.is_file()
+
+
+def test_refresh_manifest_without_mapping_or_manifest(tmp_path):
+    root = tmp_path / 'store'
+    (root / 'meta').mkdir(parents=True)
+    summary = code_migration.refresh_manifest(root)
+    assert summary['mappings'] == 0
+    assert summary['integrity']['ok'] is True
+    assert code_migration.manifest_path(root).is_file()
+
+
+def test_main_cli_build_refresh_and_verify(tmp_path, monkeypatch):
+    root = tmp_path / 'store'
+    _write_full_store(root, **_pair_store_sources())
+
+    monkeypatch.setattr(
+        sys, 'argv', ['code_migration', '--store-root', str(root), 'build'])
+    assert code_migration.main() == 0
+    monkeypatch.setattr(
+        sys, 'argv',
+        ['code_migration', '--store-root', str(root), 'refresh-manifest'])
+    assert code_migration.main() == 0
+    monkeypatch.setattr(
+        sys, 'argv',
+        ['code_migration', '--store-root', str(root), 'verify', '--sample', '5'])
+    assert code_migration.main() == 0
+
+
+def test_entity_index_treats_incomplete_window_as_unresolved(tmp_path):
+    _write_store(
+        tmp_path, [('600001.SH', '601001.SH')],
+        {'600001.SH': (None, None),
+         '601001.SH': (date(2010, 1, 1), date(2026, 1, 1))})
+    index = load_entity_index(tmp_path)
+    assert '600001.SH' not in index.superseded
+    assert any('覆盖窗口不完整' in note for note in index.notes)
+
+
+def test_entity_index_keeps_old_when_new_window_not_covering(tmp_path):
+    _write_store(
+        tmp_path, [('600001.SH', '601001.SH')],
+        {'600001.SH': (date(2010, 1, 1), date(2020, 1, 1)),
+         '601001.SH': (date(2011, 1, 1), date(2026, 1, 1))})
+    index = load_entity_index(tmp_path)
+    assert '600001.SH' not in index.superseded
+    assert any('未包住旧码' in note for note in index.notes)
+
+
+def test_entity_index_old_without_span_is_alias_only(tmp_path):
+    _write_store(
+        tmp_path, [('600005.SH', '601005.SH')],
+        {'601005.SH': (date(2010, 1, 1), date(2026, 1, 1))})
+    index = load_entity_index(tmp_path)
+    assert index.entity_key('600005.SH') == '601005.SH'
+    assert '600005.SH' not in index.superseded
+    assert index.notes == ()
+
+
+def test_entity_index_rejects_insufficient_overlap(tmp_path):
+    old_quotes = [(date(2010, 1, 4 + offset), 10.0) for offset in range(10)]
+    _write_store(
+        tmp_path, [('600001.SH', '601001.SH')],
+        {'600001.SH': (date(2010, 1, 1), date(2019, 1, 1)),
+         '601001.SH': (date(2010, 1, 1), date(2026, 1, 1))},
+        {'600001.SH': old_quotes,
+         '601001.SH': [(date(2010, 1, 4), 10.0), (date(2010, 1, 5), 10.0)]})
+    index = load_entity_index(tmp_path)
+    assert '600001.SH' not in index.superseded
+    assert any('重叠不足' in note for note in index.notes)
+
+
+def test_entity_index_rejects_missing_quote_file(tmp_path):
+    _write_store(
+        tmp_path, [('600001.SH', '601001.SH')],
+        {'600001.SH': (date(2010, 1, 1), date(2019, 1, 1)),
+         '601001.SH': (date(2010, 1, 1), date(2026, 1, 1))},
+        {'601001.SH': [(date(2010, 1, 4), 10.0)]})
+    index = load_entity_index(tmp_path)
+    assert '600001.SH' not in index.superseded
+    assert any('缺少新旧行情文件' in note for note in index.notes)
+
+
+def test_entity_index_degrades_when_build_raises(tmp_path, monkeypatch):
+    warnings: list[str] = []
+
+    class _FakeLogger:
+        @staticmethod
+        def warning(message: str) -> None:
+            warnings.append(message)
+
+    monkeypatch.setattr(code_migration, 'logger', _FakeLogger)
+
+    def _boom(_root: Path) -> EntityIndex:
+        raise RuntimeError('索引损坏')
+
+    monkeypatch.setattr(code_migration, '_build_entity_index', _boom)
+    index = load_entity_index(tmp_path)
+    assert index == EntityIndex(canonical={}, superseded=frozenset())
+    assert any('降级为不收敛' in message for message in warnings)
+
+
+def test_entity_index_refresh_bypasses_cache(tmp_path):
+    _write_store(
+        tmp_path, [('600001.SH', '601001.SH')],
+        {'600001.SH': (date(2010, 1, 1), date(2019, 1, 1)),
+         '601001.SH': (date(2010, 1, 1), date(2026, 1, 1))},
+        {'600001.SH': [(date(2010, 1, 4), 10.0)],
+         '601001.SH': [(date(2010, 1, 4), 10.0)]})
+    first = load_entity_index(tmp_path)
+    second = load_entity_index(tmp_path, refresh=True)
+    assert first is not second
+    assert first == second

@@ -397,7 +397,7 @@ scopes = [
     "src/data/quality/quarantine.py",
     "src/data/quality/stale_status.py",
 ]
-floor = 18
+floor = 95
 
 [tool.coverage-gates.blocks.core_usecases]
 label = "core 与 usecases"
