@@ -26,7 +26,7 @@ jobs:
         run: |
           ruff check tools/maintenance_entry.py tools/daily_update.py \
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
-            tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py \
+            tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py tools/token_cost_report.py \
             tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 35 条 BLE001（E722 存量 0）已逐行

@@ -74,6 +74,21 @@
       ]
     },
     {
+      "path": "tools/todo_scan.py",
+      "category": "记账与账本",
+      "purpose": "跨文档待办增量扫描：扫描 docs 关键词与代码 TODO，与 docs/待办台账.md 比对，只报新增/状态变化/已消失。",
+      "usage": [
+        "python tools/todo_scan.py --help",
+        "python tools/todo_scan.py --write-baseline",
+        "python tools/todo_scan.py",
+        "python tools/todo_scan.py --json"
+      ],
+      "callers": [
+        "tools/daily_update.py 第 29 步",
+        "人工周度复核"
+      ]
+    },
+    {
       "path": "tools/repair_quote_anomalies.py",
       "category": "数据修复与补数",
       "purpose": "按契约巡检并就地修复可判定的行情瑕疵，幂等、默认 dry-run。",
@@ -97,6 +112,19 @@
       ],
       "callers": [
         "每周复盘"
+      ]
+    },
+    {
+      "path": "tools/token_cost_report.py",
+      "category": "报告与展示",
+      "purpose": "token 流水复核（只读，标准库）：按类型单均、超支与四类归因、近两轮走势、异常值，并支持每 5 单 / 每周提醒入口。",
+      "usage": [
+        "python tools/token_cost_report.py --help",
+        "python tools/token_cost_report.py --json",
+        "python tools/token_cost_report.py --reminder"
+      ],
+      "callers": [
+        "token 消耗每 5 单 / 每周复核定时任务"
       ]
     },
     {
