@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（215 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（216 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 22 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **正式入口**：以下 23 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（22 个）
+## 二、正式入口（23 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -35,7 +35,8 @@
 | 19 | `tools/l3_orchestrator.py` | L3 单信号检验 | L3 P0–P7 编排与命中即停：只负责阶段顺序、退出码与影子/正式模式校验，不实现各阶段计算。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
 | 20 | `tools/l3_diagnostics_chain.py` | L3 单信号检验 | L3 诊断链（S6）：复用十项诊断与四项硬否决，输出否决/放行、契约 evidence 片段与 S7 落账计划。 | `tools/l3_orchestrator.py` P4；`docs/L3_单信号检验_执行流程.md` |
 | 21 | `tools/l3_ledger.py` | L3 单信号检验 | L3 试验生命周期记账（S7）：注册/执行/统计/诊断/落状态逐步留痕，复用判定状态机与 S6 落账计划，幂等且可重入续账。 | `tools/l3_orchestrator.py` P6–P7；`tools/l3_diagnostics_chain.py` 输出 |
-| 22 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
+| 22 | `tools/l3_pipeline.py` | L3 单信号检验 | L3 端到端编排（S8）：P0–P7 单命令串起 S1–S7，影子/正式模式隔离写入，重跑字节稳定且账目幂等，批量部分失败可汇总。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
+| 23 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
 
 常用命令：
 
@@ -87,6 +88,9 @@ python tools/l3_ledger.py --help
 python tools/l3_ledger.py register --input register.json
 python tools/l3_ledger.py settle --input settle.json
 python tools/l3_ledger.py status --trial <lineage_id>
+python tools/l3_pipeline.py --help
+python tools/l3_pipeline.py --spec <case.json> --data-end <YYYY-MM-DD> --mode shadow
+python tools/l3_pipeline.py --bundle <batch.json> --dry-run
 python tools/backup_consistency_check.py --help
 python tools/backup_consistency_check.py --json
 ```

@@ -293,6 +293,20 @@
       ]
     },
     {
+      "path": "tools/l3_pipeline.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 端到端编排（S8）：P0–P7 单命令串起 S1–S7，影子/正式模式隔离写入，重跑幂等，批量部分失败可汇总。",
+      "usage": [
+        "python tools/l3_pipeline.py --help",
+        "python tools/l3_pipeline.py --spec <case.json> --data-end <YYYY-MM-DD> --mode shadow",
+        "python tools/l3_pipeline.py --bundle <batch.json> --dry-run"
+      ],
+      "callers": [
+        "docs/L3_单信号检验_执行流程.md",
+        "人工执行 L3 判决"
+      ]
+    },
+    {
       "path": "tools/backup_consistency_check.py",
       "category": "体检与校验",
       "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",

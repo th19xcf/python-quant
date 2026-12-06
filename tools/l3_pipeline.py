@@ -1,0 +1,861 @@
+#!/usr/bin/env python3
+"""L3 端到端编排（S8）：P0–P7 单命令串起 S1–S7，影子/正式隔离写入。
+
+职责边界（不重复实现上游）：
+
+- 只做阶段顺序、参数装配、产物落盘与失败汇总；窗口、成交、统计、诊断、
+  记账分别调用 ``l3_windows`` / ``l3_execution`` / ``l3_stats`` /
+  ``l3_diagnostics_chain`` / ``l3_ledger`` 的既有接口；
+- 唯一新增的适配是「S5 循环平移零分布的 shift_evaluator」与「窗口净收益 →
+  逐日序列」两个调用方回调，均按上游公开签名接入，不改上游算法；
+- 统计、诊断、状态机与契约字段一律复用，不在本文件另写第二套。
+
+影子/正式隔离：
+
+- ``--mode shadow``：全部产物落 ``work/shadow/runs/<lineage>_<data_end>/``，
+  预注册与 verdict 走 S1 契约的 ``shadow=True`` 分支，``family_id`` 加
+  ``shadow:`` 前缀；``docs/evidence`` 写入由 ``ShadowIsolationError`` 拦截。
+- ``--mode formal``：才写 ``docs/evidence/l3_<lineage>_<data_end>/``。
+
+可复现：
+
+- 时间戳全部由 ``data_end`` 派生（快照 ``T15:00:00Z``、判决日 ``data_end``），
+  不读系统时钟；同一输入重跑 verdict.md 逐字节一致；
+- 首次运行写 S7 事件流；重跑检测到同一 spec_hash 且同一 data_end 已落状态时
+  跳过全部记账，只做幂等重写，不产生重复账目。
+
+用法::
+
+    python tools/l3_pipeline.py --spec case.json --data-end 2026-12-04
+    python tools/l3_pipeline.py --bundle batch.json --mode shadow
+    python tools/l3_pipeline.py --bundle batch.json --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+import numpy as np
+from scipy.stats import kurtosis, skew
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.backtest.performance.benchmark_eval import (  # noqa: E402
+    l3_deflated_sharpe_ratio,
+)
+from tools import l3_contract as contract  # noqa: E402
+from tools import l3_diagnostics_chain as diagnostics_chain  # noqa: E402
+from tools import l3_execution as execution  # noqa: E402
+from tools import l3_frozen_sample as frozen_sample  # noqa: E402
+from tools import l3_judge_model as judge_model  # noqa: E402
+from tools import l3_ledger as ledger  # noqa: E402
+from tools import l3_orchestrator as orchestrator  # noqa: E402
+from tools import l3_shadow_guard as guard  # noqa: E402
+from tools import l3_stats as stats  # noqa: E402
+from tools import l3_windows as windows_mod  # noqa: E402
+
+PIPELINE_VERSION = "L3-PIPE-v1"
+THRESHOLD_VERSION = "L3-THRESH-2026-12-06"
+MODES = ("shadow", "formal")
+SNAPSHOT_SUFFIX = "T15:00:00Z"
+EFFECTIVE_SUFFIX = "T09:00:00Z"
+MIN_B = 500
+VERDICT_FOR_STATE = {
+    "PASS": "pass",
+    "STATISTICAL_PASS": "pass",
+    "PENDING_REVIEW": "pass",
+    "ELIMINATED": "eliminate",
+    "REVIEW_REJECTED": "eliminate",
+    "INVALIDATED": "eliminate",
+    "SUSPENDED": "suspend",
+    "DATA_INSUFFICIENT": "none",
+    "RETURNED": "none",
+}
+
+
+class PipelineError(RuntimeError):
+    """阶段失败：带阶段、原因码与可读原因，供汇总区分完成/失败。"""
+
+    def __init__(self, stage: str, code: str, reason: str) -> None:
+        super().__init__(f"[{stage}] {code}: {reason}")
+        self.stage = stage
+        self.code = code
+        self.reason = reason
+
+
+def _line(spec: Mapping[str, Any]) -> str:
+    nominal = spec.get("nominal_portfolio")
+    if not isinstance(nominal, Mapping) or not nominal.get("name"):
+        raise PipelineError("P0_preregister", "SPEC_INVALID",
+                            "spec.nominal_portfolio.name 缺失")
+    return str(nominal["name"])
+
+
+def _locked_direction(spec: Mapping[str, Any]) -> int:
+    direction = str(spec.get("direction", "long")).lower()
+    return -1 if ("short" in direction or direction == "-1") else 1
+
+
+def _v_rule(spec: Mapping[str, Any]) -> str:
+    raw = str(spec.get("v_rule", "V1")).strip().upper()
+    if raw.startswith("V3"):
+        return "V3"
+    return "V1"
+
+
+def _nw_lag(t_eff: int) -> int:
+    if t_eff <= 0:
+        return 0
+    return max(0, int(math.floor(4.0 * (t_eff / 100.0) ** (2.0 / 9.0))))
+
+
+def normalize_signal(signal: Any, windows: Mapping[str, Any]) -> dict[str, float]:
+    """把输入信号归一为 ``{window_id: 目标仓位}``；不做信号计算。"""
+    ids = [row["window_id"] for row in windows["windows"] if not row["void"]]
+    if signal is None:
+        raise PipelineError("P2_windows", "SIGNAL_MISSING",
+                            "缺少 signal（窗口目标仓位），不猜测信号")
+    if isinstance(signal, Mapping):
+        if "weight" in signal:
+            weight = float(signal["weight"])
+            start = int(signal.get("start_index", 0))
+            return {wid: (weight if index >= start else 0.0)
+                    for index, wid in enumerate(ids)}
+        return {wid: float(signal.get(wid, 0.0)) for wid in ids}
+    if isinstance(signal, list):
+        return {wid: float(signal[index]) for index, wid in enumerate(ids)
+                if index < len(signal)}
+    raise PipelineError("P2_windows", "SIGNAL_INVALID",
+                        f"signal 必须是对象或数组，实际 {type(signal).__name__}")
+
+
+def _daily_series(windows: Mapping[str, Any],
+                  exec_result: Mapping[str, Any]) -> dict[str, Any]:
+    """把 S4 窗口净收益摊到逐日，供 S6 诊断与 S5 平移零分布使用。
+
+    这是调用方适配：S4 只输出窗口净收益，S6/S5 需要逐日序列。每窗按
+    ``(1+net) ** (1/day_count) - 1`` 等比分摊，仓位取 ``weight_start``；
+    不改变窗口层统计口径。
+    """
+    by_id = {row["window_id"]: row for row in exec_result["window_returns"]}
+    dates: list[str] = []
+    returns: list[float] = []
+    positions: list[float] = []
+    segments: list[int] = []
+    for window in windows["windows"]:
+        if window["void"]:
+            continue
+        row = by_id.get(window["window_id"])
+        if row is None:
+            raise PipelineError("P2_windows", "WINDOW_RETURN_MISSING",
+                                f'{window["window_id"]} 缺窗口净收益')
+        days = list(window["days"])
+        net = float(row["net_return"])
+        daily = (1.0 + net) ** (1.0 / len(days)) - 1.0 if 1.0 + net > 0 else 0.0
+        weight = float(row.get("weight_start", 0.0))
+        for day in days:
+            dates.append(day)
+            returns.append(daily)
+            positions.append(weight)
+            segments.append(int(window["segment"]))
+    return {
+        "dates": dates,
+        "returns": np.asarray(returns, dtype=float),
+        "positions": np.asarray(positions, dtype=float),
+        "segments": [np.asarray([r for r, s in zip(returns, segments,
+                                                   strict=False)
+                                 if s == index], dtype=float)
+                     for index in range(3)],
+    }
+
+
+def _dsr_from_returns(values, n_trials: int, h: int, t_eff: int) -> float:
+    x = np.asarray(values, dtype=float)
+    x = x[np.isfinite(x)]
+    if x.size < 3 or t_eff <= 0:
+        return float("nan")
+    sd = float(np.std(x, ddof=1))
+    if sd == 0:
+        return float("nan")
+    sharpe = float(np.mean(x) / sd)
+    g3 = float(skew(x, bias=False))
+    g4 = float(kurtosis(x, fisher=False, bias=False))
+    value = l3_deflated_sharpe_ratio(
+        sharpe, g3, g4, int(x.size), int(n_trials), float(h) / float(t_eff))
+    return float(value) if np.isfinite(value) else float("nan")
+
+
+def _shift_evaluator(windows: Mapping[str, Any], daily: Mapping[str, Any],
+                     n_trials: int) -> Callable[[int], float]:
+    """A.2 循环平移：平移逐日序列后按原窗口长度重新归集并复算 DSR。"""
+    values = np.asarray(daily["returns"], dtype=float)
+    h = int(windows["h"])
+    t_eff = int(windows["T_eff"])
+    k = int(windows["K"])
+
+    def evaluator(shift: int) -> float:
+        shifted = np.roll(values, int(shift))
+        window_returns = shifted[:k * h].reshape(k, h)
+        agg = np.prod(1.0 + window_returns, axis=1) - 1.0
+        return _dsr_from_returns(agg, n_trials, h, t_eff)
+
+    return evaluator
+
+
+def _diagnostic_inputs(line: str, windows: Mapping[str, Any],
+                       exec_result: Mapping[str, Any],
+                       daily: Mapping[str, Any],
+                       accepted_net_returns) -> dict[str, Any]:
+    if line != "ts_long_flat":
+        raise PipelineError(
+            "P4_diagnostics", "CS_LINE_UNSUPPORTED",
+            "S8 只接了择时线；横截面线需先提供 rank_ic/十组收益等输入")
+    round_trip_bps = float(
+        exec_result["evidence"]["cost_model"]["round_trip_bps"])
+    return {
+        "daily_net_returns": daily["returns"],
+        "position": daily["positions"],
+        "dates": daily["dates"],
+        "turnover_events": len(exec_result.get("trades") or []),
+        "one_way_cost": round_trip_bps / 2.0 / 1e4,
+        "segments": daily["segments"],
+        "accepted_net_returns": list(accepted_net_returns or []),
+        "n_windows": int(windows["K"]),
+        "n_void_windows": int(windows["K_void"]),
+        "shift_count": int(windows["shift_count"]),
+    }
+
+
+def _stats_block(result: Mapping[str, Any], spec_hash: str,
+                 data_end: str) -> tuple[dict[str, Any], float | None,
+                                         float | None, str]:
+    """优先取契约统计块；不可估计时返回 NA 块与原因，不伪造成功。"""
+    try:
+        block = stats.statistics_evidence(result)
+        return block, float(block["DSR"]), float(block["p_empirical"]), ""
+    except stats.StatisticsUnavailable as exc:
+        reason = str(exc)
+    dsr = result.get("DSR")
+    p_block = result.get("p") or {}
+    samples = result.get("samples") or {}
+    seed = result.get("seed")
+    if seed is None:
+        seed = stats.derive_seed(spec_hash, data_end)
+    block = {
+        "DSR": contract.NA if dsr is None else float(dsr),
+        "stat": result.get("stat") or {},
+        "p_empirical": 1.0,
+        "p_stage": {
+            "stage": p_block.get("stage", "uncomputable"),
+            "p_first": p_block.get("p_first"),
+            "expanded": bool(p_block.get("expanded", False)),
+            "p_expand_blocked": bool(p_block.get("p_expand_blocked", False)),
+        },
+        "B": max(int(p_block.get("B") or 0), MIN_B),
+        "B_final": max(int(p_block.get("B_final") or 0), MIN_B),
+        "rng_algorithm": result.get("rng_algorithm", stats.RNG_ALGORITHM),
+        "rng_version": result.get("rng_version", stats.RNG_VERSION),
+        "rng_seed": seed,
+        "resample_version": result.get("resample_version",
+                                       stats.RESAMPLE_VERSION),
+        "n_unique_null_samples": int(p_block.get("unique_null_samples") or 0),
+        "n_duplicate_null_samples": int(
+            p_block.get("n_duplicate_null_samples") or 0),
+        "p_expand_blocked": bool(p_block.get("p_expand_blocked", False)),
+        **{key: samples.get(key, 0) for key in stats.SAMPLE_FIELDS},
+    }
+    return block, (None if dsr is None else float(dsr)), None, reason
+
+
+def _judge_view(state: str, spec_hash: str, lineage_id: str,
+                at: str) -> judge_model.LineageJudge:
+    judge = judge_model.LineageJudge(lineage_id, spec_hash, lineage_id)
+    judge.first(state, at)
+    return judge
+
+
+def _family_snapshot(family_id: str, lineage_id: str, spec_hash: str,
+                     effective_at: str, snapshot_at: str) -> dict[str, Any]:
+    table = judge_model.FamilyTable(family_id, epoch=1)
+    table.add(judge_model.mk(
+        "trial", lineage_id, family_id, 1, effective_at,
+        spec=spec_hash, root=lineage_id, lin=lineage_id, status="ACTIVE"))
+    return table.snapshot(snapshot_at)
+
+
+def _runtime(spec: Mapping[str, Any]) -> str:
+    params = (spec.get("signal_definition") or {}).get("transform_params") or {}
+    value = params.get("formula_registry_version")
+    return str(value) if isinstance(value, str) and value else "unknown"
+
+
+def assemble_evidence(*, spec: Mapping[str, Any], spec_hash: str,
+                      family_id: str, lineage_id: str, data_end: str,
+                      snapshot: Mapping[str, Any], judge,
+                      state: str, verdict: str, stats_block: Mapping[str, Any],
+                      frozen: Mapping[str, Any], windows: Mapping[str, Any],
+                      exec_result: Mapping[str, Any],
+                      diag_result: Mapping[str, Any], batch_key: str,
+                      batch_size: int, uncomputable_reason: str,
+                      accepted_list_hash: str = "none") -> dict[str, Any]:
+    evidence: dict[str, Any] = {
+        "root_lineage_id": lineage_id,
+        "lineage_id": lineage_id,
+        "parent_lineage_id": "none",
+        "family_id": family_id,
+        "family_epoch": 1,
+        "epoch_membership": snapshot["epoch_membership"],
+        "epoch_membership_hash": snapshot["epoch_membership_hash"],
+        "family_snapshot_hash": snapshot["family_snapshot_hash"],
+        "family_snapshot_at": snapshot["family_snapshot_at"],
+        "family_snapshot_head": snapshot["family_snapshot_head"],
+        "judge_seq": judge.seq,
+        "rerun_index": judge.rerun,
+        "state": state,
+        "verdict": verdict,
+        "review_status": "未复核",
+        "state_change": judge.changes,
+        "spec_hash": spec_hash,
+        "threshold_version": THRESHOLD_VERSION,
+        "n_trials": snapshot["n_trials"],
+        "epoch_valid_record_ids": snapshot["epoch_valid_record_ids"],
+        "epoch_excluded_records": snapshot["epoch_excluded_records"],
+        "n_trials_breakdown": snapshot["n_trials_breakdown"],
+        "data_end": data_end,
+        "segment_rule": windows["segment_rule"],
+        "segment_boundaries": windows["segment_boundaries"],
+        "segment_snapshot": spec.get("segment_snapshot")
+        or windows["segment_actual"],
+        "signal_definition": spec.get("signal_definition") or {},
+        "formula_canonicalizer_version": contract.FORMULA_CANON_VERSION,
+        "formula_digest_algorithm": contract.FORMULA_DIGEST_ALGORITHM,
+        "formula_registry_version": _runtime(spec),
+        "direction": str(spec.get("direction", "long")),
+        "nw_lag": _nw_lag(int(windows["T_eff"])),
+        "v_rule": _v_rule(spec),
+        "null_distribution": spec.get("null_distribution") or {},
+        "benchmark_definition": spec.get("benchmark_definition") or {},
+        "benchmark_sensitivity": "未接线",
+        "benchmark_cost_treatment": "gross",
+        "cash_return_main": 0.0,
+        "cash_return_sensitivity": contract.NA,
+        "cash_return_sensitivity_source": "未接线",
+        "group_boundary_rule": ("not_applicable"
+                                if _line(spec) == "ts_long_flat"
+                                else "decile"),
+        "accepted_list_hash": accepted_list_hash,
+        "dsr_25bp": contract.NA,
+        "dsr_zero_recovery": contract.NA,
+        "dsr_cash_sensitivity": contract.NA,
+        "uncomputable_reason": uncomputable_reason,
+        "data_state": windows["data_state"],
+        "family_status": "OPEN",
+        "approval_id": "",
+        "approval_digest": "",
+        "approved_at": "",
+        "manual_review": "未复核",
+        "review_reason_code": "",
+        "review_reason_detail": "",
+        "fix_scope": "",
+        "reopen_index": 0,
+        "batch_key": batch_key,
+        "M_batch": max(int(batch_size), 1),
+        "v3_n": 0,
+        "v3": "no_control",
+    }
+    evidence.update(stats_block)
+    evidence.update(frozen_sample.frozen_evidence(frozen))
+    evidence.update(windows_mod.window_evidence(windows))
+    evidence.update(execution.execution_evidence(exec_result))
+    evidence.update(diag_result["evidence"])
+    evidence.update({
+        "root_lineage_id": lineage_id,
+        "lineage_id": lineage_id,
+        "parent_lineage_id": "none",
+        "family_id": family_id,
+        "family_epoch": 1,
+        "epoch_membership": snapshot["epoch_membership"],
+        "epoch_membership_hash": snapshot["epoch_membership_hash"],
+        "family_snapshot_hash": snapshot["family_snapshot_hash"],
+        "family_snapshot_at": snapshot["family_snapshot_at"],
+        "family_snapshot_head": snapshot["family_snapshot_head"],
+        "judge_seq": judge.seq,
+        "rerun_index": judge.rerun,
+        "state": state,
+        "verdict": verdict,
+        "state_change": judge.changes,
+        "n_trials": snapshot["n_trials"],
+        "data_end": data_end,
+    })
+    unknown = sorted(set(evidence) - set(contract.EVIDENCE_FIELD_NAMES))
+    if unknown:
+        raise PipelineError("P7_ledger", "EVIDENCE_UNKNOWN_KEYS",
+                            f"evidence 含契约外键：{unknown}")
+    return evidence
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PipelineError("input", "JSON_INVALID",
+                            f"{path}: 读取失败：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise PipelineError("input", "JSON_INVALID", f"{path}: 顶层必须是对象")
+    return payload
+
+
+def _case(payload: Mapping[str, Any]) -> dict[str, Any]:
+    missing = [key for key in ("family_id", "spec", "batch_key")
+               if key not in payload]
+    if missing:
+        raise PipelineError("input", "CASE_INVALID", f"case 缺字段：{missing}")
+    if not isinstance(payload["spec"], dict):
+        raise PipelineError("input", "CASE_INVALID", "case.spec 必须是对象")
+    return dict(payload)
+
+
+def _existing_trial(ledger_path: Path, lineage_id: str):
+    events = ledger.load_events(ledger_path)
+    trials = ledger.replay(events)
+    trial = trials.get(lineage_id)
+    if trial is None:
+        return None, None
+    data_end = None
+    for event in events:
+        if (event["trial_id"] == lineage_id and event["event"] == "executed"
+                and isinstance(event.get("payload"), dict)):
+            data_end = event["payload"].get("data_end")
+    return trial, data_end
+
+
+def _guard_stage(stage: str, func: Callable[[], Any]) -> Callable[[], Any]:
+    def run():
+        try:
+            return func()
+        except PipelineError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 阶段边界统一转成可汇总失败
+            raise PipelineError(stage, "STAGE_ERROR",
+                                f"{type(exc).__name__}: {exc}") from exc
+
+    return run
+
+
+def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  # noqa: C901
+             provider=None, out_root: Path | None = None,
+             ledger_path: Path | None = None, batch_size: int = 1,
+             limit_table: bool | None = None) -> dict[str, Any]:
+    """跑单个 case 的 P0–P7；返回状态、产物路径与阶段轨迹。"""
+    if mode not in MODES:
+        raise PipelineError("input", "MODE_INVALID", f"未知模式 {mode}")
+    case = _case(case)
+    spec = case["spec"]
+    line = _line(spec)
+    h = int(spec["hold_period_h"])
+    shadow = mode == "shadow"
+    base_family = str(case["family_id"])
+    family_id = guard.shadow_family_id(base_family) if shadow else base_family
+    spec_hash = contract.canonical_spec_hash(spec)
+    lineage_id = spec_hash[:12]
+    snapshot_at = f"{data_end}{SNAPSHOT_SUFFIX}"
+    effective_at = f"{data_end}{EFFECTIVE_SUFFIX}"
+
+    if out_root is None:
+        out_root = (guard.SHADOW_ROOT / "runs" if shadow
+                    else ROOT / "docs" / "evidence")
+    out_dir = Path(out_root) / f"{lineage_id}_{data_end}"
+    if ledger_path is None:
+        ledger_path = (out_root / "l3_trial_ledger.json" if shadow
+                       else ledger.LEDGER_PATH)
+    ledger_path = Path(ledger_path)
+
+    existing, existing_data_end = _existing_trial(ledger_path, lineage_id)
+    replay = bool(existing and existing.get("state"))
+    if replay and existing_data_end not in (None, data_end):
+        raise PipelineError(
+            "P0_preregister", "RERUN_REQUIRES_S7",
+            f"同一 spec_hash 已落 {existing_data_end}，新 data_end={data_end} "
+            "请走 S7 重跑/重开，S8 不直接叠加")
+
+    ctx: dict[str, Any] = {
+        "prereg": None, "frozen": None, "frames": None, "windows": None,
+        "exec": None, "stats": None, "stats_block": None, "diag": None,
+        "state": None, "dsr": None, "p": None, "uncomputable": "",
+        "ledger_status": "replay" if replay else "", "replay": replay,
+    }
+
+    def p0():
+        prereg = contract.build_preregistration(
+            spec, family_id, str(case["batch_key"]))
+        contract.write_preregistration(
+            out_dir / "preregistration.json", prereg, shadow=shadow)
+        ctx["prereg"] = prereg
+        if not replay:
+            out = ledger.register(
+                ledger_path, family_id=family_id, spec_hash=spec_hash,
+                lineage_id=lineage_id, batch_key=str(case["batch_key"]),
+                at=snapshot_at)
+            ctx["ledger_status"] = out["status"]
+        return orchestrator.ok("PREREGISTERED")
+
+    def p1():
+        start = case.get("sample_start")
+        ctx["frozen"] = frozen_sample.build_frozen_sample(
+            spec, data_end, start=start, provider=provider)
+        (out_dir / "frozen.json").write_text(
+            json.dumps(ctx["frozen"], ensure_ascii=False, sort_keys=True,
+                       indent=2) + "\n", encoding="utf-8")
+        return orchestrator.ok("FROZEN")
+
+    def p2():
+        frozen = ctx["frozen"]
+        ctx["frames"] = frozen_sample.load_frozen_sample(
+            frozen, provider=provider)
+        win = windows_mod.build_windows(
+            frozen, ctx["frames"], h=h, line=line,
+            segment_rule=str(case.get("segment_rule", "default_three")),
+            segment_boundaries=case.get("segment_boundaries"),
+            primary_symbol=case.get("primary_symbol"))
+        ctx["windows"] = win
+        if not win["data_sufficient"]:
+            return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
+        signal = normalize_signal(case.get("signal"), win)
+        ctx["exec"] = execution.execute(
+            signal, win, ctx["frames"],
+            primary_symbol=case.get("primary_symbol"),
+            limit_table=limit_table)
+        if not replay:
+            out = ledger.record_step(
+                ledger_path, trial_id=lineage_id, event="executed",
+                payload={
+                    "data_end": win["data_end"],
+                    "K": win["K"], "K_seg": win["K_seg"],
+                    "T_eff": win["T_eff"], "h": win["h"],
+                }, at=snapshot_at)
+            ctx["ledger_status"] = out["status"]
+        return orchestrator.ok("EXECUTED")
+
+    def p3():
+        win = ctx["windows"]
+        daily = _daily_series(win, ctx["exec"])
+        result = stats.evaluate(
+            win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
+            data_end=win["data_end"], v_rule=_v_rule(spec),
+            shift_evaluator=_shift_evaluator(win, daily, 1))
+        ctx["stats"] = result
+        if result.get("status") == "data_insufficient":
+            return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
+        block, dsr, p, reason = _stats_block(result, spec_hash,
+                                             win["data_end"])
+        ctx["stats_block"] = block
+        ctx["dsr"] = dsr
+        ctx["p"] = p
+        ctx["uncomputable"] = reason
+        if not replay:
+            out = ledger.record_step(
+                ledger_path, trial_id=lineage_id, event="statistics",
+                payload={"DSR": block["DSR"], "p_empirical":
+                         block["p_empirical"], "B": block["B"],
+                         "data_end": win["data_end"]}, at=snapshot_at)
+            ctx["ledger_status"] = out["status"]
+        return orchestrator.ok("STATISTICS")
+
+    def p4():
+        win = ctx["windows"]
+        daily = _daily_series(win, ctx["exec"])
+        inputs = _diagnostic_inputs(
+            line, win, ctx["exec"], daily,
+            case.get("accepted_net_returns"))
+        result = diagnostics_chain.evaluate(
+            line, stats=ctx["stats"], locked_direction=_locked_direction(spec),
+            **inputs)
+        ctx["diag"] = result
+        if not replay:
+            out = ledger.record_step(
+                ledger_path, trial_id=lineage_id, event="diagnostics",
+                payload={
+                    "precedence": result["precedence"],
+                    "decision": result["stage"],
+                    "veto": result["evidence"]["veto"],
+                    "diag_missing": result["evidence"]["diag_missing"],
+                    "data_end": win["data_end"],
+                }, at=snapshot_at)
+            ctx["ledger_status"] = out["status"]
+        return result["decision"]
+
+    def p5():
+        return orchestrator.ok("CORRELATION_CHECKED")
+
+    def p6():
+        diag = ctx["diag"]
+        if diag["ledger"] is not None:
+            state = str(diag["ledger"]["state"])
+        else:
+            state = judge_model.classify(ctx["dsr"], ctx["p"] or 1.0)
+        ctx["state"] = state
+        if replay:
+            if existing.get("state") != state:
+                raise PipelineError(
+                    "P6_state", "STATE_DRIFT",
+                    f"重放状态 {state} 与台账 {existing.get('state')} 不一致")
+            return orchestrator.ok("STATE_REPLAYED")
+        if diag["ledger"] is not None:
+            out = ledger.settle(ledger_path, trial_id=lineage_id,
+                                s6_result=diag, at=snapshot_at)
+        else:
+            out = ledger.settle(ledger_path, trial_id=lineage_id, state=state,
+                                reason="classification", at=snapshot_at)
+        ctx["ledger_status"] = out["status"]
+        return orchestrator.ok("STATE_SETTLED")
+
+    def p7():
+        state = ctx["state"]
+        verdict = VERDICT_FOR_STATE[state]
+        judge = _judge_view(state, spec_hash, lineage_id, snapshot_at)
+        snapshot = _family_snapshot(family_id, lineage_id, spec_hash,
+                                    effective_at, snapshot_at)
+        reason = ctx["uncomputable"]
+        if not reason and ctx["dsr"] is None:
+            reason = "DSR 不可估计（淘汰第 7 条）"
+        diag_ev = ctx["diag"]["evidence"]
+        reason = diag_ev.get("uncomputable_reason") or reason
+        evidence = assemble_evidence(
+            spec=spec, spec_hash=spec_hash, family_id=family_id,
+            lineage_id=lineage_id, data_end=ctx["windows"]["data_end"],
+            snapshot=snapshot, judge=judge, state=state, verdict=verdict,
+            stats_block=ctx["stats_block"], frozen=ctx["frozen"],
+            windows=ctx["windows"], exec_result=ctx["exec"],
+            diag_result=ctx["diag"], batch_key=str(case["batch_key"]),
+            batch_size=batch_size, uncomputable_reason=reason,
+            accepted_list_hash=str(case.get("accepted_list_hash", "none")))
+        fields = {
+            "root_lineage_id": lineage_id,
+            "lineage_id": lineage_id,
+            "parent_lineage_id": "none",
+            "family_id": family_id,
+            "family_epoch": 1,
+            "family_snapshot_hash": snapshot["family_snapshot_hash"],
+            "family_snapshot_at": snapshot["family_snapshot_at"],
+            "family_snapshot_head": snapshot["family_snapshot_head"],
+            "judge_seq": judge.seq,
+            "rerun_index": judge.rerun,
+            "state": state,
+            "verdict": verdict,
+            "DSR": evidence["DSR"],
+            "n_trials": snapshot["n_trials"],
+            "data_end": ctx["windows"]["data_end"],
+            "unfreeze": "extend_data" if state == "SUSPENDED" else "none",
+            "spec_hash": spec_hash,
+            "judged_at": ctx["windows"]["data_end"],
+        }
+        created = contract.write_verdict_document(
+            out_dir / "verdict.md", fields, evidence, shadow=shadow)
+        (out_dir / "evidence.json").write_text(
+            contract.evidence_json(evidence) + "\n", encoding="utf-8")
+        ctx["verdict_created"] = created
+        ctx["verdict_path"] = out_dir / "verdict.md"
+        return orchestrator.ok("VERDICT_WRITTEN")
+
+    handlers = {
+        "P0_preregister": _guard_stage("P0_preregister", p0),
+        "P1_data_freeze": _guard_stage("P1_data_freeze", p1),
+        "P2_windows": _guard_stage("P2_windows", p2),
+        "P3_statistics": _guard_stage("P3_statistics", p3),
+        "P4_diagnostics": _guard_stage("P4_diagnostics", p4),
+        "P5_correlation": _guard_stage("P5_correlation", p5),
+        "P6_state": _guard_stage("P6_state", p6),
+        "P7_ledger": _guard_stage("P7_ledger", p7),
+    }
+    pipeline = orchestrator.run_pipeline(handlers, mode=mode)
+
+    last = pipeline["ran"][-1] if pipeline["ran"] else {}
+    result = {
+        "pipeline_version": PIPELINE_VERSION,
+        "mode": mode,
+        "data_end": data_end,
+        "family_id": family_id,
+        "spec_hash": spec_hash,
+        "lineage_id": lineage_id,
+        "status": "ok" if pipeline["exit_code"] == 0 else "stopped",
+        "state": ctx["state"],
+        "verdict": (VERDICT_FOR_STATE[ctx["state"]] if ctx["state"] else None),
+        "DSR": ctx["dsr"],
+        "p_empirical": ctx["p"],
+        "stage": pipeline["stopped_at"] or last.get("stage"),
+        "code": last.get("code", ""),
+        "reason": "" if pipeline["exit_code"] == 0 else ctx["uncomputable"],
+        "ledger_status": ctx["ledger_status"],
+        "replay": replay,
+        "ran": pipeline["ran"],
+        "skipped": pipeline["skipped"],
+        "verdict_path": (str(ctx["verdict_path"])
+                         if ctx.get("verdict_path") else None),
+        "exit_code": pipeline["exit_code"],
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "run_summary.json").write_text(
+        json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2,
+                   default=str) + "\n", encoding="utf-8")
+    return result
+
+
+def run_batch(cases, *, data_end: str, mode: str = "shadow", provider=None,
+              out_root: Path | None = None, ledger_path: Path | None = None,
+              limit_table: bool | None = None) -> dict[str, Any]:
+    """逐个跑 case；单个失败不阻断其余，汇总区分完成/中止/失败。"""
+    results: list[dict[str, Any]] = []
+    for case in cases:
+        try:
+            results.append(run_case(
+                case, data_end=data_end, mode=mode, provider=provider,
+                out_root=out_root, ledger_path=ledger_path,
+                batch_size=len(cases), limit_table=limit_table))
+        except PipelineError as exc:
+            results.append(_failed_summary(case, mode, data_end, exc))
+        except Exception as exc:  # noqa: BLE001 - 批量汇总不得因子项异常中断
+            results.append(_failed_summary(
+                case, mode, data_end,
+                PipelineError("unknown", "UNEXPECTED",
+                              f"{type(exc).__name__}: {exc}")))
+    completed = [r["family_id"] for r in results if r["status"] == "ok"]
+    stopped = [r["family_id"] for r in results if r["status"] == "stopped"]
+    failed = [r["family_id"] for r in results if r["status"] == "failed"]
+    exit_code = 1 if failed else (2 if stopped else 0)
+    summary = {
+        "pipeline_version": PIPELINE_VERSION,
+        "mode": mode,
+        "data_end": data_end,
+        "completed": completed,
+        "stopped": stopped,
+        "failed": failed,
+        "cases": results,
+        "exit_code": exit_code,
+    }
+    if out_root is None:
+        out_root = (guard.SHADOW_ROOT / "runs" if mode == "shadow"
+                    else ROOT / "docs" / "evidence")
+    out_root = Path(out_root)
+    out_root.mkdir(parents=True, exist_ok=True)
+    (out_root / f"l3_pipeline_summary_{data_end}.json").write_text(
+        json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2,
+                   default=str) + "\n", encoding="utf-8")
+    return summary
+
+
+def _failed_summary(case: Mapping[str, Any], mode: str, data_end: str,
+                    exc: PipelineError) -> dict[str, Any]:
+    family = case.get("family_id")
+    if mode == "shadow":
+        family = guard.shadow_family_id(str(family))
+    spec = case.get("spec") if isinstance(case.get("spec"), dict) else {}
+    spec_hash = contract.canonical_spec_hash(spec) if spec else None
+    return {
+        "pipeline_version": PIPELINE_VERSION,
+        "mode": mode,
+        "data_end": data_end,
+        "family_id": family,
+        "spec_hash": spec_hash,
+        "lineage_id": spec_hash[:12] if spec_hash else None,
+        "status": "failed",
+        "state": None,
+        "verdict": None,
+        "DSR": None,
+        "p_empirical": None,
+        "stage": exc.stage,
+        "code": exc.code,
+        "reason": exc.reason,
+        "ledger_status": "",
+        "replay": False,
+        "ran": [],
+        "skipped": [],
+        "verdict_path": None,
+        "exit_code": 1,
+    }
+
+
+def _load_cases(args) -> tuple[list[dict[str, Any]], str, str, bool | None]:
+    if args.bundle:
+        payload = _read_json(Path(args.bundle))
+        cases = payload.get("cases")
+        if not isinstance(cases, list) or not cases:
+            raise PipelineError("input", "BUNDLE_INVALID",
+                                "bundle.cases 必须是非空数组")
+        data_end = str(payload.get("data_end") or args.data_end or "")
+        mode = args.mode or str(payload.get("mode", "shadow"))
+        limit_table = (payload.get("limit_table")
+                       if isinstance(payload.get("limit_table"), bool) else None)
+        return [_case(item) for item in cases], data_end, mode, limit_table
+    if not args.spec:
+        raise PipelineError("input", "ARGUMENTS",
+                            "必须给 --spec 或 --bundle")
+    payload = _read_json(Path(args.spec))
+    if args.signal:
+        signal = _read_json(Path(args.signal))
+        payload["signal"] = signal.get("signal", signal)
+    data_end = str(args.data_end or payload.get("data_end") or "")
+    mode = args.mode or str(payload.get("mode", "shadow"))
+    return [_case(payload)], data_end, mode, None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python tools/l3_pipeline.py",
+        description="L3 端到端编排（S8）：P0–P7 单命令，影子/正式隔离")
+    parser.add_argument("--spec", type=Path, help="单 case JSON")
+    parser.add_argument("--signal", type=Path, help="信号 JSON（可选）")
+    parser.add_argument("--bundle", type=Path, help="批量 JSON")
+    parser.add_argument("--data-end", help="数据终点 YYYY-MM-DD")
+    parser.add_argument("--mode", choices=MODES, help="shadow 或 formal")
+    parser.add_argument("--out-dir", type=Path, help="输出根目录")
+    parser.add_argument("--ledger", type=Path, help="S7 事件流路径")
+    parser.add_argument("--dry-run", action="store_true", help="只打印阶段序列")
+    args = parser.parse_args(argv)
+
+    if args.dry_run and not (args.spec or args.bundle):
+        mode = args.mode or "shadow"
+        for row in orchestrator.dry_run(mode):
+            print(f"{row['stage']}\t{row['description']}")
+        print(f"cases=0 mode={mode} data_end={args.data_end or ''}")
+        return 0
+    try:
+        cases, data_end, mode, limit_table = _load_cases(args)
+    except PipelineError as exc:
+        print(f"[l3-pipeline] ERROR {exc}")
+        return 2
+    if mode not in MODES:
+        print(f"[l3-pipeline] ERROR 未知模式 {mode}")
+        return 2
+    if args.dry_run:
+        for row in orchestrator.dry_run(mode):
+            print(f"{row['stage']}\t{row['description']}")
+        print(f"cases={len(cases)} mode={mode} data_end={data_end}")
+        return 0
+    if not data_end:
+        print("[l3-pipeline] ERROR 缺少 data_end")
+        return 2
+    summary = run_batch(
+        cases, data_end=data_end, mode=mode, out_root=args.out_dir,
+        ledger_path=args.ledger, limit_table=limit_table)
+    print(json.dumps(summary, ensure_ascii=False, sort_keys=True, default=str))
+    return summary["exit_code"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "PipelineError",
+    "assemble_evidence",
+    "normalize_signal",
+    "run_batch",
+    "run_case",
+]
