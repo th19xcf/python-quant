@@ -32,7 +32,11 @@
    耗时 / 提交短哈希），同一提交重复收口不重复写；调用数取不到写 ``unknown``
    并告警，预算取不到（如无派单行）时 ``budget_calls`` 写 ``unknown``（未计量）
    并在 note 标 ``budget=unmeasured``，都不阻断收口；
-8. 输出：正常十行以内。
+8. 输出：正常十行以内；``--oneline`` 只在成功后打印一行摘要（提交号 / 备份提交号 /
+   对账结果），``--no-push`` 跳过备份仓推送（推送被拦截时留痕用）。
+
+幂等：重复执行同一条命令时，若 ``--paths`` 已无改动且 HEAD 的提交信息与
+``--message`` 一致，直接打印「无改动」并返回 0，不产生空提交、不重复推送。
 
 安全边界：不改任何业务逻辑与数据。共享暂存区若已有本次范围外的已暂存条目，
 ``--apply`` 直接停止——回填 ``read-tree HEAD`` 会清掉它们的暂存状态。
@@ -42,7 +46,9 @@
     python tools/finalize_commit.py --paths tools/finalize_commit.py \
         --message "chore(tools): 收尾脚本"                    # dry-run
     python tools/finalize_commit.py --paths tools/finalize_commit.py \
-        --message "chore(tools): 收尾脚本" --apply
+        --message "chore(tools): 收尾脚本" --apply --oneline   # 成功只打一行摘要
+    python tools/finalize_commit.py --paths tools/finalize_commit.py \
+        --message "chore(tools): 收尾脚本" --apply --no-push   # 只提交与同步，不推送
 """
 
 from __future__ import annotations
@@ -140,6 +146,11 @@ def _git(
         detail = (proc.stderr or proc.stdout).strip()
         raise FinalizeError(f'git {" ".join(args)} 失败：{detail}')
     return proc
+
+
+def head_message() -> str:
+    """当前 HEAD 的提交信息（去首尾空白），用于重复执行的幂等判定。"""
+    return _git(['log', '-1', '--format=%B']).stdout.strip()
 
 
 def _nul_items(text: str) -> list[str]:
@@ -651,9 +662,12 @@ def _push_backup(backup_root: Path) -> str:
 
 
 def commit_backup(
-    backup_root: Path, paths: list[str], source_head: str
+    backup_root: Path, paths: list[str], source_head: str, *, push: bool = True
 ) -> tuple[str, str]:
-    """备份仓按路径限定提交并推送；只提交本次实际写入/删除的路径。"""
+    """备份仓按路径限定提交并（可选）推送；只提交本次实际写入/删除的路径。
+
+    ``push=False`` 时只提交不推送，用于推送被拦截时留痕，绝不 force push。
+    """
     paths = sorted(set(paths))
     if not paths:
         short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
@@ -678,6 +692,8 @@ def commit_backup(
             cwd=backup_root,
         )
     short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
+    if not push:
+        return short, '已提交未推送（--no-push）'
     return short, _push_backup(backup_root)
 
 
@@ -761,7 +777,9 @@ def record_task_model(title: str, selectors: list[str]) -> None:
         print(f'模型：{result["model"]}｜台账未找到 {title}，未写（不阻断）')
 
 
-def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
+def record_ledger(
+    head: str, args: argparse.Namespace, message: str, *, quiet: bool = False
+) -> bool:
     """收口自动记账：向任务账本追加一行；失败不回滚提交，但返回 ``False`` 让调用方报非零。"""
     try:
         rows = _read_rows(DEFAULT_LEDGER)
@@ -802,8 +820,9 @@ def record_ledger(head: str, args: argparse.Namespace, message: str) -> bool:
               file=sys.stderr)
         return False
     if state == 'duplicate':
-        print(f'账本：{head[:7]} 已有收口行，未重复写')
-    else:
+        if not quiet:
+            print(f'账本：{head[:7]} 已有收口行，未重复写')
+    elif not quiet:
         print(f'账本：已追加 {head[:7]}（title={title}，calls={"unknown" if calls is None else calls}）')
     return True
 
@@ -816,12 +835,19 @@ def finalize_apply(
     changes: list[Change],
     chosen: list[Change],
 ) -> int:
-    """``--apply`` 主链：提交 → 自证 → 备份逐文件同步 → 对账日志 → 记账。"""
+    """``--apply`` 主链：提交 → 自证 → 备份逐文件同步 → 推送 → 对账 → 记账。
+
+    ``--oneline`` 时只保留最后一行摘要（错误与冲突告警仍走 stderr）；
+    ``--no-push`` 时备份仓只提交不推送。
+    """
+    quiet = bool(getattr(args, 'oneline', False))
+    push = not bool(getattr(args, 'no_push', False))
+    emit = (lambda *a, **k: None) if quiet else print
     head = commit_paths(expected, message)
     actual = verify_commit(head, expected)
     short = _git(['rev-parse', '--short', 'HEAD']).stdout.strip()
-    print(f'提交 {short}｜{len(actual)} 个文件')
-    print(f'自证：diff-tree {len(actual)} 项 == 预期 {len(expected)} 项（一致）')
+    emit(f'提交 {short}｜{len(actual)} 个文件')
+    emit(f'自证：diff-tree {len(actual)} 项 == 预期 {len(expected)} 项（一致）')
     committed = {change.path for change in actual}
     sweep = [
         change
@@ -831,33 +857,42 @@ def finalize_apply(
     merged = sorted([*actual, *sweep], key=lambda change: change.path)
     decisions = sync_backup(backup_root, merged)
     line, conflicts = describe_decisions(decisions)
-    print(line)
+    emit(line)
     for item in conflicts[:10]:
         print(f'  跳过 {item.path}：{item.reason}', file=sys.stderr)
     if len(conflicts) > 10:
         print(f'  另 {len(conflicts) - 10} 项冲突跳过，详见同步日志', file=sys.stderr)
     if sweep:
         paths = _format_paths([change.path for change in sweep])
-        print(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
+        emit(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
     written = sorted(
         {item.path for item in decisions if item.action in {'copy', 'delete'}}
     )
-    backup_short, push_state = commit_backup(backup_root, written, head)
-    print(f'备份仓 {backup_short}｜{push_state}')
+    backup_short, push_state = commit_backup(backup_root, written, head, push=push)
+    emit(f'备份仓 {backup_short}｜{push_state}')
     consistency = run_consistency_check()
     log_path = write_sync_log(head, decisions, consistency)
     log_rel = log_path.relative_to(ROOT).as_posix()
     if isinstance(consistency, dict):
-        print(f'两仓对账：检查 {consistency.get("checked")} 个文件，'
-              f'缺失 {consistency.get("missing_count")} / '
-              f'落后 {consistency.get("behind_count")} / '
-              f'只在备份侧 {consistency.get("extra_count")}｜日志 {log_rel}')
+        emit(f'两仓对账：检查 {consistency.get("checked")} 个文件，'
+             f'缺失 {consistency.get("missing_count")} / '
+             f'落后 {consistency.get("behind_count")} / '
+             f'只在备份侧 {consistency.get("extra_count")}｜日志 {log_rel}')
     else:
         print(f'两仓对账：{consistency}｜日志 {log_rel}', file=sys.stderr)
-    print(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
-    if not record_ledger(head, args, message):
+    emit(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
+    if not record_ledger(head, args, message, quiet=quiet):
         print('收口未完整：提交与备份已完成，但记账失败（见上）', file=sys.stderr)
         return 3
+    if quiet:
+        if isinstance(consistency, dict):
+            check = (f'缺失{consistency.get("missing_count")}/'
+                     f'落后{consistency.get("behind_count")}/'
+                     f'多余{consistency.get("extra_count")}')
+        else:
+            check = '异常'
+        suffix = f'｜冲突跳过{len(conflicts)}' if conflicts else ''
+        print(f'收口 {short}｜备份 {backup_short}（{push_state}）｜对账 {check}{suffix}')
     return 0
 
 
@@ -868,6 +903,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument('--message', required=True, help='中文提交信息（不得有空行/BOM）')
     parser.add_argument('--apply', action='store_true', help='真正提交并同步备份（缺省只打印计划）')
+    parser.add_argument('--oneline', action='store_true',
+                        help='成功后只打印一行摘要（提交号 / 备份提交号 / 对账结果）')
+    parser.add_argument('--no-push', action='store_true',
+                        help='只提交并同步备份仓，不推送（推送被拦截时留痕用，绝不 force push）')
     parser.add_argument('--task-id', default='',
                         help='任务标识（会话 id / 任务名）；缺省取 QUANT_TASK_ID，再按当前会话继承派单行')
     parser.add_argument('--title', default='',
@@ -883,26 +922,28 @@ def main(argv: list[str] | None = None) -> int:
     try:
         selectors = normalize_selectors(args.paths)
         message = validate_message(args.message)
-        if args.apply:
-            model_title = resolve_ledger_title(args)
-            if model_title:
-                record_task_model(model_title, selectors)
         changes = list_changes()
         chosen = select_changes(changes, selectors)
         chosen_paths = {change.path for change in chosen}
-        backup_root = resolve_backup_root()
-
         expected = sorted(chosen_paths)
-        if not args.apply:
-            print_plan(changes, chosen_paths)
-            print(f'提交信息：通过校验（{len(message.split(chr(10)))} 行，无空行，无 BOM）')
-            print(f'备份仓：{backup_root}')
         if not expected:
+            if head_message() == message:
+                print(f'无改动：已在 HEAD（{message.splitlines()[0]}），跳过同步与推送（幂等）')
+                return 0
             raise FinalizeError(
                 '--paths 没有命中任何改动，未提交。'
                 '提示：先跑 git status --short 核对路径拼写；被 .gitignore 忽略的文件不会进入清单，'
                 '确认确实要提交时先 git add -f <path> 或调整忽略规则。'
             )
+        if args.apply:
+            model_title = resolve_ledger_title(args)
+            if model_title:
+                record_task_model(model_title, selectors)
+        backup_root = resolve_backup_root()
+        if not args.apply:
+            print_plan(changes, chosen_paths)
+            print(f'提交信息：通过校验（{len(message.split(chr(10)))} 行，无空行，无 BOM）')
+            print(f'备份仓：{backup_root}')
         _ensure_no_foreign_staged(set(expected))
         if not args.apply:
             print('[dry-run] 未写入任何内容；确认无误后加 --apply 执行')

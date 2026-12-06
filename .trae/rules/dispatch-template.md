@@ -25,7 +25,7 @@ python tools/dispatch_precheck.py --session-id <目标会话id> --goal "<本单�
 固定约束按 .trae/rules/token-efficiency.md 与 .trae/rules/dispatch-template.md A 段执行，本单不再复写：
 ① 只读白名单以「本单」列出的目录/文件为界，越界不读，在回报里列出需要追加的白名单；
 ② 开工前确认同一目标没有别的会话在跑（查 handoff / 台账 / 状态文件），不重复派；
-③ 提交串行；凡涉及 git 提交一律用 `tools/finalize_commit.py` 完成提交与备份同步（前提：备份仓干净），按 `.trae/rules/git-backup.md` 执行，不另写一套备份流程；回报须含主仓提交号、备份仓提交号、ahead/behind；
+③ 收尾照旧跑脚本：提交、备份同步、备份仓推送、一致性检查一律用 `python tools/finalize_commit.py --paths <显式路径> --message "<中文信息>" --apply --oneline`，不再逐条描述；只读核查单不跑收尾，推送被拦截用 `--no-push` 留痕，手工例外见 `.trae/rules/finalize-commit.md`；
 ④ 不贴 CSV、不贴大表正文、不贴完整参数表，明细落文件只给路径；
 ⑤ 回报 ≤5 行，末行固定为 `calls=<工具调用数> time=<耗时分钟>`；缺这两个字段即判本单不合格，需当场补报（R22）；
 ⑥ 60 次调用硬停：跑完手上命令即写 work/handoff.md 并回报，100 次绝对停止；
