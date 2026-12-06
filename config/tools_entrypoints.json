@@ -193,6 +193,88 @@
       "callers": [
         ".github/workflows/ci.yml Ruff blind-except gate 步骤"
       ]
+    },
+    {
+      "path": "tools/l3_frozen_sample.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 取数与样本冻结（S2）：把评测输入固化为可复现冻结描述，经统一取数入口按点时前复权取回序列。",
+      "usage": [
+        "python tools/l3_frozen_sample.py --help",
+        "python tools/l3_frozen_sample.py build --spec <spec.json> --data-end <YYYY-MM-DD> --out <frozen.json>",
+        "python tools/l3_frozen_sample.py verify --frozen <frozen.json>"
+      ],
+      "callers": [
+        "docs/L3_单信号检验_执行流程.md P1",
+        "tools/l3_windows.py 输入"
+      ]
+    },
+    {
+      "path": "tools/l3_windows.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 窗口与观测构造（S3）：只吃冻结样本，切不重叠持有窗口并归三段，输出窗口切片与样本键。",
+      "usage": [
+        "python tools/l3_windows.py --help",
+        "python tools/l3_windows.py build --frozen <frozen.json> --h <N> --out <windows.json>"
+      ],
+      "callers": [
+        "tools/l3_orchestrator.py P2",
+        "tools/l3_crosscheck.py 对拍输入"
+      ]
+    },
+    {
+      "path": "tools/l3_crosscheck.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 第二实现对拍（S9）：A/B 逐字段比较窗口、DSR、经验 p、诊断与判定状态，并断言 B 侧不 import A 侧函数。",
+      "usage": [
+        "python tools/l3_crosscheck.py --help",
+        "python tools/l3_crosscheck.py --self-check",
+        "python tools/l3_crosscheck.py --input <bundle.json> --json"
+      ],
+      "callers": [
+        "docs/L3_单信号检验_影子试运行方案.md 双实现对拍"
+      ]
+    },
+    {
+      "path": "tools/l3_verdict_writer.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 契约产物写入器：preregistration.json 与 verdict.md 的唯一落盘入口，校验 18 字段与首行一致并幂等写入。",
+      "usage": [
+        "python tools/l3_verdict_writer.py --help",
+        "python tools/l3_verdict_writer.py --check docs/evidence/<dir>/verdict.md",
+        "python tools/l3_verdict_writer.py --verdict-json run.json --out out/verdict.md"
+      ],
+      "callers": [
+        "tools/l3_orchestrator.py P7",
+        "人工预注册与判决落盘"
+      ]
+    },
+    {
+      "path": "tools/l3_orchestrator.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 P0–P7 编排与命中即停：只负责阶段顺序、退出码与影子/正式模式校验，不实现各阶段计算。",
+      "usage": [
+        "python tools/l3_orchestrator.py --help",
+        "python tools/l3_orchestrator.py --dry-run",
+        "python tools/l3_orchestrator.py --dry-run --mode formal"
+      ],
+      "callers": [
+        "docs/L3_单信号检验_执行流程.md",
+        "人工执行 L3 判决"
+      ]
+    },
+    {
+      "path": "tools/backup_consistency_check.py",
+      "category": "体检与校验",
+      "purpose": "两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。",
+      "usage": [
+        "python tools/backup_consistency_check.py --help",
+        "python tools/backup_consistency_check.py",
+        "python tools/backup_consistency_check.py --json"
+      ],
+      "callers": [
+        "tools/daily_update.py 维护档 backup_consistency 步骤",
+        "tools/maintenance_entry.py 维护档"
+      ]
     }
   ],
   "legacy_groups": [
@@ -269,7 +351,7 @@
     {
       "category": "体检、校验与审计",
       "replacement": "tools/dataset_health_check.py",
-      "count": 36,
+      "count": 43,
       "scripts": [
         "tools/a5_limit_reconcile.py",
         "tools/bench_local_store.py",
@@ -293,10 +375,17 @@
         "tools/l1_repro_check.py",
         "tools/l1_toy_manual_check.py",
         "tools/l2_benchmark_calibration.py",
+        "tools/l3_contract.py",
+        "tools/l3_diagnostics.py",
+        "tools/l3_execution.py",
         "tools/l3_judge_model.py",
         "tools/l3_lineage_check.py",
+        "tools/l3_second_impl.py",
         "tools/l3_shadow_guard.py",
         "tools/l3_single_signal_check.py",
+        "tools/l3_stats.py",
+        "tools/l3_thresholds_cs.py",
+        "tools/l3_thresholds_ts.py",
         "tools/limit_residual_check.py",
         "tools/lineage_writers.py",
         "tools/manifest_tool.py",

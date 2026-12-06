@@ -35,6 +35,7 @@ python tools/dispatch_precheck.py --session-id <目标会话id> --goal "<本单�
 ⑩ 涉及「多少个文件 / 数据集 / 条目」时必须先列举对象再报数，派单与回报同规；禁止用 grep 命中数、目录 tree 行数或经验估计代替清点。
 ⑪ 新立判定条件（如「备份独有即异常」）前先检索 `.trae/rules/`，已有规定就按规则执行并在回报里引用文件名与行号，不得自立一套。
 ⑫ 收口前必须自行向 `logs/token_log.csv` 追加本单流水行（`python tools/token_log_append.py ... --apply`），缺失即判本单不合格（R22 落盘）。
+⑬ 新建 `tools/` 下脚本必须在同一提交登记 `config/tools_entrypoints.json`（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），同提交补 CI ruff 清单、入口清单文档与 `tests/test_tools_entrypoints.py` 计数；未登记即判本单不合格。
 本单增量约束（至多三行，只写与上面不同的部分）：
 - 
 - 

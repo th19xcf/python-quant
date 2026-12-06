@@ -71,8 +71,8 @@ def test_registry_covers_all_tracked_scripts():
     missing, extra = _registry_diff(tracked, official, legacy)
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
-    assert len(official) == 14
-    assert len(legacy) == 187
+    assert len(official) == 20
+    assert len(legacy) == 194
 
 
 def test_untracked_script_does_not_fail_contract():
@@ -135,6 +135,7 @@ def test_entrypoint_help(entry: str):
 def test_ci_gates_official_entrypoints():
     text = CI.read_text(encoding='utf-8')
     assert 'Ruff (tools official entrypoints)' in text
+    assert 'Tools entrypoint registry coverage (new scripts must be registered)' in text
     assert 'Smoke --help (tools official entrypoints)' in text
     for path in _official_paths():
         assert path in text, f'CI 未对正式入口接 lint：{path}'

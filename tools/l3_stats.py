@@ -1,26 +1,71 @@
 #!/usr/bin/env python3
-"""L3 统计引擎的可复用实现：两阶段经验 p、V3 方差 bootstrap、横截面零分布。
+# [LEGACY] P2-1 登记：内部统计模块，无命令行入口，不单独对外提供入口。
+"""L3 统计引擎（S5）：两阶段经验 p、V3 bootstrap、横截面零分布与 S3/S4 汇总。
 
-口径来源：docs/回测验收阶梯_L3_单信号检验标准.md §2.2、§2.2.1、附录 A.1/A.2。
-本模块只做统计计算，不取数、不写产物；DSR 统一复用
+口径来源：docs/回测验收阶梯_L3_单信号检验标准.md §2.1、§2.2、§2.2.1、
+附录 A.1/A.2。本模块只做统计计算：输入是 S3 窗口结果与 S4 窗口净收益，
+不取数、不写产物；DSR 统一复用
 ``src/backtest/performance/benchmark_eval.l3_deflated_sharpe_ratio``（V1 口径），
-不在本文件重写第二套 DSR。
+四行表与 0.947587 门禁复用 ``l3_calibration_gate``，不在本文件重写第二套。
 
-固定随机源：``numpy.random.Philox``，种子由调用方传入并写入 evidence 的
-``rng_seed`` / ``rng_bit_generator``，同一输入与种子必须逐位可复现。
+固定随机源：``numpy.random.Philox``，种子按 §2.2.1 由
+``spec_hash|data_end|L3-RESAMPLE-v1`` 的 sha256 前 16 位派生，并写入 evidence
+的 ``rng_seed`` / ``rng_bit_generator``，同一输入与种子必须逐位可复现。
 """
 from __future__ import annotations
 
+import hashlib
 import time
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
 PHILOX_VERSION = "philox-mt-64-v1"
-#: 两阶段经验 p 的固定档位：先 500，再扩到 5000 组。
+#: §2.2.1 固定随机算法与版本，evidence 原样写入。
+RNG_ALGORITHM = "philox-4x32-10"
+RNG_VERSION = "v1"
+RESAMPLE_VERSION = "L3-RESAMPLE-v1"
+#: V3 方差 bootstrap 独立随机流的前缀（§2.2.1 第 5 款）。
+BOOT_SALT = "L3-VRULE-BOOT-v1"
+BOOT_VERSION = "L3-VRULE-BOOT-v1"
+#: A.1 V3 固定重抽样次数。
+N_BOOT = 1000
+#: 两阶段经验 p 的固定档位：先 500，再按 §2.2 扩到 5000 组。
 N_FIRST = 500
 N_FINAL = 5000
-#: 第一阶段 p 落在此区间才扩样；明显不显著不浪费算力。
-EXPAND_MAX_P = 0.10
+#: §2.2：仅当第一阶段 p 落在 [0.03, 0.07] 临界区间才扩样。
+EXPAND_MIN_P = 0.03
+EXPAND_MAX_P = 0.07
+#: 契约 evidence 中 `B` 的最小值；可用伪样本少于该值时不得伪造补足。
+MIN_NULL_SAMPLES = 500
+#: 年化交易日数，用于把窗口 Sharpe 换算成年化净 Sharpe。
+TRADING_DAYS = 252
+SUMMARY_FIELDS = (
+    "n_windows", "mean", "std", "sharpe", "annualized_net_sharpe",
+    "skew", "kurtosis", "win_rate",
+)
+SAMPLE_FIELDS = (
+    "K", "K_full", "K_void", "K_void_ratio", "K_seg", "K_void_seg",
+    "T_eff", "tail_days", "h", "shift_count",
+)
+STATISTICS_EVIDENCE_KEYS = (
+    "DSR", "stat", "p_empirical", "p_stage", "B", "B_final",
+    "rng_algorithm", "rng_version", "rng_seed", "resample_version",
+    "n_unique_null_samples", "n_duplicate_null_samples", "p_expand_blocked",
+    *SAMPLE_FIELDS,
+)
+
+
+class StatisticsError(ValueError):
+    """统计输入非法或 S3/S4 产物对不上。"""
+
+
+class StatisticsUnavailable(StatisticsError):
+    """统计不可估计或数据不足；调用方不得用默认值补齐。"""
+
+    def __init__(self, message: str, reasons: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.reasons = list(reasons)
 
 
 def philox(seed: int) -> np.random.Generator:
@@ -39,36 +84,46 @@ def _pvalue(actual, nulls):
 
 
 def two_stage_empirical_p(actual, sampler, *, seed, n_first=N_FIRST,
-                          n_final=N_FINAL):
+                          n_final=N_FINAL, expand_min_p=EXPAND_MIN_P,
+                          expand_max_p=EXPAND_MAX_P):
     """两阶段经验 p 值。
 
     ``sampler(rng, n) -> ndarray`` 生成 n 组零分布统计量。先在 ``n_first``
-    组上算 p；若 p 不超过 ``EXPAND_MAX_P`` 则扩到 ``n_final`` 组重算。
-    分母一律为「实际不同伪样本数 + 1」，重复样本只计一次。
+    组上算 p；按 §2.2，仅当 p 落在 ``[expand_min_p, expand_max_p]``（默认
+    0.03~0.07，含端点）的临界区间才扩到 ``n_final`` 组重算。分母一律为
+    「实际不同伪样本数 + 1」，重复样本只计一次。
+
+    可用伪样本少于请求档位时按实际数量判决，并置 ``p_expand_blocked``，
+    不得重复抽样凑数、也不得用预设档位虚报 ``B_final``。
     """
     if n_first <= 0 or n_final < n_first:
         raise ValueError("档位必须满足 0 < n_first <= n_final")
     rng = philox(seed)
-    first = sampler(rng, n_first)
+    first = np.asarray(sampler(rng, n_first), dtype=float)
     p1, unique1, dup1 = _pvalue(actual, first)
     if p1 is None:
         return {"p_empirical": None, "stage": "uncomputable",
-                "B": 0, "B_final": 0, "n_duplicate_null_samples": dup1,
-                "p_first": None, "expanded": False, "rng_seed": seed,
+                "B": int(first.size), "B_final": int(first.size),
+                "n_duplicate_null_samples": dup1,
+                "p_first": None, "expanded": False,
+                "p_expand_blocked": False, "rng_seed": seed,
                 "rng_bit_generator": PHILOX_VERSION}
-    expanded = p1 <= EXPAND_MAX_P
+    expanded = expand_min_p <= p1 <= expand_max_p
     if expanded:
-        total = sampler(rng, n_final)
+        total = np.asarray(sampler(rng, n_final), dtype=float)
         p, unique, dup = _pvalue(actual, total)
-        b_final = n_final
+        b_final = int(total.size)
+        blocked = b_final < n_final
     else:
         p, unique, dup = p1, unique1, dup1
-        b_final = n_first
+        b_final = int(first.size)
+        blocked = False
     return {"p_empirical": float(p), "p_first": float(p1),
             "stage": "expanded" if expanded else "first",
-            "B": int(n_first), "B_final": int(b_final),
+            "B": int(first.size), "B_final": int(b_final),
             "n_duplicate_null_samples": int(dup),
             "unique_null_samples": int(unique), "expanded": expanded,
+            "p_expand_blocked": bool(blocked),
             "rng_seed": seed, "rng_bit_generator": PHILOX_VERSION}
 
 

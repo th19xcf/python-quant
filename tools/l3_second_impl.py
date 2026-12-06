@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 登记：内部第二实现模块，无命令行入口，不单独对外提供入口。
 """L3 第二实现（S9）：独立复算窗口、DSR、经验 p、诊断与判定状态。
 
 A 侧实现分别是 ``tools/l3_windows.py``、``src/backtest/performance/

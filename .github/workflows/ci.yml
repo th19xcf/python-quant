@@ -29,7 +29,10 @@ jobs:
             tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py tools/token_cost_report.py \
             tools/token_log_append.py \
             tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
-            tools/ruff_blind_except_check.py
+            tools/ruff_blind_except_check.py \
+            tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
+            tools/l3_verdict_writer.py tools/l3_orchestrator.py \
+            tools/backup_consistency_check.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
@@ -47,6 +50,10 @@ jobs:
         # 数据集裸写处数只允许下降：超出 docs/裸写替换清单_2026-11-22.md 的
         # tools 侧基线即非零退出；研究/staging/原始证据走 config/raw_write_exemptions.json。
         run: python src/data/raw_write_scan.py --check
+      - name: Tools entrypoint registry coverage (new scripts must be registered)
+        # 新增 tools/*.py 若未在同一提交登记 config/tools_entrypoints.json 即失败：
+        # 测试以 git ls-files 的已跟踪脚本为准，与检出树一致；漏登记无法靠事后发现。
+        run: pytest tests/test_tools_entrypoints.py::test_registry_covers_all_tracked_scripts -q
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
       - name: Git hook ledger tests

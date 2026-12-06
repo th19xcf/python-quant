@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（200 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check` 与 `backup_lock`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（214 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 12 个 L3 工具、`backup_consistency_check`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 13 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
+- **正式入口**：以下 20 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（14 个）
+## 二、正式入口（20 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -28,6 +28,12 @@
 | 12 | `tools/mypy_ratchet.py` | CI 门禁与质量 | mypy 错误数棘轮：错误总数与逐文件数冻结在基线，新增文件必须零错误。 | `.github/workflows/ci.yml` Mypy ratchet 步骤 |
 | 13 | `tools/token_log_append.py` | 记账与账本 | token 流水追加（R22 强制落盘）：字段校验、同日期同主题同调用数去重、旧表自动补项目标识列，支持参数与 JSON 输入。 | 每个会话收口前；规则 token-efficiency.md R22 |
 | 14 | `tools/ruff_blind_except_check.py` | CI 门禁与质量 | 裸捕获/盲捕获棘轮：忽略行内 `noqa` 实测 E722/BLE001，再与冻结基线逐文件计数比对，新增豁免或计数增加即失败。 | `.github/workflows/ci.yml` Ruff blind-except gate 步骤 |
+| 15 | `tools/l3_frozen_sample.py` | L3 单信号检验 | L3 取数与样本冻结（S2）：把评测输入固化为可复现冻结描述，经统一取数入口按点时前复权取回序列。 | `docs/L3_单信号检验_执行流程.md` P1；`tools/l3_windows.py` 输入 |
+| 16 | `tools/l3_windows.py` | L3 单信号检验 | L3 窗口与观测构造（S3）：只吃冻结样本，切不重叠持有窗口并归三段，输出窗口切片与样本键。 | `tools/l3_orchestrator.py` P2；`tools/l3_crosscheck.py` 对拍输入 |
+| 17 | `tools/l3_crosscheck.py` | L3 单信号检验 | L3 第二实现对拍（S9）：A/B 逐字段比较窗口、DSR、经验 p、诊断与判定状态，并断言 B 侧不 import A 侧函数。 | `docs/L3_单信号检验_影子试运行方案.md` 双实现对拍 |
+| 18 | `tools/l3_verdict_writer.py` | L3 单信号检验 | L3 契约产物写入器：`preregistration.json` 与 `verdict.md` 的唯一落盘入口，校验 18 字段与首行一致并幂等写入。 | `tools/l3_orchestrator.py` P7；人工预注册与判决落盘 |
+| 19 | `tools/l3_orchestrator.py` | L3 单信号检验 | L3 P0–P7 编排与命中即停：只负责阶段顺序、退出码与影子/正式模式校验，不实现各阶段计算。 | `docs/L3_单信号检验_执行流程.md`；人工执行 L3 判决 |
+| 20 | `tools/backup_consistency_check.py` | 体检与校验 | 两仓一致性对账（只读）：主仓与备份仓逐文件 SHA256 比对，缺失或落后返回非零，只在备份侧登记不删除。 | `tools/daily_update.py` 维护档 `backup_consistency` 步骤；`tools/maintenance_entry.py` 维护档 |
 
 常用命令：
 
@@ -63,16 +69,28 @@ python tools/install_git_hooks.py
 python tools/ruff_blind_except_check.py --help
 python tools/ruff_blind_except_check.py --check
 python tools/ruff_blind_except_check.py --write-baseline
+python tools/l3_frozen_sample.py --help
+python tools/l3_frozen_sample.py build --spec <spec.json> --data-end <YYYY-MM-DD> --out <frozen.json>
+python tools/l3_windows.py --help
+python tools/l3_windows.py build --frozen <frozen.json> --h <N> --out <windows.json>
+python tools/l3_crosscheck.py --help
+python tools/l3_crosscheck.py --self-check
+python tools/l3_verdict_writer.py --help
+python tools/l3_verdict_writer.py --check docs/evidence/<dir>/verdict.md
+python tools/l3_orchestrator.py --help
+python tools/l3_orchestrator.py --dry-run
+python tools/backup_consistency_check.py --help
+python tools/backup_consistency_check.py --json
 ```
 
-## 三、legacy 清单（187 个）
+## 三、legacy 清单（194 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
 | 类别 | 数量 | 替代入口 |
 |---|---:|---|
 | 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
-| 体检、校验与审计 | 36 | `tools/dataset_health_check.py` |
+| 体检、校验与审计 | 43 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
@@ -98,7 +116,7 @@ refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift
 treasury_yield  update_calibrate_stock_dividend  update_events
 ```
 
-### 体检、校验与审计（36 个）
+### 体检、校验与审计（43 个）
 
 替代入口：`tools/dataset_health_check.py`
 
@@ -106,12 +124,16 @@ treasury_yield  update_calibrate_stock_dividend  update_events
 a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accuracy  check_authority_coverage  check_changelog
 check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
 d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
-l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_judge_model  l3_lineage_check
-l3_shadow_guard  l3_single_signal_check  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check  scan_price_jumps
-verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector  verify_stock_daily_consistency
+l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_contract  l3_diagnostics
+l3_execution  l3_judge_model  l3_lineage_check  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
+l3_thresholds_cs  l3_thresholds_ts  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check
+scan_price_jumps  verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector
+verify_stock_daily_consistency
 ```
 
 `l3_shadow_guard` 为内部辅助模块（无命令行入口），归属 L3 治理，被 `tools/l3_lineage_check.py` 导入调用。
+
+`l3_contract`、`l3_diagnostics`、`l3_execution`、`l3_second_impl`、`l3_stats`、`l3_thresholds_cs`、`l3_thresholds_ts` 为 L3 内部计算/执行模块（无命令行入口、只被导入），按既有惯例归入本组；对外可执行的 L3 工具已列入正式入口（15–19）。
 
 `limit_residual_check` 为内部辅助检测脚本（与 `limit-check` 同口径，供人工复跑，无独立正式入口），归属涨跌停残差与缺除权日检测，见 `docs/待办台账.md` TD-A-10。
 
@@ -176,10 +198,11 @@ app_main  generate_config_docs  rebuild_index_constituents
 
 ## 四、质量门禁（CI）
 
-`.github/workflows/ci.yml` 新增两步：
+`.github/workflows/ci.yml` 现有三步：
 
-1. `Ruff (tools official entrypoints)`：对 13 个正式入口跑 `ruff check`；
-2. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 200 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+1. `Ruff (tools official entrypoints)`：对 20 个正式入口跑 `ruff check`；
+2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 214 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 
@@ -190,7 +213,9 @@ ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health
   tools/task_ledger.py tools/todo_ledger.py tools/todo_scan.py tools/repair_quote_anomalies.py \
   tools/dispatch_cost_report.py tools/token_cost_report.py tools/token_log_append.py \
   tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
-  tools/ruff_blind_except_check.py
+  tools/ruff_blind_except_check.py \
+  tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
+  tools/l3_verdict_writer.py tools/l3_orchestrator.py tools/backup_consistency_check.py
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```
@@ -202,6 +227,7 @@ python -m compileall -q tools scripts
 3. **降级**：正式入口若被取代，移入 `legacy_groups` 并写明替代入口，脚本头部同步加 `[LEGACY]`；禁止直接删除。
 4. **引用检查**：迁移或停用前全仓检索脚本名，覆盖 `tools/`、`src/`、`tests/`、`config/`、`.trae/`、`docs/` 与 `daily_update.py`；被日更或构建期引用的必须同一提交改完引用并跑对应 dry-run。
 5. **验收**：`pytest tests/test_tools_entrypoints.py -q` 与 CI 的 `Ruff (tools official entrypoints)` 同时通过，才算迁移完成。
+6. **新建即登记**：在 `tools/` 下新增脚本时，必须在同一提交完成登记（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），并同提交更新本文、CI 的 ruff 清单与 `tests/test_tools_entrypoints.py` 计数；未登记时 CI 的注册表覆盖步骤必然失败。
 
 ## 六、复查
 
