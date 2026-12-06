@@ -193,14 +193,16 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-11-29 起陆续接入周/月频步骤，2026-11-30 新增 data_snapshot
     # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
     # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
-    # 与 factor_cover（因子覆盖清单对齐，非致命），当前共 51 步。
-    assert len(keys) == 51
+    # 与 factor_cover（因子覆盖清单对齐，非致命）；2026-12-06 新增 todo_scan
+    # （跨文档待办增量扫描，非致命），当前共 52 步。
+    assert len(keys) == 52
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-4:] == ['backup', 'gate', 'dataset_health', 'ledger_gate']
+    assert keys[-5:] == ['backup', 'gate', 'dataset_health', 'ledger_gate', 'todo_scan']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['todo_scan']
     assert keys.index('build') < keys.index('fund_quote') < keys.index('factor')
     assert keys.index('factor') < keys.index('factor_cover') < keys.index('dividend_monthly')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['factor_cover']
@@ -245,6 +247,22 @@ def test_step_ledger_gate_passes_when_aligned(monkeypatch):
     ok, detail = du._step_ledger_gate(types.SimpleNamespace(root=Path('.')))
     assert ok is True
     assert '无缺口' in detail
+
+
+def test_step_todo_scan_reports_increment_without_failing(monkeypatch):
+    """待办扫描步：命中疑似 A 时返回 False，但属非致命步；增量数字进 detail。"""
+    payload = {'counts': {'new': 2, 'new_suspected_a': 1,
+                          'status_changed': 1, 'disappeared': 0}}
+
+    class _Proc:
+        returncode = 1
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._step_todo_scan(types.SimpleNamespace(root=Path('.')))
+    assert ok is False
+    assert '新增 2' in detail and '疑似A 1' in detail
 
 
 def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):

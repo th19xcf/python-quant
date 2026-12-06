@@ -73,6 +73,8 @@
                        在本步报错，日志写清缺几笔、是哪些提交；非致命，只告警、
                        不改日更退出码——账本明细 logs/task_ledger.csv 不入库，
                        缺记不应阻断数据入库）
+    29. 跨文档待办扫描  tools/todo_scan.py --json（与 docs/待办台账.md 比对，
+                       只报新增/状态变化/已消失；非致命，命中疑似 A 只告警）
 
 口径与边界::
 
@@ -461,6 +463,8 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
     # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
+    # 跨文档待办扫描：只读 docs/ 与代码 TODO，与 docs/待办台账.md 比对，只报增量。
+    ('todo_scan', '跨文档待办扫描（只报增量，非致命）', False),
 )
 
 
@@ -3170,6 +3174,34 @@ def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
     return False, detail
 
 
+def _step_todo_scan(plan: _Plan) -> tuple[bool, str]:
+    """跨文档待办增量扫描（非致命）：只报新增/状态变化/已消失。
+
+    扫描器自身在 ``logs/todo_scan_state.json`` 维护快照，同一增量只报一次。
+    命中疑似 A 类时返回 False 走非致命告警通道，不改日更退出码；扫描失败同理。
+    """
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'todo_scan.py'), '--json'],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    if proc.returncode not in (0, 1):
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'待办扫描未跑通（rc={proc.returncode}）：{tail[-1][:200] if tail else "无输出"}'
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'待办扫描输出不可解析：{tail[-1][:200] if tail else "无输出"}'
+    counts = payload.get('counts') or {}
+    detail = (f'新增 {counts.get("new", 0)}（疑似A {counts.get("new_suspected_a", 0)}）'
+              f' / 状态变化 {counts.get("status_changed", 0)}'
+              f' / 已消失 {counts.get("disappeared", 0)}')
+    if counts.get('new_suspected_a'):
+        logger.warning('[daily] 待办扫描：{}', detail)
+        return False, detail
+    return True, detail
+
+
 def _noncritical_warning_lines(state: dict[str, Any]) -> list[str]:
     """把本轮非致命步骤失败渲染成体检 warning 行（只告警，不改退出码）。"""
     lines: list[str] = []
@@ -3694,6 +3726,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'gate': lambda: _step_gate(plan),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
+        'todo_scan': lambda: _step_todo_scan(plan),
     }
     return [(key, name, critical, runners[key])
             for key, name, critical in STEP_PLAN]

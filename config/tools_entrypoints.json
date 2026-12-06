@@ -117,7 +117,7 @@
     {
       "path": "tools/token_cost_report.py",
       "category": "报告与展示",
-      "purpose": "token 流水复核（只读，标准库）：按类型单均、超支与四类归因、近两轮走势、异常值，并支持每 5 单 / 每周提醒入口。",
+      "purpose": "token 流水复核（只读，标准库）：按类型单均、超支与四类归因、度量缺失率、近两轮走势、异常值，并支持每 5 单 / 每周提醒入口。",
       "usage": [
         "python tools/token_cost_report.py --help",
         "python tools/token_cost_report.py --json",
