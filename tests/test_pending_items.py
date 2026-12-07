@@ -28,6 +28,7 @@ _DIV_SCHEMA = {
     'ex_date': pl.Date,
     'cash_div': pl.Float64,
     'share_div': pl.Float64,
+    'progress': pl.Utf8,
 }
 
 
@@ -40,15 +41,16 @@ def _limit_rows(basis: str = 'g_share_unresolved',
     ]
 
 
-def _dividend_rows(missing: int = 2) -> list[dict]:
+def _dividend_rows(missing: int = 2, progress: str | None = None) -> list[dict]:
     rows = [
         {'ts_code': f'00000{i}.SZ', 'report_date': '2020-06-30',
-         'ex_date': None, 'cash_div': 1.0, 'share_div': 0.0}
+         'ex_date': None, 'cash_div': 1.0, 'share_div': 0.0,
+         'progress': progress}
         for i in range(missing)
     ]
     rows.append({'ts_code': '600000.SH', 'report_date': '2020-06-30',
                  'ex_date': date(2020, 7, 1), 'cash_div': 1.0,
-                 'share_div': 0.0})
+                 'share_div': 0.0, 'progress': '实施分配'})
     return rows
 
 
@@ -82,6 +84,15 @@ def test_pending_state_quiet_when_unchanged(tmp_path: Path) -> None:
     assert second.counts['td_a12_unresolved_rows'] == 9
     assert second.counts['td_a12_600691_can_buy'] is True
     assert second.counts['dividend_missing_ex_date_rows'] == 2
+
+
+def test_pending_state_excludes_marked_non_events(tmp_path: Path) -> None:
+    rows = _dividend_rows(missing=3)
+    rows[0]['progress'] = '已被替代'
+    rows[1]['progress'] = '取消分配（终态）'
+    root = _make_root(tmp_path, dividend_rows=rows)
+    result = _run(root, tmp_path / 'state.json')
+    assert result.counts['dividend_missing_ex_date_rows'] == 1
 
 
 def test_pending_state_alerts_on_count_change(tmp_path: Path) -> None:

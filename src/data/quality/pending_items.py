@@ -6,7 +6,8 @@
   ``limit_basis='g_share_unresolved'``；
 * ``td_a12_600691_can_buy``：600691.SH 的 *ST 档待决状态；
 * ``a11_factor_without_action_rows``：TD-A-14 的 A11 未匹配公司行为行数；
-* ``dividend_missing_ex_date_rows``：TD-A-13 的缺 ``ex_date`` 行数。
+* ``dividend_missing_ex_date_rows``：TD-A-13 的缺 ``ex_date`` 行数
+  （已标记 ``NON_EVENT_PROGRESS`` 的被替代/终态行不计入）。
 
 只统计计数，不重扫业务全表、不改任何数据。「报警一次」由
 :func:`run_pending_state_check` 实现：状态快照保存上次计数，与本次不同
@@ -40,6 +41,8 @@ TD_A12_ROWS: tuple[tuple[date, str], ...] = (
 TD_A12_600691 = (date(2015, 7, 9), '600691.SH')
 #: 缺 ex_date 统计的起始报告期（与 TD-A-13 既有口径一致）
 DIVIDEND_MISSING_START = date(2010, 1, 4)
+#: TD-A-13 已核实为非事件的 progress 标记：无除权日需求，不计入缺口
+NON_EVENT_PROGRESS = ('已被替代', '取消分配（终态）', '股东大会否决（终态）')
 #: 状态快照默认位置（不入库，由日更体检维护）
 DEFAULT_STATE_PATH = Path('logs') / 'pending_items_state.json'
 
@@ -161,7 +164,7 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
     dividend_path = base / 'factors' / 'stock_dividend.parquet'
     if dividend_path.is_file():
         dividend = pl.read_parquet(dividend_path, columns=[
-            'ts_code', 'report_date', 'ex_date', 'cash_div', 'share_div'])
+            'ts_code', 'report_date', 'ex_date', 'cash_div', 'share_div', 'progress'])
         report_date = (pl.col('report_date').cast(pl.Utf8)
                        .str.strptime(pl.Date, '%Y-%m-%d', strict=False))
         counts['dividend_missing_ex_date_rows'] = dividend.filter(
@@ -170,6 +173,8 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
                | (pl.col('share_div').fill_null(0) > 0))
             & (report_date >= DIVIDEND_MISSING_START)
             & (report_date <= asof)
+            & (pl.col('progress').is_null()
+               | ~pl.col('progress').is_in(list(NON_EVENT_PROGRESS)))
         ).height
     return counts
 
