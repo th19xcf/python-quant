@@ -118,7 +118,10 @@ def test_add_accepts_explicit_rounds(tmp_path):
 
 
 def test_legacy_header_reads_and_upgrades_on_append(tmp_path):
-    """旧 8 列账本可读；追加时表头升级为当前列，旧行内容不改、rounds 留空。"""
+    """旧 8 列账本可读；追加时表头升级为当前列，旧行内容不改、rounds 留空。
+
+    计数口径回归：升级分支必须校验「本次新增 1 行」而不是「升级后共 2 行」。
+    """
     ledger = tmp_path / 'task_ledger.csv'
     header = ','.join(HEADER_VARIANTS[-1])
     ledger.write_text(
@@ -133,9 +136,25 @@ def test_legacy_header_reads_and_upgrades_on_append(tmp_path):
     lines = ledger.read_text(encoding='utf-8').splitlines()
     assert lines[0] == ','.join(FIELDS)
     rows = _read_rows(ledger)
+    # 新增数 = 1（只追加了一行 done），总数 = 2（旧行保留 + 新行）
+    assert len(rows) - 1 == 1
     assert len(rows) == 2
     assert rows[0]['rounds'] == '' and rows[0]['turns'] == '3'
     assert rows[1]['rounds'] == '2'
+    assert rows[1]['phase'] == 'done' and rows[1]['tool_calls'] == '30'
+
+
+def test_current_header_append_is_unaffected(tmp_path):
+    """表头已是最新时走真追加，新行 1 行、总数按既有行数累加，判定不受升级分支影响。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [
+        ['2026-11-17T09:00:00', 's1', 'T1', 'dispatch', '3', '1', '', '', '', '20'],
+    ])
+    main(['--ledger', str(ledger), 'add', '--session-id', 's1', '--title', 'T1',
+          '--phase', 'done', '--tool-calls', '30', '--budget-calls', '20', '--apply'])
+    rows = _read_rows(ledger)
+    assert len(rows) == 2
+    assert rows[1]['phase'] == 'done' and rows[1]['tool_calls'] == '30'
 
 
 def _write_ledger(path: Path, rows: list[list[str]]) -> None:

@@ -266,7 +266,8 @@ def _append_rows(path: Path, new_rows: list[dict[str, Any]],
 
     现代表头走真追加（``open('a')`` + fsync），写完对比 CSV 记录数增量，
     与期望不符抛 ``RuntimeError``（并发丢行必须告警，不得静默通过）；
-    旧表头升级才整表重写，同样校验总行数。``dedupe_marker`` 非空时在锁内
+    旧表头升级才整表重写，先校验重写后总行数，再按增量（总行数 - 升级前行数）
+    与真追加统一比较。``dedupe_marker`` 非空时在锁内
     复查 ``note`` 是否已含该标记，避免同一提交在并发钩子里写两行。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -290,11 +291,12 @@ def _append_rows(path: Path, new_rows: list[dict[str, Any]],
         else:
             merged = rows + new_rows
             _write_all(path, merged)
-            actual = _count_records(path)
-            after = actual
-            if actual != len(merged):
+            after = _count_records(path)
+            if after != len(merged):
                 raise RuntimeError(
-                    f'账本重写行数不符：期望 {len(merged)} 行，实际 {actual} 行（{path}）')
+                    f'账本重写行数不符：期望 {len(merged)} 行，实际 {after} 行（{path}）')
+            # 重写分支与真追加同口径：校验的是本次新增量，不是重写后的总行数。
+            actual = after - len(rows)
         if actual != len(new_rows):
             raise RuntimeError(
                 f'账本追加行数不符：期望 +{len(new_rows)} 行，实际 +{actual} 行'
