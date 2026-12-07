@@ -489,9 +489,9 @@ def _self_consistency_entry(root: Path, out_dir: Path,
         results = run_rules(root, today)
         text = render_markdown(results, today)
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = out_dir / f'self_consistency_{today.isoformat()}.md'
+        path = out_dir / f'数值自洽体检报告_{today.isoformat()}.md'
         path.write_text(text, encoding='utf-8')
-        (out_dir / 'latest_self_consistency.md').write_text(text, encoding='utf-8')
+        (out_dir / '数值自洽体检报告_最新.md').write_text(text, encoding='utf-8')
         return {
             'summary': summary_line(results),
             'report': str(path),
@@ -573,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
         'self_consistency': self_consistency,
         'results': results,
     }
-    md_path = args.out_dir / f'{today.isoformat()}.md'
+    md_path = args.out_dir / f'数据集体检报告_{today.isoformat()}.md'
     md_path.write_text(
         render_markdown(results, today, ledger.get('updated_at'), pending),
         encoding='utf-8')

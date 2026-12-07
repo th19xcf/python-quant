@@ -1,0 +1,357 @@
+路径,类别,是否建议改,引用文件数,被代码引用,引用位置示例,判定依据
+artifacts/archive_audit.json,机器消费,否,1,仅写,tools/cleanup_archives.py,代码/数据格式扩展名
+artifacts/archive_cleanup_manifest.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261109.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261109.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261110.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261110.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261111.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261111.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261112.csv,机器消费,否,1,否,docs/evidence/备份与镜像审计_20261112/备份完整性核对_2026-11-12.md,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261112.json,机器消费,否,1,否,docs/evidence/备份与镜像审计_20261112/备份完整性核对_2026-11-12.md,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261113.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261113.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261115.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261115.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261116.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261116.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261117.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261117.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261118.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261118.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261119.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261119.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261120.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261120.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261122.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261122.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261123.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261123.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261124.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261124.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261125.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261125.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261126.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261126.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261127.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261127.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261130.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261130.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261201.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261201.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261202.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261202.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261203.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261203.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261204.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261204.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_freshness/freshness_20261207.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/data_freshness/freshness_20261207.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/finalize_20261108.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261107.json,机器消费,否,1,是(读),tests/test_daily_data_gate.py,代码/数据格式扩展名
+artifacts/data_gate/gate_20261108.json,机器消费,否,2,否,docs/evidence/data_audit_2026-11-08/P1P2最终收口_2026-11-08.md；docs/evidence/data_audit_2026-11-08/历史深度补齐_2026-11-08.md,代码/数据格式扩展名
+artifacts/data_gate/gate_20261109.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261110.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261111.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261112.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261113.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261115.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261116.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261117.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261118.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261119.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261120.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261124.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261125.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261126.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261127.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261130.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261201.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261202.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261203.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261204.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/data_gate/gate_20261207.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-22.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-24.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-25.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-26.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-27.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-28.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-30.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-01.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-02.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-03.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-04.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-06.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/2026-12-07.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health/pending_items/a11_factor_without_action.csv,机器消费,否,1,否,docs/evidence/l0_health_20261202/report.md,工具产出/被代码引用的 CSV
+artifacts/dataset_health/pending_items_changes.csv,机器消费,否,0,否,,工具产出/被代码引用的 CSV
+artifacts/dataset_health/self_consistency_2026-12-07.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health_tmp/2026-12-06.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/dataset_health_tmp/run.log,机器消费,否,20,是(读),tools/event_buy_points_study.py,被代码引用
+artifacts/p1p2_final/new_listing_backfill_report.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/p1p2_final/p1p2_ledgers_report.json,机器消费,否,0,否,,代码/数据格式扩展名
+artifacts/p2_reconcile/report.json,机器消费,否,28,仅写,tools/backfill_delisted_quotes.py；tools/build_name_history.py；tools/build_sw_industry_index.py,代码/数据格式扩展名
+artifacts/valuation_backfill/backfill_report.json,机器消费,否,1,仅写,tools/backfill_delisted_quotes.py,代码/数据格式扩展名
+artifacts/dataset_health/2026-11-22.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-23.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-24.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-25.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-26.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-27.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-28.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-11-30.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-12-01.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-12-02.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-12-03.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-12-04.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/2026-12-06.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health/latest.md,给人看,是,4,仅写,tools/dataset_health_check.py,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health_tmp/2026-12-06.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+artifacts/dataset_health_tmp/latest.md,给人看,是,4,仅写,tools/dataset_health_check.py,文档/图表/导出文件，未被代码读取
+docs/evidence/L3_单信号检验_20261130/metrics.json,机器消费,否,35,是(读),tools/research/build_analysis_monthly.py；src/ui/workbench/server.py；src/quant/analysis/attribution_local.py,代码/数据格式扩展名
+docs/evidence/L3_单信号检验_20261130/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/PB60分位_2026-11-30/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/a8b43d5da8fd_2026-12-04/evidence.json,机器消费,否,21,是(读),tools/l3_crosscheck.py；tools/lineage/build_lineage.py；tests/test_l3_shadow_guard.py,代码/数据格式扩展名
+docs/evidence/a8b43d5da8fd_2026-12-04/frozen.json,机器消费,否,10,是(读),tools/l3_crosscheck.py,代码/数据格式扩展名
+docs/evidence/a8b43d5da8fd_2026-12-04/preregistration.json,机器消费,否,10,是(读),tests/test_l3_pipeline.py,代码/数据格式扩展名
+docs/evidence/a8b43d5da8fd_2026-12-04/qfq_degradation_backfill.json,机器消费,否,0,否,,代码/数据格式扩展名
+docs/evidence/a8b43d5da8fd_2026-12-04/run_summary.json,机器消费,否,2,仅写,tools/l3_pipeline.py,代码/数据格式扩展名
+docs/evidence/a8b43d5da8fd_2026-12-04/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/be41b07b35a5_2026-12-04/evidence.json,机器消费,否,21,是(读),tools/l3_crosscheck.py；tools/lineage/build_lineage.py；tests/test_l3_shadow_guard.py,代码/数据格式扩展名
+docs/evidence/be41b07b35a5_2026-12-04/frozen.json,机器消费,否,10,是(读),tools/l3_crosscheck.py,代码/数据格式扩展名
+docs/evidence/be41b07b35a5_2026-12-04/preregistration.json,机器消费,否,10,是(读),tests/test_l3_pipeline.py,代码/数据格式扩展名
+docs/evidence/be41b07b35a5_2026-12-04/qfq_degradation_backfill.json,机器消费,否,0,否,,代码/数据格式扩展名
+docs/evidence/be41b07b35a5_2026-12-04/run_summary.json,机器消费,否,2,仅写,tools/l3_pipeline.py,代码/数据格式扩展名
+docs/evidence/be41b07b35a5_2026-12-04/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/cn_bond_index_member_probe_20261112/akshare_functions.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据缺口登记_正式表_2026-11-12.md,代码/数据格式扩展名
+docs/evidence/cn_bond_yield_tenor_probe_20261112/bond_china_yield_head.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据缺口登记_正式表_2026-11-12.md,代码/数据格式扩展名
+docs/evidence/cninfo_coverage/cninfo_coverage.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/data_audit_2026-11-08/历史深度补齐_2026-11-08.md；docs/evidence/权威层反向审计_20261112/A_迁移清单_25条.md,代码/数据格式扩展名
+docs/evidence/code_migration_verify/code_migration_verify.json,机器消费,否,5,仅写,tests/test_code_migration.py,代码/数据格式扩展名
+docs/evidence/corporate_action_trace_20261206/confirmed.csv,机器消费,否,3,仅写,tests/test_limit_residual.py,工具产出/被代码引用的 CSV
+docs/evidence/derived_1993b_20261113/before.json,机器消费,否,12,是(读),tools/research/l1_baseline/compare_results.py,代码/数据格式扩展名
+docs/evidence/derived_1993b_20261113/layer6_turnover.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/derived_1993b_20261113/README.md；docs/evidence/derived_1993b_20261113/验收报告.md,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/engine_corporate_actions.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/engine_nav.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/engine_trades.csv,机器消费,否,5,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/ex_rights_price_check.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/engine_corporate_actions.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/engine_nav.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/engine_trades.csv,机器消费,否,5,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/ex_rights_price_check.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/reconcile_corporate_actions.csv,机器消费,否,4,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/reconcile_trades.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/flat0/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/reconcile_corporate_actions.csv,机器消费,否,4,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/reconcile_trades.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/spec_dividend3.json,机器消费,否,6,仅写,tools/l1_dividend_reconcile_check.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/spec_dividend3_flat0.json,机器消费,否,3,否,docs/evidence/engine_dividend_20261130/report.md；docs/evidence/engine_dividend_tax_20261130/report.md；docs/evidence/engine_dividend_20261130/flat0/summary.json,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/spec_dividend3_tiered.json,机器消费,否,2,否,docs/evidence/engine_dividend_20261130/report.md；docs/evidence/engine_dividend_20261130/tiered/summary.json,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_20261130/tiered/engine_corporate_actions.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/engine_nav.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/engine_trades.csv,机器消费,否,5,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/ex_rights_price_check.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/reconcile_corporate_actions.csv,机器消费,否,4,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/reconcile_trades.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_20261130/tiered/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/after.json,机器消费,否,8,仅写,tools/_oneshot/fix_income_netprofit_regression_20261128.py；tools/_oneshot/rebuild_factor_panel_20261128.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/baseline.json,机器消费,否,24,是(读),tests/execution_boundary_harness.py；tests/test_golden_snapshot.py；tests/test_mypy_ratchet.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/engine_corporate_actions.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/engine_nav.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/engine_trades.csv,机器消费,否,5,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/ex_rights_price_check.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/reconcile_corporate_actions.csv,机器消费,否,4,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/reconcile_trades.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_dividend_tax_20261130/spec_dividend_tax3.json,机器消费,否,2,仅写,tools/l1_dividend_tax_reconcile_check.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/v3_flat0.json,机器消费,否,1,否,docs/evidence/engine_dividend_tax_20261130/report.md,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/v3_holding.json,机器消费,否,2,否,docs/成交约束修复基准复跑对照_2026-12-05.md；docs/evidence/engine_dividend_tax_20261130/report.md,代码/数据格式扩展名
+docs/evidence/engine_dividend_tax_20261130/v3_impact.json,机器消费,否,1,否,docs/evidence/engine_dividend_tax_20261130/report.md,代码/数据格式扩展名
+docs/evidence/engine_repro_20261130/hashes.json,机器消费,否,4,否,docs/evidence/engine_dividend_tax_20261130/report.md；docs/evidence/engine_repro_20261130/report.md；docs/evidence/engine_repro_20261130/verdict.md,代码/数据格式扩展名
+docs/evidence/engine_repro_20261130/spec_toy3.json,机器消费,否,8,否,docs/成交约束修复基准复跑对照_2026-12-05.md；docs/evidence/engine_dividend_tax_20261130/after.json；docs/evidence/engine_dividend_tax_20261130/baseline.json,代码/数据格式扩展名
+docs/evidence/engine_repro_20261130/toy_engine_trades.csv,机器消费,否,2,仅写,tools/l1_toy_manual_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_repro_20261130/toy_reconcile.csv,机器消费,否,3,仅写,tools/l1_toy_manual_check.py,工具产出/被代码引用的 CSV
+docs/evidence/engine_repro_20261130/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/fund_basic_fill_summary_20261110/fund_basic_fill_summary_20261110.json,机器消费,否,5,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/数据血缘逐片核对稿_20261112/b1_slice3_check.md；docs/evidence/权威层反向审计_20261112/A_迁移清单_25条.md,代码/数据格式扩展名
+docs/evidence/fund_basic_pending_d_20261110/fund_basic_pending_d_20261110.json,机器消费,否,5,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/数据血缘逐片核对稿_20261112/b1_slice3_check.md；docs/evidence/权威层反向审计_20261112/A_迁移清单_25条.md,代码/数据格式扩展名
+docs/evidence/fund_dividend_pending_scope/fund_dividend_pending_scope.json,机器消费,否,5,否,docs/docs内容标准审计_2026-11-29.md；docs/数据资产说明_2026-11-12.md；docs/evidence/data_audit_2026-11-08/P0P1P2收口报告_2026-11-08.md,代码/数据格式扩展名
+docs/evidence/fund_dividend_verify_report/fund_dividend_verify_report.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/data_audit_2026-11-08/P0P1P2收口报告_2026-11-08.md；docs/evidence/权威层反向审计_20261112/A_迁移清单_25条.md,代码/数据格式扩展名
+docs/evidence/g098_snapshot_history_20261113/assertions.json,机器消费,否,6,仅写,tools/_oneshot/migrate_snapshot_history.py；tools/research/l1_baseline/run_l1.py,代码/数据格式扩展名
+docs/evidence/g112_nontrading_bars/nontrading_bars_verdict.csv,机器消费,否,12,仅写,tools/build_session_ledger.py；tools/build_universe_layers.py；src/quant/factor_lib/data.py,工具产出/被代码引用的 CSV
+docs/evidence/g146_name_carry_20261113/verify_receipt.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md；docs/evidence/g146_name_carry_20261113/verify.md,代码/数据格式扩展名
+docs/evidence/l2_benchmark_20261130/cost_ab_16p5bp_summary.json,机器消费,否,1,否,docs/evidence/l2_benchmark_20261130/report.md,代码/数据格式扩展名
+docs/evidence/l2_benchmark_20261130/metrics.csv,机器消费,否,13,仅写,tools/broad_beta_probe.py；tools/dividend_official_probe.py；tools/dividend_timing_probe.py,工具产出/被代码引用的 CSV
+docs/evidence/l2_benchmark_20261130/repro_two_runs.json,机器消费,否,2,否,docs/evidence/l2_benchmark_20261130/report.md；docs/evidence/l2_benchmark_20261130/verdict.md,代码/数据格式扩展名
+docs/evidence/l2_benchmark_20261130/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/l2_benchmark_20261130/verdict.md,机器消费,否,38,是(读),tools/l3_lineage_check.py；tools/l3_verdict_writer.py；config/tools_entrypoints.json,文档被代码按名读取（如 verdict.md）
+docs/evidence/l3_pipeline_summary_2026-12-04.json,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_scale_2026-12-06/bench_1000.json,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_scale_2026-12-06/bench_500.json,机器消费,否,4,仅写,tools/l3_scale_bench.py；config/tools_entrypoints.json,代码/数据格式扩展名
+docs/evidence/l3_scale_2026-12-06/bundle_formal.json,机器消费,否,2,否,docs/L3正式首跑与规模验证_2026-12-06.md；docs/evidence/methodology_change/MC-2026-12-06-L3-P-SAMPLE-DEDUPE_影响清单.md,代码/数据格式扩展名
+docs/evidence/l3_scale_2026-12-06/symbols_1000.json,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_stats_opt_2026-12-06/p3_stats_after_1000.json.gz,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_stats_opt_2026-12-06/p3_stats_after_500.json.gz,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_stats_opt_2026-12-06/p3_stats_before_1000.json.gz,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/l3_stats_opt_2026-12-06/p3_stats_before_500.json.gz,机器消费,否,1,否,docs/L3正式首跑与规模验证_2026-12-06.md,代码/数据格式扩展名
+docs/evidence/limit_fix_20261202/residual_73.csv,机器消费,否,4,仅写,tools/limit_residual_check.py,工具产出/被代码引用的 CSV
+docs/evidence/limit_residual_2026-12-06/rebuild_diff_73.csv,机器消费,否,2,仅写,tools/limit_residual_check.py,工具产出/被代码引用的 CSV
+docs/evidence/param_determinism_20261130/two_run.json,机器消费,否,1,否,docs/evidence/param_determinism_20261130/report.md,代码/数据格式扩展名
+docs/evidence/research_events_20261103/_audit.json,机器消费,否,13,仅写,tools/backup_critical_assets.py；tools/cleanup_archives.py,代码/数据格式扩展名
+docs/evidence/research_events_20261103/fetch_meta.json,机器消费,否,6,否,docs/docs内容标准审计_2026-11-29.md；docs/research-events-data-审计_2026-11-12.md；docs/research_events_data_缺失20件核查_2026-11-13.md,代码/数据格式扩展名
+docs/evidence/research_events_20261103/news_source_probe.json,机器消费,否,7,否,docs/docs内容标准审计_2026-11-29.md；docs/research-events-data-审计_2026-11-12.md；docs/research_events_data_缺失20件核查_2026-11-13.md,代码/数据格式扩展名
+docs/evidence/rights_issue_20261130/engine_corporate_actions.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/engine_nav.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/engine_trades.csv,机器消费,否,5,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/ex_rights_price_check.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/reconcile_corporate_actions.csv,机器消费,否,4,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/reconcile_trades.csv,机器消费,否,3,是(读),tools/l1_dividend_reconcile_check.py；tools/l1_dividend_tax_reconcile_check.py,工具产出/被代码引用的 CSV
+docs/evidence/rights_issue_20261130/spec_rights4.json,机器消费,否,4,否,docs/evidence/engine_dividend_tax_20261130/report.md；docs/evidence/engine_dividend_tax_20261130/summary.json；docs/evidence/rights_issue_20261130/report.md,代码/数据格式扩展名
+docs/evidence/rights_issue_20261130/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/st_snapshot_vs_interval/st_snapshot_vs_interval.json,机器消费,否,11,是(读),tools/build_universe_layers.py,代码/数据格式扩展名
+docs/evidence/statutory_deadline_coverage/statutory_deadline_coverage.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/data_audit_2026-11-08/P1P2最终收口_2026-11-08.md；docs/evidence/权威层反向审计_20261112/A_迁移清单_25条.md,代码/数据格式扩展名
+docs/evidence/stock_turnover_1993b_20261113/apply_report.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md；docs/evidence/stock_turnover_1993b_20261113/README.md,代码/数据格式扩展名
+docs/evidence/stock_turnover_1993b_20261113/dg23_e2e.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md；docs/evidence/stock_turnover_1993b_20261113/README.md,代码/数据格式扩展名
+docs/evidence/stock_turnover_1993b_20261113/postfix_check.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md；docs/evidence/stock_turnover_1993b_20261113/README.md,代码/数据格式扩展名
+docs/evidence/summary/summary.json,机器消费,否,93,仅写,tools/advice_stateful_backtest.py；tools/backfill_delisted_shards.py；tools/backfill_valuation_20190917.py,代码/数据格式扩展名
+docs/evidence/sz_margin_sec_20261110/szse_gap_days.jsonl,机器消费,否,5,仅写,tools/margin_daily.py；tests/test_margin_daily.py,被代码引用
+docs/evidence/turnover_sign_fix_20261112/backup_sync.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/turnover_sign_fix_20261112/README.md；docs/evidence/备份与镜像审计_20261112/备份完整性核对_2026-11-12.md,代码/数据格式扩展名
+docs/evidence/turnover_sign_fix_20261112/progress.json,机器消费,否,71,是(读),tools/daily_update.py；tests/test_financials_collector.py；tests/test_local_store_share_capital_unit.py,代码/数据格式扩展名
+docs/evidence/turnover_sign_fix_20261112/replace_record.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/turnover_sign_fix_20261112/progress.json；docs/evidence/turnover_sign_fix_20261112/README.md,代码/数据格式扩展名
+docs/evidence/turnover_sign_fix_20261112/verify_dg20.json,机器消费,否,4,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/turnover_sign_fix_20261112/progress.json；docs/evidence/turnover_sign_fix_20261112/README.md,代码/数据格式扩展名
+docs/evidence/valuation_1993b_20261112/after.json,机器消费,否,8,仅写,tools/_oneshot/fix_income_netprofit_regression_20261128.py；tools/_oneshot/rebuild_factor_panel_20261128.py,代码/数据格式扩展名
+docs/evidence/valuation_1993b_20261112/before.json,机器消费,否,12,是(读),tools/research/l1_baseline/compare_results.py,代码/数据格式扩展名
+docs/evidence/valuation_1993b_20261113/apply_report.json,机器消费,否,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md；docs/evidence/stock_turnover_1993b_20261113/README.md,代码/数据格式扩展名
+docs/evidence/volume_unit_repair_20261112/manifest.json,机器消费,否,231,是(读),tools/build_session_ledger.py；tools/daily_update.py；tools/manifest_tool.py,代码/数据格式扩展名
+docs/evidence/volume_unit_repair_20261112/rows.csv,机器消费,否,26,仅写,tools/a5_limit_reconcile.py；tools/fund_split_repair.py；tools/probe_fund_dividend.py,工具产出/被代码引用的 CSV
+docs/evidence/volume_unit_repair_20261112/rows.json,机器消费,否,7,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md；docs/研究面板差异判定_new_factors_34897格_2026-11-12.md,代码/数据格式扩展名
+docs/ops/dispatch_precheck.log,机器消费,否,2,仅写,tools/dispatch_precheck.py；tools/task_timing_report.py,被代码引用
+docs/ops/task_timing.csv,机器消费,否,10,仅写,tools/task_timing_record.py；tools/task_timing_report.py；tools/todo_ledger.py,工具产出/被代码引用的 CSV
+docs/ops/todo_ledger.csv,机器消费,否,16,仅写,tools/todo_ledger.py；tests/test_self_consistency.py；tests/test_todo_ledger.py,工具产出/被代码引用的 CSV
+docs/token/ledger_daily.csv,机器消费,否,5,仅写,tools/ledger_daily_check.py；tools/task_timing_report.py；tests/test_ledger_daily_check.py,工具产出/被代码引用的 CSV
+docs/evidence/L3_单信号检验_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/L3影子试运行_2026-12-03/README.md,给人看,是,46,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/a5_reconcile_20261130/report.md,给人看,是,28,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/a5_residual_30_20261202/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/a5_residual_30_20261202/a5_residual_30.csv,给人看,是,5,否,docs/公司行为待核清单_2026-12-06.md；docs/待办台账.md；docs/evidence/a5_residual_30_20261202/README.md,证据/导出表格，未被代码引用
+docs/evidence/analog_lookup_20261109/analog_lookup.md,给人看,是,2,仅写,tools/research/analog_lookup.py,文档/图表/导出文件，未被代码读取
+docs/evidence/analog_lookup_20261109_turnover/analog_lookup.md,给人看,是,2,仅写,tools/research/analog_lookup.py,文档/图表/导出文件，未被代码读取
+docs/evidence/analog_lookup_20261109_turnover_all/analog_lookup.md,给人看,是,2,仅写,tools/research/analog_lookup.py,文档/图表/导出文件，未被代码读取
+docs/evidence/backup_mirror_20261113/mirror_report.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/corporate_action_trace_20261206/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/d4_graded_fund_20261113/d4_graded_fund_evidence.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据缺口登记_正式表_2026-11-12.md,文档/图表/导出文件，未被代码读取
+docs/evidence/daily_update_fix_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/b1_slice4_check.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据权威路径清单.md,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/b1_slice5_bond_fix.md,给人看,是,5,仅写,tools/build_credit_yield_curve.py,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/b2_slice2_recommendations.md,给人看,是,5,仅写,tests/test_index_membership_interval.py,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/b2_slice4_check.md,给人看,是,5,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据治理判例与基线_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/governance_order.md,给人看,是,17,仅写,tools/lineage/gen_writer_edges_diff.py,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/lineage_report.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/governance_order.md,文档/图表/导出文件，未被代码读取
+docs/evidence/data_lineage_governance_20261113/manifest_residual_keys_fix.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/derived_1993b_20261113/README.md,给人看,是,46,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/dividend_derived_20261110/total_div_effective_20261111.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/数据收口范围与完成定义_20261110.md；docs/数据缺口登记.md,文档/图表/导出文件，未被代码读取
+docs/evidence/dividend_verdicts_20261110/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/dividend_verdicts_20261110/notice_evidence.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/dividend_verdicts_20261110/README.md；docs/evidence/分红表全量对拍_20261110/分红表全量对拍_20261110.md,文档/图表/导出文件，未被代码读取
+docs/evidence/doc_new_basis_rerun_20261109/mf5/results.md,给人看,是,3,否,docs/A股日线买点与因子研究_合并结论_2026-11-21.md；docs/docs内容标准审计_2026-11-29.md；docs/个股端动量回测协议_2026-11-05.md,文档/图表/导出文件，未被代码读取
+docs/evidence/doc_new_basis_rerun_20261109/momentum12/results.md,给人看,是,3,否,docs/A股日线买点与因子研究_合并结论_2026-11-21.md；docs/docs内容标准审计_2026-11-29.md；docs/个股端动量回测协议_2026-11-05.md,文档/图表/导出文件，未被代码读取
+docs/evidence/engine_dividend_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/engine_dividend_tax_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/engine_repro_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/from_www_tmp_20261109/learning_smoke.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/160425.SZ.html,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/160646.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/160727.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/161730.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/161838.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/164212.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/164826.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/166109.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_f10_listdate_probe_20261112/169108.SZ.html,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_factor_fix_20261113/commits.md,给人看,是,4,否,.trae/rules/00-core.md；docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md,文档/图表/导出文件，未被代码读取
+docs/evidence/fund_factor_fix_20261113/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/g067_candidates_20261112/g067_candidates_report.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/G-067_重跑验收_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g067_candidates_20261112/g067_recon.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/数据取证_20261112/zero_consumer_evidence.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g098_snapshot_history_20261113/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/g121_g139_landing_20261113/commits.md,给人看,是,4,否,.trae/rules/00-core.md；docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g130_000004_1991_20261113/g130_000004_1991_five_rows_third_source_20261113.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g130_000004_1991_20261113/g130_000004_1991_lineage_20261113.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md；docs/evidence/g130_000004_1991_20261113/g130_000004_1991_five_rows_third_source_20261113.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g130_000004_1991_20261113/g139_daily_index_source_mislabel_20261113.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g146_name_carry_20261113/verify.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md,文档/图表/导出文件，未被代码读取
+docs/evidence/g149_g150_20261113/commits.md,给人看,是,4,否,.trae/rules/00-core.md；docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md,文档/图表/导出文件，未被代码读取
+docs/evidence/hfq_jump_unmatched_20261113/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/known_closures_20261202/README.md,给人看,是,46,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/l0_health_20261127/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/l0_health_20261202/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/l2_benchmark_20261130/cost_ab.csv,给人看,是,2,否,docs/数据资产主文档.md；docs/evidence/l2_benchmark_20261130/report.md,证据/导出表格，未被代码引用
+docs/evidence/l2_benchmark_20261130/nav_with_delisted.csv,给人看,是,2,否,docs/evidence/l2_benchmark_20261130/report.md；docs/evidence/l2_benchmark_20261130/verdict.md,证据/导出表格，未被代码引用
+docs/evidence/l2_benchmark_20261130/nav_without_delisted.csv,给人看,是,2,否,docs/evidence/l2_benchmark_20261130/report.md；docs/evidence/l2_benchmark_20261130/verdict.md,证据/导出表格，未被代码引用
+docs/evidence/l2_benchmark_20261130/report.md,给人看,是,28,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/limit_residual_2026-12-06/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/limit_unresolved_buy_20261206/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/meta_breakpoints_staging_20261113/commits.md,给人看,是,4,否,.trae/rules/00-core.md；docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/commits.md,文档/图表/导出文件，未被代码读取
+docs/evidence/meta_breakpoints_staging_20261113/move_proof.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/数据权威路径清单.md；docs/evidence/meta_breakpoints_staging_20261113/commits.md,文档/图表/导出文件，未被代码读取
+docs/evidence/param_determinism_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition.md,给人看,是,7,仅写,config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/disposition_round2.md,给人看,是,1,否,docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round3.md,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/implementation_todo.md,给人看,是,1,否,docs/L3执行链补齐范围_2026-12-06.md,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review.md,给人看,是,3,仅写,config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round2.md,给人看,是,3,仅写,config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/L3_单信号检验标准_2026-12-01/review_round3.md,给人看,是,1,否,docs/evidence/reviews/L3_单信号检验标准_2026-12-01/implementation_todo.md,文档/图表/导出文件，未被代码读取
+docs/evidence/reviews/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/rights_issue_20261130/report.md,给人看,是,28,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/repair_report.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/round4_report.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/round5_report.md,给人看,是,0,否,,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/round6_report.md,给人看,是,1,仅写,config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/semantic_contracts_20261130/round7_report.md,给人看,是,1,否,docs/数据资产主文档.md,文档/图表/导出文件，未被代码读取
+docs/evidence/st_g1_conflicts_20261110/coverage_drift64.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/ST覆盖窗口重放与可复现.md,文档/图表/导出文件，未被代码读取
+docs/evidence/st_pending_20261130/limit_204_composition.csv,给人看,是,3,否,docs/数据资产主文档.md；docs/evidence/a5_residual_30_20261202/README.md；docs/evidence/st_pending_20261130/report.md,证据/导出表格，未被代码引用
+docs/evidence/st_pending_20261130/open_interval_closures.csv,给人看,是,2,否,docs/数据资产主文档.md；docs/evidence/st_pending_20261130/report.md,证据/导出表格，未被代码引用
+docs/evidence/st_pending_20261130/open_intervals_uncertain.csv,给人看,是,2,否,docs/数据资产主文档.md；docs/evidence/st_pending_20261130/report.md,证据/导出表格，未被代码引用
+docs/evidence/st_pending_20261130/report.md,给人看,是,29,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/st_price_inferred_20261113/b1_slice6_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/st_price_inferred_20261113/b4b_st_price_inferred_verdict_20261113.md,文档/图表/导出文件，未被代码读取
+docs/evidence/st_price_inferred_20261113/b4b_st_price_inferred_verdict_20261113.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/数据缺口登记_正式表_2026-11-12.md；docs/evidence/st_price_inferred_20261113/b4c_s_share_exclusion_20261113.md,文档/图表/导出文件，未被代码读取
+docs/evidence/st_price_inferred_20261113/b4c_s_share_exclusion_20261113.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/stock_dividend_exdate_20261207/closure_rows_2026-12-07.csv,给人看,是,1,否,docs/待办台账.md,证据/导出表格，未被代码引用
+docs/evidence/stock_dividend_exdate_20261207/pure_cash_fetch_2026-12-07.csv,给人看,是,1,否,docs/需外部输入待办_2026-12-06.md,证据/导出表格，未被代码引用
+docs/evidence/stock_dividend_exdate_20261207/share_pending_2026-12-07.csv,给人看,是,0,否,,证据/导出表格，未被代码引用
+docs/evidence/stock_dividend_exdate_20261207/share_vs_shares_2026-12-07.csv,给人看,是,0,否,,证据/导出表格，未被代码引用
+docs/evidence/stock_turnover_1993b_20261113/README.md,给人看,是,46,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/stock_turnover_1993b_20261113/commits.md,给人看,是,3,否,.trae/rules/00-core.md；docs/docs内容标准审计_2026-11-29.md；docs/evidence/stock_turnover_1993b_20261113/README.md,文档/图表/导出文件，未被代码读取
+docs/evidence/suspension_quote_fix_20261112/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/trading_calendar_20261113/b4_fix_chain_20261113.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/trading_calendar_20261113/b4c_plan_b_design_20261113.md；docs/evidence/数据血缘逐片核对稿_20261112/b4_slice1_check.md,文档/图表/导出文件，未被代码读取
+docs/evidence/trading_calendar_20261113/b4b_calendar_semantics_eval_20261113.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/trading_calendar_20261113/b4c_plan_b_design_20261113.md,文档/图表/导出文件，未被代码读取
+docs/evidence/trading_calendar_20261113/b4c_plan_b_design_20261113.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/turnover_sign_fix_20261112/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/valuation_1993b_20261112/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/valuation_1993b_20261113/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/备份同步脚本_20261112/README.md,给人看,是,47,仅写,tools/build_no_dividend_ledger.py；tools/sync_daily_non_git.py；tests/test_docs_consistency.py,文档/图表/导出文件，未被代码读取
+docs/evidence/数据取证_20261112/writers_detected_diff_20261113.md,给人看,是,3,仅写,tools/lineage/gen_writer_edges_diff.py,文档/图表/导出文件，未被代码读取
+docs/evidence/数据取证_20261112/zero_consumer_evidence.md,给人看,是,3,仅写,tools/lineage/evidence_zero_consumer.py,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice1_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/b1_slice4_check.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice2_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/b1_slice4_check.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice3_check.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice4_fix.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice5_check.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice5_macro_tail.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice6_fix.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice7_check.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/数据血缘逐片核对稿_20261112/b1_slice7_fix.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b1_slice7_fix.md,给人看,是,4,仅写,tools/derive_free_float_fill.py；tools/fill_free_float_shares.py,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b2_slice1_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/b2_slice4_check.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b2_slice2_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/b2_slice2_recommendations.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b2_slice3_check.md,给人看,是,4,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/data_lineage_governance_20261113/b2_slice4_check.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b2_slice3_fix.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/数据资产主文档.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b4_slice1_check.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md；docs/evidence/trading_calendar_20261113/b4_fix_chain_20261113.md,文档/图表/导出文件，未被代码读取
+docs/evidence/数据血缘逐片核对稿_20261112/b56_check.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/索引文件尺寸漂移_20261113/report.md,给人看,是,28,仅写,tools/advice_stateful_backtest.py；config/methodology_change_registry.json,文档/图表/导出文件，未被代码读取
+docs/evidence/缺口个案取证_20261112/g067-rechunk2__g067_data_timeline.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/缺口个案取证_20261112/g067-rechunk__g067_data_timeline.md,给人看,是,1,否,docs/docs内容标准审计_2026-11-29.md,文档/图表/导出文件，未被代码读取
+docs/evidence/缺口个案取证_20261112/g067_plus1_trace.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/evidence/缺口个案取证_20261112/g067_provisional_status.md,给人看,是,2,否,docs/docs内容标准审计_2026-11-29.md；docs/三层归属审计_2026-11-13.md,文档/图表/导出文件，未被代码读取
+docs/ops/review_2026-11.md,给人看,是,1,否,.trae/rules/token-efficiency.md,文档/图表/导出文件，未被代码读取
+docs/screenshots/advice_dark.png,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/Git取证_20261112/git跟踪文件必要性审计.md；docs/evidence/仓库跟踪文件审计_20261109/仓库跟踪文件审计_2026-11-09.md,文档/图表/导出文件，未被代码读取
+docs/screenshots/advice_empty.png,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/Git取证_20261112/git跟踪文件必要性审计.md；docs/evidence/仓库跟踪文件审计_20261109/仓库跟踪文件审计_2026-11-09.md,文档/图表/导出文件，未被代码读取
+docs/screenshots/advice_light.png,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/evidence/Git取证_20261112/git跟踪文件必要性审计.md；docs/evidence/仓库跟踪文件审计_20261109/仓库跟踪文件审计_2026-11-09.md,文档/图表/导出文件，未被代码读取
+docs/spec_三方流水线8条核查/spec.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/模糊项处置_2026-11-30.md；docs/spec_三方流水线8条核查/tasks.md,文档/图表/导出文件，未被代码读取
+docs/spec_三方流水线8条核查/tasks.md,给人看,是,3,否,docs/docs内容标准审计_2026-11-29.md；docs/模糊项处置_2026-11-30.md；docs/spec_三方流水线8条核查/spec.md,文档/图表/导出文件，未被代码读取

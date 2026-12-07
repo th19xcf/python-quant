@@ -3567,7 +3567,7 @@ def _step_dataset_health(plan: _Plan, args: argparse.Namespace,
         f'健康 {summary.get("ok", 0)}',
         '- 异常：契约违规 / schema 不符 / 空表 / 关键列空值 / max_date 滞后超阈值',
         '- 告警：ledger 未登记 / 目录级 manifest 缺失或滞后',
-        f'- 报告：{(out_dir / (as_of + ".md")).relative_to(ROOT).as_posix()}',
+        f'- 报告：{(out_dir / ("数据集体检报告_" + as_of + ".md")).relative_to(ROOT).as_posix()}',
         '',
     ]
     bad: list[str] = []
