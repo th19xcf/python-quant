@@ -94,12 +94,14 @@ null 起点在读侧按 `date.min` 处理（等于「上市至今全算已知非
   的裁定行，回落到常规构建口径，并在 `coverage.json` 的 `coverage_replay_rejected` 逐行留痕
   （测试 `tests/test_st_coverage_replay.py::test_replay_rejects_window_after_last_quote`）。
 - **受影响面**：64 行裁定中，本地有行情可校验的仅 920305.BJ 一只命中；另 9 行裁定标的本地无行情
-  （历史 B 股/退市码），无法用行情自证，维持原值；逐只复核见 §八。其它标的的覆盖判定无连带变化。
+  （历史 B 股/退市码），无法用行情自证，维持原值；其中 920575.SH 于 f4146e8 修正为 920575.BJ 后
+  已有本地行情，见 §八。其它标的的覆盖判定无连带变化。
 - 备份：`data/local_store/_backup/st_cov_ruling_20261207/`（含两张裁定输入与 ST 正式表、manifest）。
 
-## 八、2026-12-07 复核：9 只无行情裁定的间接自证与未验证标记
+## 八、2026-12-07 复核：8 只无行情裁定的间接自证与未验证标记
 
-对 §七 提到的 9 行「本地无行情」裁定逐只取证，结论分三档；`reviewed_coverage` 新增
+对 §七 提到的 9 行「本地无行情」裁定逐只取证：920575.SH 实为后缀幽灵码，f4146e8 修正为
+920575.BJ 后本地已有行情，不再属于无行情裁定；其余 8 行结论分三档。`reviewed_coverage` 新增
 `verification`（`indirect` / `unverified`）与 `verification_note` 两列，重建后
 `coverage.json` 写入 `coverage_replay_indirect_verified` / `coverage_replay_unverified`
 / `coverage_replay_missing_verification` 三个键，未验证行的 `source` 追加 `_unverified`。
@@ -114,13 +116,17 @@ null 起点在读侧按 `date.min` 处理（等于「上市至今全算已知非
 | 900957.SH | 2025-04-25 | 无（历史 B 股） | cninfo 2025-04-24「实施退市风险警示暨停牌」公告 | 自证一致 |
 | 000022.SZ | 2006-05-30 | 无（迁至 001872.SZ） | code_migration 高置信指向 001872.SZ（行情 1992-05-05 起），但裁定值等于当前构建证据起点 | **未验证** |
 | 900953.SH | 2009-07-02 | 无（历史 B 股） | 无 ST 段、无上市日证据，裁定值=常规构建证据起点 | **未验证** |
-| 920575.SH | 2026-04-30 | 无 | 交易所后缀疑似误写：同一公司为 920575.BJ（本地有行情，公告 2026-04-29 实施） | **未验证** |
+| 920575.BJ | 2026-04-30 | 有（903 根，2023-03-15..2026-12-04） | 原 920575.SH 为幽灵码，f4146e8 修正为 .BJ；行情覆盖裁定起点 2026-04-30 起的窗口 | **已由行情自证（出列）** |
 
 - 6 只通过名称史/风险警示公告间接自证，置信度为「公告级」（起点为公告实施日），不改裁定值。
-- 3 只维持原值但标 `unverified`，下游不得把它们当成「已用行情验证的覆盖窗口」。
-- 根因备注：`_code_to_ts` 把 9 开头代码一律映射为 `.SH`，920xxx 北交所代码因此会生成
-  `920575.SH` 这类幽灵码；本轮未改映射（会牵动 7 只 / 33 条公告与 st_intervals 重建），
-  已登记到待办台账 TD-B-22，解除后按 DG-35 一次性处理。
+- 2 只（000022.SZ/900953.SH）维持原值但标 `unverified`，下游不得把它们当成「已用行情验证的覆盖窗口」。
+- 920575 已由本地行情自证（903 根，裁定起点 2026-04-30），不再计入「无行情裁定」，故本轮合计
+  8 只无行情（6 自证 / 2 未验证），与 `coverage.json` 的 `indirect_verified=6` / `unverified=2` /
+  `missing_verification=0` 一致。
+- 根因备注：`_code_to_ts` 原把 9 开头代码一律映射为 `.SH`，920xxx 北交所代码因此生成
+  `920575.SH` 这类幽灵码；f4146e8 已统一走 `infer_market`（92→BJ）并重建
+  st_intervals/st_coverage/st_daily，接入 code_suffix 只读体检防复发；TD-B-22 解除条件相应
+  收窄为补 000022.SZ 与 900953.SH 的日线行情。
 - 防复发校验：`st_history.audit_reviewed_coverage(store_root)` 只读返回四类发现
   （起点晚于末根行情 / 无行情已间接自证 / 未验证 / 无行情且未登记验证），
   `build_store` 每次重建都执行同一分类并把结果写进 `coverage.json`。
