@@ -27,6 +27,7 @@ r"""数据集契约注册表 + 受控写入入口（最小可用版）。
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import os
@@ -73,7 +74,9 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
     'futures': ('futures_continuous', 'futures_contracts', 'futures_roll_events'),
     # 逐日面板写 st_daily_YYYYMM 分片；证据表写 st_daily_intervals。
     'st_daily': ('st_daily', 'st_daily_intervals'),
-    'limit_daily': ('limit_daily',),
+    # 逐日重建同时写分片 limit_daily 与逐日对拍 limit_reconcile_daily（同一脚本两处
+    # write_dataset），两者都必须声明，否则对拍表会被判越界写入。
+    'limit_daily': ('limit_daily', 'limit_reconcile_daily'),
     # 公告事件库：正式表 + 覆盖声明；分片写 research/events（不在列存根下，不走令牌）
     'events': ('events',),
     'st': ('st_intervals', 'st_coverage', 'st_supplement_intervals',
@@ -256,9 +259,11 @@ def check_write_context(dataset: str, base: Path | str | None = None) -> dict[st
         if run_pid != os.getpid() and not _pid_alive(run_pid):
             raise ContractViolation(f'写入被拒：调度进程 pid {run_pid} 已退出，令牌失效')
         scope = [str(item) for item in (token.get('datasets') or disk.get('datasets') or [])]
+        steps = [str(item) for item in (token.get('steps') or disk.get('steps') or [])]
         if scope and not any(fnmatch.fnmatch(dataset, pattern) for pattern in scope):
             raise ContractViolation(
-                f'越界写入：本次 run 声明数据集 {scope}，{dataset} 不在步骤范围内')
+                f'越界写入：步骤 {steps} 试图写入 {dataset}，但本次 run 声明数据集 '
+                f'{scope} 不含它；请把 {dataset} 补进 STEP_DATASETS 对应步骤')
         return {'mode': 'scheduled', 'run_id': token.get('run_id'),
                 'run_pid': run_pid, 'steps': list(token.get('steps') or [])}
     allowed, reason = _standalone_request()
@@ -302,6 +307,78 @@ def unregistered_writers() -> list[str]:
         if writes:
             found.append(path.name)
     return found
+
+
+def _write_dataset_literals(path: Path) -> set[str]:
+    """AST 提取源码里 ``write_dataset('key', ...)`` 的字面量数据集键。"""
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError):
+        return set()
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        func = node.func
+        name = getattr(func, 'id', None) or getattr(func, 'attr', None)
+        first = node.args[0]
+        if name == 'write_dataset' and isinstance(first, ast.Constant) \
+                and isinstance(first.value, str):
+            keys.add(first.value)
+    return keys
+
+
+def _src_imports(path: Path) -> list[str]:
+    """源码里 ``from src.x import y`` / ``import src.x`` 的模块名。"""
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError):
+        return []
+    modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module \
+                and node.module.startswith('src.'):
+            modules.append(node.module)
+        elif isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names
+                           if alias.name.startswith('src.'))
+    return modules
+
+
+def _module_write_literals(path: Path, seen: set[Path], depth: int = 0) -> set[str]:
+    """递归收集一个 .py 及其 src 依赖里的字面量写数据集键（防环，限深 4 层）。"""
+    if path in seen or depth > 4:
+        return set()
+    seen.add(path)
+    keys = _write_dataset_literals(path)
+    for module in _src_imports(path):
+        target = PROJECT_ROOT / (module.replace('.', '/') + '.py')
+        if target.is_file():
+            keys |= _module_write_literals(target, seen, depth + 1)
+    return keys
+
+
+def step_declaration_gaps() -> list[str]:
+    """步骤声明数据集与脚本字面量写入的差集（提前发现「越界写入」）。
+
+    只比对已在 :data:`STEP_DATASETS` 登记的步骤：这些步骤的 run token 白名单来自
+    声明，脚本里写了未声明的键会在运行时被 :func:`check_write_context` 拒绝。静态
+    扫描工具脚本及其 ``src.*`` 依赖即可把这类漏登记在跑失败前查出来。
+    """
+    gaps: list[str] = []
+    for step, scripts in STEP_SCRIPTS.items():
+        declared = set(STEP_DATASETS.get(step, ()))
+        if not declared:
+            continue
+        written: set[str] = set()
+        seen: set[Path] = set()
+        for script in scripts:
+            path = PROJECT_ROOT / 'tools' / script
+            if path.is_file():
+                written |= _module_write_literals(path, seen)
+        for key in sorted(written - declared):
+            gaps.append(f'{step}: 写入未声明数据集 {key}')
+    return gaps
 
 
 #: 更新频率 → 允许的日历日滞后上限（``max_lag_days`` 分档取值）。

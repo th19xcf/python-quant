@@ -45,8 +45,8 @@ from pathlib import Path
 
 import polars as pl
 
-from src.data.dataset_contracts import contract_for_path, write_dataset
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.dataset_contracts import contract_for_path, write_dataset
 from src.data.manifest_semantics import apply_semantics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +137,57 @@ def _staging_max_date() -> date | None:
     return max(dates)
 
 
+def _reconcile_duplicates(raw: pl.DataFrame, *, key: list[str],
+                          value_cols: list[str]
+                          ) -> tuple[pl.DataFrame, int, list[dict]]:
+    """按主键收敛重复行：值一致 → 保留首行；值冲突 → 返回明细供人工判定。"""
+    counts = raw.group_by(key).len()
+    dup_keys = counts.filter(pl.col('len') > 1).select(key)
+    if dup_keys.height == 0:
+        return raw, 0, []
+    dups = raw.join(dup_keys, on=key, how='inner')
+    summary = dups.group_by(key).agg([
+        pl.col(col).drop_nulls().n_unique().alias(f'nu_{col}') for col in value_cols
+    ] + [
+        (pl.col(col).is_null().any() & pl.col(col).is_not_null().any()).alias(f'mix_{col}')
+        for col in value_cols
+    ])
+    conflicts: list[dict] = []
+    for row in summary.iter_rows(named=True):
+        for col in value_cols:
+            if row[f'nu_{col}'] > 1 or row[f'mix_{col}']:
+                values = dups.filter(
+                    (pl.col(key[0]) == row[key[0]]) & (pl.col(key[1]) == row[key[1]])
+                )[col].to_list()
+                conflicts.append({'标的': row[key[1]], '日期': str(row[key[0]]),
+                                  '字段': col, '值': values})
+    deduped = raw.unique(subset=key, keep='first', maintain_order=True)
+    return deduped, raw.height - deduped.height, conflicts
+
+
+def _collapse_source_duplicates(raw, key: list[str], value_cols: list[str]):
+    """采集层按主键收敛：值冲突停手报出，值一致才去重（返回去重后的表）。"""
+    dup_mask = raw.duplicated(subset=key, keep=False)
+    if not dup_mask.any():
+        return raw
+    conflicts = []
+    for (day, curve), grp in raw[dup_mask].groupby(key, sort=False):
+        for col in value_cols:
+            series = grp[col]
+            distinct = series.dropna().unique()
+            if len(distinct) > 1 or (len(distinct) and series.isna().any()):
+                conflicts.append((curve, day, col, list(series)))
+    if conflicts:
+        for curve, day, col, values in conflicts:
+            print(f'[STOP] 源端同键冲突 {curve} {day} {col}: {values}')
+        print('[STOP] 同主键值冲突，需人工判定，不落盘。')
+        raise SystemExit(2)
+    before = len(raw)
+    out = raw.drop_duplicates(subset=key, keep='first')
+    print(f'[OK] 源端重复按主键收敛: 去掉 {before - len(out)} 行（值一致）')
+    return out
+
+
 def fetch_supplement(since: date, until: date, throttle: float) -> Path:
     """增量采集 ``[since, until]`` 到独立分片；重叠日不一致即停手。"""
     import akshare as ak  # 延迟导入：只做构建时不必拉起网络栈
@@ -195,6 +246,9 @@ def fetch_supplement(since: date, until: date, throttle: float) -> Path:
 
     raw = raw[[c for c in ('日期', '曲线名称', *TENORS) if c in raw.columns]]
     raw = raw.sort_values(['曲线名称', '日期']).reset_index(drop=True)
+    # 采集层按主键收敛：同键值冲突一律停手，值一致才去重
+    value_cols = [c for c in TENORS if c in raw.columns]
+    raw = _collapse_source_duplicates(raw, ['日期', '曲线名称'], value_cols)
     raw.to_parquet(target, index=False)
     progress_path = STAGE / 'progress.json'
     progress = (json.loads(progress_path.read_text(encoding='utf-8'))
@@ -226,7 +280,14 @@ def build(apply: bool) -> int:
         frames.append(df.select([c for c in canon if c in df.columns]))
     raw = pl.concat(frames).with_columns(
         pl.col('日期').cast(pl.Utf8).str.strptime(pl.Date, '%Y-%m-%d', strict=False))
-    dup_raw = raw.group_by(['日期', '曲线名称']).len().filter(pl.col('len') > 1).height
+    # 分片窗口重叠会产生同主键重复：值一致可去重，值冲突必须人工（不静默选一个）
+    key = ['日期', '曲线名称']
+    raw, dropped_dup, conflicts = _reconcile_duplicates(
+        raw, key=key, value_cols=list(TENORS))
+    for item in conflicts:
+        print(f"[CONFLICT] {item['标的']} {item['日期']} {item['字段']}: {item['值']}")
+    print('重复收敛:', f'去掉 {dropped_dup} 行（同键值一致）')
+    dup_raw = raw.group_by(key).len().filter(pl.col('len') > 1).height
 
     credit = _melt(raw.filter(pl.col('曲线名称') == CREDIT), CREDIT).sort(
         ['date', 'tenor_years'])
@@ -249,6 +310,8 @@ def build(apply: bool) -> int:
     print('国债曲线同接口对拍: 重叠', joined.height, '最大差', round(max_diff, 10))
 
     problems = []
+    if conflicts:
+        problems.append(f'同主键值冲突 {len(conflicts)} 处，需人工判定')
     if dup_raw:
         problems.append(f'staging 分片间 (日期, 曲线名称) 重复 {dup_raw} 行')
     if credit.height == 0:

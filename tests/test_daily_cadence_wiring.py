@@ -25,6 +25,20 @@ def test_monthly_writer_steps_declare_datasets():
     assert STEP_DATASETS['session_ledger_monthly'] == ('session_ledger',)
 
 
+def test_limit_step_declares_reconcile_table():
+    """涨跌停逐日重建同脚本写分片表与对拍表，两张都必须声明。"""
+    from src.data.dataset_contracts import STEP_DATASETS
+
+    assert set(STEP_DATASETS['limit_daily']) == {'limit_daily', 'limit_reconcile_daily'}
+
+
+def test_step_declarations_cover_literal_writes():
+    """步骤声明必须覆盖脚本里的字面量 write_dataset 键（不再靠跑失败才发现）。"""
+    from src.data.dataset_contracts import step_declaration_gaps
+
+    assert step_declaration_gaps() == []
+
+
 def test_month_gate_once_per_month(tmp_path):
     plan = _plan(tmp_path, date(2026, 11, 27))
     skip, period = _period_gate(plan, 'etf_fee_monthly', 'monthly')
