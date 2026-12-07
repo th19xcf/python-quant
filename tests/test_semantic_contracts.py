@@ -125,6 +125,50 @@ def test_a11_factor_change_without_action(tmp_path: Path):
     assert item.violations == 1  # 01-07 无公司行为
 
 
+def test_a11_gap_window_price_match(tmp_path: Path):
+    """停牌缺口：事件在 (prev_date, date] 内但不在因子行日期上，价格复算对上即不违规。"""
+    (tmp_path / 'factors').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '000001.SZ'],
+        'trade_date': [date(2026, 1, 2), date(2026, 1, 6)],
+        'hfq_factor': [1.0, 1.1],
+    }).write_parquet(tmp_path / 'factors' / 'stock_adj_factor.parquet')
+    pl.DataFrame({
+        'ts_code': ['000001.SZ'],
+        'ex_date': [date(2026, 1, 3)],
+        'cash_div': [1.0],
+        'share_div': [0.0],
+    }).write_parquet(tmp_path / 'factors' / 'stock_dividend.parquet')
+    quotes = tmp_path / 'quotes' / 'stock' / 'sz'
+    quotes.mkdir(parents=True)
+    pl.DataFrame({
+        'date': [date(2026, 1, 2), date(2026, 1, 6)],
+        'close': [11.0, 10.0],
+        'pre_close': [11.0, 10.0],
+    }).write_parquet(quotes / '000001.SZ.parquet')
+    item = _check_a11(tmp_path, tmp_path / 'work')
+    assert item.violations == 0
+
+
+def test_a11_shares_effective_date_column(tmp_path: Path):
+    """股本表日期列为 effective_date 时也必须识别为精确公司行为日。"""
+    (tmp_path / 'factors').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '000001.SZ'],
+        'trade_date': [date(2026, 1, 5), date(2026, 1, 6)],
+        'hfq_factor': [1.0, 1.1],
+    }).write_parquet(tmp_path / 'factors' / 'stock_adj_factor.parquet')
+    shares = tmp_path / 'meta' / 'factors'
+    shares.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '000001.SZ'],
+        'effective_date': [date(2026, 1, 5), date(2026, 1, 6)],
+        'total_share': [100, 200],
+    }).write_parquet(shares / 'stock_shares.parquet')
+    item = _check_a11(tmp_path, tmp_path / 'work')
+    assert item.violations == 0
+
+
 def test_a12_date_coverage_gap(tmp_path: Path):
     cal = [date(2026, 1, d) for d in (5, 6, 7)]
     q = tmp_path / 'quotes' / 'stock' / '000001.SZ'

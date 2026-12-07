@@ -676,8 +676,85 @@ def _invariant_status(key: str, violations: int) -> str:
     return 'violations' if _INVARIANT_SEVERITY.get(key) == 'error' else 'degraded'
 
 
+def _a11_action_sets(root: Path) -> tuple[
+        set[tuple[str, Any]], dict[str, list[dict[str, Any]]],
+        dict[str, list[Any]]]:
+    """A11 公司行为：精确日集合、分红事件（含现金/送转/配股）、股本变动日。"""
+    allowed: set[tuple[str, Any]] = set()
+    div_events: dict[str, list[dict[str, Any]]] = {}
+    div = root / 'factors' / 'stock_dividend.parquet'
+    if div.is_file():
+        cols = pl.read_parquet_schema(div)
+        if {'ts_code', 'ex_date'} <= set(cols):
+            if {'cash_div', 'share_div'} <= set(cols):
+                fields = ['cash_div', 'share_div'] + [
+                    c for c in ('rights_issue_price', 'rights_issue_ratio')
+                    if c in cols]
+                d = (pl.read_parquet(div, columns=['ts_code', 'ex_date', *fields])
+                     .filter(pl.col('ex_date').is_not_null()))
+                allowed |= set(d.select('ts_code', 'ex_date').iter_rows())
+                for row in d.iter_rows(named=True):
+                    div_events.setdefault(row['ts_code'], []).append({
+                        'edate': row['ex_date'],
+                        'cash': row['cash_div'] or 0.0,
+                        'share': row['share_div'] or 0.0,
+                        'rprice': row.get('rights_issue_price') or 0.0,
+                        'rratio': row.get('rights_issue_ratio') or 0.0,
+                    })
+            else:
+                allowed |= set(pl.read_parquet(div, columns=['ts_code', 'ex_date'])
+                               .drop_nulls().iter_rows())
+    shares_events: dict[str, list[Any]] = {}
+    shares = root / 'meta' / 'factors' / 'stock_shares.parquet'
+    if shares.is_file():
+        scols = pl.read_parquet_schema(shares)
+        sdcol = next((c for c in ('effective_date', 'trade_date', 'date')
+                      if c in scols), None)
+        vcol = next((c for c in ('total_shares', 'total_share', 'share_total')
+                     if c in scols), None)
+        if sdcol and vcol:
+            sh = (pl.read_parquet(shares, columns=['ts_code', sdcol, vcol])
+                  .sort(['ts_code', sdcol])
+                  .with_columns(pl.col(vcol).diff().over('ts_code').alias('d'))
+                  .filter(pl.col('d').is_not_null() & (pl.col('d').abs() > 0)))
+            allowed |= set(sh.select('ts_code', pl.col(sdcol).alias('ex_date'))
+                           .iter_rows())
+            for row in sh.iter_rows(named=True):
+                shares_events.setdefault(row['ts_code'], []).append(row[sdcol])
+    return allowed, div_events, shares_events
+
+
+def _a11_predicted_error(root: Path, cache: dict[str, Any], code: str,
+                         prev_date: Any, day: Any,
+                         events: list[dict[str, Any]]) -> float | None:
+    """按事件顺序复算除权价，返回与交易所 pre_close 的相对误差。"""
+    if code not in cache:
+        market = code.split('.')[-1].lower() if '.' in code else ''
+        p = root / 'quotes' / 'stock' / market / f'{code}.parquet'
+        cache[code] = (pl.read_parquet(p, columns=['date', 'close', 'pre_close'])
+                       if p.is_file() else None)
+    q = cache[code]
+    if q is None:
+        return None
+    prev_close = q.filter(pl.col('date') == prev_date)['close'].to_list()
+    refs = q.filter(pl.col('date') == day)['pre_close'].to_list()
+    if not prev_close or not refs or not refs[0]:
+        return None
+    price = prev_close[0]
+    for e in events:
+        price = ((price - e['cash'] + e['rprice'] * e['rratio'])
+                 / (1 + e['share'] + e['rratio']))
+    return abs(price / refs[0] - 1)
+
+
 def _check_a11(root: Path, out: Path) -> Item:
-    """A11 复权因子变化日 ⊆ 公司行为日（除权除息 / 股本变动）。"""
+    """A11 复权因子变化日 ⊆ 公司行为日（除权除息 / 股本变动）。
+
+    判定窗口取 (prev_date, date]：因子表上一次变化/上一行的交易日至本次变化日，
+    而不是「最近事件 ≤N 天」。窗口内命中除权除息或股本变动后，再用
+    p0=上一交易日收盘、交易所 pre_close 按「(p−现金+配股价×配股比)/(1+送转+配股比)」
+    逐事件顺序复算，误差 ≤1% 视为对上；相对跳变 <0.1% 视为非缺口（四舍五入尾差）。
+    """
     factor_path = root / 'factors' / 'stock_adj_factor.parquet'
     if not factor_path.is_file():
         return Item('A11', '因子-公司行为', 'degraded', None,
@@ -696,47 +773,73 @@ def _check_a11(root: Path, out: Path) -> Item:
                .select('ts_code', pl.col(dcol).alias('date'),
                        pl.col(fcol).alias('factor'))
                .sort(['ts_code', 'date'])
-               .with_columns(pl.col('factor').diff().over('ts_code').alias('delta'))
+               .with_columns(
+                   pl.col('factor').shift(1).over('ts_code').alias('prev_factor'),
+                   pl.col('date').shift(1).over('ts_code').alias('prev_date'),
+                   pl.col('factor').diff().over('ts_code').alias('delta'))
                .filter(pl.col('delta').is_not_null()
                        & (pl.col('delta').abs() > 1e-9))
-               .select('ts_code', 'date').collect())
+               .collect())
 
-    allowed: set[tuple[str, Any]] = set()
-    div = root / 'factors' / 'stock_dividend.parquet'
-    if div.is_file():
-        cols = pl.read_parquet_schema(div)
-        if {'ts_code', 'ex_date'} <= set(cols):
-            allowed |= set(pl.read_parquet(div, columns=['ts_code', 'ex_date'])
-                           .drop_nulls().iter_rows())
-    shares = root / 'meta' / 'factors' / 'stock_shares.parquet'
-    if shares.is_file():
-        scols = pl.read_parquet_schema(shares)
-        sdcol = ('trade_date' if 'trade_date' in scols
-                 else 'date' if 'date' in scols else None)
-        vcol = next((c for c in ('total_shares', 'total_share', 'share_total')
-                     if c in scols), None)
-        if sdcol and vcol:
-            sh = (pl.read_parquet(shares, columns=['ts_code', sdcol, vcol])
-                  .sort(['ts_code', sdcol])
-                  .with_columns(pl.col(vcol).diff().over('ts_code').alias('d'))
-                  .filter(pl.col('d').is_not_null() & (pl.col('d').abs() > 0)))
-            allowed |= set(sh.select('ts_code', pl.col(sdcol).alias('ex_date'))
-                           .iter_rows())
+    allowed, div_events, shares_events = _a11_action_sets(root)
+    quote_cache: dict[str, Any] = {}
+    rows: list[dict[str, Any]] = []
+    counts = {'exact': 0, 'gap_window': 0, 'non_gap': 0, 'unresolved': 0}
+    for row in changes.iter_rows(named=True):
+        code, day, prev_date = row['ts_code'], row['date'], row['prev_date']
+        if (code, day) in allowed:
+            counts['exact'] += 1
+            continue
+        rel = (abs(row['delta']) / row['prev_factor']
+               if row['prev_factor'] else None)
+        if rel is not None and rel < 1e-3:
+            counts['non_gap'] += 1
+            continue
+        evs = sorted(
+            [e for e in div_events.get(code, [])
+             if prev_date is not None and prev_date < e['edate'] <= day],
+            key=lambda e: e['edate'])
+        if evs:
+            err = _a11_predicted_error(
+                root, quote_cache, code, prev_date, day, evs)
+            if err is not None and err <= 0.01:
+                counts['gap_window'] += 1
+                continue
+            reason = ('event_price_mismatch' if err is not None
+                      else 'event_unverified_no_quote')
+            events_txt = ';'.join(f"div@{e['edate']}" for e in evs)
+        else:
+            has_shares = any(prev_date is not None and prev_date < d <= day
+                             for d in shares_events.get(code, []))
+            reason = ('shares_only_price_mismatch' if has_shares
+                      else 'no_action_within_gap')
+            events_txt = ''
+        rows.append({
+            'ts_code': code, 'date': day, 'prev_date': prev_date,
+            'rel_delta': rel, 'reason': reason, 'events': events_txt})
+        counts['unresolved'] += 1
 
-    unmatched = [row for row in changes.iter_rows()
-                 if (row[0], row[1]) not in allowed]
-    detail = (f'因子变化日 {changes.height} 行（{changes["ts_code"].n_unique()} 只）；'
-              f'有对应公司行为 {changes.height - len(unmatched)} 行，'
-              f'无对应除权/股本变动 {len(unmatched)} 行')
-    frame = pl.DataFrame(unmatched, schema=['ts_code', 'date'], orient='row')
+    detail = (f'因子变化 {changes.height} 行（{changes["ts_code"].n_unique()} 只）：'
+              f'精确命中公司行为日 {counts["exact"]} 行，'
+              f'停牌缺口窗 (prev_date,date] 内事件复算对上 {counts["gap_window"]} 行，'
+              f'相对跳变<0.1% 非缺口 {counts["non_gap"]} 行，'
+              f'无公司行为/复算不符 {counts["unresolved"]} 行'
+              f'（{len({r["ts_code"] for r in rows})} 只）')
+    frame = pl.DataFrame(rows, schema={
+        'ts_code': pl.String, 'date': pl.Date, 'prev_date': pl.Date,
+        'rel_delta': pl.Float64, 'reason': pl.String, 'events': pl.String},
+        orient='row')
     path = _write_csv(out / 'a11_factor_without_action.csv', frame)
     return Item(
         key='A11', title='因子-公司行为',
-        status=_invariant_status('A11', len(unmatched)),
-        violations=len(unmatched), detail=detail,
-        criteria=('后复权因子只在除权除息日（stock_dividend.ex_date）或'
-                  '股本变动日变化；其余变化日计违规'),
-        whitelist='首批以 info 级接入；未匹配项先人工复核事件源覆盖',
+        status=_invariant_status('A11', counts['unresolved']),
+        violations=counts['unresolved'], detail=detail,
+        criteria=('后复权因子只在公司行为窗口 (prev_date, date] 内变化：'
+                  '命中 stock_dividend.ex_date 或股本变动日后，用上一交易日收盘与'
+                  '交易所 pre_close 按现金/送转/配股顺序复算，误差 ≤1% 视为对上；'
+                  '相对跳变 <0.1% 视为非缺口；其余计违规'),
+        whitelist=('非缺口：相对跳变 <0.1%（四舍五入尾差）；'
+                   'A 层 1,087 行已按事件+价格复算自证，B/C 层 9 行（4 只）待外部原始件'),
         evidence=[path])
 
 
