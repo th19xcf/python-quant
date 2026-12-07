@@ -150,6 +150,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
@@ -180,6 +181,7 @@ from src.utils.dates import as_date  # noqa: E402
 from src.utils.env_settings import (  # noqa: E402
     daily_lock_max_hours,
     manifest_hash_cache_override,
+    manifest_parallel_workers,
 )
 
 DATA_SUFFIXES = ('.parquet', '.csv', '.tsv', '.txt')
@@ -187,6 +189,9 @@ STAT_KEYS = ('rows', 'bytes', 'sha256')
 STORE_PREFIX = 'data/local_store'
 #: manifest 哈希事实缓存（``work/`` 已被 gitignore；可用 ``QUANT_MANIFEST_HASH_CACHE`` 覆盖）。
 MANIFEST_FACTS_CACHE = Path('work') / 'cache' / 'manifest_facts.json'
+#: 对账摘要落点（``work/`` 已被 gitignore）：结构化作账，供后继会话直接读摘要，
+#: 不必回读 1.3MB 全量 console 日志。
+MANIFEST_SUMMARY_DIR = Path('work') / 'logs'
 #: 日线收盘判定口径（与 ``src.data.tencent.daily_fill`` 一致）：15:05 前当日 K
 #: 线未完成，最近「已完成」交易日取前一交易日。
 CLOSE_CUTOFF = dtime(15, 5)
@@ -2124,10 +2129,30 @@ def _changed_data_facts(root: Path, changed: dict[str, int],
     return facts
 
 
+def _parallel_map(func: Callable[[Any], Any], items: Sequence[Any],
+                  workers: int) -> list[Any]:
+    """按 ``workers`` 受控并行执行 ``func``，结果顺序与 ``items`` 一致。
+
+    ``workers <= 1`` 直接串行（保留旧行为与可复现性）；否则用线程池 ``map``，
+    结果按输入顺序取回、首个异常按输入顺序抛出，不会因并行吞掉失败件。瓶颈是
+    9k+ 件小 JSON 的独立读写，各件互不依赖，属 I/O 限制，线程即可迭加等待时间。
+    """
+    if workers <= 1 or len(items) <= 1:
+        return [func(item) for item in items]
+    with ThreadPoolExecutor(max_workers=workers,
+                            thread_name_prefix='manifest') as pool:
+        return list(pool.map(func, items))
+
+
 def _refresh(root: Path, changed: dict[str, int],
              cache: FactsCache | None = None,
-             facts: dict[str, dict[str, Any]] | None = None) -> int:
-    """把本次改动件按磁盘实测回写进各自的 manifest（sidecar 优先，其次目录级）。"""
+             facts: dict[str, dict[str, Any]] | None = None,
+             workers: int = 1) -> int:
+    """把本次改动件按磁盘实测回写进各自的 manifest（sidecar 优先，其次目录级）。
+
+    回写按目标 manifest 分组，组间写的是不同文件，可安全并行；同组的多件仍由
+    单个 ``refresh_manifest_files`` 串行处理，不会并发写同一个 manifest。
+    """
     grouped: dict[str, list[str]] = {}
     for rel in sorted(changed):
         if not rel.startswith('quotes/') or not rel.endswith('.parquet'):
@@ -2149,14 +2174,19 @@ def _refresh(root: Path, changed: dict[str, int],
         grouped['meta/anomalies/manifest.json'] = anomalies
     if 'meta/daily_index.parquet' in changed:
         grouped['meta/daily_index.manifest.json'] = ['meta/daily_index.parquet']
-    refreshed = 0
-    for manifest_rel, files in grouped.items():
+
+    def _refresh_one(item: tuple[str, list[str]]) -> int:
+        manifest_rel, files = item
         manifest = root / manifest_rel
         if not manifest.is_file():
-            continue
-        refreshed += len(refresh_manifest_files(
-            manifest, root, [root / item for item in files],
+            return 0
+        return len(refresh_manifest_files(
+            manifest, root, [root / name for name in files],
             facts_cache=cache, facts=facts))
+
+    # 固定按 manifest 路径排序后再分发：结果值与串行逐组累加完全一致。
+    counts = _parallel_map(_refresh_one, sorted(grouped.items()), workers)
+    refreshed = sum(counts)
     if 'factors/manifest.json' in grouped:
         # 因子面板在目录 manifest 生成之后追加当日截面（同时改写自己的 manifest），
         # 只回写单件条目会让 totals 与 sidecar 的 sha256 双双落后（2026-12-01/12-02
@@ -2208,24 +2238,41 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
             before: dict[tuple[str, str], dict[str, Any]],
             after: dict[tuple[str, str], dict[str, Any]],
             cache: FactsCache | None = None,
-            facts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    mismatches: list[str] = []
-    unregistered: list[str] = []
+            facts: dict[str, dict[str, Any]] | None = None,
+            workers: int = 1) -> dict[str, Any]:
+    """逐件核对 manifest 登记值与磁盘实测；``workers`` > 1 时受控并行。
+
+    每件只读自己的 sidecar / 目录 manifest 与磁盘事实，件间互不依赖，可并行；
+    ``_find_entry`` 与比较都是只读，共享的 ``FactsCache`` 已加锁。结果按 ``rel``
+    排序聚合（``_parallel_map`` 保序），失败件逐件进 ``mismatches`` / ``unregistered``，
+    与串行逐项一致。
+    """
     known = facts or {}
-    for rel in sorted(changed):
-        if not rel.endswith(DATA_SUFFIXES) or rel.endswith('.manifest.json'):
-            continue
+    data_rels = [rel for rel in sorted(changed)
+                 if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')]
+
+    def _verify_one(rel: str) -> tuple[str, bool, list[str]]:
         node = _find_entry(root, rel)
         if node is None:
-            unregistered.append(rel)
-            continue
+            return rel, False, []
         if rel in known:
             data_facts = known[rel]
         else:
             data_facts = file_facts(root / rel, cache)
-        for key in STAT_KEYS:
-            if key in node and node[key] != data_facts[key]:
-                mismatches.append(f'{rel}:{key}(manifest={node[key]} disk={data_facts[key]})')
+        found = [f'{rel}:{key}(manifest={node[key]} disk={data_facts[key]})'
+                 for key in STAT_KEYS
+                 if key in node and node[key] != data_facts[key]]
+        return rel, True, found
+
+    mismatches: list[str] = []
+    unregistered: list[str] = []
+    checked = 0
+    for rel, registered, found in _parallel_map(_verify_one, data_rels, workers):
+        if not registered:
+            unregistered.append(rel)
+            continue
+        checked += 1
+        mismatches.extend(found)
     unexpected = sorted(
         rel for rel in changed
         if rel not in expected and not rel.startswith(SIDE_PREFIXES))
@@ -2235,10 +2282,15 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         new = int((after.get(pair) or {}).get('rows') or 0)
         added += max(0, new - old)
         deleted += max(0, old - new)
-    problems = mismatches + [f'预期外改动 {rel}' for rel in unexpected] + _summary_problems(root)
+    summary_problems = _summary_problems(root)
+    problems = mismatches + [f'预期外改动 {rel}' for rel in unexpected] + summary_problems
     return {
         'added': added, 'deleted': deleted, 'problems': problems,
         'unregistered': unregistered, 'unexpected': unexpected,
+        'checked': checked,
+        'failed': len({item.split(':')[0] for item in mismatches}),
+        'mismatches': mismatches,
+        'summary_problems': summary_problems,
     }
 
 
@@ -3141,6 +3193,29 @@ def _record_sidecar_refresh(refreshed: int, started: datetime, ended: datetime,
                        type(exc).__name__, exc)
 
 
+def _write_manifest_summary(summary: dict[str, Any]) -> Path | None:
+    """把对账摘要落到 ``work/logs/manifest_reconcile_summary_<日期>.json``。
+
+    供后继会话直接读结构化摘要（件数 / 通过失败 / 耗时 / gap / cache），不必回读
+    1MB+ 全量 console 日志。落盘失败只告警，不影响已完成的回写与对账。
+    """
+    day = str(summary.get('date') or date.today().isoformat()).replace('-', '')
+    path = MANIFEST_SUMMARY_DIR / f'manifest_reconcile_summary_{day}.json'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                        encoding='utf-8')
+    except OSError as exc:
+        logger.warning('[daily] 对账摘要落盘失败（不影响判定）：{}', exc)
+        return None
+    _log_event({'event': 'manifest_reconcile_summary', 'pid': os.getpid(),
+                'path': str(path), 'ok': summary.get('ok'),
+                'changed_files': summary.get('changed_files'),
+                'failed': (summary.get('verify') or {}).get('failed'),
+                'total_s': (summary.get('timings_s') or {}).get('total')})
+    return path
+
+
 def _step_manifest(plan: _Plan, args: argparse.Namespace,
                    state: dict[str, Any]) -> tuple[bool, str]:
     """回写本次改动件的 manifest，并做逐件对账与预期差集检查（致命步）。
@@ -3152,23 +3227,30 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     改为 1 条汇总（见 :func:`_record_sidecar_refresh`）。
     """
     root = plan.root
+    workers = manifest_parallel_workers()
+    t0 = time.perf_counter()
     # 直写盘数据集的 ledger 补登与行情总账回写都放在取变更集之前：两者都是本步
     # 的合法写盘，先做完再对账，才不会把自家写入判成「预期外改动」。
     _sync_disk_scan_ledger(root)
+    t_ledger = time.perf_counter()
     cache = _manifest_facts_cache(bool(getattr(args, 'manifest_full_hash', False)))
     changed = _walk(root, plan.marker_ts)
+    t_walk = time.perf_counter()
     if any(rel.startswith('quotes/') and rel.endswith('.parquet') for rel in changed):
         _refresh_quotes_manifest(root)
     # 行情总账由 build/本步回写，无逐件产者；不登记就会被判「预期外改动」
     # （2026-11-27 实测：差异 1 件 → 致命失败 exit=1）。
     plan.expected.add(QUOTES_MANIFEST_REL)
     data_facts = _changed_data_facts(root, changed, cache)
+    t_facts = time.perf_counter()
     started = datetime.now()
     with suspend_changelog_recording():
-        refreshed = _refresh(root, changed, cache, data_facts)
+        refreshed = _refresh(root, changed, cache, data_facts, workers=workers)
+    t_refresh = time.perf_counter()
     _record_sidecar_refresh(refreshed, started, datetime.now(), root)
     report = _verify(root, changed, plan.expected, plan.coverage, _coverage(root),
-                     cache, data_facts)
+                     cache, data_facts, workers=workers)
+    t_verify = time.perf_counter()
     digest = _sha256_text(
         f'{rel}:'
         + (data_facts[rel]['sha256'] if rel in data_facts
@@ -3188,11 +3270,66 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
                        '需补请另开批次）', len(remaining))
     state.update(changed=changed, report=report, digest=digest)
     cache.save()
+    t_end = time.perf_counter()
     detail = (f'变更 {len(changed)} 件 | manifest 回写 {refreshed} 条 | '
               f"+{report['added']:,}/-{report['deleted']:,} 行 | 差异 {len(report['problems'])} | "
-              f'哈希 重算 {cache.recomputed}/复用 {cache.hits}')
+              f'哈希 重算 {cache.recomputed}/复用 {cache.hits} | 并发 {workers}')
     if report['problems']:
         detail += ' | ' + '；'.join(report['problems'][:3])
+    try:
+        cache_bytes = cache.path.stat().st_size
+    except OSError:
+        cache_bytes = None
+    summary = {
+        'schema': 1,
+        'generated_at': datetime.now().isoformat(timespec='seconds'),
+        'date': plan.latest.isoformat(),
+        'workers': workers,
+        'changed_files': len(changed),
+        'data_files': len(data_facts),
+        'refresh': {'manifests': refreshed},
+        'verify': {
+            'checked': report['checked'],
+            'passed': report['checked'] - report['failed'],
+            'failed': report['failed'],
+            'mismatch_count': len(report['mismatches']),
+            'unregistered_count': len(report['unregistered']),
+            'unexpected_count': len(report['unexpected']),
+            'summary_problem_count': len(report['summary_problems']),
+            'problems': report['problems'][:200],
+            'problems_truncated': max(0, len(report['problems']) - 200),
+            'unregistered': report['unregistered'][:200],
+            'unexpected': report['unexpected'][:200],
+            'mismatches': report['mismatches'][:200],
+        },
+        'rows': {'added': report['added'], 'deleted': report['deleted']},
+        'gap': {
+            'remaining': len(remaining),
+            'known_unserved': len(known_unserved),
+            'remaining_sample': [
+                {k: item.get(k) for k in ('data_type', 'ts_code', 'local_end')}
+                for item in remaining[:10]],
+        },
+        'timings_s': {
+            'ledger_sync': round(t_ledger - t0, 2),
+            'walk': round(t_walk - t_ledger, 2),
+            'facts_hash': round(t_facts - t_walk, 2),
+            'refresh': round(t_refresh - t_facts, 2),
+            'verify': round(t_verify - t_refresh, 2),
+            'digest_and_gap': round(t_end - t_verify, 2),
+            'total': round(t_end - t0, 2),
+        },
+        'cache': {
+            'path': cache.path.as_posix(),
+            'bytes': cache_bytes,
+            'hits': cache.hits,
+            'misses': cache.misses,
+            'recomputed': cache.recomputed,
+        },
+        'digest': digest,
+        'ok': not report['problems'],
+    }
+    _write_manifest_summary(summary)
     return not report['problems'], detail
 
 

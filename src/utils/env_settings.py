@@ -96,6 +96,12 @@ ENV_SPECS: dict[str, EnvSpec] = {
         name='QUANT_MANIFEST_HASH_CACHE', kind='str', default='',
         description='manifest 事实缓存文件覆盖路径；空用 work/cache/manifest_facts.json',
     ),
+    'QUANT_MANIFEST_PARALLEL_WORKERS': EnvSpec(
+        name='QUANT_MANIFEST_PARALLEL_WORKERS', kind='int', default=8,
+        description=('日更 manifest 侧车回写与逐件对账的并行线程数；1=串行。'
+                     '默认 8：瓶颈是 9k+ 件小 JSON 串行读写（I/O 限制），8 路可'
+                     '近似线性加速又低于 NTFS/杀软句柄争用明显上升的阈值'),
+    ),
     'QUANT_MEM_TRACE': EnvSpec(
         name='QUANT_MEM_TRACE', kind='bool', default=False,
         description='显式开启 tracemalloc 内存跟踪（默认关闭，开启拖慢热路径）',
@@ -311,6 +317,11 @@ def manifest_full_hash() -> bool:
 def manifest_hash_cache_override() -> str:
     """manifest 事实缓存文件覆盖路径；空表示用默认位置。"""
     return str(get_env('QUANT_MANIFEST_HASH_CACHE')).strip()
+
+
+def manifest_parallel_workers() -> int:
+    """日更 manifest 侧车回写 / 逐件对账的并行线程数（≥1；1 表示串行）。"""
+    return max(1, int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS')))
 
 
 def mem_trace_enabled() -> bool:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,9 @@ class FactsCache:
         self.misses = 0
         self.recomputed = 0
         self._entries: dict[str, dict[str, Any]] = {}
+        #: ``get`` / ``put`` 会被日更 manifest 步的并行线程同时调用；字典改写成对
+        #: 计数器的自增都放在同一把锁里，避免竞态与「字典 changed size」异常。
+        self._lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -72,32 +76,36 @@ class FactsCache:
     def get(self, path: Path, stat: os.stat_result) -> dict[str, Any] | None:
         """三项一致才返回缓存事实；否则丢弃旧条目并返回 None。"""
         if not self.read_cached:
-            self.misses += 1
+            with self._lock:
+                self.misses += 1
             return None
         key = _key(path)
-        entry = self._entries.get(key)
-        if entry is None:
-            self.misses += 1
-            return None
-        try:
-            same = (int(entry['size']) == int(stat.st_size)
-                    and int(entry['mtime_ns']) == int(stat.st_mtime_ns))
-        except (KeyError, TypeError, ValueError):
-            same = False
-        if not same or not isinstance(entry.get('facts'), dict):
-            self._entries.pop(key, None)
-            self.misses += 1
-            return None
-        self.hits += 1
-        return dict(entry['facts'])
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                self.misses += 1
+                return None
+            try:
+                same = (int(entry['size']) == int(stat.st_size)
+                        and int(entry['mtime_ns']) == int(stat.st_mtime_ns))
+            except (KeyError, TypeError, ValueError):
+                same = False
+            if not same or not isinstance(entry.get('facts'), dict):
+                self._entries.pop(key, None)
+                self.misses += 1
+                return None
+            self.hits += 1
+            return dict(entry['facts'])
 
     def put(self, path: Path, stat: os.stat_result, facts: dict[str, Any]) -> None:
-        self.recomputed += 1
-        self._entries[_key(path)] = {
-            'size': int(stat.st_size),
-            'mtime_ns': int(stat.st_mtime_ns),
-            'facts': facts,
-        }
+        key = _key(path)
+        with self._lock:
+            self.recomputed += 1
+            self._entries[key] = {
+                'size': int(stat.st_size),
+                'mtime_ns': int(stat.st_mtime_ns),
+                'facts': facts,
+            }
 
     def save(self) -> None:
         if not self._entries:
