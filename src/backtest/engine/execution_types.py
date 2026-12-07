@@ -10,7 +10,7 @@ import math
 from collections import deque
 from collections.abc import Iterator, MutableMapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from types import MappingProxyType
 from typing import Any, Dict, List, NamedTuple, Set, Tuple, TypedDict
 
@@ -32,6 +32,8 @@ from src.risk import (
     DEFAULT_RISK_LIMITS,
     MaxAdvParticipation,
     MaxOrderVolumeRatio,
+    NoSuspendedTrade,
+    PriceLimitTradable,
     RiskEngine,
 )
 from src.risk import Order as RiskOrder
@@ -59,6 +61,25 @@ def adv_capacity_risk_engine() -> RiskEngine:
     ])
 
 
+def tradability_risk_engine() -> RiskEngine:
+    """fail-closed 默认规则集：涨跌停/停牌 + 当日量比 + 20 日 ADV 参与率。
+
+    与 ``adv_gate`` 的差别：``adv_gate`` 只装容量规则，涨跌停/停牌等可交易性
+    数据缺失时会被静默放行；本集合把可交易性规则一并装上，任何一笔订单缺
+    ``prev_close`` / 板块幅度 / 停牌状态 / 成交量时，都由对应规则逐笔
+    fail-closed 拒单并写入 ``rejected_orders``，不再「缺数据即放行」。只装
+    交易可行性规则，不引入仓位/行业/回撤等组合约束，避免改变既有成交语义。
+    """
+    limits = DEFAULT_RISK_LIMITS
+    return RiskEngine([
+        PriceLimitTradable(),
+        NoSuspendedTrade(),
+        MaxOrderVolumeRatio(limits['max_order_volume_ratio']),
+        MaxAdvParticipation(
+            limits['max_adv_participation'], int(limits['adv_window'])),
+    ])
+
+
 #: ST 状态条目：
 #:   - bool / None：静态三态（None=未知）
 #:   - List[dict]：时间区间列表，每项含 start_date / end_date / is_st，
@@ -73,8 +94,9 @@ _EMPTY_SUSPENDED: frozenset[str] = frozenset()
 class RiskDisabledWarning(UserWarning):
     """风控闸门被显式关闭时发出的告警（仅供对照实验使用）。
 
-    A1 修复后默认不再"未装配即放行"：``on_missing_risk`` 缺省为 ``'adv_gate'``，
-    内核自动装配 ADV 参与率/单日成交量上限两条流动性规则，风控始终生效；
+    默认不再"未装配即放行"：``on_missing_risk`` 缺省为 ``'fail_closed'``，
+    内核自动装配「涨跌停/停牌 + 当日量比 + ADV 参与率」可交易性规则集，
+    缺风控数据的订单逐笔拒单。``'adv_gate'`` 退回只装容量规则的旧行为，
     只有调用方显式传 ``on_missing_risk='off'`` 才会完全跳过风控，此时
     结果 ``risk_gate.policy='off'`` 与 ``bypassed_orders`` 会如实记录放行笔数。
     """
@@ -572,22 +594,25 @@ class RiskGate:
     """风控闸门：唯一的 RiskOrder 构造与 gate() 调用入口。"""
 
     #: ``risk_engine is None`` 时的处置策略：
-    #:   'adv_gate'    自动装配 ADV 容量规则（默认）——不再有"未装配即全放行"
-    #:   'fail_closed' 直接抛错，要求调用方显式装配
+    #:   'fail_closed' 默认——自动装配可交易性规则集，缺数据逐笔拒单、不交易
+    #:   'adv_gate'    退回旧行为——只自动装配 ADV/当日量比两条容量规则
     #:   'off'         完全跳过风控（仅供显式声明的对照实验）
-    MISSING_POLICIES = ('adv_gate', 'fail_closed', 'off')
+    MISSING_POLICIES = ('fail_closed', 'adv_gate', 'off')
 
     def __init__(self, risk_engine: RiskEngine | None,
                  industry_map: Dict[str, str] | None = None,
-                 on_missing: str = 'adv_gate'):
+                 on_missing: str = 'fail_closed'):
         if on_missing not in self.MISSING_POLICIES:
             raise ValueError(
                 f"on_missing 必须是 {self.MISSING_POLICIES} 之一，实际 {on_missing!r}")
         self.assembled_by_default = False
-        if risk_engine is None and on_missing == 'adv_gate':
-            # A1：默认放行改为默认装闸门。只装容量规则（单日成交量占比 +
-            # 20 日 ADV 参与率），不改变仓位/行业/回撤语义，避免把单票满仓
-            # 回测压成 0 成交。
+        if risk_engine is None and on_missing == 'fail_closed':
+            # 默认改为 fail-closed：未装配规则时不再"只按成交额/流动性放行"，
+            # 而是装上一套可交易性规则，缺涨跌停/停牌/成交量数据即逐笔拒单。
+            risk_engine = tradability_risk_engine()
+            self.assembled_by_default = True
+        elif risk_engine is None and on_missing == 'adv_gate':
+            # 旧默认（显式选择）：只装容量规则，不校验涨跌停/停牌/ST。
             risk_engine = adv_capacity_risk_engine()
             self.assembled_by_default = True
         self.risk_engine = risk_engine
@@ -599,15 +624,11 @@ class RiskGate:
     def _handle_missing_risk(self, ts_code: str) -> None:
         """无风控引擎时按策略处置一笔候选订单，返回 None 表示放行。
 
-        'off' 是调用方显式声明的对照实验开关，因此不再打告警；但每一笔
-        放行仍计入 ``bypassed_orders`` 并写入结果，事后可核对。
+        只有 ``'off'``（调用方显式声明的对照实验开关）才会走到这里；每笔
+        放行仍计入 ``bypassed_orders`` 并写入结果，事后可核对。``fail_closed``
+        与 ``adv_gate`` 在构造时已自动装配规则集，不会进入本分支。
         """
         self.bypassed_orders += 1
-        if self.on_missing == 'fail_closed':
-            raise RiskAssemblyError(
-                f"风控闸门未装配规则（on_missing='fail_closed'），"
-                f"拒绝在无风控约束下继续撮合 {ts_code} 的订单"
-            )
         return None
 
     def check(self, *, ts_code: str, side: str, qty: int, price: float,
@@ -636,6 +657,10 @@ class RiskGate:
             self._handle_missing_risk(ts_code)
             return None
 
+        # 回测行情日期常为 pandas 的 datetime，而板块规则以 date 比较；
+        # 在构造 RiskOrder 前归一为 date，避免「datetime >= date」抛 TypeError。
+        if isinstance(trade_date, datetime):
+            trade_date = trade_date.date()
         order = RiskOrder(
             ts_code=ts_code,
             side=side,

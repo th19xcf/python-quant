@@ -308,8 +308,8 @@ def test_engine_contracts_is_the_single_registry():
 # ---------------------------------------------------------------------------
 
 
-def test_default_adv_gate_rejects_oversized_order():
-    """只有 ADV 规则该拦：当日成交量很大（占比合规）、历史 ADV 很小。
+def test_explicit_adv_gate_rejects_oversized_order():
+    """显式 adv_gate（旧口径）：只有 ADV 规则该拦，不校验涨跌停/停牌。
 
     构造：前 29 日每日 1 万手，最后一日放量 100 万手；最后一根 bar 全仓买入
     约 100 万股。单日成交量占比 ≈1%（合规），但 20 日 ADV ≈4.3 万手，
@@ -328,11 +328,13 @@ def test_default_adv_gate_rejects_oversized_order():
         'volume': volumes,
     })
     engine = PortfolioBacktestEngine({CODE: frame})
+    engine.risk_gate_policy = 'adv_gate'
     engine.set_strategy(CODE, _OneShotBuy(index=days - 2))
     result = engine.run_backtest(initial_capital=1_000_000.0)
 
     gate = result['risk_gate']
     assert gate['enabled'] is True
+    assert gate['policy'] == 'adv_gate'
     assert gate['assembled_by_default'] is True
     assert gate['bypassed_orders'] == 0
     assert result['trades'] == []
@@ -341,9 +343,10 @@ def test_default_adv_gate_rejects_oversized_order():
     assert 'max_order_volume_ratio' in gate['rules']
 
 
-def test_default_adv_gate_keeps_normal_sized_orders():
+def test_explicit_adv_gate_keeps_normal_sized_orders():
     """容量充足时不得误杀：小单照常成交，证明闸门是按量判定而非一律拒绝。"""
     engine = PortfolioBacktestEngine({CODE: _frame()})
+    engine.risk_gate_policy = 'adv_gate'
     engine.set_strategy(CODE, _OneShotBuy())
     result = engine.run_backtest(initial_capital=1_000_000.0)
     assert len(result['trades']) == 1

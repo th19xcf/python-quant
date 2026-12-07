@@ -314,8 +314,8 @@ def test_walk_forward_disabled_warns_and_is_recorded():
     assert default['leakage_guard']['walk_forward_windows'] == 3
 
 
-def test_bare_engine_auto_assembles_adv_gate():
-    """A1 回归：裸用引擎不得「未装配即全放行」，默认自动装 ADV 容量闸门。"""
+def test_bare_engine_defaults_to_fail_closed():
+    """默认口径：未装配规则时自动装可交易性规则集，缺数据逐笔拒单，不再放行。"""
     engine = _bare_engine()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
@@ -323,11 +323,23 @@ def test_bare_engine_auto_assembles_adv_gate():
     assert not [w for w in caught if issubclass(w.category, RiskDisabledWarning)]
     gate = result['risk_gate']
     assert gate['enabled'] is True
-    assert gate['policy'] == 'adv_gate'
+    assert gate['policy'] == 'fail_closed'
     assert gate['assembled_by_default'] is True
     assert gate['bypassed_orders'] == 0
-    assert set(gate['rules']) == {'max_order_volume_ratio', 'max_adv_participation'}
+    assert {'price_limit_tradable', 'no_suspended_trade',
+            'max_order_volume_ratio', 'max_adv_participation'} <= set(gate['rules'])
     assert result['risk_summary'] is not None
+
+
+def test_explicit_adv_gate_only_assembles_capacity_rules():
+    """显式 adv_gate 仍是旧口径：只装容量规则，不校验涨跌停/停牌/ST。"""
+    engine = _bare_engine()
+    engine.risk_gate_policy = 'adv_gate'
+    result = engine.run_backtest()
+    gate = result['risk_gate']
+    assert gate['policy'] == 'adv_gate'
+    assert gate['assembled_by_default'] is True
+    assert set(gate['rules']) == {'max_order_volume_ratio', 'max_adv_participation'}
 
 
 def test_explicit_off_policy_is_recorded_not_silent():
@@ -343,12 +355,16 @@ def test_explicit_off_policy_is_recorded_not_silent():
     assert result['risk_summary'] is None
 
 
-def test_fail_closed_policy_blocks_unreviewed_orders():
-    """生产路径可强制 fail-closed：未装配规则时不允许撮合继续。"""
+def test_fail_closed_policy_assembles_tradability_rules():
+    """fail_closed（默认）：未装配规则时装可交易性规则集，而非抛错或放行。"""
     engine = _bare_engine()
     engine.risk_gate_policy = 'fail_closed'
-    with pytest.raises(RuntimeError, match='风控闸门未装配规则'):
-        engine.run_backtest()
+    result = engine.run_backtest()
+    gate = result['risk_gate']
+    assert gate['assembled_by_default'] is True
+    assert gate['bypassed_orders'] == 0
+    assert 'price_limit_tradable' in gate['rules']
+    assert 'no_suspended_trade' in gate['rules']
 
 
 def test_default_risk_gate_can_be_enabled_explicitly():

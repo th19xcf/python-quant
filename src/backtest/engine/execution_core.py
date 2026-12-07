@@ -134,7 +134,7 @@ class EventBacktestRunner:
 
     def __init__(self, cost_model: CostModel, performance_analyzer: PerformanceAnalyzer,
                  risk_engine: RiskEngine | None = None,
-                 on_missing_risk: str = 'adv_gate',
+                 on_missing_risk: str = 'fail_closed',
                  input_contract: FrameContract = BAR_CONTRACT,
                  price_basis: str = 'auto',
                  blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
@@ -142,8 +142,10 @@ class EventBacktestRunner:
         """
         Args:
             risk_engine: 风控规则集。None 时按 ``on_missing_risk`` 处置：
-                'adv_gate'（默认）自动装配 ADV 容量规则，不再全放行。
-            on_missing_risk: 'adv_gate' / 'fail_closed' / 'off'。
+                'fail_closed'（默认）自动装配可交易性规则集，缺风控数据的
+                订单逐笔拒单、不交易。
+            on_missing_risk: 'fail_closed'（默认）/ 'adv_gate'（只装容量规则、
+                缺涨跌停/停牌数据时放行）/ 'off'（完全跳过）。
             input_contract: 行情列契约，缺必需列即抛
                 ``BacktestInputContractError``；换数据源只改契约列映射。
             price_basis: 'auto' / 'adjusted' / 'raw'，见 ``input_contract``。
@@ -375,7 +377,7 @@ class EventBacktestRunner:
         if usable:
             return
         raise RiskAssemblyError(
-            '风控未装配规则，内核已默认启用 ADV 容量闸门，但本次行情没有任何'
+            '风控未装配规则，内核已默认启用可交易性/容量闸门，但本次行情没有任何'
             '标的提供可用 ADV（adv_volume 全为空/0）：无法执行 20 日 ADV 参与率'
             '与单日成交量占比限制，拒绝在容量约束缺失下继续回测。'
             '请提供 volume 列，或显式传 risk_engine，'

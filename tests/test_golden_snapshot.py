@@ -165,6 +165,9 @@ def _capture() -> dict[str, Any]:
     for idx, scene in enumerate(SCENARIOS):
         data = _panel(scene, SEED + idx)
         engine = PortfolioBacktestEngine(data)
+        # 撮合/成本/字段门禁不依赖风控默认口径：显式固定 adv_gate（只装容量
+        # 规则），避免 fail_closed 默认把无风控数据场景变成 0 成交而失去意义。
+        engine.risk_gate_policy = 'adv_gate'
         engine.set_strategies({code: MAStrategy(5, 20) for code in data})
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

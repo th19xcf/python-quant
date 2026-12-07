@@ -612,7 +612,7 @@ def _run_portfolio_backtest(
     engine.price_basis = 'auto'
     engine.risk_engine = risk_engine
     # enable_default_risk=False 是显式关闭，必须透传 'off'；
-    # 否则内核会按 A1 默认兜底装配 ADV 闸门，与"完全关闭"矛盾
+    # 否则内核会按 fail_closed 默认自动装配可交易性规则集（缺数据拒单）。
     engine.risk_gate_policy = risk_gate_policy
     engine.set_strategies(strategies)
 
@@ -833,7 +833,7 @@ def run_backtest(  # noqa: C901 - 用例入口的编排分支，拆分需单独�
         risk_engine, enable_default_risk, data, ts_code, industry, industry_map,
     )
     # 只有显式 enable_default_risk=False 才是「完全关闭」；其余情况由内核
-    # A1 默认 ADV 闸门兜底（risk_engine 已装配时该策略不生效）
+    # fail_closed 默认装配可交易性规则集（risk_engine 已装配时该策略不生效）
     risk_gate_policy = 'off' if risk_engine is None else 'adv_gate'
 
     # ---- 除权除息：只读本地分红快照，运行时主路径不发远程查询 ----

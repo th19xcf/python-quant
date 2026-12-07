@@ -55,7 +55,7 @@ class BaseBacktestEngine:
 
     # 以下四项同时作为类级默认值：允许 `Engine.__new__(Engine)` 直接调用
     # 指标预计算等纯函数（单测常用），不依赖 __init__ 是否执行过。
-    risk_gate_policy: str = 'adv_gate'
+    risk_gate_policy: str = 'fail_closed'
     input_contract: FrameContract = BAR_CONTRACT
     price_basis: str = 'auto'
     blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS
@@ -76,13 +76,13 @@ class BaseBacktestEngine:
         self.industry = ''
         self.is_st: bool | None | List[Dict[str, Any]] = None
 
-        # 风控层：None 表示未显式装配规则。A1 起不再「静默全放行」：
-        # risk_gate_policy='adv_gate'（默认）会由内核自动装配 ADV 容量规则，
-        # 'fail_closed' 直接抛错，'off' 才允许显式关闭对照实验。
+        # 风控层：None 表示未显式装配规则。默认不再「放行」：risk_gate_policy
+        # ='fail_closed'（默认）会由内核自动装配可交易性规则集，缺风控数据即
+        # 逐笔拒单；'adv_gate' 退回只装容量规则的旧行为；'off' 才允许显式关闭。
         self.risk_engine: RiskEngine | None = None
-        #: 未装配规则时 RiskGate 的处置策略：'adv_gate'（默认，自动装 ADV 闸门）、
-        #: 'fail_closed'（直接抛错）、'off'（显式关闭，仅对照实验）
-        self.risk_gate_policy: str = 'adv_gate'
+        #: 未装配规则时 RiskGate 的处置策略：'fail_closed'（默认，缺数据拒单）、
+        #: 'adv_gate'（只装 ADV 容量规则）、'off'（显式关闭，仅对照实验）
+        self.risk_gate_policy: str = 'fail_closed'
         #: 涨跌停可成交性是否改读 meta/limit/daily 新表（生产 pipeline 打开；裸引擎关闭避免读盘）
         self.limit_table: bool = False
         #: 行情列契约：换数据源只改 input_contract，缺必需列即抛错
@@ -157,9 +157,9 @@ class BaseBacktestEngine:
     def enable_default_risk_gate(self) -> RiskEngine:
         """装配与撮合内核同源的最小安全规则集（涨跌停/停牌/回撤/现金/流动性）。
 
-        裸用 ``BacktestEngine(data)`` 时风控默认为 None；生产路径应要么走
-        ``src.usecases.run_backtest``（默认装配），要么显式调用本方法，
-        要么把 ``risk_gate_policy`` 设为 ``'fail_closed'``，避免"无风控却不自知"。
+        裸用 ``BacktestEngine(data)`` 时风控默认为 None，``risk_gate_policy``
+        缺省 'fail_closed' 会由内核自动装配可交易性规则集（缺数据拒单）；
+        需要更完整的仓位/行业/回撤约束时显式调用本方法装配组合安全集。
         """
         self.risk_engine = single_asset_risk_engine()
         return self.risk_engine

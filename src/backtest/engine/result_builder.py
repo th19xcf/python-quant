@@ -161,15 +161,52 @@ class ResultBuilder:
     def _build_risk_gate(self, ctx: RunContext) -> Dict[str, Any]:
         """组装 risk_gate 摘要：是否启用、缺失口径、是否兜底装配、放行笔数与规则名。"""
         engine = ctx.gate.risk_engine
-        return {
+        gate = {
             # P0-3：风控是否真正生效必须能从结果直接读出，不允许"放行但无痕"
             'enabled': engine is not None,
             'policy': ctx.gate.on_missing,
-            # A1：True 表示规则集由内核兜底装配（ADV 容量闸门），
-            # 不是调用方显式传入
+            # A1：True 表示规则集由内核兜底装配，不是调用方显式传入
             'assembled_by_default': ctx.gate.assembled_by_default,
             'bypassed_orders': ctx.gate.bypassed_orders,
             'rules': [r.name for r in engine.rules] if engine is not None else [],
+        }
+        # fail-closed 口径下因「缺风控数据」被拒的单必须可追溯：沿用
+        # date_fallback_flag 的 stage/severity/impact/error 风格产出摘要，
+        # 逐笔明细仍在 rejected_orders。无此类拒单时不产出该键，结果逐位不变。
+        flag = self._missing_risk_flag(ctx)
+        if flag is not None:
+            gate['rejected_missing_risk'] = len(flag['_orders'])
+            gate['risk_flags'] = [
+                {k: flag[k] for k in ('stage', 'severity', 'impact', 'error')}]
+        return gate
+
+    @staticmethod
+    def _missing_risk_flag(ctx: RunContext) -> Dict[str, Any] | None:
+        """把「缺风控数据」类拒单折算成 risk flag（date_fallback_flag 风格）。
+
+        缺少前收盘价/板块幅度/成交量/ADV 时规则 fail-closed，理由文本固定含
+        「缺少」「无法评估」「无法确定」之一；涨跌停触板、停牌、超限等正常
+        风控拒单不属于缺数据，不计入本 flag。
+        """
+        markers = ('缺少', '无法评估', '无法确定')
+        missing = [
+            item for item in ctx.rejected_orders
+            if any(m in str(item.get('reason', '')) for m in markers)]
+        if not missing:
+            return None
+        rules = sorted({str(item.get('rule', '')) for item in missing})
+        by_side: Dict[str, int] = {}
+        for item in missing:
+            side = str(item.get('side', ''))
+            by_side[side] = by_side.get(side, 0) + 1
+        return {
+            'stage': 'risk_data_missing',
+            'severity': 'degraded',
+            'impact': (
+                f'{len(missing)} 笔订单因缺涨跌停/停牌/成交量等风控数据被拒'
+                f'（不交易）；按方向 {by_side}，规则 {rules}'),
+            'error': '逐笔明细见 rejected_orders（rule + reason）',
+            '_orders': missing,
         }
 
     def _log_completion(self, ctx: RunContext, total_return: float,
