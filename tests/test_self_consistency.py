@@ -243,3 +243,61 @@ def test_daily_health_calls_self_consistency():
               / 'tools' / 'dataset_health_check.py').read_text(encoding='utf-8')
     assert 'self_consistency' in source
     assert 'run_rules' in source
+
+
+def test_known_79_flat_factor_codes_detected(tmp_path):
+    """今日已知案例：79 只因子恒 1.0 却有送转，规则应一次全部挑出。"""
+    factor_rows: list[dict] = []
+    div_rows: list[dict] = []
+    for i in range(79):
+        code = f'{i + 1:06d}.SZ'
+        factor_rows += _factor_rows(code, date(2020, 1, 1), [1.0] * 6)
+        div_rows.append(_div_row(code, date(2020, 1, 3), 0.0, 1.0))
+    _factor(tmp_path, factor_rows)
+    _dividend(tmp_path, div_rows)
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['adj_factor_event_conflict'])[0]
+    assert '因子恒定 79 只' in result.detail
+    assert result.hits >= 79
+
+
+def test_known_920305_coverage_violation_detected(tmp_path):
+    """今日已知案例：920305 覆盖起点晚于行情末根，应命中；校正后不命中。"""
+    _quotes(tmp_path, '920305.BJ', date(2021, 8, 26), date(2026, 7, 29))
+    _coverage(tmp_path, [{'ts_code': '920305.BJ',
+                          'coverage_start': date(2026, 11, 9)}])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['coverage_start_violation'])[0]
+    assert result.hits == 1
+    _coverage(tmp_path, [{'ts_code': '920305.BJ',
+                          'coverage_start': date(2021, 8, 26)}])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['coverage_start_violation'])[0]
+    assert result.hits == 0
+
+
+def test_known_14_superseded_rows_detected(tmp_path):
+    """今日已知案例：14 行取消/否决后存在同比例实施行，应全部命中。"""
+    rows: list[dict] = []
+    for i in range(14):
+        code = f'{600000 + i:06d}.SH'
+        rows.append(_div_row(code, None, 0.2, 0.0, '取消分配（终态）',
+                             date(2020, 12, 31)))
+        rows.append(_div_row(code, date(2021, 11, 15), 0.2, 0.0, '实施分配',
+                             date(2021, 8, 27)))
+    _dividend(tmp_path, rows)
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['dividend_status_conflict'])[0]
+    assert result.hits == 14
+
+
+def test_known_1087_a11_backfillable_detected(tmp_path):
+    """今日已知案例：1,087 行按事件复算 ≤1% 却标 pending，应全部挑出。"""
+    rows = [{'ts_code': f'{i % 300:06d}.SZ',
+             'trade_date': '2020-06-01',
+             'calc_err': '0.001',
+             'status': 'pending_external'} for i in range(1087)]
+    _a11_registry(tmp_path, rows)
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['a11_pending_backfillable'])[0]
+    assert result.hits == 1087
