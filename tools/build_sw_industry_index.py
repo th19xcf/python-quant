@@ -344,7 +344,7 @@ def update_index_basic(frames: dict[str, pl.DataFrame], stage: Path) -> dict:
 
     stage.mkdir(parents=True, exist_ok=True)
     tmp_parquet = stage / 'index_basic.parquet'
-    # TODO(write_dataset): 申万行业指数未登记契约（暂存写入）
+    # index_basic 的候选件在 _staging/，不属正式列存路径；正式件仍走 os.replace。
     merged.write_parquet(tmp_parquet, compression='zstd', statistics=True)
     os.replace(tmp_parquet, path)
 
@@ -419,7 +419,8 @@ def main(argv=None) -> int:
     # 候选落盘
     for c, df in frames.items():
         assert_quote_schema('index', df)
-        # TODO(write_dataset): 申万行业指数未登记契约（暂存写入）
+        # 候选分片在 _staging/；正式落盘走 LocalQuoteStore.write_daily('index')，
+        # 由 quotes_index 契约校验。
         df.write_parquet(stage / f'{c}.SH.parquet', compression='zstd', statistics=True)
 
     cal = local_calendar()

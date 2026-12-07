@@ -102,7 +102,8 @@ def _merge_contract(path: Path, df: pd.DataFrame) -> tuple[int, int]:
         merged = df
     merged = merged.drop_duplicates(subset=['ts_code', 'trade_date'], keep='last')
     merged = merged.sort_values('trade_date').reset_index(drop=True)
-    # TODO(write_dataset): 落 staging/daily，路径不在 quotes_futures 契约内
+    # staging/daily 在仓库 _staging/，属采集候选目录而非正式列存；
+    # 正式表由 build_futures_continuous.py 走 quotes_futures 契约写入。
     merged.to_parquet(path, index=False)
     return len(new), len(merged)
 

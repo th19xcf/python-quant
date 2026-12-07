@@ -550,7 +550,6 @@ def write_staging(frame: pl.DataFrame, gap_detail: list[dict[str, Any]],
 
     STAGING.mkdir(parents=True, exist_ok=True)
     pool_path = STAGING / 'etf_pool.parquet'
-    # TODO(write_dataset): ETF 候选池未登记契约
     try:
         _rel = Path(pool_path).resolve().relative_to((STORE).resolve()).as_posix()
     except ValueError:
@@ -584,7 +583,6 @@ def apply_staging(paths: dict[str, Path], summary: dict[str, Any]) -> dict[str, 
 
     TARGET_DIR.mkdir(parents=True, exist_ok=True)
     frame = pl.read_parquet(paths['pool'])
-    # TODO(write_dataset): ETF 候选池未登记契约
     try:
         _rel = Path(TARGET_DIR / 'etf_pool.parquet').resolve().relative_to((STORE).resolve()).as_posix()
     except ValueError:

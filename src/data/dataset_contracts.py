@@ -470,6 +470,28 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         manifest_prefix='meta/limit/daily/',
         note='含 touch/close/one_word 三类口径；limit_pct 是当日涨跌幅限制值',
     ),
+    DatasetContract(
+        key='limit_reconcile_daily',
+        label='涨跌停逐日对拍',
+        category='涨跌停',
+        pattern='meta/limit/reconcile_daily.parquet',
+        date_column='trade_date',
+        columns=('trade_date', 'limit_up_count', 'new_up_count', 'b_up_count',
+                 'diff_up', 'b_diff_up', 'limit_down_count', 'new_down_count',
+                 'b_down_count', 'diff_down', 'b_diff_down'),
+        dtypes={'trade_date': 'Date',
+                **dict.fromkeys((
+                    'limit_up_count', 'new_up_count', 'b_up_count',
+                    'diff_up', 'b_diff_up', 'limit_down_count', 'new_down_count',
+                    'b_down_count', 'diff_down', 'b_diff_down'), 'Int64')},
+        partition='single',
+        non_nullable=('trade_date',),
+        max_lag_days=5,
+        strict=True,
+        note='逐日对拍诊断表，不是研究数据：limit_*_count 取 breadth_daily 存量口径，'
+             'new_*_count 取新表 close_at_up/down 计数，b_*_count 为 A 侧自算计数，'
+             'diff_*=new−breadth、b_diff_*=b−breadth（单位：家）；breadth 缺日时计数与差值为空',
+    ),
     # ---- 两融 ----
     DatasetContract(
         key='margin_detail',
@@ -1013,6 +1035,31 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         note='逐基金逐日复权因子',
     ),
     DatasetContract(
+        key='factor_panel',
+        label='因子面板',
+        category='因子',
+        pattern='factors/factor_panel.parquet',
+        date_column='signal_date',
+        columns=('ts_code', 'signal_date', 'ep', 'bp', 'dy', 'b_ocf_ttm',
+                 'roe_ttm', 'accruals', 'gross_margin', 'equity_basis',
+                 'industry_l1', 'ep_ind_pct'),
+        dtypes={'ts_code': 'String', 'signal_date': 'Date',
+                'ep': 'Float64', 'bp': 'Float64', 'dy': 'Float64',
+                'b_ocf_ttm': 'Float64', 'roe_ttm': 'Float64',
+                'accruals': 'Float64', 'gross_margin': 'Float64',
+                'equity_basis': 'String', 'industry_l1': 'String',
+                'ep_ind_pct': 'Float64'},
+        partition='single',
+        non_nullable=('ts_code', 'signal_date'),
+        max_lag_days=5,
+        strict=True,
+        note='一行 = (ts_code, signal_date)；ep/bp/dy/b_ocf_ttm/roe_ttm/accruals 为无量纲比值，'
+             'gross_margin 为百分数（×100），ep_ind_pct 为行业 L1 内分位（0–100）；'
+             '空值语义：估值类因子在 pe/pb≤0 或缺失时为空，财务类因子在缺报告期时为空；'
+             'equity_basis 枚举 parent_equity（原生）与 total_equity_incl_minority（2015–2017 补丁），'
+             '禁止跨段混用；财务字段按 ann_date PIT，不做中性化',
+    ),
+    DatasetContract(
         key='fund_basic',
         label='基金基础信息',
         category='基金',
@@ -1257,7 +1304,7 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
             update_frequency='daily', pit_usable=True,
             primary_key=('trade_date',), table_key='trading_calendar',
         ),
-        # 以下两张表尚无 DatasetContract，只登记语义，标记为待补表契约。
+        # universe_layers 尚无 DatasetContract，只登记语义，标记为待补表契约。
         SemanticRule(
             key='universe_layers', label='L0-L5 分层（语义）',
             pattern='meta/universe/layers/l0_all_history.parquet',
@@ -1271,7 +1318,7 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
             pattern='factors/factor_panel.parquet', date_column='signal_date',
             units={}, max_null_ratio={'signal_date': 0.0, 'ts_code': 0.0},
             update_frequency='daily', pit_usable=True,
-            primary_key=('ts_code', 'signal_date'), table_key=None,
+            primary_key=('ts_code', 'signal_date'), table_key='factor_panel',
         ),
     )
 
@@ -1294,6 +1341,12 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
           'close_at_up': 0.002, 'close_at_down': 0.002, 'one_word_up': 0.002,
           'one_word_down': 0.002},
          ('trade_date', 'ts_code'), True, None, ()),
+        ('limit_reconcile_daily',
+         {'trade_date': '日期', 'limit_up_count': '家', 'new_up_count': '家',
+          'b_up_count': '家', 'diff_up': '家', 'b_diff_up': '家',
+          'limit_down_count': '家', 'new_down_count': '家',
+          'b_down_count': '家', 'diff_down': '家', 'b_diff_down': '家'},
+         {'trade_date': 0.0}, ('trade_date',), False, None, ()),
         ('macro_market_margin', {'fin_buy': '元', 'fin_balance': '元',
                                  'sec_sell_qty': '股', 'sec_qty': '股',
                                  'sec_balance': '元', 'total_balance': '元'},
@@ -1608,7 +1661,7 @@ EXTENSION_SLOTS: tuple[str, ...] = (
     'industry_pit_sw（行业 PIT 区间表，已有 extended_contracts 覆盖）',
     'index_membership（指数成分进出区间）',
     'suspension（停复牌日表）',
-    'factor_panel / stock_adj_factor（因子快照）',
+    'stock_adj_factor（因子快照）',
 )
 
 

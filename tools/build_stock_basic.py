@@ -844,6 +844,12 @@ def _promote(staging: Path, target: Path, store_root: Path, manifest: dict[str, 
     shutil.copy2(target, backup)
     old_sha = _sha256(backup)
     new_sha = _sha256(staging / 'stock_basic.parquet')
+    from src.data.dataset_contracts import (  # noqa: PLC0415
+        contract_for_key,
+        validate_frame,
+    )
+    validate_frame(contract_for_key('stock_basic'),
+                   pl.read_parquet(staging / 'stock_basic.parquet'))
     if old_sha == new_sha:
         # 日常收口会反复调用，无变化时保持幂等：不替换、不留备份副本。
         # 但 manifest 的覆盖末日（latest_trade_date）仍要刷新：collect_financials
@@ -950,7 +956,8 @@ def main(argv: list[str] | None = None) -> int:
 
     staging = staging_dir(f'stock_basic_{datetime.now():%Y%m%d_%H%M%S}')
     staging.mkdir(parents=True, exist_ok=False)
-    # TODO(write_dataset): stock_basic 未登记契约（暂存写入）
+    # 候选目录在仓库 _staging/（不在 data/local_store），不属于正式列存路径；
+    # 正式替换前在 _promote 里按 stock_basic 契约校验后原子替换。
     write_parquet_atomic(candidate, staging / 'stock_basic.parquet')
     if merge_diffs:
         write_text_atomic(

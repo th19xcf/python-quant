@@ -370,7 +370,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  {path.name}: {panel.height} 行', flush=True)
 
     evidence = pl.concat([name_ev, off_ev], how='vertical_relaxed')
-    # TODO(write_dataset): st_daily_intervals 未登记契约，暂保留裸写
     write_dataset_at(evidence.sort(['ts_code', 'start_date', 'name']),
                      OUT_DIR / 'st_daily_intervals.parquet', root=STORE,
                      writer='tools/build_st_daily.py')

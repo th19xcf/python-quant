@@ -32,7 +32,8 @@ def test_semantic_inventory_covers_high_risk_tables():
                 'universe_layers', 'factor_panel'):
         assert key in inv['declared'], key
     assert inv['undeclared'] == []
-    assert set(inv['semantic_only']) == {'factor_panel', 'universe_layers'}
+    assert set(inv['semantic_only']) == {'universe_layers'}
+    assert contract_for_key('factor_panel').pattern == 'factors/factor_panel.parquet'
     assert inv['unit_unknown'] == {}
 
 

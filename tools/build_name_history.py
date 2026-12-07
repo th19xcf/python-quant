@@ -443,7 +443,6 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     if args.apply:
         backup = backup_existing(target, Path(args.backup_dir))
-        # TODO(write_dataset): name_history 未登记契约
         try:
             _rel = Path(target).resolve().relative_to((Path(__file__).resolve().parents[1] / 'data' / 'local_store').resolve()).as_posix()
         except ValueError:

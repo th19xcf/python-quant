@@ -424,17 +424,13 @@ def _write_manifest(path: Path, rows: int, cols: list[str],
 
 
 def _write_full(panel: pl.DataFrame, path: Path) -> None:
-    """全量重建落盘：先写同目录临时件，成功后原子替换正式件。"""
+    """全量重建落盘：按 ``factor_panel`` 契约校验后原子写入并登记。"""
+    from src.data.dataset_contracts import write_dataset  # noqa: PLC0415
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    try:
-        # TODO(write_dataset): factor_panel 仅在 EXTENSION_SLOTS，未登记契约
-        panel.write_parquet(tmp, compression='zstd')
-        os.replace(tmp, path)
-    except BaseException:
-        # 只清理本函数自建的临时件，不触碰任何正式数据
-        tmp.unlink(missing_ok=True)
-        raise
+    root = path.parents[1]
+    write_dataset('factor_panel', panel, rel_path='factors/factor_panel.parquet',
+                  root=root, writer='tools/factor_panel.py')
 
 
 def _upsert_day(panel: pl.DataFrame, day: date, path: Path) -> tuple[int, int]:
@@ -446,6 +442,11 @@ def _upsert_day(panel: pl.DataFrame, day: date, path: Path) -> tuple[int, int]:
     """
     tmp = path.with_name(path.name + '.tmp')
     replaced = 0
+    from src.data.dataset_contracts import (  # noqa: PLC0415
+        contract_for_key,
+        register_dataset,
+        validate_schema,
+    )
     if path.is_file():
         stats = pl.scan_parquet(path).select(
             pl.len().alias('rows'),
@@ -464,8 +465,10 @@ def _upsert_day(panel: pl.DataFrame, day: date, path: Path) -> tuple[int, int]:
         ], how='vertical')
         total = before_rows - replaced + new.height
     else:
+        new = panel
         combined = panel.lazy()
         total = panel.height
+    validate_schema(contract_for_key('factor_panel'), new)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         combined.sink_parquet(tmp, compression='zstd')
@@ -474,6 +477,8 @@ def _upsert_day(panel: pl.DataFrame, day: date, path: Path) -> tuple[int, int]:
         # 只清理本函数自建的临时件，原 parquet 未被触碰
         tmp.unlink(missing_ok=True)
         raise
+    register_dataset('factor_panel', root=path.parents[1],
+                     writer='tools/factor_panel.py', write_mode='incremental')
     return total, replaced
 
 

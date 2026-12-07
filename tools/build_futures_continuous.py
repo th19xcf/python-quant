@@ -328,7 +328,6 @@ def main(argv: list[str] | None = None) -> int:
                     continue
             except Exception:  # noqa: BLE001
                 pass
-        # TODO(write_dataset): futures_continuous/contracts/roll 三表未登记契约
         _root = Path(__file__).resolve().parents[1] / 'data' / 'local_store'
         _contract = contract_for_path(target, _root)
         if _contract is None:

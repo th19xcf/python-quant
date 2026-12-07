@@ -138,7 +138,7 @@ def fetch_weights(pro: Any, code: str, start_year: int, end_year: int) -> pl.Dat
                                   pl.col('trade_date').alias('trade_date'),
                                   pl.col('weight').cast(pl.Float64)]))
                 path.parent.mkdir(parents=True, exist_ok=True)
-                # TODO(write_dataset): 指数估值未登记契约
+                # 权重抓取缓存（按代码/年），非正式表；正式表见 write_table。
                 write_parquet_atomic(frame, path)
         frames.append(frame)
     if not frames:
@@ -170,7 +170,7 @@ def fetch_daily(pro: Any, days: List[date]) -> pl.DataFrame:
                  .with_columns(pl.col('trade_date').str.strptime(pl.Date, '%Y%m%d'))
                  .select(['ts_code', 'trade_date', 'pe', 'pe_ttm', 'pb', 'dv_ratio']))
         path.parent.mkdir(parents=True, exist_ok=True)
-        # TODO(write_dataset): 指数估值未登记契约
+        # daily_basic 抓取缓存（按日），非正式表；正式表见 write_table。
         write_parquet_atomic(frame, path)
         frames.append(frame)
         if i % 20 == 0:
@@ -281,7 +281,7 @@ def write_table(frame: pl.DataFrame) -> None:
     from src.data.atomic_write import write_parquet_atomic  # noqa: PLC0415
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    # TODO(write_dataset): 指数估值未登记契约
+    # 正式表按 index_valuation 契约受控写入并登记。
     write_dataset_at(frame, TABLE, root=STORE, writer='tools/collect_index_valuation.py')
     stats = {}
     for code, group in frame.group_by('index_code'):

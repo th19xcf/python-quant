@@ -1160,8 +1160,9 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
     else:
         comparison, daily = _compare(marks, root, counters)
     if daily is not None and daily.height:
-        # TODO(write_dataset): 对拍日表未登记契约
-        write_parquet_atomic(daily, reconcile_path(root))
+        write_dataset('limit_reconcile_daily', daily,
+                      rel_path='meta/limit/reconcile_daily.parquet', root=root,
+                      writer='src/data/limit_board.py')
 
     built_at = datetime.now().isoformat(timespec='seconds')
     panel_end = _panel_end(root)
