@@ -79,6 +79,53 @@ def test_write_shadow_signal_deduplicates_by_key(tmp_path):
     assert len(payload['signals']) == 2
 
 
+def test_write_shadow_signal_tolerates_legacy_record_without_key(tmp_path):
+    root = tmp_path / 'shadow'
+    target = root / 'signals' / 'fam.json'
+    target.parent.mkdir(parents=True)
+    legacy = {'security_code': '510300', 'trade_date': '2026-12-04',
+              'signal_version': 'v1', 'weight': 0.5}
+    target.write_text(json.dumps({'shadow_only': True, 'signals': [legacy]}),
+                      encoding='utf-8')
+
+    path = guard.write_shadow_json(
+        'signals/fam.json', {**legacy, 'trade_date': '2026-12-05'}, root=root)
+
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    assert len(payload['signals']) == 2
+
+
+def test_write_shadow_signal_distinct_signals_do_not_collide(tmp_path):
+    root = tmp_path / 'shadow'
+    base = {'security_code': '510300', 'trade_date': '2026-12-05',
+            'signal_version': 'v1'}
+    for signal in (base,
+                   {**base, 'security_code': '510050'},
+                   {**base, 'trade_date': '2026-12-04'},
+                   {**base, 'signal_version': 'v2'}):
+        path = guard.write_shadow_json('signals/fam.json', signal, root=root)
+
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    assert len(payload['signals']) == 4
+
+
+def test_write_shadow_signal_keeps_conflicting_legacy_rows(tmp_path):
+    root = tmp_path / 'shadow'
+    target = root / 'signals' / 'fam.json'
+    target.parent.mkdir(parents=True)
+    legacy = {'security_code': '510300', 'trade_date': '2026-12-05',
+              'signal_version': 'v1'}
+    target.write_text(
+        json.dumps({'shadow_only': True, 'signals': [legacy, dict(legacy)]}),
+        encoding='utf-8')
+
+    path = guard.write_shadow_json(
+        'signals/fam.json', {**legacy, 'signal_version': 'v2'}, root=root)
+
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    assert len(payload['signals']) == 3
+
+
 def test_append_event_blocks_shadow_in_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, 'EVIDENCE_DIR', tmp_path / 'docs' / 'evidence')
     target = tmp_path / 'docs' / 'evidence' / 'families.json'
