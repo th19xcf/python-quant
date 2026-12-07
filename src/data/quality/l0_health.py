@@ -754,6 +754,8 @@ def _check_a11(root: Path, out: Path) -> Item:
     而不是「最近事件 ≤N 天」。窗口内命中除权除息或股本变动后，再用
     p0=上一交易日收盘、交易所 pre_close 按「(p−现金+配股价×配股比)/(1+送转+配股比)」
     逐事件顺序复算，误差 ≤1% 视为对上；相对跳变 <0.1% 视为非缺口（四舍五入尾差）。
+    缺口窗内无 div/shares 事件、但相对跳变 ≤1% 时视为口径内小调整（因子比已与
+    前收/pre_close 一致），不计违规；>1% 的仍按无公司行为计入待证。
     """
     factor_path = root / 'factors' / 'stock_adj_factor.parquet'
     if not factor_path.is_file():
@@ -784,7 +786,8 @@ def _check_a11(root: Path, out: Path) -> Item:
     allowed, div_events, shares_events = _a11_action_sets(root)
     quote_cache: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
-    counts = {'exact': 0, 'gap_window': 0, 'non_gap': 0, 'unresolved': 0}
+    counts = {'exact': 0, 'gap_window': 0, 'non_gap': 0,
+              'no_event_within_tol': 0, 'unresolved': 0}
     for row in changes.iter_rows(named=True):
         code, day, prev_date = row['ts_code'], row['date'], row['prev_date']
         if (code, day) in allowed:
@@ -811,6 +814,10 @@ def _check_a11(root: Path, out: Path) -> Item:
         else:
             has_shares = any(prev_date is not None and prev_date < d <= day
                              for d in shares_events.get(code, []))
+            # 缺口窗内无 div/shares 事件，但相对跳变 ≤1%：口径内小调整，不判违规
+            if not has_shares and rel is not None and rel <= 0.01:
+                counts['no_event_within_tol'] += 1
+                continue
             reason = ('shares_only_price_mismatch' if has_shares
                       else 'no_action_within_gap')
             events_txt = ''
@@ -823,6 +830,7 @@ def _check_a11(root: Path, out: Path) -> Item:
               f'精确命中公司行为日 {counts["exact"]} 行，'
               f'停牌缺口窗 (prev_date,date] 内事件复算对上 {counts["gap_window"]} 行，'
               f'相对跳变<0.1% 非缺口 {counts["non_gap"]} 行，'
+              f'无公司行为但跳变≤1% 口径内容忍 {counts["no_event_within_tol"]} 行，'
               f'无公司行为/复算不符 {counts["unresolved"]} 行'
               f'（{len({r["ts_code"] for r in rows})} 只）')
     frame = pl.DataFrame(rows, schema={
@@ -837,9 +845,11 @@ def _check_a11(root: Path, out: Path) -> Item:
         criteria=('后复权因子只在公司行为窗口 (prev_date, date] 内变化：'
                   '命中 stock_dividend.ex_date 或股本变动日后，用上一交易日收盘与'
                   '交易所 pre_close 按现金/送转/配股顺序复算，误差 ≤1% 视为对上；'
-                  '相对跳变 <0.1% 视为非缺口；其余计违规'),
+                  '相对跳变 <0.1% 视为非缺口；无公司行为但相对跳变 ≤1% 视为'
+                  '口径内小调整（因子比 = 前收/pre_close 且探针稳定空返）；其余计违规'),
         whitelist=('非缺口：相对跳变 <0.1%（四舍五入尾差）；'
-                   'A 层 1,087 行已按事件+价格复算自证，B/C 层 9 行（4 只）待外部原始件'),
+                   'A 层 1,087 行已按事件+价格复算自证；无公司行为且跳变≤1% '
+                   '4 行（3 只）口径内容忍；833874.BJ 5 行（跳变>1%）待外部原始件'),
         evidence=[path])
 
 

@@ -150,6 +150,18 @@ def test_a11_gap_window_price_match(tmp_path: Path):
     assert item.violations == 0
 
 
+def test_a11_no_event_small_jump_tolerated(tmp_path: Path):
+    """无公司行为但因子相对跳变 ≤1%：视为口径内小调整，不判违规。"""
+    (tmp_path / 'factors').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['x', 'x'],
+        'trade_date': [date(2026, 1, 5), date(2026, 1, 6)],
+        'hfq_factor': [1.0, 1.005],
+    }).write_parquet(tmp_path / 'factors' / 'stock_adj_factor.parquet')
+    item = _check_a11(tmp_path, tmp_path / 'work')
+    assert item.violations == 0
+
+
 def test_a11_shares_effective_date_column(tmp_path: Path):
     """股本表日期列为 effective_date 时也必须识别为精确公司行为日。"""
     (tmp_path / 'factors').mkdir(parents=True)
