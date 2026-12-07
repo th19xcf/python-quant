@@ -158,8 +158,8 @@ def read_float_share_series(ts_code: str, root: Path | str | None = None,
         pl.DataFrame | None: 列 ``effective_date/float_share``（升序、单位股）；
         模块缺失、文件不存在或无该票记录时返回 None。
 
-    TODO(share_capital): 该模块接口尚未定稿；若 ``shares_frame`` 签名变化，
-    只需改这一处适配，不要反向修改 ``share_capital.py``。
+    适配 ``share_capital.shares_frame(ts_code, root=None)``（已定稿签名）；
+    该签名变化时只需改这一处，不要反向修改 ``share_capital.py``。
     """
     names = _share_module_names()
     if names is None:
