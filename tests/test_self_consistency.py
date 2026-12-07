@@ -6,6 +6,7 @@
 - 14 行取消/否决与同比例实施并存 → R3 命中；已标「已被替代」→ 不命中；
 - A11 1,087 行按事件复算对得上却挂 pending → R4 命中；calc_err>1% → 不命中；
 - 台账在跑无 owner/长期无更新 → R6 命中；有 owner 且近期更新 → 不命中；
+- 同除权日同比例重复（002566）→ R7 命中；同除权日不同比例或已标「已被替代」→ 不命中；
 - R5 只确认 code_suffix 已接入，不重复扫描。
 """
 from __future__ import annotations
@@ -41,9 +42,9 @@ def _div_row(code: str, ex_date: date | None, cash: float, share: float,
              progress: str = '实施分配',
              report: date | None = None) -> dict:
     return {'ts_code': code, 'ex_date': ex_date, 'cash_div': cash,
-            'share_div': share, 'rights_issue_ratio': None,
-            'progress': progress, 'report_period': report,
-            'plan_notice_date': report}
+            'share_div': share, 'share_div_fix': None, 'no_ex_rights': False,
+            'rights_issue_ratio': None, 'progress': progress,
+            'report_period': report, 'plan_notice_date': report}
 
 
 def test_r1_flat_factor_with_dividend_hits(tmp_path):
@@ -143,6 +144,34 @@ def test_r3_resolved_or_different_ratio_not_hit(tmp_path):
     ])
     result = run_rules(tmp_path, date(2026, 12, 7),
                        enabled=['dividend_status_conflict'])[0]
+    assert result.hits == 0
+
+
+def test_r7_same_ex_date_same_ratio_duplicate_hits(tmp_path):
+    _dividend(tmp_path, [
+        _div_row('002566.SZ', date(2012, 4, 18), 0.2, 1.0, '实施分配'),
+        _div_row('002566.SZ', date(2012, 4, 18), 0.2, 1.0, None),
+    ])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['dividend_duplicate_effective'])[0]
+    assert result.status == 'hit'
+    assert result.hits == 1
+    assert result.rows == 2
+    assert result.samples[0]['ts_code'] == '002566.SZ'
+
+
+def test_r7_same_date_different_ratio_not_hit(tmp_path):
+    _dividend(tmp_path, [
+        # 同除权日不同比例：独立事件，不应命中
+        _div_row('600188.SH', date(2023, 7, 17), 3.07, 0.5),
+        _div_row('600188.SH', date(2023, 7, 17), 1.23, 0.0),
+        # 同比例但旧行已标「已被替代」：已处理，不应命中
+        _div_row('002566.SZ', date(2012, 4, 18), 0.2, 1.0, '已被替代'),
+        _div_row('002566.SZ', date(2012, 4, 18), 0.2, 1.0, '实施分配'),
+    ])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['dividend_duplicate_effective'])[0]
+    assert result.status == 'ok'
     assert result.hits == 0
 
 

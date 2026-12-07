@@ -30,6 +30,10 @@
     "ledger_status_stale": {
       "enabled": true,
       "stale_days": 14
+    },
+    "dividend_duplicate_effective": {
+      "enabled": true,
+      "ratio_tolerance": 1e-06
     }
   }
 }

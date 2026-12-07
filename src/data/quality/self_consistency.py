@@ -8,6 +8,7 @@ R3 ``dividend_status_conflict``   取消/否决记录与同比例实施记录并
 R4 ``a11_pending_backfillable``   A11 残留登记表中按事件复算已能对上却仍挂 pending
 R5 ``code_suffix_consistency``    号段-后缀一致性（已由 dataset_health 的 code_suffix 覆盖）
 R6 ``ledger_status_stale``        待办台账标「在跑」但无 owner 或长期无动作
+R7 ``dividend_duplicate_effective`` 同标的同除权日同比例的有效分红记录重复
 
 约定：
 - 全部只读，不改 ``data/**``；结果由 ``tools/dataset_health_check.py`` 并入每日体检摘要，
@@ -20,9 +21,10 @@ from __future__ import annotations
 import bisect
 import csv
 import json
+import math
 import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +40,6 @@ FLAT_TOLERANCE = 1e-9
 MIN_EXPECTED_DILUTION = 0.10
 #: 实际因子涨幅不足理论摊薄的该比例即判「不相称」
 MIN_REALIZED_FRACTION = 0.50
-#: 事件与因子变化的最大滞后天数（停牌导致因子重建延后，45 天覆盖常见值）
-FACTOR_LAG_DAYS = 45
 #: 取消/否决与实施行的相近时间窗（自然日）；今日已知案例最大 333 天
 DIVIDEND_WINDOW_DAYS = 366
 #: 比例相同的判定容差（现金分红元/股、送转股/股）
@@ -61,17 +61,20 @@ RULE_TITLES = {
     'a11_pending_backfillable': 'A11 可回填项仍挂 pending',
     'code_suffix_consistency': '号段-后缀一致性（接入确认）',
     'ledger_status_stale': '台账「在跑」无负责人/无近期动作',
+    'dividend_duplicate_effective': '同除权日同比例重复计入',
 }
 
 RULE_CRITERIA = {
     'adj_factor_event_conflict': (
-        '行情区间内存在送转/配股除权事件（stock_dividend.ex_date，share_div>0 或 '
-        'rights_issue_ratio>0）或拆分型股本变动（stock_shares.change_reason 含送股/转增/'
-        f'拆股/送转/合并），则后复权因子不得恒定（极差 < {FLAT_TOLERANCE:g}）；'
-        '且理论摊薄 ≥10% 时，事件日因子涨幅不得低于理论摊薄的 50%'),
+        '行情区间内存在送转/配股除权事件（stock_dividend.ex_date，按 share_div_fix 覆盖'
+        'share_div、排除 no_ex_rights 与比例≤0）或拆分型股本变动（stock_shares.'
+        'change_reason 含送股/转增/拆股/送转/合并），则后复权因子不得恒定'
+        f'（极差 < {FLAT_TOLERANCE:g}）；且理论摊薄 ≥10% 时，事件后首个因子变化日的'
+        '涨幅不得低于理论摊薄的 50%（停牌导致变化落在复牌首日，不按日历天数设上限）'),
     'coverage_start_violation': (
-        'reviewed_coverage.coverage_start 不得晚于该标的本地行情末根日期，'
-        '也不得晚于其首次出现在行情/交易表的日期'),
+        'reviewed_coverage.coverage_start 不得晚于该标的本地行情末根日期'
+        '（窗口落在交易期之外），且不得带 evidence 标记 snapshot_anchor_shift'
+        '（把快照锚点当最早 ST 段起点）；「首个 ST 段晚于首个交易日」属 ST 覆盖正常口径，不判越界'),
     'dividend_status_conflict': (
         'progress 含「取消分配/股东大会否决」的行，若同标的在 ±366 自然日内存在'
         '现金与送转比例完全相同的「实施分配/实施/已实施」行（容差 1e-6），'
@@ -85,6 +88,10 @@ RULE_CRITERIA = {
     'ledger_status_stale': (
         'docs/ops/todo_ledger.csv 中 status=在跑 的行必须有 owner_session，'
         f'且 updated_at 距观察日不超过 {LEDGER_STALE_DAYS} 天'),
+    'dividend_duplicate_effective': (
+        '同一 ts_code 的同一 ex_date 下，ex_date 非空且 progress 非「已被替代」的记录中，'
+        f'若至少两条的 cash_div 与 share_div 完全相同（容差 {RATIO_TOLERANCE:g}），'
+        '判为同事件重复计入（复权按 ex_date 求和会双计）；同除权日不同比例视为独立事件，不命中'),
 }
 
 RULE_ACTIONS = {
@@ -94,6 +101,9 @@ RULE_ACTIONS = {
     'a11_pending_backfillable': '按事件+价格复算结果把该行回填为 resolved，无需等外部原始件',
     'code_suffix_consistency': '无需动作：已由 dataset_health 的 code_suffix 项每日扫描',
     'ledger_status_stale': '补 owner_session 或改回待派/待验收；无实际动作不应长期占「在跑」',
+    'dividend_duplicate_effective': (
+        '人工确认后保留实施行，把旧占位行 progress 标「已被替代」、清空 ex_date 并在 '
+        'source 追加 superseded_by，再重建该标的复权因子与行情前收'),
 }
 
 
@@ -133,7 +143,6 @@ def _default_config() -> dict[str, Any]:
                 'enabled': True, 'flat_tolerance': FLAT_TOLERANCE,
                 'min_expected_dilution': MIN_EXPECTED_DILUTION,
                 'min_realized_fraction': MIN_REALIZED_FRACTION,
-                'factor_lag_days': FACTOR_LAG_DAYS,
             },
             'coverage_start_violation': {
                 'enabled': True, 'include_trading_tables': False},
@@ -145,6 +154,8 @@ def _default_config() -> dict[str, Any]:
             'code_suffix_consistency': {'enabled': True},
             'ledger_status_stale': {
                 'enabled': True, 'stale_days': LEDGER_STALE_DAYS},
+            'dividend_duplicate_effective': {
+                'enabled': True, 'ratio_tolerance': RATIO_TOLERANCE},
         },
     }
 
@@ -246,7 +257,6 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
     flat_tol = float(options.get('flat_tolerance', FLAT_TOLERANCE))
     min_dilution = float(options.get('min_expected_dilution', MIN_EXPECTED_DILUTION))
     min_realized = float(options.get('min_realized_fraction', MIN_REALIZED_FRACTION))
-    lag_days = int(options.get('factor_lag_days', FACTOR_LAG_DAYS))
 
     bounds = (pl.scan_parquet(factor_path)
               .select('ts_code', 'trade_date', 'hfq_factor')
@@ -259,13 +269,22 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
               .collect())
 
     div = pl.read_parquet(
-        div_path, columns=['ts_code', 'ex_date', 'share_div',
-                           'rights_issue_ratio', 'cash_div'])
+        div_path, columns=['ts_code', 'ex_date', 'share_div', 'share_div_fix',
+                           'no_ex_rights', 'rights_issue_ratio', 'cash_div'])
+    # 复权计算以 share_div_fix 覆盖原始 share_div；no_ex_rights 表示该事件不影响
+    # 除权价，按 0 处理；原始比例为空的占位行同样跳过。
+    effective_share = pl.coalesce(
+        [pl.col('share_div_fix'), pl.col('share_div')]).fill_null(0.0)
+    div = div.with_columns(effective_share.alias('eff_share'))
     div = div.filter(
         pl.col('ex_date').is_not_null()
-        & ((pl.col('share_div').fill_null(0) > 0)
+        & ~pl.col('no_ex_rights').fill_null(False)
+        & ((pl.col('eff_share') > 0)
            | (pl.col('rights_issue_ratio').fill_null(0) > 0)))
-    div = div.unique(subset=['ts_code', 'ex_date'])
+    # 同日多行按送转比例求和，与复权计算器的 merge_same_day_events 同口径
+    div = div.group_by(['ts_code', 'ex_date']).agg(
+        pl.col('eff_share').sum().alias('share_div'),
+        pl.col('rights_issue_ratio').fill_null(0).sum().alias('rights_issue_ratio'))
     events = div.join(bounds, on='ts_code', how='inner').filter(
         (pl.col('ex_date') >= pl.col('quote_min'))
         & (pl.col('ex_date') <= pl.col('quote_max')))
@@ -299,7 +318,7 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
         shares_events['ts_code'].to_list())
     flat_hits = sorted(code for code in flat_codes.to_list() if code in event_codes)
 
-    # 变化幅度不足：只对送转/配股事件做（现金分红的理论摊薄依赖价格，留 A11 复核）
+    # 变化幅度不足：只对送转事件做（配股因子变化由发行价决定；现金分红留 A11 复核）
     changes = (pl.scan_parquet(factor_path)
                .select('ts_code', 'trade_date', 'hfq_factor')
                .sort(['ts_code', 'trade_date'])
@@ -310,13 +329,12 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
                .filter(pl.col('delta').is_not_null()
                        & (pl.col('delta').abs() > 1e-12))
                .collect())
-    by_code: dict[str, tuple[list[date], list[float], list[float]]] = {}
+    by_code: dict[str, tuple[list[date], list[float]]] = {}
     for row in changes.iter_rows(named=True):
-        dates, factors, prevs = by_code.setdefault(
-            row['ts_code'], ([], [], []))
+        dates, ratios = by_code.setdefault(row['ts_code'], ([], []))
         dates.append(row['trade_date'])
-        factors.append(row['hfq_factor'])
-        prevs.append(row['prev_factor'])
+        # 涨幅 = 当日因子 / 前一日因子
+        ratios.append(row['hfq_factor'] / row['prev_factor'])
     under: list[dict[str, Any]] = []
     for row in events.iter_rows(named=True):
         # 配股的理论因子变化由发行价折价决定（不是 1+配股比），只用送转判定
@@ -326,11 +344,12 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
         series = by_code.get(row['ts_code'])
         realized = 1.0
         if series:
-            dates, factors, prevs = series
-            idx = bisect.bisect_right(
-                dates, row['ex_date'] + timedelta(days=lag_days)) - 1
-            if idx >= 0 and dates[idx] >= row['ex_date']:
-                realized = factors[idx] / prevs[idx]
+            dates, ratios = series
+            # 取「事件日及之后首个因子变化」：停牌时该变化落在复牌首日，
+            # 不能按日历天数设上限，也不能取窗口内最后一个变化（可能只是后续现金分红）
+            idx = bisect.bisect_left(dates, row['ex_date'])
+            if idx < len(dates):
+                realized = ratios[idx]
         if realized - 1 < min_realized * (expected - 1):
             under.append({
                 'kind': 'underreact', 'ts_code': row['ts_code'],
@@ -561,6 +580,51 @@ def _r6_ledger(root: Path, as_of: date, options: dict[str, Any]) -> RuleResult:
         samples=rows[:8])
 
 
+def _r7_dividend_duplicate(root: Path, options: dict[str, Any]) -> RuleResult:
+    key = 'dividend_duplicate_effective'
+    path = root / 'factors' / 'stock_dividend.parquet'
+    if not path.is_file():
+        return _missing(key, 'factors/stock_dividend.parquet 缺失')
+    tol = float(options.get('ratio_tolerance', RATIO_TOLERANCE))
+    decimals = max(0, min(9, int(round(-math.log10(tol))))) if tol > 0 else 6
+    frame = pl.read_parquet(
+        path, columns=['ts_code', 'ex_date', 'cash_div', 'share_div', 'progress'])
+    effective = frame.filter(
+        pl.col('ex_date').is_not_null()
+        & (pl.col('progress').fill_null('') != _CANCEL_RESOLVED))
+    # 同除权日同比例：复权按 (ts_code, ex_date) 求和时会双计；不同比例视为独立事件
+    keys = ['ts_code', 'ex_date']
+    grouped = (effective.with_columns([
+        pl.col('cash_div').fill_null(0.0).round(decimals).alias('_cash'),
+        pl.col('share_div').fill_null(0.0).round(decimals).alias('_share'),
+    ])
+        .group_by([*keys, '_cash', '_share']).len()
+        .filter(pl.col('len') > 1))
+    hits_frame = (grouped.group_by(keys)
+                  .agg(pl.col('len').sum().alias('rows'),
+                       pl.col('_cash').first().alias('cash_div'),
+                       pl.col('_share').first().alias('share_div')))
+    same_date = effective.group_by(keys).len().filter(pl.col('len') > 1)
+    differing = same_date.join(
+        hits_frame.select(keys), on=keys, how='anti')
+    samples = [
+        {'ts_code': row['ts_code'], 'ex_date': str(row['ex_date']),
+         'rows': int(row['rows']), 'cash_div': row['cash_div'],
+         'share_div': row['share_div']}
+        for row in hits_frame.sort(['ts_code', 'ex_date']).head(8)
+        .iter_rows(named=True)]
+    detail = (f'有效分红记录 {effective.height} 行；同除权日同比例重复 '
+              f'{hits_frame.height} 组 / {int(hits_frame["rows"].sum()) if hits_frame.height else 0} 行；'
+              f'同除权日不同比例 {differing.height} 组（独立事件，不命中）')
+    return RuleResult(
+        key=key, title=RULE_TITLES[key],
+        status='hit' if hits_frame.height else 'ok',
+        hits=hits_frame.height, codes=hits_frame['ts_code'].n_unique(),
+        rows=int(hits_frame['rows'].sum()) if hits_frame.height else 0,
+        detail=detail, criteria=RULE_CRITERIA[key], action=RULE_ACTIONS[key],
+        samples=samples)
+
+
 def _guarded(result_factory, key: str) -> RuleResult:
     start = time.perf_counter()
     try:
@@ -577,7 +641,7 @@ def _guarded(result_factory, key: str) -> RuleResult:
 def run_rules(root: Path | str, as_of: date | None = None,
               enabled: list[str] | None = None,
               config_path: Path | str | None = None) -> list[RuleResult]:
-    """执行全部（或被选中）的只读规则，返回按 R1~R6 顺序的结果。"""
+    """执行全部（或被选中）的只读规则，返回按 R1~R7 顺序的结果。"""
     base = Path(root)
     today = as_of or date.today()
     config = load_config(config_path)
@@ -599,6 +663,9 @@ def run_rules(root: Path | str, as_of: date | None = None,
          lambda: _r5_code_suffix(base)),
         ('ledger_status_stale',
          lambda: _r6_ledger(base, today, rules['ledger_status_stale'])),
+        ('dividend_duplicate_effective',
+         lambda: _r7_dividend_duplicate(
+             base, rules['dividend_duplicate_effective'])),
     ):
         if selected is not None and key not in selected:
             continue
