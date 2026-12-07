@@ -94,5 +94,34 @@ null 起点在读侧按 `date.min` 处理（等于「上市至今全算已知非
   的裁定行，回落到常规构建口径，并在 `coverage.json` 的 `coverage_replay_rejected` 逐行留痕
   （测试 `tests/test_st_coverage_replay.py::test_replay_rejects_window_after_last_quote`）。
 - **受影响面**：64 行裁定中，本地有行情可校验的仅 920305.BJ 一只命中；另 9 行裁定标的本地无行情
-  （历史 B 股/退市码），无法用行情自证，维持原值。其它标的的覆盖判定无连带变化。
+  （历史 B 股/退市码），无法用行情自证，维持原值；逐只复核见 §八。其它标的的覆盖判定无连带变化。
 - 备份：`data/local_store/_backup/st_cov_ruling_20261207/`（含两张裁定输入与 ST 正式表、manifest）。
+
+## 八、2026-12-07 复核：9 只无行情裁定的间接自证与未验证标记
+
+对 §七 提到的 9 行「本地无行情」裁定逐只取证，结论分三档；`reviewed_coverage` 新增
+`verification`（`indirect` / `unverified`）与 `verification_note` 两列，重建后
+`coverage.json` 写入 `coverage_replay_indirect_verified` / `coverage_replay_unverified`
+/ `coverage_replay_missing_verification` 三个键，未验证行的 `source` 追加 `_unverified`。
+
+| 标的 | 裁定起点 | 本地行情 | 间接证据 | 结论 |
+|---|---|---|---|---|
+| 000748.SZ | 2006-03-31 | 无（换股合并至 000066.SZ） | name_history（*ST信息 2006-03-31）+ szse_change_name | 自证一致 |
+| 000765.SZ | 2003-04-28 | 无（迁至 001267.SZ，2021 起） | name_history（ST华信 2003-04-28）+ szse_change_name | 自证一致 |
+| 839680.BJ | 2025-04-30 | 无（迁至 920680.BJ） | cninfo 2025-04-29「被实施退市风险警示」公告 | 自证一致 |
+| 900939.SH | 2007-05-01 | 无（历史 B 股） | cninfo 2007-04-30「实行退市风险警示」公告 | 自证一致 |
+| 900951.SH | 2011-04-26 | 无（历史 B 股） | cninfo 2011-04-25「实施退市风险警示」公告 | 自证一致 |
+| 900957.SH | 2025-04-25 | 无（历史 B 股） | cninfo 2025-04-24「实施退市风险警示暨停牌」公告 | 自证一致 |
+| 000022.SZ | 2006-05-30 | 无（迁至 001872.SZ） | code_migration 高置信指向 001872.SZ（行情 1992-05-05 起），但裁定值等于当前构建证据起点 | **未验证** |
+| 900953.SH | 2009-07-02 | 无（历史 B 股） | 无 ST 段、无上市日证据，裁定值=常规构建证据起点 | **未验证** |
+| 920575.SH | 2026-04-30 | 无 | 交易所后缀疑似误写：同一公司为 920575.BJ（本地有行情，公告 2026-04-29 实施） | **未验证** |
+
+- 6 只通过名称史/风险警示公告间接自证，置信度为「公告级」（起点为公告实施日），不改裁定值。
+- 3 只维持原值但标 `unverified`，下游不得把它们当成「已用行情验证的覆盖窗口」。
+- 根因备注：`_code_to_ts` 把 9 开头代码一律映射为 `.SH`，920xxx 北交所代码因此会生成
+  `920575.SH` 这类幽灵码；本轮未改映射（会牵动 7 只 / 33 条公告与 st_intervals 重建），
+  已登记到待办台账 TD-B-22，解除后按 DG-35 一次性处理。
+- 防复发校验：`st_history.audit_reviewed_coverage(store_root)` 只读返回四类发现
+  （起点晚于末根行情 / 无行情已间接自证 / 未验证 / 无行情且未登记验证），
+  `build_store` 每次重建都执行同一分类并把结果写进 `coverage.json`。
+

@@ -12,6 +12,19 @@ from src.data import st_history
 LISTING = {'000005.SZ': date(2010, 1, 1), '000006.SZ': date(2014, 6, 1)}
 
 
+@pytest.fixture(autouse=True)
+def _quote_ends(monkeypatch):
+    """测试库没有行情文件：默认把两只深市标的当作「有行情可校验」。
+
+    只影响 ``_last_quote_dates``，不改变真实判定逻辑；需要模拟无行情/末根行情的
+    用例在自己的测试里再 monkeypatch 覆盖。
+    """
+    default = {'000005.SZ': date(2026, 11, 10), '000006.SZ': date(2026, 11, 10)}
+    monkeypatch.setattr(
+        st_history, '_last_quote_dates',
+        lambda root, codes: {code: default[code] for code in codes if code in default})
+
+
 def _seed(root, *, overlay=None):
     raw = root / 'meta' / 'st' / 'raw'
     raw.mkdir(parents=True, exist_ok=True)
@@ -25,7 +38,10 @@ def _seed(root, *, overlay=None):
                   for code, day in LISTING.items()]).write_parquet(
         root / 'meta' / 'stock_basic.parquet')
     if overlay is not None:
-        pl.DataFrame(overlay, schema=st_history._REVIEWED_COVERAGE_SCHEMA).write_parquet(
+        schema = {**st_history._REVIEWED_COVERAGE_SCHEMA,
+                  'verification': pl.Utf8, 'verification_note': pl.Utf8}
+        rows = [{key: row.get(key) for key in schema} for row in overlay]
+        pl.DataFrame(rows, schema=schema).write_parquet(
             st_history.reviewed_coverage_path(root))
 
 
@@ -111,6 +127,100 @@ def test_replay_rejects_window_after_last_quote(tmp_path, monkeypatch):
     payload = json.loads(
         st_history.coverage_json_path(out).read_text(encoding='utf-8'))
     assert payload['coverage_replay_rejected'][0]['last_quote'] == '2026-07-29'
+
+
+def test_replay_marks_unverified_rows_without_quotes(tmp_path):
+    """无行情且标 unverified 的裁定：生效但 source 加 _unverified 并在 json 留痕。"""
+    extra = [{'ts_code': '900998.SH', 'coverage_start': date(2020, 1, 2),
+              'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_EVIDENCE,
+              'evidence': '无行情的历史 B 股', 'decided_at': date(2026, 11, 10),
+              'verification': st_history.VERIFICATION_UNVERIFIED,
+              'verification_note': '本地无日线行情，无法用行情自证'}]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    out = tmp_path / 'rebuild'
+    summary = st_history.build_store(
+        tmp_path, apply_snapshot=False, output_dir=out, as_of=date(2026, 11, 10))
+    cov = pl.read_parquet(st_history.coverage_path(out))
+
+    row = cov.filter(pl.col('ts_code') == '900998.SH').to_dicts()[0]
+    assert row['coverage_start'] == date(2020, 1, 2)
+    assert row['source'] == (
+        st_history.COV_SOURCE_SEGMENT_EVIDENCE
+        + st_history.UNVERIFIED_SOURCE_SUFFIX)
+    assert summary['coverage_replay_unverified'][0]['ts_code'] == '900998.SH'
+    payload = json.loads(
+        st_history.coverage_json_path(out).read_text(encoding='utf-8'))
+    assert payload['coverage_replay_unverified'][0]['ts_code'] == '900998.SH'
+
+
+def test_replay_flags_no_quote_row_without_verification(tmp_path):
+    """无行情却没写 verification 的裁定必须被单独查出（不能静默当已验证）。"""
+    extra = [{'ts_code': '900997.SH', 'coverage_start': date(2020, 1, 2),
+              'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_EVIDENCE,
+              'evidence': '新增裁定但未登记验证状态', 'decided_at': date(2026, 11, 10)}]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    out = tmp_path / 'rebuild'
+    summary = st_history.build_store(
+        tmp_path, apply_snapshot=False, output_dir=out, as_of=date(2026, 11, 10))
+    cov = pl.read_parquet(st_history.coverage_path(out))
+
+    row = cov.filter(pl.col('ts_code') == '900997.SH').to_dicts()[0]
+    assert row['source'].endswith(st_history.UNVERIFIED_SOURCE_SUFFIX)
+    assert summary['coverage_replay_missing_verification'][0]['ts_code'] == '900997.SH'
+
+
+def test_replay_keeps_indirect_verified_source(tmp_path):
+    """无行情但已用名称史/公告间接自证的裁定：source 不加未验证后缀。"""
+    extra = [{'ts_code': '900996.SH', 'coverage_start': date(2007, 5, 1),
+              'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_EVIDENCE,
+              'evidence': '公告证实 *ST 起于 2007-05-01', 'decided_at': date(2026, 11, 10),
+              'verification': st_history.VERIFICATION_INDIRECT,
+              'verification_note': 'cninfo 风险警示公告 2007-04-30 实施'}]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    out = tmp_path / 'rebuild'
+    summary = st_history.build_store(
+        tmp_path, apply_snapshot=False, output_dir=out, as_of=date(2026, 11, 10))
+    cov = pl.read_parquet(st_history.coverage_path(out))
+
+    row = cov.filter(pl.col('ts_code') == '900996.SH').to_dicts()[0]
+    assert row['source'] == st_history.COV_SOURCE_SEGMENT_EVIDENCE
+    assert summary['coverage_replay_indirect_verified'][0]['ts_code'] == '900996.SH'
+    assert not summary['coverage_replay_unverified']
+
+
+def test_audit_reviewed_coverage_is_readonly_and_flags_missing_verification(tmp_path):
+    """只读体检：无行情但没写验证状态的裁定必须被查出，且不改动输入文件。"""
+    extra = [
+        {'ts_code': '900994.SH', 'coverage_start': date(2020, 1, 2),
+         'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_EVIDENCE,
+         'evidence': '无行情且未标注', 'decided_at': date(2026, 11, 10)},
+    ]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    before = st_history.reviewed_coverage_path(tmp_path).read_bytes()
+
+    findings = st_history.audit_reviewed_coverage(tmp_path)
+
+    assert [item['ts_code'] for item in findings['missing_verification']] == [
+        '900994.SH']
+    assert findings['rejected_after_last_quote'] == []
+    assert before == st_history.reviewed_coverage_path(tmp_path).read_bytes()
+
+
+def test_audit_reviewed_coverage_flags_start_after_last_quote(tmp_path, monkeypatch):
+    """起点晚于末根行情必须被只读体检直接判出（不需要重建）。"""
+    extra = [{'ts_code': '900993.SH', 'coverage_start': date(2026, 11, 9),
+              'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_QUOTE,
+              'evidence': '快照锚点后移', 'decided_at': date(2026, 11, 10)}]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    monkeypatch.setattr(
+        st_history, '_last_quote_dates',
+        lambda root, codes: {'900993.SH': date(2026, 7, 29)})
+
+    findings = st_history.audit_reviewed_coverage(tmp_path)
+
+    rejected = findings['rejected_after_last_quote']
+    assert [item['ts_code'] for item in rejected] == ['900993.SH']
+    assert rejected[0]['last_quote'] == '2026-07-29'
 
 
 def test_same_inputs_produce_identical_bytes(tmp_path):

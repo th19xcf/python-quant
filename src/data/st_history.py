@@ -93,6 +93,12 @@ _EXT_SOURCE = {
     'evidence': COV_SOURCE_SEGMENT_EVIDENCE,
 }
 
+#: 裁定行的 ``verification`` 取值：本地行情可校验时留空；无行情时必须显式标注。
+VERIFICATION_INDIRECT = 'indirect'      # 用名称史/公告等间接证据自证过
+VERIFICATION_UNVERIFIED = 'unverified'  # 无行情且无间接证据，结论按「未验证」处理
+#: 无行情裁定行生效时给 ``source`` 加的后缀，使「未验证」在正式表里可见。
+UNVERIFIED_SOURCE_SUFFIX = '_unverified'
+
 #: 人工裁定输入 ``raw/reviewed_coverage.parquet`` 的列（窗口逐只裁定结论）。
 _REVIEWED_COVERAGE_SCHEMA = {
     'ts_code': pl.Utf8,
@@ -111,6 +117,10 @@ COVERAGE_REPLAY_NOTE = (
     'max(上市日, 2005-01-01) 再按最早 ST 段下延），故不要单独删除它。'
     '起点晚于该标的本地行情末根日期的裁定行会被拒绝（窗口落在交易期之外），'
     '回落到常规构建口径并在 coverage.json 的 coverage_replay_rejected 留痕。'
+    '本地无行情的裁定行必须在 verification 列写 indirect/unverified：'
+    'unverified（或缺失该列）的行 source 追加 _unverified 并记入 '
+    'coverage_replay_unverified / coverage_replay_missing_verification，'
+    '下游不得把它们当成已用行情验证。'
 )
 
 #: 写进 ``coverage.json`` 的窗口口径说明；放进 summary 是为了重建时说明不丢。
@@ -1125,6 +1135,7 @@ def _no_replay_stats(frame: pl.DataFrame) -> dict[str, Any]:
     nulls = _null_counts(frame)
     return {
         'applied': 0, 'appended': 0, 'rejected_after_last_quote': [],
+        'indirect_verified': [], 'unverified': [], 'missing_verification': [],
         'null_counts_before': nulls,
         'null_counts_after': dict(nulls),
         'null_counts_appended': dict.fromkeys(_NULL_ASSERTED_COVERAGE_COLUMNS, 0),
@@ -1213,6 +1224,65 @@ def _last_quote_dates(store_root: Path | str,
     return out
 
 
+def _classify_reviewed_rows(rows: list[dict[str, Any]],
+                            last_quotes: dict[str, date]) -> dict[str, list[dict[str, Any]]]:
+    """把裁定行按「本地行情可校验 / 间接自证 / 未验证」分类（只读）。
+
+    - 起点晚于本地行情末根日期：窗口落在交易期之外，判无效（``rejected_after_last_quote``）；
+    - 本地无行情且 ``verification=indirect``：名称史/公告等间接证据已自证，记入
+      ``indirect_verified``，仍生效；
+    - 本地无行情且 ``verification=unverified``：记入 ``unverified``，生效但对外标记未验证；
+    - 本地无行情且未写 ``verification``：记入 ``missing_verification``，按未验证处理，
+      供体检/测试发现「新增裁定但没有登记验证状态」。
+    """
+    out: dict[str, list[dict[str, Any]]] = {
+        'rejected_after_last_quote': [], 'indirect_verified': [],
+        'unverified': [], 'missing_verification': [],
+    }
+    for row in rows:
+        item = {
+            'ts_code': row['ts_code'],
+            'coverage_start': row['coverage_start'].isoformat(),
+            'coverage_end': (row['coverage_end'].isoformat()
+                             if row['coverage_end'] is not None else None),
+            'source': row['source'],
+            'verification': row.get('verification'),
+            'verification_note': row.get('verification_note'),
+        }
+        last = last_quotes.get(row['ts_code'])
+        if last is not None:
+            if row['coverage_start'] > last:
+                out['rejected_after_last_quote'].append(
+                    {**item, 'last_quote': last.isoformat()})
+            continue
+        status = row.get('verification')
+        if status == VERIFICATION_INDIRECT:
+            out['indirect_verified'].append(item)
+        elif status == VERIFICATION_UNVERIFIED:
+            out['unverified'].append(item)
+        else:
+            out['missing_verification'].append(item)
+    return out
+
+
+def audit_reviewed_coverage(store_root: Path | str) -> dict[str, list[dict[str, Any]]]:
+    """只读校验 ``reviewed_coverage`` 与本地行情的对应关系，不写盘。
+
+    返回四类发现，键与 ``apply_reviewed_coverage`` 的统计一致；供体检/测试在不重建
+    的情况下回答「有没有起点晚于末根行情」「有没有无行情却没登记验证状态的裁定」。
+    """
+    path = reviewed_coverage_path(store_root)
+    if not path.is_file():
+        return _classify_reviewed_rows([], {})
+    reviewed = pl.read_parquet(path)
+    missing = set(_REVIEWED_COVERAGE_SCHEMA) - set(reviewed.columns)
+    if missing:
+        raise ValueError(f'{path} 缺列: {sorted(missing)}')
+    rows = reviewed.unique(subset=['ts_code'], keep='last').to_dicts()
+    return _classify_reviewed_rows(rows, _last_quote_dates(
+        store_root, [row['ts_code'] for row in rows]))
+
+
 def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
                             store_root: Path | str, today: date,
                             run_at: datetime) -> tuple[pl.DataFrame, dict[str, Any]]:
@@ -1224,6 +1294,8 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
     只命中表内列出的标的，未列出的标的**一个字段都不动**。
     起点晚于该标的本地行情末根日期的裁定行视为窗口落在交易期之外（见
     ``_last_quote_dates``），不生效、回落常规口径，并在返回统计里逐行留痕。
+    本地无行情的裁定行按 ``verification`` 分类：indirect 表示已用名称史/公告
+    自证，unverified（或缺列）的行在 ``source`` 追加 ``_unverified`` 并单独留痕。
     """
     path = reviewed_coverage_path(store_root)
     if not path.is_file():
@@ -1232,8 +1304,8 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
     missing = set(_REVIEWED_COVERAGE_SCHEMA) - set(reviewed.columns)
     if missing:
         raise ValueError(f'{path} 缺列: {sorted(missing)}')
-    patch = reviewed.select(['ts_code', 'coverage_start', 'coverage_end', 'source']) \
-        .unique(subset=['ts_code'], keep='last')
+    full = reviewed.unique(subset=['ts_code'], keep='last')
+    patch = full.select(['ts_code', 'coverage_start', 'coverage_end', 'source'])
     bad = patch.filter(
         pl.col('coverage_start').is_null()
         | (pl.col('coverage_end').is_not_null()
@@ -1242,24 +1314,23 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
         raise ValueError(f'{path} 有 {bad.height} 行窗口非法: {bad.head(5).to_dicts()}')
     # 起点晚于本地行情末根日期 = 窗口落在该标的交易期之外，典型是把退市后才
     # 出现的快照锚点当成「最早裁定 ST 段起点」，整段历史会被判成无覆盖。
-    # 这类裁定不再生效，回落到常规构建口径，并逐行留痕供复核。
+    # 无行情的裁定行无法用行情自证，必须按 verification 标成 indirect/unverified；
+    # 未标注的按未验证处理并单独留痕，避免被下游当成已用行情验证。
     last_quotes = _last_quote_dates(store_root, patch['ts_code'].to_list())
-    rejected: list[dict[str, Any]] = []
+    findings = _classify_reviewed_rows(full.to_dicts(), last_quotes)
+    rejected_codes = {item['ts_code']
+                      for item in findings['rejected_after_last_quote']}
+    unverified_codes = ({item['ts_code'] for item in findings['unverified']}
+                        | {item['ts_code'] for item in findings['missing_verification']})
     kept: list[dict[str, Any]] = []
     for row in patch.to_dicts():
-        last = last_quotes.get(row['ts_code'])
-        if last is not None and row['coverage_start'] > last:
-            rejected.append({
-                'ts_code': row['ts_code'],
-                'coverage_start': row['coverage_start'].isoformat(),
-                'coverage_end': (row['coverage_end'].isoformat()
-                                 if row['coverage_end'] is not None else None),
-                'source': row['source'],
-                'last_quote': last.isoformat(),
-            })
+        if row['ts_code'] in rejected_codes:
             continue
+        if row['ts_code'] in unverified_codes \
+                and not row['source'].endswith(UNVERIFIED_SOURCE_SUFFIX):
+            row['source'] = row['source'] + UNVERIFIED_SOURCE_SUFFIX
         kept.append(row)
-    if rejected:
+    if rejected_codes or unverified_codes:
         patch = pl.DataFrame(kept, schema=patch.schema) if kept else patch.head(0)
     known = set(coverage_frame['ts_code'].to_list())
     appended_codes = sorted(set(patch['ts_code'].to_list()) - known)
@@ -1283,7 +1354,11 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
     stats = assert_replay_preserves_nulls(
         coverage_frame, merged, set(patch['ts_code'].to_list()), appended)
     return merged, {'applied': patch.height, 'appended': len(appended_codes),
-                    'rejected_after_last_quote': rejected, **stats}
+                    'rejected_after_last_quote': findings['rejected_after_last_quote'],
+                    'indirect_verified': findings['indirect_verified'],
+                    'unverified': findings['unverified'],
+                    'missing_verification': findings['missing_verification'],
+                    **stats}
 
 
 def _write_coverage_store(coverage_frame: pl.DataFrame, summary: dict[str, Any],
@@ -1571,6 +1646,10 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
         'coverage_replay_applied': replay_stats['applied'],
         'coverage_replay_appended': replay_stats['appended'],
         'coverage_replay_rejected': replay_stats['rejected_after_last_quote'],
+        'coverage_replay_indirect_verified': replay_stats['indirect_verified'],
+        'coverage_replay_unverified': replay_stats['unverified'],
+        'coverage_replay_missing_verification':
+            replay_stats['missing_verification'],
         'coverage_replay_enabled': bool(apply_coverage_replay),
         'coverage_replay_note': COVERAGE_REPLAY_NOTE,
         'deterministic_run_at': run_at.isoformat(timespec='seconds'),
@@ -1592,6 +1671,13 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
     if unknown_start:
         logger.warning(f'[st] {len(unknown_start)} 只标的上市日缺失，已排除出覆盖统计'
                        f'（unknown_start，不再用 1990-01-01 兜底）')
+    if replay_stats['unverified'] or replay_stats['missing_verification']:
+        logger.warning(
+            '[st] {} 行裁定本地无行情且未验证（{} 行未写 verification），已加 '
+            '_unverified 后缀并记入 coverage.json'.format(
+                len(replay_stats['unverified'])
+                + len(replay_stats['missing_verification']),
+                len(replay_stats['missing_verification'])))
     return summary
 
 
