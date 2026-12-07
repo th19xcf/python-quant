@@ -48,3 +48,36 @@ def test_scan_unindexed_marks_dir_without_progress_incomplete(tmp_path):
 
     assert runs[0]['index']['status'] == 'incomplete'
     assert runs[0]['summary'] == '未完成（无 spec 快照）'
+
+
+def test_scan_unindexed_skip_legacy_hides_old_caliber_and_superseded(tmp_path):
+    legacy = tmp_path / '20261114-110000_legacy'
+    _write(legacy / 'spec.json', {'name': 'legacy'})  # 无 dividend_tax 段
+    _write(legacy / 'metrics.json', {'metrics': {'annual': 0.09}})
+
+    current = tmp_path / '20261207-120000_current'
+    _write(current / 'spec.json',
+           {'name': 'current', 'dividend_tax': {'mode': 'holding_period'}})
+    _write(current / 'metrics.json', {'metrics': {'annual': 0.095}})
+
+    superseded = tmp_path / '20261116-120000_superseded'
+    _write(superseded / 'spec.json',
+           {'name': 'superseded', 'dividend_tax': {'mode': 'holding_period'}})
+    _write(superseded / 'metrics.json', {'metrics': {'annual': 0.09}})
+    _write(superseded / 'SUPERSEDED.json', {'superseded_by': 'x'})
+
+    skipped: list[str] = []
+    runs = scan_unindexed_runs(tmp_path, indexed=set(), skip_legacy=True,
+                               skipped=skipped)
+
+    assert [r['index']['run_id'] for r in runs] == ['20261207-120000_current']
+    assert set(skipped) == {'20261114-110000_legacy', '20261116-120000_superseded'}
+
+
+def test_scan_unindexed_keeps_running_run_without_metrics(tmp_path):
+    running = tmp_path / '20261207-130000_running'
+    _write(running / 'progress.json', {'status': 'running'})
+
+    runs = scan_unindexed_runs(tmp_path, indexed=set(), skip_legacy=True)
+
+    assert [r['index']['run_id'] for r in runs] == ['20261207-130000_running']

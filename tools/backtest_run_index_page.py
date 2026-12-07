@@ -408,7 +408,7 @@ LIST_JS = r"""
 
 # ---------------------------------------------------------------- 读取运行记录
 
-def read_json(path: Path) -> Optional[Dict[str, Any]]:
+def read_json(path: Path) -> Dict[str, Any] | None:
     if not path.exists():
         return None
     try:
@@ -417,7 +417,7 @@ def read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def load_nav(path: Path, start: Optional[str], end: Optional[str]) -> List[List[Any]]:
+def load_nav(path: Path, start: str | None, end: str | None) -> List[List[Any]]:
     if not path.exists():
         return []
     rows: List[List[Any]] = []
@@ -455,7 +455,7 @@ def tail_log(path: Path, lines: int = LOG_TAIL_LINES) -> List[str]:
     return out
 
 
-def recipe_summary(spec: Optional[Dict[str, Any]]) -> str:
+def recipe_summary(spec: Dict[str, Any] | None) -> str:
     if not spec:
         return '未记录'
     parts = []
@@ -486,14 +486,35 @@ def recipe_summary(spec: Optional[Dict[str, Any]]) -> str:
     return ' · '.join(parts)
 
 
-def status_of(meta: Dict[str, Any], progress: Optional[Dict[str, Any]]) -> str:
+def status_of(meta: Dict[str, Any], progress: Dict[str, Any] | None) -> str:
     raw = str(meta.get('status') or (progress or {}).get('status') or '').lower()
     return STATUS_MAP.get(raw, (raw or '未记录', ''))[0]
 
 
-def status_class(meta: Dict[str, Any], progress: Optional[Dict[str, Any]]) -> str:
+def status_class(meta: Dict[str, Any], progress: Dict[str, Any] | None) -> str:
     raw = str(meta.get('status') or (progress or {}).get('status') or '').lower()
     return STATUS_MAP.get(raw, (raw, ''))[1]
+
+
+#: 旧口径 run 目录内的作废标记文件（任一存在即视为已作废，不再列入当前清单）。
+SUPERSEDED_MARKERS = ('SUPERSEDED.json', 'superseded.json')
+
+
+def is_superseded(meta: Dict[str, Any], run_dir: Path) -> bool:
+    """index 里声明了 ``superseded_by``，或目录内落有作废标记文件。"""
+    if str((meta or {}).get('superseded_by') or '').strip():
+        return True
+    return any((run_dir / name).exists() for name in SUPERSEDED_MARKERS)
+
+
+def is_legacy_caliber(spec: Dict[str, Any] | None) -> bool:
+    """spec 未声明当前主口径（分红税持股期限分档）即视为旧口径。
+
+    旧 ``flat/0`` 口径同样会被判为旧口径：它们只用于显式复现历史结果，
+    不得与当前结论并列展示。
+    """
+    dt = (spec or {}).get('dividend_tax')
+    return not (isinstance(dt, dict) and dt.get('mode') == 'holding_period')
 
 
 def pct(v: Any) -> str:
@@ -508,7 +529,7 @@ def num(v: Any, unit: str = '') -> str:
     return f'{float(v):.2f}{unit}'
 
 
-def short(h: Optional[str], n: int = 8) -> str:
+def short(h: str | None, n: int = 8) -> str:
     return str(h)[:n] if h else '未记录'
 
 
@@ -553,7 +574,7 @@ def version_cell(basis: Dict[str, Any], current: Dict[str, Any] | None) -> str:
             f'<span class="vtag {css}">{label}</span></td>')
 
 
-def fmt_dt(s: Optional[str]) -> str:
+def fmt_dt(s: str | None) -> str:
     if not s:
         return '未记录'
     return str(s).replace('T', ' ')[:16]
@@ -696,13 +717,18 @@ def render_row(run: Dict[str, Any], idx: int) -> str:
 
 
 def scan_unindexed_runs(base_dir: Path, indexed: set,
-                        current: Dict[str, Any] | None = None) -> List[Dict[str, Any]]:
+                        current: Dict[str, Any] | None = None,
+                        skip_legacy: bool = False,
+                        skipped: List[str] | None = None) -> List[Dict[str, Any]]:
     """补出「目录在、index.json 没有」的 run，避免残缺 run 在清单里隐形。
 
     判定依据：下划线开头目录（如 ``_fixtures``）是夹具，不显示；其余目录按
     ``progress.json`` 的 ``status`` 归类（stopped → 已停止、failed → 失败、
     running → 进行中），两者皆无则记为 incomplete（未完成）。这类 run 没有
     ``metrics.json``，行内指标显示「未记录」，净值取 ``daily_nav.partial.csv``。
+
+    ``skip_legacy=True`` 时跳过已作废与旧口径 run；没有 metrics 的进行中/
+    未完成目录仍保留，避免正在跑的 run 因尚无 spec 快照而隐形。
     """
     out: List[Dict[str, Any]] = []
     for run_dir in sorted(base_dir.iterdir()):
@@ -711,6 +737,11 @@ def scan_unindexed_runs(base_dir: Path, indexed: set,
         spec = read_json(run_dir / 'spec.json')
         progress = read_json(run_dir / 'progress.json')
         metrics = read_json(run_dir / 'metrics.json')
+        if skip_legacy and (is_superseded({}, run_dir)
+                            or (metrics is not None and is_legacy_caliber(spec))):
+            if skipped is not None:
+                skipped.append(run_dir.name)
+            continue
         raw = str((progress or {}).get('status') or '').lower()
         status = raw or ('ok' if metrics else 'incomplete')
         window = (progress or {}).get('metrics_window') or {}
@@ -755,6 +786,8 @@ def main() -> None:
                     help='看板页文件名或相对链接，用于互链')
     ap.add_argument('--dashboard-pattern', default='',
                     help='每行看板链接模板，用 {run_id} 占位；留空则不渲染行内链接')
+    ap.add_argument('--include-legacy', action='store_true',
+                    help='同时显示已作废与旧口径 run（默认只列当前分红税分档口径）')
     args = ap.parse_args()
 
     index_path = Path(args.runs)
@@ -769,10 +802,15 @@ def main() -> None:
     current = load_current(default_store_root())
 
     runs: List[Dict[str, Any]] = []
+    skipped_legacy: List[str] = []
     for meta in runs_meta:
         rel_dir = meta.get('relative_dir') or Path(str(meta.get('dir') or '')).name
         run_dir = base_dir / rel_dir
         spec = read_json(run_dir / 'spec.json')
+        if not args.include_legacy and (is_superseded(meta, run_dir)
+                                        or is_legacy_caliber(spec)):
+            skipped_legacy.append(str(meta.get('run_id') or rel_dir))
+            continue
         metrics = read_json(run_dir / 'metrics.json')
         progress = read_json(run_dir / 'progress.json')
         period = (spec or {}).get('period') or meta.get('period') or {}
@@ -793,7 +831,11 @@ def main() -> None:
 
     runs.sort(key=lambda r: str(r['index'].get('created_at') or ''), reverse=True)
     indexed_ids = {str(r['index'].get('run_id') or '') for r in runs}
-    runs.extend(scan_unindexed_runs(base_dir, indexed_ids, current))
+    # 已跳过（旧口径/作废）的 run 也要占住 run_id，避免被当成「未入索引」再次扫出来。
+    indexed_ids.update(str(m.get('run_id') or '') for m in runs_meta)
+    runs.extend(scan_unindexed_runs(base_dir, indexed_ids, current,
+                                    skip_legacy=not args.include_legacy,
+                                    skipped=skipped_legacy))
     runs.sort(key=lambda r: str(r['index'].get('created_at') or ''), reverse=True)
     if args.dashboard_pattern:
         for run in runs:
@@ -832,6 +874,8 @@ def main() -> None:
         f'索引更新 <b>{esc(fmt_dt(index.get("updated_at")))}</b>',
         f'索引 sha256 <b>{index_sha}</b>',
     ]
+    if skipped_legacy:
+        meta_bits.append(f'已作废/旧口径不显示 <b>{len(skipped_legacy)}</b> 条')
     if first_nav:
         nav_rows = sum(len(r['nav']) for r in runs)
         meta_bits.append(f'净值序列 <b>{nav_rows:,}</b> 点')
@@ -842,7 +886,10 @@ def main() -> None:
                    f'sha256 <span class="hash">{index_sha}</span> · 更新 {fmt_dt(index.get("updated_at"))}<br>'
                    f'各 run 目录只读读取 spec.json / recipe.txt / metrics.json / daily_nav.csv / run.log / progress.json / '
                    f'data_basis.json；数据版本与 meta/data_version.json 当前版本比对，'
-                   '不一致标「基于旧版数据」，缺失标「未标记」；缺失字段显示「未记录」，未做任何补算。')
+                   '不一致标「基于旧版数据」，缺失标「未标记」；缺失字段显示「未记录」，未做任何补算。<br>'
+                   '默认只列当前分红税分档口径（spec.dividend_tax.mode=holding_period）；'
+                   '已作废（index.superseded_by 或 SUPERSEDED.json）与旧口径 run 不显示，'
+                   '如需全量查看加 --include-legacy。')
 
     html_text = LIST_TEMPLATE
     html_text = html_text.replace('{{TITLE}}', args.title)
