@@ -15,7 +15,13 @@
 
 默认 dry-run：``add`` / ``update`` 只打印将要写入的行，``--apply`` 才落盘；
 ``list`` / ``summary`` / ``gate`` 只读。``gate`` 在「待派」非空时返回 1，
-可直接挂进日更或收口流程::
+可直接挂进日更或收口流程。
+
+``gate`` / ``summary`` 同时读 ``docs/待办台账.md``（TD-xx 跨文档盘点），
+把「未在 csv 登记且未收口」的 TD 条目并入统计，状态映射为
+待处理/待补/待证/待复核/待定夺→待派、进行中→在跑、挂起→挂起、已收口→已关闭；
+``MD_TO_CSV`` 登记同一笔债的 TD↔TODO 对照（如 TD-B-21=TODO-0033），避免重复计数。
+csv 出现重复编号时两条命令一律报错退出，先合并再统计::
 
     python tools/todo_ledger.py list
     python tools/todo_ledger.py add --source "docs/x.md" --title "补某缺口" \\
@@ -40,6 +46,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FILE = ROOT / 'docs' / 'ops' / 'todo_ledger.csv'
+DEFAULT_MD = ROOT / 'docs' / '待办台账.md'
 FIELDS = [
     'id', 'found_date', 'source', 'title', 'severity',
     'status', 'owner_session', 'close_evidence', 'updated_at', 'note',
@@ -49,6 +56,27 @@ SEVERITIES = ('高', '中', '低')
 BLOCKING_STATUS = '待派'
 ID_PREFIX = 'TODO-'
 _ID_RE = re.compile(r'^' + re.escape(ID_PREFIX) + r'(\d+)$')
+
+#: gate/summary 的统计桶：csv 四态 + md 独有的「挂起」。
+REPORT_BUCKETS = ('待派', '在跑', '待验收', '挂起', '已关闭')
+MD_ID_RE = re.compile(r'^TD-[A-Z]+-\d+$')
+#: md 台账状态 → 统计桶；不在表中的非「已收口」状态一律按待派计，避免漏统计。
+MD_STATUS_BUCKET = {
+    '已收口': '已关闭',
+    '进行中': '在跑',
+    '挂起': '挂起',
+    '待处理': '待派',
+    '待补': '待派',
+    '待证': '待派',
+    '待核': '待派',
+    '待复核': '待派',
+    '待定夺': '待派',
+}
+#: 同一笔债的 TD↔TODO 对照：命中则不计入 md 未登记，避免与 csv 重复计数。
+MD_TO_CSV = {
+    'TD-B-20': 'TODO-0032',
+    'TD-B-21': 'TODO-0033',
+}
 
 
 def _today() -> str:
@@ -69,7 +97,89 @@ def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     for row in rows:
         for field in FIELDS:
             row.setdefault(field, '')
+    duplicates = _duplicate_ids(rows)
+    if duplicates:
+        raise ValueError(
+            f'台账编号重复：{", ".join(sorted(set(duplicates)))}；'
+            '同一编号只能出现一行，请先合并同号行再统计')
     return fields, rows
+
+
+def _duplicate_ids(rows: list[dict[str, str]]) -> list[str]:
+    seen: set[str] = set()
+    dup: list[str] = []
+    for row in rows:
+        key = row.get('id', '').strip()
+        if not key:
+            continue
+        if key in seen:
+            dup.append(key)
+        else:
+            seen.add(key)
+    return dup
+
+
+def _read_md(path: Path) -> list[dict[str, str]]:
+    """解析 ``docs/待办台账.md`` 主表（编号/类别/问题/…/状态/…）。
+
+    只取首列为 ``TD-x-NN``、且至少 6 列的表格行；``4.1 分档`` 等 5 列表格自动跳过。
+    """
+    if not path.is_file():
+        return []
+    rows: list[dict[str, str]] = []
+    for text in path.read_text(encoding='utf-8-sig', errors='ignore').splitlines():
+        line = text.strip()
+        if not line.startswith('|'):
+            continue
+        cells = [cell.strip() for cell in line.strip('|').split('|')]
+        if len(cells) < 6 or not MD_ID_RE.match(cells[0]):
+            continue
+        rows.append({'id': cells[0], 'status': cells[5]})
+    return rows
+
+
+def _md_covered(td_id: str, csv_rows: list[dict[str, str]]) -> bool:
+    """TD 条目是否已在 csv 登记：先查对照表，再查任意字段是否点名该编号。"""
+    csv_ids = {row.get('id', '').strip() for row in csv_rows}
+    mapped = MD_TO_CSV.get(td_id)
+    if mapped and mapped in csv_ids:
+        return True
+    pattern = re.compile(r'(?<![\w-])' + re.escape(td_id) + r'(?![\w-])')
+    return any(pattern.search(' '.join(row.values())) for row in csv_rows)
+
+
+def _md_open_items(md_rows: list[dict[str, str]],
+                   csv_rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[str]]:
+    """返回 md 未收口且未在 csv 登记的条目，以及已由 csv 覆盖的 TD 编号。"""
+    items: list[dict[str, str]] = []
+    covered: list[str] = []
+    for row in md_rows:
+        bucket = MD_STATUS_BUCKET.get(row['status'], '待派')
+        if bucket == '已关闭':
+            continue
+        if _md_covered(row['id'], csv_rows):
+            covered.append(row['id'])
+            continue
+        items.append({'id': row['id'], 'bucket': bucket})
+    return items, covered
+
+
+def _merged(csv_rows: list[dict[str, str]], md_rows: list[dict[str, str]]
+            ) -> tuple[dict[str, int], dict[str, list[str]],
+                       list[dict[str, str]], list[str]]:
+    """合并 csv 与 md 未登记条目，按统计桶计数并收集编号。"""
+    counts = dict.fromkeys(REPORT_BUCKETS, 0)
+    ids: dict[str, list[str]] = {bucket: [] for bucket in REPORT_BUCKETS}
+    for row in csv_rows:
+        bucket = row.get('status', '').strip()
+        if bucket in counts:
+            counts[bucket] += 1
+            ids[bucket].append(row.get('id', '').strip())
+    md_items, covered = _md_open_items(md_rows, csv_rows)
+    for item in md_items:
+        counts[item['bucket']] += 1
+        ids[item['bucket']].append(item['id'])
+    return counts, ids, md_items, covered
 
 
 def _write(path: Path, rows: list[dict[str, str]]) -> None:
@@ -100,10 +210,6 @@ def _validate_severity(value: str) -> str:
     if text not in SEVERITIES:
         raise ValueError(f'severity 必须是 {"/".join(SEVERITIES)}，收到 {value!r}')
     return text
-
-
-def _pending(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    return [row for row in rows if row.get('status', '').strip() == BLOCKING_STATUS]
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -190,13 +296,23 @@ def cmd_update(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_counts(counts: dict[str, int]) -> str:
+    return '  '.join(f'{bucket}={counts.get(bucket, 0)}' for bucket in REPORT_BUCKETS)
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     _, rows = _read(Path(args.file))
-    pending = _pending(rows)
-    for row in pending:
-        print(f'{row["id"]}\t{row["severity"]}\t{row["title"]}')
-    print(f'待派={len(pending)}')
-    if pending:
+    md_rows = _read_md(Path(args.md))
+    counts, ids, md_items, covered = _merged(rows, md_rows)
+    unclosed = sum(counts[bucket] for bucket in REPORT_BUCKETS if bucket != '已关闭')
+    print(_print_counts(counts))
+    print(f'未收口合计={unclosed}'
+          f'（csv {len(rows)} 条 / md 开放未登记 {len(md_items)} 条'
+          + (f'；去重 {len(covered)} 条 {", ".join(covered)}' if covered else '') + '）')
+    for bucket in REPORT_BUCKETS:
+        if bucket != '已关闭' and ids[bucket]:
+            print(f'[{bucket}] {counts[bucket]}: ' + ', '.join(ids[bucket]))
+    if counts[BLOCKING_STATUS]:
         print('门禁未通过：先把待派条目派单或关闭（关闭需证据）', file=sys.stderr)
         return 1
     return 0
@@ -204,12 +320,18 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 def cmd_summary(args: argparse.Namespace) -> int:
     _, rows = _read(Path(args.file))
-    counts = dict.fromkeys(STATUSES, 0)
+    md_rows = _read_md(Path(args.md))
+    csv_counts = dict.fromkeys(STATUSES, 0)
     for row in rows:
         status = row.get('status', '').strip()
-        counts[status] = counts.get(status, 0) + 1
-    print('  '.join(f'{status}={counts.get(status, 0)}' for status in STATUSES))
-    print(f'合计={len(rows)}')
+        csv_counts[status] = csv_counts.get(status, 0) + 1
+    counts, _, md_items, covered = _merged(rows, md_rows)
+    unclosed = sum(counts[bucket] for bucket in REPORT_BUCKETS if bucket != '已关闭')
+    print('csv：' + '  '.join(f'{s}={csv_counts.get(s, 0)}' for s in STATUSES)
+          + f'  合计={len(rows)}')
+    print('合计（含 md 开放未登记）：' + _print_counts(counts)
+          + f'  未收口={unclosed}  md 未登记={len(md_items)}'
+          + (f'  去重={len(covered)}' if covered else ''))
     return 0
 
 
@@ -219,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def with_file(target: argparse.ArgumentParser) -> argparse.ArgumentParser:
         target.add_argument('--file', default=str(DEFAULT_FILE), help='台账 CSV 路径')
+        target.add_argument('--md', default=str(DEFAULT_MD),
+                            help='跨文档台账 Markdown 路径（gate/summary 合并统计）')
         return target
 
     p_list = with_file(sub.add_parser('list', help='列出条目（默认只列待派）'))
