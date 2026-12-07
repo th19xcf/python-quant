@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "updated": "2026-12-07",
+  "doc": "src/data/quality/self_consistency.py",
+  "enabled": true,
+  "rules": {
+    "adj_factor_event_conflict": {
+      "enabled": true,
+      "flat_tolerance": 1e-09,
+      "min_expected_dilution": 0.1,
+      "min_realized_fraction": 0.5,
+      "factor_lag_days": 45
+    },
+    "coverage_start_violation": {
+      "enabled": true,
+      "include_trading_tables": false
+    },
+    "dividend_status_conflict": {
+      "enabled": true,
+      "window_days": 366,
+      "ratio_tolerance": 1e-06
+    },
+    "a11_pending_backfillable": {
+      "enabled": true,
+      "max_calc_err": 0.01
+    },
+    "code_suffix_consistency": {
+      "enabled": true
+    },
+    "ledger_status_stale": {
+      "enabled": true,
+      "stale_days": 14
+    }
+  }
+}

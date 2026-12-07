@@ -476,6 +476,36 @@ def _code_suffix_entry(root: Path) -> dict[str, Any]:
     }
 
 
+def _self_consistency_entry(root: Path, out_dir: Path,
+                            today: date) -> dict[str, Any]:
+    """数值自洽性规则集（advisory）：只写报告，不参与退出码。"""
+    from src.data.quality.self_consistency import (  # noqa: PLC0415
+        render_markdown,
+        run_rules,
+        summary_line,
+    )
+
+    try:
+        results = run_rules(root, today)
+        text = render_markdown(results, today)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f'self_consistency_{today.isoformat()}.md'
+        path.write_text(text, encoding='utf-8')
+        (out_dir / 'latest_self_consistency.md').write_text(text, encoding='utf-8')
+        return {
+            'summary': summary_line(results),
+            'report': str(path),
+            'results': [item.as_dict() for item in results],
+        }
+    # 兜底理由：自洽规则是 advisory，任何失败都不得阻断既有体检与日更
+    except Exception as exc:  # noqa: BLE001
+        return {
+            'summary': f'数值自洽性：执行失败（{exc}）',
+            'error': str(exc),
+            'results': [],
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python tools/dataset_health_check.py',
@@ -505,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
 
     results = [check_dataset(c, args.root, today, ledger) for c in contracts]
     results.append(_code_suffix_entry(args.root))
+    self_consistency = _self_consistency_entry(args.root, args.out_dir, today)
+    print(f'[体检] {self_consistency["summary"]}')
+    for item in self_consistency['results']:
+        print(f'  {item["key"]}：命中 {item["hits"]} 行/{item["codes"]} 只，'
+              f'{item["elapsed_ms"]} ms（{item["status"]}）')
     errors = sum(r['status'] == 'error' for r in results)
     warns = sum(r['status'] == 'warn' for r in results)
 
@@ -535,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
                     'ok': len(results) - errors - warns},
         'ledger_updated_at': ledger.get('updated_at'),
         'pending_items': pending.as_dict(),
+        'self_consistency': self_consistency,
         'results': results,
     }
     md_path = args.out_dir / f'{today.isoformat()}.md'
@@ -546,6 +582,17 @@ def main(argv: list[str] | None = None) -> int:
         json_path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     latest = args.out_dir / 'latest.md'
+    latest.write_text(md_path.read_text(encoding='utf-8'), encoding='utf-8')
+    with md_path.open('a', encoding='utf-8') as handle:
+        handle.write('\n## 数值自洽性（advisory，不阻断退出码）\n\n')
+        handle.write(f'- {self_consistency["summary"]}\n')
+        for item in self_consistency['results']:
+            handle.write(
+                f'- {item["key"]}（{item["title"]}）：{item["status"]}，'
+                f'命中 {item["hits"]} 行/{item["codes"]} 只，'
+                f'{item["elapsed_ms"]} ms\n')
+        if self_consistency.get('report'):
+            handle.write(f'- 独立报告：`{self_consistency["report"]}`\n')
     latest.write_text(md_path.read_text(encoding='utf-8'), encoding='utf-8')
     print(f'[体检] 报告：{md_path}')
     from src.data.dataset_contracts import unregistered_writers  # noqa: PLC0415
