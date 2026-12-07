@@ -13,7 +13,12 @@ r"""每日数据集体检：按契约注册表扫磁盘，输出一页可读报�
    事件表按文件刷新日判停摆，例外台账按 manifest 重建时间判；未登记表按最严格
    日更口径判定并显式告警 ``unlabeled_freshness``；
 6. 登记对账（warn，不计入退出码）：ledger 最近一次写入是否落后于磁盘、
-   目录级 manifest 登记行数是否落后于磁盘实测（D-01 类滞后会自动暴露）。
+   目录级 manifest 登记行数是否落后于磁盘实测（D-01 类滞后会自动暴露）；
+7. 外部缺口摘要（advisory，不计入退出码）：汇总「等外部/挂起项」六类计数
+   （退市股分红待确认、官方参考价待补、A11 公司行为残留、缺除权日分组、
+   2027 provisional 日历、TD-B-22 未验证覆盖率），给出与上次快照的差值；
+   计数上升时提示「可能是本地可查项被误归外部」。快照沿用
+   ``logs/pending_items_state.json``。
 
 只读：不写 ``data/**``，只写 ``artifacts/dataset_health/`` 下的报告。
 异常时退出码为 1，可直接挂日更收尾或 CI。
@@ -55,11 +60,13 @@ from src.data.quality.freshness_contract import (  # noqa: E402
 )
 from src.data.quality.l0_health import _check_a11  # noqa: E402
 from src.data.quality.pending_items import (  # noqa: E402
-    DEFAULT_STATE_PATH as PENDING_STATE_PATH,
-)
-from src.data.quality.pending_items import (  # noqa: E402
+    COUNTER_LABELS,
+    INFORMATIONAL_COUNTERS,
     PendingResult,
     run_pending_state_check,
+)
+from src.data.quality.pending_items import (  # noqa: E402
+    DEFAULT_STATE_PATH as PENDING_STATE_PATH,
 )
 
 DEFAULT_ROOT = ROOT / 'data' / 'local_store'
@@ -378,16 +385,33 @@ def render_markdown(results: list[dict[str, Any]], today: date,
         for r, f in details:
             lines.append(f'- [{f["level"]}] {r["key"]} · {f["kind"]}：{f["detail"]}')
     if pending is not None:
-        lines += ['', '## 待证/挂起项状态变化', '',
+        lines += ['', '## 外部缺口摘要（等外部/挂起项）', '',
                   f'- 结论：{pending.status}；{pending.detail}',
                   f'- 快照：`{pending.state_path}`（任一计数变化或标记解除只告警一次）',
-                  '', '| 计数 | 当前值 |', '|---|---:|']
+                  '- 口径：每类给当前计数、与上次快照的差值；计数上升标记为'
+                  '「本地可查」疑点，先本地复核再判挂起',
+                  '',
+                  '| 类别 | 当前值 | 与上次快照 | 判定 |',
+                  '|---|---:|---:|---|']
         for key, value in pending.counts.items():
-            lines.append(f'| {key} | {value if value is not None else "—"} |')
+            if key in INFORMATIONAL_COUNTERS:
+                flag = '—'
+            elif key in {c.item for c in pending.changes}:
+                flag = '变化告警'
+            else:
+                flag = '稳定'
+            lines.append(
+                f'| {COUNTER_LABELS.get(key, key)}（{key}） '
+                f'| {value if value is not None else "—"} '
+                f'| {pending.diff(key)} | {flag} |')
         if pending.changes:
             lines += ['', '### 本次变化', '']
             for change in pending.changes:
                 lines.append(f'- {change.line()}')
+        if pending.anomalies:
+            lines += ['', '### 异常上升（可能是本地可查项）', '']
+            for text in pending.anomalies:
+                lines.append(f'- [WARN] {text}')
     return '\n'.join(lines) + '\n'
 
 
@@ -489,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     pending = run_pending_state_check(
         args.root, a11_item.violations, today,
         state_path=args.pending_state, out_dir=args.out_dir)
-    print(f'[体检] 待证/挂起项：{pending.status}；{pending.detail}')
+    print(f'[体检] 外部缺口摘要：{pending.status}；{pending.detail}')
     for line in pending.warning_lines():
         print(f'  {line}')
 

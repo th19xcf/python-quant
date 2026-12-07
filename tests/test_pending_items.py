@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,8 @@ import polars as pl
 import pytest
 
 from src.data.quality.pending_items import (
+    RATIO_MISMATCH_KEYS,
+    SHARE_PENDING_KEYS,
     TD_A12_ROWS,
     PendingResult,
     run_pending_state_check,
@@ -54,6 +57,30 @@ def _dividend_rows(missing: int = 2, progress: str | None = None) -> list[dict]:
     return rows
 
 
+def _grouped_dividend_rows() -> list[dict]:
+    """覆盖 TD-A-13 五档分组：9 送转待证 / 1 比例不符 / 2 待实施 / 1 预披露 / 1 其他。"""
+    rows = [
+        {'ts_code': code, 'report_date': day.isoformat(), 'ex_date': None,
+         'cash_div': 0.1, 'share_div': 1.0, 'progress': None}
+        for code, day in SHARE_PENDING_KEYS
+    ]
+    code, day = RATIO_MISMATCH_KEYS[0]
+    rows.append({'ts_code': code, 'report_date': day.isoformat(),
+                 'ex_date': None, 'cash_div': 0.1, 'share_div': 0.0,
+                 'progress': None})
+    rows += [
+        {'ts_code': '600001.SH', 'report_date': '2026-06-30', 'ex_date': None,
+         'cash_div': 0.2, 'share_div': 0.0, 'progress': '董事会决议通过'},
+        {'ts_code': '600002.SH', 'report_date': '2026-06-30', 'ex_date': None,
+         'cash_div': 0.2, 'share_div': 0.0, 'progress': '董事会决议通过'},
+        {'ts_code': '600003.SH', 'report_date': '2026-06-30', 'ex_date': None,
+         'cash_div': 0.2, 'share_div': 0.0, 'progress': '股东大会决议通过'},
+        {'ts_code': '600004.SH', 'report_date': '2014-04-26', 'ex_date': None,
+         'cash_div': 0.1, 'share_div': 0.0, 'progress': None},
+    ]
+    return rows
+
+
 def _make_root(tmp_path: Path, limit_rows: list[dict] | None = None,
                dividend_rows: list[dict] | None = None) -> Path:
     limit_dir = tmp_path / 'meta' / 'limit' / 'daily'
@@ -69,7 +96,48 @@ def _make_root(tmp_path: Path, limit_rows: list[dict] | None = None,
     return tmp_path
 
 
-def _run(root: Path, state: Path, a11: int = 1183) -> PendingResult:
+def _make_extended_root(tmp_path: Path,
+                        dividend_rows: list[dict] | None = None,
+                        a11_pending: int = 2) -> Path:
+    """补齐六类外部缺口所需的本地文件。"""
+    root = _make_root(
+        tmp_path,
+        dividend_rows=(dividend_rows if dividend_rows is not None
+                       else _grouped_dividend_rows()))
+    ledger_dir = root / 'meta' / 'dividend_status'
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'ts_code': ['600083.SH', '600146.SH', '920680.BJ', '600000.SH'],
+        'status': ['unconfirmed_coverage', 'unconfirmed_coverage',
+                   'unconfirmed_coverage', 'confirmed_no_dividend'],
+    }).write_parquet(ledger_dir / 'no_dividend_ledger.parquet')
+    registry = root / 'meta' / 'registry'
+    registry.mkdir(parents=True, exist_ok=True)
+    codes = [f'90000{i}.BJ' for i in range(a11_pending)]
+    pl.DataFrame({
+        'ts_code': codes + ['600001.SH'],
+        'status': ['pending_external'] * a11_pending + ['resolved'],
+    }).write_csv(registry / 'a11_factor_without_action_20261207.csv')
+    coverage_dir = root / 'meta' / 'st' / 'raw'
+    coverage_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'verification': ['unverified', 'unverified', 'indirect', None],
+    }).write_parquet(coverage_dir / 'reviewed_coverage.parquet')
+    cal_dir = root / 'meta' / 'trading_calendar'
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({'trade_date': [date(2026, 12, 31)]}).write_parquet(
+        cal_dir / 'official_future.parquet')
+    payload = {
+        'provisional': True,
+        'source': 'provisional:test',
+        'trading_dates': ['2027-01-04', '2027-01-05', '2027-01-06'],
+    }
+    (cal_dir / 'provisional_future.json').write_text(
+        json.dumps(payload), encoding='utf-8')
+    return root
+
+
+def _run(root: Path, state: Path, a11: int = 3) -> PendingResult:
     return run_pending_state_check(root, a11, _ASOF, state_path=state)
 
 
@@ -81,9 +149,32 @@ def test_pending_state_quiet_when_unchanged(tmp_path: Path) -> None:
     second = _run(root, state)
     assert second.status == 'pass'
     assert second.changes == []
+    assert second.anomalies == []
     assert second.counts['td_a12_unresolved_rows'] == 9
     assert second.counts['td_a12_600691_can_buy'] is True
     assert second.counts['dividend_missing_ex_date_rows'] == 2
+
+
+def test_pending_state_reads_all_external_gap_counts(tmp_path: Path) -> None:
+    root = _make_extended_root(tmp_path)
+    result = _run(root, tmp_path / 'state.json', a11=3)
+    counts = result.counts
+    assert counts['dividend_unconfirmed_delisted_rows'] == 3
+    assert counts['td_a12_unresolved_rows'] == 9
+    assert counts['a11_factor_without_action_rows'] == 2
+    assert counts['a11_residual_codes'] == 2
+    assert counts['a11_live_unmatched_rows'] == 3
+    assert counts['a11_registry_rows'] == 3
+    assert counts['dividend_missing_ex_date_rows'] == 14
+    assert counts['dividend_missing_share_pending_rows'] == 9
+    assert counts['dividend_missing_ratio_mismatch_rows'] == 1
+    assert counts['dividend_missing_waiting_implement_rows'] == 2
+    assert counts['dividend_missing_pre_disclosed_rows'] == 1
+    assert counts['dividend_missing_not_processed_rows'] == 1
+    assert counts['calendar_provisional_trading_days'] == 3
+    assert counts['calendar_provisional_active'] is True
+    assert counts['calendar_official_remaining_days'] == 24
+    assert counts['st_unverified_coverage_rows'] == 2
 
 
 def test_pending_state_excludes_marked_non_events(tmp_path: Path) -> None:
@@ -102,15 +193,15 @@ def test_pending_state_alerts_on_count_change(tmp_path: Path) -> None:
 
     _make_root(root, limit_rows=_limit_rows()[1:],
                dividend_rows=_dividend_rows(missing=1))
-    changed = _run(root, state, a11=1180)
+    changed = _run(root, state, a11=2)
     assert changed.status == 'changed'
     by_item = {change.item: change for change in changed.changes}
     assert by_item['td_a12_unresolved_rows'].before == 9
     assert by_item['td_a12_unresolved_rows'].after == 8
     assert by_item['dividend_missing_ex_date_rows'].after == 1
-    assert by_item['a11_factor_without_action_rows'].after == 1180
+    assert by_item['a11_live_unmatched_rows'].after == 2
 
-    again = _run(root, state, a11=1180)
+    again = _run(root, state, a11=2)
     assert again.status == 'pass'
     assert again.changes == []
 
@@ -132,6 +223,42 @@ def test_pending_state_alerts_when_marker_released(tmp_path: Path) -> None:
     assert '标记解除' in released.detail
 
 
+def test_pending_state_flags_rise_as_local_checkable(tmp_path: Path) -> None:
+    root = _make_extended_root(tmp_path)
+    state = tmp_path / 'state.json'
+    _run(root, state, a11=3)
+
+    rows = _grouped_dividend_rows()
+    rows.append(dict(rows[0]))  # 送转待证同键重复行 -> 计数上升
+    _make_extended_root(tmp_path, dividend_rows=rows)
+    risen = _run(root, state, a11=3)
+    assert risen.status == 'changed'
+    assert risen.counts['dividend_missing_share_pending_rows'] == 10
+    assert any('送转待证' in text and '本地可查' in text
+               for text in risen.anomalies)
+    assert any('本地可查' in line for line in risen.warning_lines())
+
+
+def test_pending_state_flags_new_a11_rows_outside_registry(tmp_path: Path) -> None:
+    root = _make_extended_root(tmp_path)
+    result = _run(root, tmp_path / 'state.json', a11=5)
+    assert any('A11 实时未匹配 5 行 > 登记表 3 行' in text
+               for text in result.anomalies)
+
+
+def test_pending_state_no_alert_on_decrease(tmp_path: Path) -> None:
+    root = _make_extended_root(tmp_path)
+    state = tmp_path / 'state.json'
+    _run(root, state, a11=3)
+
+    fewer = _grouped_dividend_rows()
+    fewer = [row for row in fewer if row['ts_code'] != SHARE_PENDING_KEYS[0][0]]
+    _make_extended_root(tmp_path, dividend_rows=fewer)
+    dropped = _run(root, state, a11=3)
+    assert dropped.status == 'changed'
+    assert dropped.anomalies == []
+
+
 def test_dataset_health_entry_invokes_pending_check(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tools import dataset_health_check as dh
@@ -151,7 +278,7 @@ def test_dataset_health_entry_invokes_pending_check(
 
     def fake_pending(root, a11_unmatched, asof, state_path=None, out_dir=None):
         calls['pending'] = calls.get('pending', 0) + 1
-        return PendingResult(counts={'a11_factor_without_action_rows': a11_unmatched},
+        return PendingResult(counts={'a11_live_unmatched_rows': a11_unmatched},
                              status='pass', state_path=str(state_path),
                              detail='ok')
 
