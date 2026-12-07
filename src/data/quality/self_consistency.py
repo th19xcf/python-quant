@@ -228,22 +228,6 @@ def _quote_bounds(root: Path, codes: list[str]) -> pl.DataFrame:
         orient='row')
 
 
-def _trading_bounds(root: Path) -> pl.DataFrame | None:
-    """涨跌停日表的逐标的首次出现日；表缺失时返回 None。"""
-    files = sorted((root / 'meta' / 'limit' / 'daily').glob('limit_daily_*.parquet'))
-    if not files:
-        return None
-    try:
-        frame = (pl.scan_parquet([str(p) for p in files])
-                 .select('ts_code', 'trade_date')
-                 .group_by('ts_code')
-                 .agg(pl.col('trade_date').min().alias('trade_min'))
-                 .collect())
-    except Exception:  # noqa: BLE001 - 交易表口径异常时退回只看行情
-        return None
-    return frame
-
-
 def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
     key = 'adj_factor_event_conflict'
     factor_path = root / 'factors' / 'stock_adj_factor.parquet'
@@ -380,42 +364,39 @@ def _r2_coverage(root: Path, options: dict[str, Any]) -> RuleResult:
     if not (root / 'quotes' / 'stock').is_dir():
         return _missing(key, 'quotes/stock 缺失，无法核对行情起点')
 
-    cov = pl.read_parquet(cov_path, columns=['ts_code', 'coverage_start'])
+    columns = pl.read_parquet_schema(cov_path).keys()
+    wanted = [c for c in ('ts_code', 'coverage_start', 'evidence')
+              if c in columns]
+    cov = pl.read_parquet(cov_path, columns=wanted)
     cov = cov.filter(pl.col('coverage_start').is_not_null())
+    if 'evidence' not in cov.columns:
+        cov = cov.with_columns(pl.lit(None, dtype=pl.String).alias('evidence'))
     codes = cov['ts_code'].unique().to_list()
     bounds = _quote_bounds(root, codes)
     merged = cov.join(bounds, on='ts_code', how='left')
-    if bool(options.get('include_trading_tables', False)):
-        # 涨跌停日表由行情派生、起点必然不早于行情首日，默认不扫（省 12 秒）
-        trading = _trading_bounds(root)
-        if trading is not None:
-            merged = merged.join(trading, on='ts_code', how='left')
-        else:
-            merged = merged.with_columns(
-                pl.lit(None, dtype=pl.Date).alias('trade_min'))
-    else:
-        merged = merged.with_columns(pl.lit(None, dtype=pl.Date).alias('trade_min'))
 
-    merged = merged.with_columns(
-        pl.min_horizontal('quote_min', 'trade_min').alias('first_seen'))
-    no_data = merged.filter(pl.col('first_seen').is_null())
-    checkable = merged.filter(pl.col('first_seen').is_not_null())
-    after_last = checkable.filter(
+    # 越界只有两类：窗口起点晚于本地行情末根（整段落在交易期之外），或
+    # 人工证据已标 snapshot_anchor_shift（把退市/快照锚点当成最早 ST 段起点）。
+    # 「首个 ST 段晚于首个交易日」是 ST 覆盖的正常口径，不再判越界。
+    after_last = merged.filter(
         pl.col('quote_max').is_not_null()
         & (pl.col('coverage_start') > pl.col('quote_max')))
-    after_first = checkable.filter(
-        pl.col('coverage_start') > pl.col('first_seen'))
-    hits_frame = pl.concat([after_last, after_first]).unique(
+    anchor_shift = merged.filter(
+        pl.col('evidence').fill_null('').str.contains('snapshot_anchor_shift'))
+    hits_frame = pl.concat([after_last, anchor_shift]).unique(
         subset=['ts_code', 'coverage_start'])
     samples = [
         {'ts_code': row['ts_code'],
          'coverage_start': str(row['coverage_start']),
          'quote_min': str(row['quote_min']) if row['quote_min'] else None,
          'quote_max': str(row['quote_max']) if row['quote_max'] else None,
-         'first_seen': str(row['first_seen'])}
+         'reason': ('snapshot_anchor_shift'
+                    if 'snapshot_anchor_shift' in (row['evidence'] or '')
+                    else 'after_last_quote')}
         for row in hits_frame.head(8).iter_rows(named=True)]
-    detail = (f'coverage {cov.height} 只：可核对 {checkable.height} 只，'
-              f'无本地行情/交易记录 {no_data.height} 只；命中 {hits_frame.height} 只')
+    no_data = merged.filter(pl.col('quote_max').is_null())
+    detail = (f'coverage {cov.height} 只：有本地行情 {cov.height - no_data.height} 只，'
+              f'无本地行情 {no_data.height} 只；命中 {hits_frame.height} 只')
     return RuleResult(
         key=key, title=RULE_TITLES[key],
         status='hit' if hits_frame.height else 'ok',

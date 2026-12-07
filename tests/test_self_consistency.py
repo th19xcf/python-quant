@@ -40,11 +40,14 @@ def _factor_rows(code: str, start: date, factors: list[float]) -> list[dict]:
 
 def _div_row(code: str, ex_date: date | None, cash: float, share: float,
              progress: str = '实施分配',
-             report: date | None = None) -> dict:
+             report: date | None = None,
+             share_div_fix: float | None = None,
+             no_ex_rights: bool = False) -> dict:
     return {'ts_code': code, 'ex_date': ex_date, 'cash_div': cash,
-            'share_div': share, 'share_div_fix': None, 'no_ex_rights': False,
-            'rights_issue_ratio': None, 'progress': progress,
-            'report_period': report, 'plan_notice_date': report}
+            'share_div': share, 'share_div_fix': share_div_fix,
+            'no_ex_rights': no_ex_rights, 'rights_issue_ratio': None,
+            'progress': progress, 'report_period': report,
+            'plan_notice_date': report}
 
 
 def test_r1_flat_factor_with_dividend_hits(tmp_path):
@@ -84,6 +87,51 @@ def test_r1_underreaction_hits(tmp_path):
     assert any(s.get('kind') == 'underreact' for s in result.samples)
 
 
+def test_r1_suspended_event_delayed_jump_not_hit(tmp_path):
+    """停牌跨除权日：因子跳变落在复牌首日（日历滞后 100 天）不算矛盾。"""
+    rows = (_factor_rows('000003.SZ', date(2020, 1, 1), [1.0] * 5)
+            + _factor_rows('000003.SZ', date(2020, 4, 20), [2.0] * 5))
+    _factor(tmp_path, rows)
+    _dividend(tmp_path, [_div_row('000003.SZ', date(2020, 1, 6), 0.0, 1.0)])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['adj_factor_event_conflict'])[0]
+    assert result.hits == 0
+
+
+def test_r1_share_div_fix_zero_not_hit(tmp_path):
+    """原始 share_div=0.56 但修正列为 0（价格未除权），不应判矛盾。"""
+    _factor(tmp_path, _factor_rows('601258.SH', date(2019, 12, 20), [1.0] * 20))
+    _dividend(tmp_path, [_div_row('601258.SH', date(2019, 12, 30), 0.0, 0.56416,
+                                  share_div_fix=0.0)])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['adj_factor_event_conflict'])[0]
+    assert result.hits == 0
+
+
+def test_r1_no_ex_rights_event_not_hit(tmp_path):
+    """no_ex_rights 事件不影响除权价，不参与因子涨幅判定。"""
+    _factor(tmp_path, _factor_rows('600001.SH', date(2020, 1, 1), [1.0] * 10))
+    _dividend(tmp_path, [_div_row('600001.SH', date(2020, 1, 5), 0.0, 1.0,
+                                  no_ex_rights=True)])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['adj_factor_event_conflict'])[0]
+    assert result.hits == 0
+
+
+def test_r1_first_change_after_event_not_last(tmp_path):
+    """事件后 45 天内先发生送转跳变、随后现金分红小变化，不得取最后一个变化。"""
+    factors = [1.0] * 5 + [2.0] * 3 + [2.02] * 2
+    _factor(tmp_path, _factor_rows('000004.SZ', date(2020, 1, 1), factors))
+    _dividend(tmp_path, [
+        _div_row('000004.SZ', date(2020, 1, 6), 0.0, 1.0),
+        _div_row('000004.SZ', date(2020, 1, 9), 0.01, 0.0),
+    ])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['adj_factor_event_conflict'])[0]
+    assert result.hits == 0
+
+
+
 def _quotes(root: Path, code: str, start: date, end: date) -> None:
     path = root / 'quotes' / 'stock' / 'bj'
     path.mkdir(parents=True, exist_ok=True)
@@ -117,6 +165,29 @@ def test_r2_coverage_at_quote_start_not_hit(tmp_path):
     result = run_rules(tmp_path, date(2026, 12, 7),
                        enabled=['coverage_start_violation'])[0]
     assert result.hits == 0
+
+
+def test_r2_first_st_segment_later_than_first_quote_not_hit(tmp_path):
+    """首个 ST 段晚于首个交易日但仍在交易期内，属 ST 覆盖正常口径，不判越界。"""
+    _quotes(tmp_path, '000003.SZ', date(1991, 7, 3), date(2002, 4, 26))
+    _coverage(tmp_path, [{'ts_code': '000003.SZ',
+                          'coverage_start': date(2000, 5, 9),
+                          'evidence': '最早裁定 ST 段起点 2000-05-09'}])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['coverage_start_violation'])[0]
+    assert result.hits == 0
+
+
+def test_r2_snapshot_anchor_shift_marker_hits(tmp_path):
+    """evidence 标 snapshot_anchor_shift 的窗口即使未晚于末根行情也应命中。"""
+    _quotes(tmp_path, '920023.BJ', date(2023, 2, 2), date(2026, 12, 4))
+    _coverage(tmp_path, [{'ts_code': '920023.BJ',
+                          'coverage_start': date(2026, 11, 9),
+                          'evidence': '佐证=quote（snapshot_anchor_shift）'}])
+    result = run_rules(tmp_path, date(2026, 12, 7),
+                       enabled=['coverage_start_violation'])[0]
+    assert result.hits == 1
+
 
 
 def test_r3_cancel_with_same_ratio_implementation_hits(tmp_path):

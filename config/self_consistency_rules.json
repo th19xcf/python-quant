@@ -8,12 +8,10 @@
       "enabled": true,
       "flat_tolerance": 1e-09,
       "min_expected_dilution": 0.1,
-      "min_realized_fraction": 0.5,
-      "factor_lag_days": 45
+      "min_realized_fraction": 0.5
     },
     "coverage_start_violation": {
-      "enabled": true,
-      "include_trading_tables": false
+      "enabled": true
     },
     "dividend_status_conflict": {
       "enabled": true,
