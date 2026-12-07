@@ -44,9 +44,15 @@ def normalize_ts_code(raw: Any) -> str | None:
             return f'{digits}{suffix}' if digits else None
 
     if '.' in code:
-        return code.upper()
+        upper = code.upper()
+        # 920xxx 北交所新股历史上曾被标成 .SZ，与 code_converter 保持同一兼容口径
+        if upper.endswith('.SZ') and code[:6].startswith('92'):
+            return f'{code[:6]}.BJ'
+        return upper
 
     if len(code) == 6 and code.isdigit():
+        if code.startswith('92'):
+            return f'{code}.BJ'
         if code[0] in ('6', '9'):
             return f'{code}.SH'
         if code[0] in ('0', '3'):

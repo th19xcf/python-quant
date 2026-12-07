@@ -147,6 +147,10 @@ def test_normalize_ts_code_variants():
     assert normalize_ts_code('000001') == '000001.SZ'
     assert normalize_ts_code('300001') == '300001.SZ'
     assert normalize_ts_code('830001') == '830001.BJ'
+    assert normalize_ts_code('920575') == '920575.BJ'
+    assert normalize_ts_code('920575.SZ') == '920575.BJ'
+    assert normalize_ts_code('920575.SH') == '920575.SH'
+    assert normalize_ts_code('900939') == '900939.SH'
     assert normalize_ts_code('sh.600000') == '600000.SH'
     assert normalize_ts_code('600000.SH') == '600000.SH'
     assert normalize_ts_code('') is None

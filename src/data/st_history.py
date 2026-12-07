@@ -61,6 +61,7 @@ from src.data.interval_semantics import (
     finalize_open_ends,
 )
 from src.data.staging import staging_dir_for_store
+from src.utils.code_converter import infer_market
 from src.utils.dataframe_columns import resolve_date_column
 from src.utils.dates import as_date
 
@@ -261,16 +262,19 @@ def _event_date(title: str, publish: date) -> date:
 
 
 def _code_to_ts(code: str) -> str:
+    """6 位代码 → 标准 ``ts_code``；市场判定统一走 ``infer_market``。
+
+    历史缺陷：早期按首位 ``9`` 一律判 ``.SH``，把 920xxx 北交所代码映射成
+    ``920575.SH`` 这类幽灵码，取数静默返回空。现由 :mod:`src.utils.code_converter`
+    单点判定（92→BJ、900→SH、4/8→BJ、6/9/5→SH、其余→SZ）。
+    """
     digits = str(code).strip()[-6:]
-    if not digits.isdigit():
+    if len(digits) != 6 or not digits.isdigit():
         return ''
-    if digits[0] in ('6', '9'):
-        return f'{digits}.SH'
-    if digits[0] in ('0', '3'):
-        return f'{digits}.SZ'
-    if digits[0] in ('4', '8'):
-        return f'{digits}.BJ'
-    return ''
+    try:
+        return f'{digits}.{infer_market(digits)}'
+    except ValueError:  # pragma: no cover - 长度/数字已在上方校验
+        return ''
 
 
 # ----------------------------------------------------------------------

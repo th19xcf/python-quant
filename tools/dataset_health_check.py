@@ -430,6 +430,28 @@ def _print_adj_dependency(root: Path) -> None:
         print(f'[体检] 下游产物需重跑：{item["product"]}（{item["state"]}，{detail}）')
 
 
+def _code_suffix_entry(root: Path) -> dict[str, Any]:
+    """号段-后缀一致性（92→BJ / 900→SH / 43,83,87→BJ|NQ）只读体检项。"""
+    from src.data.quality.code_suffix import scan_store  # noqa: PLC0415
+
+    scan = scan_store(root)
+    findings: list[dict[str, str]] = []
+    for item in scan['violations']:
+        findings.append({
+            'level': ERROR, 'kind': 'bse_suffix',
+            'detail': (f"{item['path']}:{item['column']} 号段与后缀不匹配 "
+                       f"{item['count']} 个，样例 {', '.join(item['codes'][:5])}"),
+        })
+    return {
+        'key': 'code_suffix', 'label': '号段-后缀一致性',
+        'files': scan['checked_files'], 'rows': 0,
+        'frequency': None, 'freshness_rule': None, 'date_column': 'ts_code',
+        'min_date': None, 'max_date': None, 'lag_days': None,
+        'status': 'error' if findings else 'ok',
+        'findings': findings,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python tools/dataset_health_check.py',
@@ -458,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     ledger = registration_summary(args.root)
 
     results = [check_dataset(c, args.root, today, ledger) for c in contracts]
+    results.append(_code_suffix_entry(args.root))
     errors = sum(r['status'] == 'error' for r in results)
     warns = sum(r['status'] == 'warn' for r in results)
 
