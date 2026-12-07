@@ -1,0 +1,11 @@
+ts_code,report_date,share_div,split_date,implied_ratio,mismatch_type,resolution_condition,note
+002175.SZ,2015-08-04,2.0,2016-07-29,1.6,ratio_diff,取得公司权益分派实施公告核实送转比例并回补 ex_date,本地 stock_dividend 每10股送转20 与 stock_shares 隐含 1.6 不符
+002443.SZ,2011-08-24,0.5,2012-06-05,0.7,ratio_diff,取得公司权益分派实施公告核实送转比例并回补 ex_date,本地 0.5 与 stock_shares 隐含 0.7 不符
+600728.SH,2015-07-23,1.5,2016-04-25,1.6,ratio_diff,取得公司权益分派实施公告核实送转比例并回补 ex_date,本地 1.5 与 stock_shares 隐含 1.6 不符
+920496.BJ,2015-02-26,0.381,2016-05-30,1.0,ratio_diff,取得公司权益分派实施公告核实送转比例并回补 ex_date,本地 0.381 与 stock_shares 隐含 1.0 不符
+002289.SZ,2014-04-17,1.2,,,split_row_missing,取得权益分派公告确认是否实施送转并补 stock_shares 与 ex_date,stock_shares 无对应送股/转增上市记录
+300126.SZ,2015-06-23,1.5,,,split_row_missing,取得权益分派公告确认是否实施送转并补 stock_shares 与 ex_date,stock_shares 无对应送股/转增上市记录
+600318.SH,2015-05-21,2.0,,,split_row_missing,取得权益分派公告确认是否实施送转并补 stock_shares 与 ex_date,报告期后 560 天内无送转上市行（全历史仅 2017 一条）
+600525.SH,2014-09-11,0.1,,,split_row_missing,取得权益分派公告确认是否实施送转并补 stock_shares 与 ex_date,报告期后 560 天内无送转上市行
+600844.SH,2015-08-06,1.0,,,split_row_missing,取得权益分派公告确认是否实施送转并补 stock_shares 与 ex_date,stock_shares 无 2015 送转上市行（2010-03-19 为另一次）；原清单未含本次核实新增
+002566.SZ,2012-02-28,1.0,2012-04-18,1.0,none,已由 stock_shares 送转上市日 2012-04-18 自证，已补 ex_date,参照行（非待证）

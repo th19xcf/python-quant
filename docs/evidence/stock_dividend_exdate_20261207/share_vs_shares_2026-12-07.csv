@@ -1,0 +1,11 @@
+ts_code,report_date,share_div,split_date,split_reason,implied_ratio,ratio_ok,mismatch,note
+002175.SZ,2015-08-04,2.0,2016-07-29,转增股上市,1.6,false,ratio_diff,
+002289.SZ,2014-04-17,1.2,,,,false,split_row_missing,全历史送转行0条，窗口内0条
+002443.SZ,2011-08-24,0.5,2012-06-05,转增股上市,0.7,false,ratio_diff,
+300126.SZ,2015-06-23,1.5,,,,false,split_row_missing,全历史送转行0条，窗口内0条
+600318.SH,2015-05-21,2.0,,,,false,split_row_missing,全历史送转行1条，窗口内0条
+600525.SH,2014-09-11,0.1,,,,false,split_row_missing,全历史送转行1条，窗口内0条
+600728.SH,2015-07-23,1.5,2016-04-25,转增股上市,1.6,false,ratio_diff,
+600844.SH,2015-08-06,1.0,,,,false,split_row_missing,全历史送转行0条，窗口内0条
+920496.BJ,2015-02-26,0.381,2016-05-30,转增股上市,1.0,false,ratio_diff,
+002566.SZ,2012-02-28,1.0,2012-04-18,转增股上市,1.0,true,none,

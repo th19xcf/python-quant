@@ -1,0 +1,18 @@
+ts_code,report_date,local_cash_div,match,em_report_period,em_cash_ratio_per10,em_progress,em_ex_date,em_record_date,reason,source
+000048.SZ,2016-04-26,0.1066,matched,2015-12-31,1.066,股东大会决议通过,,,,em:stock_fhps_detail_em
+000501.SZ,2013-05-07,0.1,matched,2012-12-31,1.0,股东大会否决,,,,em:stock_fhps_detail_em
+000501.SZ,2014-04-24,0.1,matched,2013-12-31,1.0,股东大会否决,,,,em:stock_fhps_detail_em
+002015.SZ,2011-03-31,0.01676,matched,2010-12-31,0.1676,股东大会决议通过,,,,em:stock_fhps_detail_em
+002092.SZ,2010-03-09,0.186,matched,2009-12-31,1.86,取消分配,,,,em:stock_fhps_detail_em
+002170.SZ,2012-08-29,0.06,matched,2012-06-30,0.6,取消分配,,,,em:stock_fhps_detail_em
+002355.SZ,2012-01-18,0.25,matched,2011-12-31,2.5,预披露,,,,em:stock_fhps_detail_em
+002859.SZ,2017-03-13,0.3,matched,2015-12-31,3.0,股东大会决议通过,,,,em:stock_fhps_detail_em
+002908.SZ,2017-09-25,0.16,matched,2015-12-31,1.6,股东大会决议通过,,,,em:stock_fhps_detail_em
+600114.SH,2026-01-07,0.1,ratio_diff,2025-12-31,3.0,实施分配,2026-05-25,2026-05-22,比例不符 local=0.1 em/10=0.3,em:stock_fhps_detail_em
+600391.SH,2011-03-30,0.1,matched,2010-12-31,1.0,股东大会否决,,,,em:stock_fhps_detail_em
+600458.SH,2010-04-15,0.15,matched,2009-12-31,1.5,取消分配,,,,em:stock_fhps_detail_em
+920405.BJ,2016-04-01,0.25,matched,2015-12-31,2.5,股东大会决议通过,,,,em:stock_fhps_detail_em
+920932.BJ,2015-04-20,0.08,matched,2014-12-31,0.8,股东大会决议通过,,,,em:stock_fhps_detail_em
+920943.BJ,2015-12-11,0.05,matched,2014-12-31,0.5,取消分配,,,,em:stock_fhps_detail_em
+920978.BJ,2015-08-20,0.1,matched,2014-12-31,1.0,实施分配,2015-08-27,2015-08-26,,em:stock_fhps_detail_em
+920981.BJ,2018-08-24,2.6,matched,2018-06-30,26.0,股东大会决议通过,,,,em:stock_fhps_detail_em
