@@ -61,10 +61,22 @@ def test_legacy_header_gets_project_column(tmp_path: Path):
 def test_duplicate_same_date_topic_calls_not_written(tmp_path: Path, capsys):
     path = tmp_path / 'token_log.csv'
     assert _append(path) == 0
-    assert _append(path) == 0  # 同日期 + 同主题 + 同调用数
+    assert _append(path) == 0  # 同日期 + 同主题
     _, rows = _read(path)
     assert len(rows) == 1
     assert '重复未写入' in capsys.readouterr().out
+
+
+def test_update_same_task_overwrites_unknown(tmp_path: Path, capsys):
+    """同一单把 unknown 耗时补成实测值时，就地更新而不是新增一行。"""
+    path = tmp_path / 'token_log.csv'
+    assert _append(path) == 0
+    assert _run(path, '--topic', '拆分增量核查', '--kind', '核查',
+                '--calls', '98', '--duration', '42', '--apply') == 0
+    _, rows = _read(path)
+    assert len(rows) == 1
+    assert rows[0]['耗时分钟'] == '42'
+    assert '已更新' in capsys.readouterr().out
 
 
 def test_overrun_requires_attribution(tmp_path: Path):

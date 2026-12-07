@@ -10,7 +10,8 @@
 - 字段校验：日期须为 ``YYYY-MM-DD``；主题 / 类型 / 项目标识非空；调用数与耗时须为
   非负数字或 ``unknown`` / ``unmeasured``；是否超支仅 ``是`` / ``否``；超支为「是」时
   归因必须命中四类之一（重复摸底 / 上下文重建 / 回报灌水 / 无效重试）。
-- 去重：同日期 + 同主题 + 同调用数视为重复，不重复写入（退出码仍为 0）。
+- 幂等：同日期 + 同主题视为同一单；重复写入内容一致时不新增行（退出码仍为 0），
+  值有变化时就地更新该行（用于把 ``unknown`` 耗时补成实测值），不产生重复行。
 - 旧表兼容：若存量文件缺「项目标识」列，首次追加时自动补列，旧行该列留空，
   复核脚本把空值记为「未标注」。
 - 落地文件默认 ``logs/token_log.csv``（与 ``logs/task_ledger.csv`` 同级，按 .gitignore
@@ -138,22 +139,14 @@ def _read_existing(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     return fields, rows
 
 
-def _calls_key(value: str) -> str:
-    try:
-        return f'{float(value):g}'
-    except ValueError:
-        return value.strip().lower()
-
-
-def _is_duplicate(row: dict[str, str], rows: list[dict[str, str]]) -> bool:
-    target = (row[COLUMNS['date']], row[COLUMNS['topic']],
-              _calls_key(row[COLUMNS['calls']]))
-    for existing in rows:
+def _find_same_task(row: dict[str, str], rows: list[dict[str, str]]) -> int | None:
+    """同日期 + 同主题视为同一单，返回已存在行下标。"""
+    target = (row[COLUMNS['date']].strip(), row[COLUMNS['topic']].strip())
+    for index, existing in enumerate(rows):
         if (existing.get(COLUMNS['date'], '').strip(),
-                existing.get(COLUMNS['topic'], '').strip(),
-                _calls_key(existing.get(COLUMNS['calls'], ''))) == target:
-            return True
-    return False
+                existing.get(COLUMNS['topic'], '').strip()) == target:
+            return index
+    return None
 
 
 def _write(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
@@ -229,9 +222,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         row = _build_row(args)
         fields, rows = _read_existing(path)
-        if _is_duplicate(row, rows):
-            print(f'重复未写入：{row[COLUMNS["date"]]} / {row[COLUMNS["topic"]]} / '
-                  f'{row[COLUMNS["calls"]]}（存量 {len(rows)} 行）')
+        existing_index = _find_same_task(row, rows)
+        if existing_index is not None:
+            existing = rows[existing_index]
+            if all(existing.get(field, '').strip() == row.get(field, '').strip()
+                   for field in FIELD_ORDER):
+                print(f'重复未写入：{row[COLUMNS["date"]]} / {row[COLUMNS["topic"]]}'
+                      f'（存量 {len(rows)} 行）')
+                return 0
+            if not args.apply:
+                print('待更新：' + ','.join(row.get(field, '') for field in fields))
+                print('dry-run：加 --apply 落盘')
+                return 0
+            rows[existing_index] = {field: row.get(field, '') for field in fields}
+            _write(path, fields, rows)
+            print(f'已更新同单并就地覆盖，共 {len(rows)} 行 → {path}')
             return 0
         print('待追加：' + ','.join(row.get(field, '') for field in fields))
         if not args.apply:
