@@ -49,6 +49,17 @@ def test_flat_mode_reproduces_legacy_rate():
         buy_date=date(2020, 1, 1), ex_date=date(2026, 1, 1)) == (0.2, 'flat')
 
 
+def test_default_is_tiered_and_flat_requires_explicit_mode():
+    """分档是唯一默认主口径；flat（旧口径，2026-12-07 作废）必须显式启用。"""
+    assert DividendTaxPolicy().mode == 'holding_period'
+    assert DividendTaxPolicy.from_mapping(None).mode == 'holding_period'
+    assert DividendTaxPolicy.from_mapping({}).mode == 'holding_period'
+    flat = DividendTaxPolicy.from_mapping({'mode': 'flat', 'flat_rate': 0.0})
+    assert flat.mode == 'flat'
+    assert flat.rate_for(
+        buy_date=date(2024, 1, 1), ex_date=date(2024, 1, 10)) == (0.0, 'flat')
+
+
 def test_custom_tier_rates_are_configurable():
     policy = DividendTaxPolicy(stock=DividendTaxTiers(
         short_rate=0.3, mid_rate=0.15, long_rate=0.05))

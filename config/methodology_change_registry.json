@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
-  "updated_at": "2026-12-06",
+  "updated_at": "2026-12-07",
   "owner": "数据维护者",
   "cadence": "变更时登记；每周复核一次",
   "checker": {
@@ -245,8 +245,9 @@
         "tests/test_dividend_tax.py"
       ],
       "registered_at": "2026-11-30",
-      "status": "applied",
-      "impact_note": "历史结果口径变更：所有含现金分红的回测净值、年化、回撤与换手归因都会变化；引用 2026-11-30 前含分红结果时必须注明零税前提或按新分档口径重跑。"
+      "status": "superseded",
+      "superseded_by": "MC-2026-12-07-DIVIDEND-TAX-MAIN",
+      "impact_note": "历史结果口径变更：所有含现金分红的回测净值、年化、回撤与换手归因都会变化；零税旧口径已于 2026-12-07 作废，主口径由 MC-2026-12-07-DIVIDEND-TAX-MAIN 承接。"
     },
     {
       "change_id": "MC-2026-11-30-L3-ACCEPTANCE-STANDARD",
@@ -597,6 +598,37 @@
       "registered_at": "2026-12-06",
       "status": "applied",
       "impact_note": "择时线 a8b43d5da8fd：p 0.100→0.0481、unique 29→4054、dup 471→0，p 首档 0.0519 落入扩样区间后扩到全部 4054 个平移量，结论仍 ELIMINATED（DSR 0.7045<0.85）。横截面 be41b07b35a5 p=1.000 为真实计算结果（500 个唯一样本、dup=0），本次不改。其余 evidence 不改动。"
+    },
+    {
+      "change_id": "MC-2026-12-07-DIVIDEND-TAX-MAIN",
+      "category": "成本口径",
+      "title": "分红税分档口径定为唯一主口径，flat/零税旧口径作废",
+      "effective_date": "2026-12-07",
+      "effective_date_note": "2026-12-07 定版：holding_period 分档为全库唯一主口径；旧 flat/零税口径同日作废，仅保留显式参数复现历史结果。税率与政策依据沿用 2026-11-30 条目（财税〔2015〕101 号、财税〔2002〕128 号）。",
+      "affected_tables": [],
+      "affected_scope": "回测现金分红税（非数据表）：所有引用年化/回撤/换手/成本的历史结果",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/backtest/engine/dividend_tax.py",
+        "src/backtest/engine/execution_core.py",
+        "src/backtest/runner/pipeline.py"
+      ],
+      "summary": "分红税分档（个股 ≤1 月 20%、1 月~1 年 10%、>1 年 0%，FIFO；基金分配 0%）定为唯一主口径。旧 flat/零税口径自 2026-12-07 作废：原因是与财税〔2015〕101 号分档政策不符、零税系统性高估税后收益；被取代结果为 v3_monthly 9.5428%（旧 9.6138%）、v3_monthly_cost0 10.1942%（旧 10.2672%）、lowvol_q1_monthly 6.1836%（旧 6.3402%）。旧口径仅可经 dividend_tax={mode:flat,flat_rate:0.0} 或 dividend_tax_rate 显式启用，引用须标『旧口径』。",
+      "evidence_refs": [
+        "docs/evidence/engine_dividend_tax_20261130/report.md",
+        "docs/evidence/engine_dividend_tax_20261130/summary.json",
+        "docs/evidence/methodology_change/MC-2026-12-07-DIVIDEND-TAX-MAIN_影响清单.md",
+        "tests/test_dividend_tax.py",
+        "docs/数据资产主文档.md"
+      ],
+      "registered_at": "2026-12-07",
+      "status": "applied",
+      "supersedes": [
+        "MC-2026-11-30-DIVIDEND-TAX-TIER"
+      ],
+      "impact_note": "回滚方式：把 spec 的 dividend_tax 设为 {mode:flat,flat_rate:0.0}，或直接调用入口传 dividend_tax_rate=0.0；无需回退代码。仍引用旧口径年化/回撤/换手/成本的历史 run 与生成页需按分档重跑或重新生成，未重跑前不得作为当前结论；清单见 report.md §4.6。"
     }
   ]
 }

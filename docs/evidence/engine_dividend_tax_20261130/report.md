@@ -4,7 +4,15 @@
 - 改动：`dividend_tax` 由固定 0 改为按 A 股个人投资者持股期限分档；ETF/基金分配走基金免税口径，与个股分开处理
 - 影响面：**历史结果口径变更**。所有含现金分红的回测（spec / recipe）净值、年化、回撤与换手归因都会变化；零税旧结论只能由 `dividend_tax={"mode":"flat","flat_rate":0.0}` 显式复现
 - 台账：`docs/ops/todo_ledger.csv` TODO-0020
-- 口径登记：`config/methodology_change_registry.json` `MC-2026-11-30-DIVIDEND-TAX-TIER`
+- 口径登记：`config/methodology_change_registry.json` `MC-2026-11-30-DIVIDEND-TAX-TIER`（2026-12-07 起由 `MC-2026-12-07-DIVIDEND-TAX-MAIN` 承接）
+
+## 〇、主口径定版与旧口径作废（2026-12-07）
+
+- **唯一主口径**：自 2026-12-07 起，本报告的分档口径（`holding_period`）为全库唯一主口径；所有对外年化/回撤/换手/成本结论均按此口径解释。
+- **旧口径作废**：`flat`/零税口径自 2026-12-07 作废。原因：统一零税与财税〔2015〕101 号持股期限差别化征税不符，会系统性高估含分红策略的税后收益。
+- **被取代结果**：`v3_monthly_cost0` 年化 10.2672%→**10.1942%**、`lowvol_q1_monthly` 6.3402%→**6.1836%**（§4.4，重跑依据 `e8a8025`）；`v3_monthly` 9.6138%→**9.5428%**（§4.3）。
+- **旧口径仅限复现**：只能由 `dividend_tax={"mode":"flat","flat_rate":0.0}` 或 `dividend_tax_rate=0.0` 显式启用，引用时必须标注「旧口径」，不得与分档数字并列作为当前结论。
+- **口径登记**：`config/methodology_change_registry.json` `MC-2026-12-07-DIVIDEND-TAX-MAIN`（supersedes `MC-2026-11-30-DIVIDEND-TAX-TIER`）。
 
 ## 一、政策口径与默认值
 
@@ -145,6 +153,19 @@
 
 - `docs/evidence/rights_issue_20261130/spec_rights4.json`：显式 `dividend_tax={"mode":"flat","flat_rate":0.0}`，配股口径隔离，分红税仍为 0，结果不变。
 - 不含现金分红事件的纯价格/因子实验：分红税路径不触发，结果不变。
+
+### 4.6 仍引用旧口径、待重跑或待重生成的产物（2026-12-07 扫描）
+
+> 以下产物在 2026-11-30 分档默认生效前生成，数字为旧 `flat/0` 口径；**未重跑前不得作为当前结论**。影响幅度按同族实测估计，实际以重跑为准。
+
+| 产物 | 旧口径内容 | 处理方式 | 影响幅度估计 |
+|---|---|---|---|
+| `docs/回测运行清单_2026-11-14.html` | `lowvol_q1_monthly` 年化 6.05%、回撤 −60.50%、换手 4.79x；`v3_monthly` 等 11-14 run | 生成页，需用当前代码重新生成，禁止手改 | lowvol 约 −16bp / 期末 −2.5%；v3 约 −7bp / 期末 −1.1% |
+| `data/local_store/backtest_runs/20261114-*`、`20261116-*` | v3_monthly 5 个、lowvol 1 个、v3_monthly_cost0 1 个策略 run 的 `metrics.json`；其余为 app/ui 冒烟 | 只有被引用时按当前配方重跑；冒烟 run 不属结论 | 同上 |
+| `docs/组合仓位风控与归因方法_2026-11-16.md` §10 | 正式 run 年化 9.13%、零成本 run 9.74%（flat0、数据版本 2026-11-16） | 保留为历史 run 记录，已在原处加口径说明；引用需换分档重跑 | v3 家族约 −7bp / 期末 −1.1% |
+| `docs/evidence/engine_repro_20261130/hashes.json` | v3 `annual=0.096138` 为旧口径运行快照 | 仅作引擎复现哈希证据，不作策略结论引用；不重跑 | 同上 |
+
+- 另有 2026-11-30 之前跑过、未留 spec/recipe 的临时实验：只要走 `run_backtest` 默认入口，当前代码都会按分档解释；若要引用旧数必须显式 flat/0 重跑。结论页引用前先核对其生成日期。
 
 ## 五、复跑与回滚
 
