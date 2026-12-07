@@ -14,10 +14,13 @@
    ``git ls-files --others --exclude-standard -z`` 取未跟踪文件，按文件族
    （``.trae/rules`` / ``docs`` / ``tools`` ...）分组展示；
 2. 显式提交：只提交 ``--paths`` 命中的路径，未命中的只列出、绝不自动带上；
-3. 隔离索引：``GIT_INDEX_FILE`` 临时索引五步——``before = rev-parse HEAD`` →
-   ``read-tree before`` 种子化 → ``update-index -z --add --remove --stdin`` →
-   ``git diff --cached`` 与预期清单逐条比对 → 提交前复核 HEAD 未变；提交后
-   **另起进程**（不带 ``GIT_INDEX_FILE``）执行 ``git read-tree HEAD`` 回填共享索引；
+   且**只提交共享暂存区里已 ``git add`` 的内容**，不再自动整文件 ``update-index`` 暂存，
+   多会话并行编辑同一文件时，别单在途 hunk 不会因整文件 add 被一起带走；
+3. 暂存护栏：声明路径必须全部已暂存（缺一即中止）；暂存区出现声明清单外的
+   已暂存文件即中止；声明路径在暂存后又被改动则默认中止（``--allow-unstaged``
+   放行后只提交已暂存部分）。隔离索引：复制共享索引到 ``GIT_INDEX_FILE`` 临时
+   索引 → ``git diff --cached`` 与声明清单逐条比对 → 提交前复核 HEAD 未变 →
+   提交后**另起进程**（不带 ``GIT_INDEX_FILE``）执行 ``git read-tree HEAD`` 回填共享索引；
 4. 备份同步：经 :func:`tools.backup_root.resolve_backup_root` 解析备份仓并持有
    ``_locks/backup.lock``（撞锁退出码 3），逐文件判定后再写（见
    :func:`decide_sync`）：目标缺失 → 拷贝；两侧一致 → 跳过；源较新 → 拷贝；
@@ -38,11 +41,13 @@
 幂等：重复执行同一条命令时，若 ``--paths`` 已无改动且 HEAD 的提交信息与
 ``--message`` 一致，直接打印「无改动」并返回 0，不产生空提交、不重复推送。
 
-安全边界：不改任何业务逻辑与数据。共享暂存区若已有本次范围外的已暂存条目，
-``--apply`` 直接停止——回填 ``read-tree HEAD`` 会清掉它们的暂存状态。
+安全边界：不改任何业务逻辑与数据。提交内容取自共享暂存区，须先 ``git add``；
+同一文件有他单在途改动时用 ``git add -p`` 只暂存本单 hunk。共享暂存区若已有
+本次范围外的已暂存条目、或声明路径仍有未暂存改动，``--apply`` 直接停止。
 
 用法::
 
+    git add -p tools/finalize_commit.py                       # 先只暂存本单 hunk
     python tools/finalize_commit.py --paths tools/finalize_commit.py \
         --message "chore(tools): 收尾脚本"                    # dry-run
     python tools/finalize_commit.py --paths tools/finalize_commit.py \
@@ -302,34 +307,91 @@ def _ensure_no_foreign_staged(expected: set[str]) -> None:
         )
 
 
-def commit_paths(expected: list[str], message: str) -> str:
-    """用临时索引提交 ``expected`` 这批路径，返回新提交哈希；全程五步校验。"""
-    before = _git(['rev-parse', 'HEAD']).stdout.strip()
+def _index_path(root: Path = ROOT) -> Path:
+    """共享暂存区索引文件的绝对路径（``git rev-parse --git-path index``）。"""
+    raw = _git(['rev-parse', '--git-path', 'index'], cwd=root).stdout.strip()
+    path = Path(raw)
+    return path if path.is_absolute() else (root / path)
+
+
+def _staged_paths(root: Path = ROOT) -> list[str]:
+    """共享暂存区相对 HEAD 的已暂存路径（排序）。"""
+    return sorted(
+        _nul_items(_git(['diff', '--cached', '--name-only', '-z'], cwd=root).stdout)
+    )
+
+
+def _unstaged_paths(paths: list[str], root: Path = ROOT) -> list[str]:
+    """这些路径在暂存之后又被工作区改动的清单（索引 vs 工作区）。"""
+    if not paths:
+        return []
+    return sorted(
+        _nul_items(
+            _git(['diff', '--name-only', '-z', '--', *paths], cwd=root).stdout
+        )
+    )
+
+
+def commit_paths(
+    expected: list[str],
+    message: str,
+    *,
+    root: Path = ROOT,
+    allow_unstaged: bool = False,
+) -> str:
+    """只提交共享暂存区中属于 ``expected`` 的已暂存 hunk，返回新提交哈希。
+
+    整文件 ``update-index --add`` 在多会话并行编辑同一文件时会把别单在途 hunk
+    一起带走（2026-12-07 ``37a07bc`` 事故）。改为以共享暂存区副本作临时索引：
+    声明路径须全部已暂存、暂存区不得有声明外的文件、声明路径如有暂存后再改动
+    默认中止（``allow_unstaged`` 放行后只提交已暂存部分）。
+    """
+    before = _git(['rev-parse', 'HEAD'], cwd=root).stdout.strip()
+    staged = _staged_paths(root)
+    extra = sorted(set(staged) - set(expected))
+    if extra:
+        raise FinalizeError(
+            f'暂存区有 {len(extra)} 项声明清单外的已暂存文件，未提交：'
+            f'{_format_paths(extra)}。'
+            '提示：先 git reset -- <path> 取消暂存，或把它们写进 --paths 后重跑。'
+        )
+    missing = sorted(set(expected) - set(staged))
+    if missing:
+        raise FinalizeError(
+            f'声明清单有 {len(missing)} 项尚未暂存，未提交：{_format_paths(missing)}。'
+            '提示：先 git add（多会话同文件时用 git add -p）暂存本单 hunk 再重跑；'
+            '本工具不再自动整文件暂存。'
+        )
+    if not allow_unstaged:
+        dirty = _unstaged_paths(expected, root)
+        if dirty:
+            raise FinalizeError(
+                f'声明清单有 {len(dirty)} 项在暂存之后又被改动，未提交：'
+                f'{_format_paths(dirty)}。'
+                '提示：同文件可能带了他单在途 hunk；确认只提交本单 hunk 后加 '
+                '--allow-unstaged，或先与对方协调 / stash 后再收尾。'
+            )
+    index = _index_path(root)
+    if not index.is_file():
+        raise FinalizeError(f'共享暂存区索引不存在，无法取已暂存内容：{index}')
     with tempfile.TemporaryDirectory(prefix='finalize-index-') as tmp:
         env = dict(os.environ)
-        env['GIT_INDEX_FILE'] = str(Path(tmp) / 'index')
-        _git(['read-tree', before], env=env)
-        _git(
-            ['update-index', '-z', '--add', '--remove', '--stdin'],
-            env=env,
-            stdin_text='\0'.join(expected) + '\0',
-        )
-        staged = sorted(
-            _nul_items(
-                _git(['diff', '--cached', '--name-only', '-z', before], env=env).stdout
-            )
-        )
-        if staged != expected:
-            extra = sorted(set(staged) - set(expected))
-            missing = sorted(set(expected) - set(staged))
+        temp_index = Path(tmp) / 'index'
+        shutil.copy2(index, temp_index)
+        env['GIT_INDEX_FILE'] = str(temp_index)
+        staged_in_tmp = sorted(_nul_items(
+            _git(['diff', '--cached', '--name-only', '-z', before], cwd=root, env=env).stdout
+        ))
+        if staged_in_tmp != sorted(expected):
+            extra = sorted(set(staged_in_tmp) - set(expected))
+            missing = sorted(set(expected) - set(staged_in_tmp))
             raise FinalizeError(
-                '清单与预期不符，未提交：'
+                '隔离索引与声明清单不符，未提交：'
                 f'多出 {len(extra)} 项（{_format_paths(extra)}）；'
                 f'少掉 {len(missing)} 项（{_format_paths(missing)}）。'
-                '提示：多出通常是 --paths 前缀把同目录无关文件带进来了，'
-                '少掉通常是路径拼错或被 .gitignore 忽略；调整 --paths 后先 dry-run 复核再 --apply。'
+                '提示：暂存可能被并发进程改动，重跑本命令并复核 git status 后再试。'
             )
-        if _git(['rev-parse', 'HEAD']).stdout.strip() != before:
+        if _git(['rev-parse', 'HEAD'], cwd=root).stdout.strip() != before:
             raise FinalizeError(
                 'HEAD 在提交前发生变动（可能有并发提交），本次未提交。'
                 '提示：重跑本命令即可（脚本每次都重新取 HEAD）；'
@@ -337,16 +399,16 @@ def commit_paths(expected: list[str], message: str) -> str:
             )
         message_path = Path(tmp) / 'COMMIT_MSG'
         _write_message(message_path, message)
-        _git(['commit', '-F', str(message_path), '--cleanup=verbatim'], env=env)
-    new_head = _git(['rev-parse', 'HEAD']).stdout.strip()
+        _git(['commit', '-F', str(message_path), '--cleanup=verbatim'], cwd=root, env=env)
+    new_head = _git(['rev-parse', 'HEAD'], cwd=root).stdout.strip()
     if new_head == before:
         raise FinalizeError(
             'git commit 未产生新提交（HEAD 未变化）。'
-            '提示：检查 pre-commit hook 是否拦截、工作区是否已无改动；'
+            '提示：检查 pre-commit hook 是否拦截、暂存区是否为空；'
             'git status --short 复核后重跑。'
         )
     # 新进程、不带 GIT_INDEX_FILE：回填共享索引到新 HEAD
-    _git(['read-tree', 'HEAD'])
+    _git(['read-tree', 'HEAD'], cwd=root)
     return new_head
 
 
@@ -843,7 +905,9 @@ def finalize_apply(
     quiet = bool(getattr(args, 'oneline', False))
     push = not bool(getattr(args, 'no_push', False))
     emit = (lambda *a, **k: None) if quiet else print
-    head = commit_paths(expected, message)
+    head = commit_paths(
+        expected, message, allow_unstaged=bool(getattr(args, 'allow_unstaged', False))
+    )
     actual = verify_commit(head, expected)
     short = _git(['rev-parse', '--short', 'HEAD']).stdout.strip()
     emit(f'提交 {short}｜{len(actual)} 个文件')
@@ -907,6 +971,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='成功后只打印一行摘要（提交号 / 备份提交号 / 对账结果）')
     parser.add_argument('--no-push', action='store_true',
                         help='只提交并同步备份仓，不推送（推送被拦截时留痕用，绝不 force push）')
+    parser.add_argument('--allow-unstaged', action='store_true',
+                        help='声明路径暂存后仍有改动时放行，只提交已暂存 hunk')
+
     parser.add_argument('--task-id', default='',
                         help='任务标识（会话 id / 任务名）；缺省取 QUANT_TASK_ID，再按当前会话继承派单行')
     parser.add_argument('--title', default='',

@@ -152,3 +152,81 @@ def test_main_exposes_oneline_and_no_push_flags() -> None:
     ).stdout
     assert '--oneline' in text
     assert '--no-push' in text
+    assert '--allow-unstaged' in text
+
+
+def _init_repo(tmp_path: Path) -> Path:
+    """建一个带初始提交的临时仓库，用于验证暂存护栏。"""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    for args in (['init', '-q'], ['config', 'user.email', 't@example.com'],
+                 ['config', 'user.name', 't'], ['config', 'commit.gpgsign', 'false']):
+        _run(args, repo)
+    (repo / 'base.txt').write_text('base\n', encoding='utf-8')
+    _run(['add', '-A'], repo)
+    _run(['commit', '-q', '-m', 'base'], repo)
+    return repo
+
+
+def test_commit_paths_rejects_undeclared_staged_file(tmp_path: Path) -> None:
+    """暂存区混入未声明文件时应拒绝提交，HEAD 不变。"""
+    repo = _init_repo(tmp_path)
+    (repo / 'a.txt').write_text('a\n', encoding='utf-8')
+    (repo / 'b.txt').write_text('b\n', encoding='utf-8')
+    _run(['add', 'a.txt', 'b.txt'], repo)
+    before = _run(['rev-parse', 'HEAD'], repo)
+
+    with pytest.raises(fc.FinalizeError) as exc:
+        fc.commit_paths(['a.txt'], 'chore(x): 只提 a', root=repo)
+
+    assert 'b.txt' in str(exc.value)
+    assert '声明清单外' in str(exc.value)
+    assert _run(['rev-parse', 'HEAD'], repo) == before
+
+
+def test_commit_paths_requires_declared_paths_staged(tmp_path: Path) -> None:
+    """声明路径没 git add 时中止，不再自动整文件暂存。"""
+    repo = _init_repo(tmp_path)
+    (repo / 'a.txt').write_text('a\n', encoding='utf-8')
+
+    with pytest.raises(fc.FinalizeError) as exc:
+        fc.commit_paths(['a.txt'], 'chore(x): 未暂存', root=repo)
+
+    assert '尚未暂存' in str(exc.value)
+    assert _run(['diff', '--cached', '--name-only'], repo) == ''
+
+
+def test_commit_paths_rejects_unstaged_after_stage(tmp_path: Path) -> None:
+    """暂存后又被改动（可能含他单在途 hunk）默认中止；放行时只提交暂存内容。"""
+    repo = _init_repo(tmp_path)
+    (repo / 'a.txt').write_text('staged\n', encoding='utf-8')
+    _run(['add', 'a.txt'], repo)
+    (repo / 'a.txt').write_text('worktree-later\n', encoding='utf-8')
+
+    with pytest.raises(fc.FinalizeError) as exc:
+        fc.commit_paths(['a.txt'], 'chore(x): 拒绝', root=repo)
+    assert '又被改动' in str(exc.value)
+
+    head = fc.commit_paths(['a.txt'], 'chore(x): 仅暂存', root=repo, allow_unstaged=True)
+    assert _run(['show', f'{head}:a.txt'], repo) == 'staged'
+    assert (repo / 'a.txt').read_text(encoding='utf-8') == 'worktree-later\n'
+
+
+def test_commit_paths_commits_only_staged_hunks(tmp_path: Path) -> None:
+    """同一文件只暂存一个 hunk 时，提交只带该 hunk，另一处留在工作区。"""
+    repo = _init_repo(tmp_path)
+    target = repo / 'f.txt'
+    target.write_text('L1\nL2\nL3\n', encoding='utf-8')
+    _run(['add', 'f.txt'], repo)
+    _run(['commit', '-q', '-m', 'f'], repo)
+    staged = tmp_path / 'staged.txt'
+    staged.write_text('L1\nL2x\nL3\n', encoding='utf-8')
+    blob = _run(['hash-object', '-w', str(staged)], repo)
+    _run(['update-index', '--cacheinfo', f'100644,{blob},f.txt'], repo)
+    target.write_text('L1\nL2x\nL3x\n', encoding='utf-8')
+
+    head = fc.commit_paths(['f.txt'], 'chore(x): 仅暂存 L2', root=repo, allow_unstaged=True)
+
+    assert _run(['show', f'{head}:f.txt'], repo) == 'L1\nL2x\nL3'
+    assert target.read_text(encoding='utf-8') == 'L1\nL2x\nL3x\n'
+    assert _run(['diff', '--name-only'], repo) == 'f.txt'
