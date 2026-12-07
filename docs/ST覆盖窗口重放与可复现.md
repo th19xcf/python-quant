@@ -76,3 +76,23 @@ null 起点在读侧按 `date.min` 处理（等于「上市至今全算已知非
   重跑 `build_store` 即生效；**不要只手改 `st_coverage.parquet`**。
 - `coverage_end` 由 `as_of` 决定，跨日重建会变；对拍时必须固定 `as_of`。
 - 覆盖层只解决「窗口起点」，不解决 ST 段本身；段仍以 `st_intervals.parquet` 为唯一来源。
+
+## 七、2026-12-07 更正：920305.BJ 裁定起点落在交易期之外
+
+- **问题**：`reviewed_coverage` 里 920305.BJ 的 2026-11-10 裁定把 `coverage_start` 定在
+  `2026-11-09`，而该标的末根行情是 `2026-07-29`（退市整理期末），整段交易史因此被判成无覆盖。
+  该起点来自 `snapshot_anchor_shift`：把退市后才出现的快照锚点（*ST 2026-11-03..2026-11-09）
+  当成了「最早裁定 ST 段起点」，当时 `tushare namechange`（2026-11-21 入库）还看不到真正的
+  *ST 2025-05-06..2026-07-08。属裁定误植，不是缺外部数据。
+- **更正**：起点改 `2021-08-26`（name_history 云创数据首日 + 行情首行佐证），终点取末根行情
+  `2026-07-29`；同时在 `reviewed_conflicts` 补 *st `2025-05-06..2026-07-08`（tushare_namechange）。
+  重建后 `st_intervals` 2,480→2,481 行（仅 +1 段）、`st_coverage` 仅该 1 行变化：
+  `2026-11-09..2026-12-07` → `2021-08-26..2026-07-29`。`status_at` 抽查：
+  2021-08-25 unknown、2021-08-26 non_st、2025-06-02~2026-07-08 st、2026-07-09~07-29 non_st、
+  2026-07-30 起 unknown（退市后）。快照锚点段 2026-11-03..11-09 仍在区间表但已落在覆盖窗口外，判定恒为 unknown。
+- **防复发**：`apply_reviewed_coverage` 现会拒绝「`coverage_start` 晚于该标的本地行情末根日期」
+  的裁定行，回落到常规构建口径，并在 `coverage.json` 的 `coverage_replay_rejected` 逐行留痕
+  （测试 `tests/test_st_coverage_replay.py::test_replay_rejects_window_after_last_quote`）。
+- **受影响面**：64 行裁定中，本地有行情可校验的仅 920305.BJ 一只命中；另 9 行裁定标的本地无行情
+  （历史 B 股/退市码），无法用行情自证，维持原值。其它标的的覆盖判定无连带变化。
+- 备份：`data/local_store/_backup/st_cov_ruling_20261207/`（含两张裁定输入与 ST 正式表、manifest）。

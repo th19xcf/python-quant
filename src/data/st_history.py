@@ -109,6 +109,8 @@ COVERAGE_REPLAY_NOTE = (
     '证据下延之后；只命中表内列出的标的，不改深市/沪市默认口径。删掉该文件后重跑 '
     'build_store 会退回常规构建口径（深市=上市日/行情首行，沪市/北交所='
     'max(上市日, 2005-01-01) 再按最早 ST 段下延），故不要单独删除它。'
+    '起点晚于该标的本地行情末根日期的裁定行会被拒绝（窗口落在交易期之外），'
+    '回落到常规构建口径并在 coverage.json 的 coverage_replay_rejected 留痕。'
 )
 
 #: 写进 ``coverage.json`` 的窗口口径说明；放进 summary 是为了重建时说明不丢。
@@ -1122,7 +1124,7 @@ def _no_replay_stats(frame: pl.DataFrame) -> dict[str, Any]:
     """未应用覆盖层时的「零变化」统计：键集与 ``assert_replay_preserves_nulls`` 一致。"""
     nulls = _null_counts(frame)
     return {
-        'applied': 0, 'appended': 0,
+        'applied': 0, 'appended': 0, 'rejected_after_last_quote': [],
         'null_counts_before': nulls,
         'null_counts_after': dict(nulls),
         'null_counts_appended': dict.fromkeys(_NULL_ASSERTED_COVERAGE_COLUMNS, 0),
@@ -1196,6 +1198,21 @@ def assert_replay_preserves_nulls(before: pl.DataFrame, after: pl.DataFrame,
     }
 
 
+def _last_quote_dates(store_root: Path | str,
+                      codes: Iterable[str]) -> dict[str, date]:
+    """每标的本地行情末根日期；无行情或无末根日期的不登记（无法校验）。"""
+    from src.data.local_store.store import LocalQuoteStore  # noqa: PLC0415
+
+    store = LocalQuoteStore(Path(store_root))
+    out: dict[str, date] = {}
+    for code in codes:
+        cov = store.coverage('stock', code)
+        if cov is None or cov.end <= date.min:
+            continue
+        out[code] = cov.end
+    return out
+
+
 def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
                             store_root: Path | str, today: date,
                             run_at: datetime) -> tuple[pl.DataFrame, dict[str, Any]]:
@@ -1205,6 +1222,8 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
     对沪市/北交所按 2005 年可信起点起算，人工裁定过的窗口（下界取最早裁定 ST 段
     起点）必须能从固定输入重放，否则下一次 ``build_store`` 会把结论悄悄退回。
     只命中表内列出的标的，未列出的标的**一个字段都不动**。
+    起点晚于该标的本地行情末根日期的裁定行视为窗口落在交易期之外（见
+    ``_last_quote_dates``），不生效、回落常规口径，并在返回统计里逐行留痕。
     """
     path = reviewed_coverage_path(store_root)
     if not path.is_file():
@@ -1221,6 +1240,27 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
            & (pl.col('coverage_end') < pl.col('coverage_start'))))
     if bad.height:
         raise ValueError(f'{path} 有 {bad.height} 行窗口非法: {bad.head(5).to_dicts()}')
+    # 起点晚于本地行情末根日期 = 窗口落在该标的交易期之外，典型是把退市后才
+    # 出现的快照锚点当成「最早裁定 ST 段起点」，整段历史会被判成无覆盖。
+    # 这类裁定不再生效，回落到常规构建口径，并逐行留痕供复核。
+    last_quotes = _last_quote_dates(store_root, patch['ts_code'].to_list())
+    rejected: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
+    for row in patch.to_dicts():
+        last = last_quotes.get(row['ts_code'])
+        if last is not None and row['coverage_start'] > last:
+            rejected.append({
+                'ts_code': row['ts_code'],
+                'coverage_start': row['coverage_start'].isoformat(),
+                'coverage_end': (row['coverage_end'].isoformat()
+                                 if row['coverage_end'] is not None else None),
+                'source': row['source'],
+                'last_quote': last.isoformat(),
+            })
+            continue
+        kept.append(row)
+    if rejected:
+        patch = pl.DataFrame(kept, schema=patch.schema) if kept else patch.head(0)
     known = set(coverage_frame['ts_code'].to_list())
     appended_codes = sorted(set(patch['ts_code'].to_list()) - known)
     merged = coverage_frame.join(patch, on='ts_code', how='left', suffix='_rev')
@@ -1242,7 +1282,8 @@ def apply_reviewed_coverage(coverage_frame: pl.DataFrame,
         .unique(subset=['ts_code'], keep='last').sort('ts_code')
     stats = assert_replay_preserves_nulls(
         coverage_frame, merged, set(patch['ts_code'].to_list()), appended)
-    return merged, {'applied': patch.height, 'appended': len(appended_codes), **stats}
+    return merged, {'applied': patch.height, 'appended': len(appended_codes),
+                    'rejected_after_last_quote': rejected, **stats}
 
 
 def _write_coverage_store(coverage_frame: pl.DataFrame, summary: dict[str, Any],
@@ -1529,6 +1570,7 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
         'coverage_extension_skipped': ext_stats['skipped'][:200],
         'coverage_replay_applied': replay_stats['applied'],
         'coverage_replay_appended': replay_stats['appended'],
+        'coverage_replay_rejected': replay_stats['rejected_after_last_quote'],
         'coverage_replay_enabled': bool(apply_coverage_replay),
         'coverage_replay_note': COVERAGE_REPLAY_NOTE,
         'deterministic_run_at': run_at.isoformat(timespec='seconds'),

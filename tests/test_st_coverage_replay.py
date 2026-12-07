@@ -90,6 +90,29 @@ def test_replay_appends_code_missing_from_build(tmp_path):
     assert summary['coverage_replay_appended'] == 1
 
 
+def test_replay_rejects_window_after_last_quote(tmp_path, monkeypatch):
+    """起点晚于该标的本地行情末根日期 → 裁定不生效，回落常规口径并留痕。"""
+    extra = [{'ts_code': '900999.SH', 'coverage_start': date(2026, 11, 9),
+              'coverage_end': None, 'source': st_history.COV_SOURCE_SEGMENT_QUOTE,
+              'evidence': '退市后的快照锚点', 'decided_at': date(2026, 11, 10)}]
+    _seed(tmp_path, overlay=_overlay(rows=extra))
+    monkeypatch.setattr(
+        st_history, '_last_quote_dates',
+        lambda root, codes: {'900999.SH': date(2026, 7, 29)})
+    out = tmp_path / 'rebuild'
+    summary = st_history.build_store(
+        tmp_path, apply_snapshot=False, output_dir=out, as_of=date(2026, 11, 10))
+    cov = pl.read_parquet(st_history.coverage_path(out))
+
+    # 被拒的裁定不再追加该标的，也不影响表内其它裁定行
+    assert cov.filter(pl.col('ts_code') == '900999.SH').height == 0
+    assert summary['coverage_replay_applied'] == 1
+    assert summary['coverage_replay_rejected'][0]['ts_code'] == '900999.SH'
+    payload = json.loads(
+        st_history.coverage_json_path(out).read_text(encoding='utf-8'))
+    assert payload['coverage_replay_rejected'][0]['last_quote'] == '2026-07-29'
+
+
 def test_same_inputs_produce_identical_bytes(tmp_path):
     _seed(tmp_path, overlay=_overlay())
     build = lambda out: st_history.build_store(  # noqa: E731
