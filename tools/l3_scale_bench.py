@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import threading
 import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -105,7 +108,9 @@ def _coverage(root: Path, start: str, end: str) -> list[str]:
     for path in sorted(root.rglob("*.parquet")):
         try:
             frame = pl.read_parquet(path, columns=["date"])
-        except Exception:  # noqa: BLE001, S112 - 读不了的分片跳过，取数阶段会报错
+        # 只跳过「分片读不出」：损坏 parquet 抛 PolarsError，缺文件/权限抛 OSError；
+        # 取数阶段的真实缺数由 _verified 统一核验，这里不吞逻辑错误。
+        except (OSError, pl.exceptions.PolarsError):
             continue
         if frame.height == 0:
             continue
@@ -127,7 +132,11 @@ def _verified(codes: list[str], start: str, end: str) -> dict[str, bool]:
             frames = fetcher.get_stock_batch(
                 chunk, start, end, frequency="1d", adjustment_type="qfq",
                 as_of=date.fromisoformat(end))
-        except Exception:  # noqa: BLE001 - 单批失败按整批未通过处理
+        # 取数是批量边界：单批可能因限流、网络或数据源临时故障抛任意异常，
+        # 必须吞掉该批并判整批未通过，不能让单批失败中断整轮选样。
+        except Exception as exc:  # noqa: BLE001 - 批量边界兜底，显式记录后受控继续
+            logger.warning("取数批次失败，按整批未通过处理（%d 只）：%s",
+                           len(chunk), exc)
             for code in chunk:
                 verified[code] = False
             continue
@@ -265,8 +274,7 @@ def run_scale(symbols: list[str], *, start: str, data_end: str,
             setattr(module, attr, func)
         pipeline.run_case = original_run_case
 
-    if snapshot is not None:
-        stats_snapshot = Path(stats_snapshot)
+    if snapshot is not None and stats_snapshot is not None:
         stats_snapshot.parent.mkdir(parents=True, exist_ok=True)
         import gzip
 

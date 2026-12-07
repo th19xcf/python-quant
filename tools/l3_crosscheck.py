@@ -225,7 +225,7 @@ def fixture_windows() -> dict[str, Any]:
 
     days = _weekdays(date(2024, 1, 2), 240)
     frozen, frames = _frozen_and_frames({'510050.SH': days})
-    kwargs = {
+    kwargs: dict[str, Any] = {
         'h': 6,
         'line': 'ts_long_flat',
         'segment_rule': 'alternative_three',
@@ -534,7 +534,7 @@ def fixture_cost() -> dict[str, Any]:
     frame = _synthetic_frame(days)
     code = '510050.SH'
     frozen = _frozen_from_frames({code: frame})
-    kwargs = {
+    kwargs: dict[str, Any] = {
         'h': 5, 'line': 'ts_long_flat', 'segment_rule': 'alternative_three',
         'segment_boundaries': [days[50].isoformat(), days[100].isoformat()],
     }
@@ -636,7 +636,7 @@ def _full_chain_case() -> tuple[dict[str, Any], list[Any], pl.DataFrame,
 def _b_decision(b_stats: Mapping[str, Any], b_diag: Mapping[str, Any],
                 windows: Mapping[str, Any]) -> tuple[str, list[str], list[str]]:
     diag_values = b_diag['diag_values']
-    data_reasons = []
+    data_reasons: list[str] = []
     if not windows.get('data_sufficient', True):
         data_reasons.extend(windows.get('data_insufficient_reasons') or [])
     for name, row in diag_values.items():
@@ -674,7 +674,7 @@ def _p_availability(result: Mapping[str, Any]) -> dict[str, Any]:
                 and 'p_empirical' not in (result.get('missing') or {}))
     return {'p_produced': produced, 'B': b,
             'sample_limited': b < 500,
-            'p_empirical': float(value) if produced else None}
+            'p_empirical': float(value) if produced and value is not None else None}
 
 
 def _veto_code(codes: Sequence[str]) -> str:

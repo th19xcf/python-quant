@@ -176,6 +176,7 @@ from src.data.local_store.store import (  # noqa: E402
     verify_quote_factor_consistency,
 )
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
+from src.utils.dates import as_date  # noqa: E402
 from src.utils.env_settings import (  # noqa: E402
     daily_lock_max_hours,
     manifest_hash_cache_override,
@@ -900,7 +901,7 @@ def _plan_gaps(coverage: dict[tuple[str, str], dict[str, Any]], latest: date,
         local_end = row.get('end')
         if local_end is not None and local_end >= latest:
             continue
-        item = {
+        item: dict[str, Any] = {
             'data_type': kind,
             'ts_code': code,
             'local_end': None if local_end is None else str(local_end),
@@ -1668,7 +1669,7 @@ def _panel_end(root: Path, sub: str, prefix: str) -> date | None:
     files = sorted((root / sub).glob(f'{prefix}[0-9][0-9][0-9][0-9][0-9][0-9].parquet'))
     if not files:
         return None
-    return pl.read_parquet(files[-1], columns=['trade_date'])['trade_date'].max()
+    return as_date(pl.read_parquet(files[-1], columns=['trade_date'])['trade_date'].max())
 
 
 def _panel_sessions(root: Path, latest: date, count: int) -> list[date]:
@@ -2229,9 +2230,9 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         rel for rel in changed
         if rel not in expected and not rel.startswith(SIDE_PREFIXES))
     added = deleted = 0
-    for key in set(before) | set(after):
-        old = int((before.get(key) or {}).get('rows') or 0)
-        new = int((after.get(key) or {}).get('rows') or 0)
+    for pair in set(before) | set(after):
+        old = int((before.get(pair) or {}).get('rows') or 0)
+        new = int((after.get(pair) or {}).get('rows') or 0)
         added += max(0, new - old)
         deleted += max(0, old - new)
     problems = mismatches + [f'预期外改动 {rel}' for rel in unexpected] + _summary_problems(root)
@@ -2575,8 +2576,9 @@ def _factor_copy_detail(plan: _Plan,
     """刷新后复验行情内嵌因子副本 vs 因子快照；返回各类型明细（含不一致代码）。"""
     quote_store = plan.store or LocalQuoteStore(plan.root, enabled=True)
     factor_store = plan.factor_store or LocalFactorStore(plan.root, enabled=True)
+    verify_kwargs: dict[str, Any] = {'kinds': kinds} if kinds else {}
     result = verify_quote_factor_consistency(
-        quote_store, factor_store, **({'kinds': kinds} if kinds else {}))
+        quote_store, factor_store, **verify_kwargs)
     if 'error' in result:
         raise RuntimeError(str(result['error']))
     return result
@@ -3568,7 +3570,8 @@ def _step_implied_suspension(plan: _Plan) -> tuple[bool, str]:
     frame = pl.read_parquet(
         plan.root / 'meta' / 'suspension' / 'implied_suspension.parquet',
         columns=['trade_date'])
-    return True, f'末日 {frame["trade_date"].max()} | {frame.height:,} 行 | rc=0'
+    last_day = as_date(frame['trade_date'].max())
+    return True, f'末日 {last_day} | {frame.height:,} 行 | rc=0'
 
 
 def _weekly_gate(plan: _Plan, key: str) -> tuple[bool, str]:
@@ -3720,11 +3723,13 @@ def _cn_bond_since(root: Path) -> str:
     import polars as pl  # noqa: PLC0415
 
     staging = root / '_staging' / 'multi_asset_tier2_20261110' / 'cbond'
-    ends = []
+    ends: list[date] = []
     for pattern in ('index_*.parquet', 'yield_curve_*.parquet'):
         for path in staging.glob(pattern):
             try:
-                ends.append(pl.read_parquet(path, columns=['date'])['date'].max())
+                value = as_date(pl.read_parquet(path, columns=['date'])['date'].max())
+                if value is not None:
+                    ends.append(value)
             except Exception as exc:  # noqa: BLE001 - 跳过损坏/旧 schema 文件
                 logger.debug('[daily] 跳无法读取的中债 staging 文件 {}：{}', path, exc)
                 continue
@@ -4071,10 +4076,10 @@ def _print_dry_plan(plan: _Plan, args: argparse.Namespace) -> None:
     for index, (key, name, critical) in enumerate(STEP_PLAN, 1):
         mark = '（致命）' if critical else ''
         print(f'  {index:>2}. {name}{mark}{_skip_note(key, plan, args)}')
-    index = {key: no for no, (key, _, _) in enumerate(STEP_PLAN, 1)}
-    print(f'  顺序约束：备份（第 {index["backup"]} 步）在所有写 data/ 的步骤之后，'
-          f'门禁（第 {index["gate"]} 步）在备份之后，数据集体检（第 '
-          f'{index["dataset_health"]} 步）是只读收尾闸门：异常只改退出码、'
+    step_index = {key: no for no, (key, _, _) in enumerate(STEP_PLAN, 1)}
+    print(f'  顺序约束：备份（第 {step_index["backup"]} 步）在所有写 data/ 的步骤之后，'
+          f'门禁（第 {step_index["gate"]} 步）在备份之后，数据集体检（第 '
+          f'{step_index["dataset_health"]} 步）是只读收尾闸门：异常只改退出码、'
           '不回滚已完成的入库步骤；任一步失败只记录并继续，致命步失败返回 1。')
 
 

@@ -30,7 +30,7 @@ import statistics
 import sys
 from datetime import date
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, cast
 
 import polars as pl
 
@@ -57,7 +57,7 @@ from tools import l3_frozen_sample as freeze  # noqa: E402
 from tools import l3_windows as windows_mod  # noqa: E402
 
 STORE = ROOT / 'data' / 'local_store' / 'quotes' / 'fund'
-SCENARIO = {
+SCENARIO: dict[str, Any] = {
     'code': '510050.SH',
     'start': '2020-01-02',
     'end': '2024-12-31',
@@ -156,7 +156,7 @@ def engine_signals(windows: Mapping[str, Any],
         target = targets[window['window_id']]
         if math.isclose(target, previous, abs_tol=1e-12):
             continue
-        signals[as_date(window['signal_date'])] = {
+        signals[cast(date, as_date(window['signal_date']))] = {
             'action': 'buy' if target > previous else 'sell',
             'target_weight': target,
         }
@@ -204,7 +204,7 @@ def interval_returns_from_trades(
     """从既有引擎的逐笔成交独立重算「开→开」逐窗净收益（不复用 L3 聚合）。"""
     by_day: dict[date, list[Mapping[str, Any]]] = {}
     for trade in trades:
-        by_day.setdefault(as_date(trade['date']), []).append(trade)
+        by_day.setdefault(cast(date, as_date(trade['date'])), []).append(trade)
     index_of = {day: index for index, day in enumerate(calendar)}
     holdings: dict[date, int] = {}
     cost_by_day: dict[date, float] = {}
@@ -220,7 +220,7 @@ def interval_returns_from_trades(
     for window in windows['windows']:
         if window['void']:
             continue
-        day = as_date(window['start'])
+        day = cast(date, as_date(window['start']))
         nxt = index_of[day] + 1
         if nxt < len(calendar):
             later = calendar[nxt]
@@ -261,7 +261,7 @@ def close_marked_equity_curve(
     """
     by_day: dict[date, list[Mapping[str, Any]]] = {}
     for trade in trades:
-        by_day.setdefault(as_date(trade['date']), []).append(trade)
+        by_day.setdefault(cast(date, as_date(trade['date'])), []).append(trade)
     cash = float(initial_capital)
     shares = 0
     last_close: float | None = None
@@ -334,17 +334,18 @@ def compare(result_l3: Mapping[str, Any], result_engine: Mapping[str, Any],
         ][:5],
     }
 
-    calendar = sorted(as_date(value) for value in frame['date'].to_list())
-    opens = {as_date(row['date']): float(row['open'])
+    calendar = sorted(cast(date, as_date(value))
+                      for value in frame['date'].to_list())
+    opens = {cast(date, as_date(row['date'])): float(row['open'])
              for row in frame.iter_rows(named=True)}
-    closes = {as_date(row['date']): float(row['close'])
+    closes = {cast(date, as_date(row['date'])): float(row['close'])
               for row in frame.iter_rows(named=True)}
     independent = interval_returns_from_trades(
         engine_trades, calendar, opens, closes, windows,
         SCENARIO['initial_capital'])
     l3_returns = result_l3['window_returns']
     returns_equal_len = len(independent) == len(l3_returns)
-    return_diff = {
+    return_diff: dict[str, Any] = {
         'ok': returns_equal_len,
         'windows': len(l3_returns),
         'independent_windows': len(independent),

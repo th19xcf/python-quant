@@ -1,53 +1,6 @@
 {
   "measured_at": "2026-12-07",
   "reason": "遗留冻结、新增禁止：存量盲捕获不修改代码，逐行 `# noqa: BLE001` 冻结；新增裸 except 或 except Exception 由 CI 直接拒绝",
-  "increments_2026-12-07": {
-    "note": "2026-12-07 实测较 2026-12-06 基线 +5（327→332）。五处均为边界兜底（非 except: pass），且所在文件属在途单（src/data、tools/l3_*）或含未提交改动，本单为门禁-only，不并发改这些文件的实现逻辑，故回写基线并逐条登记缘由；计数回写后必须与实测一致。",
-    "temporary": true,
-    "deadline": "2026-12-21",
-    "items": [
-      {
-        "file": "tools/l3_pipeline.py",
-        "line": 780,
-        "anchor": "run_batch",
-        "temporary": true,
-        "deadline": "2026-12-21",
-        "reason": "run_batch 批量汇总：单个子项异常不得中断其余 case，转 PipelineError 记入 failed 名单（tools/l3_* 由 L3 在途单所有）"
-      },
-      {
-        "file": "tools/l3_scale_bench.py",
-        "line": 108,
-        "anchor": "_coverage",
-        "temporary": true,
-        "deadline": "2026-12-21",
-        "reason": "压测采样读取行情分片失败即跳过该分片，取数阶段另行报错，不中断选样（tools/l3_* 在途单所有）"
-      },
-      {
-        "file": "tools/l3_scale_bench.py",
-        "line": 130,
-        "anchor": "_verified",
-        "temporary": true,
-        "deadline": "2026-12-21",
-        "reason": "批量取数单批失败按整批未通过计入 verified=False，不中断压测（tools/l3_* 在途单所有）"
-      },
-      {
-        "file": "src/data/quality/__main__.py",
-        "line": 457,
-        "anchor": "_run_limit_check",
-        "temporary": true,
-        "deadline": "2026-12-21",
-        "reason": "只报告的公司行为可追溯性检测失败不阻断契约校验，保留日志与异常类型名（src/data 在途单所有）"
-      },
-      {
-        "file": "tools/build_no_dividend_ledger.py",
-        "line": 106,
-        "anchor": "_quote_window",
-        "temporary": true,
-        "deadline": "2026-12-21",
-        "reason": "损坏的行情文件按『无窗口』处理，不阻断台账构建；该文件含其它任务未提交改动，本单不并发写"
-      }
-    ]
-  },
   "command": "ruff check --select E722,BLE001 --ignore-noqa --output-format json src tools tests scripts",
   "ruff_version": "0.17.3",
   "scope": [
@@ -56,10 +9,10 @@
     "tests",
     "scripts"
   ],
-  "total": 332,
+  "total": 330,
   "by_rule": {
     "E722": 0,
-    "BLE001": 332
+    "BLE001": 330
   },
   "by_file": {
     "src/advice/exclusion_layer.py": 1,
@@ -163,7 +116,7 @@
     "tools/build_futures_continuous.py": 1,
     "tools/build_multi_asset_etf_pool.py": 1,
     "tools/build_new_share.py": 1,
-    "tools/build_no_dividend_ledger.py": 3,
+    "tools/build_no_dividend_ledger.py": 2,
     "tools/build_st_history_from_tushare.py": 2,
     "tools/build_state_vector.py": 1,
     "tools/build_stock_basic.py": 1,
@@ -188,7 +141,7 @@
     "tools/finalize_commit.py": 1,
     "tools/freshness_parity.py": 1,
     "tools/l3_pipeline.py": 1,
-    "tools/l3_scale_bench.py": 2,
+    "tools/l3_scale_bench.py": 1,
     "tools/lineage/build_inventory.py": 2,
     "tools/lineage/scan_code.py": 1,
     "tools/lineage/scan_producers.py": 1,
@@ -1558,7 +1511,7 @@
     },
     {
       "file": "tools/build_multi_asset_etf_pool.py",
-      "line": 665,
+      "line": 663,
       "rule": "BLE001",
       "anchor": "apply_staging"
     },
@@ -1570,19 +1523,13 @@
     },
     {
       "file": "tools/build_no_dividend_ledger.py",
-      "line": 106,
-      "rule": "BLE001",
-      "anchor": "_quote_window"
-    },
-    {
-      "file": "tools/build_no_dividend_ledger.py",
-      "line": 155,
+      "line": 157,
       "rule": "BLE001",
       "anchor": "probe_fund"
     },
     {
       "file": "tools/build_no_dividend_ledger.py",
-      "line": 164,
+      "line": 166,
       "rule": "BLE001",
       "anchor": "probe_stock"
     },
@@ -1672,85 +1619,85 @@
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1061,
+      "line": 1062,
       "rule": "BLE001",
       "anchor": "_kill_process_tree"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1622,
+      "line": 1623,
       "rule": "BLE001",
       "anchor": "_run_breadth"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1889,
+      "line": 1890,
       "rule": "BLE001",
       "anchor": "_check_fund_limit_universe"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1941,
+      "line": 1942,
       "rule": "BLE001",
       "anchor": "_run_source_recovery"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1966,
+      "line": 1967,
       "rule": "BLE001",
       "anchor": "_run_dataset_admission"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 1989,
+      "line": 1990,
       "rule": "BLE001",
       "anchor": "_step_data_snapshot"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 2009,
+      "line": 2010,
       "rule": "BLE001",
       "anchor": "_run_version"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 2288,
+      "line": 2289,
       "rule": "BLE001",
       "anchor": "_run_steps"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 2393,
+      "line": 2394,
       "rule": "BLE001",
       "anchor": "_run_target_holdings"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 2630,
+      "line": 2632,
       "rule": "BLE001",
       "anchor": "_step_factor_cover"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 3137,
+      "line": 3139,
       "rule": "BLE001",
       "anchor": "_record_sidecar_refresh"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 3728,
+      "line": 3733,
       "rule": "BLE001",
       "anchor": "_cn_bond_since"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 4100,
+      "line": 4105,
       "rule": "BLE001",
       "anchor": "_pid_alive"
     },
     {
       "file": "tools/daily_update.py",
-      "line": 4304,
+      "line": 4309,
       "rule": "BLE001",
       "anchor": "_target_hint"
     },
@@ -1822,31 +1769,31 @@
     },
     {
       "file": "tools/fetch_futures_daily.py",
-      "line": 125,
+      "line": 126,
       "rule": "BLE001",
       "anchor": "_file_max_date"
     },
     {
       "file": "tools/fetch_futures_daily.py",
-      "line": 144,
+      "line": 145,
       "rule": "BLE001",
       "anchor": "_covered_through"
     },
     {
       "file": "tools/fetch_futures_daily.py",
-      "line": 224,
+      "line": 225,
       "rule": "BLE001",
       "anchor": "fetch_incremental"
     },
     {
       "file": "tools/fetch_futures_daily.py",
-      "line": 258,
+      "line": 259,
       "rule": "BLE001",
       "anchor": "fetch_incremental"
     },
     {
       "file": "tools/fetch_futures_daily.py",
-      "line": 302,
+      "line": 303,
       "rule": "BLE001",
       "anchor": "fetch_contracts"
     },
@@ -1906,19 +1853,13 @@
     },
     {
       "file": "tools/l3_pipeline.py",
-      "line": 780,
+      "line": 783,
       "rule": "BLE001",
       "anchor": "run_batch"
     },
     {
       "file": "tools/l3_scale_bench.py",
-      "line": 108,
-      "rule": "BLE001",
-      "anchor": "_coverage"
-    },
-    {
-      "file": "tools/l3_scale_bench.py",
-      "line": 130,
+      "line": 137,
       "rule": "BLE001",
       "anchor": "_verified"
     },
@@ -1960,13 +1901,13 @@
     },
     {
       "file": "tools/maintenance_entry.py",
-      "line": 141,
+      "line": 142,
       "rule": "BLE001",
       "anchor": "_pid_alive"
     },
     {
       "file": "tools/maintenance_entry.py",
-      "line": 160,
+      "line": 161,
       "rule": "BLE001",
       "anchor": "_market_status"
     },
@@ -2158,7 +2099,7 @@
     },
     {
       "file": "tools/task_ledger.py",
-      "line": 588,
+      "line": 590,
       "rule": "BLE001",
       "anchor": "cmd_hook"
     },

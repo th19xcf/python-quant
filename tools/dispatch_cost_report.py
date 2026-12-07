@@ -168,7 +168,7 @@ def scan_work(work_root: Path) -> dict[str, dict[str, Any]]:
         key = norm_name(child.name)
         if not key:
             continue
-        stats = scan_dir(child)
+        stats: dict[str, Any] = scan_dir(child)
         stats['name'] = child.name
         stats['path'] = str(child)
         # 同归一化名冲突时保留文件数更多的那个（更可能是主产物目录）。

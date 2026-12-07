@@ -224,8 +224,8 @@ def per_type_stats(tasks: list[Task],
         stats.append({
             'kind': kind,
             'count': len(items),
-            'avg_calls': round(_mean(calls), 2) if calls else None,
-            'avg_duration': round(_mean(durations), 2) if durations else None,
+            'avg_calls': round(_mean(calls) or 0.0, 2) if calls else None,
+            'avg_duration': round(_mean(durations) or 0.0, 2) if durations else None,
             'max_calls': max(calls) if calls else None,
             'max_duration': max(durations) if durations else None,
             'overruns': overrun_count.get(kind, 0),
@@ -246,8 +246,8 @@ def round_comparison(tasks: list[Task], size: int) -> dict[str, Any]:
         summary.append({
             'round': number,
             'count': len(chunk),
-            'avg_calls': round(_mean(calls), 2) if calls else None,
-            'avg_duration': round(_mean(durations), 2) if durations else None,
+            'avg_calls': round(_mean(calls) or 0.0, 2) if calls else None,
+            'avg_duration': round(_mean(durations) or 0.0, 2) if durations else None,
         })
     result: dict[str, Any] = {'round_size': size, 'rounds': summary, 'verdict': '样本不足'}
     complete = [item for item in summary if item['count'] >= size]

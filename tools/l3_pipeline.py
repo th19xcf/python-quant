@@ -211,7 +211,10 @@ def _shift_evaluator(windows: Mapping[str, Any], daily: Mapping[str, Any],
         return stats.shift_null_dsr_batch(
             values, shifts, h=h, k=k, t_eff=t_eff, n_trials=n_trials)
 
-    evaluator.evaluate_many = evaluate_many
+    # 函数对象挂批量入口，供 l3_stats 用 getattr 探测；经 Any 视图赋值，
+    # 避免 mypy 把 Callable 当成无此属性的类型（运行期行为不变）。
+    evaluator_view: Any = evaluator
+    evaluator_view.evaluate_many = evaluate_many
     return evaluator
 
 
@@ -341,7 +344,7 @@ def assemble_evidence(*, spec: Mapping[str, Any], spec_hash: str,
                       family_id: str, lineage_id: str, data_end: str,
                       snapshot: Mapping[str, Any], judge,
                       state: str, verdict: str, stats_block: Mapping[str, Any],
-                      frozen: Mapping[str, Any], windows: Mapping[str, Any],
+                      frozen: dict[str, Any], windows: Mapping[str, Any],
                       exec_result: Mapping[str, Any],
                       diag_result: Mapping[str, Any], batch_key: str,
                       batch_size: int, uncomputable_reason: str,

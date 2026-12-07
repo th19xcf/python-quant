@@ -55,7 +55,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-if os.name == 'nt':  # pragma: no cover - 平台二选一，另一侧在 CI 覆盖
+# 用 sys.platform 而非 os.name：mypy 能按平台剪掉不可达分支，避免在
+# Windows 上误判 POSIX 的 fcntl 属性缺失；运行时两者等价。
+if sys.platform == 'win32':  # pragma: no cover - 平台二选一，另一侧在 CI 覆盖
     import msvcrt
 else:  # pragma: no cover
     import fcntl
@@ -228,7 +230,7 @@ def _file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
         while True:
             try:
                 handle.seek(0)
-                if os.name == 'nt':
+                if sys.platform == 'win32':
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -241,7 +243,7 @@ def _file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     finally:
         try:
             handle.seek(0)
-            if os.name == 'nt':
+            if sys.platform == 'win32':
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

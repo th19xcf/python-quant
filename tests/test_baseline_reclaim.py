@@ -154,12 +154,19 @@ def test_baselines_carry_anchor_and_temporary_deadline():
     ruff = json.loads(RUFF_BASELINE.read_text(encoding='utf-8'))
     assert ruff['total'] == len(ruff['violations'])
     assert all(item.get('anchor') for item in ruff['violations'])
-    temporary = ruff['increments_2026-12-07']
-    assert temporary['deadline']
-    assert all(item.get('deadline') for item in temporary['items'])
+    # 临时回写段可以为零（债清后整体移除）；只要存在，就必须带期限。
+    increments = {key: value for key, value in ruff.items()
+                  if key.startswith('increments_')}
+    for section in increments.values():
+        assert section['deadline']
+        assert all(item.get('deadline') for item in section['items'])
 
     mypy = json.loads(MYPY_BASELINE.read_text(encoding='utf-8'))
     assert mypy['total_errors'] == len(mypy['violations'])
     assert all(item.get('anchor') for item in mypy['violations'])
-    assert mypy['temporary_2026-12-07']['deadline']
-    assert mypy['temporary_2026-12-07']['files']
+    # 临时冻结段可以为零；只要存在，就必须带期限与文件清单。
+    temporary = {key: value for key, value in mypy.items()
+                 if key.startswith('temporary_')}
+    for section in temporary.values():
+        assert section['deadline']
+        assert section['files']

@@ -103,7 +103,9 @@ def _quote_window(quote_root: Path, code: str) -> tuple[date, date] | None:
         return None
     try:
         dates = pl.read_parquet(path, columns=['date'])['date']
-    except Exception:  # noqa: BLE001 - 行情文件损坏按「无窗口」处理，不阻断台账
+    # 只吞「读文件失败」这一类：损坏 parquet 抛 PolarsError，缺文件/权限抛 OSError；
+    # 其余异常（如列缺失）应照常上抛，避免把逻辑错误误判成无窗口。
+    except (OSError, pl.exceptions.PolarsError):
         return None
     if dates.len() == 0:
         return None

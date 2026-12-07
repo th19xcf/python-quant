@@ -142,7 +142,7 @@ def _lock_fd(key: str) -> int:
 def _locked(path: Path):
     """跨进程 / 线程串行化同一台账的读改写（锁文件放系统临时目录）。"""
     handle = _lock_fd(_key(path))
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
         os.lseek(handle, 0, os.SEEK_SET)
         msvcrt.locking(handle, msvcrt.LK_LOCK, 1)
@@ -152,7 +152,7 @@ def _locked(path: Path):
     try:
         yield
     finally:
-        if os.name == "nt":
+        if sys.platform == "win32":
             os.lseek(handle, 0, os.SEEK_SET)
             msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
         else:
@@ -180,10 +180,10 @@ def _decode_events(raw: bytes, source: Path) -> tuple[list[dict], bool, int]:
                         and b"\n" not in raw.rstrip(b"\r\n"))
         if (isinstance(payload, dict) and isinstance(payload.get("events"), list)
                 and not single_batch):
-            events = payload["events"]
-            for event in events:
+            batch_events = payload["events"]
+            for event in batch_events:
                 _validate(event, source)
-            return list(events), True, len(raw)
+            return list(batch_events), True, len(raw)
     events: list[dict] = []
     cut = raw.rfind(b"\n") + 1  # 半行（无换行结尾）视为未提交，直接忽略
     for line in raw[:cut].splitlines():

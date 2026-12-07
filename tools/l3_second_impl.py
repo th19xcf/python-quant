@@ -415,7 +415,7 @@ def _next_calendar(calendar: Sequence[date], day: date) -> date | None:
 
 
 def recompute_execution(  # noqa: C901
-        signal: Mapping[str, Any], windows: Mapping[str, Any],
+        signal: Any, windows: Mapping[str, Any],
         frames: Mapping[str, Any], *, initial_capital: float =
         DEFAULT_INITIAL_CAPITAL, lot_size: int = DEFAULT_LOT_SIZE,
         cost_params: Mapping[str, float] | None = None) -> dict[str, Any]:

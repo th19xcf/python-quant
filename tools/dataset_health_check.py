@@ -314,8 +314,8 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
     _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
                      today, result, findings)
 
-    entry = (ledger.get('datasets') or {}).get(contract.key) or {}
-    last_write = entry.get('last_write') or {}
+    ledger_entry = (ledger.get('datasets') or {}).get(contract.key) or {}
+    last_write = ledger_entry.get('last_write') or {}
     result['ledger_max_date'] = last_write.get('max_date')
     if not last_write:
         findings.append({'level': WARN, 'kind': 'unregistered',
