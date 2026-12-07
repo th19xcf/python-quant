@@ -8,8 +8,10 @@
 * ``dividend_unconfirmed_delisted_rows``：TD-A-15 退市股分红待确认只数
   （``no_dividend_ledger`` 的 ``unconfirmed_coverage``）；
 * ``a11_factor_without_action_rows`` / ``a11_residual_codes``：TD-A-14 的
-  A11 公司行为残留行数/只数（取最新登记表的 ``pending_external`` 行）；
-  ``a11_live_unmatched_rows`` 为实时复算行数，用于发现登记表外新增行；
+  A11 登记表残留待证行数/只数（取最新登记表的 ``pending_external`` 行）；
+  ``a11_live_unmatched_rows`` 为实时复算未匹配行数，与登记表 pending 行比对；
+  ``a11_registry_rows`` 为登记表审计总行（已解决+非缺口+pending），
+  **不等于**未匹配行数，避免把总行数误读成实时缺口；
 * ``dividend_missing_ex_date_rows``：TD-A-13 缺 ``ex_date`` 行数
   （已标记 ``NON_EVENT_PROGRESS`` 的被替代/终态行不计入），并按
   送转待证 / 比例不符 / 等实施 / 已判定不处理分组；
@@ -69,28 +71,19 @@ TD_A12_600691 = (date(2015, 7, 9), '600691.SH')
 #: 缺 ex_date 统计的起始报告期（与 TD-A-13 既有口径一致）
 DIVIDEND_MISSING_START = date(2010, 1, 4)
 #: TD-A-13 已核实为非事件的 progress 标记：无除权日需求，不计入缺口
-NON_EVENT_PROGRESS = ('已被替代', '取消分配（终态）', '股东大会否决（终态）')
-#: TD-A-13 送转待证 9 行（证据 docs/evidence/stock_dividend_exdate_20261207/share_pending_2026-12-07.csv）
-SHARE_PENDING_KEYS: tuple[tuple[str, date], ...] = (
-    ('002175.SZ', date(2015, 8, 4)),
-    ('002289.SZ', date(2014, 4, 17)),
-    ('002443.SZ', date(2011, 8, 24)),
-    ('300126.SZ', date(2015, 6, 23)),
-    ('600318.SH', date(2015, 5, 21)),
-    ('600525.SH', date(2014, 9, 11)),
-    ('600728.SH', date(2015, 7, 23)),
-    ('600844.SH', date(2015, 8, 6)),
-    ('920496.BJ', date(2015, 2, 26)),
-)
-#: TD-A-13 比例不符待证 1 行（600114.SH 本地 0.1 vs 东财 2025 年报 0.3）
-RATIO_MISMATCH_KEYS: tuple[tuple[str, date], ...] = (
-    ('600114.SH', date(2026, 1, 7)),
-)
+NON_EVENT_PROGRESS = ('已被替代', '取消分配（终态）', '股东大会否决（终态）', '未实施（终态）')
+#: TD-A-13 送转待证：2026-12-07 本地交叉核查已全部定案（4 行已被替代、5 行未实施），
+#: 保留空常量供新增待证行登记；证据 docs/evidence/stock_dividend_exdate_20261207/外部缺口交叉核查_2026-12-07.csv
+SHARE_PENDING_KEYS: tuple[tuple[str, date], ...] = ()
+#: TD-A-13 比例不符待证：600114.SH 2026-01-07 已于 2026-12-07 定案为同事件重复行（已被替代）。
+RATIO_MISMATCH_KEYS: tuple[tuple[str, date], ...] = ()
 #: 缺除权日分组：已决议待实施 / 已预披露待实施
 WAITING_PROGRESS = ('董事会决议通过',)
 PRE_DISCLOSED_PROGRESS = ('股东大会决议通过',)
 #: A11 残留登记表（按日期后缀取最新一份）
 A11_REGISTRY_GLOB = 'meta/registry/a11_factor_without_action_*.csv'
+#: A11 登记表 pending 行与实时复算未匹配行的允许偏差，超过即报「两套数」
+A11_LIVE_REGISTRY_TOLERANCE = 0
 #: 状态快照默认位置（不入库，由日更体检维护）
 DEFAULT_STATE_PATH = Path('logs') / 'pending_items_state.json'
 #: 仅展示差值、不参与「变化即告警」的倒计时类计数
@@ -124,9 +117,10 @@ _CAUSES: dict[str, str] = {
     'a11_residual_codes':
         'A11 残留登记表更新；核对涉及只数是否下降',
     'a11_live_unmatched_rows':
-        '因子表重建或公司行为/行情更新；与登记表行数比较，确认是否有新未匹配行',
+        '因子表重建或公司行为/行情更新；与登记表 pending 行比较，确认是否有新未匹配行',
     'a11_registry_rows':
-        'A11 残留登记表被重新生成；核对分层总数是否覆盖实时未匹配行',
+        'A11 残留登记表被重新生成；仅表示审计总行（已解决+非缺口+pending），'
+        '不是未匹配行数',
     'dividend_missing_ex_date_rows':
         '实施公告回填、源端补出除权日或新增待补事件；按分组拆分核实',
     'dividend_missing_share_pending_rows':
@@ -151,10 +145,10 @@ _COUNTER_LABELS: dict[str, str] = {
     'td_a12_unresolved_rows': '官方参考价待补（TD-A-12）',
     'td_a12_600691_can_buy': '600691 *ST 档可买状态',
     'dividend_unconfirmed_delisted_rows': '退市股分红待确认（TD-A-15）',
-    'a11_factor_without_action_rows': 'A11 公司行为残留行（TD-A-14）',
-    'a11_residual_codes': 'A11 公司行为残留只数',
-    'a11_live_unmatched_rows': 'A11 实时未匹配行',
-    'a11_registry_rows': 'A11 登记表覆盖行',
+    'a11_factor_without_action_rows': 'A11 登记表残留 pending 行（TD-A-14）',
+    'a11_residual_codes': 'A11 登记表残留 pending 只数',
+    'a11_live_unmatched_rows': 'A11 实时未匹配行（复算）',
+    'a11_registry_rows': 'A11 登记表审计总行（已解决+非缺口+pending）',
     'dividend_missing_ex_date_rows': '缺除权日残留行（TD-A-13）',
     'dividend_missing_share_pending_rows': '缺除权日·送转待证',
     'dividend_missing_ratio_mismatch_rows': '缺除权日·比例不符',
@@ -476,12 +470,18 @@ def detect_anomalies(counts: dict[str, Any],
                 '可能是本地可查项被误归外部（新增未登记行或本地数据已可补），'
                 '先本地复核再判挂起')
     live = counts.get('a11_live_unmatched_rows')
-    registry = counts.get('a11_registry_rows')
-    if (isinstance(live, int) and isinstance(registry, int)
-            and live > registry):
-        anomalies.append(
-            f'A11 实时未匹配 {live} 行 > 登记表 {registry} 行：'
-            f'有 {live - registry} 行未进登记表，可能是本地可查项，先本地复核')
+    registry = counts.get('a11_factor_without_action_rows')
+    if isinstance(live, int) and isinstance(registry, int):
+        if live - registry > A11_LIVE_REGISTRY_TOLERANCE:
+            anomalies.append(
+                f'A11 实时未匹配 {live} 行 > 登记表 pending {registry} 行'
+                f'（差 {live - registry} 行）：有未入表的新缺口，'
+                '先本地复核再判挂起')
+        elif registry - live > A11_LIVE_REGISTRY_TOLERANCE:
+            anomalies.append(
+                f'A11 登记表 pending {registry} 行 > 实时未匹配 {live} 行'
+                f'（差 {registry - live} 行）：登记表未随实时口径刷新，'
+                '核对是否需按当前数据重生成登记表')
     return anomalies
 
 

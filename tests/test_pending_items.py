@@ -11,12 +11,16 @@ import polars as pl
 import pytest
 
 from src.data.quality.pending_items import (
-    RATIO_MISMATCH_KEYS,
-    SHARE_PENDING_KEYS,
     TD_A12_ROWS,
     PendingResult,
     run_pending_state_check,
 )
+
+# 生产常量已于 2026-12-07 全部定案清空；这里用本地代表键覆盖分组逻辑，
+# 避免测试依赖某批真实待证行是否仍在数据里。
+_TEST_SHARE_PENDING = (('002175.SZ', date(2015, 8, 4)),
+                       ('002289.SZ', date(2014, 4, 17)))
+_TEST_RATIO_MISMATCH = (('600114.SH', date(2026, 1, 7)),)
 
 _ASOF = date(2026, 12, 7)
 _LIMIT_SCHEMA = {
@@ -58,13 +62,13 @@ def _dividend_rows(missing: int = 2, progress: str | None = None) -> list[dict]:
 
 
 def _grouped_dividend_rows() -> list[dict]:
-    """覆盖 TD-A-13 五档分组：9 送转待证 / 1 比例不符 / 2 待实施 / 1 预披露 / 1 其他。"""
+    """覆盖 TD-A-13 五档分组：2 送转待证 / 1 比例不符 / 2 待实施 / 1 预披露 / 1 其他。"""
     rows = [
         {'ts_code': code, 'report_date': day.isoformat(), 'ex_date': None,
          'cash_div': 0.1, 'share_div': 1.0, 'progress': None}
-        for code, day in SHARE_PENDING_KEYS
+        for code, day in _TEST_SHARE_PENDING
     ]
-    code, day = RATIO_MISMATCH_KEYS[0]
+    code, day = _TEST_RATIO_MISMATCH[0]
     rows.append({'ts_code': code, 'report_date': day.isoformat(),
                  'ex_date': None, 'cash_div': 0.1, 'share_div': 0.0,
                  'progress': None})
@@ -98,7 +102,8 @@ def _make_root(tmp_path: Path, limit_rows: list[dict] | None = None,
 
 def _make_extended_root(tmp_path: Path,
                         dividend_rows: list[dict] | None = None,
-                        a11_pending: int = 2) -> Path:
+                        a11_pending: int = 2,
+                        a11_resolved: int = 1) -> Path:
     """补齐六类外部缺口所需的本地文件。"""
     root = _make_root(
         tmp_path,
@@ -114,9 +119,11 @@ def _make_extended_root(tmp_path: Path,
     registry = root / 'meta' / 'registry'
     registry.mkdir(parents=True, exist_ok=True)
     codes = [f'90000{i}.BJ' for i in range(a11_pending)]
+    resolved = [f'80000{i}.SZ' for i in range(a11_resolved)]
     pl.DataFrame({
-        'ts_code': codes + ['600001.SH'],
-        'status': ['pending_external'] * a11_pending + ['resolved'],
+        'ts_code': codes + resolved,
+        'status': (['pending_external'] * a11_pending
+                   + ['resolved'] * a11_resolved),
     }).write_csv(registry / 'a11_factor_without_action_20261207.csv')
     coverage_dir = root / 'meta' / 'st' / 'raw'
     coverage_dir.mkdir(parents=True, exist_ok=True)
@@ -141,6 +148,14 @@ def _run(root: Path, state: Path, a11: int = 3) -> PendingResult:
     return run_pending_state_check(root, a11, _ASOF, state_path=state)
 
 
+@pytest.fixture
+def grouped_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把已清空的送转/比例待证常量替换为测试代表键。"""
+    import src.data.quality.pending_items as pi
+    monkeypatch.setattr(pi, 'SHARE_PENDING_KEYS', _TEST_SHARE_PENDING)
+    monkeypatch.setattr(pi, 'RATIO_MISMATCH_KEYS', _TEST_RATIO_MISMATCH)
+
+
 def test_pending_state_quiet_when_unchanged(tmp_path: Path) -> None:
     root = _make_root(tmp_path)
     state = tmp_path / 'state.json'
@@ -155,7 +170,8 @@ def test_pending_state_quiet_when_unchanged(tmp_path: Path) -> None:
     assert second.counts['dividend_missing_ex_date_rows'] == 2
 
 
-def test_pending_state_reads_all_external_gap_counts(tmp_path: Path) -> None:
+def test_pending_state_reads_all_external_gap_counts(
+        tmp_path: Path, grouped_keys: None) -> None:
     root = _make_extended_root(tmp_path)
     result = _run(root, tmp_path / 'state.json', a11=3)
     counts = result.counts
@@ -165,8 +181,8 @@ def test_pending_state_reads_all_external_gap_counts(tmp_path: Path) -> None:
     assert counts['a11_residual_codes'] == 2
     assert counts['a11_live_unmatched_rows'] == 3
     assert counts['a11_registry_rows'] == 3
-    assert counts['dividend_missing_ex_date_rows'] == 14
-    assert counts['dividend_missing_share_pending_rows'] == 9
+    assert counts['dividend_missing_ex_date_rows'] == 7
+    assert counts['dividend_missing_share_pending_rows'] == 2
     assert counts['dividend_missing_ratio_mismatch_rows'] == 1
     assert counts['dividend_missing_waiting_implement_rows'] == 2
     assert counts['dividend_missing_pre_disclosed_rows'] == 1
@@ -223,7 +239,8 @@ def test_pending_state_alerts_when_marker_released(tmp_path: Path) -> None:
     assert '标记解除' in released.detail
 
 
-def test_pending_state_flags_rise_as_local_checkable(tmp_path: Path) -> None:
+def test_pending_state_flags_rise_as_local_checkable(
+        tmp_path: Path, grouped_keys: None) -> None:
     root = _make_extended_root(tmp_path)
     state = tmp_path / 'state.json'
     _run(root, state, a11=3)
@@ -233,7 +250,7 @@ def test_pending_state_flags_rise_as_local_checkable(tmp_path: Path) -> None:
     _make_extended_root(tmp_path, dividend_rows=rows)
     risen = _run(root, state, a11=3)
     assert risen.status == 'changed'
-    assert risen.counts['dividend_missing_share_pending_rows'] == 10
+    assert risen.counts['dividend_missing_share_pending_rows'] == 3
     assert any('送转待证' in text and '本地可查' in text
                for text in risen.anomalies)
     assert any('本地可查' in line for line in risen.warning_lines())
@@ -242,19 +259,41 @@ def test_pending_state_flags_rise_as_local_checkable(tmp_path: Path) -> None:
 def test_pending_state_flags_new_a11_rows_outside_registry(tmp_path: Path) -> None:
     root = _make_extended_root(tmp_path)
     result = _run(root, tmp_path / 'state.json', a11=5)
-    assert any('A11 实时未匹配 5 行 > 登记表 3 行' in text
+    assert any('A11 实时未匹配 5 行 > 登记表 pending 2 行' in text
                for text in result.anomalies)
 
 
-def test_pending_state_no_alert_on_decrease(tmp_path: Path) -> None:
+def test_pending_state_a11_guard_uses_pending_not_registry_total(
+        tmp_path: Path) -> None:
+    """登记表总行远大于 pending 时，实时超出 pending 仍须报出（旧口径漏报）。"""
+    root = _make_extended_root(tmp_path, a11_pending=2, a11_resolved=8)
+    result = _run(root, tmp_path / 'state.json', a11=5)
+    counts = result.counts
+    assert counts['a11_registry_rows'] == 10
+    assert counts['a11_factor_without_action_rows'] == 2
+    assert any('A11 实时未匹配 5 行 > 登记表 pending 2 行' in text
+               for text in result.anomalies)
+
+
+def test_pending_state_flags_stale_registry_when_pending_exceeds_live(
+        tmp_path: Path) -> None:
+    """回填后实时已降、登记表未刷新：登记表 pending > 实时须报两套数。"""
+    root = _make_extended_root(tmp_path, a11_pending=3, a11_resolved=1)
+    result = _run(root, tmp_path / 'state.json', a11=1)
+    assert any('A11 登记表 pending 3 行 > 实时未匹配 1 行' in text
+               for text in result.anomalies)
+
+
+def test_pending_state_no_alert_on_decrease(
+        tmp_path: Path, grouped_keys: None) -> None:
     root = _make_extended_root(tmp_path)
     state = tmp_path / 'state.json'
-    _run(root, state, a11=3)
+    _run(root, state, a11=2)
 
     fewer = _grouped_dividend_rows()
-    fewer = [row for row in fewer if row['ts_code'] != SHARE_PENDING_KEYS[0][0]]
+    fewer = [row for row in fewer if row['ts_code'] != _TEST_SHARE_PENDING[0][0]]
     _make_extended_root(tmp_path, dividend_rows=fewer)
-    dropped = _run(root, state, a11=3)
+    dropped = _run(root, state, a11=2)
     assert dropped.status == 'changed'
     assert dropped.anomalies == []
 

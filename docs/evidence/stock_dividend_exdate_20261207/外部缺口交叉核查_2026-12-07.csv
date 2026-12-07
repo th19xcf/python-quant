@@ -1,0 +1,11 @@
+ts_code,report_date,category,resolution,evidence,detail
+600114.SH,2026-01-07,ratio_mismatch_or_duplicate,已被替代（同事件实施行已存在）,stock_dividend 已存在 2025-12-31 ex_date=2026-05-25 的实施行,原行无 ex_date，标注后不计缺口，不改因子
+002175.SZ,2015-08-04,ratio_mismatch_or_duplicate,已被替代（同事件实施行已存在）,stock_dividend 已存在 2015-08-31 ex_date=2016-07-29 的实施行,原行无 ex_date，标注后不计缺口，不改因子
+002443.SZ,2011-08-24,ratio_mismatch_or_duplicate,已被替代（同事件实施行已存在）,stock_dividend 已存在 2012-04-20 ex_date=2012-06-05 的实施行,原行无 ex_date，标注后不计缺口，不改因子
+600728.SH,2015-07-23,ratio_mismatch_or_duplicate,已被替代（同事件实施行已存在）,stock_dividend 已存在 2016-01-30 ex_date=2016-04-25 的实施行,原行无 ex_date，标注后不计缺口，不改因子
+920496.BJ,2015-02-26,ratio_mismatch_or_duplicate,已被替代（同事件实施行已存在）,stock_dividend 已存在 2016-04-26 ex_date=2016-05-30 的实施行,原行无 ex_date，标注后不计缺口，不改因子
+002289.SZ,2014-04-17,split_row_missing,未实施（终态）,stock_shares 无送转上市行；窗口内行情 283 根、qfq 最大跳变 1.0000,无送转级价格缺口，按非事件处理，不猜比例
+300126.SZ,2015-06-23,split_row_missing,未实施（终态）,stock_shares 无送转上市行；窗口内行情 372 根、qfq 最大跳变 1.0016,无送转级价格缺口，按非事件处理，不猜比例
+600318.SH,2015-05-21,split_row_missing,未实施（终态）,stock_shares 无送转上市行；窗口内行情 179 根、qfq 最大跳变 1.0037,无送转级价格缺口，按非事件处理，不猜比例
+600525.SH,2014-09-11,split_row_missing,未实施（终态）,stock_shares 无送转上市行；窗口内行情 255 根、qfq 最大跳变 1.0061,无送转级价格缺口，按非事件处理，不猜比例
+600844.SH,2015-08-06,split_row_missing,未实施（终态）,stock_shares 无送转上市行；窗口内行情 371 根、qfq 最大跳变 1.0000,无送转级价格缺口，按非事件处理，不猜比例
