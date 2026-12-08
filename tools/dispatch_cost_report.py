@@ -36,9 +36,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from tools import token_cost_report as token_report
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 DEFAULT_WORK = ROOT / 'work'
+DEFAULT_TOKEN_LOG = token_report.DEFAULT_LOG
 
 #: 日期后缀：``个股两融买点_2026-11-22`` -> ``个股两融买点``。
 _DATE_SUFFIX = re.compile(r'[_\- ]?\d{4}-\d{2}-\d{2}\s*$')
@@ -190,10 +193,32 @@ def match_work(title: str, index: dict[str, dict[str, Any]]) -> dict[str, Any] |
     return index[max(candidates, key=len)]
 
 
+def token_summary(path: Path) -> dict[str, Any]:
+    """读 token 流水并折叠成周报需要的汇总（分类×模型、缺失率、脚本超支）。"""
+    tasks, error = token_report.read_rows(path)
+    if error:
+        return {'error': error, 'rows': 0}
+    report = token_report.build_report(tasks, path, 5)
+    return {
+        'rows': report['rows'],
+        'task_classes': report['task_classes'],
+        'models': report['models'],
+        'missing_rows': report['missing_rows'],
+        'missing_rate': report['missing_rate'],
+        'missing_tokens': report['missing_tokens'],
+        'overrun_total': report['overrun_total'],
+        'attribution': report['attribution'],
+        'baselines': report['baselines'],
+        'daily_missing': report['daily_missing'][-7:],
+        'verdict': report['verdict'],
+    }
+
+
 def build_report(
     tasks: list[dict[str, Any]],
     index: dict[str, dict[str, Any]],
     args: argparse.Namespace,
+    token: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """计算每任务指标与命中原因，返回结构化结果。"""
     entries: list[dict[str, Any]] = []
@@ -263,6 +288,15 @@ def build_report(
     hit_rate = round((len(with_budget) - len(over)) / len(with_budget), 3) if with_budget else None
     max_overrun_pct = max((e['overrun_pct'] or 0.0 for e in with_budget), default=None)
 
+    token = token or {}
+    token_rows = int(token.get('rows') or 0)
+    token_missing = int(token.get('missing_tokens') or 0)
+    token_line = (
+        f'真实 token 消耗：token 流水 {token_rows} 行，其中 {token_rows - token_missing} 行'
+        '有实测 token；其余标 unmeasured（不估算）'
+        if token_rows and token_missing < token_rows else
+        '真实 token 消耗：本地无逐会话 token 记录，token 字段标 unmeasured，只能以调用数近似'
+    )
     return {
         'window_days': args.days,
         'thresholds': {
@@ -288,8 +322,9 @@ def build_report(
         'flagged': flagged[:args.limit],
         'flagged_total': len(flagged),
         'ledger_rows': listed[:args.limit],
+        'token': token,
         'unavailable': [
-            '真实 token 消耗：本地无逐会话 token 记录，只能以调用数近似',
+            token_line,
             '会话标题：无 session_id -> 标题映射，仅用 work 目录名与台账 title 归一化匹配',
             f'调用数缺失的任务：{len(unknown)} 个（占比 {round(len(unknown) / len(entries), 3) if entries else 0.0}），不参与比值',
             '无 work 目录的任务：多为代码类改动，产物不在 work/，本表不判低产出',
@@ -306,6 +341,42 @@ def _fmt(value: Any, digits: int = 1) -> str:
     if isinstance(value, float):
         return f'{value:.{digits}f}'
     return str(value)
+
+
+def token_lines(token: dict[str, Any]) -> list[str]:
+    """周报里的 token 流水段：分类×模型基线、单日缺失率与脚本判定。"""
+    if not token:
+        return []
+    if token.get('error'):
+        return ['', '## token 流水（task_class × model）', '',
+                f"- 未读取：{token['error']}"]
+    lines = [
+        '',
+        '## token 流水（task_class × model）',
+        '',
+        f"- 记录 {token['rows']} 单 / {len(token['task_classes'])} 类 / "
+        f"{len(token['models'])} 模型；超支 {token['overrun_total']} 单；"
+        f"缺失 {token['missing_rows']} 单（{token['missing_rate']:.1%}）；"
+        f"token 未计量 {token['missing_tokens']} 单；判定 {token['verdict']}",
+        '',
+        '| task_class | model | 单数 | 单均调用 | 单均耗时(min) | 单均token | 超支 |',
+        '|---|---|---:|---:|---:|---:|---:|',
+    ]
+    for stat in token['baselines']:
+        lines.append(
+            f"| {stat['task_class']} | {stat['model']} | {stat['count']} | "
+            f"{_fmt(stat['avg_calls'], 2)} | {_fmt(stat['avg_duration'], 2)} | "
+            f"{_fmt(stat['avg_tokens'], 1)} | {stat['overruns']} |")
+    lines += [
+        '',
+        '| 日期 | 单数 | 缺任一项 | 缺失率 | token 未计量 |',
+        '|---|---:|---:|---:|---:|',
+    ]
+    for item in token['daily_missing']:
+        lines.append(
+            f"| {item['date']} | {item['rows']} | {item['missing_rows']} | "
+            f"{item['missing_rate']:.1%} | {item['missing_tokens']} |")
+    return lines
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -378,6 +449,7 @@ def render_markdown(report: dict[str, Any]) -> str:
                 commit=entry['commit'],
             ))
 
+    lines += token_lines(report.get('token', {}))
     lines += ['', '## 不可得（不推测、不造数）', '']
     lines += [f'- {item}' for item in report['unavailable']]
     lines += ['', '复核口径与阈值处置见 `.trae/rules/token-efficiency.md` 第二节。']
@@ -396,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--overrun-pct', type=float, default=20.0,
                         help='超预算百分比硬停线（R8），缺省 20')
     parser.add_argument('--limit', type=int, default=15)
+    parser.add_argument('--token-log', default=str(DEFAULT_TOKEN_LOG),
+                        help='token 流水 CSV；缺省 logs/token_log.csv')
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是 Markdown')
     parser.add_argument('--out', default='', help='写文件路径；缺省只打印到 stdout')
     args = parser.parse_args(argv)
@@ -408,7 +482,10 @@ def main(argv: list[str] | None = None) -> int:
     since = date.today() - timedelta(days=args.days)
     tasks = fold_tasks(rows, since)
     index = scan_work(Path(args.work_root))
-    report = build_report(tasks, index, args)
+    token_path = Path(args.token_log)
+    token = (token_summary(token_path) if token_path.is_file()
+             else {'error': f'流水不存在：{token_path}', 'rows': 0})
+    report = build_report(tasks, index, args, token)
 
     if args.json:
         text = json.dumps(report, ensure_ascii=False, indent=2) + '\n'

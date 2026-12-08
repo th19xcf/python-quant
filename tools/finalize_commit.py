@@ -77,6 +77,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.utils.env_settings import tool_calls_override  # noqa: E402
+from tools import token_log_append as token_log  # noqa: E402
 from tools.backup_lock import (  # noqa: E402
     EXIT_LOCK_BUSY,
     BackupBusy,
@@ -91,7 +92,7 @@ from tools.task_ledger import (  # noqa: E402
     append_finalize_row,
 )
 from tools.task_timing_record import DEFAULT_FILE as TIMING_FILE  # noqa: E402
-from tools.task_timing_record import record_model  # noqa: E402
+from tools.task_timing_record import current_model, record_model  # noqa: E402
 
 FAMILY_ORDER = (
     '.trae/rules',
@@ -113,6 +114,7 @@ PROXY_PORT = 10808
 BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
+TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
 
 
 class FinalizeError(RuntimeError):
@@ -889,6 +891,91 @@ def record_ledger(
     return True
 
 
+def _token_missing_reason(calls: int | None, duration: float | None,
+                          model: str) -> str:
+    """收尾落流水时的缺因清单：取不到就标 unmeasured 并写明，不估算成 0。"""
+    reasons: list[str] = []
+    if calls is None:
+        reasons.append('tool_calls:未取到（无 --tool-calls / QUANT_TOOL_CALLS）')
+    if duration is None:
+        reasons.append('duration_min:未取到（无 --duration-min）')
+    if not model or model == 'unknown':
+        reasons.append('model:无会话模型缓存')
+    reasons.append('tokens:本机无逐会话 token 计量')
+    return ';'.join(reasons)
+
+
+def record_token_log(
+    head: str, args: argparse.Namespace, message: str, *, quiet: bool = False
+) -> dict | None:
+    """收尾强制落 token 流水；失败只告警并返回 ``None``（提交已完成，不回滚）。
+
+    能从上游取到 calls / duration / model 就写入实测值；取不到的字段写
+    ``unmeasured`` 并在 ``missing_reason`` 显式标注，不留空、不估算。
+    ``overrun`` 先写「否」，由 ``token_cost_report.py --writeback`` 按
+    ``task_class × model`` 基线回写。
+    """
+    title = resolve_ledger_title(args, commit=head)
+    if not title:
+        title = f'commit_{head[:7]}'
+    calls = (args.tool_calls if getattr(args, 'tool_calls', None) is not None
+             else tool_calls_override())
+    duration = getattr(args, 'duration_min', None)
+    model = (getattr(args, 'model', '') or '').strip()
+    if not model:
+        try:
+            model = current_model()[0]
+        except Exception:  # noqa: BLE001 —— 模型读取永不阻断收口
+            model = 'unknown'
+    unmeasured = token_log.UNMEASURED
+
+    def _tokens(value: object) -> str:
+        return unmeasured if value is None else str(value)
+
+    row = {
+        token_log.COLUMNS['date']: date.today().isoformat(),
+        token_log.COLUMNS['task_id']: title,
+        token_log.COLUMNS['topic']: (message.strip().splitlines() or [title])[0].strip(),
+        token_log.COLUMNS['task_class']: (
+            getattr(args, 'task_class', '') or token_log.infer_task_class(message)),
+        token_log.COLUMNS['source']: 'finalize',
+        token_log.COLUMNS['model']: unmeasured if (not model or model == 'unknown') else model,
+        token_log.COLUMNS['calls']: unmeasured if calls is None else str(calls),
+        token_log.COLUMNS['duration']: unmeasured if duration is None else str(duration),
+        token_log.COLUMNS['input_tokens']: _tokens(getattr(args, 'input_tokens', None)),
+        token_log.COLUMNS['output_tokens']: _tokens(getattr(args, 'output_tokens', None)),
+        token_log.COLUMNS['total_tokens']: _tokens(getattr(args, 'total_tokens', None)),
+        token_log.COLUMNS['overrun']: '否',
+        token_log.COLUMNS['attribution']: '-',
+        token_log.COLUMNS['missing_reason']: '',
+        token_log.COLUMNS['project']: '量化',
+        token_log.COLUMNS['legacy_kind']: '',
+    }
+    row[token_log.COLUMNS['missing_reason']] = _token_missing_reason(
+        calls, duration, model)
+    try:
+        result = token_log.append_row(TOKEN_LOG, row, apply=True)
+    except (ValueError, OSError) as exc:  # 流水写失败不回滚已完成的提交
+        print(f'token 流水写入失败（提交与备份已完成）：{exc}', file=sys.stderr)
+        return None
+    missing = []
+    if calls is None:
+        missing.append('calls')
+    if duration is None:
+        missing.append('duration')
+    if not model or model == 'unknown':
+        missing.append('model')
+    if (getattr(args, 'input_tokens', None) is None
+            or getattr(args, 'output_tokens', None) is None):
+        missing.append('tokens')
+    if not quiet:
+        print(f'流水：{result["state"]}（{title}，缺失 {len(missing)} 项已标 unmeasured）')
+    elif missing:
+        print(f'token 流水：已落行，缺失 {len(missing)} 项标 unmeasured（{title}）',
+              file=sys.stderr)
+    return {'state': result['state'], 'missing': missing}
+
+
 def finalize_apply(
     args: argparse.Namespace,
     backup_root: Path,
@@ -945,8 +1032,14 @@ def finalize_apply(
     else:
         print(f'两仓对账：{consistency}｜日志 {log_rel}', file=sys.stderr)
     emit(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
-    if not record_ledger(head, args, message, quiet=quiet):
-        print('收口未完整：提交与备份已完成，但记账失败（见上）', file=sys.stderr)
+    ledger_ok = record_ledger(head, args, message, quiet=quiet)
+    token_result = record_token_log(head, args, message, quiet=quiet)
+    if not ledger_ok or token_result is None:
+        if not ledger_ok:
+            print('收口未完整：提交与备份已完成，但记账失败（见上）', file=sys.stderr)
+        if token_result is None:
+            print('收口未完整：提交与备份已完成，但 token 流水未落行（见上）',
+                  file=sys.stderr)
         return 3
     if quiet:
         if isinstance(consistency, dict):
@@ -956,7 +1049,8 @@ def finalize_apply(
         else:
             check = '异常'
         suffix = f'｜冲突跳过{len(conflicts)}' if conflicts else ''
-        print(f'收口 {short}｜备份 {backup_short}（{push_state}）｜对账 {check}{suffix}')
+        print(f'收口 {short}｜备份 {backup_short}（{push_state}）｜对账 {check}'
+              f'{suffix}｜流水 {token_result["state"]}')
     return 0
 
 
@@ -983,6 +1077,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--budget-calls', type=int,
                         help='本任务派单预算调用数；缺省取同标识派单行，取不到时账本标 unknown（未计量）')
     parser.add_argument('--duration-min', type=float, help='本任务耗时（分钟），未知留空')
+    parser.add_argument('--task-class', default='',
+                        help='token 流水 task_class（research/data/engineering/verification/'
+                             'rules/docs/ops/query）；缺省按提交标题推断')
+    parser.add_argument('--model', default='',
+                        help='token 流水 model；缺省读会话缓存，取不到标 unmeasured')
+    parser.add_argument('--input-tokens', type=int, help='输入 token 实测值；缺省标 unmeasured')
+    parser.add_argument('--output-tokens', type=int, help='输出 token 实测值；缺省标 unmeasured')
+    parser.add_argument('--total-tokens', type=int, help='总 token 实测值；缺省标 unmeasured')
     args = parser.parse_args(argv)
 
     lock = None

@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
-"""token 消耗复核报告（只读，标准库）。
+"""token 消耗复核报告（标准库，读取 + 可选回写）。
 
-读取 token 流水 CSV（字段：日期、会话主题、类型、工具调用数、耗时分钟、是否超支、归因类别、项目标识），
-输出四项复核结论，供「每 5 单 / 每周（以先到为准）」的强制复核使用：
+流水结构（列名即 CSV 表头，机器消费统一英文）::
 
-1. 按类型的单均调用数与单均耗时；
-2. 超支项清单与四类归因分布（重复摸底 / 上下文重建 / 回报灌水 / 无效重试）；
-3. 度量缺失行数与缺失率（缺 calls 或 time，属待办台账 A 类）；
-4. 近两轮（默认每 5 单为一轮）均值对比，判定连降 / 反弹 / 混合；
-5. 异常值（调用数或耗时显著偏离，稳健 Z 分数）。
+    date, task_id, topic, task_class, source, model, tool_calls, duration_min,
+    input_tokens, output_tokens, total_tokens, overrun, attribution,
+    missing_reason, project, legacy_kind
 
-超支判定：调用数或耗时超过**同类单均值（排除自身）的 1.5 倍**；同类只有 1 条记录时
-没有同类基线，判为「样本不足」而不跨类型借用。超支项若归因不在四类内，判为
-「未归类」，说明基线本身有问题，应先修基线。
+- 主键：``date + task_id``；
+- ``task_class``：收敛为 8 类（见 :data:`TASK_CLASSES`）；
+- ``model``：会话模型名，取不到写 ``unmeasured``；
+- ``input_tokens`` / ``output_tokens`` / ``total_tokens``：真实计量，取不到写
+  ``unmeasured`` 并在 ``missing_reason`` 注明原因，不估算成 0；
+- 旧表（中文 7/8 列）仍可读：读取时按 :data:`LEGACY_KIND_MAP` 映射到 8 类，
+  并合成 ``legacy-<yyyymmdd>-<nn>`` 形式的 ``task_id``，不丢行、不丢字段。
+
+输出六项复核结论：
+
+1. 按 ``task_class × model`` 的单均基线与超支数；
+2. 单日度量缺失率（缺 calls / 缺 duration / 缺任一）；
+3. 超支项与四类归因分布；
+4. 近两轮（默认每 5 单）均值对比；
+5. 异常值（稳健 Z 分数）；
+6. 项目 / 分类 / 模型分布。
+
+超支判定：调用数、耗时或输出 token 超过同 ``task_class × model`` 单均值
+（排除自身）的 1.5 倍；同类无其它样本判「样本不足」，不跨类借用。
+``--writeback --apply`` 把脚本判定的 ``overrun`` 与默认 ``attribution`` 回写 CSV，
+人工已填的四类归因不覆盖，超支判定不再依赖手填。
 
 用法::
 
     python tools/token_cost_report.py
     python tools/token_cost_report.py --log <token_log.csv> --json
-    python tools/token_cost_report.py --reminder   # 定时任务入口，触发时只输出一行
+    python tools/token_cost_report.py --writeback --apply   # 回写超支判定
+    python tools/token_cost_report.py --reminder            # 定时任务入口
 """
 
 from __future__ import annotations
@@ -26,11 +42,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 # 默认只读本项目流水（与 logs/task_ledger.csv 同级，按 .gitignore 不入库）；
@@ -39,6 +56,29 @@ DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
 DEFAULT_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
 
 COLUMNS = {
+    'date': 'date',
+    'task_id': 'task_id',
+    'topic': 'topic',
+    'task_class': 'task_class',
+    'source': 'source',
+    'model': 'model',
+    'calls': 'tool_calls',
+    'duration': 'duration_min',
+    'input_tokens': 'input_tokens',
+    'output_tokens': 'output_tokens',
+    'total_tokens': 'total_tokens',
+    'overrun': 'overrun',
+    'attribution': 'attribution',
+    'missing_reason': 'missing_reason',
+    'project': 'project',
+    'legacy_kind': 'legacy_kind',
+}
+FIELDS = list(COLUMNS.values())
+REQUIRED = ('date', 'task_id', 'topic', 'task_class', 'calls', 'duration')
+TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'total_tokens')
+
+# 旧表（中文表头）字段与必需列；迁移与兼容读取共用。
+LEGACY_COLUMNS = {
     'date': '日期',
     'topic': '会话主题',
     'kind': '类型',
@@ -48,10 +88,53 @@ COLUMNS = {
     'attribution': '归因类别',
     'project': '项目标识',
 }
-REQUIRED = ('date', 'topic', 'kind', 'calls', 'duration')
+LEGACY_REQUIRED = ('date', 'topic', 'kind', 'calls', 'duration')
+
+#: 8 类任务：研究回测 / 数据治理 / 工程实现 / 核查测试 / 规则治理 / 文档收口 / 运维日更 / 查询轻量。
+TASK_CLASSES = (
+    'research', 'data', 'engineering', 'verification', 'rules', 'docs', 'ops', 'query',
+)
+TASK_CLASS_LABELS = {
+    'research': '研究回测',
+    'data': '数据治理',
+    'engineering': '工程实现',
+    'verification': '核查测试',
+    'rules': '规则治理',
+    'docs': '文档收口',
+    'ops': '运维日更',
+    'query': '查询轻量',
+}
+#: 存量 23 种「类型」到 8 类的固定映射（映射表见 docs/ops/token流水分类映射_2026-12-08.md）。
+LEGACY_KIND_MAP = {
+    '核查': 'verification',
+    '测试': 'verification',
+    'test': 'verification',
+    '量化': 'verification',
+    '规则治理': 'rules',
+    'rules': 'rules',
+    '治理': 'rules',
+    '查询': 'query',
+    'feat': 'engineering',
+    'fix': 'engineering',
+    '修复': 'engineering',
+    'code': 'engineering',
+    '实现': 'engineering',
+    'task': 'engineering',
+    '执行': 'engineering',
+    'data': 'data',
+    '数据回补': 'data',
+    '数据治理': 'data',
+    '回测': 'research',
+    'docs': 'docs',
+    '收口': 'docs',
+    '收尾': 'docs',
+    'chore': 'ops',
+}
+
 UNLABELED_PROJECT = '未标注'
+UNMEASURED = 'unmeasured'
 ATTRIBUTIONS = ('重复摸底', '上下文重建', '回报灌水', '无效重试')
-UNKNOWN_VALUES = {'', '-', 'unknown', 'none', 'null', 'unmeasured'}
+UNKNOWN_VALUES = {'', '-', 'unknown', 'none', 'null', UNMEASURED}
 OVERRUN_FACTOR = 1.5
 REMINDER_DAYS = 7
 Z_THRESHOLD = 3.5
@@ -59,21 +142,33 @@ Z_THRESHOLD = 3.5
 
 @dataclass
 class Task:
-    """一条 token 流水记录。"""
+    """一条 token 流水记录（缺失值统一为 ``None``）。"""
 
     index: int
     date: str
+    task_id: str
     topic: str
-    kind: str
+    task_class: str
+    source: str
+    model: str
     calls: float | None
     duration: float | None
+    input_tokens: float | None
+    output_tokens: float | None
+    total_tokens: float | None
     overrun_flag: bool
     attribution: str
+    missing_reason: str
     project: str
+    legacy_kind: str
+
+
+def _text(value: Any) -> str:
+    return '' if value is None else str(value).strip()
 
 
 def _num(value: Any) -> float | None:
-    text = str(value or '').strip()
+    text = _text(value)
     if text.lower() in UNKNOWN_VALUES:
         return None
     try:
@@ -111,93 +206,227 @@ def _parse_date(text: str) -> date | None:
         return None
 
 
+def is_legacy_header(names: Iterable[str]) -> bool:
+    """旧表判据：含「日期/会话主题/类型/工具调用数/耗时分钟」且没有 ``task_id``。"""
+    values = {_text(name) for name in names}
+    return (COLUMNS['task_id'] not in values
+            and all(LEGACY_COLUMNS[key] in values for key in LEGACY_REQUIRED))
+
+
+def _measure(text: str, field: str, reasons: list[str]) -> str:
+    """数值原样保留；空值/unknown 统一为 ``unmeasured`` 并登记缺因。"""
+    value = _text(text)
+    if value.lower() in UNKNOWN_VALUES:
+        reasons.append(f'{field}:历史行未记录')
+        return UNMEASURED
+    return value
+
+
+def legacy_rows_to_new(rows: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
+    """存量旧行迁移为当前结构：不丢行、不丢字段，原「类型」留在 ``legacy_kind``。
+
+    ``task_id`` 按日期内文件顺序合成 ``legacy-<yyyymmdd>-<nn>``，同一份文件多次
+    迁移结果一致；``task_class`` 按 :data:`LEGACY_KIND_MAP` 映射，未登记类型落到
+    ``ops`` 并在 ``missing_reason`` 里注明 ``task_class:未登记类型``。
+    """
+    counters: dict[str, int] = {}
+    converted: list[dict[str, str]] = []
+    for raw in rows:
+        day = _text(raw.get(LEGACY_COLUMNS['date']))
+        counters[day] = counters.get(day, 0) + 1
+        kind = _text(raw.get(LEGACY_COLUMNS['kind']))
+        reasons: list[str] = []
+        task_class = LEGACY_KIND_MAP.get(kind, '')
+        if not task_class:
+            task_class = 'ops'
+            reasons.append(f'task_class:未登记类型「{kind or "空"}」')
+        calls = _measure(_text(raw.get(LEGACY_COLUMNS['calls'])), 'tool_calls', reasons)
+        duration = _measure(
+            _text(raw.get(LEGACY_COLUMNS['duration'])), 'duration_min', reasons)
+        attribution = _text(raw.get(LEGACY_COLUMNS['attribution'])) or '-'
+        if attribution not in ATTRIBUTIONS:
+            attribution = '-'
+        overrun = _text(raw.get(LEGACY_COLUMNS['overrun']))
+        if overrun not in {'是', '否'}:
+            overrun = '否'
+        reasons.extend(['model:历史行未记录', 'tokens:历史行未记录'])
+        converted.append({
+            'date': day,
+            'task_id': f'legacy-{day.replace("-", "")}-{counters[day]:02d}',
+            'topic': _text(raw.get(LEGACY_COLUMNS['topic'])),
+            'task_class': task_class,
+            'source': 'legacy',
+            'model': UNMEASURED,
+            'tool_calls': calls,
+            'duration_min': duration,
+            'input_tokens': UNMEASURED,
+            'output_tokens': UNMEASURED,
+            'total_tokens': UNMEASURED,
+            'overrun': overrun,
+            'attribution': attribution,
+            'missing_reason': ';'.join(reasons),
+            'project': _text(raw.get(LEGACY_COLUMNS['project'])),
+            'legacy_kind': kind,
+        })
+    return converted
+
+
+def _task_from_row(index: int, row: dict[str, str]) -> Task:
+    model = _text(row.get(COLUMNS['model'])) or UNMEASURED
+    return Task(
+        index=index,
+        date=_text(row.get(COLUMNS['date'])),
+        task_id=_text(row.get(COLUMNS['task_id'])),
+        topic=_text(row.get(COLUMNS['topic'])) or '（未命名）',
+        task_class=_text(row.get(COLUMNS['task_class'])) or 'ops',
+        source=_text(row.get(COLUMNS['source'])) or '-',
+        model=model,
+        calls=_num(row.get(COLUMNS['calls'])),
+        duration=_num(row.get(COLUMNS['duration'])),
+        input_tokens=_num(row.get(COLUMNS['input_tokens'])),
+        output_tokens=_num(row.get(COLUMNS['output_tokens'])),
+        total_tokens=_num(row.get(COLUMNS['total_tokens'])),
+        overrun_flag=_text(row.get(COLUMNS['overrun'])) == '是',
+        attribution=_text(row.get(COLUMNS['attribution'])) or '-',
+        missing_reason=_text(row.get(COLUMNS['missing_reason'])),
+        project=_text(row.get(COLUMNS['project'])) or UNLABELED_PROJECT,
+        legacy_kind=_text(row.get(COLUMNS['legacy_kind'])),
+    )
+
+
+def _read_csv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    with path.open('r', encoding='utf-8-sig', newline='') as handle:
+        reader = csv.DictReader(handle)
+        names = [str(name).strip() for name in (reader.fieldnames or [])]
+        names = [name for name in names if name]
+        rows: list[dict[str, str]] = []
+        for raw in reader:
+            raw.pop(None, None)
+            row = {str(key).strip(): _text(value)
+                   for key, value in raw.items() if key is not None}
+            if any(row.values()):
+                rows.append(row)
+    return names, rows
+
+
 def read_rows(path: Path) -> tuple[list[Task], str]:
-    """读取流水；返回 (记录, 错误说明)。文件不存在或为空返回空记录与空说明。"""
+    """读取流水；旧表自动映射到新结构。返回 (记录, 错误说明)。"""
     if not path.is_file():
         return [], f'数据文件不存在：{path}'
     try:
-        with path.open('r', encoding='utf-8-sig', newline='') as handle:
-            reader = csv.DictReader(handle)
-            names = [str(name).strip() for name in (reader.fieldnames or [])]
-            missing = [COLUMNS[key] for key in REQUIRED if COLUMNS[key] not in names]
-            if missing:
-                return [], f'缺少必需列：{"、".join(missing)}（实际列：{"、".join(names)}）'
-            tasks: list[Task] = []
-            for raw in reader:
-                raw.pop(None, None)
-                row = {str(k).strip(): str(v or '').strip()
-                       for k, v in raw.items() if k is not None}
-                if not any(row.values()):
-                    continue
-                tasks.append(Task(
-                    index=len(tasks),
-                    date=row.get(COLUMNS['date'], ''),
-                    topic=row.get(COLUMNS['topic'], '') or '（未命名）',
-                    kind=row.get(COLUMNS['kind'], '') or '未分类',
-                    calls=_num(row.get(COLUMNS['calls'])),
-                    duration=_num(row.get(COLUMNS['duration'])),
-                    overrun_flag=row.get(COLUMNS['overrun'], '') == '是',
-                    attribution=row.get(COLUMNS['attribution'], '') or '-',
-                    project=row.get(COLUMNS['project'], '') or UNLABELED_PROJECT,
-                ))
+        names, rows = _read_csv(path)
     except OSError as exc:
         return [], f'读取失败：{exc}'
+    if is_legacy_header(names):
+        rows = legacy_rows_to_new(rows)
+    else:
+        missing = [COLUMNS[key] for key in REQUIRED if COLUMNS[key] not in names]
+        if missing:
+            return [], (f'缺少必需列：{"、".join(missing)}'
+                        f'（实际列：{"、".join(names)}）')
+    tasks = [_task_from_row(index, row) for index, row in enumerate(rows)]
     if not tasks:
         return [], f'数据文件无记录（仅表头或空文件）：{path}'
     return tasks, ''
 
 
-def _baseline(task: Task, tasks: list[Task], field: str) -> tuple[float | None, str]:
-    """同类单均值（排除自身）；同类无其它样本时返回 None，不跨类型借用基线。"""
+def _baseline(task: Task, tasks: list[Task], field: str) -> tuple[float | None, int]:
+    """同 ``task_class × model`` 单均值（排除自身）；同类无其它样本返回 (None, 0)。"""
     value = getattr(task, field)
     if value is None:
-        return None, ''
-    peers = [getattr(t, field) for t in tasks
-             if t.index != task.index and t.kind == task.kind
-             and getattr(t, field) is not None]
+        return None, 0
+    peers = [
+        getattr(item, field)
+        for item in tasks
+        if item.index != task.index
+        and item.task_class == task.task_class
+        and item.model == task.model
+        and getattr(item, field) is not None
+    ]
     if not peers:
-        return None, '同类样本不足'
-    baseline = _mean([float(v) for v in peers if v is not None])
-    return baseline, '同类'
+        return None, 0
+    return _mean([float(item) for item in peers if item is not None]), len(peers)
+
+
+def _ratio(task: Task, tasks: list[Task], field: str) -> tuple[float | None, int]:
+    value = getattr(task, field)
+    baseline, peers = _baseline(task, tasks, field)
+    if value is None or not baseline:
+        return None, peers
+    return value / baseline, peers
+
+
+def _default_attribution(result: dict[str, Any]) -> str:
+    """按可测比值给出默认归因；人工已填四类时不调用本函数。"""
+    calls = result['calls_ratio']
+    duration = result['duration_ratio']
+    output = result['output_ratio']
+    if output is not None and output >= OVERRUN_FACTOR and (
+            calls is None or calls < 2.0):
+        return '回报灌水'
+    if calls is not None and calls >= 2.0:
+        return '无效重试'
+    if calls is not None and calls >= OVERRUN_FACTOR:
+        return '重复摸底'
+    if duration is not None and duration >= OVERRUN_FACTOR:
+        return '上下文重建'
+    return '-'
+
+
+def evaluate(tasks: list[Task]) -> list[dict[str, Any]]:
+    """逐条计算规则超支、比值与有效归因（脚本口径，供报告与回写共用）。"""
+    results: list[dict[str, Any]] = []
+    for task in tasks:
+        calls_ratio, calls_peers = _ratio(task, tasks, 'calls')
+        duration_ratio, duration_peers = _ratio(task, tasks, 'duration')
+        output_ratio, _ = _ratio(task, tasks, 'output_tokens')
+        flags: list[str] = []
+        for ratio, label in ((calls_ratio, '调用'), (duration_ratio, '耗时'),
+                             (output_ratio, '输出token')):
+            if ratio is not None and ratio > OVERRUN_FACTOR:
+                flags.append(f'{label}×{ratio:.2f}')
+        rule_hit = bool(flags)
+        recorded_ok = task.attribution in ATTRIBUTIONS
+        item: dict[str, Any] = {
+            'index': task.index,
+            'date': task.date,
+            'task_id': task.task_id,
+            'topic': task.topic,
+            'task_class': task.task_class,
+            'model': task.model,
+            'calls': task.calls,
+            'duration': task.duration,
+            'total_tokens': task.total_tokens,
+            'calls_ratio': round(calls_ratio, 2) if calls_ratio is not None else None,
+            'duration_ratio': round(duration_ratio, 2) if duration_ratio is not None else None,
+            'output_ratio': round(output_ratio, 2) if output_ratio is not None else None,
+            'peers': max(calls_peers, duration_peers),
+            'rule_hit': rule_hit,
+            'rule_overrun': '是' if rule_hit else '否',
+            'flags': flags,
+            'ratio': round(max([value for value in (calls_ratio, duration_ratio,
+                                                    output_ratio)
+                                if value is not None], default=0.0), 2),
+            'recorded': task.overrun_flag,
+            'attribution_recorded': task.attribution,
+            'baseline_source': (
+                f'{task.task_class}×{task.model}（{max(calls_peers, duration_peers)} 条）'
+                if max(calls_peers, duration_peers) else '同类样本不足'),
+        }
+        if not rule_hit:
+            item['attribution'] = '-'
+        elif recorded_ok:
+            item['attribution'] = task.attribution
+        else:
+            item['attribution'] = _default_attribution(item)
+        item['classified'] = item['attribution'] in ATTRIBUTIONS
+        results.append(item)
+    return results
 
 
 def compute_overruns(tasks: list[Task]) -> list[dict[str, Any]]:
-    """按「同类均值 1.5 倍」逐条判定超支。"""
-    results: list[dict[str, Any]] = []
-    for task in tasks:
-        triggers: list[str] = []
-        ratio = 0.0
-        sources: list[str] = []
-        for field, label in (('calls', '调用'), ('duration', '耗时')):
-            value = getattr(task, field)
-            baseline, source = _baseline(task, tasks, field)
-            if value is None or not baseline:
-                continue
-            current = value / baseline
-            sources.append(f'{label}:{source}')
-            ratio = max(ratio, current)
-            if current > OVERRUN_FACTOR:
-                triggers.append(f'{label}×{current:.2f}')
-        rule_hit = bool(triggers)
-        if not rule_hit and not task.overrun_flag:
-            continue
-        classified = task.attribution in ATTRIBUTIONS
-        results.append({
-            'index': task.index,
-            'date': task.date,
-            'topic': task.topic,
-            'kind': task.kind,
-            'calls': task.calls,
-            'duration': task.duration,
-            'rule_hit': rule_hit,
-            'flags': triggers,
-            'ratio': round(ratio, 2),
-            'baseline_source': '；'.join(sources),
-            'recorded': task.overrun_flag,
-            'attribution': task.attribution,
-            'classified': classified,
-        })
-    return results
+    """返回「规则命中或记录标超支」的条目。"""
+    return [item for item in evaluate(tasks) if item['rule_hit'] or item['recorded']]
 
 
 def project_counts(tasks: list[Task]) -> dict[str, int]:
@@ -208,30 +437,61 @@ def project_counts(tasks: list[Task]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
-def per_type_stats(tasks: list[Task],
-                   overruns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按类型汇总单数、单均调用、单均耗时与超支数。"""
-    groups: dict[str, list[Task]] = {}
+def class_model_stats(tasks: list[Task],
+                      evaluated: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按 ``task_class × model`` 汇总单数、单均调用 / 耗时 / token 与超支数。"""
+    groups: dict[tuple[str, str], list[Task]] = {}
     for task in tasks:
-        groups.setdefault(task.kind, []).append(task)
-    overrun_count: dict[str, int] = {}
-    for item in overruns:
-        overrun_count[item['kind']] = overrun_count.get(item['kind'], 0) + 1
+        groups.setdefault((task.task_class, task.model), []).append(task)
+    overrun_count: dict[tuple[str, str], int] = {}
+    for item in evaluated:
+        if item['rule_hit']:
+            key = (item['task_class'], item['model'])
+            overrun_count[key] = overrun_count.get(key, 0) + 1
     stats: list[dict[str, Any]] = []
-    for kind, items in sorted(groups.items()):
-        calls = [t.calls for t in items if t.calls is not None]
-        durations = [t.duration for t in items if t.duration is not None]
+    for key, items in sorted(groups.items()):
+        calls = [item.calls for item in items if item.calls is not None]
+        durations = [item.duration for item in items if item.duration is not None]
+        tokens = [item.total_tokens for item in items if item.total_tokens is not None]
         stats.append({
-            'kind': kind,
+            'task_class': key[0],
+            'task_class_label': TASK_CLASS_LABELS.get(key[0], key[0]),
+            'model': key[1],
             'count': len(items),
             'avg_calls': round(_mean(calls) or 0.0, 2) if calls else None,
             'avg_duration': round(_mean(durations) or 0.0, 2) if durations else None,
+            'avg_tokens': round(_mean(tokens) or 0.0, 1) if tokens else None,
             'max_calls': max(calls) if calls else None,
             'max_duration': max(durations) if durations else None,
-            'overruns': overrun_count.get(kind, 0),
+            'overruns': overrun_count.get(key, 0),
         })
-    stats.sort(key=lambda item: (-item['count'], item['kind']))
+    stats.sort(key=lambda item: (-item['count'], item['task_class'], item['model']))
     return stats
+
+
+def daily_missing(tasks: list[Task]) -> list[dict[str, Any]]:
+    """单日缺失率：缺 calls / 缺 duration / 缺任一，以及当天 token 未计量行数。"""
+    groups: dict[str, list[Task]] = {}
+    for task in tasks:
+        groups.setdefault(task.date, []).append(task)
+    rows: list[dict[str, Any]] = []
+    for day in sorted(groups):
+        items = groups[day]
+        missing_calls = sum(1 for item in items if item.calls is None)
+        missing_duration = sum(1 for item in items if item.duration is None)
+        missing_rows = sum(1 for item in items
+                           if item.calls is None or item.duration is None)
+        missing_tokens = sum(1 for item in items if item.total_tokens is None)
+        rows.append({
+            'date': day,
+            'rows': len(items),
+            'missing_calls': missing_calls,
+            'missing_duration': missing_duration,
+            'missing_rows': missing_rows,
+            'missing_tokens': missing_tokens,
+            'missing_rate': round(missing_rows / len(items), 3),
+        })
+    return rows
 
 
 def round_comparison(tasks: list[Task], size: int) -> dict[str, Any]:
@@ -312,8 +572,9 @@ def find_anomalies(tasks: list[Task], z_threshold: float) -> list[dict[str, Any]
             if hit:
                 anomalies.append({
                     'date': task.date,
+                    'task_id': task.task_id,
                     'topic': task.topic,
-                    'kind': task.kind,
+                    'task_class': task.task_class,
                     'field': label,
                     'value': value,
                     'baseline': round(float(baseline), 2),
@@ -325,24 +586,35 @@ def find_anomalies(tasks: list[Task], z_threshold: float) -> list[dict[str, Any]
 def build_report(tasks: list[Task], source: Path, round_size: int,
                  z_threshold: float = Z_THRESHOLD) -> dict[str, Any]:
     """组装结构化复核结果。"""
-    overruns = compute_overruns(tasks)
+    evaluated = evaluate(tasks)
+    overruns = [item for item in evaluated if item['rule_hit'] or item['recorded']]
     distribution = dict.fromkeys(ATTRIBUTIONS, 0)
     unclassified: list[dict[str, Any]] = []
-    for item in overruns:
-        if item['classified']:
+    for item in evaluated:
+        if not item['rule_hit']:
+            continue
+        if item['attribution'] in ATTRIBUTIONS:
             distribution[item['attribution']] += 1
         else:
             unclassified.append(item)
-    unclassified = [item for item in unclassified if item['rule_hit']]
     rounds = round_comparison(tasks, round_size)
     anomalies = find_anomalies(tasks, z_threshold)
-    rule_overruns = [item for item in overruns if item['rule_hit']]
-    mismatch = [item for item in overruns if item['rule_hit'] != item['recorded']]
+    rule_overruns = [item for item in evaluated if item['rule_hit']]
+    mismatch = [
+        item for item in evaluated
+        if item['rule_hit'] != item['recorded']
+    ]
     missing_calls = sum(1 for task in tasks if task.calls is None)
     missing_duration = sum(1 for task in tasks if task.duration is None)
+    missing_tokens = sum(1 for task in tasks if task.total_tokens is None)
     missing_rows = sum(1 for task in tasks
                        if task.calls is None or task.duration is None)
     missing_rate = round(missing_rows / len(tasks), 3) if tasks else 0.0
+    class_counts: dict[str, int] = {}
+    model_counts: dict[str, int] = {}
+    for task in tasks:
+        class_counts[task.task_class] = class_counts.get(task.task_class, 0) + 1
+        model_counts[task.model] = model_counts.get(task.model, 0) + 1
     verdict = '正常'
     if rule_overruns or anomalies or unclassified or mismatch or missing_rows:
         verdict = '需复核'
@@ -350,7 +622,10 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'source': str(source),
         'rows': len(tasks),
         'projects': project_counts(tasks),
-        'per_type': per_type_stats(tasks, rule_overruns),
+        'task_classes': dict(sorted(class_counts.items(), key=lambda item: (-item[1], item[0]))),
+        'models': dict(sorted(model_counts.items(), key=lambda item: (-item[1], item[0]))),
+        'baselines': class_model_stats(tasks, evaluated),
+        'daily_missing': daily_missing(tasks),
         'overruns': overruns,
         'overrun_total': len(rule_overruns),
         'attribution': distribution,
@@ -358,12 +633,58 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'mismatch': mismatch,
         'missing_calls': missing_calls,
         'missing_duration': missing_duration,
+        'missing_tokens': missing_tokens,
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
         'rounds': rounds,
         'anomalies': anomalies,
         'verdict': verdict,
     }
+
+
+def writeback(path: Path, tasks: list[Task], *, apply: bool) -> dict[str, Any]:
+    """把脚本判定的 ``overrun`` / 默认 ``attribution`` 回写 CSV。
+
+    只接受新结构；旧表须先跑 ``token_log_append.py --migrate --apply``。
+    人工已填的四类归因保留；规则未命中时 ``attribution`` 复位为 ``-``。
+    """
+    names, rows = _read_csv(path)
+    if any(name not in names for name in FIELDS):
+        raise ValueError('流水仍是旧表结构，请先执行 token_log_append.py --migrate --apply')
+    if len(rows) != len(tasks):
+        raise ValueError(f'行数不一致：CSV {len(rows)} 行，解析 {len(tasks)} 行')
+    changed = 0
+    details: list[dict[str, str]] = []
+    for task, item in zip(tasks, evaluate(tasks), strict=True):
+        row = rows[task.index]
+        overrun = item['rule_overrun']
+        if overrun == '是':
+            attribution = (task.attribution if task.attribution in ATTRIBUTIONS
+                           else item['attribution'])
+        else:
+            attribution = '-'
+        if row.get(COLUMNS['overrun']) == overrun \
+                and row.get(COLUMNS['attribution']) == attribution:
+            continue
+        changed += 1
+        details.append({
+            'task_id': task.task_id,
+            'overrun': f'{row.get(COLUMNS["overrun"]) or "-"}→{overrun}',
+            'attribution': f'{row.get(COLUMNS["attribution"]) or "-"}→{attribution}',
+        })
+        row[COLUMNS['overrun']] = overrun
+        row[COLUMNS['attribution']] = attribution
+    applied = False
+    if apply and changed:
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        with tmp.open('w', encoding='utf-8', newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=FIELDS, lineterminator='\n')
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({field: row.get(field, '') for field in FIELDS})
+        os.replace(tmp, path)
+        applied = True
+    return {'changed': changed, 'applied': applied, 'details': details[:20]}
 
 
 def _one_line(report: dict[str, Any]) -> str:
@@ -374,13 +695,14 @@ def _one_line(report: dict[str, Any]) -> str:
                       f"耗时{rounds.get('duration_change_pct', '?')}%）")
     else:
         round_text = f"近两轮{rounds['verdict']}"
-    unclassified = len(report['unclassified'])
     projects = ' '.join(f'{name}:{count}' for name, count in report['projects'].items())
     return (f"[token-cost] {date.today().isoformat()} 复核 | "
-            f"{report['rows']} 单（{len(report['per_type'])} 类）| "
+            f"{report['rows']} 单（{len(report['task_classes'])} 类 / "
+            f"{len(report['models'])} 模型）| "
             f"项目 {projects or '无'} | "
-            f"超支 {report['overrun_total']} 单（未归类 {unclassified}）| "
-            f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}）| "
+            f"超支 {report['overrun_total']} 单（未归类 {len(report['unclassified'])}）| "
+            f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}），"
+            f"token 未计量 {report['missing_tokens']} 单 | "
             f"{round_text} | 异常 {len(report['anomalies'])} 个 | "
             f"判定 {report['verdict']}")
 
@@ -398,45 +720,69 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines = [
         f"# token 消耗复核（数据源：{report['source']}）",
         '',
-        f"- 记录 {report['rows']} 单 / {len(report['per_type'])} 类；"
-        f"超支 {report['overrun_total']} 单；未归类 {len(report['unclassified'])} 单；"
-        f"异常 {len(report['anomalies'])} 个；判定 **{report['verdict']}**",
+        f"- 记录 {report['rows']} 单 / {len(report['task_classes'])} 个 task_class / "
+        f"{len(report['models'])} 个 model；超支 {report['overrun_total']} 单；"
+        f"未归类 {len(report['unclassified'])} 单；异常 {len(report['anomalies'])} 个；"
+        f"判定 **{report['verdict']}**",
         '- 项目分布：' + (
             ' / '.join(f'{name} {count} 单'
                        for name, count in report['projects'].items())
             or '无'),
+        '- 分类分布：' + ' / '.join(
+            f'{name} {count} 单' for name, count in report['task_classes'].items()),
+        '- 模型分布：' + ' / '.join(
+            f'{name} {count} 单' for name, count in report['models'].items()),
         f"- 度量缺失：缺调用 {report['missing_calls']} 单 / 缺耗时 "
         f"{report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单，"
-        f"缺失率 {report['missing_rate']:.1%}",
-        '- 超支判定：调用数或耗时 > 同类单均值（排除自身）×1.5；'
-        '归因仅认四类：' + '、'.join(ATTRIBUTIONS),
+        f"缺失率 {report['missing_rate']:.1%}；真实 token 未计量 {report['missing_tokens']} 单",
+        '- 超支判定：调用数、耗时或输出 token > 同 task_class × model 单均值'
+        '（排除自身）×1.5；归因仅认四类：' + '、'.join(ATTRIBUTIONS),
         '',
-        '## 按类型单均',
+        '## 单日缺失率',
         '',
-        '| 类型 | 单数 | 单均调用 | 单均耗时(min) | 最大调用 | 最大耗时 | 超支 |',
+        '| 日期 | 单数 | 缺调用 | 缺耗时 | 缺任一项 | 缺失率 | token 未计量 |',
         '|---|---:|---:|---:|---:|---:|---:|',
     ]
-    for stat in report['per_type']:
+    for item in report['daily_missing']:
         lines.append(
-            f"| {stat['kind']} | {stat['count']} | {_fmt(stat['avg_calls'], 2)} | "
-            f"{_fmt(stat['avg_duration'], 2)} | {_fmt(stat['max_calls'], 0)} | "
-            f"{_fmt(stat['max_duration'], 0)} | {stat['overruns']} |")
+            f"| {item['date']} | {item['rows']} | {item['missing_calls']} | "
+            f"{item['missing_duration']} | {item['missing_rows']} | "
+            f"{item['missing_rate']:.1%} | {item['missing_tokens']} |")
+    lines += [
+        '',
+        '## task_class × model 基线',
+        '',
+        '| task_class | model | 单数 | 单均调用 | 单均耗时(min) | 单均token | 最大调用 | 最大耗时 | 超支 |',
+        '|---|---|---:|---:|---:|---:|---:|---:|---:|',
+    ]
+    if not report['baselines']:
+        lines.append('| 无 | - | 0 | - | - | - | - | - | - |')
+    for stat in report['baselines']:
+        lines.append(
+            f"| {stat['task_class']}（{stat['task_class_label']}） | {stat['model']} | "
+            f"{stat['count']} | {_fmt(stat['avg_calls'], 2)} | "
+            f"{_fmt(stat['avg_duration'], 2)} | {_fmt(stat['avg_tokens'], 1)} | "
+            f"{_fmt(stat['max_calls'], 0)} | {_fmt(stat['max_duration'], 0)} | "
+            f"{stat['overruns']} |")
     lines += [
         '',
         '## 超支项',
         '',
-        '| 日期 | 会话 | 类型 | 调用 | 耗时 | 规则命中 | 倍数 | 归因 | 归类 |',
-        '|---|---|---|---:|---:|---|---:|---|---|',
+        '| 日期 | task_id | 会话 | task_class | model | 调用 | 耗时 | token | 规则命中 | 倍数 | 归因 | 来源 |',
+        '|---|---|---|---|---|---:|---:|---:|---|---:|---|---|',
     ]
     if not report['overruns']:
-        lines.append('| 无 | - | - | - | - | - | - | - | - |')
+        lines.append('| 无 | - | - | - | - | - | - | - | - | - | - | - |')
     for item in report['overruns']:
         flag = item['rule_hit']
+        origin = '记录标超支' if item['recorded'] and not flag else '脚本判定'
         lines.append(
-            f"| {item['date']} | {item['topic']} | {item['kind']} | "
+            f"| {item['date']} | {item['task_id']} | {item['topic']} | "
+            f"{item['task_class']} | {item['model']} | "
             f"{_fmt(item['calls'], 0)} | {_fmt(item['duration'], 1)} | "
-            f"{'是' if flag else '否（记录标超支）'} | {item['ratio']:.2f} | "
-            f"{item['attribution']} | {'已归类' if item['classified'] else '未归类'} |")
+            f"{_fmt(item['total_tokens'], 0)} | "
+            f"{'是' if flag else '否'} | {item['ratio']:.2f} | "
+            f"{item['attribution']} | {origin} |")
     lines += [
         '',
         '## 归因分布',
@@ -449,10 +795,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"| 未归类 | {len(report['unclassified'])} |")
     if report['unclassified']:
         lines.append('')
-        lines.append('> 存在未归类超支：归不进四类说明基线本身有问题，应先修基线再复核。')
+        lines.append('> 存在未归类超支：同类样本不足或比值缺失，需补样本后复判。')
     if report['mismatch']:
         lines.append('')
-        lines.append(f"> 记录与规则判定不一致 {len(report['mismatch'])} 条，需人工确认基线。")
+        lines.append(f"> 记录与规则判定不一致 {len(report['mismatch'])} 条，"
+                     '可执行 `--writeback --apply` 由脚本回写。')
     if report['missing_rows']:
         lines.append('')
         lines.append(f"> 度量缺失 {report['missing_rows']} 单：属待办台账 A 类（会恶化），"
@@ -480,14 +827,15 @@ def render_markdown(report: dict[str, Any]) -> str:
         '',
         '## 异常值',
         '',
-        '| 日期 | 会话 | 类型 | 维度 | 数值 | 基线 | 稳健Z |',
-        '|---|---|---|---|---:|---:|---:|',
+        '| 日期 | task_id | 会话 | task_class | 维度 | 数值 | 基线 | 稳健Z |',
+        '|---|---|---|---|---|---:|---:|---:|',
     ]
     if not report['anomalies']:
-        lines.append('| 无 | - | - | - | - | - | - |')
+        lines.append('| 无 | - | - | - | - | - | - | - |')
     for item in report['anomalies']:
         lines.append(
-            f"| {item['date']} | {item['topic']} | {item['kind']} | {item['field']} | "
+            f"| {item['date']} | {item['task_id']} | {item['topic']} | "
+            f"{item['task_class']} | {item['field']} | "
             f"{_fmt(item['value'], 1)} | {_fmt(item['baseline'], 1)} | {item['score']:.2f} |")
     return '\n'.join(lines) + '\n'
 
@@ -522,13 +870,16 @@ def _reminder_due(state: dict[str, Any], total: int, round_size: int) -> tuple[b
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='token 消耗复核报告（只读，标准库）')
+    parser = argparse.ArgumentParser(description='token 消耗复核报告（读取 + 可选回写）')
     parser.add_argument('--log', default=str(DEFAULT_LOG), help='token 流水 CSV 路径')
     parser.add_argument('--round-size', type=int, default=5, help='每轮单数，缺省 5')
     parser.add_argument('--z-threshold', type=float, default=Z_THRESHOLD,
                         help='异常值稳健 Z 阈值，缺省 3.5')
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是 Markdown')
     parser.add_argument('--out', default='', help='写文件路径；缺省只打印到 stdout')
+    parser.add_argument('--writeback', action='store_true',
+                        help='把脚本判定的超支与默认归因回写 CSV（需配合 --apply）')
+    parser.add_argument('--apply', action='store_true', help='--writeback 时真正落盘')
     parser.add_argument('--reminder', action='store_true',
                         help='定时任务入口：满足触发条件时只输出一行摘要')
     parser.add_argument('--force-reminder', action='store_true',
@@ -546,11 +897,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f'无数据：{error}', file=sys.stderr)
         print(render_markdown({
-            'source': str(log_path), 'rows': 0, 'projects': {}, 'per_type': [],
+            'source': str(log_path), 'rows': 0, 'projects': {}, 'task_classes': {},
+            'models': {}, 'baselines': [], 'daily_missing': [],
             'overruns': [], 'overrun_total': 0,
             'attribution': dict.fromkeys(ATTRIBUTIONS, 0),
             'unclassified': [], 'mismatch': [],
-            'missing_calls': 0, 'missing_duration': 0,
+            'missing_calls': 0, 'missing_duration': 0, 'missing_tokens': 0,
             'missing_rows': 0, 'missing_rate': 0.0,
             'rounds': {'round_size': args.round_size, 'rounds': [],
                        'verdict': '样本不足', 'note': '无数据'},
@@ -558,7 +910,25 @@ def main(argv: list[str] | None = None) -> int:
         }), end='')
         return 0
 
+    writeback_info: dict[str, Any] | None = None
+    if args.writeback:
+        try:
+            writeback_info = writeback(log_path, tasks, apply=args.apply)
+        except (ValueError, OSError) as exc:
+            print(f'回写失败：{exc}', file=sys.stderr)
+            return 2
+        write_state = '已回写' if writeback_info['applied'] else '待回写（dry-run）'
+        print(f"回写：{write_state} {writeback_info['changed']} 行"
+              + ('' if args.apply else '；加 --apply 落盘'), file=sys.stderr)
+        if writeback_info['applied']:
+            tasks, error = read_rows(log_path)
+            if error:
+                print(f'无数据：{error}', file=sys.stderr)
+                return 2
+
     report = build_report(tasks, log_path, args.round_size, args.z_threshold)
+    if writeback_info is not None:
+        report['writeback'] = writeback_info
 
     if args.reminder or args.force_reminder:
         state_path = Path(args.state)

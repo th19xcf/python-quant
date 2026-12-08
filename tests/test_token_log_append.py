@@ -1,4 +1,4 @@
-"""token_log_append 的写入、去重、旧表补列、JSON 输入与字段校验。"""
+"""token_log_append：新结构写入、幂等、旧表读取、迁移与字段校验。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 
 from tools import token_log_append as tool
+from tools.token_cost_report import FIELDS
 
 LEGACY_HEADER = '日期,会话主题,类型,工具调用数,耗时分钟,是否超支,归因类别'
-FULL_HEADER = LEGACY_HEADER + ',项目标识'
+LEGACY_FULL = LEGACY_HEADER + ',项目标识'
 
 
 def _run(path: Path, *extra: str) -> int:
@@ -23,82 +24,122 @@ def _read(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _append(path: Path, *extra: str) -> int:
-    return _run(path, '--topic', '拆分增量核查', '--kind', '核查',
-                '--calls', '98', '--duration', 'unknown', '--apply', *extra)
+    return _run(path, '--task-id', '拆分增量核查', '--topic', '拆分增量核查',
+                '--task-class', 'verification', '--calls', '98',
+                '--duration', 'unmeasured', '--apply', *extra)
 
 
-def test_append_creates_file_with_project(tmp_path: Path, capsys):
+def _legacy(path: Path, rows: list[str]) -> None:
+    path.write_text('\n'.join([LEGACY_FULL, *rows]) + '\n', encoding='utf-8')
+
+
+def test_append_creates_new_schema_and_marks_unmeasured(tmp_path: Path, capsys):
     path = tmp_path / 'token_log.csv'
     assert _append(path) == 0
     fields, rows = _read(path)
-    assert fields == FULL_HEADER.split(',')
+    assert fields == FIELDS
     assert len(rows) == 1
-    assert rows[0]['会话主题'] == '拆分增量核查'
-    assert rows[0]['项目标识'] == '量化'
+    row = rows[0]
+    assert row['task_id'] == '拆分增量核查'
+    assert row['task_class'] == 'verification'
+    assert row['source'] == 'manual'
+    assert row['model'] == 'unmeasured'
+    assert row['total_tokens'] == 'unmeasured'
+    assert 'duration_min:未取到' in row['missing_reason']
+    assert 'tokens:' in row['missing_reason']
     assert '已追加' in capsys.readouterr().out
 
 
 def test_dry_run_does_not_create_file(tmp_path: Path):
     path = tmp_path / 'token_log.csv'
-    assert _run(path, '--topic', 'T', '--kind', '探源',
+    assert _run(path, '--topic', 'T', '--task-class', 'query',
                 '--calls', '3', '--duration', '1') == 0
     assert not path.exists()
 
 
-def test_legacy_header_gets_project_column(tmp_path: Path):
+def test_legacy_file_is_read_then_upgraded(tmp_path: Path):
     path = tmp_path / 'token_log.csv'
-    path.write_text(
-        LEGACY_HEADER + '\n2026-12-05,旧单,索引维护,21,10,否,-\n', encoding='utf-8')
+    _legacy(path, ['2026-12-05,旧单,核查,21,unknown,否,-,量化'])
     assert _append(path) == 0
     fields, rows = _read(path)
-    assert fields == FULL_HEADER.split(',')
+    assert fields == FIELDS
     assert len(rows) == 2
-    assert rows[0]['会话主题'] == '旧单'
-    assert rows[0]['项目标识'] == ''
-    assert rows[1]['项目标识'] == '量化'
+    old = rows[0]
+    assert old['task_id'] == 'legacy-20261205-01'
+    assert old['legacy_kind'] == '核查'
+    assert old['task_class'] == 'verification'
+    assert old['tool_calls'] == '21'
+    assert old['duration_min'] == 'unmeasured'
+    assert old['project'] == '量化'
+    assert 'duration_min:历史行未记录' in old['missing_reason']
+    assert rows[1]['task_id'] == '拆分增量核查'
 
 
-def test_duplicate_same_date_topic_calls_not_written(tmp_path: Path, capsys):
+def test_kind_maps_to_task_class(tmp_path: Path):
+    path = tmp_path / 'token_log.csv'
+    assert _run(path, '--task-id', 'K', '--topic', 'K', '--kind', '回测',
+                '--calls', '10', '--duration', '5', '--apply') == 0
+    _, rows = _read(path)
+    assert rows[0]['task_class'] == 'research'
+    assert rows[0]['legacy_kind'] == '回测'
+
+
+def test_duplicate_same_date_task_id_not_written(tmp_path: Path, capsys):
     path = tmp_path / 'token_log.csv'
     assert _append(path) == 0
-    assert _append(path) == 0  # 同日期 + 同主题
+    assert _append(path) == 0
     _, rows = _read(path)
     assert len(rows) == 1
     assert '重复未写入' in capsys.readouterr().out
 
 
-def test_update_same_task_overwrites_unknown(tmp_path: Path, capsys):
-    """同一单把 unknown 耗时补成实测值时，就地更新而不是新增一行。"""
+def test_update_same_task_overwrites_unmeasured(tmp_path: Path, capsys):
     path = tmp_path / 'token_log.csv'
     assert _append(path) == 0
-    assert _run(path, '--topic', '拆分增量核查', '--kind', '核查',
-                '--calls', '98', '--duration', '42', '--apply') == 0
+    assert _run(path, '--task-id', '拆分增量核查', '--topic', '拆分增量核查',
+                '--task-class', 'verification', '--calls', '98',
+                '--duration', '42', '--apply') == 0
     _, rows = _read(path)
     assert len(rows) == 1
-    assert rows[0]['耗时分钟'] == '42'
+    assert rows[0]['duration_min'] == '42'
+    assert 'duration_min' not in rows[0]['missing_reason']
     assert '已更新' in capsys.readouterr().out
+
+
+def test_tokens_total_derived_from_input_output(tmp_path: Path):
+    path = tmp_path / 'token_log.csv'
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', 'query',
+                '--calls', '10', '--duration', '5', '--input-tokens', '100',
+                '--output-tokens', '50', '--apply') == 0
+    _, rows = _read(path)
+    assert rows[0]['input_tokens'] == '100'
+    assert rows[0]['total_tokens'] == '150'
 
 
 def test_overrun_requires_attribution(tmp_path: Path):
     path = tmp_path / 'token_log.csv'
-    assert _run(path, '--topic', 'T', '--kind', '探源', '--calls', '10',
-                '--duration', '5', '--overrun', '是', '--apply') == 2
-    assert _run(path, '--topic', 'T', '--kind', '探源', '--calls', '10',
-                '--duration', '5', '--overrun', '是',
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', 'query',
+                '--calls', '10', '--duration', '5', '--overrun', '是',
+                '--apply') == 2
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', 'query',
+                '--calls', '10', '--duration', '5', '--overrun', '是',
                 '--attribution', '无效重试', '--apply') == 0
 
 
 def test_invalid_fields_rejected(tmp_path: Path):
     path = tmp_path / 'token_log.csv'
-    assert _run(path, '--topic', 'T', '--kind', '探源', '--calls', '10',
-                '--duration', '5', '--date', '2026/12/06', '--apply') == 2
-    assert _run(path, '--topic', 'T', '--kind', '探源', '--calls', '-1',
-                '--duration', '5', '--apply') == 2
-    assert _run(path, '--topic', '', '--kind', '探源', '--calls', '10',
-                '--duration', '5', '--apply') == 2
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', 'query',
+                '--calls', '10', '--duration', '5', '--date', '2026/12/06',
+                '--apply') == 2
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', 'query',
+                '--calls', '-1', '--duration', '5', '--apply') == 2
+    assert _run(path, '--task-id', '', '--topic', '', '--task-class', 'query',
+                '--calls', '10', '--duration', '5', '--apply') == 2
+    assert _run(path, '--task-id', 'T', '--topic', 'T', '--task-class', '未知',
+                '--calls', '10', '--duration', '5', '--apply') == 2
 
 
-def test_json_input(tmp_path: Path):
+def test_json_input_accepts_legacy_chinese_keys(tmp_path: Path):
     path = tmp_path / 'token_log.csv'
     payload = {
         '日期': '2026-12-06',
@@ -115,5 +156,44 @@ def test_json_input(tmp_path: Path):
     assert _run(path, '--json', str(json_path), '--apply') == 0
     _, rows = _read(path)
     assert len(rows) == 1
-    assert rows[0]['会话主题'] == 'JSON 单'
-    assert rows[0]['项目标识'] == '量化'
+    assert rows[0]['topic'] == 'JSON 单'
+    assert rows[0]['task_class'] == 'query'
+    assert rows[0]['legacy_kind'] == '查询'
+
+
+def test_migrate_preserves_rows_and_backs_up(tmp_path: Path):
+    path = tmp_path / 'token_log.csv'
+    _legacy(path, [
+        '2026-12-05,旧单A,核查,21,unknown,否,-,量化',
+        '2026-12-05,旧单B,feat,30,10,是,无效重试,量化',
+        '2026-12-06,旧单C,收口,unknown,unknown,否,-,量化',
+    ])
+    before = path.read_text(encoding='utf-8')
+    assert _run(path, '--migrate') == 0
+    assert path.read_text(encoding='utf-8') == before  # dry-run 不改文件
+
+    assert _run(path, '--migrate', '--apply') == 0
+    fields, rows = _read(path)
+    assert fields == FIELDS
+    assert len(rows) == 3
+    assert [row['task_id'] for row in rows] == [
+        'legacy-20261205-01', 'legacy-20261205-02', 'legacy-20261206-01']
+    assert [row['task_class'] for row in rows] == [
+        'verification', 'engineering', 'docs']
+    assert rows[2]['tool_calls'] == 'unmeasured'
+    assert rows[2]['duration_min'] == 'unmeasured'
+    backup = tmp_path / 'token_log_legacy_backup_20261208.csv'
+    assert backup.is_file()
+    assert backup.read_text(encoding='utf-8') == before
+
+    # 已是新结构时再迁移是幂等空操作。
+    assert _run(path, '--migrate', '--apply') == 0
+    assert len(_read(path)[1]) == 3
+
+
+def test_infer_task_class_from_commit_subject():
+    assert tool.infer_task_class('fix(data): 修涨跌停') == 'data'
+    assert tool.infer_task_class('feat(backtest): 新撮合') == 'research'
+    assert tool.infer_task_class('docs: 更新说明') == 'docs'
+    assert tool.infer_task_class('refactor(core): y') == 'engineering'
+    assert tool.infer_task_class('fix(tests): 补用例') == 'verification'

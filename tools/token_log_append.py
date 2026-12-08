@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
-"""token 流水追加（R22 强制落盘，标准库）。
+"""token 流水追加与迁移（标准库）。
 
-每个会话结束前必须向 token 流水表追加一行，字段::
+流水结构（以 ``date + task_id`` 为主键，列名见 :data:`tools.token_cost_report.FIELDS`）::
 
-    日期, 会话主题, 类型, 工具调用数, 耗时分钟, 是否超支, 归因类别, 项目标识
+    date, task_id, topic, task_class, source, model, tool_calls, duration_min,
+    input_tokens, output_tokens, total_tokens, overrun, attribution,
+    missing_reason, project, legacy_kind
 
-行为：
+- ``task_class`` 收敛为 8 类；``source`` 记来源（finalize / manual / legacy）；
+- ``model`` 与 ``*_tokens`` 有实测就填，取不到写 ``unmeasured`` 并在
+  ``missing_reason`` 写明原因，禁止估算成 0；
+- 旧表可用 ``--migrate --apply`` 一次性迁移：不丢行、不丢字段，原「类型」保留在
+  ``legacy_kind``，映射到 8 类，``task_id`` 合成 ``legacy-<yyyymmdd>-<nn>``；
+  迁移前自动在同目录留一份 ``*_legacy_backup_<yyyymmdd>.csv``。
 
-- 字段校验：日期须为 ``YYYY-MM-DD``；主题 / 类型 / 项目标识非空；调用数与耗时须为
-  非负数字或 ``unknown`` / ``unmeasured``；是否超支仅 ``是`` / ``否``；超支为「是」时
-  归因必须命中四类之一（重复摸底 / 上下文重建 / 回报灌水 / 无效重试）。
-- 幂等：同日期 + 同主题视为同一单；重复写入内容一致时不新增行（退出码仍为 0），
-  值有变化时就地更新该行（用于把 ``unknown`` 耗时补成实测值），不产生重复行。
-- 旧表兼容：若存量文件缺「项目标识」列，首次追加时自动补列，旧行该列留空，
-  复核脚本把空值记为「未标注」。
-- 落地文件默认 ``logs/token_log.csv``（与 ``logs/task_ledger.csv`` 同级，按 .gitignore
-  不入库）；本项目标识固定为 ``量化``，不读写其它项目的流水表。
-- 两种输入：命令行参数，或 ``--json`` 指定的 JSON 文件（对象或单元素数组）。
-- 默认 dry-run，``--apply`` 才落盘；落盘为同目录临时文件 + ``os.replace`` 原子替换。
+幂等：同 ``date + task_id`` 视为同一单；内容一致不新增行，值有变化就地更新
+（用于把 ``unknown`` / ``unmeasured`` 补成实测值）。
 
 用法::
 
-    python tools/token_log_append.py --topic "拆分增量核查" --kind 核查 \\
-        --calls 98 --duration unknown --project 量化 --apply
+    python tools/token_log_append.py --task-id 拆分增量核查 --topic 拆分增量核查 \\
+        --task-class verification --calls 98 --duration unmeasured --apply
     python tools/token_log_append.py --json work/token_row.json --apply
+    python tools/token_log_append.py --migrate --apply
 """
 
 from __future__ import annotations
@@ -32,6 +31,8 @@ import argparse
 import csv
 import json
 import os
+import re
+import shutil
 import sys
 from datetime import date
 from pathlib import Path
@@ -45,26 +46,77 @@ from tools.token_cost_report import (  # noqa: E402
     ATTRIBUTIONS,
     COLUMNS,
     DEFAULT_LOG,
+    FIELDS,
+    LEGACY_COLUMNS,
+    LEGACY_KIND_MAP,
+    LEGACY_REQUIRED,
+    TASK_CLASSES,
+    UNMEASURED,
+    legacy_rows_to_new,
 )
 
-# 追加后的固定列序（中文表头）；前 7 列为旧表已有列，项目标识为新增列。
-FIELD_ORDER = [
-    COLUMNS['date'], COLUMNS['topic'], COLUMNS['kind'], COLUMNS['calls'],
-    COLUMNS['duration'], COLUMNS['overrun'], COLUMNS['attribution'],
-    COLUMNS['project'],
-]
-LEGACY_FIELDS = FIELD_ORDER[:-1]
-UNKNOWN_TOKENS = {'unknown', 'unmeasured'}
+UNKNOWN_TOKENS = {'', '-', 'unknown', 'unmeasured', 'none', 'null'}
 OVERRUN_VALUES = {'是', '否'}
+SOURCES = ('finalize', 'manual', 'legacy')
 
-# JSON 输入的键别名：中文表头与英文键都接受。
-_ENGLISH_KEYS = {
-    'date': COLUMNS['date'], 'topic': COLUMNS['topic'], 'kind': COLUMNS['kind'],
-    'calls': COLUMNS['calls'], 'duration': COLUMNS['duration'],
-    'overrun': COLUMNS['overrun'], 'attribution': COLUMNS['attribution'],
-    'project': COLUMNS['project'],
+#: 约定式提交的 type / scope → 8 类；未命中按 engineering。
+_SCOPE_CLASS = {
+    'data': 'data', 'quality': 'data', 'dataset': 'data', 'datasets': 'data',
+    'backtest': 'research', 'research': 'research', 'factor': 'research',
+    'factors': 'research', 'l3': 'research', 'signal': 'research',
+    'docs': 'docs', 'doc': 'docs',
+    'rules': 'rules', 'gate': 'rules', 'governance': 'rules',
+    'daily': 'ops', 'ops': 'ops', 'ci': 'ops', 'chore': 'ops',
+    'test': 'verification', 'tests': 'verification', 'audit': 'verification',
 }
-KEY_ALIASES = {**_ENGLISH_KEYS, **{field: field for field in COLUMNS.values()}}
+_TYPE_CLASS = {
+    'docs': 'docs', 'test': 'verification', 'chore': 'ops', 'ci': 'ops',
+    'style': 'engineering', 'build': 'ops',
+}
+_COMMIT_HEAD_RE = re.compile(r'^([A-Za-z]+)(?:\(([^)]+)\))?!?:')
+
+
+def infer_task_class(message: str) -> str:
+    """从约定式提交标题推断 task_class；推不出时归 engineering。"""
+    first = (message.strip().splitlines() or [''])[0].strip()
+    match = _COMMIT_HEAD_RE.match(first)
+    if not match:
+        return 'engineering'
+    kind, scope = match.group(1).lower(), (match.group(2) or '').strip().lower()
+    if scope and scope in _SCOPE_CLASS:
+        return _SCOPE_CLASS[scope]
+    return _TYPE_CLASS.get(kind, 'engineering')
+
+# JSON 输入的键别名：英文键与中文旧表头都接受。
+_ENGLISH_KEYS = {
+    'date': COLUMNS['date'],
+    'task_id': COLUMNS['task_id'],
+    'topic': COLUMNS['topic'],
+    'task_class': COLUMNS['task_class'],
+    'source': COLUMNS['source'],
+    'model': COLUMNS['model'],
+    'calls': COLUMNS['calls'],
+    'duration': COLUMNS['duration'],
+    'input_tokens': COLUMNS['input_tokens'],
+    'output_tokens': COLUMNS['output_tokens'],
+    'total_tokens': COLUMNS['total_tokens'],
+    'overrun': COLUMNS['overrun'],
+    'attribution': COLUMNS['attribution'],
+    'missing_reason': COLUMNS['missing_reason'],
+    'project': COLUMNS['project'],
+    'legacy_kind': COLUMNS['legacy_kind'],
+}
+_LEGACY_KEYS = {
+    LEGACY_COLUMNS['date']: COLUMNS['date'],
+    LEGACY_COLUMNS['topic']: COLUMNS['topic'],
+    LEGACY_COLUMNS['kind']: COLUMNS['legacy_kind'],
+    LEGACY_COLUMNS['calls']: COLUMNS['calls'],
+    LEGACY_COLUMNS['duration']: COLUMNS['duration'],
+    LEGACY_COLUMNS['overrun']: COLUMNS['overrun'],
+    LEGACY_COLUMNS['attribution']: COLUMNS['attribution'],
+    LEGACY_COLUMNS['project']: COLUMNS['project'],
+}
+KEY_ALIASES = {**_ENGLISH_KEYS, **_LEGACY_KEYS, **{field: field for field in FIELDS}}
 
 
 def _normalize(value: Any) -> str:
@@ -75,88 +127,227 @@ def _is_unknown(value: str) -> bool:
     return value.lower() in UNKNOWN_TOKENS
 
 
-def _validate_number(label: str, value: str) -> str:
+def _measure(label: str, value: str) -> str:
+    """数值原样保留；unknown / 空值统一写 ``unmeasured``。"""
     if _is_unknown(value):
-        return value.lower()
+        return UNMEASURED
     try:
         number = float(value)
     except ValueError as exc:
-        raise ValueError(f'{label} 须为非负数字或 unknown/unmeasured，收到 {value!r}') from exc
+        raise ValueError(
+            f'{label} 须为非负数字或 unmeasured，收到 {value!r}') from exc
     if number < 0:
         raise ValueError(f'{label} 不能为负，收到 {value!r}')
     return value
 
 
-def _validate_row(raw: dict[str, str]) -> dict[str, str]:
-    row = {field: raw.get(field, '').strip() for field in FIELD_ORDER}
+def _auto_missing_reason(row: dict[str, str]) -> str:
+    """按 unmeasured 字段生成缺因，明确标注而不是留空。"""
+    reasons: list[str] = []
+    if row[COLUMNS['calls']] == UNMEASURED:
+        reasons.append('tool_calls:未取到')
+    if row[COLUMNS['duration']] == UNMEASURED:
+        reasons.append('duration_min:未取到')
+    if row[COLUMNS['model']] == UNMEASURED:
+        reasons.append('model:无会话模型缓存')
+    missing_tokens = [field for field in
+                      (COLUMNS['input_tokens'], COLUMNS['output_tokens'],
+                       COLUMNS['total_tokens'])
+                      if row[field] == UNMEASURED]
+    if len(missing_tokens) == 3:
+        reasons.append('tokens:本机无逐会话 token 计量')
+    else:
+        reasons.extend(f'{field}:未取到' for field in missing_tokens)
+    return ';'.join(reasons)
+
+
+def validate_row(raw: dict[str, Any]) -> dict[str, str]:
+    """校验并补齐一行；返回 16 列规范行。"""
+    row = {field: _normalize(raw.get(field)) for field in FIELDS}
     try:
         date.fromisoformat(row[COLUMNS['date']])
     except ValueError as exc:
         raise ValueError(
             f'{COLUMNS["date"]} 须为 YYYY-MM-DD，收到 {row[COLUMNS["date"]]!r}') from exc
-    for field in (COLUMNS['topic'], COLUMNS['kind'], COLUMNS['project']):
+    row[COLUMNS['task_id']] = row[COLUMNS['task_id']] or row[COLUMNS['topic']]
+    for field in (COLUMNS['task_id'], COLUMNS['topic'], COLUMNS['project']):
         if not row[field]:
             raise ValueError(f'{field} 不能为空')
-    row[COLUMNS['calls']] = _validate_number(COLUMNS['calls'], row[COLUMNS['calls']])
-    row[COLUMNS['duration']] = _validate_number(
-        COLUMNS['duration'], row[COLUMNS['duration']])
+    if row[COLUMNS['task_class']] not in TASK_CLASSES:
+        raise ValueError(
+            f'{COLUMNS["task_class"]} 须为 8 类之一（{"、".join(TASK_CLASSES)}），'
+            f'收到 {row[COLUMNS["task_class"]] or "空"}')
+    row[COLUMNS['source']] = row[COLUMNS['source']] or 'manual'
+    if row[COLUMNS['source']] not in SOURCES:
+        raise ValueError(
+            f'{COLUMNS["source"]} 须为 {"、".join(SOURCES)}，'
+            f'收到 {row[COLUMNS["source"]]!r}')
+    row[COLUMNS['model']] = row[COLUMNS['model']] or UNMEASURED
+    row[COLUMNS['calls']] = _measure(COLUMNS['calls'], row[COLUMNS['calls']])
+    row[COLUMNS['duration']] = _measure(COLUMNS['duration'], row[COLUMNS['duration']])
+    for field in (COLUMNS['input_tokens'], COLUMNS['output_tokens'],
+                  COLUMNS['total_tokens']):
+        row[field] = _measure(field, row[field])
+    if row[COLUMNS['total_tokens']] == UNMEASURED \
+            and row[COLUMNS['input_tokens']] != UNMEASURED \
+            and row[COLUMNS['output_tokens']] != UNMEASURED:
+        total = float(row[COLUMNS['input_tokens']]) + float(row[COLUMNS['output_tokens']])
+        row[COLUMNS['total_tokens']] = str(int(total)) if total.is_integer() else str(total)
     if row[COLUMNS['overrun']] not in OVERRUN_VALUES:
-        raise ValueError(
-            f'{COLUMNS["overrun"]} 只能是 是/否，收到 {row[COLUMNS["overrun"]]!r}')
+        if not row[COLUMNS['overrun']]:
+            row[COLUMNS['overrun']] = '否'
+        else:
+            raise ValueError(
+                f'{COLUMNS["overrun"]} 只能是 是/否，收到 {row[COLUMNS["overrun"]]!r}')
     attribution = row[COLUMNS['attribution']] or '-'
-    if row[COLUMNS['overrun']] == '是' and attribution not in ATTRIBUTIONS:
-        raise ValueError(
-            f'超支为「是」时 {COLUMNS["attribution"]} 必须命中四类之一'
-            f'（{"、".join(ATTRIBUTIONS)}），收到 {attribution!r}')
     if attribution != '-' and attribution not in ATTRIBUTIONS:
         raise ValueError(
             f'{COLUMNS["attribution"]} 只能是四类之一或 -，收到 {attribution!r}')
+    if row[COLUMNS['overrun']] == '是' and attribution not in ATTRIBUTIONS:
+        raise ValueError(
+            f'超支为「是」时 {COLUMNS["attribution"]} 必须命中四类之一'
+            f'（{"、".join(ATTRIBUTIONS)}）；可先写「否」，由 '
+            'token_cost_report.py --writeback --apply 由脚本回写')
     row[COLUMNS['attribution']] = attribution
+    if not row[COLUMNS['missing_reason']]:
+        row[COLUMNS['missing_reason']] = _auto_missing_reason(row)
     return row
 
 
-def _read_existing(path: Path) -> tuple[list[str], list[dict[str, str]]]:
-    """读取存量流水；缺项目标识列时补列，旧行该列留空。"""
-    if not path.is_file():
-        return list(FIELD_ORDER), []
+def _read_raw(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     with path.open('r', encoding='utf-8-sig', newline='') as handle:
         reader = csv.DictReader(handle)
-        fields = [str(name).strip() for name in (reader.fieldnames or [])]
-        fields = [name for name in fields if name]
-        missing = [field for field in LEGACY_FIELDS if field not in fields]
-        if missing:
-            raise ValueError(f'存量流水缺少必需列：{"、".join(missing)}（{path}）')
-        if COLUMNS['project'] not in fields:
-            fields.append(COLUMNS['project'])
+        names = [str(name).strip() for name in (reader.fieldnames or [])]
+        names = [name for name in names if name]
         rows: list[dict[str, str]] = []
         for raw in reader:
             raw.pop(None, None)
             row = {str(key).strip(): _normalize(value)
                    for key, value in raw.items() if key is not None}
-            if not any(row.values()):
-                continue
-            rows.append({field: row.get(field, '') for field in fields})
-    return fields, rows
+            if any(row.values()):
+                rows.append(row)
+    return names, rows
+
+
+def _read_existing(path: Path) -> list[dict[str, str]]:
+    """读取存量流水；旧表自动映射到新结构，未知表头直接报错。"""
+    if not path.is_file():
+        return []
+    names, rows = _read_raw(path)
+    if not names:
+        return []
+    if COLUMNS['task_id'] in names:
+        missing = [field for field in FIELDS if field not in names]
+        if missing:
+            raise ValueError(f'存量流水缺少必需列：{"、".join(missing)}（{path}）')
+        return rows
+    missing = [LEGACY_COLUMNS[key] for key in LEGACY_REQUIRED if LEGACY_COLUMNS[key] not in names]
+    if missing:
+        raise ValueError(
+            f'存量流水表头无法识别，缺少：{"、".join(missing)}（{path}）；'
+            '可先执行 --migrate 查看迁移计划')
+    return legacy_rows_to_new(rows)
 
 
 def _find_same_task(row: dict[str, str], rows: list[dict[str, str]]) -> int | None:
-    """同日期 + 同主题视为同一单，返回已存在行下标。"""
-    target = (row[COLUMNS['date']].strip(), row[COLUMNS['topic']].strip())
+    """同 ``date + task_id`` 视为同一单，返回已存在行下标。"""
+    target = (row[COLUMNS['date']].strip(), row[COLUMNS['task_id']].strip())
     for index, existing in enumerate(rows):
         if (existing.get(COLUMNS['date'], '').strip(),
-                existing.get(COLUMNS['topic'], '').strip()) == target:
+                existing.get(COLUMNS['task_id'], '').strip()) == target:
             return index
     return None
 
 
-def _write(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None:
+def _write(path: Path, rows: list[dict[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + '.tmp')
     with tmp.open('w', encoding='utf-8', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields, lineterminator='\n')
+        writer = csv.DictWriter(handle, fieldnames=FIELDS, lineterminator='\n')
         writer.writeheader()
-        writer.writerows(rows)
+        for row in rows:
+            writer.writerow({field: row.get(field, '') for field in FIELDS})
     os.replace(tmp, path)
+
+
+def append_row(path: Path, raw: dict[str, Any], *, apply: bool = True) -> dict[str, Any]:
+    """追加或就地更新一行；返回 ``{'state', 'rows', 'row'}``。
+
+    ``state`` 取 ``written`` / ``updated`` / ``duplicate`` / ``dry-run``；
+    校验失败抛 ``ValueError``，由调用方决定是否阻断。
+    """
+    row = validate_row(raw)
+    rows = _read_existing(path)
+    index = _find_same_task(row, rows)
+    if index is not None:
+        existing = rows[index]
+        if all(_normalize(existing.get(field)) == row[field] for field in FIELDS):
+            return {'state': 'duplicate', 'rows': len(rows), 'row': row}
+        if not apply:
+            return {'state': 'dry-run', 'rows': len(rows), 'row': row}
+        rows[index] = row
+        _write(path, rows)
+        return {'state': 'updated', 'rows': len(rows), 'row': row}
+    if not apply:
+        return {'state': 'dry-run', 'rows': len(rows), 'row': row}
+    rows.append(row)
+    _write(path, rows)
+    return {'state': 'written', 'rows': len(rows), 'row': row}
+
+
+def _verify_legacy(old_rows: list[dict[str, str]],
+                   new_rows: list[dict[str, str]]) -> None:
+    """迁移逐行对拍：不丢行、不丢字段，unknown 只变成 unmeasured。"""
+    if len(old_rows) != len(new_rows):
+        raise ValueError(f'迁移行数不符：原 {len(old_rows)} 行 → 新 {len(new_rows)} 行')
+    for old, new in zip(old_rows, new_rows, strict=True):
+        checks = (
+            (old.get(LEGACY_COLUMNS['date'], ''), new[COLUMNS['date']], '日期'),
+            (old.get(LEGACY_COLUMNS['topic'], ''), new[COLUMNS['topic']], '会话主题'),
+            (old.get(LEGACY_COLUMNS['project'], ''), new[COLUMNS['project']], '项目标识'),
+            (old.get(LEGACY_COLUMNS['kind'], ''), new[COLUMNS['legacy_kind']], '类型'),
+        )
+        for before, after, label in checks:
+            if _normalize(before) != _normalize(after):
+                raise ValueError(f'迁移对拍失败（{label}）：{before!r} → {after!r}')
+        for key in ('calls', 'duration'):
+            before = _normalize(old.get(LEGACY_COLUMNS[key]))
+            after = new[COLUMNS[key]]
+            if _is_unknown(before):
+                if after != UNMEASURED:
+                    raise ValueError(f'迁移对拍失败（{key}）：{before!r} → {after!r}')
+            elif before != after:
+                raise ValueError(f'迁移对拍失败（{key}）：{before!r} → {after!r}')
+        before_overrun = _normalize(old.get(LEGACY_COLUMNS['overrun'])) or '否'
+        if before_overrun not in OVERRUN_VALUES:
+            before_overrun = '否'
+        if before_overrun != new[COLUMNS['overrun']]:
+            raise ValueError(f'迁移对拍失败（是否超支）：{before_overrun!r} → '
+                             f'{new[COLUMNS["overrun"]]!r}')
+
+
+def migrate_legacy(path: Path, *, apply: bool) -> dict[str, Any]:
+    """旧表一次性迁移到新结构；迁移前在原目录留无 BOM 的完整副本。"""
+    if not path.is_file():
+        raise ValueError(f'流水不存在：{path}')
+    names, old_rows = _read_raw(path)
+    if COLUMNS['task_id'] in names:
+        return {'status': 'current', 'rows': len(old_rows), 'backup': None}
+    missing = [LEGACY_COLUMNS[key] for key in LEGACY_REQUIRED
+               if LEGACY_COLUMNS[key] not in names]
+    if missing:
+        raise ValueError(f'表头无法识别，缺少：{"、".join(missing)}（{path}）')
+    new_rows = legacy_rows_to_new(old_rows)
+    _verify_legacy(old_rows, new_rows)
+    backup: Path | None = None
+    if apply:
+        backup = path.with_name(
+            f'{path.stem}_legacy_backup_{date.today():%Y%m%d}{path.suffix}')
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        _write(path, new_rows)
+    return {'status': 'migrated' if apply else 'dry-run',
+            'rows': len(new_rows), 'backup': str(backup) if backup else None}
 
 
 def _row_from_json(path: Path) -> dict[str, str]:
@@ -179,15 +370,27 @@ def _row_from_json(path: Path) -> dict[str, str]:
     return row
 
 
-def _build_row(args: argparse.Namespace) -> dict[str, str]:
-    raw: dict[str, str] = {}
+def _build_row(args: argparse.Namespace) -> dict[str, Any]:
+    raw: dict[str, Any] = {}
     if args.json:
         raw.update(_row_from_json(Path(args.json)))
     overrides = {
-        COLUMNS['date']: args.date, COLUMNS['topic']: args.topic,
-        COLUMNS['kind']: args.kind, COLUMNS['calls']: args.calls,
-        COLUMNS['duration']: args.duration, COLUMNS['overrun']: args.overrun,
-        COLUMNS['attribution']: args.attribution, COLUMNS['project']: args.project,
+        COLUMNS['date']: args.date,
+        COLUMNS['task_id']: args.task_id,
+        COLUMNS['topic']: args.topic,
+        COLUMNS['task_class']: args.task_class,
+        COLUMNS['source']: args.source,
+        COLUMNS['model']: args.model,
+        COLUMNS['calls']: args.calls,
+        COLUMNS['duration']: args.duration,
+        COLUMNS['input_tokens']: args.input_tokens,
+        COLUMNS['output_tokens']: args.output_tokens,
+        COLUMNS['total_tokens']: args.total_tokens,
+        COLUMNS['overrun']: args.overrun,
+        COLUMNS['attribution']: args.attribution,
+        COLUMNS['missing_reason']: args.missing_reason,
+        COLUMNS['project']: args.project,
+        COLUMNS['legacy_kind']: args.kind,
     }
     for field, value in overrides.items():
         if value is not None:
@@ -195,58 +398,78 @@ def _build_row(args: argparse.Namespace) -> dict[str, str]:
     raw.setdefault(COLUMNS['date'], date.today().isoformat())
     raw.setdefault(COLUMNS['overrun'], '否')
     raw.setdefault(COLUMNS['attribution'], '-')
-    for field in (COLUMNS['topic'], COLUMNS['kind'], COLUMNS['calls'],
-                  COLUMNS['duration'], COLUMNS['project']):
-        if field not in raw:
-            raise ValueError(f'缺少字段 {field}：请在命令行或 JSON 中给出')
-    return _validate_row(raw)
+    raw.setdefault(COLUMNS['source'], 'manual')
+    raw.setdefault(COLUMNS['project'], '量化')
+    raw[COLUMNS['task_id']] = raw.get(COLUMNS['task_id']) or raw.get(COLUMNS['topic'], '')
+    raw[COLUMNS['task_class']] = raw.get(COLUMNS['task_class']) or LEGACY_KIND_MAP.get(
+        raw.get(COLUMNS['legacy_kind'], ''), '')
+    for field in (COLUMNS['topic'], COLUMNS['task_class'],
+                  COLUMNS['calls'], COLUMNS['duration']):
+        if not raw.get(field):
+            hint = ''
+            if field == COLUMNS['task_class']:
+                hint = f'（--task-class {"|".join(TASK_CLASSES)}）'
+            raise ValueError(f'缺少字段 {field}{hint}：请在命令行或 JSON 中给出')
+    return raw
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='token 流水追加（R22 强制落盘）')
+    parser = argparse.ArgumentParser(description='token 流水追加与旧表迁移')
     parser.add_argument('--file', default=str(DEFAULT_LOG), help='token 流水 CSV 路径')
     parser.add_argument('--json', default=None, help='JSON 输入文件（对象或单元素数组）')
+    parser.add_argument('--migrate', action='store_true',
+                        help='把旧表（中文列）一次性迁移到新结构；配合 --apply 落盘')
     parser.add_argument('--date', default=None, help='日期 YYYY-MM-DD，缺省今天')
+    parser.add_argument('--task-id', default=None, help='任务主键；缺省用 --topic')
     parser.add_argument('--topic', default=None, help='会话主题')
-    parser.add_argument('--kind', default=None, help='类型')
-    parser.add_argument('--calls', default=None, help='工具调用数（数字或 unknown/unmeasured）')
-    parser.add_argument('--duration', default=None, help='耗时分钟（数字或 unknown/unmeasured）')
+    parser.add_argument('--task-class', default=None,
+                        help=f'8 类之一：{"、".join(TASK_CLASSES)}')
+    parser.add_argument('--kind', default=None, help='旧「类型」，迁移映射后写入 legacy_kind')
+    parser.add_argument('--source', default=None, help='来源：finalize / manual / legacy')
+    parser.add_argument('--model', default=None, help='会话模型名，缺省 unmeasured')
+    parser.add_argument('--calls', default=None,
+                        help='工具调用数（数字或 unmeasured）')
+    parser.add_argument('--duration', default=None,
+                        help='耗时分钟（数字或 unmeasured）')
+    parser.add_argument('--input-tokens', default=None, help='输入 token（数字或 unmeasured）')
+    parser.add_argument('--output-tokens', default=None, help='输出 token（数字或 unmeasured）')
+    parser.add_argument('--total-tokens', default=None, help='总 token（数字或 unmeasured）')
     parser.add_argument('--overrun', default=None, help='是否超支：是/否，缺省否')
     parser.add_argument('--attribution', default=None, help='归因类别，缺省 -')
-    parser.add_argument('--project', default='量化',
+    parser.add_argument('--missing-reason', default=None,
+                        help='缺失原因；缺省按 unmeasured 字段自动生成')
+    parser.add_argument('--project', default=None,
                         help='项目标识，本项目固定为 量化')
     parser.add_argument('--apply', action='store_true', help='真正写入；缺省 dry-run')
     args = parser.parse_args(argv)
 
     path = Path(args.file)
     try:
-        row = _build_row(args)
-        fields, rows = _read_existing(path)
-        existing_index = _find_same_task(row, rows)
-        if existing_index is not None:
-            existing = rows[existing_index]
-            if all(existing.get(field, '').strip() == row.get(field, '').strip()
-                   for field in FIELD_ORDER):
-                print(f'重复未写入：{row[COLUMNS["date"]]} / {row[COLUMNS["topic"]]}'
-                      f'（存量 {len(rows)} 行）')
-                return 0
-            if not args.apply:
-                print('待更新：' + ','.join(row.get(field, '') for field in fields))
-                print('dry-run：加 --apply 落盘')
-                return 0
-            rows[existing_index] = {field: row.get(field, '') for field in fields}
-            _write(path, fields, rows)
-            print(f'已更新同单并就地覆盖，共 {len(rows)} 行 → {path}')
+        if args.migrate:
+            result = migrate_legacy(path, apply=args.apply)
+            if result['status'] == 'current':
+                print(f'已是新结构，无需迁移：{result["rows"]} 行 → {path}')
+            elif result['status'] == 'dry-run':
+                print(f'待迁移：{result["rows"]} 行（dry-run，加 --apply 落盘）')
+            else:
+                print(f'已迁移 {result["rows"]} 行 → {path}；'
+                      f'原表备份 {result["backup"]}')
             return 0
-        print('待追加：' + ','.join(row.get(field, '') for field in fields))
-        if not args.apply:
+        result = append_row(path, _build_row(args), apply=args.apply)
+        row = result['row']
+        state = result['state']
+        label = f'{row[COLUMNS["date"]]} / {row[COLUMNS["task_id"]]}'
+        if state == 'duplicate':
+            print(f'重复未写入：{label}（存量 {result["rows"]} 行）')
+        elif state == 'dry-run':
+            print('待写入：' + ','.join(row[field] for field in FIELDS))
             print('dry-run：加 --apply 落盘')
-            return 0
-        rows.append({field: row.get(field, '') for field in fields})
-        _write(path, fields, rows)
-        print(f'已追加，共 {len(rows)} 行 → {path}')
+        elif state == 'updated':
+            print(f'已更新同单并就地覆盖，共 {result["rows"]} 行 → {path}')
+        else:
+            print(f'已追加，共 {result["rows"]} 行 → {path}')
         return 0
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OSError) as exc:
         print(f'错误：{exc}', file=sys.stderr)
         return 2
 

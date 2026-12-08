@@ -137,3 +137,55 @@ def test_within_budget_writes_no_anomaly(monkeypatch):
 
     assert ok is True
     assert seen['anomaly'] == ''
+
+
+def _token_rows(path):
+    from tools.token_cost_report import read_rows
+    tasks, error = read_rows(path)
+    assert error == ''
+    return tasks
+
+
+def test_token_log_marks_unmeasured_without_blocking(tmp_path, monkeypatch):
+    """收尾取不到 calls / 耗时 / 模型时写 unmeasured + 缺因，不估算也不阻断。"""
+    token_log = tmp_path / 'token_log.csv'
+    monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('unknown', None))
+    monkeypatch.delenv('QUANT_TOOL_CALLS', raising=False)
+
+    result = fc.record_token_log('abcdef1234567', _args(title='流水单'),
+                                 'fix(data): 修涨跌停')
+
+    assert result is not None
+    task = _token_rows(token_log)[0]
+    assert task.task_id == '流水单'
+    assert task.task_class == 'data'
+    assert task.source == 'finalize'
+    assert task.calls is None
+    assert task.duration is None
+    assert task.model == 'unmeasured'
+    assert task.total_tokens is None
+    assert task.missing_reason.count('unmeasured') == 0
+    assert 'tool_calls:未取到' in task.missing_reason
+    assert 'tokens:本机无逐会话 token 计量' in task.missing_reason
+    assert task.overrun_flag is False
+
+
+def test_token_log_records_measured_values(tmp_path, monkeypatch):
+    token_log = tmp_path / 'token_log.csv'
+    monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('DeepSeek-V4.1-Flash', None))
+
+    args = _args(title='实测单', tool_calls=13, duration_min=7,
+                 task_class='engineering', input_tokens=100, output_tokens=40)
+    result = fc.record_token_log('abcdef1234567', args, 'feat: 加功能')
+
+    assert result is not None
+    task = _token_rows(token_log)[0]
+    assert task.calls == 13
+    assert task.duration == 7
+    assert task.model == 'DeepSeek-V4.1-Flash'
+    assert task.input_tokens == 100
+    assert task.output_tokens == 40
+    assert task.total_tokens == 140
+    assert task.task_class == 'engineering'

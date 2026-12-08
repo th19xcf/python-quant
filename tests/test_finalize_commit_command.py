@@ -103,6 +103,8 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
     monkeypatch.setattr(fc, 'write_sync_log',
                         lambda *a, **k: fc.ROOT / 'work' / 'logs' / 'fake.json')
     monkeypatch.setattr(fc, 'record_ledger', lambda *a, **k: True)
+    monkeypatch.setattr(fc, 'record_token_log',
+                        lambda *a, **k: {'state': 'written', 'missing': []})
 
     code = fc.finalize_apply(_args(), Path('backup'), ['a.txt'], 'chore(x): y',
                              changes, changes)
