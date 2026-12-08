@@ -197,9 +197,15 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （跨文档待办增量扫描，非致命）与 calendar_coverage（交易日历剩余覆盖告警，
     # 非致命）；2026-12-06 新增 backup_consistency（两仓一致性对账，非致命）；
     # 2026-12-07 新增 exchange_holiday_probe（交易所年度休市公告探测，周频非致命，
-    # 追加在 calendar_coverage 之后），当前共 55 步。
-    assert len(keys) == 55
+    # 追加在 calendar_coverage 之后）；2026-12-08 新增 extended_contracts
+    # （外部依赖数据契约只读巡检，非致命）与 industry_pit_monthly
+    # （申万行业 PIT 月频重建，非致命），共 57 步。
+    assert len(keys) == 57
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
+    assert keys.index('dataset_admission') < keys.index('extended_contracts')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['extended_contracts']
+    assert keys.index('industry_pit_monthly') < keys.index('index_weight_monthly')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['industry_pit_monthly']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
@@ -287,6 +293,109 @@ def test_step_todo_scan_quiet_when_no_increment(monkeypatch):
     ok, detail = du._step_todo_scan(types.SimpleNamespace(root=Path('.')))
     assert ok is True
     assert '新增 0' in detail and '疑似A 0' in detail
+
+
+def test_extended_contracts_step_reports_gap_without_failing(monkeypatch):
+    """外部契约巡检步：missing/partial 时返回 False、给出计数，但属非致命步。"""
+    payload = {'summary': {'total': 3, 'ready': 1, 'partial': 1, 'missing': 1}}
+
+    class _Proc:
+        returncode = 1
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._run_extended_contracts(Path('.'))
+    assert ok is False
+    assert 'missing 1' in detail and 'partial 1' in detail and 'rc=1' in detail
+
+
+def test_extended_contracts_step_passes_when_all_ready(monkeypatch):
+    payload = {'summary': {'total': 3, 'ready': 3, 'partial': 0, 'missing': 0}}
+
+    class _Proc:
+        returncode = 0
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    ok, detail = du._run_extended_contracts(Path('.'))
+    assert ok is True
+    assert '就绪 3/3' in detail
+
+
+def test_industry_pit_step_skips_without_remote(monkeypatch):
+    """行业 PIT 月更步：未开独立开关时不联网、不启子进程。"""
+    def _boom(*a, **k):
+        raise AssertionError('未允许联网时不应跑子进程')
+
+    monkeypatch.setattr(du, '_run_module', _boom)
+    plan = types.SimpleNamespace(root=Path('.'), latest=date(2026, 12, 7))
+    args = types.SimpleNamespace(allow_remote=False, allow_remote_industry_pit=False)
+    ok, detail = du._step_industry_pit(plan, args)
+    assert ok is True and '未允许联网' in detail
+
+
+def test_industry_pit_step_ignores_global_allow_remote(monkeypatch):
+    """全局 --allow-remote 不代替独立开关：只开全局时本步仍跳过。"""
+    def _boom(*a, **k):
+        raise AssertionError('只开全局开关时不应跑行业 PIT 子进程')
+
+    monkeypatch.setattr(du, '_run_module', _boom)
+    plan = types.SimpleNamespace(root=Path('.'), latest=date(2026, 12, 7))
+    args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=False)
+    ok, detail = du._step_industry_pit(plan, args)
+    assert ok is True and '未允许联网' in detail
+
+
+def test_industry_pit_step_builds_then_validates(tmp_path, monkeypatch):
+    """门控放行后串行执行 build + validate，成功后登记本周期。"""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(du, '_period_gate', lambda plan, key, cadence: (False, '2026-12'))
+    monkeypatch.setattr(du, '_weekly_mark', lambda plan, key, period: None)
+
+    def _fake_run(cmd, label, timeout=None):
+        calls.append(cmd)
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', _fake_run)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7))
+    args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=True)
+
+    ok, detail = du._step_industry_pit(plan, args)
+    assert ok is True and '已重建' in detail
+    assert calls[0][2:4] == ['src.data.industry_pit', 'build']
+    assert calls[1][2:4] == ['src.data.industry_pit', 'validate']
+
+
+def test_industry_pit_step_fails_nonfatally_on_build_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(du, '_period_gate', lambda plan, key, cadence: (False, '2026-12'))
+    monkeypatch.setattr(du, '_run_module', lambda cmd, label, timeout=None: 9)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7))
+    args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=True)
+    ok, detail = du._step_industry_pit(plan, args)
+    assert ok is False and 'rc=9' in detail
+
+
+def test_index_weight_monthly_appends_membership_rebuild(tmp_path, monkeypatch):
+    """权重 fetch/build/validate 之后必须追加成分区间表重建（否则权威表停在旧月末）。"""
+    captured: dict = {}
+
+    def _fake_periodic(plan, key, label, commands, cadence, timeout=7200):
+        captured['commands'] = commands
+        return True, 'ok'
+
+    monkeypatch.setattr(du, '_step_periodic_run', _fake_periodic)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7))
+    steps = {key: fn for key, _name, _crit, fn in du._step_list(
+        plan, types.SimpleNamespace(), {})}
+
+    ok, _detail = steps['index_weight_monthly']()
+    assert ok is True
+    cmds = captured['commands']
+    assert [c[3] for c in cmds[:3]] == ['fetch', 'build', 'validate']
+    assert cmds[3][2:5] == ['src.data.quality.extended_builders', 'membership', '--root']
+    assert cmds[3][-1] == '--commit'
 
 
 def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):

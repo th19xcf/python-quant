@@ -446,6 +446,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('etf_fee_monthly', 'ETF 费率（月频，东财抓取）', False),
     ('stock_shares_weekly', '股本变动（周频，联网重抓）', False),
     # 2026-11-29：以下四张此前登记为手工，入口更正后接入。
+    # 2026-12-08：申万官方行业 PIT 区间表此前无调度（coverage 停在 2026-11-02，
+    # complete=false）。按月门控重建（源端发布节奏不固定），联网；失败只告警。
+    ('industry_pit_monthly', '行业 PIT 区间表（月频，申万官方源重建）', False),
     ('index_weight_monthly', '指数成分权重（月频，fetch→build→validate）', False),
     ('calendar_monthly', '官方未来交易日历（月频，超集守卫）', False),
     ('st_raw_weekly', 'ST 更名原始表（周频，EM 四段）', False),
@@ -459,6 +462,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('freshness', '保鲜体检', False),
     # 2026-11-30：入库准入检查（DP-04 / DP-38），默认只报告、缺项不阻断当日门禁。
     ('dataset_admission', '数据入库准入检查（非致命，只报告）', False),
+    # 2026-12-08：外部依赖数据契约（停复牌 / 行业 PIT / 指数成分区间）此前只在
+    # 手工 CLI 里可查，日更不感知；接成非致命步后缺失/partial 每日可见。
+    ('extended_contracts', '外部依赖契约巡检（非致命，缺项只告警）', False),
     # 2026-11-30：数据资产报告的事实部分改为自动快照，按交易日刷新一次即可；
     # 只读 data/、只写 docs/，失败只记 warning、不改退出码。
     ('data_snapshot', '数据资产快照（docs 机读表，每交易日一次）', False),
@@ -1976,6 +1982,34 @@ def _run_dataset_admission(root: Path) -> tuple[bool, str]:
     return proc.returncode in (0, 1), f'{summary}（rc={proc.returncode}）'
 
 
+def _run_extended_contracts(root: Path) -> tuple[bool, str]:
+    """外部依赖数据契约只读巡检（非致命）：missing/partial 只告警，不改退出码。
+
+    只读 ``data/``：检查停复牌 / 行业 PIT / 指数成分进出区间三份契约产物与
+    覆盖声明，缺项、必需列不全或覆盖声明过期都记为 warning 并列出阻塞原因。
+    该巡检不进 ``iter_contracts`` 的批量体检，故单列一步让它每天可见。
+    """
+    cmd = [sys.executable, '-m', 'src.data.quality.extended_contracts',
+           '--root', str(root), '--json', '--fail-on-gap']
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=600)
+    except Exception as exc:  # noqa: BLE001 - 契约巡检失败不能反噬日更
+        return False, f'契约巡检跳过（{type(exc).__name__}）'
+    summary: dict[str, Any] = {}
+    try:
+        summary = (json.loads((proc.stdout or '').strip() or '{}')
+                   .get('summary') or {})
+    except (ValueError, AttributeError):
+        summary = {}
+    detail = (f'就绪 {summary.get("ready", 0)}/{summary.get("total", 0)}'
+              f'（missing {summary.get("missing", 0)}'
+              f' / partial {summary.get("partial", 0)}）')
+    if proc.returncode == 0:
+        return True, detail
+    return False, f'{detail} | rc={proc.returncode}'
+
+
 def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
     """数据资产快照（非致命）：每个交易日生成一次，失败只告警。
 
@@ -2478,6 +2512,34 @@ def _step_industry(plan: _Plan) -> tuple[bool, str]:
          '--as-of', plan.latest.isoformat(), '--store-root', str(plan.root)], '行业快照',
         timeout=600)
     return code == 0, f'as_of {plan.latest} | rc={code}'
+
+
+def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """申万官方行业 PIT 区间表月频重建（联网，非致命）。
+
+    源端为申万分类变动表（按生效日），发布节奏不固定，故按月门控、单步串行；
+    未开 ``--allow-remote-industry-pit`` 时跳过（与全局 ``--allow-remote`` 解耦，
+    避免为了本步放行其它所有联网采集）。构建后跑离线 validate（不联网）确认区间
+    完整性与抽样对拍。失败只告警，不改日更退出码；覆盖率由 extended_contracts
+    契约巡检每轮持续报出（complete=false 与 end 滞后均可见）。
+    """
+    if not args.allow_remote_industry_pit:
+        return True, '未允许联网（--allow-remote-industry-pit），跳过'
+    skip, period = _period_gate(plan, 'industry_pit_monthly', 'monthly')
+    if skip:
+        return True, period
+    cmds = [
+        [sys.executable, '-m', 'src.data.industry_pit', 'build',
+         '--store-root', str(plan.root)],
+        [sys.executable, '-m', 'src.data.industry_pit', 'validate',
+         '--store-root', str(plan.root), '--sample', '20'],
+    ]
+    for cmd in cmds:
+        code = _run_module(cmd, '行业 PIT 区间表（月更）', timeout=1800)
+        if code != 0:
+            return False, f'rc={code}'
+    _weekly_mark(plan, 'industry_pit_monthly', period)
+    return True, f'本周期已重建（{period}）'
 
 
 def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
@@ -3854,7 +3916,12 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
 
 
 def _cn_bond_since(root: Path) -> str:
-    """中债 staging 现有末日的次日；用于增量抓取，缺省则全量。"""
+    """中债 staging 现有末日的次日；用于增量抓取，缺省则全量。
+
+    ``root`` 必须是仓库根（staging 在仓库根下的 ``_staging/``），不是 store 根；
+    指数文件的日期列是 ``date``、曲线年文件是 ``日期``，两种都要能读，否则
+    since 取空会让 fetch 退回全量模式，对已存在文件整体跳过（静默不抓）。
+    """
     from datetime import timedelta  # noqa: PLC0415
 
     import polars as pl  # noqa: PLC0415
@@ -3864,7 +3931,11 @@ def _cn_bond_since(root: Path) -> str:
     for pattern in ('index_*.parquet', 'yield_curve_*.parquet'):
         for path in staging.glob(pattern):
             try:
-                value = as_date(pl.read_parquet(path, columns=['date'])['date'].max())
+                schema = pl.read_parquet_schema(path)
+                column = 'date' if 'date' in schema else '日期' if '日期' in schema else None
+                if column is None:
+                    continue
+                value = as_date(pl.read_parquet(path, columns=[column])[column].max())
                 if value is not None:
                     ends.append(value)
             except Exception as exc:  # noqa: BLE001 - 跳过损坏/旧 schema 文件
@@ -3877,7 +3948,8 @@ def _cn_bond_since(root: Path) -> str:
 
 def _cn_bond_commands(plan: _Plan) -> list[list[str]]:
     fetch = [sys.executable, _tool('fetch_cn_bond_data.py')]
-    since = _cn_bond_since(plan.root)
+    # staging 在仓库根，不在 store 根（plan.root）；传错根会让 since 恒为空。
+    since = _cn_bond_since(ROOT)
     if since:
         fetch += ['--since', since]
     return [fetch, [sys.executable, _tool('build_cn_bond_tables.py'), '--apply']]
@@ -4019,10 +4091,17 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
                                / 'fill_free_float_shares.py'), '--fetch']],
             'weekly'),
+        'industry_pit_monthly': lambda: _step_industry_pit(plan, args),
         'index_weight_monthly': lambda: _step_periodic_run(
             plan, 'index_weight_monthly', '指数成分权重（月更）',
             [[sys.executable, _tool('pull_index_weight.py'), '--phase', phase]
-             for phase in ('fetch', 'build', 'validate')],
+             for phase in ('fetch', 'build', 'validate')]
+            # 2026-12-08：权重快照刷新后必须重派生权威成分进出区间表
+            # （extended_builders.membership：由 index_weight_monthly 差分得到
+            # membership_intervals.parquet + coverage.json）；否则权重更新了、
+            # 成分区间表仍停在旧月末（coverage end 落后）。本步离线、只读权重表。
+            + [[sys.executable, '-m', 'src.data.quality.extended_builders',
+                'membership', '--root', str(plan.root), '--commit']],
             'monthly', timeout=4 * 3600),
         'calendar_monthly': lambda: _step_periodic_run(
             plan, 'calendar_monthly', '官方未来交易日历（月更）',
@@ -4052,6 +4131,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
         'dataset_admission': lambda: _run_dataset_admission(plan.root),
+        'extended_contracts': lambda: _run_extended_contracts(plan.root),
         'data_snapshot': lambda: _step_data_snapshot(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
@@ -4173,6 +4253,13 @@ def _skip_note(key: str, plan: _Plan, args: argparse.Namespace) -> str:  # noqa:
         return _dividend_skip_note(args)
     if key == 'sw_index':
         return _sw_index_skip_note(args)
+    if key == 'industry_pit_monthly':
+        if not getattr(args, 'allow_remote_industry_pit', False):
+            return '  ← 本轮跳过（未加 --allow-remote-industry-pit）'
+        skip, period = _period_gate(plan, key, 'monthly')
+        if skip:
+            return f'  ← 本轮跳过（{period}）'
+        return f'  ← 联网重建（{period}），失败只告警'
     if key == 'valuation' and (args.skip_valuation or not args.allow_remote):
         return '  ← 本轮跳过'
     if key == 'index_valuation' and (args.skip_index_valuation or not args.allow_remote
@@ -4474,6 +4561,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='全量模式（等同 --full-derived：ST/涨跌停全量重建）')
     parser.add_argument('--allow-remote', action='store_true',
                         help='显式允许联网采集（缺省只跑本地构建与校验）')
+    parser.add_argument('--allow-remote-industry-pit', action='store_true',
+                        help='单独允许行业 PIT 月频重建联网（不依赖 --allow-remote）')
     parser.add_argument('--verbose', action='store_true',
                         help='打开 INFO/DEBUG 过程日志（缺省静默，只留一行状态与告警）')
     parser.add_argument('--target-holdings', action='store_true',
