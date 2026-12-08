@@ -1,24 +1,37 @@
-"""finalize_commit 记账标题与失败可见性（2026-11-26 回归）。
+"""finalize_commit 记账标识与失败可见性（2026-12-08 起标识统一 commit_<短哈希>）。
 
-以前缺省把提交短哈希当 title 传给 task_ledger，被「title 不得为哈希」校验拒绝后
+历史问题：缺省把提交短哈希当 title 传给 task_ledger，被「title 不得为哈希」校验拒绝后
 只打一行 warning、进程仍返回 0，导致「提交即记账」静默失效（commit 0263a78）。
+现口径：账本与 token 流水都用 ``commit_<短哈希>`` 作任务标识，派单标题只用于预算继承。
 """
 from __future__ import annotations
 
 import argparse
-import re
 
 import pytest
 
 from tools import finalize_commit as fc
-
-_HASH_LIKE = re.compile(r'^[0-9a-f]{7,40}$')
+from tools.task_ledger import FIELDS as TASK_LEDGER_FIELDS
 
 
 def _args(**kwargs) -> argparse.Namespace:
     base = {'title': '', 'task_id': '', 'tool_calls': None, 'duration_min': None}
     base.update(kwargs)
     return argparse.Namespace(**base)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_measure(tmp_path, monkeypatch):
+    """测量只读临时空账本与空事件缓存，测试不碰真实流水与会话缓存。"""
+    ledger = tmp_path / 'empty_ledger.csv'
+    ledger.write_text(','.join(TASK_LEDGER_FIELDS) + '\n', encoding='utf-8')
+    cache = tmp_path / 'hub_cache'
+    cache.mkdir()
+    monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', cache)
+    for name in ('QUANT_TOOL_CALLS', 'QUANT_TASK_ID', 'TRAE_CHAT_SESSION_ID',
+                 'ICUBE_CODEMAIN_SESSION'):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture()
@@ -35,24 +48,18 @@ def captured(monkeypatch):
     return calls
 
 
-def test_missing_task_id_falls_back_to_traceable_commit_id(captured, monkeypatch, capsys):
-    """拿不到任务标识时不再用提交标题，回落 commit_<短哈希> 并提示。"""
-    monkeypatch.delenv('QUANT_TASK_ID', raising=False)
-    monkeypatch.delenv('TRAE_CHAT_SESSION_ID', raising=False)
-    monkeypatch.delenv('ICUBE_CODEMAIN_SESSION', raising=False)
+def test_task_id_normalized_to_commit_hash_without_dispatch_row(captured):
+    """拿不到派单行时任务标识回落 commit_<短哈希>，不再用提交标题。"""
     message = 'chore(rules): 新增 R18 新路径失败分支必验\n正文行不参与标题'
 
     ok = fc.record_ledger('0263a78abcdef0123456789', _args(), message)
 
     assert ok is True
-    title = captured[0]['task_id']
-    assert title == 'commit_0263a78'
-    assert not _HASH_LIKE.match(title)
-    assert '回落到可追溯标识' in capsys.readouterr().err
+    assert captured[0]['task_id'] == 'commit_0263a78'
 
 
-def test_inherits_dispatch_task_id_and_budget(tmp_path, monkeypatch):
-    """同一批次无显式 task_id 时，按会话 id 继承派单行标题与预算。"""
+def test_inherits_dispatch_budget_but_writes_commit_identifier(tmp_path, monkeypatch):
+    """派单标题只用于继承预算；账本标识仍写 commit_<短哈希>。"""
     from tools import task_ledger
 
     ledger = tmp_path / 'task_ledger.csv'
@@ -71,27 +78,27 @@ def test_inherits_dispatch_task_id_and_budget(tmp_path, monkeypatch):
     rows = task_ledger._read_rows(ledger)
     done = rows[-1]
     assert done['phase'] == 'done'
-    assert done['session_id'] == '批量子提交'
-    assert done['title'] == '批量子提交'
+    assert done['session_id'] == 'commit_beef123'
+    assert done['title'] == 'commit_beef123'
     assert done['budget_calls'] == '30'
 
 
-def test_explicit_title_is_used_verbatim(captured):
+def test_explicit_title_only_feeds_budget_lookup(captured):
     ok = fc.record_ledger('0263a78abcdef0123456789',
                           _args(title='规则更新R18与派单模板约束'),
                           'chore(rules): 新增 R18')
 
     assert ok is True
-    assert captured[0]['task_id'] == '规则更新R18与派单模板约束'
+    assert captured[0]['task_id'] == 'commit_0263a78'
 
 
-def test_task_id_beats_message_subject(captured, monkeypatch):
+def test_task_id_argument_does_not_replace_commit_identifier(captured, monkeypatch):
     monkeypatch.setenv('QUANT_TASK_ID', '')
     ok = fc.record_ledger('0263a78abcdef0123456789',
                           _args(task_id='finalize记账修复'), 'chore(x): y')
 
     assert ok is True
-    assert captured[0]['task_id'] == 'finalize记账修复'
+    assert captured[0]['task_id'] == 'commit_0263a78'
 
 
 def test_ledger_failure_returns_false_and_prints(captured, monkeypatch, capsys):
@@ -158,7 +165,7 @@ def test_token_log_marks_unmeasured_without_blocking(tmp_path, monkeypatch):
 
     assert result is not None
     task = _token_rows(token_log)[0]
-    assert task.task_id == '流水单'
+    assert task.task_id == 'commit_abcdef1'
     assert task.task_class == 'data'
     assert task.source == 'finalize'
     assert task.calls is None

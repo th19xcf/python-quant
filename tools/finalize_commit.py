@@ -32,9 +32,11 @@
 6. 对账：同步结束后自动跑 ``tools/backup_consistency_check.py``，与同步决策一起
    写入 ``work/logs/backup_sync_<时间戳>.json``（同一份日志），不一致只告警；
 7. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
-   耗时 / 提交短哈希），同一提交重复收口不重复写；调用数取不到写 ``unknown``
-   并告警，预算取不到（如无派单行）时 ``budget_calls`` 写 ``unknown``（未计量）
-   并在 note 标 ``budget=unmeasured``，都不阻断收口；
+   耗时 / 提交短哈希），同一提交重复收口不重复写；任务标识统一 ``commit_<短哈希>``。
+   调用数与耗时先取 ``--tool-calls`` / ``--duration-min`` / ``QUANT_TOOL_CALLS``，
+   取不到再由脚本自测：耗时取 ``logs/task_ledger.csv`` 里本会话（或本次派单标题）
+   最早一行的时间戳到当前时刻，调用数取会话事件缓存里的 tool_call 事件条数；
+   仍取不到写 ``unknown`` / ``unmeasured`` 并写明原因，不估算、不阻断收口。
 8. 输出：正常十行以内；``--oneline`` 只在成功后打印一行摘要（提交号 / 备份提交号 /
    对账结果），``--no-push`` 跳过备份仓推送（推送被拦截时留痕用）。
 
@@ -91,8 +93,14 @@ from tools.task_ledger import (  # noqa: E402
     _read_rows,
     append_finalize_row,
 )
-from tools.task_timing_record import DEFAULT_FILE as TIMING_FILE  # noqa: E402
-from tools.task_timing_record import current_model, record_model  # noqa: E402
+from tools.task_timing_record import (  # noqa: E402
+    DEFAULT_CACHE_ROOT,
+    current_model,
+    record_model,
+)
+from tools.task_timing_record import (  # noqa: E402
+    DEFAULT_FILE as TIMING_FILE,
+)
 
 FAMILY_ORDER = (
     '.trae/rules',
@@ -115,6 +123,12 @@ BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
+#: 会话事件缓存根：与 ``task_timing_record`` 同源，取当前任务的事件流 jsonl。
+SESSION_CACHE_ROOT = DEFAULT_CACHE_ROOT
+#: 计入「工具调用」的事件类型，按优先级取第一个有命中的类型（避免 call/result 双计）。
+TOOL_EVENT_TYPES = ('tool_call', 'tool_use', 'tool_result')
+#: 事件缓存单文件扫描上限；超过即放弃扫描并写未取到，不读入大文件。
+SESSION_CACHE_LIMIT_BYTES = 50 * 1024 * 1024
 
 
 class FinalizeError(RuntimeError):
@@ -773,6 +787,152 @@ def _current_session_id() -> str:
     return ''
 
 
+def _parse_stamp(value: object) -> datetime | None:
+    """把账本里的 ISO 时间戳（``YYYY-MM-DDTHH:MM:SS``）解析成 ``datetime``。"""
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _ledger_rows_safe() -> list[dict]:
+    """读任务账本；文件缺失、表头不认识等一律按空表处理，绝不抛出。"""
+    try:
+        return _read_rows(DEFAULT_LEDGER)
+    except (OSError, SystemExit):
+        return []
+
+
+def _session_start(
+    rows: list[dict], session_id: str, title: str,
+) -> tuple[datetime | None, str]:
+    """会话起始时间：先按会话 id 匹配，再按派单标题匹配，取各自最早的一行时间。"""
+    for field, value, label in (
+        ('session_id', session_id, '会话'),
+        ('title', title, '任务'),
+    ):
+        if not value:
+            continue
+        stamps = [
+            stamp
+            for row in rows
+            if str(row.get(field) or '').strip() == value
+            for stamp in [_parse_stamp(row.get('dispatched_at'))]
+            if stamp is not None
+        ]
+        if stamps:
+            return min(stamps), f'账本{label} {value} 首行时间 {min(stamps).isoformat()}'
+    keys = '、'.join(item for item in (session_id, title) if item) or '会话与任务均无标识'
+    return None, f'账本无本会话/本任务的时间戳（{keys}）'
+
+
+def _session_event_file(start: datetime | None) -> tuple[Path | None, str]:
+    """定位会话事件缓存 jsonl：取最新一个，且不得早于会话起始时间。"""
+    root = Path(SESSION_CACHE_ROOT)
+    if not root.is_dir():
+        return None, f'会话事件缓存目录不存在（{root}）'
+    files = [path for path in root.rglob('*.jsonl') if path.is_file()]
+    if not files:
+        return None, f'会话事件缓存无 jsonl（{root}）'
+    newest = max(files, key=lambda path: path.stat().st_mtime)
+    if start is not None and datetime.fromtimestamp(newest.stat().st_mtime) < start:
+        return None, f'事件缓存 {newest.name} 早于会话起始，未计入'
+    return newest, ''
+
+
+def count_session_tool_events(start: datetime | None) -> tuple[int | None, str]:
+    """从会话事件缓存数工具调用；数不到返回 ``(None, 原因)``，从不抛错。
+
+    只统计 ``type`` 属于 :data:`TOOL_EVENT_TYPES` 的事件，并按优先级取第一个有命中的
+    类型（避免同一调用既有 call 又有 result 时重复计数）。文件缺失、超过 50MB 或格式
+    无法识别（有文件但 0 条命中）一律视为未取到，不写 0、不估算。
+    """
+    path, why = _session_event_file(start)
+    if path is None:
+        return None, why
+    try:
+        if path.stat().st_size > SESSION_CACHE_LIMIT_BYTES:
+            return None, f'事件缓存 {path.name} 超过 50MB，未扫描'
+        counts: dict[str, int] = {}
+        with path.open(encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    event = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = str(event.get('type') or '').strip()
+                if kind in TOOL_EVENT_TYPES:
+                    counts[kind] = counts.get(kind, 0) + 1
+    except OSError as exc:
+        return None, f'事件缓存读取失败：{exc}'
+    for kind in TOOL_EVENT_TYPES:
+        if counts.get(kind):
+            return counts[kind], f'事件缓存 {path.name} 的 {kind} 事件'
+    return None, f'事件缓存 {path.name} 无 tool_call/tool_use 事件（格式未识别）'
+
+
+def measure_metrics(
+    args: argparse.Namespace,
+    *,
+    rows: list[dict] | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """尽量由脚本自测 calls 与耗时；取不到返回 ``None`` + 缺因，绝不抛错。
+
+    顺序：显式参数 → 环境变量（仅 calls）→ 账本会话/任务时间戳（耗时）→
+    会话事件缓存（calls）。返回值键：``calls`` / ``calls_source`` / ``calls_reason`` /
+    ``duration`` / ``duration_source`` / ``duration_reason``。
+    """
+    result = {
+        'calls': None, 'calls_source': '', 'calls_reason': 'tool_calls:未取到',
+        'duration': None, 'duration_source': '',
+        'duration_reason': 'duration_min:未取到',
+    }
+    ledger = rows if rows is not None else _ledger_rows_safe()
+    dispatch_title = resolve_ledger_title(args, commit='', rows=ledger)
+    start, start_label = _session_start(ledger, _current_session_id(), dispatch_title)
+
+    duration = getattr(args, 'duration_min', None)
+    if duration is not None:
+        result.update(duration=float(duration), duration_source='参数 --duration-min')
+    elif start is None:
+        result['duration_reason'] = f'duration_min:未取到（无 --duration-min；{start_label}）'
+    else:
+        reference = now or datetime.now()
+        minutes = (reference - start).total_seconds() / 60.0
+        if minutes < 0:
+            result['duration_reason'] = (
+                f'duration_min:未取到（{start_label} 晚于当前时间 {reference.isoformat()}）')
+        else:
+            result.update(duration=round(minutes, 1), duration_source=start_label)
+
+    calls = getattr(args, 'tool_calls', None)
+    if calls is not None:
+        result.update(calls=int(calls), calls_source='参数 --tool-calls')
+    else:
+        env_calls = tool_calls_override()
+        if env_calls is not None:
+            result.update(calls=env_calls, calls_source='环境变量 QUANT_TOOL_CALLS')
+        else:
+            counted, label = count_session_tool_events(start)
+            if counted is None:
+                result['calls_reason'] = (
+                    'tool_calls:未取到（无 --tool-calls/QUANT_TOOL_CALLS；'
+                    f'{label}）')
+            else:
+                result.update(calls=counted, calls_source=label)
+    return result
+
+
+
 def _dispatch_title(rows: list[dict], session_id: str) -> str:
     """按会话 id 找最近一条派单行，返回其任务标识；找不到返回空串。"""
     if not session_id:
@@ -844,20 +1004,26 @@ def record_task_model(title: str, selectors: list[str]) -> None:
 def record_ledger(
     head: str, args: argparse.Namespace, message: str, *, quiet: bool = False
 ) -> bool:
-    """收口自动记账：向任务账本追加一行；失败不回滚提交，但返回 ``False`` 让调用方报非零。"""
+    """收口自动记账：向任务账本追加一行；失败不回滚提交，但返回 ``False`` 让调用方报非零。
+
+    任务标识统一为 ``commit_<短哈希>``；派单标题只用于预算继承，不再当作账本标识。
+    调用数与耗时先取显式参数，取不到由 :func:`measure_metrics` 自测，仍取不到写
+    ``unknown`` / 留空并告警，不阻断。
+    """
     try:
         rows = _read_rows(DEFAULT_LEDGER)
     except (OSError, SystemExit):
         rows = []
-    title = resolve_ledger_title(args, commit=head, rows=rows)
-    calls = args.tool_calls
+    ident = f'commit_{head[:7]}'
+    dispatch_title = resolve_ledger_title(args, commit='', rows=rows)
+    metrics = measure_metrics(args, rows=rows)
+    calls = metrics['calls']
     if calls is None:
-        calls = tool_calls_override()
-    if calls is None:
-        print('warning：调用数取不到，账本写 unknown', file=sys.stderr)
+        print(f'warning：调用数取不到，账本写 unknown（{metrics["calls_reason"]}）',
+              file=sys.stderr)
     budget = getattr(args, 'budget_calls', None)
     if budget is None:
-        prior = _prior_budget(rows, title, title)
+        prior = _prior_budget(rows, ident, dispatch_title)
         budget = int(prior) if prior else None
     if budget is None:
         print('warning：预算取不到，账本 budget_calls 记 unknown（未计量）',
@@ -871,34 +1037,35 @@ def record_ledger(
         state = append_finalize_row(
             DEFAULT_LEDGER,
             commit=head,
-            task_id=title,
+            task_id=ident,
             tool_calls=calls,
-            duration_min=args.duration_min,
+            duration_min=metrics['duration'],
             budget_calls=budget,
             anomaly=anomaly,
         )
     except (OSError, RuntimeError, csv.Error) as exc:  # 账本异常不回滚已完成的提交与备份
         print(f'记账失败：{exc}', file=sys.stderr)
         print(f'记账失败总结：提交 {head[:7]} 已入库但未记账，请用 '
-              f'tools/task_ledger.py add --title "{title}" --phase done --apply 补登',
+              f'tools/task_ledger.py add --title "{ident}" --phase done --apply 补登',
               file=sys.stderr)
         return False
     if state == 'duplicate':
         if not quiet:
             print(f'账本：{head[:7]} 已有收口行，未重复写')
     elif not quiet:
-        print(f'账本：已追加 {head[:7]}（title={title}，calls={"unknown" if calls is None else calls}）')
+        print(f'账本：已追加 {head[:7]}（title={ident}，calls={"unknown" if calls is None else calls}）')
     return True
 
 
 def _token_missing_reason(calls: int | None, duration: float | None,
-                          model: str) -> str:
+                          model: str, *, calls_reason: str = '',
+                          duration_reason: str = '') -> str:
     """收尾落流水时的缺因清单：取不到就标 unmeasured 并写明，不估算成 0。"""
     reasons: list[str] = []
     if calls is None:
-        reasons.append('tool_calls:未取到（无 --tool-calls / QUANT_TOOL_CALLS）')
+        reasons.append(calls_reason or 'tool_calls:未取到（无 --tool-calls / QUANT_TOOL_CALLS）')
     if duration is None:
-        reasons.append('duration_min:未取到（无 --duration-min）')
+        reasons.append(duration_reason or 'duration_min:未取到（无 --duration-min）')
     if not model or model == 'unknown':
         reasons.append('model:无会话模型缓存')
     reasons.append('tokens:本机无逐会话 token 计量')
@@ -910,17 +1077,16 @@ def record_token_log(
 ) -> dict | None:
     """收尾强制落 token 流水；失败只告警并返回 ``None``（提交已完成，不回滚）。
 
-    能从上游取到 calls / duration / model 就写入实测值；取不到的字段写
-    ``unmeasured`` 并在 ``missing_reason`` 显式标注，不留空、不估算。
+    ``task_id`` 统一为 ``commit_<短哈希>``（派单标题只进 topic）；calls / 耗时先取
+    参数与环境变量，仍没有就由 :func:`measure_metrics` 从账本与会话事件缓存自测，
+    取不到写 ``unmeasured`` 并在 ``missing_reason`` 标注原因，不留空、不估算。
     ``overrun`` 先写「否」，由 ``token_cost_report.py --writeback`` 按
     ``task_class × model`` 基线回写。
     """
-    title = resolve_ledger_title(args, commit=head)
-    if not title:
-        title = f'commit_{head[:7]}'
-    calls = (args.tool_calls if getattr(args, 'tool_calls', None) is not None
-             else tool_calls_override())
-    duration = getattr(args, 'duration_min', None)
+    title = f'commit_{head[:7]}'
+    metrics = measure_metrics(args)
+    calls = metrics['calls']
+    duration = metrics['duration']
     model = (getattr(args, 'model', '') or '').strip()
     if not model:
         try:
@@ -952,7 +1118,10 @@ def record_token_log(
         token_log.COLUMNS['legacy_kind']: '',
     }
     row[token_log.COLUMNS['missing_reason']] = _token_missing_reason(
-        calls, duration, model)
+        calls, duration, model,
+        calls_reason=metrics['calls_reason'],
+        duration_reason=metrics['duration_reason'],
+    )
     try:
         result = token_log.append_row(TOKEN_LOG, row, apply=True)
     except (ValueError, OSError) as exc:  # 流水写失败不回滚已完成的提交
@@ -1073,10 +1242,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--title', default='',
                         help='任务账本标题；缺省取 --task-id / QUANT_TASK_ID / 派单行，最后回落 commit_<短哈希>')
     parser.add_argument('--tool-calls', type=int,
-                        help='本任务工具调用数；缺省取 QUANT_TOOL_CALLS，取不到写 unknown')
+                        help='本任务工具调用数；缺省取 QUANT_TOOL_CALLS，再取会话事件缓存，'
+                             '都取不到写 unknown')
     parser.add_argument('--budget-calls', type=int,
                         help='本任务派单预算调用数；缺省取同标识派单行，取不到时账本标 unknown（未计量）')
-    parser.add_argument('--duration-min', type=float, help='本任务耗时（分钟），未知留空')
+    parser.add_argument('--duration-min', type=float,
+                        help='本任务耗时（分钟）；缺省按账本里本会话/本任务最早时间戳自测，'
+                             '取不到标 unmeasured')
     parser.add_argument('--task-class', default='',
                         help='token 流水 task_class（research/data/engineering/verification/'
                              'rules/docs/ops/query）；缺省按提交标题推断')
