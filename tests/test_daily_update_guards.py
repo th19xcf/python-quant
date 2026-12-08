@@ -852,6 +852,203 @@ def test_tdx_download_ok_status_keeps_landing_guard(tmp_path, monkeypatch):
 
 
 # ----------------------------------------------------------------------
+# 2026-12-08：开跑前就绪预检（--tdx-preflight）与断点续跑（--resume-from）
+# ----------------------------------------------------------------------
+def _preflight_plan(root, tdx, latest: date) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        root=root, latest=latest, range_label='',
+        config=types.SimpleNamespace(
+            data=types.SimpleNamespace(tdx_data_path=str(tdx))))
+
+
+def test_tdx_class_end_filters_by_asset_kind(tmp_path):
+    """按类取末根：基金滞后不会被股票/指数的末日掩盖。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '600000', _records(5))                  # 股票 末根 2024-01-06
+    _write_day(tdx, 'sh', '000001', _records(4))                  # 指数 末根 2024-01-05
+    _write_day(tdx, 'sh', '510300', _records(3))                  # 基金 末根 2024-01-04
+
+    assert du._tdx_class_end(tdx, 'stock') == date(2024, 1, 6)
+    assert du._tdx_class_end(tdx, 'index') == date(2024, 1, 5)
+    assert du._tdx_class_end(tdx, 'fund') == date(2024, 1, 4)
+    assert du._tdx_class_end(tmp_path / 'absent', 'stock') is None
+
+
+def test_tdx_preflight_reports_lagging_asset_class(tmp_path):
+    """基金未落地即判未就绪，说明里点名基金而不是被股票末日掩盖。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '600000', _records(4))
+    _write_day(tdx, 'sh', '000001', _records(4))
+    _write_day(tdx, 'sh', '510300', _records(3))
+    plan = _preflight_plan(tmp_path, tdx, date(2024, 1, 5))
+
+    ready, note, ends = du._tdx_preflight(plan, ('stock', 'index', 'fund'))
+    assert ready is False
+    assert ends['stock'] == date(2024, 1, 5) and ends['fund'] == date(2024, 1, 4)
+    assert '基金' in note and '2024-01-05' in note
+    assert du.SOURCE_LAG_RETRY_HINT in note
+
+
+def test_tdx_preflight_ready_when_all_classes_landed(tmp_path):
+    tdx = tmp_path / 'tdx'
+    for market, code in (('sh', '600000'), ('sh', '000001'), ('sh', '510300')):
+        _write_day(tdx, market, code, _records(4))
+    plan = _preflight_plan(tmp_path, tdx, date(2024, 1, 5))
+
+    ready, note, ends = du._tdx_preflight(plan, ('stock', 'index', 'fund'))
+    assert ready is True and note == ''
+    assert all(value == date(2024, 1, 5) for value in ends.values())
+
+
+def test_tdx_preflight_missing_path_does_not_block(tmp_path):
+    """通达信路径不可用时无法判定：按就绪放行，与落地守卫同口径、不阻塞。"""
+    plan = _preflight_plan(tmp_path, tmp_path / 'absent', date(2024, 1, 5))
+    ready, note, ends = du._tdx_preflight(plan, ('stock', 'fund'))
+    assert ready is True and note == '' and ends == {}
+
+
+def test_preflight_kinds_follow_selected_steps():
+    assert du._preflight_kinds(['build', 'fund_quote']) == ('stock', 'index', 'fund')
+    assert du._preflight_kinds(['fund_quote']) == ('fund',)
+    assert du._preflight_kinds(['breadth', 'manifest']) == ()
+
+
+def test_run_steps_skipped_tdx_steps_are_amber_and_downstream_t1(tmp_path, monkeypatch):
+    """预检未就绪跳过的 TDX 步骤不执行、记 amber；下游失败标 T-1 且不改 rc。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8),
+                                 range_label='x', expected=set(), plan_quote=set())
+    called: list[str] = []
+    note = '通达信未就绪（目标 2026-12-08）：基金末根 2026-12-05'
+
+    outcomes = du._run_steps([
+        ('build', '本地行情构建', True, lambda: called.append('build') or (True, 'ok')),
+        ('breadth_ma', '均线占比宽度', False, lambda: (False, 'no bars')),
+        ('suspension', '停复牌日表', False, lambda: (False, 'no bars')),
+    ], {}, skipped={'build': note},
+        stale_keys=du.STALE_DOWNSTREAM_KEYS | du.PREFLIGHT_STALE_DOWNSTREAM_KEYS)
+
+    assert called == []
+    assert [item.category for item in outcomes] == ['source_lag'] * 3
+    assert [item.status for item in outcomes] == ['warning'] * 3
+    assert all('本次基于 T-1 行情计算' in item.detail for item in outcomes[1:])
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
+
+
+def test_run_apply_preflight_skips_tdx_steps_keeps_exit_code(tmp_path, monkeypatch):
+    """预检未就绪：只滞后类别的 TDX 步不执行，记 source_lag，整体 rc 仍为 0。"""
+    log_file = tmp_path / 'daily_update.log'
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_unique_batch_dir', lambda base: tmp_path / base)
+    note = '通达信未就绪（目标 2026-12-08）：基金末根 2026-12-05'
+    calls: list[str] = []
+    steps = [
+        ('build', '本地行情构建', True, lambda: calls.append('build') or (True, 'ok')),
+        ('fund_quote', '基金行情刷新', True, lambda: calls.append('fund') or (True, 'ok')),
+        ('breadth_ma', '均线占比宽度', False, lambda: (False, 'no bars')),
+        ('manifest', 'manifest 回写与校验', True, lambda: (True, 'ok')),
+    ]
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: steps)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
+                                 inputs={}, range_label='', config=None)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
+                                 tdx_preflight=True, skip_tdx_download=True, codes='')
+
+    # 只有基金滞后：股票/指数已就绪的 build 照常跑，只跳过 fund_quote
+    monkeypatch.setattr(du, '_tdx_preflight', lambda plan, kinds: (
+        False, note, {'stock': date(2026, 12, 8), 'index': date(2026, 12, 8),
+                      'fund': date(2026, 12, 5)}))
+    assert du._run_apply(plan, args) == 0
+    assert calls == ['build']
+    events = _read_events(log_file)
+    pre = [e for e in events if e.get('event') == 'tdx_preflight'][0]
+    assert pre['ready'] is False and pre['end']['fund'] == '2026-12-05'
+    run_start = [e for e in events if e.get('event') == 'run_start'][0]
+    assert run_start['skipped'] == ['fund_quote']
+    end = [e for e in events if e.get('event') == 'run_end'][0]
+    assert end['exit'] == 0 and end['failed'] == []
+    assert end['source_lag'] == ['fund_quote', 'breadth_ma']
+
+
+def test_run_apply_preflight_skips_build_when_stock_lags(tmp_path, monkeypatch):
+    """股票/指数滞后：build 不执行、记 source_lag；基金已就绪时 fund_quote 照常跑。"""
+    log_file = tmp_path / 'daily_update.log'
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_unique_batch_dir', lambda base: tmp_path / base)
+    note = '通达信未就绪（目标 2026-12-08）：股票末根 2026-12-05'
+    monkeypatch.setattr(du, '_tdx_preflight', lambda plan, kinds: (
+        False, note, {'stock': date(2026, 12, 5), 'index': date(2026, 12, 5),
+                      'fund': date(2026, 12, 8)}))
+    calls: list[str] = []
+    steps = [
+        ('build', '本地行情构建', True, lambda: calls.append('build') or (True, 'ok')),
+        ('fund_quote', '基金行情刷新', True, lambda: calls.append('fund') or (True, 'ok')),
+        ('manifest', 'manifest 回写与校验', True, lambda: (True, 'ok')),
+    ]
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: steps)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
+                                 inputs={}, range_label='', config=None)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
+                                 tdx_preflight=True, skip_tdx_download=True, codes='')
+
+    assert du._run_apply(plan, args) == 0
+    assert calls == ['fund']
+    end = [e for e in _read_events(log_file) if e.get('event') == 'run_end'][0]
+    assert end['exit'] == 0 and end['source_lag'] == ['build']
+
+
+def test_resume_step_keys_takes_suffix_of_step_plan():
+    keys = [spec[0] for spec in du.STEP_PLAN]
+    assert du._resume_step_keys('build') == tuple(keys[keys.index('build'):])
+    assert du._resume_step_keys('breadth_ma', ('breadth_ma', 'state_vector')) == (
+        'breadth_ma', 'state_vector')
+
+
+def test_run_apply_resume_from_runs_suffix_only(tmp_path, monkeypatch):
+    """--resume-from 只跑该步及其后步骤，上游已成功步骤不重跑。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
+    monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_unique_batch_dir', lambda base: tmp_path / base)
+    calls: list[str] = []
+    steps = [
+        ('code_table', '证券码表', False, lambda: calls.append('code_table') or (True, 'ok')),
+        ('build', '本地行情构建', True, lambda: calls.append('build') or (True, 'ok')),
+        ('breadth', '市场宽度', False, lambda: calls.append('breadth') or (True, 'ok')),
+        ('manifest', 'manifest 回写与校验', True,
+         lambda: calls.append('manifest') or (True, 'ok')),
+    ]
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: steps)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
+                                 inputs={}, range_label='', config=None)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
+                                 resume_from='build', skip_tdx_download=True, codes='')
+
+    assert du._run_apply(plan, args) == 0
+    assert calls == ['build', 'breadth', 'manifest']
+
+
+def test_main_rejects_unknown_resume_from(monkeypatch, capsys):
+    monkeypatch.setenv(du.DETACH_ENV, '1')
+    assert du.main(['--dry-run', '--resume-from', 'nosuchstep']) == 2
+    out = capsys.readouterr().out
+    assert 'resume-from' in out and 'nosuchstep' in out
+
+
+def test_main_dry_run_resume_from_prints_skipped_steps(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(du.DETACH_ENV, '1')
+    rc = du.main(['--dry-run', '--resume-from', 'build', '--store-root', str(tmp_path),
+                  '--end', '2026-12-05'])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert '断点续跑' in out and 'code_table' in out
+
+
+# ----------------------------------------------------------------------
 # 启动器层：控制台落盘 + 未收尾陈旧锁告警
 # ----------------------------------------------------------------------
 def test_run_module_persists_console_log(tmp_path, monkeypatch):

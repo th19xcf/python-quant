@@ -208,6 +208,16 @@ TDX_LANDING_POLL_SECONDS = 45
 TDX_LANDING_MAX_WAIT_SECONDS = 2400
 #: 探测落地的优先样本（覆盖沪指/深成指/主板个股），命中即返回，避免每次全目录扫。
 TDX_LANDING_PROBES = (('sh', '000001'), ('sz', '399001'), ('sh', '600000'), ('sz', '000001'))
+#: 就绪预检的代表样本（按资产类别）：基金与个股/指数共用 lday 目录，但落地守卫
+#: 历史上只探股票/指数，基金滞后会被股票/指数的末日掩盖；预检按类别各探代表
+#: 文件，未命中再按类全扫。
+TDX_PREFLIGHT_PROBES = {
+    'stock': (('sh', '600000'), ('sz', '000001')),
+    'index': (('sh', '000001'), ('sz', '399001')),
+    'fund': (('sh', '510300'), ('sz', '159915'), ('sh', '510050')),
+}
+#: 资产类别中文名（预检告警与 dry-run 展示用）。
+TDX_KIND_LABELS = {'stock': '股票', 'index': '指数', 'fund': '基金'}
 #: 盘后日线下载与校验写出的状态文件目录（tools/tdx_eod_download.py）。
 TDX_DOWNLOAD_STATUS_DIR = Path(__file__).resolve().parents[1] / 'work' / 'logs'
 #: 日更第 0 步调用的通达信盘后下载工具（下载 + 落盘校验）。
@@ -878,6 +888,84 @@ def _await_tdx_landing(plan: _Plan, args: argparse.Namespace,
         logger.info('[daily] 等待通达信日结落地：末根 {} < {}，{:.0f}s 后重试',
                     last or '缺失', target, min(poll, remaining))
         time.sleep(min(poll, remaining))
+
+
+def _tdx_class_end(tdx_path: Path, kind: str, target: date | None = None) -> date | None:
+    """按资产类别取通达信 lday 末根（只读首尾各 32 字节）。
+
+    与 :func:`_tdx_lday_end` 的差别是**不取全局最大末日**：先探该类代表文件，
+    未命中再按 ``discover_local_files`` 只扫该类文件。基金滞后不会被股票/指数
+    的末日掩盖。全部缺失/解析失败时返回 None。
+    """
+    from src.data.tdx_day_parser import read_first_last_trade_date  # noqa: PLC0415
+
+    latest: date | None = None
+    for market, code in TDX_PREFLIGHT_PROBES.get(kind, ()):
+        path = tdx_path / market / 'lday' / f'{market}{code}.day'
+        _, last = read_first_last_trade_date(path)
+        if last is not None and (latest is None or last > latest):
+            latest = last
+        if target is not None and latest is not None and latest >= target:
+            return latest
+
+    from src.data.local_store.build import discover_local_files  # noqa: PLC0415
+
+    for _kind, _ts_code, path in discover_local_files(tdx_path, kind):
+        _, last = read_first_last_trade_date(path)
+        if last is None:
+            continue
+        if latest is None or last > latest:
+            latest = last
+        if target is not None and latest >= target:
+            return latest
+    return latest
+
+
+def _tdx_preflight(plan: _Plan,
+                   kinds: Sequence[str]) -> tuple[bool, str, dict[str, date | None]]:
+    """开跑前只读预检：股票/指数/基金三类的通达信 lday 是否都已到目标交易日。
+
+    只读文件首尾各 32 字节，不写盘、不 sleep、不重试。通达信路径缺失/不可用时
+    返回「就绪」（与 :func:`_await_tdx_landing` 同口径：无法判定就不阻塞，交由
+    ``build`` / ``fund_quote`` 按各自判据处理）。返回 (是否就绪, 说明, 各类末根)。
+    """
+    raw = str(getattr(getattr(getattr(plan, 'config', None), 'data', None),
+                      'tdx_data_path', '') or '').strip()
+    if not raw or not Path(raw).is_dir():
+        return True, '', {}
+    tdx_path = Path(raw)
+    ends = {kind: _tdx_class_end(tdx_path, kind, target=plan.latest) for kind in kinds}
+    lagging = [kind for kind, end in ends.items()
+               if end is None or end < plan.latest]
+    if not lagging:
+        return True, '', ends
+    detail = ' / '.join(f'{TDX_KIND_LABELS.get(kind, kind)}末根 {ends[kind] or "缺失"}'
+                        for kind in lagging)
+    note = f'通达信未就绪（目标 {plan.latest}）：{detail}，{SOURCE_LAG_RETRY_HINT}'
+    return False, note, ends
+
+
+def _preflight_kinds(step_keys: Iterable[str]) -> tuple[str, ...]:
+    """按本次要跑的步骤决定预检资产类别：``build`` 管股票/指数，``fund_quote`` 管基金。"""
+    keys = set(step_keys)
+    kinds: list[str] = []
+    if 'build' in keys:
+        kinds += ['stock', 'index']
+    if 'fund_quote' in keys:
+        kinds.append('fund')
+    return tuple(kinds)
+
+
+def _resume_step_keys(resume_from: str, only: Sequence[str] = ()) -> tuple[str, ...]:
+    """``--resume-from`` 的步骤集合：从该步起至 ``STEP_PLAN`` 末尾的顺序尾段。
+
+    只按顺序截断、不做依赖裁剪：失败前已成功的上游步骤（排在目标步之前）全部
+    跳过；排在目标步之后的步骤一律重跑——包括与目标步无数据依赖的分支，宁可
+    多跑也不漏跑。``--only`` 同时给出时取交集。未知键由 ``main`` 先行拦截。
+    """
+    keys = [spec[0] for spec in STEP_PLAN]
+    return tuple(key for key in keys[keys.index(resume_from):]
+                 if not only or key in only)
 
 
 def _quote_end_by_code(root: Path, kind: str) -> dict[str, date]:
@@ -2433,6 +2521,9 @@ SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
 STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
                                    'valuation', 'factor_panel'})
+#: 就绪预检未通过时额外按「基于 T-1 行情」记 amber 的读行情下游（补上涨跌停与停复牌）；
+#: 只在预检开关开启且确实跳过 TDX 步骤时生效，不改变默认 source_lag 分类。
+PREFLIGHT_STALE_DOWNSTREAM_KEYS = frozenset({'limit_daily', 'suspension'})
 #: ``source_lag`` 的重试提示（只告警，不改退出码）。
 SOURCE_LAG_RETRY_HINT = '源端未就绪，建议 30 分钟后重跑'
 
@@ -2492,28 +2583,40 @@ def _step_exit_code(detail: str) -> int | None:
 
 
 def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
-               state: dict[str, Any] | None = None) -> list[_StepOutcome]:
+               state: dict[str, Any] | None = None, *,
+               skipped: dict[str, str] | None = None,
+               stale_keys: Iterable[str] | None = None) -> list[_StepOutcome]:
     """按顺序执行步骤：单步失败或异常只记录，继续跑后续步骤。
 
     传入 ``state`` 时把非致命失败（步名 + 退出码）写进 ``state['failed_noncritical']``，
     供收尾体检走既有 warning 通道汇总；退出码口径不变。
+
+    ``skipped`` 给出「不执行但记 source_lag amber」的步骤（键 → 说明），用于就绪
+    预检未通过时跳过 TDX 步骤；``stale_keys`` 覆盖「基于 T-1 行情」的下游白名单
+    （缺省沿用 ``STALE_DOWNSTREAM_KEYS``）。
     """
     outcomes: list[_StepOutcome] = []
     source_lag = False
+    skips = skipped or {}
+    stale = STALE_DOWNSTREAM_KEYS if stale_keys is None else frozenset(stale_keys)
     for key, name, critical, func in steps:
         started = time.perf_counter()
-        try:
-            ok, detail = func()
-        except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
-            ok, detail = False, f'{type(exc).__name__}: {exc}'
-        elapsed = time.perf_counter() - started
         category = ''
-        if not ok:
+        if key in skips:
+            ok, detail = False, skips[key]
+            category = 'source_lag'
+        else:
+            try:
+                ok, detail = func()
+            except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
+                ok, detail = False, f'{type(exc).__name__}: {exc}'
+        elapsed = time.perf_counter() - started
+        if not ok and not category:
             reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
             if reason is not None:
                 category = 'source_lag'
                 detail = f'{detail} | 源端未发布：{reason}，{SOURCE_LAG_RETRY_HINT}'
-            elif source_lag and key in STALE_DOWNSTREAM_KEYS:
+            elif source_lag and key in stale:
                 # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
                 category = 'source_lag'
                 detail = f'{detail} | 源端未发布：本次基于 T-1 行情计算'
@@ -4680,8 +4783,11 @@ def _release_lock(path: Path) -> None:
 
 def _run_apply(plan: _Plan, args: argparse.Namespace,
                only: tuple[str, ...] = ()) -> int:
+    resume_from = str(getattr(args, 'resume_from', '') or '').strip()
     degraded: str | None = None
-    if _tdx_download_enabled(args, only):
+    if _tdx_download_enabled(args, only) and (
+            not resume_from or {'build', 'fund_quote'} & set(
+                _resume_step_keys(resume_from, only))):
         ok, detail = _run_tdx_download(plan, args)
         if not ok:
             # 重试后仍失败：不整条退出。留告警记录，进入降级模式继续后续步骤；
@@ -4705,14 +4811,50 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     state: dict[str, Any] = {'batch_dir': batch_dir}
     if degraded:
         state['degraded'] = {'step': 'tdx_download', 'reason': degraded}
-    steps = [item for item in _step_list(plan, args, state)
-             if not only or item[0] in only]
-    _log_event({'event': 'run_start', 'pid': os.getpid(), 'argv': sys.argv[1:],
-                'range': plan.range_label, 'steps': [item[0] for item in steps],
-                'degraded': bool(degraded),
-                'ts': datetime.now().isoformat(timespec='seconds')})
+    if resume_from:
+        resume_keys = set(_resume_step_keys(resume_from, only))
+        steps = [item for item in _step_list(plan, args, state)
+                 if item[0] in resume_keys]
+    else:
+        steps = [item for item in _step_list(plan, args, state)
+                 if not only or item[0] in only]
+    skipped: dict[str, str] = {}
+    stale_keys: frozenset[str] | None = None
+    if not degraded and getattr(args, 'tdx_preflight', False):
+        kinds = _preflight_kinds(item[0] for item in steps)
+        if kinds:
+            ready, note, ends = _tdx_preflight(plan, kinds)
+            _log_event({'event': 'tdx_preflight', 'pid': os.getpid(), 'ready': ready,
+                        'target': plan.latest.isoformat(),
+                        'end': {kind: value.isoformat() if value else None
+                                for kind, value in ends.items()},
+                        'note': note,
+                        'ts': datetime.now().isoformat(timespec='seconds')})
+            if not ready:
+                lagging = {kind for kind, end in ends.items()
+                           if end is None or end < plan.latest}
+                present = {item[0] for item in steps}
+                if lagging & {'stock', 'index'} and 'build' in present:
+                    skipped['build'] = note
+                if 'fund' in lagging and 'fund_quote' in present:
+                    skipped['fund_quote'] = note
+                stale_keys = STALE_DOWNSTREAM_KEYS | PREFLIGHT_STALE_DOWNSTREAM_KEYS
+                print(f'[daily][WARNING] 通达信就绪预检未通过：{note}；'
+                      f'跳过 {",".join(skipped) or "无"}，其余步骤照常执行')
+    run_start = {'event': 'run_start', 'pid': os.getpid(), 'argv': sys.argv[1:],
+                 'range': plan.range_label, 'steps': [item[0] for item in steps],
+                 'degraded': bool(degraded),
+                 'ts': datetime.now().isoformat(timespec='seconds')}
+    if resume_from:
+        run_start['resume_from'] = resume_from
+    if skipped:
+        run_start['skipped'] = sorted(skipped)
+    _log_event(run_start)
     started = time.perf_counter()
-    outcomes = _run_steps(steps, state)
+    if skipped or stale_keys is not None:
+        outcomes = _run_steps(steps, state, skipped=skipped, stale_keys=stale_keys)
+    else:
+        outcomes = _run_steps(steps, state)
     seconds = time.perf_counter() - started
 
     report = state.get('report') or {}
@@ -4815,6 +4957,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-tdx-landing-guard', dest='tdx_landing_guard',
                         action='store_false',
                         help='关闭 build 前的通达信日结落地守卫（默认开启：每 45 秒重试）')
+    parser.add_argument('--tdx-preflight', dest='tdx_preflight', action='store_true',
+                        help='开跑前只读预检通达信日结（股票/指数/基金三类）；未就绪时跳过 '
+                             'build/fund_quote 并记 source_lag amber，其余步骤照常跑（默认关闭）')
+    parser.add_argument('--resume-from', dest='resume_from', default='',
+                        help='从指定步骤起重跑（只跑该步及其后步骤，已成功的上游跳过；'
+                             '键见 dry-run 清单；默认关闭=全量）')
     parser.add_argument('--tdx-landing-max-wait', type=int,
                         default=TDX_LANDING_MAX_WAIT_SECONDS,
                         help='通达信落地守卫最长等待秒数（默认 2400=40 分钟，超时 build 判失败）')
@@ -4886,6 +5034,11 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         print(f'[daily] 未知步骤键：{",".join(unknown)}；可用键：{",".join(sorted(valid))}')
         return 2
+    resume_from = str(getattr(args, 'resume_from', '') or '').strip()
+    if resume_from and resume_from not in valid:
+        print(f'[daily] --resume-from 未知步骤键：{resume_from}；'
+              f'可用键：{",".join(sorted(valid))}')
+        return 2
 
     args.apply = bool(args.apply and not args.dry_run)
     if not args.apply:
@@ -4897,6 +5050,26 @@ def main(argv: list[str] | None = None) -> int:
         _print_dry_plan(plan, args)
         if only:
             print(f'  本次只执行：{",".join(only)}（其余步骤不纳入）')
+        if resume_from:
+            resume_keys = set(_resume_step_keys(resume_from, only))
+            skipped_keys = [spec[0] for spec in STEP_PLAN
+                            if spec[0] not in resume_keys]
+            print(f'  断点续跑：从 {resume_from} 起，跳过前序 {len(skipped_keys)} 步'
+                  f'（{",".join(skipped_keys)}）')
+        if getattr(args, 'tdx_preflight', False):
+            if resume_from:
+                planned_keys = _resume_step_keys(resume_from, only)
+            else:
+                planned_keys = tuple(spec[0] for spec in STEP_PLAN
+                                     if not only or spec[0] in only)
+            kinds = _preflight_kinds(planned_keys)
+            if kinds:
+                ready, note, ends = _tdx_preflight(plan, kinds)
+                detail = ' / '.join(
+                    f'{TDX_KIND_LABELS.get(kind, kind)} {ends[kind] or "缺失"}'
+                    for kind in kinds)
+                print(f'  通达信就绪预检：{"就绪" if ready else "未就绪"}'
+                      f'（目标 {plan.latest}；{detail}）' + (f'；{note}' if note else ''))
         return 0
 
     from src.data.dataset_contracts import (  # noqa: PLC0415
