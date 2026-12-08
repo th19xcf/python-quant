@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from datetime import date
 from pathlib import Path
 
 from tools import token_cost_report as report
@@ -45,6 +46,7 @@ def _run(tmp_path: Path, *extra: str) -> int:
     return report.main([
         '--log', str(tmp_path / 'token_log.csv'),
         '--state', str(tmp_path / 'state.json'),
+        '--ledger', str(tmp_path / 'task_ledger.csv'),  # 默认不存在 → 行覆盖不判定
         *extra,
     ])
 
@@ -205,7 +207,117 @@ def test_json_output_structure(tmp_path, capsys):
     assert payload['rows'] == 4
     assert payload['verdict'] == '正常'
     assert payload['missing_rows'] == 0
+    assert payload['coverage'] is None
     assert len(payload['baselines']) == 2
     assert payload['baselines'][0]['task_class'] in {'engineering', 'data'}
     assert payload['rounds']['round_size'] == 5
     assert len(payload['daily_missing']) == 1
+
+
+def test_baseline_p50_p75_and_insufficient_label(tmp_path, capsys):
+    """分层基线用 P50/P75；组内 <2 单标「不足，不判定」，不跨组借用。"""
+    _write(tmp_path / 'token_log.csv', [
+        _line(task_id='E1', tool_calls='10', duration_min='5'),
+        _line(task_id='E2', tool_calls='20', duration_min='10'),
+        _line(task_id='E3', tool_calls='30', duration_min='15'),
+        _line(task_id='Q1', task_class='query', tool_calls='4', duration_min='1'),
+    ])
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    engineering = next(item for item in payload['baselines']
+                       if item['group'] == 'engineering×m1')
+    assert engineering['count'] == 3
+    assert engineering['calls_p50'] == 20.0
+    assert engineering['calls_p75'] == 25.0
+    query = next(item for item in payload['baselines'] if item['group'] == 'query')
+    assert query['count'] == 1
+    assert query['sufficient'] is False
+    assert any(item['task_class'] == 'query' and item['insufficient']
+               for item in payload['insufficient'])
+    assert payload['overrun_total'] == 1  # 只有 E3 超过同组 P75×1.5
+
+    assert _run(tmp_path) == 0
+    assert '不足，不判定' in capsys.readouterr().out
+
+
+def test_daily_missing_red_freezes_trend(tmp_path, capsys):
+    _write(tmp_path / 'token_log.csv', [
+        _line(date='2026-12-01', task_id='A1', tool_calls='10'),
+        _line(date='2026-12-01', task_id='A2', tool_calls='unmeasured'),
+        _line(date='2026-12-02', task_id='A3', tool_calls='unmeasured'),
+        _line(date='2026-12-02', task_id='A4', tool_calls='unmeasured'),
+    ])
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['rounds']['verdict'] == '冻结'
+    assert payload['rounds']['note']
+    assert any('缺失率' in item for item in payload['red_flags'])
+    assert payload['next_window']
+    assert payload['daily_missing'][0]['red'] is True
+
+
+def test_row_coverage_red_and_backfill_advice(tmp_path, capsys):
+    ledger = tmp_path / 'task_ledger.csv'
+    ledger.write_text(
+        'dispatched_at,session_id,title\n' + '\n'.join(
+            f'2026-12-01T09:{index:02d}:00,s{index},t{index}' for index in range(10)
+        ) + '\n', encoding='utf-8')
+    _write(tmp_path / 'token_log.csv', [
+        _line(date='2026-12-01', task_id=f'T{index}', tool_calls='10')
+        for index in range(4)
+    ])
+    assert _run(tmp_path, '--json', '--ledger', str(ledger)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['coverage'] == 0.4
+    assert any('行覆盖' in item for item in payload['red_flags'])
+    assert any('再补' in item for item in payload['next_window'])
+
+
+def test_review_hint_for_calls_over_72(tmp_path, capsys):
+    _write(tmp_path / 'token_log.csv', [
+        _line(task_id='R1', tool_calls='10'),
+        _line(task_id='R2', tool_calls='73'),
+    ])
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [item['task_id'] for item in payload['review_hints']] == ['R2']
+
+
+def test_check_token_coverage_lists_missing_rows(tmp_path, capsys):
+    today = date.today().isoformat()
+    ledger = tmp_path / 'task_ledger.csv'
+    ledger.write_text(
+        'dispatched_at,session_id,title,phase\n'
+        f'{today}T09:00:00,s1,已落流水,done\n'
+        f'{today}T09:05:00,s2,缺流水甲,done\n'
+        f'{today}T09:10:00,s3,缺流水乙,done\n'
+        f'2020-01-01T09:00:00,s4,窗口外,done\n',
+        encoding='utf-8')
+    _write(tmp_path / 'token_log.csv', [_line(date=today, task_id='s1')])
+    assert _run(tmp_path, '--check-token-coverage') == 0
+    out = capsys.readouterr().out
+    assert '缺口 2 个' in out
+    assert 'task_id=s2' in out and '缺流水甲' in out
+    assert 'task_id=s3' in out and '09:10:00' in out
+    assert 's4' not in out
+
+    assert _run(tmp_path, '--check-token-coverage', '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['ledger_tasks'] == 3
+    assert [item['task_id'] for item in payload['missing']] == ['s2', 's3']
+
+
+def test_window_filters_tasks_and_baseline(tmp_path, capsys):
+    _write(tmp_path / 'token_log.csv', [
+        _line(date='2026-12-01', task_id='W1', tool_calls='10'),
+        _line(date='2026-12-01', task_id='W2', tool_calls='12'),
+        _line(date='2026-12-02', task_id='W3', tool_calls='30'),
+        _line(date='2026-12-02', task_id='W4', tool_calls='32'),
+    ])
+    assert _run(tmp_path, '--json', '--since', '2026-12-02',
+                '--until', '2026-12-02') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['rows'] == 2
+    assert payload['window'] == {'since': '2026-12-02', 'until': '2026-12-02'}
+    assert payload['baselines'][0]['group'] == 'engineering×m1'
+    assert payload['baselines'][0]['calls_p75'] == 31.5

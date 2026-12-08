@@ -210,6 +210,8 @@ def token_summary(path: Path) -> dict[str, Any]:
         'attribution': report['attribution'],
         'baselines': report['baselines'],
         'daily_missing': report['daily_missing'][-7:],
+        'coverage': report['coverage'],
+        'red_flags': report['red_flags'],
         'verdict': report['verdict'],
     }
 
@@ -357,15 +359,18 @@ def token_lines(token: dict[str, Any]) -> list[str]:
         f"- 记录 {token['rows']} 单 / {len(token['task_classes'])} 类 / "
         f"{len(token['models'])} 模型；超支 {token['overrun_total']} 单；"
         f"缺失 {token['missing_rows']} 单（{token['missing_rate']:.1%}）；"
-        f"token 未计量 {token['missing_tokens']} 单；判定 {token['verdict']}",
+        f"token 未计量 {token['missing_tokens']} 单；"
+        f"行覆盖 {('%.1f%%' % (token['coverage'] * 100)) if token.get('coverage') is not None else '不可得'}；"
+        f"红灯 {len(token['red_flags'])} 个；判定 {token['verdict']}",
         '',
-        '| task_class | model | 单数 | 单均调用 | 单均耗时(min) | 单均token | 超支 |',
-        '|---|---|---:|---:|---:|---:|---:|',
+        '| 分层 | 单数 | 调用P50 | 调用P75 | 耗时P50(min) | 耗时P75(min) | 单均token | 超支 |',
+        '|---|---:|---:|---:|---:|---:|---:|---:|',
     ]
     for stat in token['baselines']:
         lines.append(
-            f"| {stat['task_class']} | {stat['model']} | {stat['count']} | "
-            f"{_fmt(stat['avg_calls'], 2)} | {_fmt(stat['avg_duration'], 2)} | "
+            f"| {stat['group']} | {stat['count']} | "
+            f"{_fmt(stat['calls_p50'], 2)} | {_fmt(stat['calls_p75'], 2)} | "
+            f"{_fmt(stat['duration_p50'], 2)} | {_fmt(stat['duration_p75'], 2)} | "
             f"{_fmt(stat['avg_tokens'], 1)} | {stat['overruns']} |")
     lines += [
         '',

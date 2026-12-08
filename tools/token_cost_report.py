@@ -24,10 +24,16 @@
 5. 异常值（稳健 Z 分数）；
 6. 项目 / 分类 / 模型分布。
 
-超支判定：调用数、耗时或输出 token 超过同 ``task_class × model`` 单均值
-（排除自身）的 1.5 倍；同类无其它样本判「样本不足」，不跨类借用。
-``--writeback --apply`` 把脚本判定的 ``overrun`` 与默认 ``attribution`` 回写 CSV，
-人工已填的四类归因不覆盖，超支判定不再依赖手填。
+代理口径：真实 token 本机取不到时，以 ``tool_calls`` 与 ``duration_min`` 为主度量，
+按 ``task_class`` 分层（``model`` 有实测且同组 ≥2 单时细化为 ``task_class × model``），
+基线取组内 P50 / P75；token 有实测值时才参与判定，缺失不影响 calls / 耗时的结论。
+
+超支判定：调用数、耗时或输出 token 超过同组 P75（排除自身）的 1.5 倍；组内单数 <2
+判「不足，不判定」，不跨组借用。``--writeback --apply`` 把脚本判定的 ``overrun`` 与
+默认 ``attribution`` 回写 CSV，人工已填的四类归因不覆盖，超支判定不再依赖手填。
+
+阈值红灯：单日度量缺失率 >20%（并冻结趋势判定）、流水行覆盖 <95%、未归类超支 ≥2、
+单任务调用数 >72（触发复盘提示）。
 
 用法::
 
@@ -54,6 +60,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 跨项目汇总必须显式传 --log 指向另一张表，不做隐式合并。
 DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
 DEFAULT_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
+DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 
 COLUMNS = {
     'date': 'date',
@@ -138,6 +145,16 @@ UNKNOWN_VALUES = {'', '-', 'unknown', 'none', 'null', UNMEASURED}
 OVERRUN_FACTOR = 1.5
 REMINDER_DAYS = 7
 Z_THRESHOLD = 3.5
+#: 单任务调用数硬提示线：超过即提示复盘（不直接判超支）。
+REVIEW_CALLS = 72
+#: 单日度量缺失率红灯线，命中即冻结趋势判定。
+DAILY_MISSING_RED = 0.20
+#: 流水行覆盖红灯线（量化流水行 / 台账任务数）。
+COVERAGE_RED = 0.95
+#: 未归类超支红灯线。
+UNCLASSIFIED_RED = 2
+#: 组内样本不足时的统一标注，禁止给判定结论。
+INSUFFICIENT_LABEL = '不足，不判定'
 
 
 @dataclass
@@ -197,6 +214,23 @@ def _pstdev(values: list[float]) -> float:
         return 0.0
     average = sum(values) / len(values)
     return (sum((value - average) ** 2 for value in values) / len(values)) ** 0.5
+
+
+def _percentile(values: list[float], quantile: float) -> float | None:
+    """线性插值分位数（P50=0.5 / P75=0.75）；空表返回 ``None``。"""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * quantile
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def _round_opt(value: float | None, digits: int) -> float | None:
+    return round(value, digits) if value is not None else None
 
 
 def _parse_date(text: str) -> date | None:
@@ -330,30 +364,40 @@ def read_rows(path: Path) -> tuple[list[Task], str]:
     return tasks, ''
 
 
-def _baseline(task: Task, tasks: list[Task], field: str) -> tuple[float | None, int]:
-    """同 ``task_class × model`` 单均值（排除自身）；同类无其它样本返回 (None, 0)。"""
-    value = getattr(task, field)
-    if value is None:
-        return None, 0
-    peers = [
-        getattr(item, field)
-        for item in tasks
-        if item.index != task.index
-        and item.task_class == task.task_class
-        and item.model == task.model
-        and getattr(item, field) is not None
-    ]
-    if not peers:
-        return None, 0
-    return _mean([float(item) for item in peers if item is not None]), len(peers)
+def _class_peers(task: Task, tasks: list[Task]) -> list[Task]:
+    return [item for item in tasks
+            if item.index != task.index and item.task_class == task.task_class]
 
 
-def _ratio(task: Task, tasks: list[Task], field: str) -> tuple[float | None, int]:
+def resolve_baseline(task: Task, tasks: list[Task]) -> dict[str, Any]:
+    """按 ``task_class`` 分层；``model`` 有实测且同组 ≥2 单时细化为 ``task_class × model``。
+
+    组内单数 <2 时 ``sufficient=False``：不跨组借用，也不给超支结论。
+    """
+    peers = _class_peers(task, tasks)
+    if task.model != UNMEASURED:
+        model_peers = [item for item in peers if item.model == task.model]
+        if len(model_peers) + 1 >= 2:
+            return {'key': f'{task.task_class}×{task.model}',
+                    'task_class': task.task_class, 'model': task.model,
+                    'peers': model_peers, 'sufficient': True}
+    return {'key': task.task_class, 'task_class': task.task_class,
+            'model': task.model, 'peers': peers,
+            'sufficient': len(peers) + 1 >= 2}
+
+
+def _p75(baseline: dict[str, Any], field: str) -> float | None:
+    values = [float(getattr(item, field)) for item in baseline['peers']
+              if getattr(item, field) is not None]
+    return _percentile(values, 0.75)
+
+
+def _ratio(task: Task, baseline: dict[str, Any], field: str) -> float | None:
     value = getattr(task, field)
-    baseline, peers = _baseline(task, tasks, field)
-    if value is None or not baseline:
-        return None, peers
-    return value / baseline, peers
+    p75 = _p75(baseline, field)
+    if value is None or p75 is None or p75 <= 0:
+        return None
+    return value / p75
 
 
 def _default_attribution(result: dict[str, Any]) -> str:
@@ -374,12 +418,19 @@ def _default_attribution(result: dict[str, Any]) -> str:
 
 
 def evaluate(tasks: list[Task]) -> list[dict[str, Any]]:
-    """逐条计算规则超支、比值与有效归因（脚本口径，供报告与回写共用）。"""
+    """逐条计算 P75 代理超支、比值与有效归因（报告与回写共用）。"""
     results: list[dict[str, Any]] = []
     for task in tasks:
-        calls_ratio, calls_peers = _ratio(task, tasks, 'calls')
-        duration_ratio, duration_peers = _ratio(task, tasks, 'duration')
-        output_ratio, _ = _ratio(task, tasks, 'output_tokens')
+        baseline = resolve_baseline(task, tasks)
+        calls_p75 = _p75(baseline, 'calls') if baseline['sufficient'] else None
+        duration_p75 = _p75(baseline, 'duration') if baseline['sufficient'] else None
+        # 样本够但整组都没有度量值时同样不给结论。
+        judgeable = baseline['sufficient'] and (
+            calls_p75 is not None or duration_p75 is not None)
+        calls_ratio = _ratio(task, baseline, 'calls') if judgeable else None
+        duration_ratio = _ratio(task, baseline, 'duration') if judgeable else None
+        output_ratio = (_ratio(task, baseline, 'output_tokens')
+                        if judgeable and task.output_tokens is not None else None)
         flags: list[str] = []
         for ratio, label in ((calls_ratio, '调用'), (duration_ratio, '耗时'),
                              (output_ratio, '输出token')):
@@ -387,6 +438,11 @@ def evaluate(tasks: list[Task]) -> list[dict[str, Any]]:
                 flags.append(f'{label}×{ratio:.2f}')
         rule_hit = bool(flags)
         recorded_ok = task.attribution in ATTRIBUTIONS
+        p75_parts = []
+        if calls_p75 is not None:
+            p75_parts.append(f'调用P75={calls_p75:g}')
+        if duration_p75 is not None:
+            p75_parts.append(f'耗时P75={duration_p75:g}')
         item: dict[str, Any] = {
             'index': task.index,
             'date': task.date,
@@ -397,10 +453,12 @@ def evaluate(tasks: list[Task]) -> list[dict[str, Any]]:
             'calls': task.calls,
             'duration': task.duration,
             'total_tokens': task.total_tokens,
+            'calls_p75': round(calls_p75, 2) if calls_p75 is not None else None,
+            'duration_p75': round(duration_p75, 2) if duration_p75 is not None else None,
             'calls_ratio': round(calls_ratio, 2) if calls_ratio is not None else None,
             'duration_ratio': round(duration_ratio, 2) if duration_ratio is not None else None,
             'output_ratio': round(output_ratio, 2) if output_ratio is not None else None,
-            'peers': max(calls_peers, duration_peers),
+            'peers': len(baseline['peers']),
             'rule_hit': rule_hit,
             'rule_overrun': '是' if rule_hit else '否',
             'flags': flags,
@@ -409,9 +467,13 @@ def evaluate(tasks: list[Task]) -> list[dict[str, Any]]:
                                 if value is not None], default=0.0), 2),
             'recorded': task.overrun_flag,
             'attribution_recorded': task.attribution,
+            'baseline_key': baseline['key'],
+            'insufficient': not judgeable,
+            'review_hint': task.calls is not None and task.calls > REVIEW_CALLS,
             'baseline_source': (
-                f'{task.task_class}×{task.model}（{max(calls_peers, duration_peers)} 条）'
-                if max(calls_peers, duration_peers) else '同类样本不足'),
+                INSUFFICIENT_LABEL if not judgeable
+                else f"{baseline['key']}（{len(baseline['peers'])} 条；"
+                     f"{'，'.join(p75_parts) or '无度量值'}）"),
         }
         if not rule_hit:
             item['attribution'] = '-'
@@ -437,29 +499,41 @@ def project_counts(tasks: list[Task]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
-def class_model_stats(tasks: list[Task],
-                      evaluated: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按 ``task_class × model`` 汇总单数、单均调用 / 耗时 / token 与超支数。"""
-    groups: dict[tuple[str, str], list[Task]] = {}
+def baseline_stats(tasks: list[Task],
+                   evaluated: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按实际分层（``task_class`` 或 ``task_class × model``）汇总 P50/P75 与超支数。"""
+    groups: dict[str, dict[str, Any]] = {}
     for task in tasks:
-        groups.setdefault((task.task_class, task.model), []).append(task)
-    overrun_count: dict[tuple[str, str], int] = {}
+        baseline = resolve_baseline(task, tasks)
+        group = groups.setdefault(baseline['key'], {
+            'task_class': task.task_class, 'models': set(), 'items': []})
+        group['models'].add(task.model)
+        group['items'].append(task)
+    overrun_count: dict[str, int] = {}
     for item in evaluated:
         if item['rule_hit']:
-            key = (item['task_class'], item['model'])
+            key = item['baseline_key']
             overrun_count[key] = overrun_count.get(key, 0) + 1
     stats: list[dict[str, Any]] = []
-    for key, items in sorted(groups.items()):
+    for key, group in groups.items():
+        items = group['items']
         calls = [item.calls for item in items if item.calls is not None]
         durations = [item.duration for item in items if item.duration is not None]
         tokens = [item.total_tokens for item in items if item.total_tokens is not None]
+        models = sorted(group['models'])
+        model = models[0] if len(models) == 1 else ('mixed' if models else UNMEASURED)
         stats.append({
-            'task_class': key[0],
-            'task_class_label': TASK_CLASS_LABELS.get(key[0], key[0]),
-            'model': key[1],
+            'group': key,
+            'task_class': group['task_class'],
+            'task_class_label': TASK_CLASS_LABELS.get(group['task_class'],
+                                                      group['task_class']),
+            'model': model,
             'count': len(items),
-            'avg_calls': round(_mean(calls) or 0.0, 2) if calls else None,
-            'avg_duration': round(_mean(durations) or 0.0, 2) if durations else None,
+            'sufficient': len(items) >= 2 and bool(calls or durations or tokens),
+            'calls_p50': _round_opt(_percentile(calls, 0.5), 2),
+            'calls_p75': _round_opt(_percentile(calls, 0.75), 2),
+            'duration_p50': _round_opt(_percentile(durations, 0.5), 2),
+            'duration_p75': _round_opt(_percentile(durations, 0.75), 2),
             'avg_tokens': round(_mean(tokens) or 0.0, 1) if tokens else None,
             'max_calls': max(calls) if calls else None,
             'max_duration': max(durations) if durations else None,
@@ -482,6 +556,7 @@ def daily_missing(tasks: list[Task]) -> list[dict[str, Any]]:
         missing_rows = sum(1 for item in items
                            if item.calls is None or item.duration is None)
         missing_tokens = sum(1 for item in items if item.total_tokens is None)
+        rate = missing_rows / len(items)
         rows.append({
             'date': day,
             'rows': len(items),
@@ -489,9 +564,159 @@ def daily_missing(tasks: list[Task]) -> list[dict[str, Any]]:
             'missing_duration': missing_duration,
             'missing_rows': missing_rows,
             'missing_tokens': missing_tokens,
-            'missing_rate': round(missing_rows / len(items), 3),
+            'missing_rate': round(rate, 3),
+            'red': rate > DAILY_MISSING_RED,
         })
     return rows
+
+
+def row_coverage(tasks: list[Task], ledger_path: Path | None) -> dict[str, Any]:
+    """流水行覆盖：量化流水行数 / 流水日期区间内台账去重任务数（session_id+title）。"""
+    result: dict[str, Any] = {'rate': None, 'token_rows': 0,
+                              'ledger_tasks': None, 'note': ''}
+    if ledger_path is None:
+        result['note'] = '未提供台账，行覆盖不判定'
+        return result
+    if not ledger_path.is_file():
+        result['note'] = f'台账不存在：{ledger_path}'
+        return result
+    token_rows = sum(1 for task in tasks if task.project == '量化')
+    dates = {task.date[:10] for task in tasks if task.date}
+    keys: set[tuple[str, str]] = set()
+    try:
+        with ledger_path.open('r', encoding='utf-8-sig', newline='') as handle:
+            for row in csv.DictReader(handle):
+                day = _text(row.get('dispatched_at'))[:10]
+                if day in dates:
+                    keys.add((_text(row.get('session_id')), _text(row.get('title'))))
+    except OSError as exc:
+        result['note'] = f'台账读取失败：{exc}'
+        return result
+    if not keys:
+        result['note'] = '台账在流水日期区间内无记录，行覆盖不判定'
+        return result
+    result.update({
+        'rate': round(token_rows / len(keys), 3),
+        'token_rows': token_rows,
+        'ledger_tasks': len(keys),
+        'note': (f'量化流水 {token_rows} 行 / 台账 {len(keys)} 个任务'
+                 f'（{min(dates)}~{max(dates)}）'),
+    })
+    return result
+
+
+def coverage_gaps(tasks: list[Task], ledger_path: Path,
+                  start: str, end: str) -> dict[str, Any]:
+    """按 ``session_id`` ↔ ``task_id``（辅以 ``topic`` ↔ 台账标题）列出未落流水的台账任务。
+
+    窗口按台账 ``dispatched_at`` 日期过滤；同一 ``session_id + title`` 去重。返回逐条
+    缺口（时间 / task_id / 标题），供每日对账直接点名。
+    """
+    token_keys: set[tuple[str, str]] = set()
+    for task in tasks:
+        day = task.date[:10]
+        if task.task_id:
+            token_keys.add((day, task.task_id))
+        if task.topic:
+            token_keys.add((day, task.topic))
+    payload: dict[str, Any] = {'start': start, 'end': end, 'ledger_tasks': 0,
+                               'covered': 0, 'missing': [], 'note': ''}
+    if not ledger_path.is_file():
+        payload['note'] = f'台账不存在：{ledger_path}'
+        return payload
+    seen: set[tuple[str, str, str]] = set()
+    with ledger_path.open('r', encoding='utf-8-sig', newline='') as handle:
+        for row in csv.DictReader(handle):
+            when = _text(row.get('dispatched_at'))
+            day = when[:10]
+            if not day or day < start or day > end:
+                continue
+            session_id = _text(row.get('session_id'))
+            title = _text(row.get('title'))
+            if not session_id and not title:
+                continue
+            key = (day, session_id, title)
+            if key in seen:
+                continue
+            seen.add(key)
+            payload['ledger_tasks'] += 1
+            if (day, session_id) in token_keys or (day, title) in token_keys:
+                payload['covered'] += 1
+                continue
+            payload['missing'].append({
+                'date': day,
+                'time': when,
+                'task_id': session_id or title,
+                'title': title,
+            })
+    payload['missing'].sort(key=lambda item: (item['time'], item['task_id']))
+    return payload
+
+
+def _window_bounds(tasks: list[Task], since: str, until: str) -> tuple[str, str]:
+    days = sorted({task.date[:10] for task in tasks if task.date})
+    today = date.today().isoformat()
+    start = since or (days[0] if days else today)
+    end = until or (days[-1] if days else today)
+    return start, end
+
+
+def _print_coverage(payload: dict[str, Any]) -> None:
+    if payload['note']:
+        print(payload['note'], file=sys.stderr)
+        return
+    print(f"[token-coverage] {payload['start']}~{payload['end']} 台账任务 "
+          f"{payload['ledger_tasks']} 个，已落流水 {payload['covered']} 个，"
+          f"缺口 {len(payload['missing'])} 个")
+    for item in payload['missing']:
+        print(f"- {item['time']} | task_id={item['task_id']} | {item['title']}")
+
+
+def _run_coverage_check(args: argparse.Namespace, tasks: list[Task],
+                        ledger_path: Path | None) -> int:
+    """``--check-token-coverage`` 分支：默认当日，可用 --since/--until 指定窗口。"""
+    today = date.today().isoformat()
+    start = args.since or today
+    end = args.until or start
+    if ledger_path is None:
+        payload: dict[str, Any] = {'start': start, 'end': end, 'ledger_tasks': 0,
+                                   'covered': 0, 'missing': [], 'note': '未提供台账'}
+    else:
+        payload = coverage_gaps(tasks, ledger_path, start, end)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        _print_coverage(payload)
+    return 0
+
+
+def _emit_report(text: str, out: str) -> None:
+    if not out:
+        print(text, end='')
+        return
+    out_path = Path(out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding='utf-8')
+    print(f'已写入：{out_path}')
+
+
+def _run_reminder(args: argparse.Namespace, report: dict[str, Any]) -> int:
+    state_path = Path(args.state)
+    state = _read_state(state_path)
+    due, _ = _reminder_due(state, report['rows'], args.round_size)
+    if args.force_reminder or due:
+        print(_one_line(report))
+        _write_state(state_path, report['rows'])
+    return 0
+
+
+def _apply_window(tasks: list[Task], since: str,
+                  until: str) -> tuple[list[Task], str, str]:
+    """按 --since/--until 截取窗口；未给参数时保持全量，仍返回全历史边界。"""
+    start, end = _window_bounds(tasks, since, until)
+    if not (since or until):
+        return tasks, start, end
+    return [task for task in tasks if start <= task.date[:10] <= end], start, end
 
 
 def round_comparison(tasks: list[Task], size: int) -> dict[str, Any]:
@@ -583,8 +808,39 @@ def find_anomalies(tasks: list[Task], z_threshold: float) -> list[dict[str, Any]
     return anomalies
 
 
+def _next_window(daily: list[dict[str, Any]], coverage: dict[str, Any],
+                 review_hints: list[dict[str, Any]],
+                 insufficient: list[dict[str, Any]],
+                 round_size: int) -> list[str]:
+    """按当期红灯给出下一轮观察窗口建议（只写可执行动作，不估算收益）。"""
+    tips: list[str] = []
+    red_days = [item for item in daily if item['red']]
+    if red_days:
+        fill = sum(item['missing_rows'] for item in red_days)
+        days = '、'.join(item['date'] for item in red_days)
+        tips.append(f'补齐 {days} 共 {fill} 单缺 calls / 耗时的行，单日缺失率回落到 ≤'
+                    f'{DAILY_MISSING_RED:.0%} 后才恢复趋势判定')
+    rate = coverage.get('rate')
+    if rate is not None and rate < COVERAGE_RED:
+        need = int(-(-(COVERAGE_RED * coverage['ledger_tasks']) // 1))
+        gap = max(need - coverage['token_rows'], 0)
+        tips.append(f"流水行覆盖 {rate:.1%} < {COVERAGE_RED:.0%}，"
+                    f"需再补 {gap} 行（量化流水 {coverage['token_rows']} / "
+                    f"台账 {coverage['ledger_tasks']}）")
+    if review_hints:
+        tips.append(f"{len(review_hints)} 单 calls > {REVIEW_CALLS}：各写 1 条复盘"
+                    '（触发条件 / 动作 / 预期收益 / 验证方式）')
+    if insufficient:
+        tips.append(f'{len(insufficient)} 单所在分层样本 <2，已标「{INSUFFICIENT_LABEL}」；'
+                    '再攒同类样本后复判，不得跨类借用基线')
+    tips.append(f'下一观察窗口：新增 {round_size} 单或满 {REMINDER_DAYS} 天（先到为准）'
+                '跑一次 --reminder，并复核本节红灯是否消退')
+    return tips
+
+
 def build_report(tasks: list[Task], source: Path, round_size: int,
-                 z_threshold: float = Z_THRESHOLD) -> dict[str, Any]:
+                 z_threshold: float = Z_THRESHOLD,
+                 ledger_path: Path | None = None) -> dict[str, Any]:
     """组装结构化复核结果。"""
     evaluated = evaluate(tasks)
     overruns = [item for item in evaluated if item['rule_hit'] or item['recorded']]
@@ -615,8 +871,27 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
     for task in tasks:
         class_counts[task.task_class] = class_counts.get(task.task_class, 0) + 1
         model_counts[task.model] = model_counts.get(task.model, 0) + 1
+    daily = daily_missing(tasks)
+    coverage = row_coverage(tasks, ledger_path)
+    review_hints = [item for item in evaluated if item['review_hint']]
+    insufficient = [item for item in evaluated if item['insufficient']]
+    red_flags: list[str] = []
+    for item in daily:
+        if item['red']:
+            red_flags.append(
+                f"{item['date']} 度量缺失率 {item['missing_rate']:.1%} > "
+                f'{DAILY_MISSING_RED:.0%}')
+    if coverage['rate'] is not None and coverage['rate'] < COVERAGE_RED:
+        red_flags.append(f"流水行覆盖 {coverage['rate']:.1%} < {COVERAGE_RED:.0%}")
+    if len(unclassified) >= UNCLASSIFIED_RED:
+        red_flags.append(f'未归类超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
+    if any(item['red'] for item in daily):
+        rounds = {'round_size': round_size, 'rounds': rounds['rounds'],
+                  'verdict': '冻结',
+                  'note': ('单日度量缺失率超过 '
+                           f'{DAILY_MISSING_RED:.0%}，趋势判定冻结，补齐后复判')}
     verdict = '正常'
-    if rule_overruns or anomalies or unclassified or mismatch or missing_rows:
+    if red_flags or rule_overruns or anomalies or unclassified or mismatch or missing_rows:
         verdict = '需复核'
     return {
         'source': str(source),
@@ -624,8 +899,8 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'projects': project_counts(tasks),
         'task_classes': dict(sorted(class_counts.items(), key=lambda item: (-item[1], item[0]))),
         'models': dict(sorted(model_counts.items(), key=lambda item: (-item[1], item[0]))),
-        'baselines': class_model_stats(tasks, evaluated),
-        'daily_missing': daily_missing(tasks),
+        'baselines': baseline_stats(tasks, evaluated),
+        'daily_missing': daily,
         'overruns': overruns,
         'overrun_total': len(rule_overruns),
         'attribution': distribution,
@@ -636,6 +911,13 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'missing_tokens': missing_tokens,
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
+        'coverage': coverage['rate'],
+        'coverage_note': coverage['note'],
+        'red_flags': red_flags,
+        'review_hints': review_hints,
+        'insufficient': insufficient,
+        'next_window': _next_window(daily, coverage, review_hints, insufficient,
+                                    round_size),
         'rounds': rounds,
         'anomalies': anomalies,
         'verdict': verdict,
@@ -696,6 +978,8 @@ def _one_line(report: dict[str, Any]) -> str:
     else:
         round_text = f"近两轮{rounds['verdict']}"
     projects = ' '.join(f'{name}:{count}' for name, count in report['projects'].items())
+    coverage = report.get('coverage')
+    coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
     return (f"[token-cost] {date.today().isoformat()} 复核 | "
             f"{report['rows']} 单（{len(report['task_classes'])} 类 / "
             f"{len(report['models'])} 模型）| "
@@ -703,6 +987,8 @@ def _one_line(report: dict[str, Any]) -> str:
             f"超支 {report['overrun_total']} 单（未归类 {len(report['unclassified'])}）| "
             f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}），"
             f"token 未计量 {report['missing_tokens']} 单 | "
+            f"行覆盖 {coverage_text} | 红灯 {len(report['red_flags'])} | "
+            f"复盘提示 {len(report['review_hints'])} | "
             f"{round_text} | 异常 {len(report['anomalies'])} 个 | "
             f"判定 {report['verdict']}")
 
@@ -715,15 +1001,60 @@ def _fmt(value: Any, digits: int = 1) -> str:
     return str(value)
 
 
+def _daily_and_baseline_section(report: dict[str, Any]) -> list[str]:
+    """单日缺失率与分层 P50/P75 基线两节。"""
+    lines = [
+        '',
+        '## 单日缺失率',
+        '',
+        '| 日期 | 单数 | 缺调用 | 缺耗时 | 缺任一项 | 缺失率 | token 未计量 | 红灯 |',
+        '|---|---:|---:|---:|---:|---:|---:|---|',
+    ]
+    for item in report['daily_missing']:
+        lines.append(
+            f"| {item['date']} | {item['rows']} | {item['missing_calls']} | "
+            f"{item['missing_duration']} | {item['missing_rows']} | "
+            f"{item['missing_rate']:.1%} | {item['missing_tokens']} | "
+            f"{'是' if item['red'] else '否'} |")
+    lines += [
+        '',
+        '## 分层基线（P50 / P75）',
+        '',
+        '| 分层 | 单数 | 调用P50 | 调用P75 | 耗时P50(min) | 耗时P75(min) | 单均token | 最大调用 | 超支 | 判定 |',
+        '|---|---:|---:|---:|---:|---:|---:|---:|---:|---|',
+    ]
+    if not report['baselines']:
+        lines.append('| 无 | 0 | - | - | - | - | - | - | - | - |')
+    for stat in report['baselines']:
+        verdict = '可判定' if stat['sufficient'] else INSUFFICIENT_LABEL
+        group = (stat['group'] if stat['group'] != stat['task_class']
+                 else f"{stat['group']}（{stat['task_class_label']}）")
+        lines.append(
+            f"| {group} | {stat['count']} | "
+            f"{_fmt(stat['calls_p50'], 2)} | {_fmt(stat['calls_p75'], 2)} | "
+            f"{_fmt(stat['duration_p50'], 2)} | {_fmt(stat['duration_p75'], 2)} | "
+            f"{_fmt(stat['avg_tokens'], 1)} | {_fmt(stat['max_calls'], 0)} | "
+            f"{stat['overruns']} | {verdict} |")
+    if report['insufficient']:
+        lines += ['', f'> 样本不足：{len(report["insufficient"])} 单所在分层单数 <2，'
+                      f'统一标「{INSUFFICIENT_LABEL}」，不给超支结论、不跨层借用基线。']
+    return lines
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """渲染可读报告。"""
+    coverage = report.get('coverage')
+    coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
+    window = report.get('window')
+    window_text = (f"{window['since']}~{window['until']}" if window else '全历史')
     lines = [
         f"# token 消耗复核（数据源：{report['source']}）",
         '',
+        f'- 统计窗口：{window_text}',
         f"- 记录 {report['rows']} 单 / {len(report['task_classes'])} 个 task_class / "
         f"{len(report['models'])} 个 model；超支 {report['overrun_total']} 单；"
         f"未归类 {len(report['unclassified'])} 单；异常 {len(report['anomalies'])} 个；"
-        f"判定 **{report['verdict']}**",
+        f"红灯 {len(report['red_flags'])} 个；判定 **{report['verdict']}**",
         '- 项目分布：' + (
             ' / '.join(f'{name} {count} 单'
                        for name, count in report['projects'].items())
@@ -735,44 +1066,31 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 度量缺失：缺调用 {report['missing_calls']} 单 / 缺耗时 "
         f"{report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单，"
         f"缺失率 {report['missing_rate']:.1%}；真实 token 未计量 {report['missing_tokens']} 单",
-        '- 超支判定：调用数、耗时或输出 token > 同 task_class × model 单均值'
-        '（排除自身）×1.5；归因仅认四类：' + '、'.join(ATTRIBUTIONS),
+        f"- 流水行覆盖：{coverage_text}（{report.get('coverage_note', '')}）",
+        '- 代理口径：以 calls 与耗时为主度量，按 task_class 分层（model 有实测且同组'
+        f'≥2 单时细化为 task_class × model），基线取组内 P50 / P75；超支 = 超过同组 P75'
+        f'（排除自身）×{OVERRUN_FACTOR:g}；token 有值时才参与',
         '',
-        '## 单日缺失率',
+        '## 阈值红灯',
         '',
-        '| 日期 | 单数 | 缺调用 | 缺耗时 | 缺任一项 | 缺失率 | token 未计量 |',
-        '|---|---:|---:|---:|---:|---:|---:|',
+        f'- 单日度量缺失率 >{DAILY_MISSING_RED:.0%}（并冻结趋势判定）｜'
+        f'流水行覆盖 <{COVERAGE_RED:.0%}｜未归类超支 ≥{UNCLASSIFIED_RED}｜'
+        f'单任务 calls >{REVIEW_CALLS}（复盘提示）',
     ]
-    for item in report['daily_missing']:
-        lines.append(
-            f"| {item['date']} | {item['rows']} | {item['missing_calls']} | "
-            f"{item['missing_duration']} | {item['missing_rows']} | "
-            f"{item['missing_rate']:.1%} | {item['missing_tokens']} |")
-    lines += [
-        '',
-        '## task_class × model 基线',
-        '',
-        '| task_class | model | 单数 | 单均调用 | 单均耗时(min) | 单均token | 最大调用 | 最大耗时 | 超支 |',
-        '|---|---|---:|---:|---:|---:|---:|---:|---:|',
-    ]
-    if not report['baselines']:
-        lines.append('| 无 | - | 0 | - | - | - | - | - | - |')
-    for stat in report['baselines']:
-        lines.append(
-            f"| {stat['task_class']}（{stat['task_class_label']}） | {stat['model']} | "
-            f"{stat['count']} | {_fmt(stat['avg_calls'], 2)} | "
-            f"{_fmt(stat['avg_duration'], 2)} | {_fmt(stat['avg_tokens'], 1)} | "
-            f"{_fmt(stat['max_calls'], 0)} | {_fmt(stat['max_duration'], 0)} | "
-            f"{stat['overruns']} |")
+    if report['red_flags']:
+        lines += [f'- 本次命中：{item}' for item in report['red_flags']]
+    else:
+        lines.append('- 本次无红灯')
+    lines += _daily_and_baseline_section(report)
     lines += [
         '',
         '## 超支项',
         '',
-        '| 日期 | task_id | 会话 | task_class | model | 调用 | 耗时 | token | 规则命中 | 倍数 | 归因 | 来源 |',
-        '|---|---|---|---|---|---:|---:|---:|---|---:|---|---|',
+        '| 日期 | task_id | 会话 | task_class | model | 调用 | 耗时 | token | 规则命中 | 倍数 | 基线 | 归因 | 来源 |',
+        '|---|---|---|---|---|---:|---:|---:|---|---:|---|---|---|',
     ]
     if not report['overruns']:
-        lines.append('| 无 | - | - | - | - | - | - | - | - | - | - | - |')
+        lines.append('| 无 | - | - | - | - | - | - | - | - | - | - | - | - |')
     for item in report['overruns']:
         flag = item['rule_hit']
         origin = '记录标超支' if item['recorded'] and not flag else '脚本判定'
@@ -782,7 +1100,21 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{_fmt(item['calls'], 0)} | {_fmt(item['duration'], 1)} | "
             f"{_fmt(item['total_tokens'], 0)} | "
             f"{'是' if flag else '否'} | {item['ratio']:.2f} | "
-            f"{item['attribution']} | {origin} |")
+            f"{item['baseline_source']} | {item['attribution']} | {origin} |")
+    lines += [
+        '',
+        '## 复盘提示（calls > 72）',
+        '',
+        '| 日期 | task_id | 会话 | task_class | 调用 | 耗时(min) |',
+        '|---|---|---|---|---:|---:|',
+    ]
+    if not report['review_hints']:
+        lines.append('| 无 | - | - | - | - | - |')
+    for item in report['review_hints']:
+        lines.append(
+            f"| {item['date']} | {item['task_id']} | {item['topic']} | "
+            f"{item['task_class']} | {_fmt(item['calls'], 0)} | "
+            f"{_fmt(item['duration'], 1)} |")
     lines += [
         '',
         '## 归因分布',
@@ -823,6 +1155,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{_fmt(rounds.get('duration_change_pct'))}%")
     else:
         lines.append(f"- 判定 **{rounds['verdict']}**：{rounds.get('note', '')}")
+    lines += [
+        '',
+        '## 下一轮观察窗口建议',
+        '',
+    ]
+    lines += [f'- {tip}' for tip in report.get('next_window', [])]
     lines += [
         '',
         '## 异常值',
@@ -886,9 +1224,24 @@ def main(argv: list[str] | None = None) -> int:
                         help='忽略触发条件，强制输出一行摘要')
     parser.add_argument('--state', default=str(DEFAULT_STATE),
                         help='提醒状态文件路径')
+    parser.add_argument('--ledger', default=str(DEFAULT_LEDGER),
+                        help='任务台账 CSV，用于算流水行覆盖；缺省 logs/task_ledger.csv')
+    parser.add_argument('--since', default='', help='统计窗口起日 YYYY-MM-DD（含）')
+    parser.add_argument('--until', default='', help='统计窗口止日 YYYY-MM-DD（含）')
+    parser.add_argument('--check-token-coverage', action='store_true',
+                        help='列出窗口内未落 token 流水的台账行（task_id / 标题 / 时间）')
     args = parser.parse_args(argv)
 
+    for label, value in (('--since', args.since), ('--until', args.until)):
+        if value:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                print(f'{label} 须为 YYYY-MM-DD，收到 {value!r}', file=sys.stderr)
+                return 2
+
     log_path = Path(args.log)
+    ledger_path = Path(args.ledger) if args.ledger else None
     tasks, error = read_rows(log_path)
     if error:
         if args.reminder or args.force_reminder:
@@ -904,6 +1257,9 @@ def main(argv: list[str] | None = None) -> int:
             'unclassified': [], 'mismatch': [],
             'missing_calls': 0, 'missing_duration': 0, 'missing_tokens': 0,
             'missing_rows': 0, 'missing_rate': 0.0,
+            'coverage': None, 'coverage_note': '无数据',
+            'red_flags': [], 'review_hints': [], 'insufficient': [],
+            'next_window': [], 'window': None,
             'rounds': {'round_size': args.round_size, 'rounds': [],
                        'verdict': '样本不足', 'note': '无数据'},
             'anomalies': [], 'verdict': '无数据',
@@ -926,28 +1282,25 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'无数据：{error}', file=sys.stderr)
                 return 2
 
-    report = build_report(tasks, log_path, args.round_size, args.z_threshold)
+    if args.check_token_coverage:
+        return _run_coverage_check(args, tasks, ledger_path)
+
+    window, start, end = _apply_window(tasks, args.since, args.until)
+    if not window:
+        print(f'窗口 {start}~{end} 内无流水记录', file=sys.stderr)
+        return 0
+    report = build_report(window, log_path, args.round_size, args.z_threshold,
+                          ledger_path=ledger_path)
+    report['window'] = {'since': start, 'until': end}
     if writeback_info is not None:
         report['writeback'] = writeback_info
 
     if args.reminder or args.force_reminder:
-        state_path = Path(args.state)
-        state = _read_state(state_path)
-        due, _ = _reminder_due(state, report['rows'], args.round_size)
-        if args.force_reminder or due:
-            print(_one_line(report))
-            _write_state(state_path, report['rows'])
-        return 0
+        return _run_reminder(args, report)
 
     text = (json.dumps(report, ensure_ascii=False, indent=2) + '\n'
             if args.json else render_markdown(report))
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(text, encoding='utf-8')
-        print(f'已写入：{out_path}')
-    else:
-        print(text, end='')
+    _emit_report(text, args.out)
     return 0
 
 
