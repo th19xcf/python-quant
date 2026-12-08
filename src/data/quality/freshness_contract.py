@@ -7,10 +7,18 @@
 - ``frequency``：``daily`` / ``weekly`` / ``monthly`` / ``quarterly`` / ``event`` /
   ``ledger``（例外台账，不定期落表）；
 - ``freshness_rule``：``lag_days``（按日期列或文件/清单时间算自然日滞后）、
-  ``month_end``（按月快照，比「应到月末」）、``event_refresh``（事件表按文件
-  刷新日判流程停摆）；
-- ``freshness_source``：``max_date`` / ``file_mtime`` / ``manifest_generated_at``；
-- ``max_lag_days`` / ``warn_lag_days`` / ``grace_days``：允许滞后窗口与宽限。
+  ``month_end``（按月快照，比「应到月末」）、``event_refresh``（真正的快照型表
+  按文件刷新日判流程停摆，并补成员变化观测）、``content_ref``（重建型/派生型表
+  按「内容末日 vs 参考源末日」判定，``lag = 参考末日 - 内容末日``）；
+- ``freshness_source``：``max_date`` / ``file_mtime`` / ``manifest_generated_at`` /
+  ``reference``（``content_ref`` 专用）；
+- ``max_lag_days`` / ``warn_lag_days`` / ``grace_days``：允许滞后窗口与宽限；
+- ``content_ref`` / ``content_column``：``content_ref`` 选内容末日来源，缺省取
+  本表 ``date_column`` 最大值；``content_ref`` 形如 ``数据集.列``，用于取同批
+  产物（如补充区间取补充覆盖的 ``coverage_end``）；``content_column`` 指定本表
+  另一列作为内容末日；
+- ``reference_ref``：``content_ref`` 的参考源，形如 ``数据集[.列]``（缺列取该
+  数据集 ``date_column``），或 ``@month_end`` 表示「应到月末」。
 
 判定逻辑统一读本模块，不再在各表代码里单独打补丁。未登记的表返回
 :func:`require_entry` 的 ``labeled=False`` 兜底项：按最严格口径（日更、5 个
@@ -28,8 +36,8 @@ from typing import Any
 CONFIG_PATH = Path(__file__).resolve().parents[3] / 'config' / 'dataset_freshness_contract.json'
 
 FREQUENCIES = ('daily', 'weekly', 'monthly', 'quarterly', 'event', 'ledger')
-RULES = ('lag_days', 'month_end', 'event_refresh')
-SOURCES = ('max_date', 'file_mtime', 'manifest_generated_at')
+RULES = ('lag_days', 'month_end', 'event_refresh', 'content_ref')
+SOURCES = ('max_date', 'file_mtime', 'manifest_generated_at', 'reference')
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,12 @@ class TableFrequency:
     warn_lag_days: int | None
     grace_days: int
     note: str = ''
+    #: ``content_ref`` 的内容末日来源：``数据集.列``（缺省用本表日期列）
+    content_ref: str | None = None
+    #: ``content_ref`` 取本表另一列作内容末日（如 coverage_end）
+    content_column: str | None = None
+    #: ``content_ref`` 的参考源：``数据集[.列]`` 或 ``@month_end``
+    reference_ref: str | None = None
     #: False 表示未在契约登记，参数取自 ``unlabeled_policy`` 最严格兜底
     labeled: bool = True
 
@@ -64,6 +78,20 @@ def _int_or_none(value: Any, field: str, key: str) -> int | None:
     return value
 
 
+def _opt_str(value: Any, field: str, key: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'{key}: {field} 必须是非空字符串或 null，实际 {value!r}')
+    return value.strip()
+
+
+def _valid_ref(value: str) -> bool:
+    """``数据集[.列]`` 形式：key 与列名只允许字母数字下划线。"""
+    parts = value.split('.')
+    return 1 <= len(parts) <= 2 and all(p and p.replace('_', '').isalnum() for p in parts)
+
+
 def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> TableFrequency:
     frequency = str(raw.get('frequency', ''))
     if frequency not in frequencies:
@@ -71,6 +99,9 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
     defaults = frequencies[frequency]
     rule = str(raw.get('freshness_rule') or defaults.get('freshness_rule', ''))
     source = str(raw.get('freshness_source') or defaults.get('freshness_source', ''))
+    if rule == 'content_ref':
+        # content_ref 以参考源末日为基准，不再按文件/日期列单一来源判活
+        source = 'reference'
     if rule not in RULES:
         raise ValueError(f'{key}: freshness_rule 必须是 {RULES} 之一，实际 {rule!r}')
     if source not in SOURCES:
@@ -79,6 +110,18 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
         raise ValueError(f'{key}: month_end 只适用于 monthly，实际 {frequency!r}')
     if rule == 'event_refresh' and source != 'file_mtime':
         raise ValueError(f'{key}: event_refresh 必须配 freshness_source=file_mtime')
+    content_ref = _opt_str(raw.get('content_ref'), 'content_ref', key)
+    content_column = _opt_str(raw.get('content_column'), 'content_column', key)
+    reference_ref = _opt_str(raw.get('reference_ref'), 'reference_ref', key)
+    if rule == 'content_ref':
+        if not reference_ref:
+            raise ValueError(f'{key}: content_ref 必须声明 reference_ref（数据集[.列] 或 @month_end）')
+        for field, value in (('content_ref', content_ref),
+                             ('reference_ref', reference_ref)):
+            if value and value != '@month_end' and not _valid_ref(value):
+                raise ValueError(f'{key}: {field} 需形如 数据集[.列]，实际 {value!r}')
+    elif any((content_ref, content_column, reference_ref)):
+        raise ValueError(f'{key}: content_ref/content_column/reference_ref 仅适用于 freshness_rule=content_ref')
     return TableFrequency(
         key=key,
         frequency=frequency,
@@ -91,6 +134,9 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
         grace_days=_int_or_none(raw.get('grace_days', defaults.get('grace_days', 0)),
                                 'grace_days', key) or 0,
         note=str(raw.get('note') or defaults.get('note') or ''),
+        content_ref=content_ref,
+        content_column=content_column,
+        reference_ref=reference_ref,
     )
 
 

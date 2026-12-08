@@ -18,7 +18,7 @@ import pytest
 from src.data.dataset_contracts import contract_for_key, contract_keys
 from src.data.quality import freshness as fq
 from src.data.quality import freshness_contract as fc
-from tools.dataset_health_check import _check_freshness, check_dataset
+from tools.dataset_health_check import _check_freshness, _observe_members, check_dataset
 
 TODAY = date(2026, 12, 6)
 
@@ -72,12 +72,14 @@ def test_migrated_tables_match_existing_contract_semantics():
 
 
 def _run(key: str, *, max_date: date | None = None, refresh: date | None = None,
-         payload: dict | None = None) -> tuple[dict, list[dict[str, str]]]:
+         payload: dict | None = None, content_max: date | None = None,
+         reference_max: date | None = None) -> tuple[dict, list[dict[str, str]]]:
     entry = fc.require_entry(key)
     contract = SimpleNamespace(key=key, manifest='meta/probe/manifest.json')
     result: dict = {}
     findings: list[dict[str, str]] = []
-    _check_freshness(contract, entry, payload, max_date, refresh, TODAY, result, findings)
+    _check_freshness(contract, entry, payload, max_date, refresh, TODAY, result, findings,
+                     content_max=content_max, reference_max=reference_max)
     return result, findings
 
 
@@ -94,9 +96,11 @@ def _run(key: str, *, max_date: date | None = None, refresh: date | None = None,
     # 季更：200 天窗口
     ('financials_income', {'max_date': date(2026, 9, 30)}, False, 67),
     ('financials_income', {'max_date': date(2026, 1, 1)}, True, 339),
-    # 事件驱动：按文件刷新日，90 天窗口
-    ('events', {'refresh': date(2026, 12, 1)}, False, 5),
-    ('events', {'refresh': date(2026, 8, 1)}, True, 127),
+    # 派生表：内容末日 vs 参考源末日（lag=参考-内容）
+    ('events', {'content_max': date(2026, 12, 1), 'reference_max': date(2026, 12, 6)},
+     False, 5),
+    ('events', {'content_max': date(2026, 8, 1), 'reference_max': date(2026, 12, 6)},
+     True, 127),
     # 例外台账：按 manifest 生成时间，35 天窗口
     ('session_ledger', {'payload': {'generated_at': '2026-12-02'}}, False, 4),
     ('session_ledger', {'payload': {'generated_at': '2026-09-01'}}, True, 96),
@@ -137,3 +141,33 @@ def test_exception_ledger_not_treated_as_daily(tmp_path):
     _, stale = _run('session_ledger', max_date=date(2020, 1, 5),
                     payload={'generated_at': '2026-10-01'})
     assert [f for f in stale if f['kind'] == 'stale']
+
+
+def test_derived_table_judged_against_reference_not_today():
+    """内容停在旧日但参考源也停在同一日时判 ok，不按观察日误判失鲜。"""
+    result, findings = _run('st_supplement_intervals',
+                            content_max=date(2026, 12, 7),
+                            reference_max=date(2026, 12, 7))
+    assert result['judge_type'] == 'derived'
+    assert result['lag_days'] == 0
+    assert not [f for f in findings if f['kind'] == 'stale']
+
+
+def test_fund_corporate_actions_scope_stall_is_surfaced():
+    """内容停在 2025-03-19、基金行情已到 2026-12-07：派生判定必须报失鲜。"""
+    result, findings = _run('fund_corporate_actions',
+                            content_max=date(2025, 3, 19),
+                            reference_max=date(2026, 12, 7))
+    stale = [f for f in findings if f['kind'] == 'stale']
+    assert stale and stale[0]['level'] == 'error'
+    assert result['lag_days'] > 90
+
+
+def test_snapshot_member_observation_detects_change_and_static():
+    state: dict = {}
+    first = _observe_members('k', ('aaa', 3), state, date(2026, 12, 1))
+    assert first['change'] == 'baseline'
+    second = _observe_members('k', ('bbb', 3), state, date(2026, 12, 8))
+    assert second['change'] == 'changed'
+    third = _observe_members('k', ('bbb', 3), state, date(2026, 12, 15))
+    assert third['change'] == 'unchanged' and third['static_days'] == 7

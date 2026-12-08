@@ -33,6 +33,7 @@ r"""每日数据集体检：按契约注册表扫磁盘，输出一页可读报�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -203,11 +204,165 @@ def _file_refresh_date(files: list[Path]) -> date | None:
     return max(dates) if dates else None
 
 
+def _judge_type(entry: TableFrequency) -> str | None:
+    """判定类型：派生/重建型按内容末日对比，快照型按文件刷新日判活。"""
+    if entry.freshness_rule == 'content_ref':
+        return 'derived'
+    if entry.freshness_rule == 'event_refresh':
+        return 'snapshot'
+    return None
+
+
+class ReferenceResolver:
+    """按契约解析「数据集[.列]」的日期最大值，带缓存避免重复扫描。"""
+
+    def __init__(self, root: Path, contracts: list[DatasetContract]) -> None:
+        self.root = root
+        self._by_key = {contract.key: contract for contract in contracts}
+        self._cache: dict[tuple[str, str], date | None] = {}
+
+    def seed(self, key: str, column: str, value: date | None) -> None:
+        self._cache[(key, column)] = value
+
+    def max_of(self, spec: str | None) -> date | None:
+        if not spec:
+            return None
+        key, _, column = spec.partition('.')
+        contract = self._by_key.get(key)
+        if contract is None:
+            return None
+        column = column or contract.date_column
+        if (key, column) in self._cache:
+            return self._cache[(key, column)]
+        value: date | None = None
+        files = resolve_files(contract, self.root)
+        if files:
+            try:
+                frame = pl.scan_parquet([str(p) for p in files]) \
+                    .select(pl.col(column).max()).collect()
+                value = _as_date(frame.row(0, named=False)[0])
+            # 兜底理由：参考源取不到时必须落成 freshness_unknown，不能中断体检
+            except Exception:  # noqa: BLE001
+                value = None
+        self._cache[(key, column)] = value
+        return value
+
+
+def _content_endpoint(contract: DatasetContract, entry: TableFrequency,
+                      max_date: date | None,
+                      resolver: ReferenceResolver | None) -> date | None:
+    """派生表的内容末日：优先 content_ref，其次 content_column，缺省日期列 max。"""
+    if entry.content_ref:
+        return resolver.max_of(entry.content_ref) if resolver else None
+    if entry.content_column and resolver:
+        return resolver.max_of(f'{contract.key}.{entry.content_column}')
+    return max_date
+
+
+def _load_member_state(path: Path) -> dict[str, Any]:
+    """读取上次快照成员状态；损坏或缺失时按首次基线处理。"""
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    # 兜底理由：状态文件损坏只影响『变化 vs 基线』，不得中断体检
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _member_signature(files: list[Path]) -> tuple[str, int] | None:
+    """快照成员签名（成员集合哈希, 成员数）；无 ts_code 时退化为总行数。"""
+    try:
+        frame = pl.scan_parquet([str(p) for p in files]).select(
+            'ts_code').collect() if files else None
+    # 兜底理由：成员列读取失败只影响观测，不影响新鲜度主判定
+    except Exception:  # noqa: BLE001
+        frame = None
+    if frame is not None and 'ts_code' in frame.columns:
+        codes = sorted({str(c) for c in frame['ts_code'].to_list() if c is not None})
+        digest = hashlib.sha256('\n'.join(codes).encode('utf-8')).hexdigest()[:16]
+        return digest, len(codes)
+    try:
+        rows = pl.scan_parquet([str(p) for p in files]).select(pl.len()).collect().row(0)[0]
+    # 兜底理由：同上，观测失败不阻断主流程
+    except Exception:  # noqa: BLE001
+        return None
+    digest = hashlib.sha256(str(rows).encode('utf-8')).hexdigest()[:16]
+    return digest, int(rows)
+
+
+def _observe_members(key: str, signature: tuple[str, int] | None,
+                     state: dict[str, Any] | None, today: date) -> dict[str, Any] | None:
+    """快照成员变化观测：与上次快照比对，记录变化与静止天数。"""
+    if signature is None:
+        return None
+    digest, members = signature
+    observation: dict[str, Any] = {'members': members, 'signature': digest}
+    if state is None:
+        observation.update(change='unobserved', last_changed=None, static_days=None)
+        return observation
+    previous = state.get(key)
+    if not previous:
+        observation.update(change='baseline', last_changed=today.isoformat(), static_days=0)
+        state[key] = {'signature': digest, 'members': members,
+                      'last_changed': today.isoformat()}
+        return observation
+    if previous.get('signature') != digest:
+        observation.update(change='changed', last_changed=today.isoformat(), static_days=0)
+        state[key] = {'signature': digest, 'members': members,
+                      'last_changed': today.isoformat()}
+        return observation
+    last = _as_date(previous.get('last_changed')) or today
+    observation.update(change='unchanged', last_changed=last.isoformat(),
+                       static_days=(today - last).days)
+    state[key] = {'signature': digest, 'members': members,
+                  'last_changed': last.isoformat()}
+    return observation
+
+
 def _check_freshness(contract: DatasetContract, entry: TableFrequency,
                      payload: dict[str, Any] | None, max_date: date | None,
                      refresh_date: date | None, today: date, result: dict[str, Any],
-                     findings: list[dict[str, str]]) -> None:
-    """按表级频率契约判定新鲜度：日期列、文件刷新日或 manifest 生成时间。"""
+                     findings: list[dict[str, str]], *,
+                     content_max: date | None = None,
+                     reference_max: date | None = None) -> None:
+    """按表级频率契约判定新鲜度。
+
+    ``content_ref``：派生/重建型表按「内容末日 vs 参考源末日」判，滞后按参考源
+    计算，避免把源端本就稀疏、或内容合法停在旧日的表误判为失鲜；
+    ``event_refresh``：快照型表按文件刷新日判活（成员变化观测在 ``check_dataset``
+    内另行记录）；其余规则沿用日期列 / manifest 生成时间。
+    """
+    judge = _judge_type(entry)
+    result['judge_type'] = judge
+    if entry.freshness_rule == 'content_ref':
+        content = content_max if content_max is not None else max_date
+        result['content_max'] = content.isoformat() if content else None
+        result['reference_max'] = reference_max.isoformat() if reference_max else None
+        result['freshness_basis'] = entry.content_ref or entry.content_column or 'max_date'
+        result['freshness_date'] = content.isoformat() if content else None
+        if content is None or reference_max is None:
+            findings.append({
+                'level': WARN, 'kind': 'freshness_unknown',
+                'detail': (f'派生表按参考源 {entry.reference_ref} 判定，但'
+                          f'内容末日={content}、参考源末日={reference_max} 取不全')})
+            return
+        lag = max(0, (reference_max - content).days)
+        result['lag_days'] = lag
+        if entry.max_lag_days is not None and lag > entry.max_lag_days:
+            findings.append({
+                'level': ERROR, 'kind': 'stale',
+                'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
+                          f'={reference_max} 共 {lag} 自然日'
+                          f'（阈值 {entry.max_lag_days}，判定类型 派生/内容对比）')})
+        elif entry.warn_lag_days is not None and lag > entry.warn_lag_days:
+            findings.append({
+                'level': WARN, 'kind': 'freshness_lag',
+                'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
+                          f'={reference_max} 共 {lag} 自然日'
+                          f'（告警阈值 {entry.warn_lag_days}，上限 {entry.max_lag_days}）')})
+        return
     freshness_date = max_date
     freshness_basis = 'max_date'
     if entry.freshness_source == 'manifest_generated_at':
@@ -230,6 +385,7 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
         else:
             freshness_date = refresh_date
             freshness_basis = 'file_mtime'
+            result['reference_max'] = refresh_date.isoformat()
     result['freshness_date'] = freshness_date.isoformat() if freshness_date else None
     result['freshness_basis'] = freshness_basis
     if freshness_date is None:
@@ -256,10 +412,43 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
                 'level': ERROR, 'kind': 'stale',
                 'detail': f'{freshness_basis}={freshness_date} 滞后 {lag} 自然日'
                           f'（阈值 {entry.max_lag_days}，频率 {entry.frequency}）'})
+        elif judge == 'snapshot' and entry.warn_lag_days is not None \
+                and lag > entry.warn_lag_days:
+            findings.append({
+                'level': WARN, 'kind': 'freshness_lag',
+                'detail': f'{freshness_basis}={freshness_date} 滞后 {lag} 自然日'
+                          f'（告警阈值 {entry.warn_lag_days}，上限 {entry.max_lag_days}）'})
+
+
+def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
+                     files: list[Path], max_date: date | None,
+                     payload: dict[str, Any] | None,
+                     resolver: ReferenceResolver | None,
+                     member_state: dict[str, Any] | None, today: date,
+                     result: dict[str, Any], findings: list[dict[str, str]]) -> None:
+    """解析内容/参考源末日，交给 ``_check_freshness``，并记录快照成员变化。"""
+    if resolver is not None:
+        resolver.seed(contract.key, contract.date_column, max_date)
+    content_max = None
+    reference_max = None
+    if entry.freshness_rule == 'content_ref':
+        content_max = _content_endpoint(contract, entry, max_date, resolver)
+        if entry.reference_ref == '@month_end':
+            reference_max = _due_month_end(today, entry.grace_days)
+        elif resolver is not None:
+            reference_max = resolver.max_of(entry.reference_ref)
+    _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
+                     today, result, findings,
+                     content_max=content_max, reference_max=reference_max)
+    if entry.freshness_rule == 'event_refresh':
+        result['member_observation'] = _observe_members(
+            contract.key, _member_signature(files), member_state, today)
 
 
 def check_dataset(contract: DatasetContract, root: Path, today: date,
-                  ledger: dict[str, Any]) -> dict[str, Any]:
+                  ledger: dict[str, Any], *,
+                  resolver: ReferenceResolver | None = None,
+                  member_state: dict[str, Any] | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
     entry = require_entry(contract.key)
     if not entry.labeled:
@@ -281,6 +470,11 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         'lag_days': None,
         'frequency': entry.frequency,
         'freshness_rule': entry.freshness_rule,
+        'judge_type': _judge_type(entry),
+        'content_max': None,
+        'reference_max': None,
+        'reference_ref': entry.reference_ref,
+        'member_observation': None,
         'date_column': contract.date_column,
         'null_rates': {},
         'findings': findings,
@@ -318,8 +512,8 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         findings.extend(_record_null_rates(contract, stats, rows, result))
 
     payload, manifest_state = _load_manifest(contract, root, findings)
-    _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
-                     today, result, findings)
+    _apply_freshness(contract, entry, files, max_date, payload, resolver,
+                     member_state, today, result, findings)
 
     ledger_entry = (ledger.get('datasets') or {}).get(contract.key) or {}
     last_write = ledger_entry.get('last_write') or {}
@@ -355,6 +549,60 @@ def _fmt_int(value: Any) -> str:
     return f'{value:,}' if isinstance(value, int) else '—'
 
 
+def _conclusion(result: dict[str, Any]) -> str:
+    kinds = {f['kind'] for f in result.get('findings', [])}
+    if result.get('status') == 'missing':
+        return '缺文件'
+    if 'stale' in kinds:
+        return '失鲜'
+    if 'freshness_lag' in kinds:
+        return '滞后'
+    if 'freshness_unknown' in kinds:
+        return '未知'
+    return 'ok'
+
+
+def freshness_ranking(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """抽取 22 张事件/派生表的滞后排行（派生按内容末日，快照按文件刷新日）。"""
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        judge = result.get('judge_type')
+        if judge not in ('derived', 'snapshot'):
+            continue
+        rows.append({
+            'key': result['key'],
+            'label': result.get('label', ''),
+            'judge_type': judge,
+            'judge_label': '派生/内容对比' if judge == 'derived' else '快照/文件刷新',
+            'content_max': result.get('content_max'),
+            'reference_max': result.get('reference_max'),
+            'lag_days': result.get('lag_days'),
+            'conclusion': _conclusion(result),
+            'member_observation': result.get('member_observation'),
+        })
+    rows.sort(key=lambda r: (r['lag_days'] is None, -(r['lag_days'] or 0), r['key']))
+    return rows
+
+
+def render_freshness_ranking(rows: list[dict[str, Any]], today: date) -> str:
+    lines = [
+        f'## 事件/派生表滞后排行（{today.isoformat()}，{len(rows)} 张）',
+        '',
+        '- 派生表：滞后 = 参考源末日 − 内容末日；快照表：内容末日一列留空，按文件刷新日判活',
+        '- 结论口径：`ok`（≤告警阈值）/`滞后`（告警阈值~上限）/`失鲜`（>上限）',
+        '',
+        '| # | 表名 | 判定类型 | 内容末日 | 参考源末日 | 滞后(天) | 结论 |',
+        '|---:|---|---|---|---|---:|---|',
+    ]
+    for idx, row in enumerate(rows, 1):
+        lag = row['lag_days'] if row['lag_days'] is not None else '—'
+        lines.append(
+            f'| {idx} | {row["key"]} | {row["judge_label"]} '
+            f'| {row["content_max"] or "—"} | {row["reference_max"] or "—"} '
+            f'| {lag} | {row["conclusion"]} |')
+    return '\n'.join(lines) + '\n'
+
+
 def render_markdown(results: list[dict[str, Any]], today: date,
                     ledger_updated: str | None,
                     pending: PendingResult | None = None) -> str:
@@ -384,6 +632,9 @@ def render_markdown(results: list[dict[str, Any]], today: date,
         lines += ['', '## 异常与告警明细', '']
         for r, f in details:
             lines.append(f'- [{f["level"]}] {r["key"]} · {f["kind"]}：{f["detail"]}')
+    ranking = freshness_ranking(results)
+    if ranking:
+        lines += ['', render_freshness_ranking(ranking, today).rstrip()]
     if pending is not None:
         lines += ['', '## 外部缺口摘要（等外部/挂起项）', '',
                   f'- 结论：{pending.status}；{pending.detail}',
@@ -532,8 +783,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     contracts = iter_contracts(keys)
     ledger = registration_summary(args.root)
+    member_state_path = args.out_dir / 'member_state.json'
+    member_state = _load_member_state(member_state_path)
+    resolver = ReferenceResolver(args.root, iter_contracts())
 
-    results = [check_dataset(c, args.root, today, ledger) for c in contracts]
+    results = [check_dataset(c, args.root, today, ledger, resolver=resolver,
+                             member_state=member_state) for c in contracts]
     results.append(_code_suffix_entry(args.root))
     self_consistency = _self_consistency_entry(args.root, args.out_dir, today)
     print(f'[体检] {self_consistency["summary"]}')
@@ -563,6 +818,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f'      [{finding["level"]}] {finding["kind"]}: {finding["detail"]}')
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    ranking = freshness_ranking(results)
     report = {
         'as_of': today.isoformat(),
         'generated_at': datetime.now().isoformat(timespec='seconds'),
@@ -571,12 +827,18 @@ def main(argv: list[str] | None = None) -> int:
         'ledger_updated_at': ledger.get('updated_at'),
         'pending_items': pending.as_dict(),
         'self_consistency': self_consistency,
+        'freshness_ranking': ranking,
         'results': results,
     }
     md_path = args.out_dir / f'数据集体检报告_{today.isoformat()}.md'
     md_path.write_text(
         render_markdown(results, today, ledger.get('updated_at'), pending),
         encoding='utf-8')
+    ranking_path = args.out_dir / f'事件派生表滞后排行_{today.isoformat()}.md'
+    ranking_path.write_text(
+        render_freshness_ranking(ranking, today), encoding='utf-8')
+    member_state_path.write_text(
+        json.dumps(member_state, ensure_ascii=False, indent=2), encoding='utf-8')
     if args.json:
         json_path = args.out_dir / f'{today.isoformat()}.json'
         json_path.write_text(
