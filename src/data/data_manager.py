@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Union
 
 import polars as pl
 from loguru import logger
+from polars.exceptions import PolarsError
 
 from src.api.data_api import IDataProcessor, IDataProvider
 from src.data.local_store.expectation import MissingLocalDataError
@@ -343,16 +344,102 @@ class DataManager(DataService):
                 except Exception as cleanup_e:  # noqa: BLE001
                     logger.debug(f"清理会话时出错: {cleanup_e}")
 
+    def _local_stock_basic_frame(self) -> pl.DataFrame | None:
+        """读本地 ``meta/stock_basic.parquet`` 名录。
+
+        返回 ``None`` 表示本地不可用（列存未启用 / 文件缺失 / 为空 / 读取失败），
+        由调用方回退 MySQL。列存已启用却读不到时必须留 ``warning``，不能把
+        「未接线」伪装成「本地没数据」。
+        """
+        from src.data.local_store import (
+            local_store_enabled,
+            read_parquet_frame,
+            resolve_store_root,
+        )
+
+        config = getattr(self, 'config', None)
+        if not local_store_enabled(config):
+            return None
+        path = resolve_store_root(config) / 'meta' / 'stock_basic.parquet'
+        if not path.is_file():
+            logger.warning(f"本地股票名录缺失，回退 MySQL stock_basic: {path}")
+            return None
+        try:
+            frame = read_parquet_frame(path)
+        except (OSError, ValueError, TypeError, PolarsError) as exc:
+            logger.warning(f"本地股票名录不可读，回退 MySQL stock_basic: {path}: {exc}")
+            return None
+        if frame.is_empty() or 'ts_code' not in frame.columns:
+            logger.warning(f"本地股票名录为空或缺 ts_code 列，回退 MySQL stock_basic: {path}")
+            return None
+        return frame
+
+    def _local_industry_map(self) -> Dict[str, str]:
+        """本地行业快照的 ``ts_code -> 行业`` 映射（取每个代码最新 as_of）。
+
+        读取失败只告警并返回空映射，由调用方把行业留空，不阻断名录查询。
+        """
+        from src.data.local_store import (
+            local_store_enabled,
+            read_parquet_frame,
+            resolve_store_root,
+        )
+
+        config = getattr(self, 'config', None)
+        if not local_store_enabled(config):
+            return {}
+        path = (resolve_store_root(config) / 'meta' / 'industry'
+                / 'industry_history.parquet')
+        if not path.is_file():
+            logger.warning(f"本地行业快照缺失，名录行业字段留空: {path}")
+            return {}
+        try:
+            frame = read_parquet_frame(
+                path, columns=['code', 'industry_l1', 'industry_l2', 'as_of'])
+            latest = frame.sort('as_of').group_by('code').agg(
+                pl.col('industry_l2').last().alias('industry_l2'),
+                pl.col('industry_l1').last().alias('industry_l1'),
+            )
+        except (OSError, ValueError, TypeError, PolarsError) as exc:
+            logger.warning(f"本地行业快照不可读，名录行业字段留空: {path}: {exc}")
+            return {}
+        mapping: Dict[str, str] = {}
+        for row in latest.iter_rows(named=True):
+            value = row.get('industry_l2') or row.get('industry_l1')
+            if value and value != 'unknown':
+                mapping[str(row['code'])] = str(value)
+        return mapping
+
+    @staticmethod
+    def _board_to_market(board: str | None) -> str:
+        """把本地 ``board``（沪市主板/创业板/…）折算成库表 ``market`` 口径。"""
+        value = str(board or '')
+        if '主板' in value:
+            return '主板'
+        if value in {'创业板', '科创板', '北交所'}:
+            return value
+        return value
+
     def get_stock_basic(self, exchange: str | None = None) -> pl.DataFrame:
         """
-        获取股票基本信息
+        获取股票基本信息（本地名录优先，缺失时回退 MySQL）。
 
         Args:
             exchange: 交易所，可选值：'sh'（上海）、'sz'（深圳）、'bj'（北京）
 
         Returns:
-            pl.DataFrame: 股票基本信息
+            pl.DataFrame: 股票基本信息（列口径与原数据库实现一致：ts_code / name）
         """
+        local = self._local_stock_basic_frame()
+        if local is not None:
+            columns = [c for c in ('ts_code', 'name') if c in local.columns]
+            frame = local.select(columns)
+            suffix = {'sh': '.SH', 'sz': '.SZ', 'bj': '.BJ'}.get(
+                (exchange or '').lower())
+            if suffix:
+                frame = frame.filter(pl.col('ts_code').str.ends_with(suffix))
+            return frame
+
         from src.database.models.stock import StockBasic
         defaults = [
             {"ts_code": "600000.SH", "name": "浦发银行"},
@@ -368,6 +455,10 @@ class DataManager(DataService):
         Returns:
             list: ts_code 列表；数据库不可用时返回空列表
         """
+        local = self._local_stock_basic_frame()
+        if local is not None:
+            return [str(code) for code in local['ts_code'].to_list() if code]
+
         if not self.db_manager:
             return []
 
@@ -403,6 +494,14 @@ class DataManager(DataService):
         Returns:
             str: 股票名称；未登记或数据库不可用时返回 None
         """
+        local = self._local_stock_basic_frame()
+        if local is not None and 'name' in local.columns:
+            hit = local.filter(pl.col('ts_code') == ts_code).select('name')
+            if hit.is_empty():
+                return None
+            name = hit.item(0, 0)
+            return str(name) if name else None
+
         if not ts_code or not self.db_manager:
             return None
 
@@ -436,6 +535,26 @@ class DataManager(DataService):
         Returns:
             list: [{ts_code, symbol, name, market, industry}, ...]；数据库不可用时返回空列表
         """
+        local = self._local_stock_basic_frame()
+        if local is not None:
+            industry_map = self._local_industry_map()
+            board_column = ('board' if 'board' in local.columns
+                            else ('market' if 'market' in local.columns else None))
+            rows: List[Dict[str, Any]] = []
+            for row in local.iter_rows(named=True):
+                ts_code = str(row.get('ts_code') or '')
+                if not ts_code:
+                    continue
+                rows.append({
+                    'ts_code': ts_code,
+                    'symbol': ts_code.split('.')[0],
+                    'name': str(row.get('name') or ''),
+                    'market': self._board_to_market(
+                        row.get(board_column) if board_column else ''),
+                    'industry': industry_map.get(ts_code, ''),
+                })
+            return rows
+
         if not self.db_manager:
             return []
 

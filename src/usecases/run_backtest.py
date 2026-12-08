@@ -98,19 +98,29 @@ def _register_builtin_sources(fetcher: Any, config: Any, db: Any) -> None:
 
 
 def _get_shared_data_fetcher() -> tuple[Any, Any]:
-    """获取（或懒创建）进程内长驻的 ``(DataFetcher, DatabaseManager)``。"""
+    """获取（或懒创建）进程内长驻的 ``(DataFetcher, DatabaseManager)``。
+
+    数据库连接也是惰性的：只有 ``DATA__REMOTE_DATABASE_FALLBACK=true`` 才建
+    ``DatabaseManager`` 并连接；默认离线配置下 ``db_manager`` 为 ``None``，
+    GUI 启动回测不会触碰 MySQL。
+    """
     global _shared_fetcher, _shared_db_manager
     with _shared_lock:
-        if _shared_fetcher is None or _shared_db_manager is None:
+        if _shared_fetcher is None:
             from src.data.managers.data_fetcher import DataFetcher
-            from src.database.db_manager import DatabaseManager
             from src.utils.config import Config
 
-            db = DatabaseManager(Config())
-            db.connect()
+            config = Config()
+            db = None
+            if bool(getattr(getattr(config, 'data', None),
+                            'remote_database_fallback', False)):
+                from src.database.db_manager import DatabaseManager
+
+                db = DatabaseManager(config)
+                db.connect()
             _shared_db_manager = db
-            _shared_fetcher = DataFetcher(db.config, db_manager=db)
-            _register_builtin_sources(_shared_fetcher, db.config, db)
+            _shared_fetcher = DataFetcher(config, db_manager=db)
+            _register_builtin_sources(_shared_fetcher, config, db)
         return _shared_fetcher, _shared_db_manager
 
 

@@ -61,8 +61,43 @@ def _coerce_date(value: date | str | None) -> date | None:
     return None
 
 
-def _latest_trade_date(db: Any) -> date:
-    """取数据库中最新的交易日；数据库不可用/无数据时回退到当天日期。"""
+def _local_latest_trade_date(config: Any) -> date | None:
+    """从本地 ``meta/daily_index.parquet`` 取最新交易日；本地不可用时返回 None。
+
+    只取 ``data_type == 'stock'`` 的覆盖末日（股票池口径），本地列存未启用、
+    文件缺失/为空/不可读时告警并回退数据库。
+    """
+    from src.data.local_store import (
+        local_store_enabled,
+        read_parquet_frame,
+        resolve_store_root,
+    )
+
+    if not local_store_enabled(config):
+        return None
+    path = resolve_store_root(config) / 'meta' / 'daily_index.parquet'
+    if not path.is_file():
+        logger.warning(f"本地行情索引缺失，回退数据库取最新交易日: {path}")
+        return None
+    try:
+        frame = read_parquet_frame(path, columns=['ts_code', 'data_type', 'end'])
+        stock_rows = frame.filter(
+            (pl.col('data_type') == 'stock') & pl.col('end').is_not_null())
+    except (OSError, ValueError, TypeError, pl.exceptions.PolarsError) as exc:
+        logger.warning(f"本地行情索引不可读，回退数据库取最新交易日: {path}: {exc}")
+        return None
+    if stock_rows.is_empty():
+        logger.warning(f"本地行情索引无 stock 覆盖记录，回退数据库取最新交易日: {path}")
+        return None
+    latest = stock_rows['end'].max()
+    return latest if isinstance(latest, date) else None
+
+
+def _latest_trade_date(db: Any, config: Any = None) -> date:
+    """取最新交易日：本地行情索引优先，其次数据库，最后回退当天。"""
+    local = _local_latest_trade_date(config)
+    if local is not None:
+        return local
     try:
         from sqlalchemy import func
 
@@ -128,7 +163,7 @@ def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
         return None
 
     db = getattr(data_manager, 'db_manager', None)
-    anchor = as_of or _latest_trade_date(db)
+    anchor = as_of or _latest_trade_date(db, getattr(data_manager, 'config', None))
     start_date, end_date = _period_range(period, anchor)
     start_date_str, end_date_str = start_date.isoformat(), end_date.isoformat()
 
