@@ -27,6 +27,8 @@ r"""市场宽度派生表：站上 MA20 / MA60 / MA120 的个股占比（``bread
    剔除 ``meta/code_migration.parquet`` 判定的旧码（``superseded``，避免同一实体双计）；
    **剔除上市不足 60 个交易日的**（``meta/stock_basic.parquet`` 的 ``list_date``，
    缺失回退 ``meta/universe/listing_intervals.parquet`` 的 ``first_trade_date``）；
+   不在 ``stock_basic`` 的单只标的跳过并告警（记入 manifest 的
+   ``universe.skipped_not_in_stock_basic``），基础表整体缺失/为空仍报错；
    **剔除当日无成交的**（``volume`` 为空或 ≤ 0）；退市标的 ``date >= delist_date`` 起不再进分母。
 3. 停牌处理：当日无 bar 或 ``volume<=0`` 的标的当日不进分母；停牌日也不为均线提供 bar，
    即 MA 取「最近 N 个有成交的交易日」，停牌日不占窗口。
@@ -151,11 +153,20 @@ def build_calendar(store: Path) -> list[date]:
 
 def build_code_meta(
     store: Path, calendar: list[date], quote_codes: list[str],
-) -> pl.DataFrame:
-    """逐只标的的 (list_pos, delist_date)：用于上市门槛与退市剔除。"""
-    basic = pl.read_parquet(
-        store / 'meta' / 'stock_basic.parquet',
-        columns=['ts_code', 'list_date', 'delist_date'])
+) -> tuple[pl.DataFrame, list[str]]:
+    """逐只标的的 (list_pos, delist_date)：用于上市门槛与退市剔除。
+
+    返回 ``(meta, skipped)``：``skipped`` 是行情里有、``stock_basic`` 里查不到的单只代码
+    （典型是名录尚未收录的新股）。这类标的没有上市日，本就不满足 60 交易日门槛，
+    跳过并告警即可，不让整步失败；但「基础表文件缺失 / 基础表 0 行 / 与行情完全不重叠」
+    属真故障，仍抛错。
+    """
+    basic_path = store / 'meta' / 'stock_basic.parquet'
+    if not basic_path.is_file():
+        raise SystemExit(f'[breadth_ma] 基础表缺失，拒绝继续：{basic_path}')
+    basic = pl.read_parquet(basic_path, columns=['ts_code', 'list_date', 'delist_date'])
+    if basic.height == 0:
+        raise SystemExit(f'[breadth_ma] 基础表为空（0 行），拒绝继续：{basic_path}')
     intervals = pl.read_parquet(
         store / 'meta' / 'universe' / 'listing_intervals.parquet',
         columns=['ts_code', 'data_type', 'first_trade_date'])
@@ -166,22 +177,29 @@ def build_code_meta(
         pl.coalesce([pl.col('list_date'), pl.col('_first_trade')]).alias('list_date'))
 
     basic = basic.filter(pl.col('ts_code').is_in(quote_codes))
+    if basic.height == 0:
+        raise SystemExit(
+            f'[breadth_ma] 基础表与行情完全不重叠，拒绝继续：{basic_path} 无一只行情代码')
     missing = sorted(basic.filter(pl.col('list_date').is_null())['ts_code'].to_list())
     uncovered = sorted(set(quote_codes) - set(basic['ts_code'].to_list()))
-    if missing or uncovered:
+    if missing:
         # 上市日是纳入门槛的唯一依据，缺了就无从判断「是否满 60 个交易日」；
         # 宁可停下要求补 stock_basic，也不用行情首行冒充上市日（DG-16）
         raise SystemExit(
-            f'[breadth_ma] 上市日缺失，拒绝继续：缺 list_date {len(missing)} 只 {missing[:10]}；'
-            f'不在 stock_basic {len(uncovered)} 只 {uncovered[:10]}')
+            f'[breadth_ma] 上市日缺失，拒绝继续：缺 list_date {len(missing)} 只 {missing[:10]}')
+    if uncovered:
+        logger.warning(
+            '[breadth_ma] 跳过不在 stock_basic 的标的 {} 只（无上市日，不参与宽度计算）：{}{}',
+            len(uncovered), uncovered[:10], ' …' if len(uncovered) > 10 else '')
 
     rows: list[tuple[str, int, date | None]] = []
     for item in basic.select(['ts_code', 'list_date', 'delist_date']).iter_rows(named=True):
         pos = bisect.bisect_left(calendar, item['list_date'])
         rows.append((item['ts_code'], pos, item['delist_date']))
-    return pl.DataFrame(
+    frame = pl.DataFrame(
         rows, schema={'ts_code': pl.Utf8, 'list_pos': pl.Int32, 'delist_date': pl.Date},
         orient='row')
+    return frame, uncovered
 
 
 def superseded_codes(store: Path) -> set[str]:
@@ -338,7 +356,7 @@ def _config_payload(store: Path) -> dict[str, Any]:
 # ----------------------------------------------------------------------
 def build(
     store: Path, *, chunk_size: int = DEFAULT_CHUNK_SIZE, rebuild: bool = False,
-) -> tuple[pl.DataFrame, Path]:
+) -> tuple[pl.DataFrame, Path, list[str]]:
     from src.data.atomic_write import write_parquet_atomic  # noqa: PLC0415
 
     stage = staging_dir()
@@ -375,7 +393,7 @@ def build(
         {'date': calendar, 'date_pos': list(range(len(calendar)))},
         schema={'date': pl.Date, 'date_pos': pl.Int32})
     quote_codes = [path.stem for path in files]
-    meta = build_code_meta(store, calendar, quote_codes)
+    meta, skipped_codes = build_code_meta(store, calendar, quote_codes)
     drop = superseded_codes(store)
     logger.info(f'[breadth_ma] 旧码剔除 {len(drop)} 只：{sorted(drop)}')
 
@@ -423,7 +441,7 @@ def build(
     out = stage / 'breadth_ma_daily.parquet'
     write_parquet_atomic(daily, out)
     logger.info(f'[breadth_ma] 候选完成 {daily.height} 行 -> {out}')
-    return daily, stage
+    return daily, stage, skipped_codes
 
 
 def assemble(parts: pl.DataFrame) -> pl.DataFrame:
@@ -506,7 +524,7 @@ def _sibling_tables(store: Path) -> dict:
 
 def write_manifest(
     daily: pl.DataFrame, store: Path, stage: Path, *, chunk_size: int, codes: int,
-    failed_rows: list[dict[str, str]],
+    failed_rows: list[dict[str, str]], skipped_codes: list[str],
 ) -> Path:
     target = target_path(store)
     from src.data.adj_factor_dependency import adj_factor_fingerprint  # noqa: PLC0415
@@ -531,6 +549,7 @@ def write_manifest(
             'quote_files': codes,
             'chunk_size': chunk_size,
             'excludes_superseded': sorted(superseded_codes(store)),
+            'skipped_not_in_stock_basic': skipped_codes,
             'failed_files': failed_rows,
         },
         'columns': _OUTPUT_COLUMNS,
@@ -539,7 +558,8 @@ def write_manifest(
             'adjustment_reason': '后复权避免除权造成的假跌破；hfq_factor 与 qfq_factor 只差每只标的的常数倍，'
                                  '比较类指标（站上均线 / 新高新低）结果不受该常数影响',
             'sample_inclusion': '全市场含 ST；剔除 code_migration 旧码；剔除上市不足 60 个交易日的；'
-                                '剔除当日无成交的',
+                                '剔除当日无成交的；不在 stock_basic 的单只标的（无上市日）跳过并记入 '
+                                'universe.skipped_not_in_stock_basic',
             'listed_gate': 'list_date（缺失回退 listing_intervals.first_trade_date）起第 60 个交易日'
                            '（含首日）及以后才计入',
             'delist_gate': 'date >= delist_date 起不再进分母（delist_date 与末个行情日相等的标的，'
@@ -578,7 +598,8 @@ def write_manifest(
     return path
 
 
-def apply(daily: pl.DataFrame, store: Path, stage: Path, *, chunk_size: int, codes: int) -> None:
+def apply(daily: pl.DataFrame, store: Path, stage: Path, *, chunk_size: int, codes: int,
+          skipped_codes: list[str]) -> None:
     from src.data.atomic_write import write_parquet_atomic
 
     failed_rows: list[dict[str, str]] = []
@@ -594,7 +615,7 @@ def apply(daily: pl.DataFrame, store: Path, stage: Path, *, chunk_size: int, cod
     assert written.height == daily.height, '落盘行数与候选不一致'
     assert written.equals(daily), '落盘内容与候选不一致'
     path = write_manifest(daily, store, stage, chunk_size=chunk_size, codes=codes,
-                          failed_rows=failed_rows)
+                          failed_rows=failed_rows, skipped_codes=skipped_codes)
     logger.info(f'[breadth_ma] 已落正式路径 {target}（SHA256 {_sha256(target)[:16]}…）')
     logger.info(f'[breadth_ma] manifest -> {path}')
 
@@ -608,10 +629,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     store = Path(args.store_root)
-    daily, stage = build(store, chunk_size=args.chunk_size, rebuild=args.rebuild)
+    daily, stage, skipped_codes = build(store, chunk_size=args.chunk_size, rebuild=args.rebuild)
     codes = len(sorted((store / 'quotes' / 'stock').glob('**/*.parquet')))
     if args.apply:
-        apply(daily, store, stage, chunk_size=args.chunk_size, codes=codes)
+        apply(daily, store, stage, chunk_size=args.chunk_size, codes=codes,
+              skipped_codes=skipped_codes)
     return 0
 
 

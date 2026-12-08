@@ -87,8 +87,12 @@
     - 每步独立记录成败，某步失败只记录并继续后续步骤；最后一行汇总给出
       「N 步 ok / 失败 M（致命 K）」与总耗时，失败步逐条列出明细。
     - 致命步（行情采集、本地构建、基金行情刷新、复权因子刷新、回写校验、
-      备份、门禁、数据集体检）任一失败，退出码为 1；其余步骤失败只记录，
-      不影响退出码。备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
+      备份、门禁、数据集体检）任一真故障，退出码为 1；其余步骤失败只记录，
+      不影响退出码。例外：``build`` / ``fund_quote`` 失败若只是「末日落后目标」
+      或「通达信日结未落地」（源端未发布），归 ``source_lag`` 记 amber 告警、
+      不改退出码，并在汇总里提示「本次基于 T-1 行情计算 + 建议重跑」；
+      子进程 rc≠0、异常、写盘失败、表缺失仍按真故障判 1。
+      备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
       唯一的例外是只读的数据集体检与账本缺口门禁，它们排在门禁之后做最后闸门：
       数据集体检只改退出码、不回滚也不阻断前面已完成的入库步骤；账本门禁为
       账本告警步骤，缺口只记 warning 与步骤失败，不改退出码。
@@ -2424,6 +2428,39 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
                                'exchange_holiday_probe'})
+#: 行情族两步：仅「末日落后目标（源端未发布）」记 ``source_lag``，其余失败仍是真故障。
+SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
+#: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
+STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
+                                   'valuation', 'factor_panel'})
+#: ``source_lag`` 的重试提示（只告警，不改退出码）。
+SOURCE_LAG_RETRY_HINT = '源端未就绪，建议 30 分钟后重跑'
+
+
+def _source_lag_reason(key: str, detail: str) -> str | None:
+    """失败是否属「外部源未发布（末日 < 目标交易日）」。
+
+    只认两类可直接归因的外部源滞后：通达信日结未落地、``daily_index`` / 基金行情
+    末日落后目标。子进程 rc≠0、异常、写盘失败、表缺失一律不命中，仍按真故障处理。
+    """
+    text = detail or ''
+    if key == 'build':
+        if '通达信数据未落地' in text:
+            return '通达信日结未落地'
+        match = re.search(
+            r'daily_index 末日 (\d{4}-\d{2}-\d{2}) != 最近交易日 (\d{4}-\d{2}-\d{2})',
+            text)
+        if match and match.group(1) < match.group(2):
+            return f'行情末日 {match.group(1)} 落后目标 {match.group(2)}'
+        return None
+    if key == 'fund_quote':
+        match = re.search(
+            r'末日 \S+→(\d{4}-\d{2}-\d{2}) \| 目标 (\d{4}-\d{2}-\d{2}) \|.*\brc=0\b',
+            text)
+        if match and match.group(1) < match.group(2):
+            return f'基金行情末日 {match.group(1)} 落后目标 {match.group(2)}'
+        return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -2434,12 +2471,15 @@ class _StepOutcome:
     ok: bool
     detail: str
     seconds: float
+    category: str = ''
 
     @property
     def status(self) -> str:
-        """步骤状态：ok / warning / failed；非致命告警步不冒充失败。"""
+        """步骤状态：ok / warning / failed；源端未发布与非致命告警都不冒充失败。"""
         if self.ok:
             return 'ok'
+        if self.category == 'source_lag':
+            return 'warning'
         if not self.critical and self.key in WARNING_STEP_KEYS:
             return 'warning'
         return 'failed'
@@ -2459,6 +2499,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     供收尾体检走既有 warning 通道汇总；退出码口径不变。
     """
     outcomes: list[_StepOutcome] = []
+    source_lag = False
     for key, name, critical, func in steps:
         started = time.perf_counter()
         try:
@@ -2466,14 +2507,31 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
             ok, detail = False, f'{type(exc).__name__}: {exc}'
         elapsed = time.perf_counter() - started
-        outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed))
+        category = ''
+        if not ok:
+            reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
+            if reason is not None:
+                category = 'source_lag'
+                detail = f'{detail} | 源端未发布：{reason}，{SOURCE_LAG_RETRY_HINT}'
+            elif source_lag and key in STALE_DOWNSTREAM_KEYS:
+                # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
+                category = 'source_lag'
+                detail = f'{detail} | 源端未发布：本次基于 T-1 行情计算'
+        if category == 'source_lag':
+            source_lag = True
+        outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed, category))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
         _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
                     'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
+                    'category': category or None,
                     'seconds': round(elapsed, 2),
                     'ts': datetime.now().isoformat(timespec='seconds')})
-        if state is not None and not ok and not critical:
+        if state is not None and not ok and not critical and category != 'source_lag':
             state.setdefault('failed_noncritical', []).append({
+                'step': key, 'name': name, 'exit': _step_exit_code(detail),
+                'detail': detail})
+        if state is not None and category == 'source_lag':
+            state.setdefault('source_lag', []).append({
                 'step': key, 'name': name, 'exit': _step_exit_code(detail),
                 'detail': detail})
         logger.info('[daily] 步骤 {} {}：{}', key, outcomes[-1].status, detail)
@@ -2656,13 +2714,40 @@ def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     return failed == 0, detail
 
 
+def _quote_codes_missing_from_basic(root: Path) -> list[str] | None:
+    """``quotes/stock`` 行情代码集 − ``stock_basic.ts_code`` 集合。
+
+    行情是名录的唯一来源：有行情但名录没有的代码，说明它在名录上次构建之后才
+    落盘（新股当日 19:36 入库、名录 19:24 已按补偿建过是典型）。T 码是 tushare
+    给被复用代码单列的历史实体，``build_candidate`` 会按 ``_dedupe_t_codes``
+    主动剔除，故不参与判定（否则每轮都会误触发重建）。缺行情目录或名录返回
+    ``None``（无法判定）。
+    """
+    quote_root = root / 'quotes' / 'stock'
+    basic_path = root / 'meta' / 'stock_basic.parquet'
+    if not quote_root.is_dir() or not basic_path.is_file():
+        return None
+    quotes = {path.stem for path in quote_root.rglob('*.parquet')}
+    basic = set(pl.read_parquet(basic_path, columns=['ts_code'])['ts_code'].to_list())
+    return sorted(
+        code for code in quotes - basic
+        if not (code.startswith('T') and code[1:7].isdigit() and code[7:8] == '.'))
+
+
 def _refresh_stock_basic_after_build(plan: _Plan) -> str:
-    """build 之后补建一次 stock_basic，把名录覆盖末日推进到当日。
+    """build 之后补建一次 stock_basic，把名录覆盖末日与新入库代码一起推进到当日。
 
     ``code_table``（第 1 步）排在 ``fill``/``build`` 之前，建表时当日行情还没入库，
-    而 manifest 的 ``latest_trade_date`` 取自基准指数权威日历，必然停在上一交易日，
-    导致第 14 步估值增量被「名录落后」守卫拒绝。名录无变化时重建只刷新 manifest
-    覆盖末日（``--promote`` 幂等分支），不产生新的数据版本。
+    而 manifest 的 ``latest_trade_date`` 取自基准指数权威日历，与代码集无关。
+    只按「日期落后」触发会漏掉这种情况：基准指数当日行情已落盘（``lag=0``）而
+    新股行情晚几分钟才写入 ``quotes/stock``，名录就永久慢一拍（2026-12-08
+    ``301661.SZ`` 实测）。因此门控改为「行情代码集 − 名录代码集非空 **或**
+    日期落后」，任一成立即补建。
+
+    补建复用 ``build_stock_basic.py`` 的 ``scan_quotes`` + ``build_candidate``：
+    新股 ``list_date`` 取首根 bar、``status='L'``、``delist_date`` 留空；整体走
+    ``_promote`` 的备份与原子替换，与现有表合并只追加、不删行。名录无变化时重建
+    只刷新 manifest 覆盖末日（``--promote`` 幂等分支），不产生新的数据版本。
     """
     from src.data.universe_source import freshness_lag_days  # noqa: PLC0415
 
@@ -2670,15 +2755,18 @@ def _refresh_stock_basic_after_build(plan: _Plan) -> str:
         # 测试 / --store-root 指向临时库时不得拉起真实重建（临时库无基准指数日历，
         # 且测试不该产生外部子进程）。
         return '非正式库，跳过名录补建'
+    missing = _quote_codes_missing_from_basic(plan.root)
     lag = freshness_lag_days(plan.root, as_of=plan.latest)
-    if lag is None:
+    if not missing and lag is None:
         return '名录新鲜度未知（缺 manifest），不补建'
-    if lag <= 0:
+    if not missing and lag <= 0:
         return '名录已对齐'
+    reason = (f'新增行情代码 {len(missing)} 只（{", ".join(missing[:5])}）'
+              if missing else f'名录落后 {lag} 天')
     code = _run_module([sys.executable, str(ROOT / 'tools' / 'build_stock_basic.py'),
                         '--store-root', str(plan.root), '--promote'],
                        '名录补建 stock_basic')
-    return f'名录补建 rc={code}'
+    return f'名录补建（{reason}）rc={code}'
 
 
 def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
@@ -2744,7 +2832,8 @@ def _step_fund_quotes(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]
     ], '基金行情刷新')
     after = _daily_index_end(plan.root, kinds=('fund',))
     ok = code == 0 and after is not None and after >= target
-    return ok, f'末日 {before}→{after or "-"} | 落后 {len(behind)} 只 | rc={code}'
+    return ok, (f'末日 {before}→{after or "-"} | 目标 {target} | '
+                f'落后 {len(behind)} 只 | rc={code}')
 
 
 def _step_futures(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
@@ -4278,6 +4367,7 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                   state: dict[str, Any], seconds: float) -> str:
     failed = [item for item in outcomes if item.status == 'failed']
     warnings = [item for item in outcomes if item.status == 'warning']
+    lagged = [item for item in outcomes if item.category == 'source_lag']
     fatal = [item for item in failed if item.critical]
     report = state.get('report') or {}
     changed = len(state.get('changed') or ())
@@ -4286,6 +4376,9 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
             f'（致命 {len(fatal)}）')
     if warnings:
         line += f' / 告警 {len(warnings)}'
+    if lagged:
+        line += (f' | 源端未发布 {len(lagged)} 步（本次基于 T-1 行情计算，'
+                 f'{SOURCE_LAG_RETRY_HINT}）')
     return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
             f' | 总耗时 {seconds:.1f}s')
 
@@ -4294,7 +4387,9 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
                        state: dict[str, Any], seconds: float) -> int:
     print(_summary_line(plan, outcomes, state, seconds))
     for item in outcomes:
-        if item.status == 'warning':
+        if item.category == 'source_lag':
+            print(f'[告警] {item.name}（源端未发布，本次基于 T-1 行情计算）| {item.detail}')
+        elif item.status == 'warning':
             print(f'[告警] {item.name}（非致命）| {item.detail}')
         elif item.status == 'failed':
             mark = '致命' if item.critical else '只记录'
@@ -4303,7 +4398,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         print(line)
     for line in _entrypoint_issues():
         print(f'[入口不可执行] {line}')
-    return 1 if any(item.critical and not item.ok for item in outcomes) else 0
+    # 退出码只按真故障（failed）决定：source_lag 与既有非致命告警都不改 rc。
+    return 1 if any(item.critical and item.status == 'failed' for item in outcomes) else 0
 
 
 def _dividend_skip_note(args: argparse.Namespace) -> str:
@@ -4636,6 +4732,8 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     done = {item.key for item in outcomes}
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
+                'source_lag': [item.key for item in outcomes
+                               if item.category == 'source_lag'],
                 'degraded': degraded,
                 'failed_noncritical': [
                     {'step': item['step'], 'name': item['name'],

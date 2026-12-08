@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "scope": "D7 历史一致性覆盖矩阵（47 张契约表）：逐表登记专项判据或不适用的理由",
-  "updated_at": "2026-11-30",
+  "scope": "D7 历史一致性覆盖矩阵（49 张契约表）：数据集按契约注册表 CONTRACTS 计共 49 张，code_suffix（号段-后缀一致性）是只读检查项（伪项），不计入；逐表登记专项判据或不适用的理由",
+  "updated_at": "2026-12-08",
   "baseline_covered": 8,
   "baseline_note": "基线 8 表按矩阵原文『复权 / 财务 / 估值 / 分红专项』拆解：quotes_stock、financials_income、financials_balance、financials_cashflow、valuation_daily、index_valuation、stock_dividend、fund_dividend。",
   "coverage": {
-    "total": 47,
+    "total": 49,
     "covered": 23,
-    "not_applicable": 24
+    "not_applicable": 26
   },
   "checkers": [
     {
       "tool": "tools/d7_history_check.py",
       "command": "python tools/d7_history_check.py --check --run --strict",
-      "policy": "登记表须 47 表全覆盖且无重复；--strict 下 error/warning 级判据出现违规即非零退出，info 级只报告"
+      "policy": "登记表须 49 表全覆盖且无重复；--strict 下 error/warning 级判据出现违规即非零退出，info 级只报告"
     }
   ],
   "entries": [
@@ -170,6 +170,17 @@
       "check": "limit_segments",
       "reason": "",
       "evidence": ["tools/d7_history_check.py", "src/core/market_rules.py", "tests/test_st_limit_relax_2026.py"]
+    },
+    {
+      "table": "limit_reconcile_daily",
+      "status": "not_applicable",
+      "family": "派生/参考",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "逐日对拍诊断表，不是研究数据；自身无复权/分红/财务重述口径，涨跌停口径一致性由 limit_daily 的 limit_segments 判据覆盖。",
+      "evidence": ["src/data/dataset_contracts.py", "tools/d7_history_check.py:check_limit_segments"]
     },
     {
       "table": "index_weight_monthly",
@@ -358,6 +369,17 @@
       "check": null,
       "reason": "派生状态表；底层估值/行情口径由本矩阵估值与行情判据覆盖，自身带 quality_flags。",
       "evidence": ["src/data/quality/l0_health.py", "docs/数据资产主文档.md"]
+    },
+    {
+      "table": "factor_panel",
+      "status": "not_applicable",
+      "family": "派生/参考",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "因子面板由行情与估值派生（与 valuation_daily 行数同源同刷）；复权/估值口径由 quotes_stock 与 valuation_daily 判据覆盖，自身不重复判定。",
+      "evidence": ["src/data/dataset_contracts.py", "docs/数据资产主文档.md"]
     },
     {
       "table": "session_ledger",
