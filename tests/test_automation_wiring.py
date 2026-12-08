@@ -3,6 +3,8 @@
 from datetime import date
 from types import SimpleNamespace
 
+import polars as pl
+
 import tools.daily_update as du
 from src.data.quality.dataset_cadence import CADENCE
 from tools.build_trading_calendar import _future_after, _superset_gap
@@ -50,6 +52,49 @@ def test_credit_probe_treats_empty_as_ok(tmp_path, monkeypatch):
     assert ok and 'EMPTY' in detail
     state = tmp_path / 'meta' / 'registry' / 'weekly_steps.json'
     assert '2026-W48' in state.read_text(encoding='utf-8')
+
+
+def _make_cn_bond_staging(repo_root):
+    staging = repo_root / '_staging' / 'multi_asset_tier2_20261110' / 'cbond'
+    staging.mkdir(parents=True)
+    pl.DataFrame({'date': [date(2026, 11, 26), date(2026, 11, 27)],
+                  'value': [1.0, 2.0]}).write_parquet(staging / 'index_国债总指数.parquet')
+    # 曲线年文件的日期列是中文「日期」，旧实现按 date 读会静默取空
+    pl.DataFrame({'日期': ['2026-11-20'], '10年': [1.5]}).write_parquet(
+        staging / 'yield_curve_2026.parquet')
+    return staging
+
+
+def test_cn_bond_since_reads_both_date_columns(tmp_path):
+    _make_cn_bond_staging(tmp_path)
+    assert du._cn_bond_since(tmp_path) == '2026-11-28'
+
+
+def test_cn_bond_commands_use_repo_staging_not_store_root(tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    _make_cn_bond_staging(repo)
+    store = tmp_path / 'store'  # store 根下没有 _staging，旧实现 here 会取到空 since
+    store.mkdir()
+    monkeypatch.setattr(du, 'ROOT', repo)
+    fetch, build = du._cn_bond_commands(SimpleNamespace(root=store))
+    assert fetch[fetch.index('--since') + 1] == '2026-11-28'
+    assert fetch[1].endswith('fetch_cn_bond_data.py')
+    assert build[-1] == '--apply'
+
+
+def test_cn_bond_weekly_step_passes_since_to_fetch(tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    _make_cn_bond_staging(repo)
+    monkeypatch.setattr(du, 'ROOT', repo)
+    recorded: list[list[str]] = []
+    monkeypatch.setattr(du, '_run_module',
+                        lambda cmd, label, **k: recorded.append(cmd) or 0)
+    plan = SimpleNamespace(root=tmp_path / 'store', latest=date(2026, 12, 7))
+    ok, _ = du._step_periodic_probe(plan, 'cn_bond_weekly', '中债指数/国债曲线',
+                                    du._cn_bond_commands(plan), 'weekly')
+    assert ok
+    assert recorded[0][recorded[0].index('--since') + 1] == '2026-11-28'
+    assert recorded[-1][-1] == '--apply'
 
 
 def test_entrypoint_check_flags_missing_script():
