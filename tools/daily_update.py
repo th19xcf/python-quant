@@ -365,6 +365,13 @@ AUX_INDEX_VALUATION_OUTPUTS = (
     'meta/index_valuation/index_valuation.parquet',
     'meta/index_valuation/manifest.json',
 )
+#: 行业 PIT 月频重建会写的件（区间表 + 目录 manifest + 离线验证报告）。
+#: ``validation.json`` 只在 validate 成功时写出；本组只作预期白名单，缺失不强制。
+AUX_INDUSTRY_PIT_OUTPUTS = (
+    'meta/industry_pit/industry_pit_sw.parquet',
+    'meta/industry_pit/manifest.json',
+    'meta/industry_pit/validation.json',
+)
 #: 增量清点跳过 ``backtest_runs``：回测运行记录是结果归档（json/csv/log 与索引），
 #: 不是数据表，日更既不产出也不消费它，计入会让「本次新增文件」混入非数据资产。
 SKIP_DIRS = {'_backup', '__pycache__', 'backtest_runs'}
@@ -2528,6 +2535,10 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     skip, period = _period_gate(plan, 'industry_pit_monthly', 'monthly')
     if skip:
         return True, period
+    # 本步重建的 3 件必须登记为预期写件：不登记会被 manifest 步判「预期外改动」
+    # 致整链致命失败（2026-12-08 实测）。validation.json 仅在 validate 成功时写，
+    # 白名单不要求必须存在，缺失不会被判差异。
+    plan.expected.update(AUX_INDUSTRY_PIT_OUTPUTS)
     cmds = [
         [sys.executable, '-m', 'src.data.industry_pit', 'build',
          '--store-root', str(plan.root)],

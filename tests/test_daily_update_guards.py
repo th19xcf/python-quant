@@ -359,19 +359,45 @@ def test_industry_pit_step_builds_then_validates(tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(du, '_run_module', _fake_run)
-    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7))
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7),
+                                 expected=set())
     args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=True)
 
     ok, detail = du._step_industry_pit(plan, args)
     assert ok is True and '已重建' in detail
     assert calls[0][2:4] == ['src.data.industry_pit', 'build']
     assert calls[1][2:4] == ['src.data.industry_pit', 'validate']
+    assert set(du.AUX_INDUSTRY_PIT_OUTPUTS) <= plan.expected
+
+
+def test_industry_pit_rebuild_not_flagged_unexpected(tmp_path, monkeypatch):
+    """第 35 步重建后 manifest 对账不得判「预期外改动」（2026-12-08 回归）。
+
+    ``validation.json`` 只在 validate 成功时写；登记为白名单后，缺失不强制、
+    存在也不判差异。
+    """
+    monkeypatch.setattr(du, '_period_gate', lambda plan, key, cadence: (False, '2026-12'))
+    monkeypatch.setattr(du, '_weekly_mark', lambda plan, key, period: None)
+    monkeypatch.setattr(du, '_run_module', lambda cmd, label, timeout=None: 0)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7),
+                                 expected=set())
+    args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=True)
+
+    ok, _ = du._step_industry_pit(plan, args)
+
+    assert ok is True
+    report = du._verify(
+        tmp_path, dict.fromkeys(du.AUX_INDUSTRY_PIT_OUTPUTS, 1),
+        plan.expected, {}, {})
+    assert report['unexpected'] == []
+    assert report['problems'] == []
 
 
 def test_industry_pit_step_fails_nonfatally_on_build_error(tmp_path, monkeypatch):
     monkeypatch.setattr(du, '_period_gate', lambda plan, key, cadence: (False, '2026-12'))
     monkeypatch.setattr(du, '_run_module', lambda cmd, label, timeout=None: 9)
-    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7))
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7),
+                                 expected=set())
     args = types.SimpleNamespace(allow_remote=True, allow_remote_industry_pit=True)
     ok, detail = du._step_industry_pit(plan, args)
     assert ok is False and 'rc=9' in detail
