@@ -112,6 +112,11 @@ ENV_SPECS: dict[str, EnvSpec] = {
         name='QUANT_MEM_TRACE', kind='bool', default=False,
         description='显式开启 tracemalloc 内存跟踪（默认关闭，开启拖慢热路径）',
     ),
+    'QUANT_SKIP_MYSQL': EnvSpec(
+        name='QUANT_SKIP_MYSQL', kind='bool', default=False,
+        truthy=frozenset({'1', 'true', 'yes'}),
+        description='全局脱库开关：置位后所有兜底分支一律不连 MySQL',
+    ),
     'QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE': EnvSpec(
         name='QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE', kind='str', default='',
         empty_as_unset=False,
@@ -338,6 +343,11 @@ def daily_fill_workers() -> int:
 def mem_trace_enabled() -> bool:
     """是否显式开启 tracemalloc。"""
     return bool(get_env('QUANT_MEM_TRACE'))
+
+
+def skip_mysql_enabled() -> bool:
+    """全局脱库开关：为真时任何兜底分支都不得建立 MySQL 连接。"""
+    return bool(get_env('QUANT_SKIP_MYSQL'))
 
 
 def fund_dividend_pending_scope_raw() -> str | None:

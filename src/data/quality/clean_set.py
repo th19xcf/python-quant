@@ -82,6 +82,7 @@ from src.utils.code_converter import is_fund_code, is_index_code
 from src.utils.env_settings import (
     fund_dividend_pending_legacy_raw,
     fund_dividend_pending_scope_raw,
+    skip_mysql_enabled,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -139,6 +140,8 @@ FUND_ETF_CODES_CACHE = DEFAULT_ROOT / 'meta' / 'clean' / 'fund_etf_codes.txt'
 FUND_BASIC_SNAPSHOT = DEFAULT_ROOT / 'meta' / 'fund_basic.parquet'
 #: 缓存有效天数：过期后下次加载尝试连远程库刷新，失败则继续用旧缓存。
 FUND_ETF_CODES_TTL_DAYS = 7
+#: 兜底连库的建连超时秒数：库不可达时快速失败并降级，不无限等待。
+_FALLBACK_DB_CONNECT_TIMEOUT = 5
 
 
 def _normalize_scope(value: str | None, *, strict: bool = True) -> str | None:
@@ -189,7 +192,8 @@ def _fund_etf_codes_from_db() -> set[str]:
     from src.database.db_manager import DatabaseManager  # noqa: PLC0415
     from src.utils.config import get_config  # noqa: PLC0415
 
-    db_manager = DatabaseManager(get_config())
+    db_manager = DatabaseManager(
+        get_config(), connect_timeout=_FALLBACK_DB_CONNECT_TIMEOUT)
     db_manager.connect()
     try:
         with db_manager.engine.connect() as conn:
@@ -259,13 +263,20 @@ def _load_fund_etf_codes(ttl_days: float | None = None) -> set[str] | None:
         codes, mtime = cached
         if datetime.now().timestamp() - mtime <= ttl * 86400:
             return codes
-    try:
-        fresh = _fund_etf_codes_from_db() or None
-    # 兜底理由：离线/库不可用不应阻断 clean_set，先退回旧缓存再降级
-    except Exception as exc:  # noqa: BLE001
+    if skip_mysql_enabled():
+        # 脱库开关置位：本地 fund_basic.parquet 缺失时不建连，按「无数据」降级
         logger.warning(
-            f'[clean_set] fund_basic 不可用，尝试沿用本地缓存: {exc}')
+            '[clean_set] QUANT_SKIP_MYSQL 已置位，本地 '
+            'meta/fund_basic.parquet 缺失，跳过远程 fund_basic 查询')
         fresh = None
+    else:
+        try:
+            fresh = _fund_etf_codes_from_db() or None
+        # 兜底理由：离线/库不可用不应阻断 clean_set，先退回旧缓存再降级
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f'[clean_set] fund_basic 不可用，尝试沿用本地缓存: {exc}')
+            fresh = None
     if fresh:
         _write_fund_etf_cache(fresh)
         return fresh

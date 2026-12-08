@@ -36,6 +36,7 @@ from loguru import logger
 from src.data.atomic_write import write_parquet_atomic
 from src.data.snapshot_manifest import write_snapshot_manifest
 from src.utils.dates import as_date
+from src.utils.env_settings import skip_mysql_enabled
 
 ST = 'st'
 NON_ST = 'non_st'
@@ -48,6 +49,8 @@ SOURCE_MISSING = 'missing'
 
 _ST_PREFIX = re.compile(r'^(S\*ST|SST|\*ST|ST)')
 _SNAPSHOT_CACHE: dict[str, tuple[int, pl.DataFrame]] = {}
+#: 兜底连库的建连超时秒数：库不可达时快速失败并降级，不无限等待。
+_FALLBACK_DB_CONNECT_TIMEOUT = 5
 
 
 def status_from_name(name: Any) -> str:
@@ -422,13 +425,22 @@ def _db_basic(
         local = _basic_from_snapshot(store_root)
         if local:
             return local
+    if skip_mysql_enabled():
+        # 脱库开关置位：本地快照缺失时不建连，按「无数据」降级并说明缺哪张表
+        target = (Path(store_root) / 'meta' / 'stock_basic.parquet'
+                  if store_root is not None else Path('meta/stock_basic.parquet'))
+        logger.warning(
+            f'[st] QUANT_SKIP_MYSQL 已置位，本地 {target} 缺失/为空，'
+            '跳过远程 stock_basic 查询，按无数据处理')
+        return {}
     try:
         from sqlalchemy import text  # noqa: PLC0415
 
         from src.database.db_manager import DatabaseManager  # noqa: PLC0415
         from src.utils.config import get_config  # noqa: PLC0415
 
-        db_manager = DatabaseManager(get_config())
+        db_manager = DatabaseManager(
+            get_config(), connect_timeout=_FALLBACK_DB_CONNECT_TIMEOUT)
         db_manager.connect()
         with db_manager.engine.connect() as conn:
             rows = list(conn.execute(text('SELECT ts_code, name, status FROM stock_basic')))

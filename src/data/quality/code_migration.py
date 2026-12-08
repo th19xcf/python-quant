@@ -45,10 +45,21 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.utils.env_settings import skip_mysql_enabled
 
 MAPPING_REL = Path('meta') / 'code_migration.parquet'
 UNRESOLVED_REL = Path('meta') / 'code_migration_unresolved.csv'
 MANIFEST_REL = Path('meta') / 'code_migration_manifest.json'
+#: 兜底连库的建连超时秒数：库不可达时快速失败并降级，不无限等待。
+_FALLBACK_DB_CONNECT_TIMEOUT = 5
+#: ``stock_basic`` 无数据时的空表结构，保证下游 select/cast 不因缺列失败。
+_STOCK_BASIC_SCHEMA = {
+    'ts_code': pl.Utf8,
+    'name': pl.Utf8,
+    'list_date': pl.Date,
+    'delist_date': pl.Date,
+    'status': pl.Utf8,
+}
 
 OLD_BSE_PREFIXES = ('43', '83', '87')
 NEW_BSE_PREFIX = '92'
@@ -396,22 +407,39 @@ def _date(value: Any) -> date | None:
 
 
 def load_stock_basic(store_root: Path | str) -> pl.DataFrame:
-    """只读加载 stock_basic：优先本地 parquet 快照，缺失时才查数据库。"""
+    """只读加载 stock_basic：优先本地 parquet 快照，缺失时才查数据库。
+
+    本地快照缺失且 ``QUANT_SKIP_MYSQL`` 置位时不建连，直接返回空表并告警；
+    连库失败同样降级为空表，不向上抛未捕获异常。
+    """
     local = Path(store_root) / 'meta' / 'stock_basic.parquet'
     if local.is_file():
         frame = pl.read_parquet(local)
+    elif skip_mysql_enabled():
+        logger.warning(
+            f'[code_migration] QUANT_SKIP_MYSQL 已置位，本地 {local} 缺失，'
+            '跳过远程 stock_basic 查询，按无数据处理')
+        frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)
     else:
         from src.database.db_manager import DatabaseManager  # noqa: PLC0415
         from src.utils.config import get_config  # noqa: PLC0415
 
-        db = DatabaseManager(get_config())
-        db.connect()
         try:
-            frame = pl.read_database(
-                'SELECT ts_code, name, list_date, delist_date, status FROM stock_basic',
-                connection=db.engine)
-        finally:
-            db.disconnect()
+            db = DatabaseManager(
+                get_config(), connect_timeout=_FALLBACK_DB_CONNECT_TIMEOUT)
+            try:
+                db.connect()
+                frame = pl.read_database(
+                    'SELECT ts_code, name, list_date, delist_date, status '
+                    'FROM stock_basic',
+                    connection=db.engine)
+            finally:
+                db.disconnect()
+        # 兜底理由：离线/库不可用时按无数据处理，不阻断代码迁移映射构建
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f'[code_migration] stock_basic 不可用，按无数据处理: {exc}')
+            frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)
     frame = frame.select([
         pl.col('ts_code').cast(pl.Utf8),
         pl.col('name').cast(pl.Utf8).fill_null(''),

@@ -25,14 +25,18 @@ Base: Any = declarative_base()
 class DatabaseManager:
     """数据库管理器"""
 
-    def __init__(self, config):
+    def __init__(self, config, connect_timeout: int | None = None):
         """
         初始化数据库管理器
 
         Args:
             config: 配置对象，包含数据库相关配置
+            connect_timeout: 建连超时秒数；None 表示不额外设置（保持既有行为）。
+                仅在「本地快照缺失后兜底连库」这类失败可降级的路径上传入短超时，
+                避免库不可达时卡在驱动默认的长超时上。
         """
         self.config = config
+        self.connect_timeout = connect_timeout
         self.engine = None
         self.Session = None
         self.session = None
@@ -69,9 +73,18 @@ class DatabaseManager:
                 'pool_pre_ping': True,
                 'echo': False,
             }
+            # 驱动层建连参数：默认不传（与引入超时开关前的实参逐字相同）；
+            # 显式给出 connect_timeout 时才增量加入，与 TLS 参数合并而非互相覆盖
+            connect_args: dict[str, Any] = {}
+            if self.connect_timeout is not None:
+                if self.connect_timeout <= 0:
+                    raise ValueError('connect_timeout 必须大于 0 秒')
+                connect_args['connect_timeout'] = int(self.connect_timeout)
             ssl_ca = getattr(db_config, 'ssl_ca', '')
             if ssl_ca:
-                engine_kwargs['connect_args'] = {'ssl': {'ca': ssl_ca}}
+                connect_args['ssl'] = {'ca': ssl_ca}
+            if connect_args:
+                engine_kwargs['connect_args'] = connect_args
 
             self.engine = create_engine(connection_url, **engine_kwargs)
 
