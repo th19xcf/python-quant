@@ -32,6 +32,13 @@ def test_limit_step_declares_reconcile_table():
     assert set(STEP_DATASETS['limit_daily']) == {'limit_daily', 'limit_reconcile_daily'}
 
 
+def test_credit_weekly_declares_dataset():
+    """信用债周更落 cn_credit_yield_curve，未声明会被 run token 判越界写入。"""
+    from src.data.dataset_contracts import STEP_DATASETS
+
+    assert STEP_DATASETS['credit_curve_weekly'] == ('cn_credit_yield_curve',)
+
+
 def test_step_declarations_cover_literal_writes():
     """步骤声明必须覆盖脚本里的字面量 write_dataset 键（不再靠跑失败才发现）。"""
     from src.data.dataset_contracts import step_declaration_gaps

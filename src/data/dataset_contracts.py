@@ -104,6 +104,9 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
     # fetch 只写 staging，build 落两张正式表，同一步骤内共用令牌。
     'cn_bond_weekly': ('cn_bond_index', 'cn_treasury_yield_curve'),
     'treasury_10y_weekly': ('cn_treasury_yield_10y',),
+    # 信用债曲线周更：build_credit_yield_curve.py 走 write_dataset 落正式表；未登记时
+    # 全量日更的 run token 不含该表，scope 非空即判「越界写入」，周更永远无法落盘。
+    'credit_curve_weekly': ('cn_credit_yield_curve',),
 }
 
 #: 步骤 → 该步实际调用的 tools 脚本（体检据此判断「写数据但未登记」）。
