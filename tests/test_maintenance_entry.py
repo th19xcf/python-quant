@@ -85,6 +85,8 @@ def test_calendar_coverage_wired_in_both_tiers():
     # 因此 STEP_PLAN 内的 calendar_coverage / exchange_holiday_probe 必然被跑到。
     assert any('daily_update.py' in ' '.join(cmd) for _, cmd in me.DAILY_STEPS)
     assert all('--only' not in cmd for _, cmd in me.DAILY_STEPS)
+    # 行业 PIT 月更走独立联网开关，必须由 DAILY_STEPS 显式透传；全局 --allow-remote 不代替它。
+    assert any('--allow-remote-industry-pit' in cmd for _, cmd in me.DAILY_STEPS)
 
 
 def test_maintenance_steps_exclude_market_mutating():

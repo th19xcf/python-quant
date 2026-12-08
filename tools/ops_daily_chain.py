@@ -20,7 +20,8 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 命令一律复用现有脚本，不新增业务实现
 ----------------------------------
 - 交易日全量：``tools/maintenance_entry.py --force daily``（内部即
-  ``tools/daily_update.py --apply --allow-remote``，沿用入口锁与路由）；
+  ``tools/daily_update.py --apply --allow-remote --allow-remote-industry-pit``，
+  沿用入口锁与路由）；
 - 休市日维护：``tools/maintenance_entry.py --force maintenance``；
 - 门禁/保鲜：``tools/daily_data_gate.py``（已含 freshness 巡检）；
 - 源端漂移：``tools/source_drift_probe.py``；

@@ -3,7 +3,8 @@ r"""数据维护统一入口：按当天是否交易日自动路由「全量日�
 
 两档共用同一个交易日判定入口 ``src.data.trading_calendar.trading_status``：
 
-- **交易日 → 全量**：``tools/daily_update.py --apply --allow-remote``（现有 55 步 STEP_PLAN）；
+- **交易日 → 全量**：``tools/daily_update.py --apply --allow-remote
+  --allow-remote-industry-pit``（现有 57 步 STEP_PLAN）；
 - **休市日 → 维护档**：只跑与行情无关的备份、账本门禁、数据一致性巡检、
   公司行为与名录、代码质量门禁；不跑行情拉取、因子重算、信号与回测类步骤。
 
@@ -62,9 +63,11 @@ EXIT_USAGE = 2
 EXIT_LOCK_BUSY = 3
 
 #: 交易日流程：现有日更入口，参数与 docs/分红数据刷新指南.md 一致。
+#: ``--allow-remote-industry-pit`` 是行业 PIT 月更的独立联网开关：不随全局
+#: ``--allow-remote`` 放开，其他联网步骤仍只认全局开关。
 DAILY_STEPS: tuple[tuple[str, list[str]], ...] = (
     ('daily_update', [sys.executable, 'tools/daily_update.py', '--apply', '--allow-remote',
-                      '--skip-tdx-download']),
+                      '--allow-remote-industry-pit', '--skip-tdx-download']),
 )
 
 
