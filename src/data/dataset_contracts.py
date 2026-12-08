@@ -23,6 +23,9 @@ r"""数据集契约注册表 + 受控写入入口（最小可用版）。
 
 扩展位：新增数据集只需在 :data:`CONTRACTS` 追加一条 :class:`DatasetContract`，
 无需改体检脚本。
+
+数据集张数口径：数据集按本注册表 :data:`CONTRACTS` 计（当前 49 张）；
+``code_suffix``（号段-后缀一致性）是体检中的只读检查项，不是数据集契约，不计入。
 """
 
 from __future__ import annotations

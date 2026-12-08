@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.dataset_contracts import (  # noqa: E402
+    CONTRACTS,
     DatasetContract,
     contract_keys,
     iter_contracts,
@@ -606,12 +607,15 @@ def render_freshness_ranking(rows: list[dict[str, Any]], today: date) -> str:
 def render_markdown(results: list[dict[str, Any]], today: date,
                     ledger_updated: str | None,
                     pending: PendingResult | None = None) -> str:
-    errors = sum(r['status'] == 'error' for r in results)
-    warns = sum(r['status'] == 'warn' for r in results)
+    datasets = [r for r in results if not r.get('pseudo')]
+    errors = sum(r['status'] == 'error' for r in datasets)
+    warns = sum(r['status'] == 'warn' for r in datasets)
     lines = [
         f'# 数据集体检报告 {today.isoformat()}',
         '',
-        f'- 覆盖数据集：{len(results)}；异常 {errors}；仅告警 {warns}；健康 {len(results) - errors - warns}',
+        f'- 覆盖数据集：{len(datasets)}（数据集按契约注册表 CONTRACTS 计，共 {len(CONTRACTS)} 张；'
+        f'`code_suffix`（号段-后缀一致性）是只读检查项，不是数据集，不计入）'
+        f'；异常 {errors}；仅告警 {warns}；健康 {len(datasets) - errors - warns}',
         f'- 自动登记 ledger 最近更新：{ledger_updated or "（无）"}',
         '- 口径：行数与日期边界按磁盘实测（扫描 parquet），不使用任何人工登记值',
         '- 频率与滞后规则来自 `config/dataset_freshness_contract.json`；'
@@ -719,6 +723,7 @@ def _code_suffix_entry(root: Path) -> dict[str, Any]:
         })
     return {
         'key': 'code_suffix', 'label': '号段-后缀一致性',
+        'pseudo': True,
         'files': scan['checked_files'], 'rows': 0,
         'frequency': None, 'freshness_rule': None, 'date_column': 'ts_code',
         'min_date': None, 'max_date': None, 'lag_days': None,
@@ -795,8 +800,11 @@ def main(argv: list[str] | None = None) -> int:
     for item in self_consistency['results']:
         print(f'  {item["key"]}：命中 {item["hits"]} 行/{item["codes"]} 只，'
               f'{item["elapsed_ms"]} ms（{item["status"]}）')
-    errors = sum(r['status'] == 'error' for r in results)
-    warns = sum(r['status'] == 'warn' for r in results)
+    datasets = [r for r in results if not r.get('pseudo')]
+    pseudo = [r for r in results if r.get('pseudo')]
+    errors = sum(r['status'] == 'error' for r in datasets)
+    warns = sum(r['status'] == 'warn' for r in datasets)
+    pseudo_errors = sum(r['status'] == 'error' for r in pseudo)
 
     # 待证/挂起项只统计计数：A11 复用 l0-health 的同一判据，不另建口径。
     a11_item = _check_a11(args.root, args.out_dir / 'pending_items')
@@ -807,8 +815,10 @@ def main(argv: list[str] | None = None) -> int:
     for line in pending.warning_lines():
         print(f'  {line}')
 
-    print(f'[体检] {today.isoformat()} 覆盖 {len(results)} 个数据集：'
-          f'异常 {errors} / 告警 {warns} / 健康 {len(results) - errors - warns}')
+    print(f'[体检] {today.isoformat()} 覆盖 {len(datasets)} 个数据集'
+          f'（数据集按契约注册表 CONTRACTS 计，共 {len(CONTRACTS)} 张；'
+          f'code_suffix 号段-后缀一致性为只读检查项，不是数据集，不计入）：'
+          f'异常 {errors} / 告警 {warns} / 健康 {len(datasets) - errors - warns}')
     for r in results:
         flag = '' if r['status'] == 'ok' else f' <- {r["status"]}'
         print(f'  {r["key"]:<20} files={_fmt_int(r["files"]):>7} rows={_fmt_int(r["rows"]):>12} '
@@ -822,8 +832,11 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         'as_of': today.isoformat(),
         'generated_at': datetime.now().isoformat(timespec='seconds'),
-        'summary': {'datasets': len(results), 'error': errors, 'warn': warns,
-                    'ok': len(results) - errors - warns},
+        'summary': {'datasets': len(datasets), 'contracts': len(CONTRACTS),
+                    'error': errors, 'warn': warns,
+                    'ok': len(datasets) - errors - warns,
+                    'pseudo_checks': [{'key': r['key'], 'status': r['status']}
+                                      for r in pseudo]},
         'ledger_updated_at': ledger.get('updated_at'),
         'pending_items': pending.as_dict(),
         'self_consistency': self_consistency,
@@ -881,7 +894,7 @@ def main(argv: list[str] | None = None) -> int:
         print('[体检] 基金伪数据台账一致：段数/行数合计/每基金段数上限均通过')
     _print_adj_dependency(args.root)
     _print_baseline_reclaim()
-    return 1 if errors or unregistered or pseudo_issues else 0
+    return 1 if errors or pseudo_errors or unregistered or pseudo_issues else 0
 
 
 if __name__ == '__main__':

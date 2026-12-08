@@ -6,7 +6,7 @@
 
 判据（与 .trae/rules/data-governance-detail.md DP-32 对齐）：
 - 每条登记必须有唯一 change_id、生效日、影响表、影响判据、摘要、证据与影响说明；
-- 影响表必须是 47 张契约表中的键（或为空时给出 affected_scope）；
+- 影响表必须是 49 张契约表中的键（或为空时给出 affected_scope）；
 - 影响判据必须是 DP 表中已存在的条目；
 - 本地证据路径必须存在；
 - ST 放宽条目的生效日必须与 ExecutionRules.ST_MAIN_RELAX_DATE 一致。

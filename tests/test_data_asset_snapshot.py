@@ -19,7 +19,7 @@ def test_default_output_is_fixed_docs_path():
 
 def test_snapshot_rows_equal_contract_tables():
     rows = _rows()
-    assert len(rows) == len(CONTRACTS) == 47
+    assert len(rows) == len(CONTRACTS) == 49
     assert [row.key for row in rows] == [contract.key for contract in CONTRACTS]
 
 

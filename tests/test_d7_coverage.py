@@ -1,6 +1,6 @@
 """D7 历史一致性覆盖矩阵回归测试。
 
-锁定：47 张契约表逐表有结论（覆盖或不适用 + 理由），且覆盖计数与登记一致。
+锁定：49 张契约表逐表有结论（覆盖或不适用 + 理由），且覆盖计数与登记一致。
 """
 
 from __future__ import annotations
@@ -27,14 +27,14 @@ def test_coverage_registry_is_complete():
     assert errors == [], errors
     assert counts['baseline'] == 8
     assert counts['added'] == 15
-    assert counts['not_applicable'] == 24
-    assert sum(counts.values()) == len(CONTRACTS) == 47
+    assert counts['not_applicable'] == 26
+    assert sum(counts.values()) == len(CONTRACTS) == 49
 
 
 def test_every_table_has_exactly_one_entry():
     payload = _payload()
     tables = [entry['table'] for entry in payload['entries']]
-    assert len(tables) == len(set(tables)) == 47
+    assert len(tables) == len(set(tables)) == 49
     assert set(tables) == {c.key for c in CONTRACTS}
 
 

@@ -80,6 +80,13 @@ def test_dataset_health_entry_reports_error(tmp_path):
     assert entry['findings'][0]['kind'] == 'bse_suffix'
 
 
+def test_dataset_health_entry_is_pseudo_item(tmp_path):
+    from tools import dataset_health_check
+
+    entry = dataset_health_check._code_suffix_entry(tmp_path)
+    assert entry.get('pseudo') is True
+
+
 def test_dataset_health_main_calls_suffix_check():
     from tools import dataset_health_check
 
