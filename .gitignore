@@ -242,3 +242,13 @@ _external_inputs/
 
 # 派单前检查留痕（审计线索需入库，覆盖上面的 *.log 忽略；2026-11-29）
 !docs/ops/dispatch_precheck.log
+
+# 2026-12-05~06 一批历史文档与证据明细取消 Git 跟踪，磁盘一律保留，留存靠 G:\git\python-quant 镜像保障；
+# 一律按精确路径忽略（factor_constant 目录只忽略 3 个 CSV，同目录 .md 仍跟踪），勿改成整目录通配误伤其它证据
+/docs/L3标准体系与实现差距清单_2026-12-05.md
+/docs/ST状态无法判定规模核查_2026-12-06.md
+/docs/审计报告v3审查意见_2026-12-05.md
+/docs/架构与编码体检_2026-12-06.md
+/docs/evidence/factor_constant_20261202/*.csv
+/docs/evidence/summary/summary.json
+/docs/evidence/volume_unit_repair_20261112/rows.csv
