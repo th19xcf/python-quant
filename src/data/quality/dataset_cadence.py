@@ -60,7 +60,8 @@ CADENCE: dict[str, CadenceEntry] = {
             'python tools/build_fund_corporate_actions.py --no-write && '
             'python tools/build_fund_corporate_actions.py --promote',
             '月更（每月首个交易日；先对拍再替换）',
-            '本地派生表；范围沿用旧表 193 只非 ETF（对拍需要），全市场 755 只有 2,646 事件，扩围属另一次口径决策。'),
+            '本地派生表；2026-12-08 起 scope 为全库基金名录 fund_basic（含 ETF/LOF/分级与已退市），'
+            '旧 193 只范围冻结在 config/fund_corporate_actions_scope.json 仅供对拍。'),
         CadenceEntry(
             'etf_fee', 'ETF 管理费/托管费/销售服务费', 'monthly', 'iso_month',
             'python tools/fetch_etf_fee.py --stage apply',
@@ -144,13 +145,6 @@ CADENCE: dict[str, CadenceEntry] = {
 
 STALE: dict[str, StaleEntry] = {
     e.key: e for e in [
-        StaleEntry(
-            'fund_corporate_actions', '场内基金除权事件清单', 'source_stalled',
-            '2025-03-19',
-            '本地派生表（basis=local_adj_factor），`--no-write` 复算与正式表一致；'
-            'scope 为旧表 193 只非 ETF 标的，2025-03 后该范围内无新跳变。'
-            '不是抓取失败，是范围与口径停滞。',
-            '扩围到当前在库 LOF/封闭式基金后重跑 `--promote`，并把 scope 写入 manifest。'),
         StaleEntry(
             'cn_credit_yield_curve', '中债中短期票据收益率曲线(AAA)', 'source_empty',
             '2026-11-12',

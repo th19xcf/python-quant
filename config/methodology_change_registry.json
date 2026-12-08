@@ -629,6 +629,35 @@
         "MC-2026-11-30-DIVIDEND-TAX-TIER"
       ],
       "impact_note": "回滚方式：把 spec 的 dividend_tax 设为 {mode:flat,flat_rate:0.0}，或直接调用入口传 dividend_tax_rate=0.0；无需回退代码。仍引用旧口径年化/回撤/换手/成本的历史 run 与生成页需按分档重跑或重新生成，未重跑前不得作为当前结论；清单见 report.md §4.6。"
+    },
+    {
+      "change_id": "MC-2026-12-08-FUND-CA-UNIVERSE",
+      "category": "数据重建",
+      "title": "fund_corporate_actions 标的范围由 193 只旧分级/老 LOF 扩到全库基金名录（含 ETF）",
+      "effective_date": "2026-12-08",
+      "effective_date_note": "登记即生效；判据（fund_adj_factor 相对跳变 |rel|≥1e-4）与复权链未改，仅扩标的范围并重建表。旧 193 只范围冻结在 config/fund_corporate_actions_scope.json，可 --legacy-scope 复现对拍。",
+      "affected_tables": [
+        "fund_corporate_actions",
+        "etf_pool"
+      ],
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "tools/build_fund_corporate_actions.py",
+        "config/fund_corporate_actions_scope.json"
+      ],
+      "summary": "本表 scope 由旧表冻结的 193 只旧分级基金/老 LOF，扩到 meta/fund_basic.parquet 全部 2,651 只（ETF+LOF+分级，含已退市，与 fund_adj_factor 代码集一致）；重算后 2,880 行 / 788 只 / 2019-09-18~2026-12-07。判据与复权链不变：复权仍直接读 factors/fund_adj_factor.parquet，不读本表。旧 193 只范围冻结在 config/fund_corporate_actions_scope.json，--legacy-scope --no-write 可逐行复现旧表对拍；--legacy-scope 禁止与 --promote 同用。下游 meta/multi_asset/etf_pool.parquet 因 ca_scope_end 与事件登记数变化本次同步重建。",
+      "evidence_refs": [
+        "docs/evidence/methodology_change/MC-2026-12-08-FUND-CA-UNIVERSE_影响清单.md",
+        "data/local_store/meta/fund_corporate_actions_2019plus.manifest.json",
+        "config/fund_corporate_actions_scope.json",
+        "tests/test_build_fund_corporate_actions.py",
+        "docs/数据权威路径清单.md"
+      ],
+      "registered_at": "2026-12-08",
+      "status": "applied",
+      "impact_note": "历史结论不受影响：复权、回测净值、年化、回撤、换手均读 fund_adj_factor，本表只作事件查询/留证。受影响的是本表覆盖行数与下游 etf_pool 的 ca_scope_end/事件登记数，已随本次重建更新；G-018 的 ETF 登记缺口随之解析。回滚用 _backup 下旧表副本并改回 manifest scope 段，无需回退代码。"
     }
   ]
 }

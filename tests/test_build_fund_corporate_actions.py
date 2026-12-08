@@ -45,6 +45,7 @@ def test_no_write_keeps_file_set_unchanged(tmp_path, monkeypatch):
     stage_root.mkdir()
     monkeypatch.setattr(bca, 'get_config', lambda: object())
     monkeypatch.setattr(bca, 'resolve_store_root', lambda _cfg: store)
+    monkeypatch.setattr(bca, 'resolve_universe_codes', lambda _root: ['150008.SZ'])
     monkeypatch.setattr(
         bca, 'staging_dir', lambda name, with_date=True: stage_root / name)
     monkeypatch.setattr(bca, 'build_events', lambda _root, _codes: _table())
@@ -81,3 +82,25 @@ def test_promote_rejected_write_keeps_target(tmp_path, monkeypatch):
     assert target.read_bytes() == before, '正式表内容被改动'
     backups = list((tmp_path / '_backup').rglob(target.name))
     assert backups and backups[0].is_file(), '旧表副本应留在备份目录'
+
+
+def test_default_universe_is_all_fund_basic_codes(tmp_path):
+    store = tmp_path / 'local_store'
+    (store / 'meta').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['150008.SZ', '510050.SH', '159919.SZ'],
+    }).write_parquet(store / 'meta' / 'fund_basic.parquet')
+    assert bca.resolve_universe_codes(store) == [
+        '150008.SZ', '159919.SZ', '510050.SH']
+
+
+def test_legacy_scope_freezes_193_codes():
+    codes = bca.resolve_legacy_codes()
+    assert len(codes) == 193
+    assert codes == sorted(set(codes))
+    assert '150008.SZ' in codes and '159919.SZ' not in codes
+
+
+def test_legacy_scope_cannot_promote():
+    with pytest.raises(SystemExit):
+        bca.main(['--legacy-scope', '--promote'])

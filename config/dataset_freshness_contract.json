@@ -84,7 +84,7 @@
     {"key": "stock_shares", "frequency": "weekly", "freshness_rule": "content_ref", "reference_ref": "quotes_stock", "warn_lag_days": 15, "max_lag_days": 30, "note": "股本变动不定期事件；内容末日=max(effective_date) 与行情末日比较"},
     {"key": "new_share", "frequency": "weekly", "freshness_rule": "content_ref", "reference_ref": "quotes_stock", "warn_lag_days": 45, "max_lag_days": 60, "note": "新股发行稀疏，源端无新增时 ipo_date 不前进；用 45/60 天窗口吸收发行空档"},
     {"key": "name_history", "frequency": "event", "freshness_rule": "content_ref", "reference_ref": "quotes_stock", "warn_lag_days": 15, "max_lag_days": 30, "note": "名称变更事件；内容末日=max(start_date) 与行情末日比较"},
-    {"key": "fund_corporate_actions", "frequency": "monthly", "freshness_rule": "content_ref", "reference_ref": "quotes_fund", "warn_lag_days": 60, "max_lag_days": 90, "note": "由本地复权因子跳变重出；scope 停在旧 193 只非 ETF 标的，内容末日与基金行情末日比较以暴露范围停滞"},
+    {"key": "fund_corporate_actions", "frequency": "monthly", "freshness_rule": "content_ref", "reference_ref": "quotes_fund", "warn_lag_days": 60, "max_lag_days": 90, "note": "由本地复权因子跳变重出；2026-12-08 起 scope 扩到全库基金名录 fund_basic（含 ETF/LOF/分级与已退市），内容末日与基金行情末日比较"},
     {"key": "universe_exclusions", "frequency": "weekly", "freshness_rule": "content_ref", "reference_ref": "quotes_stock", "warn_lag_days": 10, "max_lag_days": 15, "note": "剔除清单检测日 detected_at 与行情末日比较"},
     {"key": "etf_pool", "frequency": "monthly", "note": "date_column=list_date 是池内最新上市日，按 35 天档判定"},
     {"key": "stock_basic", "frequency": "weekly", "freshness_rule": "event_refresh", "freshness_source": "file_mtime", "max_lag_days": 10, "warn_lag_days": 7, "note": "股票名录快照：每日检查、有变更才落盘，保留文件刷新判活 + 成员变化观测"},

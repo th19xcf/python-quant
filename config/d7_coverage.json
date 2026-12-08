@@ -411,7 +411,7 @@
       "criteria": "",
       "location": "",
       "check": null,
-      "reason": "本地当前无该文件（D5 freshness 报缺失）；基金事件口径由 fund_dividend/fund_share_change/fund_adj_factor 判据覆盖。",
+      "reason": "本地派生事件表，判据为 fund_adj_factor 跳变；2026-12-08 起 scope 为全库基金名录（含 ETF），D5 freshness 由 content_ref（quotes_fund）覆盖；无跨年口径。",
       "evidence": ["src/data/quality/freshness.py", "config/d7_coverage.json"]
     },
     {

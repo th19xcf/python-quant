@@ -25,8 +25,8 @@ r"""从本地复权因子跳变重出 ``meta/fund_corporate_actions_2019plus.par
 
 复现与幂等：筛选条件只由 ``MIN_STEP_REL`` 与 ``CA_SCOPE_START`` 决定，
 ``python tools/build_fund_corporate_actions.py --no-write`` 对同一输入重算，
-候选行数恒为 299 且与正式表逐行一致；两个常量与排除口径已写入 manifest 与
-``docs/数据权威路径清单.md``。逐条明细见 ``_staging/ca_rebuild_20261110/excluded_164.csv``。
+行数恒定且与正式表逐行一致；两个常量与排除口径已写入 manifest 与
+``docs/数据权威路径清单.md``。逐条明细见 ``_staging/ca_rebuild_<日期>/old_vs_new_diff.csv``。
 
 列语义
 ======
@@ -49,14 +49,20 @@ r"""从本地复权因子跳变重出 ``meta/fund_corporate_actions_2019plus.par
 
 覆盖范围
 ========
-沿用旧表标的范围（193 只，2019-09-18 起），便于与旧表逐行对拍。全市场同判据下
-（755 只）共 2,646 个事件，其中 ETF 池 in_scope 518 只为 589 个；扩展覆盖属另一次
-口径决策，不在本脚本默认范围内。
+默认 universe = 全库基金名录 ``meta/fund_basic.parquet`` 的全部 ``ts_code``
+（ETF + LOF + 分级，含已退市），与 ``factors/fund_adj_factor`` 的代码集一致；
+事件表是历史留证表，退市标的的历史除权事件仍应保留。2026-12-08 口径变更
+（``MC-2026-12-08-FUND-CA-UNIVERSE``）把范围从旧表冻结的 193 只旧分级基金/老 LOF
+扩到当前基金/ETF universe。
+
+旧范围仍可复现：``config/fund_corporate_actions_scope.json`` 冻结了那 193 只，
+``--legacy-scope`` 用它重算旧表，便于逐行对拍，不影响默认 universe。
 
 用法::
 
-    python tools/build_fund_corporate_actions.py            # 生成候选 + 打印对拍
-    python tools/build_fund_corporate_actions.py --promote  # 备份旧表后正式替换
+    python tools/build_fund_corporate_actions.py                    # 全库候选 + 对拍
+    python tools/build_fund_corporate_actions.py --promote          # 备份后正式替换
+    python tools/build_fund_corporate_actions.py --legacy-scope --no-write  # 复现旧 193 只范围
 """
 # ruff: noqa: T201  # 导出脚本面向终端输出
 
@@ -78,13 +84,15 @@ sys.path.insert(0, str(ROOT))
 import polars as pl  # noqa: E402
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.dataset_contracts import write_dataset
 from src.data.local_store.paths import resolve_store_root  # noqa: E402
 from src.data.staging import staging_dir  # noqa: E402
 from src.utils.config import get_config  # noqa: E402
-from src.data.dataset_contracts import write_dataset
 
 REL_PATH = Path('meta') / 'fund_corporate_actions_2019plus.parquet'
 MANIFEST_NAME = 'fund_corporate_actions_2019plus.manifest.json'
+#: universe / 旧范围声明（默认全库基金名录；legacy 193 只仅用于对拍）
+SCOPE_CONFIG = ROOT / 'config' / 'fund_corporate_actions_scope.json'
 
 #: 事件登记起点（与旧表一致）
 CA_SCOPE_START = date(2019, 9, 18)
@@ -116,6 +124,30 @@ def load_factor(store_root: Path) -> pl.DataFrame:
     return pl.read_parquet(
         store_root / 'factors' / 'fund_adj_factor.parquet',
         columns=['ts_code', 'trade_date', 'hfq_factor'])
+
+
+def load_scope_config() -> dict[str, Any]:
+    return json.loads(SCOPE_CONFIG.read_text(encoding='utf-8'))
+
+
+def resolve_universe_codes(store_root: Path) -> list[str]:
+    """默认 universe：全库基金名录 ``fund_basic`` 的全部 ``ts_code``（含已退市）。"""
+    basic = pl.read_parquet(
+        store_root / 'meta' / 'fund_basic.parquet', columns=['ts_code'])
+    return sorted(set(basic['ts_code'].to_list()))
+
+
+def resolve_legacy_codes() -> list[str]:
+    """旧表冻结的 193 只范围（旧分级基金/老 LOF），仅用于逐行对拍。"""
+    legacy = load_scope_config().get('legacy_scope') or {}
+    codes = sorted(set(legacy.get('codes') or []))
+    if not codes:
+        raise RuntimeError(f'{SCOPE_CONFIG} 缺少 legacy_scope.codes，无法复现旧范围')
+    return codes
+
+
+def select_scope(store_root: Path, legacy: bool) -> list[str]:
+    return resolve_legacy_codes() if legacy else resolve_universe_codes(store_root)
 
 
 def load_closes(store_root: Path, codes: list[str]) -> pl.DataFrame:
@@ -245,7 +277,8 @@ def write_diff(new: pl.DataFrame, old: pl.DataFrame, stage: Path) -> Path:
 
 def promote(store_root: Path, candidate: pl.DataFrame, stage: Path,
             excluded: dict[str, Any] | None = None,
-            codes: list[str] | None = None) -> dict[str, Any]:
+            codes: list[str] | None = None,
+            previous: pl.DataFrame | None = None) -> dict[str, Any]:
     """备份旧表副本 → 原子写入新表 → 刷新 manifest（失败即回滚 live）。
 
     DG-11 的「备份」用复制实现：写成功前正式文件保持原样，契约校验/落盘任一步
@@ -300,17 +333,39 @@ def promote(store_root: Path, candidate: pl.DataFrame, stage: Path,
             'criterion': ('本地 fund_adj_factor 的 hfq_factor 相对跳变 '
                           f'|rel| >= {MIN_STEP_REL:g}，噪声底理由见脚本模块文档'),
             'scope_start': CA_SCOPE_START.isoformat(),
-            'scope_codes': '沿用旧表 193 只标的范围（不含 ETF）',
+            'scope': (f'全库基金名录 fund_basic 全部 {len(codes or [])} 只'
+                      '（ETF+LOF+分级，含已退市）'),
+            'universe_source': 'meta/fund_basic.parquet',
+            'scope_codes': (f'全库基金名录 fund_basic 全部 {len(codes or [])} 只'
+                            '（ETF+LOF+分级，含已退市），与 fund_adj_factor 代码集一致'),
             'scope_codes_list': codes or [],
+            'scope_code_count': len(codes or []),
+            'legacy_scope': {
+                'description': ('旧范围：旧分级基金/老 LOF 共 193 只，2026-12-08 之前本表'
+                                '默认范围；仅用于与历史表逐行对拍'),
+                'codes': resolve_legacy_codes(),
+                'reproduce': ('python tools/build_fund_corporate_actions.py '
+                              '--legacy-scope --no-write'),
+                'rows': None if previous is None else previous.height,
+                'codes_present': (None if previous is None
+                                  else int(previous['ts_code'].n_unique())),
+                'date_range': (None if previous is None else
+                               [str(previous['date'].min()), str(previous['date'].max())]),
+            },
             'threshold_excluded': {
                 'rule': (f'|rel| < {MIN_STEP_REL:g} 的跳变不登记：'
                          '|gap| 最大 0.0036%，低于最小报价单位，属因子末位舍入噪声'),
                 **(excluded or {}),
-                'detail_csv': f'_staging/{stage.name}/excluded_164.csv',
             },
             'purpose': ('事件查询/留证表，不是除权完备性清单；下游复权直接读 '
                         'factors/fund_adj_factor.parquet，不依赖本表'),
             'reproduce': 'python tools/build_fund_corporate_actions.py --no-write',
+            'scope_change': {
+                'change_id': 'MC-2026-12-08-FUND-CA-UNIVERSE',
+                'previous_scope': '旧表冻结的 193 只旧分级基金/老 LOF（不含 ETF）',
+                'current_scope': '全库 fund_basic universe（含 ETF/LOF/分级与已退市）',
+                'criterion_unchanged': True,
+            },
             'superseded': {
                 'criterion': 'tushare fund_daily.pre_close 与本地上一交易日 close 不一致',
                 'backup': proof['backup_dir'],
@@ -333,41 +388,30 @@ def promote(store_root: Path, candidate: pl.DataFrame, stage: Path,
     return proof
 
 
-def scope_codes(manifest_path: Path, table: pl.DataFrame) -> list[str]:
-    """标的范围优先取 manifest 的 ``scope_codes_list``。
-
-    替换后正式表只剩有事件的代码，若再从表内推范围会缩水，故范围必须固化在
-    manifest 里，保证 ``--no-write`` 能对同一输入重算出同样的 299 行。
-    """
-    if manifest_path.is_file():
-        try:
-            listed = json.loads(manifest_path.read_text(encoding='utf-8')).get('scope_codes_list')
-        except json.JSONDecodeError:
-            listed = None
-        if listed:
-            return sorted(set(listed))
-    return sorted(set(table['ts_code'].to_list()))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='按本地复权因子跳变重建场内基金除权事件表')
     parser.add_argument('--promote', action='store_true', help='备份旧表后正式替换')
     parser.add_argument('--no-write', action='store_true', help='只算候选与对拍，不落盘')
+    parser.add_argument('--legacy-scope', action='store_true',
+                        help='用 config 冻结的旧 193 只范围重算（仅对拍，不可与 --promote 同用）')
     args = parser.parse_args(argv)
+    if args.legacy_scope and args.promote:
+        parser.error('--legacy-scope 只用于复现旧范围对拍，不能与 --promote 同用')
 
     store_root = resolve_store_root(get_config())
     target = store_root / REL_PATH
-    manifest_path = store_root / 'meta' / MANIFEST_NAME
     if not target.is_file():
         print(f'!! 正式表不存在，无法确定标的范围: {target}')
         return 1
     old = pl.read_parquet(target)
-    codes = scope_codes(manifest_path, old)
+    codes = select_scope(store_root, args.legacy_scope)
     registered = set(zip(old['ts_code'].to_list(), old['date'].to_list(), strict=True))
 
     candidate = build_events(store_root, codes)
     excluded = sub_threshold_stats(store_root, codes, registered)
     stats = compare_with_old(candidate, old)
+    scope_label = '旧193只(legacy)' if args.legacy_scope else '全库universe'
+    print(f'标的范围[{scope_label}]:', len(codes), '只')
     print('新表候选:', candidate.height, '行 /',
           candidate['ts_code'].n_unique(), '只 /',
           candidate['date'].min(), '~', candidate['date'].max())
@@ -388,13 +432,15 @@ def main(argv: list[str] | None = None) -> int:
     print('逐行对拍 ->', diff_path)
     write_text_atomic(
         json.dumps({'stats': stats, 'min_step_rel': MIN_STEP_REL,
-                    'scope_start': CA_SCOPE_START.isoformat()},
+                    'scope_start': CA_SCOPE_START.isoformat(),
+                    'scope_mode': 'legacy' if args.legacy_scope else 'universe',
+                    'scope_code_count': len(codes)},
                    ensure_ascii=False, indent=2) + '\n', stage / 'summary.json')
 
     if not args.promote:
         print('未加 --promote，仅生成候选与对拍，不动正式表')
         return 0
-    proof = promote(store_root, candidate, stage, excluded, codes)
+    proof = promote(store_root, candidate, stage, excluded, codes, old)
     print('正式替换完成:', json.dumps(proof, ensure_ascii=False, indent=1))
     return 0
 
