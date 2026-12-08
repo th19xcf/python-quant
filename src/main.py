@@ -141,8 +141,12 @@ def parse_args():
     """
     parser = argparse.ArgumentParser(description='中国股市量化分析系统')
     parser.add_argument('--update-stock', action='store_true', help='从通达信数据源同步股票信息到数据库')
-    parser.add_argument('--update-index', action='store_true', help='以通达信指数代码为基准更新 index_basic（Baostock/AkShare 补全）')
+    parser.add_argument('--update-index', action='store_true', help='以通达信指数代码为基准维护 index_basic（默认本地优先，不连 MySQL）')
     parser.add_argument('--update-fund', action='store_true', help='将 stock_basic 中基金迁移到 fund_basic 并补全信息')
+    parser.add_argument('--write-mysql', action='store_true',
+                        help='配合 --update-index：同时写 MySQL index_basic 并合并导出（默认只维护本地）')
+    parser.add_argument('--skip-mysql', action='store_true',
+                        help='本次运行不连接 MySQL；缺本地数据来源时报 warning 而非回退')
     parser.add_argument('--backfill-fund-basic', action='store_true',
                         help='用本地通达信基金 .day 补齐 fund_basic/closed_fund_basic（离线，不猜名称与退市状态；配合 --dry-run）')
     parser.add_argument('--sync-stock-daily', action='store_true',
@@ -464,10 +468,36 @@ def _handle_sync_local_store_daily_arg(config, args, asset):
                 logger.warning(f"清理数据库资源失败: {cleanup_e}")
 
 
-def _handle_update_index_arg(config):
-    """处理指数更新参数。"""
-    logger.info("检测到 --update-index 参数，将执行指数信息同步")
+def _env_skip_mysql() -> bool:
+    """环境变量开关：置位后所有入口一律不连 MySQL（供日更整体脱库）。"""
+    return os.environ.get('QUANT_SKIP_MYSQL', '').strip().lower() in {'1', 'true', 'yes'}
 
+
+def _handle_update_index_arg(config, args=None):
+    """处理指数更新参数。
+
+    默认走本地优先：只读本地 TDX 指数码表与本地 ``index_basic`` 快照，补新增
+    代码，全程不建数据库连接；``--write-mysql`` 才恢复「同步 MySQL + 合并导出」
+    的旧链路，``--skip-mysql`` / ``QUANT_SKIP_MYSQL`` 会强制留在本地链路。
+    """
+    skip_mysql = bool(getattr(args, 'skip_mysql', False)) or _env_skip_mysql()
+    write_mysql = bool(getattr(args, 'write_mysql', False)) and not skip_mysql
+    if skip_mysql and getattr(args, 'write_mysql', False):
+        logger.warning("--skip-mysql 优先于 --write-mysql：本次不连 MySQL")
+
+    if not write_mysql:
+        logger.info("--update-index 本地优先模式：只维护本地 index_basic，不连 MySQL")
+        from src.data.services.local_first_basic import sync_index_basic_local
+
+        result = sync_index_basic_local(
+            config, write=not getattr(args, 'dry_run', False))
+        logger.info(
+            f"index_basic 本地同步: changed={result.get('changed')}，"
+            f"新增 {result.get('appended', 0)} 只，缺名跳过 "
+            f"{result.get('skipped_no_name', 0)} 只")
+        return True
+
+    logger.info("检测到 --update-index 参数，将执行指数信息同步")
     db_manager = None
     try:
         db_manager = DatabaseManager(config)
@@ -728,7 +758,7 @@ def main():
             return
 
         if args.update_index:
-            _handle_update_index_arg(config)
+            _handle_update_index_arg(config, args)
             _enforce_freshness(config)
             return
 

@@ -40,7 +40,7 @@ SEMANTICS: dict[str, dict[str, str]] = {
     "meta/index_basic.manifest.json": {
         "authority": "清单 L23：唯一本地正式表（1,335 行）；base_point 全空属已知事实，不得填 0 或推算；若库中将来出现该列值，导出报错要求显式决策列类型，不自动改写。",
         "dataset": "一只指数一行（1,335 行）：代码、名称、交易所、发布日、base_point 等；逐文件 rows / cols / sha256 见 files。",
-        "source": "由 src/data/services/local_first_basic.py 的 export_index_basic 导出：INDEX_MANIFEST 常量 L36、INDEX_PATH / INDEX_MANIFEST 绑定 L89、合并式写入与差异登记同导出段；--update-index 落库后自动调用（清单 L23）。",
+        "source": "日常由 src/data/services/local_first_basic.py 的 sync_index_basic_local 维护：读本地 TDX 指数码表与本地快照，只补新增代码，默认不连 MySQL；--write-mysql 时仍走 export_index_basic 合并式导出（INDEX_PATH / INDEX_MANIFEST 绑定 L89、合并式写入与差异登记同导出段，落库后自动调用，清单 L23）。",
         "semantics": "一行 = 一只指数；合并式导出只补本地空值，base_point 全空是库侧同样为空的已知事实，不得填 0 或按其它指数推算（清单 L23 原文）；库中若出现该列值，导出会报错要求显式决策列类型。"
     },
     "meta/index_members/manifest.json": {

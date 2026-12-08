@@ -10,7 +10,7 @@
                        由落盘守卫判失败且不写数据（--only / --codes 定向运行时不跑）
      1. 证券码表        tools/build_names_json.py → tools/build_name_history.py → tools/build_stock_basic.py
      2. 行业快照        python -m src.data.industry refresh
-     3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=1) + LocalQuoteStore.flush_meta()
+     3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=N) + LocalQuoteStore.flush_meta()
      4. 本地行情构建    python -m src.data.local_store build（增量 + 换手派生 + 异常清单）
                        收尾断言：meta/daily_index 末日 == 交易日历最近已完成交易日，不等即判失败
                        本步带 --skip-factor-verify：因子副本一致性断言依赖第 7 步结果，见下
@@ -107,8 +107,9 @@
       comparison.json / reconcile_daily.parquet）。保鲜体检已把两张表按「每交易日」
       登记（st_daily / limit_board_daily，lag≥1 告警、≥3 严重），增量只重写最新
       月分区，门禁据此判定「最近交易日是否更新」。
-    - 采集固定 ``workers=1``（单连接串行），限流参数沿用 TencentClient 默认
-      ``min_interval=0.05`` / ``max_retries=3``，本入口不暴露也不修改。
+    - 采集并发 ``workers`` 可配（``--fill-workers`` 或 ``QUANT_DAILY_FILL_WORKERS``，
+      默认 4，1=串行）；并发只消除 RTT 串行浪费，限流仍沿用 TencentClient 默认
+      全局 ``min_interval=0.05`` / ``max_retries=3``，本入口不修改限速口径。
     - 补数先按代码清单把缺口落到 ``_staging/<批次>/``（``gaps.parquet`` +
       ``input_set.json``，后者带输入集合哈希），再一次 apply；同一批次名
       不允许换一份输入集合复用，防止「补一批 → 复跑 → 再补」。自动批次名
@@ -183,6 +184,7 @@ from src.data.local_store.store import (  # noqa: E402
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
 from src.utils.dates import as_date  # noqa: E402
 from src.utils.env_settings import (  # noqa: E402
+    daily_fill_workers,
     daily_lock_max_hours,
     manifest_hash_cache_override,
     manifest_parallel_workers,
@@ -1223,14 +1225,15 @@ def _latest_local(coverage: dict[tuple[str, str], dict[str, Any]]) -> date | Non
 
 def _run_fill(config: Any, store: LocalQuoteStore, latest: date, *,
               codes: set[str] | None, data_types: Sequence[str],
-              start: date | None, max_gap_days: int | None) -> dict[str, Any]:
+              start: date | None, max_gap_days: int | None,
+              workers: int = 4) -> dict[str, Any]:
     from src.data.tencent.client import TencentClient  # noqa: PLC0415
     from src.data.tencent.daily_fill import fill_daily_gap  # noqa: PLC0415
 
-    # 单连接串行：workers=1；min_interval 取客户端默认，不在此改写。
+    # 并发只消除 RTT 串行浪费；min_interval 仍取客户端默认（全局限速），不在此改写。
     return fill_daily_gap(
         config, store, TencentClient(), codes=codes, data_types=data_types,
-        since=start, latest_trade_date=latest, workers=1,
+        since=start, latest_trade_date=latest, workers=max(1, int(workers)),
         max_gap_days=max_gap_days)
 
 
@@ -2109,8 +2112,11 @@ def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     due = _basic_due(plan.root, args.basic_refresh_days)
     for key, rels in due.items():
         flag = '--update-fund' if key == 'fund' else '--update-index'
-        code = _run_module([sys.executable, '-m', 'src.main', flag],
-                           f'{key}_basic 名录检查', timeout=900)
+        cmd = [sys.executable, '-m', 'src.main', flag]
+        if key != 'fund':
+            # 日更全程不连 MySQL：index_basic 走本地 TDX 码表 + 本地快照
+            cmd.append('--skip-mysql')
+        code = _run_module(cmd, f'{key}_basic 名录检查', timeout=900)
         record = _basic_check_record(plan.root, rels)
         checked_today = (str(record.get('last_checked_at') or '')[:10]
                          == date.today().isoformat())
@@ -2801,9 +2807,12 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
 def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     if not args.allow_remote:
         return True, '未允许联网，跳过采集'
+    workers = getattr(args, 'fill_workers', None)
+    if workers is None:
+        workers = daily_fill_workers()
     stats = _run_fill(plan.config, plan.store, plan.latest, codes=plan.codes,
                       data_types=plan.data_types, start=args.start,
-                      max_gap_days=args.max_gap_days)
+                      max_gap_days=args.max_gap_days, workers=workers)
     if stats.get('rows_added'):
         plan.store.flush_meta()  # 采集写盘后立即回填 daily_index 与其 manifest
     failed = int(stats.get('failed_symbols') or 0)
@@ -4392,7 +4401,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             plan, 'exclusions_weekly', '可交易剔除清单（周更）',
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
                                / 'build_universe_exclusions.py'),
-              '--as-of', plan.latest.isoformat()]]),
+              '--as-of', plan.latest.isoformat(), '--skip-mysql']]),
         'fund_corporate_actions_monthly': lambda: _step_periodic_run(
             plan, 'fund_corporate_actions_monthly', '场内基金除权事件（月更）',
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
@@ -4466,6 +4475,23 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             for key, name, critical in STEP_PLAN]
 
 
+def _slowest_steps(outcomes: Sequence[_StepOutcome], seconds: float,
+                   limit: int = 5) -> list[dict[str, Any]]:
+    """按耗时降序取前 ``limit`` 步（步骤名 / 秒数 / 占整链百分比）。
+
+    百分比基数为整链实际耗时 ``seconds``；总耗时为 0（测试或异常）时记 0.0。
+    结果同时供收尾打印与 ``run_end`` 结构化字段使用，保证统计脚本可读。
+    """
+    ranked = sorted(outcomes, key=lambda item: item.seconds, reverse=True)[:limit]
+    total = seconds if seconds > 0 else 0.0
+    return [{
+        'step': item.key,
+        'name': item.name,
+        'seconds': round(item.seconds, 2),
+        'pct': round(100.0 * item.seconds / total, 1) if total else 0.0,
+    } for item in ranked]
+
+
 def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                   state: dict[str, Any], seconds: float) -> str:
     failed = [item for item in outcomes if item.status == 'failed']
@@ -4487,8 +4513,14 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
 
 
 def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
-                       state: dict[str, Any], seconds: float) -> int:
+                       state: dict[str, Any], seconds: float,
+                       slowest: Sequence[dict[str, Any]] | None = None) -> int:
     print(_summary_line(plan, outcomes, state, seconds))
+    top = _slowest_steps(outcomes, seconds) if slowest is None else list(slowest)
+    if top:
+        print('[日更] 耗时 Top 5 | ' + ' | '.join(
+            f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%）'
+            for item in top))
     for item in outcomes:
         if item.category == 'source_lag':
             print(f'[告警] {item.name}（源端未发布，本次基于 T-1 行情计算）| {item.detail}')
@@ -4868,11 +4900,13 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
         'health_warns': (state.get('health') or {}).get('warn', 0),
         'degraded': degraded,
     })
-    code = _print_run_summary(plan, outcomes, state, seconds)
+    slowest = _slowest_steps(outcomes, seconds)
+    code = _print_run_summary(plan, outcomes, state, seconds, slowest=slowest)
     if degraded:
         code = 1
     done = {item.key for item in outcomes}
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
+                'slowest': slowest,
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
                 'source_lag': [item.key for item in outcomes
                                if item.category == 'source_lag'],
@@ -4995,6 +5029,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='候选池距上次重建超过该天数才重建（默认 7）')
     parser.add_argument('--manifest-full-hash', action='store_true',
                         help='manifest 步强制全量重算 sha256/行数，忽略 (path,size,mtime) 缓存')
+    parser.add_argument('--fill-workers', dest='fill_workers', type=int, default=None,
+                        help='行情采集并发线程数（缺省读 QUANT_DAILY_FILL_WORKERS，'
+                             '默认 4；1=串行。全局限速间隔不变）')
     parser.add_argument('--detach', action='store_true',
                         help='脱离父终端拉起本轮日更后立即返回（Windows 经中继两跳，'
                              '父终端退出/被硬杀不影响子进程；输出仍追加到 logs/ 控制台日志）')

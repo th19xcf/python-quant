@@ -1843,3 +1843,62 @@ def test_quote_codes_missing_from_basic_detects_new_listing(tmp_path: Path) -> N
     # 行情目录或名录缺失时无法判定，返回 None（不误触发补建）
     assert du._quote_codes_missing_from_basic(tmp_path / 'empty') is None
 
+
+def test_run_fill_passes_workers(monkeypatch) -> None:
+    """采集并发数必须原样传给 fill_daily_gap（0/负数按 1 串行兜底）。"""
+    import src.data.tencent.daily_fill as daily_fill
+
+    captured: dict = {}
+    monkeypatch.setattr(daily_fill, 'fill_daily_gap',
+                        lambda *args, **kwargs: captured.update(kwargs) or {'rows_added': 0})
+    stats = du._run_fill(None, None, date(2026, 12, 8), codes=None,
+                         data_types=['stock'], start=None, max_gap_days=90,
+                         workers=4)
+    assert stats == {'rows_added': 0}
+    assert captured['workers'] == 4
+
+    du._run_fill(None, None, date(2026, 12, 8), codes=None, data_types=['stock'],
+                 start=None, max_gap_days=90, workers=0)
+    assert captured['workers'] == 1
+
+
+def test_step_fill_workers_env_default_and_cli(monkeypatch) -> None:
+    """不带 --fill-workers 时取环境默认；显式给出时以参数为准。"""
+    captured: dict = {}
+    monkeypatch.setattr(du, '_run_fill',
+                        lambda *args, **kwargs: captured.update(kwargs) or {'rows_added': 0})
+    monkeypatch.setattr(du, 'daily_fill_workers', lambda: 6)
+    plan = types.SimpleNamespace(config=None, store=None, latest=date(2026, 12, 8),
+                                 codes=None, data_types=['stock'])
+    base = {'allow_remote': True, 'start': None, 'max_gap_days': 90}
+
+    ok, _ = du._step_fill(plan, types.SimpleNamespace(**base))
+    assert ok is True
+    assert captured['workers'] == 6
+
+    du._step_fill(plan, types.SimpleNamespace(fill_workers=2, **base))
+    assert captured['workers'] == 2
+
+
+def test_slowest_steps_top5_and_pct() -> None:
+    """Top 5 按耗时降序，百分比基数取整链实际耗时；总耗时为 0 时记 0.0。"""
+    outcomes = [du._StepOutcome(f's{i}', f'步骤{i}', True, True, '', secs)
+                for i, secs in enumerate([0.5, 9.0, 2.0, 7.0, 1.0, 3.5, 4.0])]
+    top = du._slowest_steps(outcomes, 30.0)
+    assert [item['step'] for item in top] == ['s1', 's3', 's6', 's5', 's2']
+    assert [item['seconds'] for item in top] == [9.0, 7.0, 4.0, 3.5, 2.0]
+    assert top[0]['pct'] == 30.0
+    assert du._slowest_steps(outcomes, 0.0)[0]['pct'] == 0.0
+
+
+def test_print_run_summary_prints_top5(capsys, tmp_path: Path) -> None:
+    """收尾汇总打印耗时 Top 5，且不改变退出码。"""
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8),
+                                 range_label='x')
+    outcomes = [du._StepOutcome('build', '本地行情构建', True, True, '', 8.0),
+                du._StepOutcome('fill', '行情采集', True, True, '', 2.0)]
+    assert du._print_run_summary(plan, outcomes, {}, 10.0) == 0
+    out = capsys.readouterr().out
+    assert '耗时 Top 5' in out
+    assert '本地行情构建 8.0s（80.0%）' in out
+

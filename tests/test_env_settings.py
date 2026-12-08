@@ -11,6 +11,7 @@ from src.utils.env_settings import (
     ENV_SPECS,
     EnvConfigError,
     EnvSpec,
+    daily_fill_workers,
     daily_lock_max_hours,
     get_env,
     indicator_params_override,
@@ -79,6 +80,15 @@ def test_validate_env_settings_resolves_all_defaults(monkeypatch: pytest.MonkeyP
     resolved = validate_env_settings()
     assert resolved['QUANT_LIMIT_INPUT'] == 'table'
     assert resolved['QUANT_DAILY_LOCK_MAX_HOURS'] == 12.0
+
+
+def test_daily_fill_workers_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('QUANT_DAILY_FILL_WORKERS', raising=False)
+    assert daily_fill_workers() == 4
+    monkeypatch.setenv('QUANT_DAILY_FILL_WORKERS', '6')
+    assert daily_fill_workers() == 6
+    monkeypatch.setenv('QUANT_DAILY_FILL_WORKERS', '0')
+    assert daily_fill_workers() == 1
 
 
 def test_limit_input_switch_changes_behavior(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -485,6 +485,166 @@ def export_index_basic(
         store_root=store_root, write=write)
 
 
+def sync_index_basic_local(
+    config: Any, *,
+    store_root: Path | str | None = None, write: bool = True,
+) -> dict[str, Any]:
+    """以本地 TDX 指数码表 + 本地快照维护 ``index_basic``，全程不连 MySQL。
+
+    只补「新增」：TDX 有、本地无的指数代码，按外部名称源补全后追加到本地正式
+    parquet；本地既有行一律不改写（本地取证值优先，冲突走人工）。本地有、TDX
+    无的代码只登记数量、不删除——删行会丢历史取证，须单独决策。
+
+    ``write=False`` 时只算差异与产物行，不落盘（供 ``--dry-run``）。
+    """
+    import shutil
+
+    from src.data.services.sync_common import _is_index_ts_code, _normalize_text_value
+    from src.data.services.sync_index import (
+        FORCED_INDEX_NAME_MAP,
+        _collect_external_index_name_map,
+        _index_desc_text,
+        _infer_index_meta,
+    )
+    from src.data.tdx_handler import TdxHandler
+
+    root = Path(store_root) if store_root else resolve_store_root(config)
+    local_path = root / INDEX_PATH
+    if not local_path.is_file():
+        raise FileNotFoundError(f'缺少本地正式文件，拒绝无基同步: {local_path}')
+
+    local = pl.read_parquet(local_path)
+    tdx_handler = TdxHandler(config, None)
+    tdx_codes = sorted({
+        code for code in tdx_handler.get_index_list() if _is_index_ts_code(code)})
+    if not tdx_codes:
+        logger.warning('通达信未发现指数代码，index_basic 本地同步跳过')
+        return {
+            'kind': 'index_basic', 'changed': False, 'reason': 'no_tdx_codes',
+            'total_tdx_indexes': 0, 'local_rows': local.height, 'appended': 0,
+            'skipped_no_name': 0, 'local_only_codes': 0,
+        }
+
+    existing = set(local['ts_code'].to_list())
+    tdx_set = set(tdx_codes)
+    missing = [code for code in tdx_codes if code not in existing]
+    local_only = sorted(existing - tdx_set)
+
+    external: dict[str, dict[str, Any]] = {}
+    if missing:
+        external = _collect_external_index_name_map(config)
+        if not external:
+            logger.warning(
+                '外部指数名称源不可用：新增 {} 个代码无法补名，本次不追加（不写占位名）',
+                len(missing))
+
+    now = datetime.now()
+    stamped = now.strftime('%Y%m%d_%H%M%S')
+    max_id = local['id'].max() if local.height else 0
+    next_id = int(max_id or 0) + 1  # type: ignore[arg-type]  # polars max 返回宽联合类型
+    appended: list[dict[str, Any]] = []
+    skipped_no_name: list[str] = []
+    for code in missing:
+        info = external.get(code, {})
+        name = FORCED_INDEX_NAME_MAP.get(code) or _normalize_text_value(info.get('name'))
+        if not name:
+            skipped_no_name.append(code)
+            continue
+        inferred = _infer_index_meta(code, name)
+        appended.append({
+            'id': next_id,
+            'ts_code': code,
+            'name': name,
+            'market': code.split('.')[-1],
+            'publisher': inferred['publisher'],
+            'index_type': inferred['index_type'],
+            'category': inferred['category'],
+            'base_date': info.get('base_date'),
+            'base_point': None,
+            'list_date': info.get('list_date'),
+            'weight_rule': inferred['weight_rule'],
+            'desc': _index_desc_text(name, code),
+            'created_at': now,
+            'updated_at': now,
+        })
+        next_id += 1
+
+    if skipped_no_name:
+        logger.warning(
+            '有 {} 个新增指数代码缺真实名称，已跳过（前 20: {}）',
+            len(skipped_no_name), skipped_no_name[:20])
+    if local_only:
+        logger.warning(
+            '本地 index_basic 有 {} 个代码不在当前 TDX 码表中，保留不删', len(local_only))
+
+    result: dict[str, Any] = {
+        'kind': 'index_basic', 'changed': bool(appended),
+        'total_tdx_indexes': len(tdx_codes), 'local_rows': local.height,
+        'appended': len(appended), 'missing_code_count': len(missing),
+        'skipped_no_name': len(skipped_no_name),
+        'skipped_no_name_codes': skipped_no_name[:20],
+        'local_only_codes': len(local_only),
+    }
+    manifest_path = root / INDEX_MANIFEST
+    manifest = _read_manifest(manifest_path)
+
+    if not appended:
+        if write:
+            write_text_atomic(
+                json.dumps({
+                    **manifest,
+                    'last_checked_at': now.isoformat(timespec='seconds'),
+                    'last_check': {
+                        'checked_at': now.isoformat(timespec='seconds'),
+                        'changed': False, 'mode': 'local_tdx_no_diff',
+                        'rows': local.height, 'total_tdx_indexes': len(tdx_codes),
+                        'local_only_codes': len(local_only),
+                    },
+                }, ensure_ascii=False, indent=2) + '\n',
+                manifest_path)
+        logger.info(f'index_basic 本地同步：无新增（本地 {local.height} 行）')
+        result['rows_after'] = local.height
+        return result
+
+    backup = root / '_backup' / f'index_basic_local_sync_{stamped}'
+    merged = pl.concat([local, pl.DataFrame(appended, schema=local.schema)])
+    if write:
+        backup.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local_path, backup / local_path.name)
+        write_parquet_atomic(merged, local_path)
+        manifest = {
+            **manifest,
+            'path': f'data/local_store/{INDEX_PATH.as_posix()}',
+            'rows': merged.height,
+            'codes': int(merged['ts_code'].n_unique()),
+            'sha256': _sha256(local_path),
+            'built_at': now.isoformat(timespec='seconds'),
+            'produced_by': 'src.data.services.local_first_basic.sync_index_basic_local',
+            'last_checked_at': now.isoformat(timespec='seconds'),
+            'last_check': {
+                'checked_at': now.isoformat(timespec='seconds'),
+                'changed': True, 'mode': 'local_tdx_appended',
+                'rows': merged.height, 'appended': len(appended),
+                'skipped_no_name': len(skipped_no_name),
+                'local_only_codes': len(local_only),
+            },
+            'last_local_sync': {
+                'backup_path': str(backup.relative_to(root.parent.parent))
+                if backup.is_relative_to(root.parent.parent) else str(backup),
+                'appended': len(appended),
+                'total_tdx_indexes': len(tdx_codes),
+            },
+        }
+        from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+        apply_semantics(manifest, INDEX_MANIFEST.as_posix())
+        write_text_atomic(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', manifest_path)
+        result['rows_after'] = merged.height
+        result['backup'] = str(backup)
+    logger.info(f'index_basic 本地同步：新增 {len(appended)} 只指数代码')
+    return result
+
+
 def check_fund_basic_local(
     config: Any = None, *,
     store_root: Path | str | None = None, write: bool = True,

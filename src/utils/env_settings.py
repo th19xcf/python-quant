@@ -102,6 +102,12 @@ ENV_SPECS: dict[str, EnvSpec] = {
                      '默认 8：瓶颈是 9k+ 件小 JSON 串行读写（I/O 限制），8 路可'
                      '近似线性加速又低于 NTFS/杀软句柄争用明显上升的阈值'),
     ),
+    'QUANT_DAILY_FILL_WORKERS': EnvSpec(
+        name='QUANT_DAILY_FILL_WORKERS', kind='int', default=4,
+        description=('日更行情采集的并发线程数；1=串行。默认 4：并发只消除 RTT '
+                     '串行浪费，请求间隔仍由 TencentClient 的全局 RateLimiter '
+                     '（min_interval=0.05s）控制，不放大对端 QPS'),
+    ),
     'QUANT_MEM_TRACE': EnvSpec(
         name='QUANT_MEM_TRACE', kind='bool', default=False,
         description='显式开启 tracemalloc 内存跟踪（默认关闭，开启拖慢热路径）',
@@ -322,6 +328,11 @@ def manifest_hash_cache_override() -> str:
 def manifest_parallel_workers() -> int:
     """日更 manifest 侧车回写 / 逐件对账的并行线程数（≥1；1 表示串行）。"""
     return max(1, int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS')))
+
+
+def daily_fill_workers() -> int:
+    """日更行情采集的并发线程数（≥1；1 表示串行）。"""
+    return max(1, int(get_env('QUANT_DAILY_FILL_WORKERS')))
 
 
 def mem_trace_enabled() -> bool:
