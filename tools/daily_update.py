@@ -372,6 +372,90 @@ AUX_INDUSTRY_PIT_OUTPUTS = (
     'meta/industry_pit/manifest.json',
     'meta/industry_pit/validation.json',
 )
+#: 周/月频独立步骤 → 本步实际会写的件（相对 store 根，``*`` 通配按磁盘展开）。
+#: 周期步不走 ``_build_plan`` 的固定白名单，写出的件不登记就会被 manifest 步判
+#: 「预期外改动」致整链致命失败（2026-12-08 实测）。登记用白名单语义：只在对应
+#: 步骤执行后把**实际存在**的文件加入 ``plan.expected``，缺失不强制、不报缺口。
+#: 通配只用于本步产出的文件名族（如 L0–L5 分层），不会吞掉同目录其他步骤的产物。
+STEP_PERIODIC_OUTPUTS: dict[str, tuple[str, ...]] = {
+    # tools/build_universe_layers.py --apply：六张分层表 + 同目录 manifest / 年度计数
+    'universe_layers': (
+        'meta/universe/layers/l[0-5]_*.parquet',
+        'meta/universe/layers/manifest.json',
+        'meta/universe/layers/counts_by_year.csv',
+    ),
+    # tools/build_new_share.py --apply：正式表 + 数据集 sidecar + meta 目录 manifest
+    'new_share_weekly': (
+        'meta/new_share.parquet',
+        'meta/new_share.manifest.json',
+        'meta/manifest.json',
+    ),
+    # tools/build_universe_exclusions.py：剔除清单 + 价格跳变明细 + 汇总 json + manifest
+    'exclusions_weekly': (
+        'meta/universe/universe_exclusions.parquet',
+        'meta/universe/universe_price_jumps.parquet',
+        'meta/universe/universe_exclusions.json',
+        'meta/universe/manifest.json',
+    ),
+    # tools/build_fund_corporate_actions.py --promote：正式表 + 数据集 sidecar
+    'fund_corporate_actions_monthly': (
+        'meta/fund_corporate_actions_2019plus.parquet',
+        'meta/fund_corporate_actions_2019plus.manifest.json',
+    ),
+    # tools/fetch_etf_fee.py --stage apply：五件（parquet/csv/缺口/summary/manifest）
+    'etf_fee_monthly': (
+        'meta/multi_asset/etf_fee.parquet',
+        'meta/multi_asset/etf_fee.csv',
+        'meta/multi_asset/etf_fee_gaps.csv',
+        'meta/multi_asset/etf_fee_summary.json',
+        'meta/multi_asset/etf_fee.manifest.json',
+    ),
+    # ``stock_shares_weekly`` 日更只跑 ``fill_free_float_shares.py --fetch``：分页缓存
+    # 落仓库根 ``_staging/fill_free_float_shares_<日期>/``，不写 store；落库是手动
+    # ``--apply``（写 meta/factors/stock_shares.parquet + manifest + meta.json），
+    # 不在日更链路内，故本步没有需要登记的 store 写件。
+    # pull_index_weight fetch/build/validate + extended_builders membership --commit：
+    # 权重表 + 目录 manifest + 成分进出区间表 + 覆盖声明
+    'index_weight_monthly': (
+        'meta/index_members/index_weight_monthly.parquet',
+        'meta/index_members/manifest.json',
+        'meta/index_members/membership_intervals.parquet',
+        'meta/index_members/coverage.json',
+    ),
+    # tools/build_trading_calendar.py --apply：未来交易日历 + 覆盖声明（幂等，未变不写）
+    'calendar_monthly': (
+        'meta/trading_calendar/official_future.parquet',
+        'meta/trading_calendar/coverage.json',
+    ),
+    # sync_st_name_history apply = build_supplement + st_history.build_store：
+    # supplement 与规范表已由 ``AUX_ST_OUTPUTS`` 覆盖，这里只补本步独有的原始登记册
+    'st_raw_weekly': (*AUX_ST_OUTPUTS, 'meta/st/raw/em_org_basic.parquet'),
+    # tools/build_credit_yield_curve.py --fetch：正式表 + 数据集 sidecar
+    'credit_curve_weekly': (
+        'meta/macro/cn_credit_yield_curve.parquet',
+        'meta/macro/cn_credit_yield_curve.manifest.json',
+    ),
+    # tools/build_session_ledger.py --apply：台账表 + 目录 manifest
+    'session_ledger_monthly': (
+        'meta/trading_calendar/session_ledger.parquet',
+        'meta/trading_calendar/manifest.json',
+    ),
+    # fetch_cn_bond_data.py + build_cn_bond_tables.py --apply：两张正式表 + 各自 sidecar
+    'cn_bond_weekly': (
+        'meta/macro/cn_bond_index.parquet',
+        'meta/macro/cn_bond_index.manifest.json',
+        'meta/macro/cn_treasury_yield_curve.parquet',
+        'meta/macro/cn_treasury_yield_curve.manifest.json',
+    ),
+    # tools/treasury_yield.py collect/build/publish：正式表 + csv + macro 目录 manifest
+    'treasury_10y_weekly': (
+        'meta/macro/cn_treasury_yield_10y.parquet',
+        'meta/macro/cn_treasury_yield_10y.csv',
+        'meta/macro/manifest.json',
+    ),
+}
+#: 周期步门控标记：``_weekly_mark`` 每次写盘都属本步合法写入。
+WEEKLY_STEPS_REL = 'meta/registry/weekly_steps.json'
 #: 增量清点跳过 ``backtest_runs``：回测运行记录是结果归档（json/csv/log 与索引），
 #: 不是数据表，日更既不产出也不消费它，计入会让「本次新增文件」混入非数据资产。
 SKIP_DIRS = {'_backup', '__pycache__', 'backtest_runs'}
@@ -3802,6 +3886,8 @@ def _weekly_gate(plan: _Plan, key: str) -> tuple[bool, str]:
 
 def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
     path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
+    # 本函数自己写这个门控标记，必须登记，否则每周首次执行都会被判预期外改动。
+    plan.expected.add(WEEKLY_STEPS_REL)
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -3811,16 +3897,36 @@ def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
+def _register_periodic_outputs(plan: _Plan, key: str) -> None:
+    """把周期步实际写出的件登记进 ``plan.expected``（白名单语义，缺失不报）。
+
+    字面路径直接登记（与 ``AUX_*_OUTPUTS`` 先例一致：文件没写也不判差异）；
+    通配只在**步骤执行后**按磁盘展开，只登记真实存在的文件，因此既能容忍文件
+    缺失，也不会把同目录其他步骤的产物一并放行。
+    """
+    for pattern in STEP_PERIODIC_OUTPUTS.get(key, ()):
+        if not any(ch in pattern for ch in '*?['):
+            plan.expected.add(pattern)
+            continue
+        for path in plan.root.glob(pattern):
+            if path.is_file():
+                plan.expected.add(path.relative_to(plan.root).as_posix())
+
+
 def _step_weekly_run(plan: _Plan, key: str, label: str,
                      commands: list[list[str]], timeout: float = 7200) -> tuple[bool, str]:
     """按周门控串行执行若干命令（非致命）。"""
     skip, info = _weekly_gate(plan, key)
     if skip:
         return True, info
-    for cmd in commands:
-        code = _run_module(cmd, label, timeout=timeout)
-        if code != 0:
-            return False, f'rc={code}'
+    try:
+        for cmd in commands:
+            code = _run_module(cmd, label, timeout=timeout)
+            if code != 0:
+                return False, f'rc={code}'
+    finally:
+        # 失败也要登记：子进程可能已写出部分文件，不登记会二次误判预期外改动。
+        _register_periodic_outputs(plan, key)
     _weekly_mark(plan, key, info)
     return True, f'本周已重建（{info}）'
 
@@ -3848,10 +3954,13 @@ def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[st
     skip, period = _period_gate(plan, key, cadence)
     if skip:
         return True, period
-    for cmd in commands:
-        code = _run_module(cmd, label, timeout=timeout)
-        if code != 0:
-            return False, f'rc={code}'
+    try:
+        for cmd in commands:
+            code = _run_module(cmd, label, timeout=timeout)
+            if code != 0:
+                return False, f'rc={code}'
+    finally:
+        _register_periodic_outputs(plan, key)
     _weekly_mark(plan, key, period)
     return True, f'本周期已重建（{period}）'
 
@@ -3865,8 +3974,11 @@ def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
     skip, period = _period_gate(plan, 'credit_curve_weekly', 'weekly')
     if skip:
         return True, period
-    code = _run_module([sys.executable, _tool('build_credit_yield_curve.py'), '--fetch'],
-                       '信用债曲线（周更探测）', timeout=1800)
+    try:
+        code = _run_module([sys.executable, _tool('build_credit_yield_curve.py'), '--fetch'],
+                           '信用债曲线（周更探测）', timeout=1800)
+    finally:
+        _register_periodic_outputs(plan, 'credit_curve_weekly')
     if code == 3:
         _weekly_mark(plan, 'credit_curve_weekly', period)
         return True, '源端返回 EMPTY，本周期跳过'
@@ -3915,13 +4027,16 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
     skip, period = _period_gate(plan, key, cadence)
     if skip:
         return True, period
-    for cmd in commands:
-        code = _run_module(cmd, label, timeout=timeout)
-        if code == 3:
-            _weekly_mark(plan, key, period)
-            return True, '源端返回 EMPTY，本周期跳过'
-        if code != 0:
-            return False, f'rc={code}'
+    try:
+        for cmd in commands:
+            code = _run_module(cmd, label, timeout=timeout)
+            if code == 3:
+                _weekly_mark(plan, key, period)
+                return True, '源端返回 EMPTY，本周期跳过'
+            if code != 0:
+                return False, f'rc={code}'
+    finally:
+        _register_periodic_outputs(plan, key)
     _weekly_mark(plan, key, period)
     return True, f'本周期已重建（{period}）'
 
@@ -4008,6 +4123,7 @@ def _step_universe_layers(plan: _Plan) -> tuple[bool, str]:
         [sys.executable, str(root / 'tools' / 'build_universe_layers.py'),
          '--apply', '--as-of', plan.latest.isoformat()],
         '股票池分层（周更）', timeout=3600)
+    _register_periodic_outputs(plan, 'universe_layers')
     if code != 0:
         return False, f'rc={code}'
     payload = json.loads(manifest.read_text(encoding='utf-8'))

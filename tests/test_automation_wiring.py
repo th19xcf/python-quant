@@ -46,7 +46,7 @@ def test_new_cadence_steps_registered_and_gated():
 
 
 def test_credit_probe_treats_empty_as_ok(tmp_path, monkeypatch):
-    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 11, 27))
+    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 11, 27), expected=set())
     monkeypatch.setattr(du, '_run_module', lambda *a, **k: 3)
     ok, detail = du._step_credit_probe(plan)
     assert ok and 'EMPTY' in detail
@@ -89,7 +89,8 @@ def test_cn_bond_weekly_step_passes_since_to_fetch(tmp_path, monkeypatch):
     recorded: list[list[str]] = []
     monkeypatch.setattr(du, '_run_module',
                         lambda cmd, label, **k: recorded.append(cmd) or 0)
-    plan = SimpleNamespace(root=tmp_path / 'store', latest=date(2026, 12, 7))
+    plan = SimpleNamespace(root=tmp_path / 'store', latest=date(2026, 12, 7),
+                           expected=set())
     ok, _ = du._step_periodic_probe(plan, 'cn_bond_weekly', '中债指数/国债曲线',
                                     du._cn_bond_commands(plan), 'weekly')
     assert ok

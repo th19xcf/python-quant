@@ -9,6 +9,7 @@
 
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -422,6 +423,87 @@ def test_index_weight_monthly_appends_membership_rebuild(tmp_path, monkeypatch):
     assert [c[3] for c in cmds[:3]] == ['fetch', 'build', 'validate']
     assert cmds[3][2:5] == ['src.data.quality.extended_builders', 'membership', '--root']
     assert cmds[3][-1] == '--commit'
+
+
+def _materialize_output(root: Path, pattern: str) -> str:
+    """把一条登记模式落成真实文件，返回相对路径（通配按字面替换成 ``0``）。"""
+    wildcard = any(ch in pattern for ch in '*?[')
+    rel = re.sub(r'\[[^\]]*\]|\*', '0', pattern) if wildcard else pattern
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == '.json':
+        path.write_text('{}', encoding='utf-8')
+    else:
+        path.write_bytes(b'x')
+    return rel
+
+
+def _run_periodic_step(plan, key: str):
+    """按登记键走真实的公共壳（不改变各步的命令与门控语义）。"""
+    if key == 'universe_layers':
+        return du._step_universe_layers(plan)
+    if key == 'credit_curve_weekly':
+        return du._step_credit_probe(plan)
+    if key in ('new_share_weekly', 'exclusions_weekly'):
+        return du._step_weekly_run(plan, key, '测试步', [['noop']])
+    if key in ('cn_bond_weekly', 'treasury_10y_weekly'):
+        return du._step_periodic_probe(plan, key, '测试步', [['noop']], 'weekly')
+    return du._step_periodic_run(plan, key, '测试步', [['noop']], 'monthly')
+
+
+@pytest.mark.parametrize('key', sorted(du.STEP_PERIODIC_OUTPUTS))
+def test_periodic_step_registers_written_outputs(tmp_path, monkeypatch, key):
+    """每个周期步执行后 ``plan.expected`` 必须覆盖它实际写出的文件（2026-12-08）。
+
+    未登记时 manifest 步会把周期步产出判「预期外改动」致致命失败。
+    """
+    written: list[str] = []
+
+    def _fake_run(cmd, label, timeout=None):
+        if not written:
+            written.extend(_materialize_output(tmp_path, pattern)
+                           for pattern in du.STEP_PERIODIC_OUTPUTS[key])
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', _fake_run)
+    monkeypatch.setattr(du, '_weekly_gate', lambda plan, k: (False, '2026-W49'))
+    monkeypatch.setattr(du, '_period_gate', lambda plan, k, cadence: (False, '2026-12'))
+    monkeypatch.setattr(du, '_weekly_skip', lambda path, latest: (False, ''))
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7),
+                                 expected=set(), marker_ts=0.0)
+
+    ok, _detail = _run_periodic_step(plan, key)
+
+    assert ok is True
+    assert set(written) <= plan.expected
+    report = du._verify(tmp_path, du._walk(tmp_path, plan.marker_ts),
+                        plan.expected, {}, {})
+    assert report['unexpected'] == []
+
+
+def test_periodic_glob_does_not_swallow_sibling_outputs(tmp_path):
+    """通配只登记本步文件名族，同目录其他步骤的产物不得被一并放行。"""
+    layers = tmp_path / 'meta' / 'universe' / 'layers'
+    layers.mkdir(parents=True)
+    (layers / 'l0_all_history.parquet').write_bytes(b'x')
+    (layers / 'other_step_note.csv').write_bytes(b'x')
+    plan = types.SimpleNamespace(root=tmp_path, expected=set())
+
+    du._register_periodic_outputs(plan, 'universe_layers')
+
+    assert 'meta/universe/layers/l0_all_history.parquet' in plan.expected
+    assert 'meta/universe/layers/other_step_note.csv' not in plan.expected
+
+
+def test_weekly_mark_registers_gate_registry(tmp_path):
+    """周/月门控标记由周期步写盘，必须登记，否则每周首跑被判预期外改动。"""
+    plan = types.SimpleNamespace(root=tmp_path, expected=set())
+
+    du._weekly_mark(plan, 'new_share_weekly', '2026-W49')
+
+    assert du.WEEKLY_STEPS_REL in plan.expected
+    report = du._verify(tmp_path, du._walk(tmp_path, 0.0), plan.expected, {}, {})
+    assert report['unexpected'] == []
 
 
 def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):
