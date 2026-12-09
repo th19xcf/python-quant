@@ -138,6 +138,12 @@ config.ini
 # 本机备份仓路径配置（各机器各配各的，禁止入库）
 .trae/backup.local.json
 
+# Trae IDE 附件缓存（用户上传附件的只读副本，不入库）
+.trae/attachments/
+
+# 锁残留与临时索引（运行期产物，锚定仓库根，不入库）
+/_locks/
+
 # 日期工作区（盘点/排查的临时脚本与中间产物，交付结论另存 reports/ 或 docs/）
 /20??-??-??/
 
