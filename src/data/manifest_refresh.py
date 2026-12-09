@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 import polars as pl
 from loguru import logger
 
-from src.data.atomic_write import write_text_atomic
+from src.data.atomic_write import recent_write_facts, write_text_atomic
 from src.utils.hashing import sha256_file
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型标注
@@ -68,6 +68,17 @@ def file_facts(path: Path, cache: FactsCache | None = None) -> dict[str, Any]:
     任一项变化即重算（判据见 :mod:`src.data.hash_cache`）。
     """
     stat = path.stat()
+    # 同进程刚经由 atomic_write 写过：size + mtime_ns 完全一致即可直接复用
+    # 写盘时算出的 sha/rows/columns，省掉一次全量重读。跨进程写盘不命中，
+    # 仍走下面的缓存/实测路径，判据不变。
+    written = recent_write_facts(path, stat)
+    if written and written.get('rows') is not None and written.get('columns') is not None:
+        return {
+            'bytes': int(stat.st_size),
+            'sha256': str(written['sha256']),
+            'rows': int(written['rows']),
+            'columns': list(written['columns']),
+        }
     if cache is not None:
         cached = cache.get(path, stat)
         if cached is not None:

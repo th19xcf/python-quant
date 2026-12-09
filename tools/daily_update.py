@@ -1054,11 +1054,19 @@ def _load_codes(args: argparse.Namespace) -> set[str] | None:
     return codes or None
 
 
+def _manifest_facts_cache_path() -> Path:
+    """manifest 事实缓存文件路径（与构建子进程共用同一解析口径）。"""
+    raw = manifest_hash_cache_override()
+    if raw:
+        return Path(raw)
+    return Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
+
+
 def _manifest_facts_cache(force_full: bool = False) -> FactsCache:
     """manifest 事实缓存：日更默认走增量复用，``QUANT_MANIFEST_FULL_HASH=1`` 强制全量重算。"""
-    raw = manifest_hash_cache_override()
-    path = Path(raw) if raw else Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
-    return FactsCache(path, read_cached=not (force_full or full_recompute_requested()))
+    return FactsCache(
+        _manifest_facts_cache_path(),
+        read_cached=not (force_full or full_recompute_requested()))
 
 
 def _walk(root: Path, marker_ts: float) -> dict[str, int]:
@@ -1450,6 +1458,7 @@ def _verify_detach(pid: int, wait: float | None = None) -> str | None:
 
 
 def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
+                env_extra: dict[str, str] | None = None,
                 timeout: float | None = None) -> int:
     """跑一个独立子进程，返回退出码。
 
@@ -1465,6 +1474,8 @@ def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
     existing = env.get('PYTHONPATH')
     env['PYTHONPATH'] = (str(ROOT) if not existing
                          else str(ROOT) + os.pathsep + existing)
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True,
                             encoding='utf-8', errors='replace', env=env)
@@ -2260,7 +2271,9 @@ def _run_build(*, since: date | None, end: date | None,
         cmd += ['--max-date', end.isoformat()]
     if skip_factor_verify:
         cmd.append('--skip-factor-verify')
-    return _run_module(cmd, '本地构建')
+    return _run_module(
+        cmd, '本地构建',
+        env_extra={'QUANT_MANIFEST_HASH_CACHE': str(_manifest_facts_cache_path())})
 
 
 def _build_targets(plan: _Plan) -> set[str]:
@@ -3077,7 +3090,7 @@ def _refresh_stock_basic_after_build(plan: _Plan) -> str:
     lag = freshness_lag_days(plan.root, as_of=plan.latest)
     if not missing and lag is None:
         return '名录新鲜度未知（缺 manifest），不补建'
-    if not missing and lag <= 0:
+    if not missing and lag is not None and lag <= 0:
         return '名录已对齐'
     reason = (f'新增行情代码 {len(missing)} 只（{", ".join(missing[:5])}）'
               if missing else f'名录落后 {lag} 天')
@@ -3147,7 +3160,8 @@ def _step_fund_quotes(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]
         sys.executable, '-m', 'src.data.local_store', 'build',
         '--data-type', 'fund', '--incremental', '--max-date', target.isoformat(),
         '--skip-derive-turnover', '--skip-anomaly-lists', '--skip-factor-verify',
-    ], '基金行情刷新')
+    ], '基金行情刷新',
+        env_extra={'QUANT_MANIFEST_HASH_CACHE': str(_manifest_facts_cache_path())})
     after = _daily_index_end(plan.root, kinds=('fund',))
     ok = code == 0 and after is not None and after >= target
     return ok, (f'末日 {before}→{after or "-"} | 目标 {target} | '

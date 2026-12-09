@@ -1311,3 +1311,99 @@ def test_main_dispatches_build_command(cli_root, monkeypatch):
 def test_module_is_importable_as_main_guard():
     """``python -m src.data.local_store`` 的入口函数存在且可调用。"""
     assert callable(sys.modules[build_module.__name__].main)
+
+
+# ----------------------------------------------------------------------
+# 因子副本对齐「先判后读」
+# ----------------------------------------------------------------------
+def _write_fund_factor_snapshot(root: Path, rows: list[tuple]) -> None:
+    path = root / 'factors' / 'fund_adj_factor.parquet'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        rows, schema=['ts_code', 'trade_date', 'qfq_factor', 'hfq_factor'],
+        orient='row',
+    ).with_columns(pl.col('trade_date').cast(pl.Date)).write_parquet(path)
+
+
+def test_align_written_factor_copies_skips_codes_not_selected(tmp_path, monkeypatch):
+    """``align_by_kind`` 明确为空时一份都不重读，给了才按名单对齐。"""
+    root = _store_root(tmp_path)
+    store, factor_store = LocalQuoteStore(root), LocalFactorStore(root)
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        build_module, 'refresh_quote_factor_columns',
+        lambda *a, **k: calls.append(k) or {'kind': k.get('kind')})
+
+    assert build_module._align_written_factor_copies(
+        store, factor_store, {'fund': ['510300.SH']}, align_by_kind={}) == {}
+    assert calls == []
+
+    build_module._align_written_factor_copies(
+        store, factor_store, {'fund': ['510300.SH']},
+        align_by_kind={'fund': ['510300.SH']})
+    assert [call['codes'] for call in calls] == [['510300.SH']]
+
+
+def test_rebuild_target_pending_only_when_snapshot_factors_changed(tmp_path):
+    """快照未变（全 1.0）不标记对齐；快照出现除权后必须标记，不能漏对齐。"""
+    path = _write_day(tmp_path / 'tdx', 'sh', '510300', _records(3))
+    root = _store_root(tmp_path)
+    store, factor_store = LocalQuoteStore(root), LocalFactorStore(root)
+    _write_fund_factor_snapshot(
+        root, [('510300.SH', day, 1.0, 1.0) for day in _DATES])
+
+    pending: dict[str, list[str]] = {}
+    assert _rebuild_target(
+        store, factor_store, 'fund', '510300.SH', path,
+        since=None, max_date=None, force_intraday=False,
+        align_pending=pending) == 3
+    assert pending == {}
+
+    _write_fund_factor_snapshot(
+        root, [('510300.SH', day, 0.5, 2.0) for day in _DATES])
+    factor_store.invalidate()
+    pending = {}
+    _rebuild_target(
+        store, factor_store, 'fund', '510300.SH', path,
+        since=None, max_date=None, force_intraday=False,
+        align_pending=pending)
+    assert pending == {'fund': ['510300.SH']}
+
+
+def test_build_skips_factor_reread_when_already_aligned(tmp_path, monkeypatch):
+    """因子副本已一致时收尾不再逐份重读（对齐入口不被调用）。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '510300', _records(3))
+    root = _store_root(tmp_path)
+    store, factor_store = LocalQuoteStore(root), LocalFactorStore(root)
+    _write_fund_factor_snapshot(
+        root, [('510300.SH', day, 1.0, 1.0) for day in _DATES])
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        build_module, 'refresh_quote_factor_columns',
+        lambda *a, **k: calls.append(k) or {})
+
+    stats = build(_build_config(tdx), store, factor_store, data_type='fund')
+
+    assert stats['files'] == 1
+    assert stats['factor_alignment'] == {}
+    assert calls == []
+
+
+def test_build_aligns_when_snapshot_factors_changed(tmp_path):
+    """快照发生除权时仍走原路径重写行情副本，不因跳过判定漏对齐。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '510300', _records(3))
+    root = _store_root(tmp_path)
+    store, factor_store = LocalQuoteStore(root), LocalFactorStore(root)
+    _write_fund_factor_snapshot(
+        root, [('510300.SH', day, 0.5, 2.0) for day in _DATES])
+
+    stats = build(_build_config(tdx), store, factor_store, data_type='fund')
+
+    aligned = stats['factor_alignment']['fund']
+    assert aligned['changed_codes'] == 1
+    frame = store.read_file('fund', '510300.SH')
+    assert frame is not None
+    assert frame['qfq_factor'].to_list() == [0.5, 0.5, 0.5]
+    assert frame['hfq_factor'].to_list() == [2.0, 2.0, 2.0]

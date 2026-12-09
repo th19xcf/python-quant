@@ -595,7 +595,7 @@ def test_factor_alignment_runs_when_flush_meta_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(LocalQuoteStore, 'flush_meta', boom)
     monkeypatch.setattr(
         build_module, '_align_written_factor_copies',
-        lambda qs, fs, written: aligned.append(dict(written)) or {})
+        lambda qs, fs, written, **_: aligned.append(dict(written)) or {})
 
     stats = build(cfg, store, factor_store, data_type='stock')
 

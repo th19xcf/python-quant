@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -106,15 +107,99 @@ def _hash_file(path: Path, chunk: int = 4 << 20) -> str:
     return digest.hexdigest()
 
 
-def _manifest_sha(target: Path, store_root: Path) -> str:
-    """从 manifest.json 取 ``target`` 的 sha256，仅当 bytes + mtime 都对得上。
+#: 本进程内最近一次写盘的事实（路径 → bytes/mtime_ns/sha256/rows/columns）。
+#: 只在同一进程内复用：调用方拿 ``(绝对路径, stat)`` 比对 ``size`` 与 ``mtime_ns``
+#: 都一致才采信，跨进程/文件被再次改写一律不命中。构建子进程据此把 sha 交给
+#: 日更 manifest 步复用，避免写完立刻再全量重读一次。
+_WRITE_FACTS: dict[str, dict[str, Any]] = {}
+_WRITE_FACTS_LOCK = threading.Lock()
 
-    manifest 是写完数据后另行生成的旁路文件，可能滞后或只记部分字段，所以
-    不能只信 ``sha256``；``bytes`` 与 ``mtime`` 任一不符即视为不可用，调用方
-    退回流式重算。
+
+def _facts_key(target: Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(target)))
+
+
+def remember_write_facts(
+    target: Path | str, *, sha256: str, size_bytes: int, mtime_ns: int,
+    rows: int | None = None, columns: list[str] | None = None,
+) -> None:
+    """记录本次写盘事实，供同进程后续 ``file_facts`` 复用（不落盘）。"""
+    with _WRITE_FACTS_LOCK:
+        _WRITE_FACTS[_facts_key(Path(target))] = {
+            'sha256': sha256,
+            'bytes': int(size_bytes),
+            'mtime_ns': int(mtime_ns),
+            'rows': None if rows is None else int(rows),
+            'columns': list(columns) if columns is not None else None,
+        }
+
+
+def recent_write_facts(
+    target: Path | str, stat: os.stat_result | None = None,
+) -> dict[str, Any] | None:
+    """返回本进程最近一次写盘事实；``size`` 或 ``mtime_ns`` 不符返回 ``None``。"""
+    path = Path(target)
+    try:
+        current = stat if stat is not None else path.stat()
+    except OSError:
+        return None
+    with _WRITE_FACTS_LOCK:
+        entry = _WRITE_FACTS.get(_facts_key(path))
+    if entry is None:
+        return None
+    if entry['bytes'] != int(current.st_size):
+        return None
+    if entry['mtime_ns'] != int(current.st_mtime_ns):
+        return None
+    return dict(entry)
+
+
+def _sidecar_sha(target: Path, size: int, mtime_ns: int, store_root: Path) -> str:
+    """从同目录 ``<stem>.manifest.json`` 侧车取 sha256，命中才返回。
+
+    quotes 的逐件记账在本侧车里（``quotes/manifest.json`` 的 ``files`` 只是整数
+    汇总，取不到单件 sha）。侧车没有 ``mtime`` 字段，因此用「侧车文件自己的
+    mtime 严格晚于数据文件」证明它是在本次写盘之后生成的：数据文件若在侧车
+    之后被再次改写，其 mtime 会更新，本判定自动失效并回退流式重算。
+    """
+    sidecar = target.with_name(f'{target.stem}.manifest.json')
+    try:
+        side_stat = sidecar.stat()
+    except OSError:
+        return ''
+    if side_stat.st_mtime_ns <= mtime_ns:
+        return ''
+    try:
+        payload = json.loads(sidecar.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return ''
+    if not isinstance(payload, dict) or payload.get('bytes') != size:
+        return ''
+    sha = payload.get('sha256')
+    if not sha:
+        return ''
+    declared = payload.get('path')
+    if not declared or not _entry_matches(
+            str(declared), sidecar.parent, store_root,
+            os.path.normcase(os.path.abspath(target))):
+        return ''
+    return str(sha).lower()
+
+
+def _manifest_sha(target: Path, store_root: Path) -> str:
+    """从侧车或 manifest.json 取 ``target`` 的 sha256，对不上就回退流式重算。
+
+    先看同目录 ``<stem>.manifest.json`` 侧车（quotes 逐件记账的真实落点），
+    再向上逐级找 ``manifest.json``；后者要求 ``bytes`` 与 ``mtime`` 同时匹配，
+    侧车则要求自身 mtime 晚于数据文件且 ``bytes`` 匹配。任一项不满足即视为
+    不可用，调用方回退 ``_hash_file``。
     """
     stat = target.stat()
     size = stat.st_size
+    mtime_ns = stat.st_mtime_ns
+    cached = _sidecar_sha(target, size, mtime_ns, store_root)
+    if cached:
+        return cached
     mtime = datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%dT%H:%M:%S')
     parent = target.parent
     target_abs = os.path.normcase(os.path.abspath(target))
@@ -187,24 +272,33 @@ def _finish_record(
     target: Path,
     *,
     payload: bytes | None = None,
+    sha256: str | None = None,
+    size_bytes: int | None = None,
 ) -> None:
-    """写盘成功后补记台账；任何异常都只落失败清单，不向调用方抛。"""
+    """写盘成功后补记台账；任何异常都只落失败清单，不向调用方抛。
+
+    ``sha256`` / ``size_bytes`` 由调用方在写盘时给出（内存载荷摘要或临时文件
+    摘要），给出时不再重读目标文件；两者都没有才回退 ``_hash_file(target)``。
+    """
     if context is None:
         return
     try:
         from src.data import changelog  # 延迟导入，避免循环依赖
 
-        if payload is not None:
-            sha = hashlib.sha256(payload).hexdigest()
-        else:
-            sha = _hash_file(target)
+        if sha256 is None:
+            if payload is not None:
+                sha256 = hashlib.sha256(payload).hexdigest()
+            else:
+                sha256 = _hash_file(target)
+        if size_bytes is None:
+            size_bytes = target.stat().st_size
         changelog.append_event(
             action='create' if not context['existed'] else 'update',
             path=str(target),
             task=_task_name(),
             reason=f"自动记账（{context['kind']} 原子写盘）",
-            sha256=sha,
-            size_bytes=target.stat().st_size,
+            sha256=sha256,
+            size_bytes=size_bytes,
             prev_sha256=context['prev_sha256'],
             operator=changelog_operator(),
             dedupe_window_seconds=0,
@@ -361,11 +455,25 @@ def write_parquet_atomic(
                 compression_level=compression_level,
                 statistics=statistics, row_group_size=row_group_size)
         _fsync(tmp)
+        # 临时文件即最终字节（os.replace 只换名不改内容）：在替换前取一次摘要，
+        # 写后不再重读目标文件。size/mtime 也取替换前状态，避免与并发改写串味。
+        tmp_stat = tmp.stat()
+        digest = _hash_file(tmp)
         _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _finish_record(record, target)
+    rows: int | None = None
+    columns: list[str] | None = None
+    if not isinstance(frame, pl.LazyFrame):
+        rows = frame.height
+        columns = list(frame.columns)
+    _finish_record(
+        record, target, sha256=digest,
+        size_bytes=tmp_stat.st_size)
+    remember_write_facts(
+        target, sha256=digest, size_bytes=tmp_stat.st_size,
+        mtime_ns=tmp_stat.st_mtime_ns, rows=rows, columns=columns)
 
 
 def write_bytes_atomic(payload: bytes, path: Path | str) -> None:
@@ -380,11 +488,17 @@ def write_bytes_atomic(payload: bytes, path: Path | str) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        tmp_stat = tmp.stat()
         _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _finish_record(record, target, payload=bytes(payload))
+    digest = hashlib.sha256(payload).hexdigest()
+    _finish_record(
+        record, target, sha256=digest, size_bytes=len(payload))
+    remember_write_facts(
+        target, sha256=digest, size_bytes=tmp_stat.st_size,
+        mtime_ns=tmp_stat.st_mtime_ns)
 
 
 def write_text_atomic(
@@ -401,8 +515,15 @@ def write_text_atomic(
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        tmp_stat = tmp.stat()
         _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _finish_record(record, target, payload=text.encode(encoding))
+    payload = text.encode(encoding)
+    digest = hashlib.sha256(payload).hexdigest()
+    _finish_record(
+        record, target, sha256=digest, size_bytes=len(payload))
+    remember_write_facts(
+        target, sha256=digest, size_bytes=tmp_stat.st_size,
+        mtime_ns=tmp_stat.st_mtime_ns)

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime
 
 import polars as pl
 import pytest
 
+import src.data.atomic_write as atomic_write
 from src.data import changelog
 from src.data.atomic_write import (
     suspend_changelog_recording,
@@ -175,3 +177,67 @@ def test_failure_log_absent_means_pass(store_env):
     write_text_atomic('ok', store / 'ok.txt')
     result = check_ledger(ledger, None, store.parent.parent / 'logs' / 'data_changelog_failures.csv')
     assert result.ok, result.failures
+
+
+def _write_sidecar_sha(target, old_sha: str, *, newer: bool) -> None:
+    """造 quotes 的逐件侧车：path/bytes/sha256，并用自身 mtime 表示生成先后。"""
+    stat = target.stat()
+    sidecar = target.with_name(f'{target.stem}.manifest.json')
+    sidecar.write_text(json.dumps({
+        'path': f'quotes/{target.name}',
+        'bytes': stat.st_size,
+        'sha256': old_sha,
+    }), encoding='utf-8')
+    offset = 1_000_000_000 if newer else -1_000_000_000
+    os.utime(sidecar, ns=(stat.st_atime_ns, stat.st_mtime_ns + offset))
+
+
+def test_sidecar_sha_used_without_hashing_old_file(store_env, monkeypatch):
+    """侧车登记值可用时不重读旧文件（quotes 的逐件记账在 <stem>.manifest.json）。"""
+    _, store, ledger = store_env
+    target = store / 'side.txt'
+    write_text_atomic('old', target)
+    old_sha = _sha(b'old')
+    _write_sidecar_sha(target, old_sha, newer=True)
+
+    def _must_not_hash(_path):
+        raise AssertionError('侧车命中时不应再流式重算旧文件')
+
+    monkeypatch.setattr(atomic_write, '_hash_file', _must_not_hash)
+    write_text_atomic('new', target)
+
+    rows = changelog.read_events(ledger)
+    assert rows[-1]['prev_sha256'] == old_sha
+
+
+def test_stale_sidecar_falls_back_to_streaming(store_env):
+    """侧车早于数据文件（数据被再次改写）时不可信，回退实测旧文件。"""
+    _, store, ledger = store_env
+    target = store / 'stale.txt'
+    write_text_atomic('old', target)
+    old_sha = _sha(b'old')
+    _write_sidecar_sha(target, 'f' * 64, newer=False)
+
+    write_text_atomic('new', target)
+
+    rows = changelog.read_events(ledger)
+    assert rows[-1]['prev_sha256'] == old_sha
+
+
+def test_parquet_write_sha_from_tmp_not_target(store_env, monkeypatch):
+    """写后摘要取临时文件，且与重读目标字节的 sha 完全相等。"""
+    _, store, ledger = store_env
+    target = store / 'digest.parquet'
+    seen: list[str] = []
+    real_hash = atomic_write._hash_file
+
+    def _record_hash(path):
+        seen.append(str(path))
+        return real_hash(path)
+
+    monkeypatch.setattr(atomic_write, '_hash_file', _record_hash)
+    write_parquet_atomic(pl.DataFrame({'a': [1, 2, 3]}), target)
+
+    assert seen and all(item.endswith('.tmp') for item in seen)
+    rows = changelog.read_events(ledger)
+    assert rows[-1]['sha256'] == _sha(target.read_bytes())

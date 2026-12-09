@@ -876,14 +876,24 @@ def _warn_factor_store_disabled() -> None:
         '（副本可能过期或恒为 1.0，复权结果不可靠）')
 
 
+def _warn_factor_snapshot_missing(ts_code: str) -> None:
+    logger.warning(
+        f'[local-store] {ts_code} 因子快照缺失，沿用行情内嵌因子副本'
+        '（副本可能过期或恒为 1.0，复权结果不可靠）')
+
+
 def _overlay_factor_snapshot(
     frame: pl.DataFrame, ts_code: str, factor_store: LocalFactorStore | None,
+    *, warn_missing: bool = True,
 ) -> pl.DataFrame:
     """用因子快照覆盖行情内嵌的 ``qfq_factor/hfq_factor`` 副本。
 
     口径与 ``build_frame`` 完全一致：按日期左连接快照 → 前向填充 → 1.0 兜底。
     行情副本只是构建时点的快照；因子重建一旦晚于行情构建，副本就会过期，
     直接把副本当复权因子会把未复权价当复权价返回。
+
+    ``warn_missing=False`` 供构建期「先判后读」的纯判定使用：避免同一标的
+    在判定与真正对齐两处各打一条缺失告警。
     """
     if frame.is_empty() or 'date' not in frame.columns:
         return frame
@@ -896,9 +906,8 @@ def _overlay_factor_snapshot(
     if snapshot is None or snapshot.is_empty():
         # 快照缺票时不能静默沿用行情内嵌副本：副本可能过期甚至恒为 1.0，
         # 复权结果会退化成未复权价，必须让调用方/日志可见。
-        logger.warning(
-            f'[local-store] {ts_code} 因子快照缺失，沿用行情内嵌因子副本'
-            '（副本可能过期或恒为 1.0，复权结果不可靠）')
+        if warn_missing:
+            _warn_factor_snapshot_missing(ts_code)
         return frame
 
     snap = snapshot.rename({
@@ -922,6 +931,38 @@ def overlay_factor_snapshot(
 ) -> pl.DataFrame:
     """公开别名：用本地因子快照覆盖行情/库内内嵌的因子副本。"""
     return _overlay_factor_snapshot(frame, ts_code, factor_store)
+
+
+def quote_factors_need_alignment(
+    frame: pl.DataFrame, ts_code: str, factor_store: LocalFactorStore | None,
+) -> bool:
+    """判断内存中的行情帧内嵌因子副本是否与因子快照不一致。
+
+    与 :func:`refresh_quote_factor_columns` 的逐列比较完全同口径，但直接用
+    构建期已在内存里的帧，不读盘。构建收尾据此「先判后读」：返回 ``False``
+    表示对齐是空操作，可直接跳过整份 parquet 重读；返回 ``True`` 或任何
+    无法判定（缺快照、缺因子列、存储未启用）都走原路径，不改变最终产物。
+
+    快照缺失时仍按原行为打一条告警（与真正对齐时同一条，不会重复）。
+    """
+    if frame.is_empty() or 'date' not in frame.columns:
+        return False
+    if 'qfq_factor' not in frame.columns and 'hfq_factor' not in frame.columns:
+        return False
+    if factor_store is None or not factor_store.enabled:
+        return False
+    snapshot = factor_store.factors(ts_code)
+    if snapshot is None or snapshot.is_empty():
+        _warn_factor_snapshot_missing(ts_code)
+        return False
+    ordered = frame.sort('date')
+    fixed = _overlay_factor_snapshot(
+        ordered, ts_code, factor_store, warn_missing=False)
+    for column in ('qfq_factor', 'hfq_factor'):
+        if column in ordered.columns and column in fixed.columns:
+            if int((fixed[column] != ordered[column]).sum()):
+                return True
+    return False
 
 
 def _recompute_derived_columns(frame: pl.DataFrame) -> pl.DataFrame:

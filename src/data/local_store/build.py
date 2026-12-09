@@ -56,6 +56,7 @@ from src.data.local_store.store import (
     STORE_VERSION,
     LocalFactorStore,
     LocalQuoteStore,
+    quote_factors_need_alignment,
     refresh_quote_factor_columns,
     resolve_store_root,
     verify_quote_factor_consistency,
@@ -379,6 +380,7 @@ def _rebuild_target(
     force_intraday: bool,
     calendar_dates: frozenset[date] | None = None,
     blocked: list[tuple[str, date]] | None = None,
+    align_pending: dict[str, list[str]] | None = None,
 ) -> int | None:
     """重建单标的并返回写入行数；源记录为空时返回 None。
 
@@ -431,16 +433,34 @@ def _rebuild_target(
     # 里 ``_normalize_kline`` 第 7 步的同一行为。
     if kind in ('stock', 'index'):
         fresh = DataSourceBase._fill_kline_nulls(_derive_price_change(fresh))
+    # 先判后读：用刚算好的内存帧判断因子副本是否已与快照一致，一致则收尾
+    # 不必再读回这份 parquet；判定不确定（缺快照等）时按 False 处理、走原路径。
+    if align_pending is not None and quote_factors_need_alignment(
+            fresh, ts_code, factor_store):
+        align_pending.setdefault(kind, []).append(ts_code)
     return quote_store.write_daily(
         kind, ts_code, fresh, full=full,
         source_mtime_ns=path.stat().st_mtime_ns,
         source_start=source_start)
 
 
+def _factor_snapshot_mtimes(factor_store: LocalFactorStore) -> tuple[int | None, int | None]:
+    """因子快照两个文件的 mtime_ns，用于判定构建期间快照是否被替换。"""
+    result: list[int | None] = []
+    for path in (factor_store.factor_path, factor_store.fund_factor_path):
+        try:
+            result.append(path.stat().st_mtime_ns)
+        except OSError:
+            result.append(None)
+    return result[0], result[1]
+
+
 def _align_written_factor_copies(
     quote_store: LocalQuoteStore,
     factor_store: LocalFactorStore,
     written_by_kind: dict[str, list[str]],
+    *,
+    align_by_kind: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """把本次写入标的的行情内嵌因子副本对齐到权威快照。
 
@@ -448,20 +468,71 @@ def _align_written_factor_copies(
     因子列），而权威快照只到前一交易日。若不在同一次构建内对齐，行情副本
     就会与快照漂移，直到有人手工跑 ``sync-quote-factors`` /
     ``factor-governance``。只处理本次写入的标的，避免每次构建全市场重扫。
+
+    ``align_by_kind`` 为构建期「先判后读」的结论：给出时只对齐其中列出的
+    标的（构建时已用内存帧确认与快照一致的不再重读）；``None`` 表示无法
+    确认（如构建期间快照被替换），退回对全部写入标的逐份重读的原路径。
     """
     aligned: dict[str, Any] = {}
     for kind, written_codes in written_by_kind.items():
+        codes = written_codes if align_by_kind is None else align_by_kind.get(kind, [])
+        if not codes:
+            continue
         try:
             aligned[kind] = refresh_quote_factor_columns(
-                quote_store, factor_store, codes=written_codes, kind=kind)
+                quote_store, factor_store, codes=codes, kind=kind)
         except (OSError, ValueError, RuntimeError, PolarsError) as exc:
             logger.warning(
                 f'[local-store] {kind} 因子副本对齐失败'
-                f'（{len(written_codes)} 只）：{exc}'
+                f'（{len(codes)} 只）：{exc}'
             )
     if aligned:
         logger.info(f'[local-store] 构建收尾因子副本对齐：{aligned}')
     return aligned
+
+
+def _persist_build_facts(
+    quote_store: LocalQuoteStore, written_by_kind: dict[str, list[str]],
+) -> None:
+    """把本次写入的行情 sha/rows/columns 追加进日更 manifest 事实缓存。
+
+    构建是独立子进程，日更的 ``facts_hash`` 步在父进程里。两者通过已有的
+    ``FactsCache`` 文件交接（环境变量 ``QUANT_MANIFEST_HASH_CACHE`` 由日更
+    注入，未注入即不写）。缓存键是 ``(size, mtime_ns)``，文件被再次改写就
+    自动失效，不会拿旧 sha 顶替——与 ``file_facts`` 的判据完全一致。
+    """
+    import os  # noqa: PLC0415
+
+    from src.data.hash_cache import ENV_CACHE_PATH  # noqa: PLC0415
+
+    raw = os.environ.get(ENV_CACHE_PATH, '').strip()
+    if not raw:
+        return
+    from src.data.atomic_write import recent_write_facts  # noqa: PLC0415
+    from src.data.hash_cache import FactsCache  # noqa: PLC0415
+
+    cache = FactsCache(raw)
+    updated = 0
+    for kind, codes in written_by_kind.items():
+        for code in codes:
+            path = quote_store.quote_path(kind, code)
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            facts = recent_write_facts(path, stat)
+            if not facts or facts.get('rows') is None or facts.get('columns') is None:
+                continue
+            cache.put(path, stat, {
+                'bytes': int(stat.st_size),
+                'sha256': str(facts['sha256']),
+                'rows': int(facts['rows']),
+                'columns': list(facts['columns']),
+            })
+            updated += 1
+    if updated:
+        cache.save()
+        logger.info(f'[local-store] 构建写入事实已并入 manifest 缓存：{updated} 件')
 
 
 def build(
@@ -506,6 +577,9 @@ def build(
     nontrading_blocked: list[tuple[str, date]] = []
     #: 本次实际写入的标的，用于收尾做因子副本对齐（不重扫全市场）
     written_by_kind: dict[str, list[str]] = {}
+    #: 构建期用内存帧判定「确需对齐」的标的；其余收尾不再重读
+    align_pending: dict[str, list[str]] = {}
+    factor_mtime_before = _factor_snapshot_mtimes(factor_store)
     skipped = 0
     skipped_uptodate = 0
     total = len(targets)
@@ -550,7 +624,8 @@ def build(
             written = _rebuild_target(
                 quote_store, factor_store, kind, ts_code, path,
                 since=since, max_date=max_date, force_intraday=force_intraday,
-                calendar_dates=calendar_dates, blocked=nontrading_blocked)
+                calendar_dates=calendar_dates, blocked=nontrading_blocked,
+                align_pending=align_pending)
             if written is None:
                 skipped += 1
                 continue
@@ -579,13 +654,20 @@ def build(
         logger.warning(
             f'[local-store] 本次构建挡下非交易日行 {nontrading["rows"]:,} 行 / '
             f'{nontrading["codes"]} 只 / {len(nontrading["dates"])} 个日期')
+    # 构建期间因子快照被替换时，内存帧的判定已过期，退回逐份重读的原路径。
+    if _factor_snapshot_mtimes(factor_store) != factor_mtime_before:
+        logger.warning(
+            '[local-store] 构建期间因子快照被替换，因子副本对齐退回全量读取')
+        align_by_kind: dict[str, list[str]] | None = None
+    else:
+        align_by_kind = align_pending
     return _finalize_build(
         config, quote_store, factor_store, written_by_kind,
         written_files=written_files, written_rows=written_rows,
         skipped=skipped, skipped_uptodate=skipped_uptodate,
         data_type=data_type, codes=codes, since=since,
         incremental=incremental, target_date=target_date, started=started,
-        nontrading=nontrading)
+        nontrading=nontrading, align_by_kind=align_by_kind)
 
 
 def _finalize_build(
@@ -605,6 +687,7 @@ def _finalize_build(
     target_date: date | None,
     started: float,
     nontrading: dict[str, Any] | None = None,
+    align_by_kind: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """写盘后的收尾：元数据、因子副本对齐、状态与复验。
 
@@ -635,7 +718,9 @@ def _finalize_build(
     # 与快照漂移，直到有人手工跑 sync-quote-factors / factor-governance。
     # 这里只处理本次写入的标的，避免每次构建全市场重扫。
     factor_alignment = _align_written_factor_copies(
-        quote_store, factor_store, written_by_kind)
+        quote_store, factor_store, written_by_kind, align_by_kind=align_by_kind)
+    # 对齐可能重写部分文件：事实缓存必须在它之后按最终字节登记。
+    _persist_build_facts(quote_store, written_by_kind)
 
     elapsed = time.perf_counter() - started
     stats = quote_store.stats()
@@ -1002,10 +1087,13 @@ def refresh_factors(
     db = DatabaseManager(config)
     if not db.connect():
         raise RuntimeError('数据库连接失败，无法刷新因子/分红快照')
+    engine = db.engine
+    if engine is None:  # pragma: no cover - connect() 成功后不应为空
+        raise RuntimeError('数据库引擎未初始化，无法刷新因子/分红快照')
 
     started = time.perf_counter()
     try:
-        with db.engine.connect() as conn:
+        with engine.connect() as conn:
             factors = pl.read_database(
                 'SELECT ts_code, trade_date, qfq_factor, hfq_factor '
                 'FROM stock_adj_factor ORDER BY ts_code, trade_date', conn)
