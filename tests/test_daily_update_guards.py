@@ -1452,24 +1452,14 @@ def test_sidecar_refresh_summary_only_on_formal_store(tmp_path, monkeypatch):
     assert len(changelog.read_events(ledger)) == 1, '0 件不落汇总行'
 
 
-def test_valuation_timeout_scales_with_remaining_codes(tmp_path, monkeypatch):
-    """估值步硬超时必须按剩余标的数缩放，固定 1,500s 会截断全量刷新。"""
+def test_valuation_timeout_scales_with_pending_days(tmp_path, monkeypatch):
+    """估值步硬超时按待补交易日数缩放；批量路径一天一页，日增量应回落到基础段。"""
     root = tmp_path / 'store'
     (root / 'meta' / 'financials').mkdir(parents=True)
-    codes = ['600000.SH', '000001.SZ', '600519.SH', '000002.SZ', '300750.SZ']
-    pl.DataFrame({
-        'ts_code': codes, 'name': ['x'] * 5,
-        'list_date': [date(2000, 1, 1)] * 5, 'delist_date': [None] * 5,
-        'status': ['L'] * 5, 'market': ['主板'] * 5,
-    }).write_parquet(root / 'meta' / 'stock_basic.parquet')
-    pl.DataFrame({'ts_code': codes, 'trade_date': [date(2026, 11, 26)] * 5},
+    pl.DataFrame({'ts_code': ['600000.SH', '000001.SZ'],
+                  'trade_date': [date(2026, 11, 26)] * 2},
                  schema={'ts_code': pl.String, 'trade_date': pl.Date}).write_parquet(
         root / 'meta' / 'financials' / 'valuation_daily.parquet')
-    # 断点：5 只里已补完 3 只，剩余 2 只待采
-    parts = root / '_staging' / 'financials_parts_20261127'
-    parts.mkdir(parents=True)
-    (parts / 'progress.json').write_text(json.dumps({
-        'valuation_ranges': {'2026-11-27_2026-11-27': codes[:3]}}), encoding='utf-8')
     captured: dict[str, object] = {}
 
     def _fake_run(cmd, label, timeout=None, **_kwargs):
@@ -1482,15 +1472,17 @@ def test_valuation_timeout_scales_with_remaining_codes(tmp_path, monkeypatch):
 
     _ok, detail = du._run_valuation(plan, args)
 
-    expected = du.VALUATION_TIMEOUT_BASE + int(2 * du.VALUATION_SECONDS_PER_CODE)
+    expected = du.VALUATION_TIMEOUT_BASE + int(1 * du.VALUATION_SECONDS_PER_DAY)
     assert captured['timeout'] == expected
-    assert '待采 2 只' in detail
+    assert '待补 1 个交易日' in detail
 
 
 def test_valuation_timeout_budget_bounds():
-    """预算的上下界：进度不可知取上限，零待采取基础段，超大余量被上限截断。"""
+    """预算的上下界：待补天数不可知取上限，零待采取基础段，超量被上限截断。"""
     assert du._valuation_timeout_budget(None) == du.VALUATION_TIMEOUT_MAX
     assert du._valuation_timeout_budget(0) == du.VALUATION_TIMEOUT_BASE
+    assert du._valuation_timeout_budget(10) == (
+        du.VALUATION_TIMEOUT_BASE + int(10 * du.VALUATION_SECONDS_PER_DAY))
     assert du._valuation_timeout_budget(100_000) == du.VALUATION_TIMEOUT_MAX
 
 

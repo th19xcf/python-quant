@@ -1,0 +1,45 @@
+{
+  "success": true,
+  "result": {
+    "pages": 1,
+    "count": 3,
+    "data": [
+      {
+        "SECUCODE": "000726.SZ",
+        "SECURITY_CODE": "000726",
+        "TRADE_DATE": "2026-12-09 00:00:00",
+        "CLOSE_PRICE": 8.56,
+        "PE_TTM": 12.34,
+        "PE_LAR": 11.8,
+        "PB_MRQ": 1.23,
+        "PS_TTM": 0.98,
+        "TOTAL_MARKET_CAP": 6500000000.0,
+        "NOTLIMITED_MARKETCAP_A": 4200000000.0
+      },
+      {
+        "SECUCODE": "600519.SH",
+        "SECURITY_CODE": "600519",
+        "TRADE_DATE": "2026-12-09 00:00:00",
+        "CLOSE_PRICE": 1500.0,
+        "PE_TTM": 22.5,
+        "PE_LAR": 21.0,
+        "PB_MRQ": 8.1,
+        "PS_TTM": 10.2,
+        "TOTAL_MARKET_CAP": 1880000000000.0,
+        "NOTLIMITED_MARKETCAP_A": 1880000000000.0
+      },
+      {
+        "SECUCODE": "920857.BJ",
+        "SECURITY_CODE": "920857",
+        "TRADE_DATE": "2026-12-09 00:00:00",
+        "CLOSE_PRICE": 15.2,
+        "PE_TTM": null,
+        "PE_LAR": null,
+        "PB_MRQ": 2.5,
+        "PS_TTM": 1.1,
+        "TOTAL_MARKET_CAP": 2000000000.0,
+        "NOTLIMITED_MARKETCAP_A": 1200000000.0
+      }
+    ]
+  }
+}

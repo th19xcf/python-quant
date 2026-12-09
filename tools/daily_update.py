@@ -1629,58 +1629,41 @@ def _valuation_last_date(root: Path) -> date | None:
     return value if isinstance(value, date) else None
 
 
-#: 估值步超时预算：按「剩余待采标的数」缩放，避免全量刷新被固定阈值截断
-#: （2026-11-27 首轮跑到 4,800/5,600 即被 1,500s 截断，被迫换批次续跑）。
-#: 实测 ≈0.31 s/只（workers=3），取 0.5 s/只留 60% 余量；基础段覆盖启动、
-#: 名录校验与分片合并；上限防源端卡死时无限拖住后续步骤。
-#: 实测（2026-11-27）：pending=334 时 1500s 仍未跑完，单只约 4s（含重试与限流），
-#: 原 0.5s/只 把预算估成 467s，导致连续两轮 rc=124。系数按实测上调，上限同步放宽。
-VALUATION_SECONDS_PER_CODE = 4.0
-VALUATION_TIMEOUT_BASE = 300
-VALUATION_TIMEOUT_MAX = 7200
+#: 估值步超时预算：改为按「待补交易日数」缩放（批量路径一日一页、秒级完成）。
+#: 基础段覆盖进程启动、名录校验、日历加载与整张估值表合并；每交易日含翻页与
+#: 页级重试。旧口径按逐票 ``pending × 4s``、封顶 7200s，批量上线后标的数不再是
+#: 耗时主因（单日全市场一页即取回），继续按标的数计会让卡顿迟迟不暴露。
+VALUATION_SECONDS_PER_DAY = 8.0
+VALUATION_TIMEOUT_BASE = 240
+VALUATION_TIMEOUT_MAX = 1800
 
 
-def _valuation_pending_estimate(root: Path, target: date) -> int | None:
-    """估算本轮估值还需实抓的标的数（只读名录与断点小文件，不扫 620MB 估值表）。
+def _valuation_pending_days(root: Path, target: date) -> int | None:
+    """估算本轮还需补采的交易日数（只读估值表末日 + 交易日历，不扫 620MB 估值表）。
 
-    与 ``collect_financials.py`` 的跳过判据同源：区间键为 ``<起点>_<终点>``，
-    起点取本地估值末日 + 1（末日已追平时退化为 ``<终点>_<终点>``），已完成数取
-    ``progress.json`` 的 ``valuation_ranges`` 桶。名录或进度不可读时返回 ``None``，
-    由调用方按上限预算兜底；估算偏大只会放宽超时，不会提前截断。
+    起点取本地估值末日 + 1（已追平时退化为 ``target`` 当日），终点取 ``target``；
+    只数区间内的交易日。估值表缺失或日历不可用时返回 ``None``，由调用方按上限预算
+    兜底；估算偏大只会放宽超时，不会提前截断。
     """
-    try:
-        from src.data.financials.store import parts_root  # noqa: PLC0415
-        from src.data.universe_source import load_local_universe  # noqa: PLC0415
-
-        _, listed = load_local_universe(root)
-    except (ImportError, OSError, ValueError, SystemExit):
-        return None
-    total = len(listed)
-    if not total:
-        return None
     last = _valuation_last_date(root)
     if last is None:
-        return total
+        return None
     since = last + timedelta(days=1)
     if since > target:
         since = target
-    range_key = f'{since.isoformat()}_{target.isoformat()}'
-    done = 0
     try:
-        payload = json.loads((parts_root(root) / 'progress.json')
-                             .read_text(encoding='utf-8'))
-        bucket = (payload.get('valuation_ranges') or {}).get(range_key) or []
-        done = len(bucket)
-    except (OSError, ValueError, AttributeError, TypeError):
-        done = 0
-    return max(0, total - done)
+        from src.data.trading_calendar import trading_dates  # noqa: PLC0415
+
+        return len(trading_dates(since, target, root))
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
 
 
-def _valuation_timeout_budget(pending: int | None) -> int:
-    """把剩余标的数换算成硬超时秒数；``pending`` 不可知时取上限。"""
-    if pending is None:
+def _valuation_timeout_budget(pending_days: int | None) -> int:
+    """把待补交易日数换算成硬超时秒数；不可知时取上限。"""
+    if pending_days is None:
         return VALUATION_TIMEOUT_MAX
-    budget = VALUATION_TIMEOUT_BASE + int(pending * VALUATION_SECONDS_PER_CODE)
+    budget = VALUATION_TIMEOUT_BASE + int(pending_days * VALUATION_SECONDS_PER_DAY)
     return min(max(budget, VALUATION_TIMEOUT_BASE), VALUATION_TIMEOUT_MAX)
 
 
@@ -1694,7 +1677,8 @@ def _run_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     若终点仍取「最近交易日」（= 今日）会触发名录新鲜度守卫误判；显式指定终点后
     守卫的 as_of 与名录末日一致，不再误拒。
 
-    超时按剩余标的数缩放：全量约 5,600 只、实测 ≈0.31 s/只，固定 1,500s 必然截断。
+    超时按待补交易日数缩放：批量路径一日一页，日增量通常只有 1 个交易日，
+    预算回落到基础段；区间回补按交易日数线性放宽，上限防源端卡死。
     """
     if args.skip_valuation:
         return True, '已跳过（--skip-valuation）'
@@ -1703,15 +1687,16 @@ def _run_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     last = _valuation_last_date(plan.root)
     if last is None:
         return False, '估值表缺失，无法推算起点'
-    pending = _valuation_pending_estimate(plan.root, plan.latest)
-    budget = _valuation_timeout_budget(pending)
+    pending_days = _valuation_pending_days(plan.root, plan.latest)
+    budget = _valuation_timeout_budget(pending_days)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'collect_financials.py'),
          '--only', 'valuation', '--since', 'auto',
          '--until', plan.latest.isoformat()], '全市场估值增量', timeout=budget)
     after = _valuation_last_date(plan.root)
     ok = code == 0 and after is not None and after >= plan.latest
-    return ok, (f'末日 {last}→{after or "-"} | 待采 {pending if pending is not None else "?"} 只'
+    return ok, (f'末日 {last}→{after or "-"}'
+                f' | 待补 {pending_days if pending_days is not None else "?"} 个交易日'
                 f' | 超时 {budget}s | rc={code}')
 
 

@@ -51,10 +51,10 @@ def test_pool_warns_beyond_one_week(tmp_path):
 
 
 def test_valuation_budget_matches_measured_throughput():
-    # pending=334 实测 1500s 未完成 → 系数按 4s/只 估算；上限放宽到 7200
-    assert _valuation_timeout_budget(334) == 300 + int(334 * 4.0)
-    assert _valuation_timeout_budget(0) == 300
-    assert _valuation_timeout_budget(None) == VALUATION_TIMEOUT_MAX == 7200
+    # 批量路径按待补交易日数计：单日约 8s（含翻页与重试），基础段覆盖合并
+    assert _valuation_timeout_budget(10) == 240 + int(10 * 8.0)
+    assert _valuation_timeout_budget(0) == 240
+    assert _valuation_timeout_budget(None) == VALUATION_TIMEOUT_MAX == 1800
 
 
 def test_quotes_manifest_registered_as_side_output():

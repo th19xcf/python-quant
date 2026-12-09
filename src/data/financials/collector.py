@@ -10,7 +10,9 @@
   年报次年 4/30），保证不会提前可见；
 - 北交所无批量利润表/现金流量表，按单票 ``stock_profit_sheet_by_report_em`` /
   ``stock_cash_flow_sheet_by_report_em`` 拉取；资产负债表有 ``stock_zcfz_bj_em``；
-- 估值走 ``stock_value_em`` 单票日频（约 2018 年起），线程池 + 全局限速；
+- 估值默认走东方财富 datacenter ``RPT_VALUEANALYSIS_DET`` **按交易日批量**（单页
+  可取全市场，日增量与区间回补都走它）；``stock_value_em`` 单票日频保留为兜底
+  （单票补数、批量缺票时用），原线程池 + 全局限速不变；
 - 公告日映射落单表 ``meta/financials/ann_date_map.parquet``（键 ``(period, symbol)``），
   逐报告期增量 upsert。该表**只是 2010+ 的公告日采集缓存**，不是三表公告日的
   唯一来源：1990–2009 段的公告日只存在于三表自身的 ``ann_date`` 列，本表对
@@ -40,9 +42,29 @@ from loguru import logger
 import src.data.financials.store as store
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.rate_limit import RateLimiter
+from src.data.trading_calendar import trading_dates
 
 EM_DATACENTER_URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
 REPORT_NAME_YJBB = 'RPT_LICO_FN_CPD'
+#: 估值批量报表（与 akshare ``stock_value_em`` 同源），按交易日一页取全市场
+REPORT_NAME_VALUEANALYSIS = 'RPT_VALUEANALYSIS_DET'
+VALUE_BATCH_PAGE_SIZE = 10000
+VALUE_BATCH_SOURCE = 'eastmoney:RPT_VALUEANALYSIS_DET'
+#: 只请求落表需要的列，裁剪响应体积（全列 3.2MB → 9 列约 1.3MB）
+VALUE_BATCH_COLUMNS: tuple[str, ...] = (
+    'SECUCODE', 'TRADE_DATE', 'CLOSE_PRICE', 'PE_TTM', 'PE_LAR',
+    'PB_MRQ', 'PS_TTM', 'TOTAL_MARKET_CAP', 'NOTLIMITED_MARKETCAP_A',
+)
+#: 批量报表英文字段 → 事实表列（``SECUCODE`` / ``TRADE_DATE`` 单独处理）
+_VALUE_BATCH_MAPPING: dict[str, str] = {
+    'CLOSE_PRICE': 'close',
+    'PE_TTM': 'pe',
+    'PE_LAR': 'pe_static',
+    'PB_MRQ': 'pb',
+    'PS_TTM': 'ps',
+    'TOTAL_MARKET_CAP': 'total_mv',
+    'NOTLIMITED_MARKETCAP_A': 'circ_mv',
+}
 
 # 批量接口中文列 → 事实表列
 _BULK_MAPPINGS: dict[str, dict[str, str]] = {
@@ -136,6 +158,34 @@ def fetch_valuation_frame(ts_code: str) -> Any:
     return _akshare().stock_value_em(symbol=ts_code.split('.')[0])
 
 
+def fetch_valuation_page(day: date, page: int = 1,
+                         page_size: int = VALUE_BATCH_PAGE_SIZE) -> dict[str, Any]:
+    """按交易日取一页估值（东方财富 ``RPT_VALUEANALYSIS_DET``）。
+
+    非交易日或越界页返回 ``success=false`` + 「返回数据为空」，这里统一折算成
+    空页（``success=True`` + 空 ``data``），交由调用方按空日处理，不触发重试。
+    """
+    params = {
+        'reportName': REPORT_NAME_VALUEANALYSIS,
+        'columns': ','.join(VALUE_BATCH_COLUMNS),
+        'filter': f"(TRADE_DATE='{day.isoformat()}')",
+        'pageSize': str(page_size),
+        'pageNumber': str(page),
+        'sortColumns': 'TRADE_DATE',
+        'source': 'WEB',
+        'client': 'WEB',
+    }
+    resp = requests.get(EM_DATACENTER_URL, params=params, timeout=30)
+    resp.raise_for_status()
+    payload = resp.json()
+    if payload.get('success'):
+        return payload
+    message = str(payload.get('message') or '')
+    if '为空' in message:
+        return {'success': True, 'result': {'pages': 0, 'data': []}}
+    raise RuntimeError(f'东方财富估值接口返回失败: {message or payload}')
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """重试策略（默认值与 ``config.data`` 的出厂设置一致）。"""
@@ -197,20 +247,21 @@ class FinancialsCollector:
         if not path.exists():
             return {'statements': {}, 'ann_dates': [], 'bj_balance': [],
                     'bj_statements': {}, 'valuation': [], 'valuation_ranges': {},
-                    'updated_at': None}
+                    'valuation_batch_days': {}, 'updated_at': None}
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
             logger.warning(f'[financials] progress.json 读取失败，按空进度重启: {exc}')
             return {'statements': {}, 'ann_dates': [], 'bj_balance': [],
                     'bj_statements': {}, 'valuation': [], 'valuation_ranges': {},
-                    'updated_at': None}
+                    'valuation_batch_days': {}, 'updated_at': None}
         data.setdefault('statements', {})
         data.setdefault('ann_dates', [])
         data.setdefault('bj_balance', [])
         data.setdefault('bj_statements', {})
         data.setdefault('valuation', [])
         data.setdefault('valuation_ranges', {})
+        data.setdefault('valuation_batch_days', {})
         return data
 
     def _save_progress(self) -> None:
@@ -703,6 +754,100 @@ class FinancialsCollector:
                     + (f'（末根 == {until}）' if until is not None else ''))
         return result
 
+    def _fetch_valuation_day(self, day: date) -> list[dict[str, Any]]:
+        """翻页取某一交易日的全市场估值；单页失败抛错，由调用方按日兜底。"""
+        rows: list[dict[str, Any]] = []
+        page, pages = 1, 1
+        while page <= pages:
+            self._valuation_limiter.wait()
+            payload, error, _ = self._safe_call(
+                'valuation_batch', fetch_valuation_page, day, page,
+                ts_code=day.isoformat(), period='DAY')
+            if payload is None:
+                raise RuntimeError(error or '估值分页拉取失败')
+            result = payload.get('result') or {}
+            pages = int(result.get('pages') or 0)
+            rows.extend(result.get('data') or [])
+            page += 1
+        return rows
+
+    def collect_valuation_by_date(self, *, since: date, until: date,
+                                  codes: Sequence[str] | None = None,
+                                  force: bool = False) -> CollectResult:
+        """按交易日批量采集估值（默认路径），日增量与区间回补共用。
+
+        - 只遍历 ``[since, until]`` 内的**交易日**（本地日历），非交易日不发请求；
+        - 每个交易日翻页拉全市场，一页 10,000 行通常一页拿完；
+        - 单页失败只记该日失败（``failed.csv`` + 计数），不影响其它交易日；
+        - 空日（源端未发布或接口返回「数据为空」）不落分片、不标完成，下次重试；
+        - 断点记在 ``progress.json`` 的 ``valuation_batch_days``（按区间分桶），
+          中断重跑只补未完成交易日；分片名 ``valdate_<起>_<止>_d<日>.parquet``，
+          与逐票模式的 ``incr_*`` / ``batch_*`` 前缀隔离，互不误判断点。
+        - ``codes`` 给定时只保留这些标的（与逐票路径只采在市清单保持一致）。
+        """
+        if since > until:
+            raise ValueError(f'since({since}) 不能晚于 until({until})')
+        started = time.perf_counter()
+        result = CollectResult(section='valuation')
+        batch_dir = store.parts_dir('valuation', self.store_root)
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        range_key = f'{since.isoformat()}_{until.isoformat()}'
+        prefix = f'valdate_{since:%Y%m%d}_{until:%Y%m%d}_'
+        progress = self._progress.setdefault('valuation_batch_days', {})
+        if force:
+            progress[range_key] = []
+        bucket = progress.setdefault(range_key, [])
+        done = set() if force else set(bucket)
+        for path in batch_dir.glob(f'{prefix}d*.parquet'):
+            stamp = path.stem.rsplit('_d', 1)[-1]
+            try:
+                done.add(date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:8])).isoformat())
+            except ValueError:
+                logger.warning(f'[financials] 估值批量分片名无法解析日期: {path.name}')
+        wanted = set(codes) if codes is not None else None
+        days = [d for d in trading_dates(since, until, self.store_root)
+                if force or d.isoformat() not in done]
+        dividends = self._load_dividends()
+        divs_long = dividend_snapshot_long(dividends)
+
+        fetched_rows = 0
+        failed_days = 0
+        empty_days = 0
+        for day in days:
+            try:
+                rows = self._fetch_valuation_day(day)
+            # 兜底理由：单日失败（含分页中断）只记失败，不让整轮回补报废
+            except Exception as exc:  # noqa: BLE001
+                failed_days += 1
+                result.failed += 1
+                logger.error(f'[financials] 估值批量 {day} 拉取失败: {exc}')
+                continue
+            result.units += 1
+            frame = normalize_valuation_batch(rows, divs_long)
+            if frame.height and wanted is not None:
+                frame = frame.filter(pl.col('ts_code').is_in(list(wanted)))
+            frame = frame.filter(pl.col('trade_date') == day)
+            if frame.is_empty():
+                empty_days += 1
+                continue
+            fetched_rows += frame.height
+            path = batch_dir / f'{prefix}d{day:%Y%m%d}.parquet'
+            write_parquet_atomic(store.coerce_schema(frame, 'valuation'), path,
+                                 compression='zstd', statistics=True)
+            bucket.append(day.isoformat())
+            self._save_progress()
+        self._save_progress()
+        result.rows = fetched_rows
+        result.elapsed_s = round(time.perf_counter() - started, 2)
+        result.details['days'] = len(days)
+        result.details['failed_days'] = failed_days
+        result.details['empty_days'] = empty_days
+        result.details['range'] = range_key
+        logger.info(f'[financials] 估值批量 {range_key}: 待补 {len(days)} 个交易日 / '
+                    f'成功 {len(days) - failed_days - empty_days} / 空日 {empty_days} / '
+                    f'失败 {failed_days} / {fetched_rows:,} 行 / {result.elapsed_s}s')
+        return result
+
     def _write_part(self, table: str, name: str, frame: pl.DataFrame) -> None:
         """原子写分片（自动对齐 schema；空帧也落盘以标记完成）。"""
         aligned = store.coerce_schema(frame, table.split('_')[0])
@@ -1039,6 +1184,91 @@ def _attach_dividend_yield(frame: pl.DataFrame,
                      pl.col('_cum_div').alias('_cum_before')])
         .sort('_window_start'),
         on='_window_start', strategy='backward')
+    ratio = ((pl.col('_cum_div') - pl.col('_cum_before').fill_null(0.0))
+             / pl.col('close').clip(1e-9) * 100)
+    result = left.with_columns(
+        pl.when(pl.col('_cum_div').is_not_null()).then(ratio)
+        .otherwise(0.0).alias('dv_ratio'))
+    return result.select(frame.columns + ['dv_ratio'])
+
+
+def dividend_snapshot_long(dividends: dict[str, pl.DataFrame] | None,
+                           ) -> pl.DataFrame | None:
+    """把「代码 → 分红快照」字典摊平成 ``(ts_code, ex_date, cash_div)`` 长表。
+
+    ``None`` 原样返回（表示快照整体不可用）；无任何分红记录的标的直接缺席，
+    与逐票路径「按空表记 0」等价（数据集级 join 后取不到累计额即记 0）。
+    """
+    if dividends is None:
+        return None
+    frames: list[pl.DataFrame] = []
+    for code, group in dividends.items():
+        if group is None or group.is_empty():
+            continue
+        frames.append(group.select(['ex_date', 'cash_div'])
+                      .with_columns(pl.lit(str(code)).alias('ts_code')))
+    if not frames:
+        return pl.DataFrame(schema={'ts_code': pl.Utf8, 'ex_date': pl.Date,
+                                    'cash_div': pl.Float64})
+    return pl.concat(frames, how='vertical_relaxed').select(
+        ['ts_code', 'ex_date', 'cash_div'])
+
+
+def normalize_valuation_batch(rows: Sequence[dict[str, Any]],
+                              dividends_long: pl.DataFrame | None = None,
+                              fetched_at: datetime | None = None) -> pl.DataFrame:
+    """把 ``RPT_VALUEANALYSIS_DET`` 原始行规范化为日频估值表（含股息率）。
+
+    与逐票 :func:`normalize_valuation` 输出同一张表、同一套列；``divs`` 用
+    数据集级 join（:func:`_attach_dividend_yield_dataset`）一次算出，语义与被
+    逐票循环调用 :func:`_attach_dividend_yield` 完全等价。
+    """
+    if not rows:
+        return pl.DataFrame(schema=store.SCHEMAS['valuation'])
+    raw_codes = [str(r.get('SECUCODE') or '').strip() for r in rows]
+    ts_codes = [c if '.' in c else (infer_ts_code(c) if c else '') for c in raw_codes]
+    columns: dict[str, pl.Series] = {
+        'ts_code': pl.Series(ts_codes, dtype=pl.Utf8),
+        'TRADE_DATE': pl.Series([r.get('TRADE_DATE') for r in rows], dtype=pl.Utf8),
+    }
+    for src, dst in _VALUE_BATCH_MAPPING.items():
+        columns[dst] = pl.Series([to_float(r.get(src)) for r in rows], dtype=pl.Float64)
+    frame = pl.DataFrame(columns).with_columns(
+        pl.col('TRADE_DATE').str.slice(0, 10)
+        .str.to_date('%Y-%m-%d', strict=False).alias('trade_date'))
+    frame = frame.filter((pl.col('ts_code') != '') & pl.col('trade_date').is_not_null())
+    frame = frame.with_columns([
+        pl.lit(VALUE_BATCH_SOURCE).alias('source'),
+        pl.lit(fetched_at or datetime.now()).alias('fetched_at'),
+    ])
+    frame = _attach_dividend_yield_dataset(frame, dividends_long)
+    return store.coerce_schema(frame, 'valuation')
+
+
+def _attach_dividend_yield_dataset(frame: pl.DataFrame,
+                                   divs_long: pl.DataFrame | None) -> pl.DataFrame:
+    """数据集级滚动 12 个月股息率，逐票语义与 :func:`_attach_dividend_yield` 一致。"""
+    if divs_long is None:
+        return frame.with_columns(pl.lit(None, dtype=pl.Float64).alias('dv_ratio'))
+    if divs_long.is_empty():
+        return frame.with_columns(pl.lit(0.0, dtype=pl.Float64).alias('dv_ratio'))
+    codes = frame['ts_code'].unique().to_list()
+    divs = divs_long.filter(pl.col('ts_code').is_in(codes))
+    if divs.is_empty():
+        return frame.with_columns(pl.lit(0.0, dtype=pl.Float64).alias('dv_ratio'))
+    divs = divs.sort(['ts_code', 'ex_date']).with_columns(
+        pl.col('cash_div').cum_sum().over('ts_code').alias('_cum_div'))
+    left = frame.sort(['ts_code', 'trade_date'])
+    left = left.join_asof(
+        divs.select(['ts_code', 'ex_date', '_cum_div']).sort(['ts_code', 'ex_date']),
+        left_on='trade_date', right_on='ex_date', by='ts_code', strategy='backward')
+    left = left.with_columns(
+        (pl.col('trade_date') - pl.duration(days=365)).alias('_window_start'))
+    left = left.sort(['ts_code', '_window_start']).join_asof(
+        divs.select(['ts_code', pl.col('ex_date').alias('_window_start'),
+                     pl.col('_cum_div').alias('_cum_before')])
+        .sort(['ts_code', '_window_start']),
+        on='_window_start', by='ts_code', strategy='backward')
     ratio = ((pl.col('_cum_div') - pl.col('_cum_before').fill_null(0.0))
              / pl.col('close').clip(1e-9) * 100)
     result = left.with_columns(

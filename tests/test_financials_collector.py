@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import inspect
 import json
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -437,3 +438,185 @@ def test_collect_valuation_force_rewrites_history(
     files = sorted(store.parts_dir('valuation', tmp_path).glob('batch_*.parquet'))
     assert len(files) == 1
     assert pl.read_parquet(files[0])['trade_date'].n_unique() == 2
+
+
+# ----------------------------------------------------------------------
+# 按交易日批量估值（东财 RPT_VALUEANALYSIS_DET，录制响应 fixture）
+# ----------------------------------------------------------------------
+_VALUE_FIXTURE = (Path(__file__).parent / 'fixtures' / 'valuation'
+                  / 'rpt_valueanalysis_det.json')
+
+
+def _value_rows() -> list[dict[str, object]]:
+    return json.loads(_VALUE_FIXTURE.read_text(encoding='utf-8'))['result']['data']
+
+
+class _PageResponse:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, object]:
+        return self._payload
+
+
+def test_normalize_valuation_batch_maps_fields_and_clips_datetime() -> None:
+    """单日批量解析：英文字段映射、``YYYY-MM-DD HH:MM:SS`` 裁到日期、北交所代码保留。"""
+    frame = collector.normalize_valuation_batch(
+        _value_rows(), None, fetched_at=datetime(2026, 12, 9, 20, 0, 0))
+
+    assert frame.columns == list(store.SCHEMAS['valuation'])
+    assert frame['trade_date'].unique().to_list() == [date(2026, 12, 9)]
+    assert set(frame['ts_code'].to_list()) == {'000726.SZ', '600519.SH', '920857.BJ'}
+    assert set(frame['source'].unique().to_list()) == {collector.VALUE_BATCH_SOURCE}
+    assert frame['dv_ratio'].null_count() == frame.height  # 无分红快照时保持为空
+
+    row = frame.filter(pl.col('ts_code') == '600519.SH').row(0, named=True)
+    assert row['close'] == 1500.0
+    assert row['pe'] == 22.5
+    assert row['pe_static'] == 21.0
+    assert row['pb'] == 8.1
+    assert row['ps'] == 10.2
+    assert row['total_mv'] == 1880000000000.0
+    assert row['circ_mv'] == 1880000000000.0
+
+
+def _patch_value_pages(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, object]],
+                       *, pages: int = 1) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake_get(_url: str, params: dict[str, object] | None = None, **_):
+        calls.append(dict(params or {}))
+        return _PageResponse({'success': True,
+                              'result': {'pages': pages, 'data': rows}})
+
+    monkeypatch.setattr(collector.requests, 'get', fake_get)
+    return calls
+
+
+def test_collect_valuation_by_date_writes_one_day_part(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_value_pages(monkeypatch, _value_rows())
+    result = FinancialsCollector(
+        tmp_path, workers=1, valuation_interval=0.0).collect_valuation_by_date(
+        since=date(2026, 12, 9), until=date(2026, 12, 9),
+        codes=['000726.SZ', '600519.SH', '920857.BJ'])
+
+    assert result.rows == 3
+    assert result.failed == 0
+    assert result.details['days'] == 1
+    assert len(calls) == 1  # 单页 10,000 行取完全市场
+    assert calls[0]['filter'] == "(TRADE_DATE='2026-12-09')"
+    parts = sorted(store.parts_dir('valuation', tmp_path).glob('valdate_*.parquet'))
+    assert [p.name for p in parts] == ['valdate_20261209_20261209_d20261209.parquet']
+    batch = pl.read_parquet(parts[0])
+    assert batch.height == 3
+    assert batch['trade_date'].unique().to_list() == [date(2026, 12, 9)]
+
+    progress = json.loads(
+        (store.parts_root(tmp_path) / 'progress.json').read_text(encoding='utf-8'))
+    assert progress['valuation_batch_days']['2026-12-09_2026-12-09'] == ['2026-12-09']
+
+
+def test_collect_valuation_by_date_empty_day_is_not_marked_done(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """非交易日/源端未发布：按空日处理，不落分片、记 0 行、下次仍重试。"""
+
+    def fake_get(_url: str, params: dict[str, object] | None = None, **_):
+        return _PageResponse({'success': False, 'message': '返回数据为空'})
+
+    monkeypatch.setattr(collector.requests, 'get', fake_get)
+    result = FinancialsCollector(
+        tmp_path, workers=1, valuation_interval=0.0).collect_valuation_by_date(
+        since=date(2026, 12, 8), until=date(2026, 12, 8))
+
+    assert result.rows == 0
+    assert result.failed == 0
+    assert result.details['empty_days'] == 1
+    assert not list(store.parts_dir('valuation', tmp_path).glob('*.parquet'))
+    progress = json.loads(
+        (store.parts_root(tmp_path) / 'progress.json').read_text(encoding='utf-8'))
+    assert progress['valuation_batch_days']['2026-12-08_2026-12-08'] == []
+
+
+def test_collect_valuation_by_date_paginates(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _value_rows()
+    calls: list[dict[str, object]] = []
+
+    def fake_get(_url: str, params: dict[str, object] | None = None, **_):
+        calls.append(dict(params or {}))
+        page = int((params or {}).get('pageNumber', 1))
+        data = rows[:2] if page == 1 else rows[2:]
+        return _PageResponse({'success': True,
+                              'result': {'pages': 2, 'data': data}})
+
+    monkeypatch.setattr(collector.requests, 'get', fake_get)
+    result = FinancialsCollector(
+        tmp_path, workers=1, valuation_interval=0.0).collect_valuation_by_date(
+        since=date(2026, 12, 9), until=date(2026, 12, 9))
+
+    assert result.rows == 3
+    assert [c['pageNumber'] for c in calls] == ['1', '2']
+    parts = list(store.parts_dir('valuation', tmp_path).glob('valdate_*.parquet'))
+    assert len(parts) == 1
+    assert pl.read_parquet(parts[0]).height == 3
+
+
+def test_collect_valuation_by_date_survives_one_failed_day(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """单日（含分页）失败只记该日，不整轮报废；其余交易日照常落库。"""
+
+    def fake_get(_url: str, params: dict[str, object] | None = None, **_):
+        if '2026-12-08' in str((params or {}).get('filter', '')):
+            raise collector.requests.exceptions.ConnectionError('boom')
+        return _PageResponse({'success': True,
+                              'result': {'pages': 1, 'data': _value_rows()}})
+
+    monkeypatch.setattr(collector.requests, 'get', fake_get)
+    retry = collector.RetryPolicy(max_retries=2, delay=0.0,
+                                  backoff_factor=1.0, max_delay=0.0)
+    result = FinancialsCollector(
+        tmp_path, workers=1, valuation_interval=0.0,
+        retry=retry).collect_valuation_by_date(
+        since=date(2026, 12, 8), until=date(2026, 12, 9))
+
+    assert result.rows == 3
+    assert result.failed == 1
+    assert result.details['failed_days'] == 1
+    parts = sorted(store.parts_dir('valuation', tmp_path).glob('valdate_*.parquet'))
+    assert [p.name for p in parts] == ['valdate_20261208_20261209_d20261209.parquet']
+
+
+def test_batch_and_per_code_valuation_agree(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一行数据：逐票 normalize 与批量 normalize 的指标、股息率完全一致。"""
+    rows = _value_rows()
+    target = next(r for r in rows if r['SECUCODE'] == '600519.SH')
+    per_code_frame = pd.DataFrame({
+        '数据日期': ['2026-12-09 00:00:00'],
+        '当日收盘价': [1500.0],
+        'PE(TTM)': [22.5],
+        'PE(静)': [21.0],
+        '市净率': [8.1],
+        '市销率': [10.2],
+        '总市值': [1880000000000.0],
+        '流通市值': [1880000000000.0],
+    })
+    dividends = {'600519.SH': pl.DataFrame({
+        'ts_code': ['600519.SH'],
+        'ex_date': [date(2026, 6, 1)],
+        'cash_div': [10.0],
+    })}
+    per_code = normalize_valuation(per_code_frame, '600519.SH', dividends)
+    batch = collector.normalize_valuation_batch(
+        [target], collector.dividend_snapshot_long(dividends))
+
+    cols = ['trade_date', 'close', 'pe', 'pe_static', 'pb', 'ps',
+            'total_mv', 'circ_mv', 'dv_ratio']
+    left = per_code.select(cols).row(0, named=True)
+    right = batch.select(cols).row(0, named=True)
+    assert left == right
+    assert left['dv_ratio'] == pytest.approx(10.0 / 1500.0 * 100)

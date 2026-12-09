@@ -18,7 +18,9 @@
 - 分片落 ``data/local_store/meta/financials/parts``，中断后重跑自动续传；
 - ``--since``/``--until`` 为估值区间增量：只落区间内的行，已补完该区间的代码
   按 ``progress.json`` 断点跳过，中断重跑不重写全历史；``--force`` 仍是全历史重写，
-  两者互斥；
+  两者互斥；区间增量默认走「按交易日批量」（``--valuation-mode batch``，东财
+  ``RPT_VALUEANALYSIS_DET`` 一页取全市场），``--valuation-mode per-code`` 保留逐票
+  ``stock_value_em`` 兜底；
 - ``--since auto`` 供定时任务直接使用：起点取本地估值表末日 + 1，终点取最近
   交易日（不在命令行写死日期）；全局末日已追平时不直接退出，转以最近交易日为
   目标日逐码核对末根，只补落后码，末根 == 目标日的代码不再请求；
@@ -162,6 +164,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--force', action='store_true', help='忽略已有分片重采')
     parser.add_argument('--valuation-limit', type=int, default=0,
                         help='仅采前 N 只估值（调试用，0 表示全量）')
+    parser.add_argument('--valuation-mode', choices=('batch', 'per-code'), default='batch',
+                        help='区间估值的取数方式：batch=按交易日批量（默认，东财 '
+                             'RPT_VALUEANALYSIS_DET）；per-code=逐票 stock_value_em 兜底')
     parser.add_argument('--since', default='',
                         help='估值区间增量起点（含，YYYY-MM-DD；auto 表示本地估值末日 + 1）：'
                              '只落该日之后的行，按 progress.json 断点续跑，不重写全历史')
@@ -237,12 +242,17 @@ def main() -> int:
             bj_codes, start_period=periods[0]).__dict__
     if args.only in {'all', 'valuation'}:
         codes = listed[:args.valuation_limit] if args.valuation_limit else listed
-        valuation = collector.collect_valuation(
-            codes, force=args.force, since=since, until=until)
+        if since is not None and not args.force and args.valuation_mode == 'batch':
+            # 日增量与区间回补默认走「按交易日批量」；逐票路径保留为兜底
+            valuation = collector.collect_valuation_by_date(
+                since=since, until=until or date.today(), codes=codes)
+        else:
+            valuation = collector.collect_valuation(
+                codes, force=args.force, since=since, until=until)
         results['valuation'] = valuation.__dict__
-        if since is not None and not args.no_merge and valuation.details.get('codes', 0):
+        if since is not None and not args.no_merge and valuation.rows > 0:
             # 区间增量只动估值表，合并也只重建 valuation_daily，不重写三表；
-            # 本轮全码按末根跳过（实抓 0 只）时不重写最终表，避免无意义整表重建
+            # 本轮 0 行（全部空日/跳过）时不重写最终表，避免无意义整表重建
             results['merge'] = {'valuation': merge_parts('valuation', store_root)}
     if args.only == 'parent':
         results['parent'] = collector.backfill_parent_net_profit(periods).__dict__
