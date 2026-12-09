@@ -227,3 +227,64 @@ def test_handwritten_write_loses_data_under_same_power_loss(
     assert model.synced is False
     assert target.read_bytes() == b''
     assert target.read_bytes() != _parquet_bytes(expected)
+
+
+def test_replace_retries_transient_permission_error(tmp_path, monkeypatch):
+    """前两次 os.replace 抛 PermissionError、第三次成功：写入成功且不残留 tmp。
+
+    对应 2026-12-09 日更 fill 写 ``daily_index.manifest.json`` 的瞬时 WinError 5：
+    杀软 / 索引器 / 读句柄短暂占用时，重试即可成功。
+    """
+    target = tmp_path / 'daily_index.manifest.json'
+    write_text_atomic('{"v": 0}', target)
+    real_replace = os.replace
+    calls = {'n': 0}
+    delays: list[float] = []
+
+    def _flaky(src, dst):
+        calls['n'] += 1
+        if calls['n'] <= 2:
+            raise PermissionError(13, 'Permission denied', str(dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(atomic_write.os, 'replace', _flaky)
+    monkeypatch.setattr(atomic_write.time, 'sleep', delays.append)
+
+    write_text_atomic('{"v": 1}', target)
+
+    assert target.read_text(encoding='utf-8') == '{"v": 1}'
+    assert calls['n'] == 3
+    assert not (tmp_path / '.daily_index.manifest.json.tmp').exists()
+    assert delays == [pytest.approx(0.05), pytest.approx(0.1)]
+
+
+def test_replace_gives_up_after_retry_limit_preserving_permission_error(
+        tmp_path, monkeypatch):
+    """持续失败（如只读属性这类持久问题）只重试有穷次，最终保持 PermissionError。
+
+    不能无限重试掩盖真实权限缺陷：达到上限即原样抛出同一异常类型，目标文件
+    保持改前内容，临时文件被清理。
+    """
+    target = tmp_path / 'manifest.json'
+    write_text_atomic('{"v": 0}', target)
+    before = target.read_bytes()
+    calls = {'n': 0}
+    delays: list[float] = []
+
+    def _denied(src, dst):
+        calls['n'] += 1
+        raise PermissionError(5, '拒绝访问', str(dst))
+
+    monkeypatch.setattr(atomic_write.os, 'replace', _denied)
+    monkeypatch.setattr(atomic_write.time, 'sleep', delays.append)
+
+    with pytest.raises(PermissionError):
+        write_text_atomic('{"v": 1}', target)
+
+    assert calls['n'] == atomic_write._REPLACE_MAX_RETRIES + 1
+    assert delays == [
+        pytest.approx(0.05), pytest.approx(0.1), pytest.approx(0.2),
+        pytest.approx(0.4), pytest.approx(0.8),
+    ]
+    assert target.read_bytes() == before
+    assert not (tmp_path / '.manifest.json.tmp').exists()

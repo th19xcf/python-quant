@@ -37,8 +37,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
 import os
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +50,8 @@ from src.utils.env_settings import changelog_operator, changelog_task
 
 if TYPE_CHECKING:
     import polars as pl
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +245,48 @@ def _fsync(path: Path) -> None:
         os.fsync(handle.fileno())
 
 
+#: os.replace 遇到瞬时占用（杀软 / 索引器 / 其它读句柄）时的重试配置
+_REPLACE_MAX_RETRIES = 5
+_REPLACE_BASE_DELAY = 0.05
+_REPLACE_MAX_DELAY = 0.8
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """``os.replace`` 外层有限重试，专治 Windows 瞬时句柄占用。
+
+    2026-12-09 日更 fill 步骤写 ``meta/daily_index.manifest.json`` 时，
+    ``os.replace`` 偶发 ``PermissionError: [WinError 5] 拒绝访问``；同一次运行
+    后续对同一文件的替换全部成功，判定为瞬时句柄/访问拒绝而非只读属性或目录
+    权限。故只对 ``PermissionError``（含 WinError 5 拒绝访问、32 共享冲突）
+    做有限重试，退避 50ms→100ms→200ms→400ms→800ms；其它异常与最终失败一律
+    原样抛出，避免把只读属性这类持久问题掩盖成「多试几次就好」。
+    """
+    delay = _REPLACE_BASE_DELAY
+    last_exc: PermissionError | None = None
+    for attempt in range(_REPLACE_MAX_RETRIES + 1):
+        try:
+            os.replace(src, dst)
+            if attempt:
+                logger.info(
+                    '[atomic-write] os.replace 重试 %d 次后成功：%s -> %s',
+                    attempt, src.name, dst.name)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt >= _REPLACE_MAX_RETRIES:
+                break
+            logger.debug(
+                '[atomic-write] os.replace 第 %d 次被拒（%s），%.0fms 后重试：%s -> %s',
+                attempt + 1, exc, delay * 1000, src.name, dst.name)
+            time.sleep(delay)
+            delay = min(delay * 2, _REPLACE_MAX_DELAY)
+    logger.warning(
+        '[atomic-write] os.replace 连续 %d 次被拒，放弃重试并原样抛出：%s -> %s：%s',
+        _REPLACE_MAX_RETRIES + 1, src.name, dst.name, last_exc)
+    assert last_exc is not None
+    raise last_exc
+
+
 #: path 位收到字符串时的长度上限；超过即判「文本写到了 path 位」
 _GUARD_PATH_MAX = 512
 
@@ -315,7 +361,7 @@ def write_parquet_atomic(
                 compression_level=compression_level,
                 statistics=statistics, row_group_size=row_group_size)
         _fsync(tmp)
-        os.replace(tmp, target)
+        _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -334,7 +380,7 @@ def write_bytes_atomic(payload: bytes, path: Path | str) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, target)
+        _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -355,7 +401,7 @@ def write_text_atomic(
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, target)
+        _replace_with_retry(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
