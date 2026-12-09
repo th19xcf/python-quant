@@ -1495,3 +1495,124 @@ def test_stale_plan_roundtrip_and_max_date_guard(tmp_path):
         encoding='utf-8')
     assert load_stale_plan(dest, max_date=None) is None
 
+
+# ----------------------------------------------------------------------
+# 并发主循环（workers）
+# ----------------------------------------------------------------------
+def _multi_tdx(tmp_path: Path, count: int = 6) -> tuple[Path, list[str]]:
+    """造 count 只标的的源目录，返回（tdx 根, ts_code 列表）。"""
+    tdx = tmp_path / 'tdx'
+    codes: list[str] = []
+    for i in range(count):
+        market = 'sh' if i % 2 == 0 else 'sz'
+        code = f'6000{i:02d}' if market == 'sh' else f'0000{i:02d}'
+        _write_day(tdx, market, code, _records(3))
+        codes.append(f'{code}.{market.upper()}')
+    return tdx, codes
+
+
+def test_build_parallel_counts_match_serial(tmp_path):
+    """并发路径的计数与串行一致（写盘件数、行数、跳过数）。"""
+    tdx, codes = _multi_tdx(tmp_path)
+    root = _store_root(tmp_path / 'parallel')
+    result = build(_build_config(tdx), LocalQuoteStore(root),
+                   LocalFactorStore(root), codes=codes, workers=4)
+
+    assert result['symbols'] == 6
+    assert result['rows'] == 18
+    assert result['skipped'] == 0
+    assert result['skipped_uptodate'] == 0
+    store = LocalQuoteStore(root)
+    for code in codes:
+        cov = store.coverage('stock', code)
+        assert cov is not None and cov.rows == 3
+
+
+def test_build_parallel_output_bytes_identical_to_serial(tmp_path):
+    """同一批 fixture 下，4 worker 与串行产物逐字节一致（含覆盖度元数据）。"""
+    tdx, codes = _multi_tdx(tmp_path)
+    serial_root = _store_root(tmp_path / 'serial')
+    parallel_root = _store_root(tmp_path / 'parallel')
+
+    serial = build(_build_config(tdx), LocalQuoteStore(serial_root),
+                   LocalFactorStore(serial_root), codes=codes, workers=1)
+    parallel = build(_build_config(tdx), LocalQuoteStore(parallel_root),
+                     LocalFactorStore(parallel_root), codes=codes, workers=4)
+
+    assert serial['symbols'] == parallel['symbols']
+    assert serial['rows'] == parallel['rows']
+    serial_store = LocalQuoteStore(serial_root)
+    parallel_store = LocalQuoteStore(parallel_root)
+    for code in codes:
+        assert (serial_store.quote_path('stock', code).read_bytes()
+                == parallel_store.quote_path('stock', code).read_bytes())
+
+    # 覆盖度元数据：只有 built_at 是写入时刻，其余字段必须完全一致。
+    serial_meta = pl.read_parquet(serial_store.meta_path).drop('built_at')
+    parallel_meta = pl.read_parquet(parallel_store.meta_path).drop('built_at')
+    assert serial_meta.sort(['data_type', 'ts_code']).equals(
+        parallel_meta.sort(['data_type', 'ts_code']))
+
+
+def test_build_parallel_keeps_per_target_error_semantics(tmp_path, monkeypatch):
+    """单件 RuntimeError 仍降级为「跳过 + 告警」，并发下不升级为致命。"""
+    tdx, codes = _multi_tdx(tmp_path)
+    root = _store_root(tmp_path)
+    real_rebuild = build_module._rebuild_target
+
+    def _flaky(*args, **kwargs):
+        if args[2] == 'stock' and args[3] == codes[0]:
+            raise RuntimeError('源文件被占用')
+        return real_rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(build_module, '_rebuild_target', _flaky)
+    result = build(_build_config(tdx), LocalQuoteStore(root),
+                   LocalFactorStore(root), codes=codes, workers=4)
+
+    assert result['symbols'] == 5
+    assert result['skipped'] == 1
+
+
+def test_build_parallel_does_not_downgrade_fatal_errors(tmp_path, monkeypatch):
+    """非 OSError/ValueError/RuntimeError 的异常仍原样抛出（致命语义不变）。"""
+    tdx, codes = _multi_tdx(tmp_path, count=2)
+    root = _store_root(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise KeyError('unexpected')
+
+    monkeypatch.setattr(build_module, '_rebuild_target', _boom)
+    with pytest.raises(KeyError):
+        build(_build_config(tdx), LocalQuoteStore(root),
+              LocalFactorStore(root), codes=codes, workers=4)
+
+
+def test_build_workers_parameter_reaches_thread_pool(tmp_path, monkeypatch):
+    """``workers`` 生效：线程池按传入值创建，1 则完全不建线程池。"""
+    tdx, codes = _multi_tdx(tmp_path, count=2)
+    recorded: list[int] = []
+    real_pool = build_module.ThreadPoolExecutor
+
+    def _spy_pool(*, max_workers=None, **kwargs):
+        recorded.append(max_workers)
+        return real_pool(max_workers=max_workers, **kwargs)
+
+    monkeypatch.setattr(build_module, 'ThreadPoolExecutor', _spy_pool)
+    root = _store_root(tmp_path / 'w3')
+    build(_build_config(tdx), LocalQuoteStore(root), LocalFactorStore(root),
+          codes=codes, workers=3)
+    assert recorded == [3]
+
+    recorded.clear()
+    root1 = _store_root(tmp_path / 'w1')
+    build(_build_config(tdx), LocalQuoteStore(root1), LocalFactorStore(root1),
+          codes=codes, workers=1)
+    assert recorded == []
+
+
+def test_build_cli_workers_default_and_override(monkeypatch):
+    """CLI：--workers 未给时由 QUANT_BUILD_WORKERS 决定，显式传入优先。"""
+    monkeypatch.delenv('QUANT_BUILD_WORKERS', raising=False)
+    assert build_module._parse_args(['build']).workers is None
+    assert build_module._parse_args(['build', '--workers', '8']).workers == 8
+

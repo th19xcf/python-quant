@@ -11,6 +11,7 @@ from src.utils.env_settings import (
     ENV_SPECS,
     EnvConfigError,
     EnvSpec,
+    build_workers,
     daily_fill_workers,
     daily_lock_max_hours,
     get_env,
@@ -89,6 +90,15 @@ def test_daily_fill_workers_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert daily_fill_workers() == 6
     monkeypatch.setenv('QUANT_DAILY_FILL_WORKERS', '0')
     assert daily_fill_workers() == 1
+
+
+def test_build_workers_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('QUANT_BUILD_WORKERS', raising=False)
+    assert build_workers() == 4
+    monkeypatch.setenv('QUANT_BUILD_WORKERS', '8')
+    assert build_workers() == 8
+    monkeypatch.setenv('QUANT_BUILD_WORKERS', '0')
+    assert build_workers() == 1
 
 
 def test_limit_input_switch_changes_behavior(monkeypatch: pytest.MonkeyPatch) -> None:

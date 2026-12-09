@@ -108,6 +108,12 @@ ENV_SPECS: dict[str, EnvSpec] = {
                      '串行浪费，请求间隔仍由 TencentClient 的全局 RateLimiter '
                      '（min_interval=0.05s）控制，不放大对端 QPS'),
     ),
+    'QUANT_BUILD_WORKERS': EnvSpec(
+        name='QUANT_BUILD_WORKERS', kind='int', default=4,
+        description=('本地行情构建主循环的并发线程数；1=串行。默认 4：单件主要成本'
+                     '是 H 盘机械盘随机读，线程数继续加大不会线性加速，且要给'
+                     '同一条日更链路的其它步骤留 IO'),
+    ),
     'QUANT_MEM_TRACE': EnvSpec(
         name='QUANT_MEM_TRACE', kind='bool', default=False,
         description='显式开启 tracemalloc 内存跟踪（默认关闭，开启拖慢热路径）',
@@ -338,6 +344,11 @@ def manifest_parallel_workers() -> int:
 def daily_fill_workers() -> int:
     """日更行情采集的并发线程数（≥1；1 表示串行）。"""
     return max(1, int(get_env('QUANT_DAILY_FILL_WORKERS')))
+
+
+def build_workers() -> int:
+    """本地行情构建主循环的并发线程数（≥1；1 表示串行）。"""
+    return max(1, int(get_env('QUANT_BUILD_WORKERS')))
 
 
 def mem_trace_enabled() -> bool:

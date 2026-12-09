@@ -36,10 +36,11 @@ import os
 import shutil
 import sys
 import time
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Iterable, cast
+from typing import Any, Iterable, Iterator, cast
 
 import polars as pl
 from loguru import logger
@@ -72,6 +73,7 @@ from src.data.tdx_day_parser import (
     read_recent_records,
 )
 from src.utils.code_converter import is_fund_code, is_index_code
+from src.utils.env_settings import build_workers
 
 _KLINE_COLUMN_MAP = {
     'date': 'date', 'open': 'open', 'high': 'high', 'low': 'low',
@@ -256,9 +258,9 @@ def _last_row_matches(local_last: dict[str, Any], source_row: dict[str, Any]) ->
     """
     if local_last['date'] != source_row['date']:
         return False
-    for field in ('open', 'high', 'low', 'close', 'volume', 'amount'):
-        a = float(local_last[field])
-        b = float(source_row[field])
+    for name in ('open', 'high', 'low', 'close', 'volume', 'amount'):
+        a = float(local_last[name])
+        b = float(source_row[name])
         if abs(a - b) > max(1e-6, abs(b) * 1e-9):
             return False
     return True
@@ -674,6 +676,152 @@ def _persist_build_facts(
         logger.info(f'[local-store] 构建写入事实已并入 manifest 缓存：{updated} 件')
 
 
+@dataclass(frozen=True)
+class _TargetOutcome:
+    """单个标的构建结果（worker → 主线程的不可变交接物）。
+
+    ``status`` 取 ``uptodate``（增量跳过）/ ``skipped``（源为空或被过滤）/
+    ``written``（已写盘）/ ``error``（构建异常，已按原语义降级为告警）四类。
+    ``blocked`` 与 ``needs_align`` 是该标的自身的副作用，交回主线程聚合，
+    避免多个 worker 共享可变列表。
+    """
+
+    status: str
+    kind: str
+    ts_code: str
+    rows: int = 0
+    blocked: tuple[tuple[str, date], ...] = ()
+    needs_align: bool = False
+    error: str = ''
+
+
+def _process_target(
+    target: tuple[str, str, Path],
+    *,
+    quote_store: LocalQuoteStore,
+    factor_store: LocalFactorStore,
+    incremental: bool,
+    since: date | None,
+    max_date: date | None,
+    force_intraday: bool,
+    calendar_dates: frozenset[date] | None,
+    precomputed_targets: dict[str, TargetScan] | None,
+) -> _TargetOutcome:
+    """构建单个标的（在 worker 线程内执行，不更新任何共享计数）。
+
+    异常语义与串行版逐字一致：只把 ``OSError / ValueError / RuntimeError``
+    降级为「跳过 + 告警」，其它异常原样抛出，由主线程判定为致命。
+    """
+    kind, ts_code, path = target
+    blocked: list[tuple[str, date]] = []
+    align_pending: dict[str, list[str]] = {}
+    try:
+        if incremental and not _target_needs_rebuild(
+                quote_store, kind, ts_code, path, max_date=max_date,
+                precomputed=precomputed_targets):
+            return _TargetOutcome('uptodate', kind, ts_code)
+        written = _rebuild_target(
+            quote_store, factor_store, kind, ts_code, path,
+            since=since, max_date=max_date, force_intraday=force_intraday,
+            calendar_dates=calendar_dates, blocked=blocked,
+            align_pending=align_pending)
+        if written is None:
+            return _TargetOutcome(
+                'skipped', kind, ts_code, blocked=tuple(blocked))
+        return _TargetOutcome(
+            'written', kind, ts_code, rows=written, blocked=tuple(blocked),
+            needs_align=bool(align_pending.get(kind)))
+    except (OSError, ValueError, RuntimeError) as exc:
+        return _TargetOutcome(
+            'error', kind, ts_code, blocked=tuple(blocked), error=str(exc))
+
+
+@dataclass
+class _BuildAggregate:
+    """主循环的聚合结果（只在主线程写入，worker 不接触）。"""
+
+    written_rows: int = 0
+    written_files: int = 0
+    skipped: int = 0
+    skipped_uptodate: int = 0
+    nontrading_blocked: list[tuple[str, date]] = field(default_factory=list)
+    written_by_kind: dict[str, list[str]] = field(default_factory=dict)
+    align_pending: dict[str, list[str]] = field(default_factory=dict)
+
+
+def _run_build_targets(
+    targets: list[tuple[str, str, Path]],
+    quote_store: LocalQuoteStore,
+    factor_store: LocalFactorStore,
+    *,
+    incremental: bool,
+    since: date | None,
+    max_date: date | None,
+    force_intraday: bool,
+    calendar_dates: frozenset[date] | None,
+    precomputed_targets: dict[str, TargetScan] | None,
+    workers: int,
+    started: float,
+) -> _BuildAggregate:
+    """串行或并发跑完主循环，计数与副作用全部回主线程聚合。
+
+    ``workers<=1`` 直接串行；否则用线程池并发单件构建。两种路径共用同一个
+    ``_process_target``，异常语义与结果内容一致，区别只在执行线程。
+    """
+    worker_kwargs: dict[str, Any] = {
+        'quote_store': quote_store, 'factor_store': factor_store,
+        'incremental': incremental, 'since': since, 'max_date': max_date,
+        'force_intraday': force_intraday, 'calendar_dates': calendar_dates,
+        'precomputed_targets': precomputed_targets,
+    }
+    indexed_targets = list(enumerate(targets, start=1))
+    total = len(targets)
+
+    def _iter_outcomes() -> Iterator[tuple[int, _TargetOutcome]]:
+        """按提交顺序产出（序号, 结果）；``workers<=1`` 直接串行。"""
+        if workers <= 1:
+            for index, target in indexed_targets:
+                yield index, _process_target(target, **worker_kwargs)
+            return
+        with ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix='local-build') as pool:
+            for (index, _), outcome in zip(
+                    indexed_targets, pool.map(
+                        lambda item: _process_target(item[1], **worker_kwargs),
+                        indexed_targets),
+                    strict=True):
+                yield index, outcome
+
+    # 线程池只并行单件构建；``pool.map`` 按提交顺序返回，``written_by_kind``
+    # 的顺序与串行版一致（产物本身与顺序无关，此处只为收尾遍历确定性）。
+    agg = _BuildAggregate()
+    for index, outcome in _iter_outcomes():
+        agg.nontrading_blocked.extend(outcome.blocked)
+        if outcome.status == 'uptodate':
+            agg.skipped_uptodate += 1
+        elif outcome.status == 'skipped':
+            agg.skipped += 1
+        elif outcome.status == 'written':
+            agg.written_rows += outcome.rows
+            agg.written_files += 1
+            agg.written_by_kind.setdefault(outcome.kind, []).append(outcome.ts_code)
+            if outcome.needs_align:
+                agg.align_pending.setdefault(
+                    outcome.kind, []).append(outcome.ts_code)
+        else:  # error：与串行版同为「跳过 + 告警」，不因并发升级或降级
+            agg.skipped += 1
+            logger.warning(
+                f'[local-store] 构建 {outcome.ts_code} 失败: {outcome.error}')
+
+        if index % 500 == 0 or index == total:
+            elapsed = time.perf_counter() - started
+            logger.info(
+                f'[local-store] 进度 {index}/{total}，已写 {agg.written_files} 文件 / '
+                f'{agg.written_rows:,} 行，跳过已最新 {agg.skipped_uptodate} 个 / '
+                f'跳过空或失败 {agg.skipped} 个，已用 {elapsed:.1f}s')
+    return agg
+
+
 def build(
     config: Any,
     quote_store: LocalQuoteStore,
@@ -688,12 +836,17 @@ def build(
     force_intraday: bool = False,
     dry_run: bool = False,
     precomputed_targets: dict[str, TargetScan] | None = None,
+    workers: int = 4,
 ) -> dict[str, Any]:
     """执行构建（全量或增量），返回统计信息（供 CLI 与测试使用）。
 
     构建期所有走 ``atomic_write`` 的台账行按批落盘（累计 200 条或 5 秒刷一次，
     退出强制 flush），把 9,000+ 次 fsync 压成约 50 次。``precomputed_targets``
     为父进程预扫结果，仅当源文件指纹未变时复用，不一致自动回退自查。
+
+    ``workers`` 是主循环的并发线程数（默认 4）：单件瓶颈在 H 盘机械盘的
+    随机读，线程数继续加大不会线性改善，故默认保守；``workers<=1`` 走原
+    串行路径。并发只并行单件构建，计数与副作用聚合仍在主线程完成。
     """
     with batched_changelog():
         return _build_impl(
@@ -701,7 +854,8 @@ def build(
             data_type=data_type, codes=codes, since=since,
             incremental=incremental, target_date=target_date,
             max_date=max_date, force_intraday=force_intraday,
-            dry_run=dry_run, precomputed_targets=precomputed_targets)
+            dry_run=dry_run, precomputed_targets=precomputed_targets,
+            workers=workers)
 
 
 def _build_impl(
@@ -718,6 +872,7 @@ def _build_impl(
     force_intraday: bool = False,
     dry_run: bool = False,
     precomputed_targets: dict[str, TargetScan] | None = None,
+    workers: int = 4,
 ) -> dict[str, Any]:
     """构建主体（由 :func:`build` 包一层批量台账上下文后调用）。"""
     tdx_path_raw = getattr(getattr(config, 'data', None), 'tdx_data_path', '') or ''
@@ -734,20 +889,10 @@ def _build_impl(
         return {'symbols': 0, 'rows': 0, 'elapsed_s': 0.0, 'files': 0}
 
     started = time.perf_counter()
-    written_rows = 0
-    written_files = 0
     #: 交易日历只取一次：源端 ``.day`` 对无成交标的写自然日占位行（含周末与
     #: 法定假日），必须挡在落盘前；日历不可用时为 None，此时放行不拦。
     calendar_dates = store_calendar_dates(quote_store.root)
-    #: 本次被挡下的（标的, 日期），用于构建统计与日志
-    nontrading_blocked: list[tuple[str, date]] = []
-    #: 本次实际写入的标的，用于收尾做因子副本对齐（不重扫全市场）
-    written_by_kind: dict[str, list[str]] = {}
-    #: 构建期用内存帧判定「确需对齐」的标的；其余收尾不再重读
-    align_pending: dict[str, list[str]] = {}
     factor_mtime_before = _factor_snapshot_mtimes(factor_store)
-    skipped = 0
-    skipped_uptodate = 0
     total = len(targets)
 
     if dry_run:
@@ -775,39 +920,22 @@ def _build_impl(
         # 全量重建会就地覆盖正式文件，DG-11 要求先留可回滚快照。
         _snapshot_quotes_dir(quote_store, data_type)
 
-    for index, (kind, ts_code, path) in enumerate(targets, start=1):
-        try:
-            if incremental and not _target_needs_rebuild(
-                    quote_store, kind, ts_code, path, max_date=max_date,
-                    precomputed=precomputed_targets):
-                skipped_uptodate += 1
-                if index % 500 == 0 or index == total:
-                    elapsed = time.perf_counter() - started
-                    logger.info(
-                        f'[local-store] 增量进度 {index}/{total}，落后重跑 '
-                        f'{written_files} 个 / 跳过已最新 {skipped_uptodate} 个，'
-                        f'已用 {elapsed:.1f}s')
-                continue
-            written = _rebuild_target(
-                quote_store, factor_store, kind, ts_code, path,
-                since=since, max_date=max_date, force_intraday=force_intraday,
-                calendar_dates=calendar_dates, blocked=nontrading_blocked,
-                align_pending=align_pending)
-            if written is None:
-                skipped += 1
-                continue
-            written_rows += written
-            written_files += 1
-            written_by_kind.setdefault(kind, []).append(ts_code)
-        except (OSError, ValueError, RuntimeError) as exc:
-            skipped += 1
-            logger.warning(f'[local-store] 构建 {ts_code} 失败: {exc}')
-
-        if index % 500 == 0 or index == total:
-            elapsed = time.perf_counter() - started
-            logger.info(
-                f'[local-store] 进度 {index}/{total}，已写 {written_files} 文件 / '
-                f'{written_rows:,} 行，已用 {elapsed:.1f}s')
+    agg = _run_build_targets(
+        targets, quote_store, factor_store,
+        incremental=incremental, since=since, max_date=max_date,
+        force_intraday=force_intraday, calendar_dates=calendar_dates,
+        precomputed_targets=precomputed_targets, workers=workers,
+        started=started)
+    #: 本次被挡下的（标的, 日期），用于构建统计与日志
+    nontrading_blocked = agg.nontrading_blocked
+    #: 本次实际写入的标的，用于收尾做因子副本对齐（不重扫全市场）
+    written_by_kind = agg.written_by_kind
+    #: 构建期用内存帧判定「确需对齐」的标的；其余收尾不再重读
+    align_pending = agg.align_pending
+    written_rows = agg.written_rows
+    written_files = agg.written_files
+    skipped = agg.skipped
+    skipped_uptodate = agg.skipped_uptodate
 
     # 覆盖度元数据写失败不得中断后续收尾：2026-11-11 16:25 的全量重建正是
     # 在 flush_meta 抛错后直接崩掉，导致因子副本对齐被整段跳过，633 只基金
@@ -1737,6 +1865,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                            help='应急逃生：因子快照缺失时仍允许构建（会把复权因子填成 1.0，仅用于恢复快照）')
     build_cmd.add_argument('--skip-factor-verify', action='store_true',
                            help='收尾不做行情副本与因子快照的全量一致性门禁（默认做，失败返回非零）')
+    build_cmd.add_argument('--workers', type=int, default=None,
+                           help=('主循环并发线程数（默认取 QUANT_BUILD_WORKERS，未设置则 4；'
+                                 '1 表示串行。单件瓶颈在 H 盘机械盘随机读，不建议开大'))
 
     factor_cmd = sub.add_parser(
         'refresh-factors', help='危险操作：用远程库整表覆盖本地快照（默认拒绝）')
@@ -1934,6 +2065,7 @@ def _run_build_command(
         incremental=incremental, target_date=target_date,
         max_date=max_date, force_intraday=args.force_intraday,
         dry_run=args.dry_run, precomputed_targets=precomputed,
+        workers=(args.workers if args.workers is not None else build_workers()),
     )
     logger.info(f'构建结果: {result}')
     # 换手率派生必须在新鲜度巡检之前：巡检会读 factors/stock_turnover.parquet，
