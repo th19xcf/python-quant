@@ -429,10 +429,13 @@ def load_stock_basic(store_root: Path | str) -> pl.DataFrame:
                 get_config(), connect_timeout=_FALLBACK_DB_CONNECT_TIMEOUT)
             try:
                 db.connect()
+                engine = db.engine
+                if engine is None:  # pragma: no cover - connect() 成功后不应为空
+                    raise RuntimeError('数据库引擎未初始化，无法读取 stock_basic')
                 frame = pl.read_database(
                     'SELECT ts_code, name, list_date, delist_date, status '
                     'FROM stock_basic',
-                    connection=db.engine)
+                    connection=engine)
             finally:
                 db.disconnect()
         # 兜底理由：离线/库不可用时按无数据处理，不阻断代码迁移映射构建

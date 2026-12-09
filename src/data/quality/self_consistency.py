@@ -365,8 +365,8 @@ def _r2_coverage(root: Path, options: dict[str, Any]) -> RuleResult:
         return _missing(key, 'quotes/stock 缺失，无法核对行情起点')
 
     columns = pl.read_parquet_schema(cov_path).keys()
-    wanted = [c for c in ('ts_code', 'coverage_start', 'evidence')
-              if c in columns]
+    wanted: list[str] = [c for c in ('ts_code', 'coverage_start', 'evidence')
+                         if c in columns]
     cov = pl.read_parquet(cov_path, columns=wanted)
     cov = cov.filter(pl.col('coverage_start').is_not_null())
     if 'evidence' not in cov.columns:

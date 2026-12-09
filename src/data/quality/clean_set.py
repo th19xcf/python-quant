@@ -195,8 +195,11 @@ def _fund_etf_codes_from_db() -> set[str]:
     db_manager = DatabaseManager(
         get_config(), connect_timeout=_FALLBACK_DB_CONNECT_TIMEOUT)
     db_manager.connect()
+    engine = db_manager.engine
+    if engine is None:  # pragma: no cover - connect() 成功后不应为空
+        raise RuntimeError('数据库引擎未初始化，无法读取 fund_basic')
     try:
-        with db_manager.engine.connect() as conn:
+        with engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT ts_code FROM fund_basic WHERE fund_type = 'ETF'"))
             return {str(row[0]).strip() for row in rows if row[0]}

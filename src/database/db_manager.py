@@ -10,6 +10,7 @@ from typing import Any
 
 from loguru import logger
 from sqlalchemy import URL, create_engine, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import declarative_base, scoped_session, sessionmaker
 
@@ -37,7 +38,7 @@ class DatabaseManager:
         """
         self.config = config
         self.connect_timeout = connect_timeout
-        self.engine = None
+        self.engine: Engine | None = None
         self.Session = None
         self.session = None
 
