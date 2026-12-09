@@ -333,11 +333,12 @@ def test_build_max_date_truncates_intraday_row(tmp_path):
 
 
 def test_filter_intraday_rows_drops_today_before_close():
-    """盘中守卫：15:00 前丢弃当日行，收盘后保留，force 强制保留。"""
+    """定版守卫：15:45 前丢弃当日行，定版后保留，force 强制保留。"""
     frame = pl.DataFrame({'date': [date(2024, 1, 2), date(2024, 1, 3)]})
 
     assert filter_intraday_rows(frame, moment=datetime(2024, 1, 3, 10, 0)).height == 1
-    assert filter_intraday_rows(frame, moment=datetime(2024, 1, 3, 15, 1)).height == 2
+    assert filter_intraday_rows(frame, moment=datetime(2024, 1, 3, 15, 44)).height == 1
+    assert filter_intraday_rows(frame, moment=datetime(2024, 1, 3, 15, 46)).height == 2
     assert filter_intraday_rows(
         frame, moment=datetime(2024, 1, 3, 10, 0), force=True).height == 2
 

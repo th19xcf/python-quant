@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help='stock,index,fund,all（默认 stock,index）')
     fill.add_argument('--since', type=_parse_date, default=None, help='只追加该日期之后的行')
     fill.add_argument('--latest-trade-date', type=_parse_date, default=None,
-                      help='显式指定目标交易日（默认自动探测，盘中会丢弃当天未完成 K）')
+                      help='显式指定目标交易日（默认自动探测，定版时刻前会丢弃当日未完成 K）')
     fill.add_argument('--workers', type=int, default=6, help='并发线程数')
     fill.add_argument('--min-interval', type=float, default=0.05,
                       help='全局最小请求间隔（秒）')
@@ -184,7 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help='末根距目标交易日超过该天数不回填（0 表示不设闸门，默认 90）')
     fill.add_argument('--guard-sample', type=int, default=5,
                       help='写前抽样对拍数量（0 表示跳过闸门）')
-    fill.add_argument('--force', action='store_true', help='闸门不达标时仍强制写入')
+    fill.add_argument('--force', action='store_true',
+                      help='抽样对拍不达标时仍强制写入（不影响当日定版闸门）')
     fill.add_argument('--report', default=None, help='把统计 JSON 写到指定路径')
     fill.set_defaults(func=_cmd_fill_daily)
 

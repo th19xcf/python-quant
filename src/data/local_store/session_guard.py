@@ -5,8 +5,13 @@
 盘中守卫
 --------
 A 股连续竞价 9:30–11:30 / 13:00–15:00，集合竞价 9:15 开始。午休期间
-当日 K 线仍只有半个交易日，同样不能落盘，因此守卫窗口取 9:15–15:00
-连续区间；收盘后（15:00 起）才允许写入当日记录。
+当日 K 线仍只有半个交易日，同样不能落盘，因此守卫窗口取 9:15 起至
+「当日 bar 定版时刻」连续区间。
+
+定版时刻默认 15:45（``DEFAULT_SETTLE_TIME``，可由 ``data.daily_bar_settle_time``
+覆盖）：15:00 收盘后科创板/创业板还有盘后固定价格交易至 15:30，腾讯等
+实时源在定版前返回的当日 bar 是仍在变化的快照（成交量/成交额未冻结）。
+定版后才允许写入当日记录。
 
 默认行为安全：构建/增量遇到「当前处于守卫窗口」时直接丢弃当日行；
 需要人工强制写入时显式传 ``force=True``（CLI ``--force-intraday``）。
@@ -26,6 +31,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from datetime import time as dtime
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 from loguru import logger
@@ -34,28 +40,51 @@ from polars.exceptions import PolarsError
 from src.data.trading_calendar import get_calendar
 
 GUARD_START = dtime(9, 15)
-GUARD_END = dtime(15, 0)
+#: 当日 bar 定版默认时刻：15:00 收盘后科创板/创业板盘后固定价格交易至 15:30，
+#: 实时源在定版前返回的当日 bar 量/额仍在变化，故取 15:45。
+DEFAULT_SETTLE_TIME = dtime(15, 45)
 
 
-def should_skip_today(moment: datetime | None = None, *, force: bool = False) -> bool:
-    """当前时刻是否处于交易时段（含集合竞价与午休，工作日）。"""
+def resolve_settle_time(config: Any | None = None) -> dtime:
+    """解析当日 bar 定版时刻；缺省或非法值回退 ``DEFAULT_SETTLE_TIME``。
+
+    唯一读取点：配置键 ``data.daily_bar_settle_time``（``HH:MM``）。采集入库
+    与落盘守卫都从这里取，避免同一时刻在多处各写一份。
+    """
+    raw = getattr(getattr(config, 'data', None), 'daily_bar_settle_time', None)
+    if raw in (None, ''):
+        return DEFAULT_SETTLE_TIME
+    try:
+        return datetime.strptime(str(raw).strip(), '%H:%M').time()
+    except (TypeError, ValueError):
+        logger.warning(
+            f'[session_guard] daily_bar_settle_time 配置无法解析（{raw!r}），'
+            f'按默认 {DEFAULT_SETTLE_TIME:%H:%M} 处理')
+        return DEFAULT_SETTLE_TIME
+
+
+def should_skip_today(moment: datetime | None = None, *, force: bool = False,
+                      settle: dtime | None = None) -> bool:
+    """当前时刻是否处于交易时段（含集合竞价、午休与收盘定版前，工作日）。"""
     if force:
         return False
     now = moment or datetime.now()
     if now.weekday() >= 5:
         return False
-    return GUARD_START <= now.time() < GUARD_END
+    return GUARD_START <= now.time() < (settle or DEFAULT_SETTLE_TIME)
 
 
 def guarded_source_date(source_last: date | None,
                         moment: datetime | None = None,
-                        *, force: bool = False) -> date | None:
+                        *, force: bool = False,
+                        settle: dtime | None = None) -> date | None:
     """把源文件末行日期截到「已收盘的最后一个交易日」。
 
     盘中源 ``.day`` 会带当日实时 K 线；它不应参与「本地是否落后」的判定，
     否则每轮增量都会把当日尚未收盘的行反复重建。
     """
-    if source_last is None or not should_skip_today(moment, force=force):
+    if source_last is None or not should_skip_today(
+            moment, force=force, settle=settle):
         return source_last
     now = moment or datetime.now()
     if source_last >= now.date():
@@ -71,11 +100,12 @@ def _previous_day(day: date) -> date:
 
 def filter_intraday_rows(frame: pl.DataFrame,
                          moment: datetime | None = None,
-                         *, force: bool = False) -> pl.DataFrame:
-    """守卫窗口内丢弃当日行；收盘后或显式 force 时原样返回。"""
+                         *, force: bool = False,
+                         settle: dtime | None = None) -> pl.DataFrame:
+    """守卫窗口内丢弃当日行；定版后或显式 force 时原样返回。"""
     if frame.is_empty() or 'date' not in frame.columns:
         return frame
-    if not should_skip_today(moment, force=force):
+    if not should_skip_today(moment, force=force, settle=settle):
         return frame
     now = moment or datetime.now()
     return frame.filter(pl.col('date') < now.date())

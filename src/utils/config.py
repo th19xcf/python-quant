@@ -152,6 +152,13 @@ class DataSettings(BaseSettings):
         default="data/local_store",
         description="本地列存根目录（相对项目根目录或绝对路径）",
     )
+    # 当日日线「定版」时刻（HH:MM）。15:00 收盘后科创板/创业板盘后固定价格
+    # 交易到 15:30 才结束，实时源（腾讯）在定版前返回的当日 bar 是仍在变化
+    # 的快照（成交量/成交额未冻结）。该时刻之前采集入库路径不写当日 bar。
+    daily_bar_settle_time: str = Field(
+        default="15:45",
+        description="当日日线视为已定版的时刻（HH:MM），此前不写入当日 bar",
+    )
     # 远程数据库兜底（默认关闭）：关闭时读侧不发起任何 MySQL 查询；
     # 仅当本地列存与通达信都没有数据时才允许显式打开。
     remote_database_fallback: bool = Field(

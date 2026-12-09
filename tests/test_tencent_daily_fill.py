@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import polars as pl
@@ -78,8 +78,27 @@ class FakeClient:
         return 0
 
 
-def _config() -> SimpleNamespace:
-    return SimpleNamespace(data=SimpleNamespace(tdx_data_path=''))
+def _config(settle: str | None = None) -> SimpleNamespace:
+    data = SimpleNamespace(tdx_data_path='')
+    if settle is not None:
+        data.daily_bar_settle_time = settle
+    return SimpleNamespace(data=data)
+
+
+def _remote_frame_through(day: date) -> pl.DataFrame:
+    """覆盖本地末根之后到 ``day`` 的最小缺口帧（含当日 bar）。"""
+    dates = [date(2026, 10, 20), day]
+    closes = [10.2, 10.4]
+    return pl.DataFrame({
+        'date': dates,
+        'open': closes,
+        'high': [value + 0.05 for value in closes],
+        'low': [value - 0.05 for value in closes],
+        'close': closes,
+        'volume': [500000.0] * len(dates),
+        'amount': [500000000.0] * len(dates),
+    }, schema_overrides={'date': pl.Date})
+
 
 
 # ----------------------------------------------------------------------
@@ -298,6 +317,92 @@ def test_guard_sample_rejects_inconsistent_source(tmp_path, monkeypatch) -> None
     assert stats['aborted'] == 'guard_failed'
     assert stats['rows_added'] == 0
     assert store.read_file('stock', '600000.SH').height == 2
+
+
+# ----------------------------------------------------------------------
+# 当日 bar 定版闸门（采集入库路径）
+# ----------------------------------------------------------------------
+def test_fill_daily_gap_skips_today_before_settle(tmp_path) -> None:
+    """交易日 15:44：跳过当日增量并给出 skip_reason，历史缺口照常补。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+    moment = datetime(2026, 12, 9, 15, 44)
+
+    stats = fill_daily_gap(
+        _config(), store,
+        FakeClient({'600000.SH': _remote_frame_through(date(2026, 12, 9))}),
+        latest_trade_date=date(2026, 12, 9), guard_sample_size=0, now=moment)
+
+    assert stats['skip_reason'] == 'before_close_settle'
+    frame = store.read_file('stock', '600000.SH')
+    assert frame is not None
+    assert date(2026, 12, 9) not in frame['date'].to_list()
+    assert stats['rows_added'] >= 1  # 历史缺口（10-20）仍被补齐
+
+
+def test_fill_daily_gap_writes_today_after_settle(tmp_path) -> None:
+    """交易日 15:46：当日 bar 已定版，正常写入且无 skip_reason。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+
+    stats = fill_daily_gap(
+        _config(), store,
+        FakeClient({'600000.SH': _remote_frame_through(date(2026, 12, 9))}),
+        latest_trade_date=date(2026, 12, 9), guard_sample_size=0,
+        now=datetime(2026, 12, 9, 15, 46))
+
+    assert stats['skip_reason'] is None
+    frame = store.read_file('stock', '600000.SH')
+    assert frame is not None and date(2026, 12, 9) in frame['date'].to_list()
+
+
+def test_fill_daily_gap_allows_non_trading_day(tmp_path) -> None:
+    """非交易日（周六）：闸门不生效。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+
+    stats = fill_daily_gap(
+        _config(), store, FakeClient(),
+        latest_trade_date=date(2026, 12, 5), guard_sample_size=0,
+        now=datetime(2026, 12, 5, 15, 0))
+
+    assert stats['skip_reason'] is None
+    assert stats['rows_added'] == 10
+
+
+def test_fill_daily_gap_allows_historical_backfill_before_settle(tmp_path) -> None:
+    """历史补数（目标日早于今天）：定版闸门不生效。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+
+    stats = fill_daily_gap(
+        _config(), store, FakeClient(),
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=0,
+        now=datetime(2026, 12, 9, 15, 0))
+
+    assert stats['skip_reason'] is None
+    assert stats['rows_added'] == 10
+
+
+def test_fill_daily_gap_settle_time_is_configurable(tmp_path) -> None:
+    """定版时刻可配：配置为 15:00 时，15:44 不再触发当日闸门。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+
+    stats = fill_daily_gap(
+        _config(settle='15:00'), store,
+        FakeClient({'600000.SH': _remote_frame_through(date(2026, 12, 9))}),
+        latest_trade_date=date(2026, 12, 9), guard_sample_size=0,
+        now=datetime(2026, 12, 9, 15, 44))
+
+    assert stats['skip_reason'] is None
+    frame = store.read_file('stock', '600000.SH')
+    assert frame is not None and date(2026, 12, 9) in frame['date'].to_list()
 
 
 def test_cli_refuses_network_without_allow_remote() -> None:

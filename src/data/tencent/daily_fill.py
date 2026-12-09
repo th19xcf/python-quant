@@ -30,6 +30,10 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic
+from src.data.local_store.session_guard import (
+    DEFAULT_SETTLE_TIME,
+    resolve_settle_time,
+)
 from src.data.local_store.store import (
     _META_SCHEMA,
     STORE_VERSION,
@@ -38,12 +42,11 @@ from src.data.local_store.store import (
 )
 from src.data.tdx_day_parser import parse_day_file
 from src.data.tencent.client import TencentClient, TencentError
+from src.data.trading_calendar import previous_trading_day, trading_status
 from src.utils.code_converter import to_tdx_file_stem, to_ts_code
 
 #: 默认只补个股与指数；基金口径相同但历史上多为已退市标的，按需 --data-type all
 DEFAULT_DATA_TYPES = ('stock', 'index')
-#: 收盘后与盘中分界：盘中（<15:05）丢弃当天的未完成日 K
-_CLOSE_CUTOFF = dtime(15, 5)
 #: 价格对拍容差（指数接口按 0.01 取整，故用 0.011）
 _PRICE_TOLERANCE = 0.011
 _VOLUME_TOLERANCE = 1.0
@@ -188,11 +191,13 @@ def refresh_meta(store: LocalQuoteStore,
 def resolve_latest_trade_date(client: TencentClient, now: datetime | None = None,
                               benchmarks: Sequence[str] = (
                                   '600000.SH', '000001.SZ', '600519.SH',
-                                  '601318.SH', '000858.SZ')) -> date:
+                                  '601318.SH', '000858.SZ'),
+                              *, cutoff: dtime = DEFAULT_SETTLE_TIME) -> date:
     """用若干高流动性标的推断最新**已完成**交易日。
 
-    盘中（15:05 前）腾讯会返回当天的未完成日 K，必须丢弃，否则会把
-    半根 K 线写进日线列存。
+    定版时刻（默认 15:45，见 ``DEFAULT_SETTLE_TIME``）前腾讯返回的当日
+    日 K 是仍在变化的实时快照，必须丢弃，否则会把未定版的当日 bar 写进
+    日线列存。
     """
     now = now or datetime.now()
     candidates: list[date] = []
@@ -205,7 +210,7 @@ def resolve_latest_trade_date(client: TencentClient, now: datetime | None = None
         if frame.is_empty():
             continue
         dates = frame['date'].to_list()
-        if dates and dates[-1] == now.date() and now.time() < _CLOSE_CUTOFF:
+        if dates and dates[-1] == now.date() and now.time() < cutoff:
             dates = dates[:-1]
         if dates:
             candidates.append(max(dates))
@@ -426,6 +431,8 @@ class _FillJob:
     latest: date
     since: date | None
     meta_rows: dict[tuple[str, str], dict[str, Any]]
+    #: 非空时丢弃不早于该日期的行（当日 bar 未定版，写前闸门）。
+    drop_from: date | None = None
     stop: bool = False
 
 
@@ -486,6 +493,9 @@ def _fetch_one(cov: QuoteCoverage,
         return 'no_new', 0, None
     remote = remote.filter(
         (pl.col('date') > cov.end) & (pl.col('date') <= job.latest))
+    if job.drop_from is not None:
+        # 写前闸门：当日 bar 未定版时即便被显式指定为目标日也不落盘。
+        remote = remote.filter(pl.col('date') < job.drop_from)
     if job.since is not None:
         remote = remote.filter(pl.col('date') >= job.since)
     remote = _sanitize(remote)
@@ -564,6 +574,7 @@ def fill_daily_gap(
     max_gap_days: int | None = 90,
     guard_sample_size: int = 5,
     force: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """把本地列存补齐到最新已完成交易日（幂等、可续跑）。
 
@@ -579,6 +590,7 @@ def fill_daily_gap(
             （``None`` 表示不设闸门，仅用于显式历史回填场景）
         guard_sample_size: 写前抽样对拍数量（0 表示跳过）
         force: 抽样一致性不达标时仍强制写入（默认禁止）
+        now: 判定「当日 bar 是否定版」的时刻；测试注入用，缺省取当前时间
 
     Returns:
         统计字典（标的数、行数、覆盖交易日、耗时、失败清单、闸门结果等）。
@@ -586,6 +598,9 @@ def fill_daily_gap(
     started = time.perf_counter()
     root = quote_store.root
     tdx_path = _resolve_tdx_path(config)
+    moment = now or datetime.now()
+    settle = resolve_settle_time(config)
+    auto_latest = latest_trade_date is None
 
     logger.info('[tencent-fill] 扫描本地列存覆盖度 ...')
     coverages = scan_quote_files(root)
@@ -593,7 +608,30 @@ def fill_daily_gap(
 
     wanted = _normalize_codes(codes)
     candidates = _filter_candidates(coverages, data_types, wanted)
-    latest = latest_trade_date or resolve_latest_trade_date(client)
+    latest = latest_trade_date or resolve_latest_trade_date(
+        client, now=moment, cutoff=settle)
+
+    # ---- 当日 bar 定版闸门（写入前判定，所有入口共用） ----
+    # 交易日 15:45 前当日 bar 仍是实时快照：跳过当日增量，但继续补历史缺口。
+    # 显式历史补数（目标日早于今天）与非交易日不受影响。
+    skip_reason: str | None = None
+    drop_from: date | None = None
+    wants_today = auto_latest or latest >= moment.date()
+    if wants_today and moment.weekday() < 5 and moment.time() < settle:
+        is_trading, basis = trading_status(moment.date(), root)
+        if is_trading:
+            requested = latest
+            skip_reason = 'before_close_settle'
+            drop_from = moment.date()
+            if latest >= moment.date():
+                previous = previous_trading_day(moment.date(), root)
+                if previous is not None:
+                    latest = previous
+            logger.warning(
+                f'[tencent-fill] 当日行情未定版（{moment:%Y-%m-%d %H:%M} < '
+                f'{settle:%H:%M}，{basis}），跳过当日增量 '
+                f'skip_reason={skip_reason}；目标交易日 {requested} -> {latest}')
+
     behind = [cov for cov in candidates if cov.end < latest]
     stale, skipped_gap = _split_by_gap(behind, latest, max_gap_days)
     if max_symbols is not None:
@@ -605,6 +643,7 @@ def fill_daily_gap(
         + ('（dry-run，不落盘）' if dry_run else ''))
     base_stats: dict[str, Any] = {
         'latest_trade_date': str(latest),
+        'skip_reason': skip_reason,
         'scanned_symbols': len(coverages),
         'candidate_symbols': len(candidates),
         'stale_symbols': len(stale),
@@ -637,7 +676,8 @@ def fill_daily_gap(
 
     job = _FillJob(
         quote_store=quote_store, client=client, latest=latest,
-        since=since, meta_rows=read_meta_rows(quote_store))
+        since=since, meta_rows=read_meta_rows(quote_store),
+        drop_from=drop_from)
     updated, by_type, failed, no_new = _fetch_and_merge(job, stale, workers, started)
 
     refreshed = dict(coverages)

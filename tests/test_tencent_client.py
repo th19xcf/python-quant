@@ -270,25 +270,25 @@ def _daily_frame(dates: list[date], closes: list[float]) -> pl.DataFrame:
     }, schema_overrides={'date': pl.Date})
 
 
-def test_resolve_latest_trade_date_drops_intraday_bar() -> None:
-    class Client:
-        def fetch_daily(self, code: str, count: int = 10) -> pl.DataFrame:
-            return _daily_frame([date(2026, 10, 30), date(2026, 11, 2), date(2026, 11, 3)],
-                                [10.0, 10.1, 10.2])
-
-    resolved = resolve_latest_trade_date(
-        Client(), now=datetime(2026, 11, 3, 10, 0))
-    assert resolved == date(2026, 11, 2)
-
-
-def test_resolve_latest_trade_date_after_close_keeps_today() -> None:
+def test_resolve_latest_trade_date_drops_bar_before_settle() -> None:
+    """定版时刻（默认 15:45）前丢弃当日实时快照。"""
     class Client:
         def fetch_daily(self, code: str, count: int = 10) -> pl.DataFrame:
             return _daily_frame([date(2026, 10, 30), date(2026, 11, 2), date(2026, 11, 3)],
                                 [10.0, 10.1, 10.2])
 
     assert resolve_latest_trade_date(
-        Client(), now=datetime(2026, 11, 3, 15, 30)) == date(2026, 11, 3)
+        Client(), now=datetime(2026, 11, 3, 15, 44)) == date(2026, 11, 2)
+
+
+def test_resolve_latest_trade_date_after_settle_keeps_today() -> None:
+    class Client:
+        def fetch_daily(self, code: str, count: int = 10) -> pl.DataFrame:
+            return _daily_frame([date(2026, 10, 30), date(2026, 11, 2), date(2026, 11, 3)],
+                                [10.0, 10.1, 10.2])
+
+    assert resolve_latest_trade_date(
+        Client(), now=datetime(2026, 11, 3, 15, 46)) == date(2026, 11, 3)
 
 
 def test_resolve_latest_trade_date_raises_without_data() -> None:
