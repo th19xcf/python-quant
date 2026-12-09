@@ -15,6 +15,9 @@
 全部使用临时目录与合成 ``.day`` / parquet，不读取正式库。
 """
 
+import hashlib
+import json
+import os
 import struct
 import sys
 from datetime import date
@@ -1407,3 +1410,26 @@ def test_build_aligns_when_snapshot_factors_changed(tmp_path):
     assert frame is not None
     assert frame['qfq_factor'].to_list() == [0.5, 0.5, 0.5]
     assert frame['hfq_factor'].to_list() == [2.0, 2.0, 2.0]
+
+
+def test_persist_build_facts_feeds_manifest_cache(tmp_path, monkeypatch):
+    """构建写盘事实经既有 FactsCache 交接给日更 facts_hash（跨进程）。"""
+    tdx = tmp_path / 'tdx'
+    _write_day(tdx, 'sh', '510300', _records(3))
+    root = _store_root(tmp_path)
+    store, factor_store = LocalQuoteStore(root), LocalFactorStore(root)
+    _write_fund_factor_snapshot(
+        root, [('510300.SH', day, 1.0, 1.0) for day in _DATES])
+    build(_build_config(tdx), store, factor_store, data_type='fund')
+
+    cache_path = tmp_path / 'facts.json'
+    monkeypatch.setenv('QUANT_MANIFEST_HASH_CACHE', str(cache_path))
+    build_module._persist_build_facts(store, {'fund': ['510300.SH']})
+
+    payload = json.loads(cache_path.read_text(encoding='utf-8'))
+    quote = store.quote_path('fund', '510300.SH')
+    entry = payload['entries'][os.path.normcase(str(quote.resolve()))]
+    facts = entry['facts']
+    assert facts['sha256'] == hashlib.sha256(quote.read_bytes()).hexdigest()
+    assert facts['rows'] == 3
+    assert facts['columns']
