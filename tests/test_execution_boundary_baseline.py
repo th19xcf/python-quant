@@ -2,7 +2,8 @@
 
 基线由 [execution_boundary_harness.py](file:///e:/code/python/quant/tests/execution_boundary_harness.py)
 生成，覆盖封板买不进、连续跌停卖不出、卖单 TTL 到期、停牌、ST 未知、
-上市首日无前收，以及测试基线里的一个常规多标的场景。
+上市首日无前收、常规多标的场景，以及 T+1 当日买入禁卖、跌停一字板超 TTL
+卖单作废、资金不足拒单三条交易约束。
 
 本文件只读 ``src/``：阴性对照通过 ``monkeypatch`` 在运行时注入偏差，
 测试结束自动回退，不改任何源文件、不留文件痕迹。
@@ -43,7 +44,7 @@ def test_boundary_baseline_matches(actual):
 
 
 def test_baseline_covers_all_required_boundaries(actual):
-    """基线必须真的覆盖任务要求的 7 类场景，防止场景被误删成空壳。"""
+    """基线必须真的覆盖任务要求的 10 类场景，防止场景被误删成空壳。"""
     required = {
         "limit_up_buy_blocked",
         "limit_down_sell_retry_fills",
@@ -52,8 +53,12 @@ def test_baseline_covers_all_required_boundaries(actual):
         "st_unknown_gap_up_fills",
         "ipo_first_day_no_prev_close",
         "regular_large_8x250",
+        "t_plus_1_same_day_sell_blocked",
+        "one_word_limit_down_sell_ttl_expired",
+        "insufficient_cash_buy_rejected",
     }
     assert required <= set(actual)
+    assert len(required) == len(actual)
 
     # 封板买不进：无成交，买单按 not_tradable 作废
     assert actual["limit_up_buy_blocked"]["trades"] == []
@@ -100,6 +105,36 @@ def test_baseline_covers_all_required_boundaries(actual):
     assert len(regular["trades"]) >= 100
     assert {t["side"] for t in regular["trades"]} == {"buy", "sell"}
     assert len({t["code"] for t in regular["trades"]}) == 8
+
+    # T+1 当日买入禁卖：当日卖单被账本守卫拒绝，次日解禁后成交、持仓清零
+    t1 = actual["t_plus_1_same_day_sell_blocked"]
+    assert [t["side"] for t in t1["trades"]] == ["buy", "sell"]
+    assert [t["date"] for t in t1["trades"]] == ["2024-01-02", "2024-01-03"]
+    blocked = t1["rejected_orders"]
+    assert len(blocked) == 1
+    assert blocked[0]["side"] == "sell"
+    assert blocked[0]["reason"] == "t_plus_1"
+    assert "违反 T+1" in blocked[0]["message"]
+    assert t1["positions"] == {"600000.SH": 0}
+
+    # 跌停一字板卖不出：开盘即跌停连续 6 日受阻重试，超 TTL=5 到期作废
+    one_word = actual["one_word_limit_down_sell_ttl_expired"]
+    assert [t["side"] for t in one_word["trades"]] == ["buy"]
+    assert [o["blocked_days"] for o in one_word["blocked_orders"]] \
+        == [1, 2, 3, 4, 5, 6]
+    assert one_word["blocked_reason_counts"] == {"limit_down": 6}
+    ttl_one_word = one_word["expired_orders"][0]
+    assert ttl_one_word["reason"] == "limit_locked_ttl"
+    assert ttl_one_word["blocked_by"] == "limit_down"
+    assert ttl_one_word["blocked_days"] == 6
+    assert one_word["expired_reason_counts"] == {"limit_locked_ttl": 1}
+
+    # 资金不足拒单：可负担股数为 0，买单作废并记原因码 insufficient_cash
+    poor = actual["insufficient_cash_buy_rejected"]
+    assert poor["trades"] == []
+    assert [o["reason"] for o in poor["expired_orders"]] == ["insufficient_cash"]
+    assert poor["expired_reason_counts"] == {"insufficient_cash": 1}
+    assert poor["positions"] == {"600000.SH": 0}
 
 
 def test_diff_detects_one_cent_cost_change(monkeypatch):
@@ -152,4 +187,4 @@ def test_baseline_file_is_machine_readable():
     payload = json.loads(BASELINE.read_text(encoding="utf-8"))
     assert payload["scenarios"]
     assert payload["env"]["python"]
-    assert len(payload["scenarios"]) == 7
+    assert len(payload["scenarios"]) == 10

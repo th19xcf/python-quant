@@ -109,6 +109,32 @@
     }
    ]
   },
+  "insufficient_cash_buy_rejected": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [
+    {
+     "code": "600000.SH",
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "qty": 0,
+     "reason": "insufficient_cash",
+     "side": "buy"
+    }
+   ],
+   "expired_reason_counts": {
+    "insufficient_cash": 1
+   },
+   "fill_confidence": "high",
+   "final_equity": 1000000.0,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": []
+  },
   "ipo_first_day_no_prev_close": {
    "blocked_orders": [],
    "blocked_reason_counts": {},
@@ -222,6 +248,109 @@
    "rejected_orders": [],
    "st_unknown": false,
    "trades": []
+  },
+  "one_word_limit_down_sell_ttl_expired": {
+   "blocked_orders": [
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 1,
+     "code": "600000.SH",
+     "date": "2023-01-04T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 2,
+     "code": "600000.SH",
+     "date": "2023-01-05T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 3,
+     "code": "600000.SH",
+     "date": "2023-01-06T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 4,
+     "code": "600000.SH",
+     "date": "2023-01-09T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 5,
+     "code": "600000.SH",
+     "date": "2023-01-10T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    },
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 6,
+     "code": "600000.SH",
+     "date": "2023-01-11T00:00:00",
+     "fill_confidence": "high",
+     "qty": null,
+     "reason": "sell_locked",
+     "side": "sell"
+    }
+   ],
+   "blocked_reason_counts": {
+    "limit_down": 6
+   },
+   "expired_orders": [
+    {
+     "blocked_by": "limit_down",
+     "blocked_days": 6,
+     "code": "600000.SH",
+     "date": "2023-01-11T00:00:00",
+     "fill_confidence": "high",
+     "qty": 0,
+     "reason": "limit_locked_ttl",
+     "side": "sell"
+    }
+   ],
+   "expired_reason_counts": {
+    "limit_locked_ttl": 1
+   },
+   "fill_confidence": "high",
+   "final_equity": 537372.3799999999,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 4900
+   },
+   "rejected_orders": [],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 16560.199999999953,
+     "code": "600000.SH",
+     "cost": 3439.8,
+     "date": "2023-01-03T00:00:00",
+     "fill_confidence": "high",
+     "position": 4900,
+     "price": 200.0,
+     "shares": 4900,
+     "side": "buy"
+    }
+   ]
   },
   "regular_large_8x250": {
    "blocked_orders": [],
@@ -1860,6 +1989,54 @@
      "position": 0,
      "price": 100.0,
      "shares": 9900,
+     "side": "sell"
+    }
+   ]
+  },
+  "t_plus_1_same_day_sell_blocked": {
+   "blocked_orders": [],
+   "blocked_reason_counts": {},
+   "expired_orders": [],
+   "expired_reason_counts": {},
+   "fill_confidence": "high",
+   "final_equity": 100000.0,
+   "overwritten_orders": [],
+   "positions": {
+    "600000.SH": 0
+   },
+   "rejected_orders": [
+    {
+     "code": "600000.SH",
+     "date": "2024-01-02",
+     "fill_confidence": "high",
+     "message": "600000.SH 违反 T+1：2024-01-02 买入 100 股当日不可卖出，可卖 0 股，实际卖出 100",
+     "qty": 100,
+     "reason": "t_plus_1",
+     "side": "sell"
+    }
+   ],
+   "st_unknown": false,
+   "trades": [
+    {
+     "cash": 99000.0,
+     "code": "600000.SH",
+     "cost": 0.0,
+     "date": "2024-01-02",
+     "fill_confidence": "high",
+     "position": 100,
+     "price": 10.0,
+     "shares": 100,
+     "side": "buy"
+    },
+    {
+     "cash": 100000.0,
+     "code": "600000.SH",
+     "cost": 0.0,
+     "date": "2024-01-03",
+     "fill_confidence": "high",
+     "position": 0,
+     "price": 10.0,
+     "shares": 100,
      "side": "sell"
     }
    ]

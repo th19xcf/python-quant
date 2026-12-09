@@ -1,9 +1,11 @@
 """EventBacktestRunner 撮合边界的行为等价性基线与逐笔 diff 入口。
 
 本模块只做两件事：
-1. 用固定的小面板驱动 ``EventBacktestRunner``，把 7 个撮合边界场景的
+1. 用固定的小面板驱动 ``EventBacktestRunner``，把 10 个撮合边界场景的
    **逐笔成交与订单事件**（日期 / 代码 / 方向 / 数量 / 价格 / 费用 /
-   拒单原因 / 账户现金与持仓）归一成稳定 JSON；
+   拒单原因 / 账户现金与持仓）归一成稳定 JSON；其中 T+1 当日买入禁卖
+   在引擎里属账本级守卫（信号 T 收盘 → T+1 开盘，正常信号流不触发），
+   故该场景直接驱动 ``AccountBook``，其余 9 个场景走完整 runner；
 2. 提供 CLI，对任意一次运行输出与基线做逐字段 diff，差异定位到
    ``scenario.trades[i].price`` 这一级。
 
@@ -131,7 +133,12 @@ def _runner_kwargs(ttl: int = 5) -> Dict[str, Any]:
 
 
 def build_scenarios() -> Dict[str, Dict[str, Any]]:
-    """返回 7 个场景的完整输入（每次调用都是新对象，避免状态串扰）。"""
+    """返回 10 个场景的完整输入（每次调用都是新对象，避免状态串扰）。
+
+    默认 ``kind`` 为 ``runner``：走 ``EventBacktestRunner.run`` 的完整撮合；
+    ``kind='account_book_t_plus_1'`` 的场景直接驱动账本，用于锁定引擎
+    信号流结构上不可触发的 T+1 当日回转守卫。
+    """
     scenarios: Dict[str, Dict[str, Any]] = {}
 
     scenarios["limit_up_buy_blocked"] = {
@@ -184,6 +191,42 @@ def build_scenarios() -> Dict[str, Dict[str, Any]]:
     scenarios["ipo_first_day_no_prev_close"] = {
         "universe": {"600000.SH": _frame(
             opens=[None, 144.0, 144.0], closes=[None, 144.0, 144.0])},
+        "signals": {0: "buy"},
+        "st_status": {"600000.SH": False},
+        "runner": _runner_kwargs(),
+    }
+
+    # T+1 当日买入禁卖：引擎结构与信号流均为 T 收盘 → T+1 开盘，正常
+    # 撮合不会触发，故直接驱动 AccountBook 锁定守卫——当日买入后同日卖出
+    # 抛「违反 T+1」，次日解禁可全部卖出。
+    scenarios["t_plus_1_same_day_sell_blocked"] = {
+        "kind": "account_book_t_plus_1",
+        "code": "600000.SH",
+        "initial_capital": 100_000.0,
+        "price": 10.0,
+        "shares": 100,
+        "day1": "2024-01-02",
+        "day2": "2024-01-03",
+    }
+
+    # 跌停一字板卖不出顺延：开盘即跌停（一字板，volume>0 非停牌），卖单
+    # 逐日受阻重试；默认 blocked_sell_ttl_days=5，第 6 次受阻超限 →
+    # blocked_by='limit_down'、reason='limit_locked_ttl' 作废。
+    scenarios["one_word_limit_down_sell_ttl_expired"] = {
+        "universe": {"600000.SH": _frame(
+            opens=[200.0, 200.0, 180.0, 162.0, 145.80, 131.22, 118.098, 106.2882],
+            closes=[200.0, 200.0, 180.0, 162.0, 145.80, 131.22, 118.098, 106.2882])},
+        "signals": {0: "buy", 1: "sell"},
+        "st_status": {"600000.SH": False},
+        "runner": _runner_kwargs(ttl=5),
+    }
+
+    # 资金不足拒单：单价 100 万，即使 1 手（100 股）也需 1 亿，远超 100 万
+    # 初始资金 → 可负担股数为 0，买单作废并记 reason='insufficient_cash'。
+    scenarios["insufficient_cash_buy_rejected"] = {
+        "universe": {"600000.SH": _frame(
+            opens=[1_000_000.0, 1_000_000.0, 1_000_000.0],
+            closes=[1_000_000.0, 1_000_000.0, 1_000_000.0])},
         "signals": {0: "buy"},
         "st_status": {"600000.SH": False},
         "runner": _runner_kwargs(),
@@ -250,7 +293,68 @@ def _normalize(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _run_account_book_t_plus_1(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """直接驱动账本锁定 T+1 当日回转守卫，返回与 runner 同构的归一结果。
+
+    引擎是「信号 T 收盘 → T+1 开盘」的结构，正常信号流不会出现同日买又卖，
+    故这里以账本级行为为准：day1 买入当日试图卖出必须抛「违反 T+1」，账本
+    不被改写；day2 解禁后同量卖出成交、持仓清零。
+    """
+    from datetime import date
+
+    from src.backtest.engine.execution_types import AccountBook
+
+    code = spec["code"]
+    price = float(spec["price"])
+    shares = int(spec["shares"])
+    day1 = date.fromisoformat(spec["day1"])
+    day2 = date.fromisoformat(spec["day2"])
+    book = AccountBook(spec["initial_capital"], [code])
+
+    book.buy(code, price, shares, 0.0, trade_date=day1)
+    trades: List[Dict[str, Any]] = [{
+        "date": _iso(day1), "code": code, "side": "buy", "shares": shares,
+        "price": price, "cost": 0.0, "cash": book.cash[code],
+        "position": book.position(code), "fill_confidence": "high",
+    }]
+
+    rejected: List[Dict[str, Any]] = []
+    try:
+        book.sell(code, price, shares, 0.0, trade_date=day1)
+    except ValueError as exc:
+        # 守卫拒绝发生在记账之前：账本现金/持仓保持不变
+        rejected.append({
+            "date": _iso(day1), "code": code, "side": "sell",
+            "reason": "t_plus_1", "qty": shares,
+            "fill_confidence": "high", "message": str(exc),
+        })
+
+    book.sell(code, price, shares, 0.0, trade_date=day2)
+    trades.append({
+        "date": _iso(day2), "code": code, "side": "sell", "shares": shares,
+        "price": price, "cost": 0.0, "cash": book.cash[code],
+        "position": book.position(code), "fill_confidence": "high",
+    })
+
+    return {
+        "trades": trades,
+        "expired_orders": [],
+        "blocked_orders": [],
+        "rejected_orders": rejected,
+        "overwritten_orders": [],
+        "positions": dict(sorted(book.positions.items())),
+        "final_equity": book.total_equity(),
+        "st_unknown": False,
+        "fill_confidence": "high",
+        "expired_reason_counts": {},
+        "blocked_reason_counts": {},
+    }
+
+
 def run_scenario(spec: Dict[str, Any]) -> Dict[str, Any]:
+    if spec.get("kind") == "account_book_t_plus_1":
+        return _run_account_book_t_plus_1(spec)
+
     from src.backtest.costs.cost_model import CostModel
     from src.backtest.engine.execution_core import EventBacktestRunner
     from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
