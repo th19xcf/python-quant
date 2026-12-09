@@ -32,24 +32,29 @@ import polars as pl
 from src.backtest.strategies.base_strategy import BaseStrategy
 
 
-def _monthly_rebalance_dates(dates: List[Any], offset: int = 0) -> set:
+def _monthly_rebalance_dates(dates: List[Any], offset: int = 0) -> List[Any]:
     """从交易日序列中取月频调仓日（每月 offset 个交易日）。
 
     offset=0 → 每月第一个交易日；offset=-1 → 每月最后一个交易日。
+
+    返回按时间升序排列的列表（而非 ``set``）：调用方按此顺序推进
+    ``target_tracker``（旧目标→sell、新目标→buy），顺序必须与日期一致，
+    否则增删未来调仓日会改变 ``set`` 的哈希布局、连带改写历史信号。
     """
     out: Dict[tuple, Any] = {}
     for d in dates:
         y_m = (d.year, d.month)
         out.setdefault(y_m, []).append(d)
-    result = set()
-    for y_m, month_dates in out.items():
-        if offset >= 0 and offset < len(month_dates):
-            result.add(month_dates[offset])
+    result: List[Any] = []
+    for month_dates in out.values():
+        if 0 <= offset < len(month_dates):
+            result.append(month_dates[offset])
         elif offset < 0:
             idx = len(month_dates) + offset
             if idx >= 0:
-                result.add(month_dates[idx])
-    return result
+                result.append(month_dates[idx])
+    # 显式排序：不依赖 dict 插入序或集合布局，保证截断前后前缀一致
+    return sorted(result)
 
 
 class BTopNStrategy(BaseStrategy):

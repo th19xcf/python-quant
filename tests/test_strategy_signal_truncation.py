@@ -151,22 +151,13 @@ def _b_topn_universe(n: int = 150) -> Tuple[Dict[str, pl.DataFrame], Dict[str, s
     return universe, industry_map
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        'BTopN 现有实现违反截断不变量：_monthly_rebalance_dates 返回 set，'
-        'generate_signals_vectorized 以「for day in rebalance_dates」按集合哈希序'
-        '而非日期序推进 target_tracker，增删未来调仓日会改变历史买入/卖出记账。'
-        '本次只加护栏不改策略逻辑；待改为对调仓日排序后删除本标记。'
-    ),
-)
 def test_b_topn_universe_signal_truncation() -> None:
     """横截面 BTopN：截断到 T 日后重算，各标的 T 及以前信号必须逐值不变。
 
     调仓日列表本身在截断前后一致（默认 ``rebalance_offset=0`` 取每月最早一根
-    bar），但当前实现把调仓日放进 ``set`` 后按集合哈希序遍历，``target_tracker``
-    的买入/卖出记账随遍历顺序变化，于是增删未来调仓日会改写历史信号。本用例
-    以 xfail 登记该已知违反，根因见上方标记；修好后删除 xfail 即为正式护栏。
+    bar）。历史上 ``_monthly_rebalance_dates`` 返回 ``set``，``target_tracker``
+    按集合哈希序推进，增删未来调仓日会改写历史 buy/sell 记账；现该函数返回
+    按日期升序的列表，本用例即作为截断不变量的正式护栏。
     """
     universe, industry_map = _b_topn_universe()
     history = dict(universe)
