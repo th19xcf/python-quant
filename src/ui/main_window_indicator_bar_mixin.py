@@ -20,11 +20,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.api.chip_api import (
+from src.ui.data_stock_controller import MIN_BAR_COUNT
+from src.usecases.chip_service import (
     DEFAULT_TURNOVER_FLOOR_MODE,
     TURNOVER_FLOOR_LABELS,
 )
-from src.ui.data_stock_controller import MIN_BAR_COUNT
 from src.utils.logger import logger
 
 # 指标栏中已实现（可点击）的指标名：既是按钮样式判据，也是启动自检的注入源

@@ -15,7 +15,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPicture, QResizeEvent
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
-from src.api.chip_api import (
+from src.ui.task_manager import global_task_manager
+from src.usecases.chip_service import (
     CLAMPED_WARN_THRESHOLD,
     DEFAULT_BINS,
     DEFAULT_TURNOVER_FLOOR_MODE,
@@ -27,7 +28,6 @@ from src.api.chip_api import (
     compute_chip_profile,
     prepare_chip_frame,
 )
-from src.ui.task_manager import global_task_manager
 from src.utils.logger import logger
 
 # 与通达信接近的暖色获利盘 / 冷色套牢盘

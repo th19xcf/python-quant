@@ -215,13 +215,14 @@ def test_ui_has_no_tdx_binary_parser_copy():
 
 
 #: 通用分层守卫：源包 → 禁止依赖的目标包（2026-12-05 从 ui/advice 扩到核心层；
-#: 2026-12-09 补 data→tech_analysis、tech_analysis→database）
-#: 依赖方向 core/utils → data → backtest/risk → advice → usecases → ui。
+#: 2026-12-09 补 data→tech_analysis、tech_analysis→database、api→data/tech_analysis）
+#: 依赖方向 api/core/utils → data → backtest/risk → advice → usecases → ui。
 LAYER_GUARD: dict[str, tuple[str, ...]] = {
     'core': ('data', 'backtest', 'risk', 'advice', 'usecases', 'database',
              'quant', 'recommendation', 'alpha', 'tech_analysis', 'ui', 'api'),
     'utils': ('data', 'backtest', 'risk', 'advice', 'usecases', 'database',
               'quant', 'recommendation', 'alpha', 'tech_analysis', 'ui'),
+    'api': ('data', 'tech_analysis'),
     'data': ('backtest', 'advice', 'usecases', 'ui', 'recommendation', 'tech_analysis'),
     'backtest': ('advice', 'usecases', 'ui', 'recommendation'),
     'tech_analysis': ('database',),
