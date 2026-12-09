@@ -87,6 +87,8 @@ def test_calendar_coverage_wired_in_both_tiers():
     assert all('--only' not in cmd for _, cmd in me.DAILY_STEPS)
     # 行业 PIT 月更走独立联网开关，必须由 DAILY_STEPS 显式透传；全局 --allow-remote 不代替它。
     assert any('--allow-remote-industry-pit' in cmd for _, cmd in me.DAILY_STEPS)
+    # 16:50 入口不需要额外参数即默认跳过通达信盘后下载（需人工补数时才显式 --tdx-download）。
+    assert all('--tdx-download' not in cmd for _, cmd in me.DAILY_STEPS)
 
 
 def test_maintenance_steps_exclude_market_mutating():

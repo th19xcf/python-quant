@@ -954,7 +954,7 @@ def test_run_apply_preflight_skips_tdx_steps_keeps_exit_code(tmp_path, monkeypat
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
                                  inputs={}, range_label='', config=None)
     args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
-                                 tdx_preflight=True, skip_tdx_download=True, codes='')
+                                 tdx_preflight=True, codes='')
 
     # 只有基金滞后：股票/指数已就绪的 build 照常跑，只跳过 fund_quote
     monkeypatch.setattr(du, '_tdx_preflight', lambda plan, kinds: (
@@ -993,11 +993,56 @@ def test_run_apply_preflight_skips_build_when_stock_lags(tmp_path, monkeypatch):
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
                                  inputs={}, range_label='', config=None)
     args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
-                                 tdx_preflight=True, skip_tdx_download=True, codes='')
+                                 tdx_preflight=True, codes='')
 
     assert du._run_apply(plan, args) == 0
     assert calls == ['fund']
     end = [e for e in _read_events(log_file) if e.get('event') == 'run_end'][0]
+    assert end['exit'] == 0 and end['source_lag'] == ['build']
+
+
+def test_tdx_download_default_off_and_preflight_auto_on():
+    """默认跳过下载；完整日更自动开预检，显式下载/定向/补数不自动开。"""
+    default_args = types.SimpleNamespace(codes='', tdx_download=False)
+    assert du._tdx_download_enabled(default_args, ()) is False
+    assert du._tdx_preflight_enabled(default_args, ()) is True
+    explicit = types.SimpleNamespace(codes='', tdx_download=True)
+    assert du._tdx_download_enabled(explicit, ()) is True
+    assert du._tdx_preflight_enabled(explicit, ()) is False
+    assert du._tdx_preflight_enabled(default_args, ('build',)) is False
+    codes = types.SimpleNamespace(codes='600000.SH', tdx_download=True)
+    assert du._tdx_download_enabled(codes, ()) is False
+    assert du._tdx_preflight_enabled(codes, ()) is False
+
+
+def test_run_apply_default_skips_download_and_marks_stock_lag(tmp_path, monkeypatch):
+    """默认日更不调下载；股票末根滞后时 build 不执行、记 source_lag，整体 rc 仍 0。"""
+    log_file = tmp_path / 'daily_update.log'
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
+    monkeypatch.setattr(du, '_unique_batch_dir', lambda base: tmp_path / base)
+    monkeypatch.setattr(du, '_run_tdx_download', lambda plan, args: (_ for _ in ()).throw(
+        AssertionError('默认不应调用盘后日线下载')))
+    calls: list[str] = []
+    steps = [
+        ('build', '本地行情构建', True, lambda: calls.append('build') or (True, 'ok')),
+        ('manifest', 'manifest 回写与校验', True, lambda: (True, 'ok')),
+    ]
+    monkeypatch.setattr(du, '_step_list', lambda plan, args, state: steps)
+    monkeypatch.setattr(du, '_tdx_preflight', lambda plan, kinds: (
+        False, '通达信未就绪（目标 2026-12-08）：股票末根 2026-12-05',
+        {'stock': date(2026, 12, 5), 'index': date(2026, 12, 5)}))
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
+                                 inputs={}, range_label='', config=None)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9, codes='')
+
+    assert du._run_apply(plan, args) == 0
+    assert calls == []
+    events = _read_events(log_file)
+    assert not [e for e in events if e.get('event') == 'tdx_download_degraded']
+    assert [e for e in events if e.get('event') == 'tdx_preflight'][0]['ready'] is False
+    end = [e for e in events if e.get('event') == 'run_end'][0]
     assert end['exit'] == 0 and end['source_lag'] == ['build']
 
 
@@ -1026,7 +1071,7 @@ def test_run_apply_resume_from_runs_suffix_only(tmp_path, monkeypatch):
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8), gaps=[],
                                  inputs={}, range_label='', config=None)
     args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
-                                 resume_from='build', skip_tdx_download=True, codes='')
+                                 resume_from='build', codes='')
 
     assert du._run_apply(plan, args) == 0
     assert calls == ['build', 'breadth', 'manifest']
@@ -1581,7 +1626,8 @@ def test_tdx_download_failure_degrades_and_continues(tmp_path, monkeypatch):
         lambda plan, args: (False, '第 1 次：open_dialog 失败；第 2 次：open_dialog 失败'))
     plan = types.SimpleNamespace(latest=date(2026, 12, 1), gaps=[], inputs={},
                                  range_label='', config=None)
-    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9)
+    args = types.SimpleNamespace(batch='t', target_holdings=False, capital=1e9,
+                                 tdx_download=True)
 
     assert du._run_apply(plan, args) == 1
     assert calls == ['staging', 'steps'], '降级后仍要执行后续步骤'

@@ -67,7 +67,7 @@ EXIT_LOCK_BUSY = 3
 #: ``--allow-remote`` 放开，其他联网步骤仍只认全局开关。
 DAILY_STEPS: tuple[tuple[str, list[str]], ...] = (
     ('daily_update', [sys.executable, 'tools/daily_update.py', '--apply', '--allow-remote',
-                      '--allow-remote-industry-pit', '--skip-tdx-download', '--no-tdx-landing-guard']),
+                      '--allow-remote-industry-pit', '--no-tdx-landing-guard']),
 )
 
 

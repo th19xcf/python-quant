@@ -5,9 +5,12 @@
 步骤顺序（与 ``STEP_PLAN`` 一致，dry-run 会原样打印）::
 
      0. 盘后日线下载     tools/tdx_eod_download.py --expect-date <目标日>（下载 + 落盘校验）
-                       完整日更在写盘之前先跑，失败自动重试 1 次（共 2 次）；
+                       默认跳过（该步骤驱动本机 TdxW 客户端，无人值守成功率低）；
+                       `--tdx-download` 显式开启，开启后失败自动重试 1 次（共 2 次），
                        仍失败则进入降级路径：留告警记录后继续后续步骤，通达信依赖步
                        由落盘守卫判失败且不写数据（--only / --codes 定向运行时不跑）
+                       默认跳过时自动做开跑前就绪预检：股票/指数末根滞后按 source_lag
+                       降级处理，不因跳过下载判整链失败
      1. 证券码表        tools/build_names_json.py → tools/build_name_history.py → tools/build_stock_basic.py
      2. 行业快照        python -m src.data.industry refresh
      3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=N) + LocalQuoteStore.flush_meta()
@@ -766,11 +769,30 @@ def _tdx_download_counts(status_dir: Path, target: date) -> tuple[int | None, in
     return payload.get('updated_files'), payload.get('total_files')
 
 
-def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
-    """完整日更才在开头拉盘后日线；定向步骤（--only）、补数（--codes）与显式跳过不拉。"""
-    if getattr(args, 'skip_tdx_download', False):
-        return False
+def _full_daily_run(args: argparse.Namespace, only: Sequence[str]) -> bool:
+    """完整日更：不带 ``--only`` 定向步骤、也不带 ``--codes`` 补数。"""
     return not only and not str(getattr(args, 'codes', '') or '').strip()
+
+
+def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
+    """默认跳过盘后日线下载；仅完整日更显式 ``--tdx-download`` 时在开头拉取。
+
+    下载依赖本机 TdxW 客户端，无人值守成功率低，故默认关闭、留作人工补数开关；
+    ``--only`` 定向步骤与 ``--codes`` 补数同样不拉。
+    """
+    return bool(getattr(args, 'tdx_download', False)) and _full_daily_run(args, only)
+
+
+def _tdx_preflight_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
+    """默认跳过下载的完整日更自动开启只读预检；显式 ``--tdx-preflight`` 也开启。
+
+    预检把「股票/指数末根滞后」归 ``source_lag`` amber 并跳过对应写盘步骤，
+    避免默认跳过下载后因数据未落地把整链判失败。显式开启下载时保持原有行为
+    （失败走降级路径），不额外预检。
+    """
+    if getattr(args, 'tdx_preflight', False):
+        return True
+    return _full_daily_run(args, only) and not _tdx_download_enabled(args, only)
 
 
 def _tdx_install_root(raw: str) -> str:
@@ -4652,9 +4674,14 @@ def _print_dry_plan(plan: _Plan, args: argparse.Namespace) -> None:
     print(f'[日更 dry-run] {plan.range_label} | 覆盖 {len(plan.coverage)} 个标的 | '
           f'待补 {len(plan.gaps)} 个 | 计划写 {len(plan.plan_quote)} 件 | '
           f'输入集合哈希 {plan.inputs["input_hash"][:12]}')
-    if not str(getattr(args, 'only', '') or '').strip() \
-            and not str(getattr(args, 'codes', '') or '').strip():
-        print('   0. 盘后日线下载 + 校验（致命；失败则整条日更失败、不写任何数据）')
+    only_keys = tuple(item.strip() for item in
+                      str(getattr(args, 'only', '') or '').split(',') if item.strip())
+    if _full_daily_run(args, only_keys):
+        if _tdx_download_enabled(args, only_keys):
+            mode = '开启（--tdx-download；失败重试 1 次后降级继续）'
+        else:
+            mode = '默认跳过（--tdx-download 可开启）；跳过时按就绪预检把滞后记 source_lag'
+        print(f'   0. 盘后日线下载 + 校验：{mode}')
     for index, (key, name, critical) in enumerate(STEP_PLAN, 1):
         mark = '（致命）' if critical else ''
         print(f'  {index:>2}. {name}{mark}{_skip_note(key, plan, args)}')
@@ -4852,7 +4879,7 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
                  if not only or item[0] in only]
     skipped: dict[str, str] = {}
     stale_keys: frozenset[str] | None = None
-    if not degraded and getattr(args, 'tdx_preflight', False):
+    if not degraded and _tdx_preflight_enabled(args, only):
         kinds = _preflight_kinds(item[0] for item in steps)
         if kinds:
             ready, note, ends = _tdx_preflight(plan, kinds)
@@ -4977,8 +5004,10 @@ def main(argv: list[str] | None = None) -> int:
                         help='跳过 ST 逐日面板增量（tools/build_st_daily.py，meta/st/daily）')
     parser.add_argument('--skip-limit-daily', action='store_true',
                         help='跳过涨跌停逐日增量（tools/build_limit_board.py，meta/limit/daily）')
-    parser.add_argument('--skip-tdx-download', action='store_true',
-                        help='跳过第 0 步通达信盘后日线自动下载（数据改由人工更新）')
+    parser.add_argument('--tdx-download', dest='tdx_download', action='store_true',
+                        help='显式开启第 0 步通达信盘后日线自动下载（默认跳过：该步骤依赖本机 '
+                             'TdxW 客户端，无人值守成功率低；默认跳过时自动做开跑前就绪预检，'
+                             '股票/指数末根滞后按 source_lag 降级处理）')
     parser.add_argument('--derived-lookback-days', type=int,
                         default=DERIVED_LOOKBACK_SESSIONS,
                         help='ST/涨跌停增量窗口：最近 N 个交易日所在月分区（默认 5）')
@@ -4992,8 +5021,9 @@ def main(argv: list[str] | None = None) -> int:
                         action='store_false',
                         help='关闭 build 前的通达信日结落地守卫（默认开启：每 45 秒重试）')
     parser.add_argument('--tdx-preflight', dest='tdx_preflight', action='store_true',
-                        help='开跑前只读预检通达信日结（股票/指数/基金三类）；未就绪时跳过 '
-                             'build/fund_quote 并记 source_lag amber，其余步骤照常跑（默认关闭）')
+                        help='强制开启开跑前只读预检通达信日结（股票/指数/基金三类）；未就绪时跳过 '
+                             'build/fund_quote 并记 source_lag amber，其余步骤照常跑'
+                             '（默认跳过下载的完整日更已自动开启；显式 --tdx-download 时需本参数）')
     parser.add_argument('--resume-from', dest='resume_from', default='',
                         help='从指定步骤起重跑（只跑该步及其后步骤，已成功的上游跳过；'
                              '键见 dry-run 清单；默认关闭=全量）')
@@ -5093,7 +5123,7 @@ def main(argv: list[str] | None = None) -> int:
                             if spec[0] not in resume_keys]
             print(f'  断点续跑：从 {resume_from} 起，跳过前序 {len(skipped_keys)} 步'
                   f'（{",".join(skipped_keys)}）')
-        if getattr(args, 'tdx_preflight', False):
+        if _tdx_preflight_enabled(args, only):
             if resume_from:
                 planned_keys = _resume_step_keys(resume_from, only)
             else:
