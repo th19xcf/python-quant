@@ -395,6 +395,9 @@ def commit_paths(
         temp_index = Path(tmp) / 'index'
         shutil.copy2(index, temp_index)
         env['GIT_INDEX_FILE'] = str(temp_index)
+        # 显式标记本次提交由 finalize_commit 发起：pre-commit 收尾守卫据此放行，
+        # post-commit 据此跳过 token 兜底（本进程稍后会落实测行）。
+        env['QUANT_FINALIZE_COMMIT'] = '1'
         staged_in_tmp = sorted(_nul_items(
             _git(['diff', '--cached', '--name-only', '-z', before], cwd=root, env=env).stdout
         ))
@@ -765,9 +768,12 @@ def commit_backup(
     with tempfile.TemporaryDirectory(prefix='finalize-backup-msg-') as tmp:
         message_path = Path(tmp) / 'COMMIT_MSG'
         _write_message(message_path, message)
+        env = dict(os.environ)
+        env['QUANT_FINALIZE_COMMIT'] = '1'
         _git(
             ['commit', '-F', str(message_path), '--cleanup=verbatim', '--', *paths],
             cwd=backup_root,
+            env=env,
         )
     short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
     if not push:

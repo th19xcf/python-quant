@@ -372,20 +372,25 @@ cp .env.example .env
 
 ## Git 提交钩子与任务账本
 
-`logs/task_ledger.csv` 的「提交即记账」由仓库内的 post-commit 钩子完成，钩子文件只存在于
-`.git/hooks/post-commit`（不入库），由入库的安装脚本生成并支持幂等更新：
+提交被两个钩子守住，钩子文件由入库脚本生成到 `git rev-parse --git-path hooks`
+（默认 `.git/hooks`，尊重 `core.hooksPath`，**不入库、不随 clone 生效**）：
 
 ```bash
-python tools/install_git_hooks.py            # 安装 / 更新（内容未变则不动）
+python tools/install_git_hooks.py            # 安装 / 更新两个钩子（内容未变则不动）
 python tools/install_git_hooks.py --dry-run  # 只打印将写入的钩子内容
 python tools/install_git_hooks.py --force    # 覆盖他方钩子（先备份 .bak）
 ```
 
-每次提交后钩子按 HEAD 向账本追加一行 done（短哈希、时间、提交标题、module）：任务标识按
-`QUANT_TASK_ID` → 当前会话派单行 → `commit_<短哈希>` 回落，预算沿用派单行、调用数固定
-`unknown`，取不到预算时标 `budget=unmeasured`。同一短哈希已存在则跳过，因此重复触发及与
-`tools/finalize_commit.py` 并存都不会产生第二行；记账异常只追加到
-`logs/git_hook_ledger.log`，进程恒返回 0，不阻断、不回滚提交。
+- **pre-commit 收尾守卫**：转发到入库的 `scripts/git-hooks/finalize_guard.sh`，未走
+  `tools/finalize_commit.py` 的直接 `git commit` 默认阻断并给出提示。
+  `finalize_commit` 以 `QUANT_FINALIZE_COMMIT=1` 放行；确需直接提交用
+  `QUANT_ALLOW_DIRECT_COMMIT=1 QUANT_DIRECT_COMMIT_REASON="<原因>"`，会写入
+  `logs/git_hook_ledger.log` 留痕。
+- **post-commit 记账**：每次提交向 `logs/task_ledger.csv` 追加一行 done；非 finalize
+  提交再调用 `token_log_append.py --from-commit` 补一行 token 流水（calls/耗时/tokens
+  标 `unmeasured`）。`--no-verify` 只绕过 pre-commit，不会绕过 post-commit，因此
+  直接提交也不会在账本与流水里留下空洞。记账异常只写
+  `logs/git_hook_ledger.log`，进程恒返回 0，不阻断、不回滚提交。
 
 **`logs/` 维持不入库**：账本是 append-only 本地流水，入库只会带来持续膨胀与合并冲突；
 可靠性由 `docs/token/ledger_daily.csv` 日快照和 `tools/ledger_daily_check.py --gate`

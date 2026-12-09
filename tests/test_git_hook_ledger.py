@@ -7,28 +7,56 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
+from tools import finalize_commit as fc
 from tools import install_git_hooks, task_ledger
 
+REAL_GUARD = (
+    Path(__file__).resolve().parents[1]
+    / 'scripts' / 'git-hooks' / 'finalize_guard.sh'
+)
 
-def _git(repo, *args: str) -> subprocess.CompletedProcess[str]:
+
+def _git(repo, *args: str, env: dict[str, str] | None = None
+         ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ['git', '-C', str(repo), *args],
-        capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        check=False, env=env)
 
 
-def _commit(repo, message: str = 'feat(tools): 钩子测试', path: str = 'a.txt') -> str:
+def _commit_result(repo, message: str = 'feat(tools): 钩子测试',
+                   path: str = 'a.txt',
+                   env: dict[str, str] | None = None
+                   ) -> subprocess.CompletedProcess[str]:
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('x\n', encoding='utf-8')
     _git(repo, 'add', path)
-    result = _git(repo, 'commit', '-q', '-m', message)
+    return _git(repo, 'commit', '-q', '-m', message, env=env)
+
+
+def _commit(repo, message: str = 'feat(tools): 钩子测试', path: str = 'a.txt',
+            env: dict[str, str] | None = None) -> str:
+    result = _commit_result(repo, message, path, env)
     assert result.returncode == 0, result.stderr
     return _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+
+
+def _install_guard(repo) -> None:
+    """把入库守卫复制进临时仓库并安装 pre-commit，模拟真实安装结果。"""
+    target = repo / 'scripts' / 'git-hooks' / 'finalize_guard.sh'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REAL_GUARD, target)
+    state, _ = install_git_hooks.install_pre_commit(repo)
+    assert state == 'installed'
 
 
 @pytest.fixture()
@@ -43,7 +71,9 @@ def repo(tmp_path):
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ('QUANT_TASK_ID', *task_ledger.SESSION_ENV):
+    for name in ('QUANT_TASK_ID', 'QUANT_FINALIZE_COMMIT',
+                 'QUANT_ALLOW_DIRECT_COMMIT', 'QUANT_DIRECT_COMMIT_REASON',
+                 *task_ledger.SESSION_ENV):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -195,3 +225,81 @@ def test_hook_logs_row_count_mismatch(repo, monkeypatch):
     assert rc == 0
     log = (repo / 'logs' / 'git_hook_ledger.log').read_text(encoding='utf-8')
     assert '行数不符' in log
+
+
+def _env(**kwargs: str) -> dict[str, str]:
+    return {**os.environ, **kwargs}
+
+
+def test_pre_commit_blocks_direct_commit(repo):
+    _install_guard(repo)
+    result = _commit_result(repo, message='feat(tools): 直提')
+
+    assert result.returncode != 0
+    assert 'finalize_commit' in result.stderr
+    assert 'QUANT_ALLOW_DIRECT_COMMIT' in result.stderr
+    assert _git(repo, 'rev-parse', '--verify', 'HEAD').returncode != 0
+
+
+def test_pre_commit_allows_finalize_marker(repo):
+    _install_guard(repo)
+    head = _commit(repo, message='feat(tools): 收尾',
+                   env=_env(QUANT_FINALIZE_COMMIT='1'))
+
+    assert head
+    assert _git(repo, 'log', '-1', '--format=%s').stdout.strip() == 'feat(tools): 收尾'
+
+
+def test_pre_commit_allows_explicit_direct_commit_and_logs(repo):
+    _install_guard(repo)
+    head = _commit(
+        repo, message='chore(tools): 手工直提',
+        env=_env(QUANT_ALLOW_DIRECT_COMMIT='1',
+                 QUANT_DIRECT_COMMIT_REASON='修复收尾脚本'),
+    )
+
+    assert head
+    log = (repo / 'logs' / 'git_hook_ledger.log').read_text(encoding='utf-8')
+    assert 'direct_commit_allowed_by_env' in log
+    assert '修复收尾脚本' in log
+
+
+def test_post_commit_token_fallback_for_direct_commit(repo):
+    install_git_hooks.install(repo)
+    head = _commit(repo, message='feat(data): 直接提交也落流水')
+
+    token = repo / 'logs' / 'token_log.csv'
+    assert token.is_file()
+    import csv
+
+    with token.open(encoding='utf-8-sig', newline='') as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['task_id'] == f'commit_{head[:7]}'
+    assert row['source'] == 'manual'
+    assert row['tool_calls'] == 'unmeasured'
+    assert row['duration_min'] == 'unmeasured'
+    assert 'direct_commit' in row['missing_reason']
+
+
+def test_post_commit_skips_token_fallback_for_finalize_commit(repo):
+    install_git_hooks.install(repo)
+    _commit(repo, message='feat(data): 收尾提交',
+            env=_env(QUANT_FINALIZE_COMMIT='1'))
+
+    assert not (repo / 'logs' / 'token_log.csv').is_file()
+
+
+def test_commit_paths_marks_its_own_commit(repo):
+    """finalize_commit 发起的提交必须打标记，不能被自己的 pre-commit 守卫拦死。"""
+    _git(repo, 'commit', '--allow-empty', '-q', '-m', 'chore: init')
+    _install_guard(repo)
+    target = repo / 'c.txt'
+    target.write_text('y\n', encoding='utf-8')
+    _git(repo, 'add', 'c.txt')
+
+    head = fc.commit_paths(['c.txt'], 'feat(tools): 收尾自提交', root=repo)
+
+    assert head
+    assert _git(repo, 'log', '-1', '--format=%s').stdout.strip() == 'feat(tools): 收尾自提交'

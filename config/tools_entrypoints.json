@@ -155,7 +155,7 @@
     {
       "path": "tools/install_git_hooks.py",
       "category": "记账与账本",
-      "purpose": "安装 / 幂等更新 post-commit 记账钩子：提交后自动向任务账本追加 done 行。",
+      "purpose": "安装 / 幂等更新 pre-commit 收尾守卫与 post-commit 记账钩子：未走 finalize_commit 的提交默认阻断，直接提交也补任务账本与 token 兜底行。",
       "usage": [
         "python tools/install_git_hooks.py --help",
         "python tools/install_git_hooks.py",

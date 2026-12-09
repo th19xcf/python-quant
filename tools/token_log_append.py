@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -370,10 +371,56 @@ def _row_from_json(path: Path) -> dict[str, str]:
     return row
 
 
+def _row_from_commit(repo: str, ref: str) -> dict[str, str]:
+    """按提交构造兜底流水行：task_id=commit_<短哈希>，度量项全部 unmeasured。
+
+    供 post-commit 钩子在非 finalize 提交时调用，保证 ``--no-verify`` 等直接提交
+    也不会在 token 流水里留下空洞；不估算、不冒充实测值。
+    """
+    root = Path(repo)
+
+    def _git(*args: str) -> str:
+        proc = subprocess.run(
+            ['git', '-C', str(root), *args],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            raise ValueError(f'git {" ".join(args)} 失败：{detail}')
+        return proc.stdout
+
+    full = _git('rev-parse', ref).strip()
+    short = full[:7]
+    message = _git('log', '-1', '--format=%B', ref).strip()
+    topic = (message.splitlines() or [f'commit_{short}'])[0].strip() or f'commit_{short}'
+    return {
+        COLUMNS['task_id']: f'commit_{short}',
+        COLUMNS['topic']: topic,
+        COLUMNS['task_class']: infer_task_class(message),
+        COLUMNS['source']: 'manual',
+        COLUMNS['model']: UNMEASURED,
+        COLUMNS['calls']: UNMEASURED,
+        COLUMNS['duration']: UNMEASURED,
+        COLUMNS['input_tokens']: UNMEASURED,
+        COLUMNS['output_tokens']: UNMEASURED,
+        COLUMNS['total_tokens']: UNMEASURED,
+        COLUMNS['overrun']: '否',
+        COLUMNS['attribution']: '-',
+        COLUMNS['missing_reason']: (
+            'direct_commit:未走 finalize_commit;tool_calls:未取到;'
+            'duration_min:未取到;model:无会话模型缓存;tokens:本机无逐会话 token 计量'
+        ),
+        COLUMNS['project']: '量化',
+    }
+
+
 def _build_row(args: argparse.Namespace) -> dict[str, Any]:
     raw: dict[str, Any] = {}
     if args.json:
         raw.update(_row_from_json(Path(args.json)))
+    if args.from_commit:
+        raw.update(_row_from_commit(args.repo, args.from_commit))
     overrides = {
         COLUMNS['date']: args.date,
         COLUMNS['task_id']: args.task_id,
@@ -417,6 +464,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='token 流水追加与旧表迁移')
     parser.add_argument('--file', default=str(DEFAULT_LOG), help='token 流水 CSV 路径')
     parser.add_argument('--json', default=None, help='JSON 输入文件（对象或单元素数组）')
+    parser.add_argument('--from-commit', default=None,
+                        help='按提交补一行兜底流水：task_id=commit_<短哈希>，'
+                             'calls/耗时/tokens 标 unmeasured（供 post-commit 钩子）')
+    parser.add_argument('--repo', default='.', help='--from-commit 使用的 git 仓库根')
     parser.add_argument('--migrate', action='store_true',
                         help='把旧表（中文列）一次性迁移到新结构；配合 --apply 落盘')
     parser.add_argument('--date', default=None, help='日期 YYYY-MM-DD，缺省今天')

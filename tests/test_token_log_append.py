@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
 from pathlib import Path
 
 from tools import token_log_append as tool
@@ -197,3 +198,50 @@ def test_infer_task_class_from_commit_subject():
     assert tool.infer_task_class('docs: 更新说明') == 'docs'
     assert tool.infer_task_class('refactor(core): y') == 'engineering'
     assert tool.infer_task_class('fix(tests): 补用例') == 'verification'
+
+
+def _temp_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    for args in (
+        ('init', '-q'),
+        ('config', 'user.email', 'token-test@example.com'),
+        ('config', 'user.name', 'token-test'),
+    ):
+        subprocess.run(['git', '-C', str(repo), *args], check=True,
+                       capture_output=True, text=True)
+    (repo / 'a.txt').write_text('x\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), 'add', 'a.txt'], check=True,
+                   capture_output=True, text=True)
+    subprocess.run(
+        ['git', '-C', str(repo), 'commit', '-q', '-m', 'feat(data): 兜底流水'],
+        check=True, capture_output=True, text=True)
+    return repo
+
+
+def test_from_commit_writes_unmeasured_fallback_row(tmp_path: Path):
+    """post-commit 兜底：直提也给 token 流水落行，度量项标 unmeasured。"""
+    repo = _temp_repo(tmp_path)
+    head = subprocess.run(
+        ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+        check=True, capture_output=True, text=True).stdout.strip()
+    path = tmp_path / 'token_log.csv'
+
+    assert _run(path, '--from-commit', 'HEAD', '--repo', str(repo),
+                '--apply') == 0
+    _, rows = _read(path)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['task_id'] == f'commit_{head[:7]}'
+    assert row['topic'] == 'feat(data): 兜底流水'
+    assert row['task_class'] == 'data'
+    assert row['source'] == 'manual'
+    assert row['tool_calls'] == 'unmeasured'
+    assert row['duration_min'] == 'unmeasured'
+    assert 'direct_commit' in row['missing_reason']
+
+    # 同一提交重复触发只保留一行。
+    assert _run(path, '--from-commit', 'HEAD', '--repo', str(repo),
+                '--apply') == 0
+    assert len(_read(path)[1]) == 1
