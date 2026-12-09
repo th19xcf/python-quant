@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
@@ -108,8 +109,19 @@ def _resolve(raw: str, store_root: Path, base: Path | None) -> Path:
     return store_root.joinpath(*[part for part in text.split('/') if part])
 
 
+def _path_key(path: Path | str) -> str | None:
+    """纯字符串路径键（绝对化 + 大小写归一），不触盘；失败返回 ``None``。"""
+    try:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+    except (OSError, ValueError):
+        return None
+
+
 def _same(left: Path, right: Path) -> bool:
     try:
+        left_key = _path_key(left)
+        if left_key is not None and left_key == _path_key(right):
+            return True
         return left.resolve() == right.resolve()
     except OSError:
         return str(left.absolute()).lower() == str(right.absolute()).lower()
@@ -152,12 +164,19 @@ def _candidates(data: dict[str, Any], store_root: Path) -> list[tuple[dict[str, 
 
 
 def _declares(node: dict[str, Any], fallback: str | None, target: Path,
-              store_root: Path, base: Path | None) -> bool:
+              store_root: Path, base: Path | None,
+              target_key: str | None = None) -> bool:
     if not any(key in node for key in STAT_KEYS):
         return False
     declared = _declared_path(node)
-    if declared is not None and _same(_resolve(declared, store_root, base), target):
-        return True
+    if declared is not None:
+        resolved = _resolve(declared, store_root, base)
+        # 快路径：纯字符串归一相等即命中（同一路径字符串必然 resolve 到同一处）；
+        # 不等时仍走 _same 的 resolve 兜底，保留软链等旧语义。
+        if target_key is not None and _path_key(resolved) == target_key:
+            return True
+        if _same(resolved, target):
+            return True
     # ``files`` 以文件名为键的同目录写法：键名即声明（自带 path 的条目按 path 判，不走这里）
     return 'path' not in node and 'source_parquet' not in node \
         and bool(fallback) and fallback == target.name
@@ -241,6 +260,7 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
                            required: bool = False,
                            facts_cache: FactsCache | None = None,
                            facts: dict[str, dict[str, Any]] | None = None,
+                           preloaded: tuple[str, dict[str, Any]] | None = None,
                            ) -> list[str]:
     """把本次写盘的正式文件按磁盘实测回写进指定 manifest。
 
@@ -250,15 +270,20 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
 
     ``facts`` 可把调用方已算好的 ``{相对 store 根的路径: file_facts 结果}`` 直接
     传进来复用，省掉一次 ``stat`` + 重算；未命中的文件仍按磁盘实测计算，判据不变。
+    ``preloaded`` 给出 ``(原文, 解析对象)`` 时直接复用（批量回写免二次读盘解析），
+    解析对象就地更新后由调用方共享给对账；给定时不再检查文件是否存在。
     """
     target = Path(manifest_path)
-    if not target.is_file():
-        return []
-    root = Path(store_root)
-    original = target.read_text(encoding='utf-8')
-    payload = json.loads(original)
+    if preloaded is not None:
+        original, payload = preloaded
+    else:
+        if not target.is_file():
+            return []
+        original = target.read_text(encoding='utf-8')
+        payload = json.loads(original)
     if not isinstance(payload, dict):
         raise TypeError(f'{target} 顶层不是 JSON 对象，无法回写统计字段')
+    root = Path(store_root)
     nodes = _candidates(payload, root)
     refreshed: list[str] = []
     for item in written:
@@ -266,8 +291,9 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
         rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
         known = facts.get(rel) if facts else None
         file_facts_data = known if known is not None else file_facts(path, facts_cache)
+        target_key = _path_key(path)
         hits = [node for node, fallback, base in nodes
-                if _declares(node, fallback, path, root, base)]
+                if _declares(node, fallback, path, root, base, target_key)]
         if not hits:
             if required:
                 raise RuntimeError(

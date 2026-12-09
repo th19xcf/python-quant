@@ -157,6 +157,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -2289,10 +2290,31 @@ def _build_targets(plan: _Plan) -> set[str]:
 # ----------------------------------------------------------------------
 # 校验：逐件对 manifest + 汇总对账 + 预期差集
 # ----------------------------------------------------------------------
+def _path_key(path: Path | str) -> str | None:
+    """把路径归一成纯字符串比较键（绝对化 + 大小写归一），不触盘。
+
+    ``Path.resolve()`` 会逐段访问文件系统（实测单次约 4.5ms，杀软/冷缓存下更高），
+    是 2026-12-09 manifest 对账 449s 的主要开销。这里用 ``os.path.abspath`` +
+    ``os.path.normcase`` 复刻其在 Windows 上的相等判定（大小写不敏感、``..`` 归一），
+    软链等需要触盘的差异由未命中时的旧 resolve 逻辑兜底。
+    归一失败返回 ``None``，调用方据此回退旧逻辑。
+    """
+    try:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+    except (OSError, ValueError):
+        return None
+
+
 def _declared_nodes(payload: Any, rel: str, root: Path,
-                    base: Path | None = None) -> list[dict[str, Any]]:
-    """递归找出所有声明了 ``rel`` 且带统计字段的节点。"""
+                    base: Path | None = None,
+                    target: Path | None = None) -> list[dict[str, Any]]:
+    """递归找出所有声明了 ``rel`` 且带统计字段的节点。
+
+    ``target`` 为 ``(root / rel).resolve()``，由调用方只算一次并逐层下传；
+    旧写法在每个候选节点上重复 resolve 同一目标路径。
+    """
     hits: list[dict[str, Any]] = []
+    resolved_target = target if target is not None else (root / rel).resolve()
     if isinstance(payload, dict):
         node = payload
         local_base = base
@@ -2311,21 +2333,185 @@ def _declared_nodes(payload: Any, rel: str, root: Path,
                         if prefix is None:
                             continue
                         candidate = (prefix / text).resolve()
-                        if candidate == (root / rel).resolve():
+                        if candidate == resolved_target:
                             hits.append(node)
                             break
         for value in node.values():
             if isinstance(value, (dict, list)):
-                hits.extend(_declared_nodes(value, rel, root, local_base))
+                hits.extend(_declared_nodes(value, rel, root, local_base, resolved_target))
     elif isinstance(payload, list):
         for item in payload:
-            hits.extend(_declared_nodes(item, rel, root, base))
+            hits.extend(_declared_nodes(item, rel, root, base, resolved_target))
     return hits
 
 
-def _find_entry(root: Path, rel: str) -> dict[str, Any] | None:
-    """找声明该文件的登记节点：先同级 sidecar，再同目录 manifest.json。"""
+class _ManifestIndex:
+    """一次解析的 manifest 声明路径索引，回写与对账共用同一份解析结果。
+
+    键为 :func:`_path_key` 的纯字符串归一结果，替代逐件 ``Path.resolve()``。只收录
+    词法归一后能与目标相等的声明；未命中（软链、绝对路径声明、归一失败等）一律回退
+    :func:`_find_entry` 的 resolve 旧逻辑，因此判定语义与产物格式保持不变。
+    索引缓存的是解析对象本身：回写在原对象上就地改统计字段后，对账读到的是同一份
+    已更新内容，不必再次读盘解析。
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()
+        self._payloads: dict[str, tuple[str, Any]] = {}
+        self._missing: set[str] = set()
+        self._declared: dict[str, dict[str, dict[str, Any]]] = {}
+        self._filename: dict[str, dict[str, dict[str, Any]]] = {}
+        self._ready: set[str] = set()
+
+    def _read(self, manifest: Path) -> tuple[str, Any] | None:
+        key = _path_key(manifest)
+        if key is None:
+            return None
+        with self._lock:
+            if key in self._payloads:
+                return self._payloads[key]
+            if key in self._missing:
+                return None
+        if not manifest.is_file():
+            with self._lock:
+                self._missing.add(key)
+            return None
+        try:
+            text = manifest.read_text(encoding='utf-8')
+            payload = json.loads(text)
+        except (OSError, ValueError):
+            with self._lock:
+                self._missing.add(key)
+            return None
+        with self._lock:
+            self._payloads[key] = (text, payload)
+        return text, payload
+
+    def _build(self, manifest: Path, payload: Any) -> None:
+        key = _path_key(manifest)
+        if key is None:
+            return
+        declared: dict[str, dict[str, Any]] = {}
+        filename: dict[str, dict[str, Any]] = {}
+        self._walk_declared(payload, None, declared)
+        if isinstance(payload, dict) and manifest.name == 'manifest.json':
+            files = payload.get('files')
+            if isinstance(files, dict):
+                for name, node in files.items():
+                    if isinstance(node, dict) and any(
+                            field in node for field in STAT_KEYS):
+                        candidate = _path_key(manifest.parent / name)
+                        if candidate is not None:
+                            filename.setdefault(candidate, node)
+        with self._lock:
+            self._declared[key] = declared
+            self._filename[key] = filename
+            self._ready.add(key)
+
+    def _declared_keys(self, node: dict[str, Any],
+                       base: Path | None) -> list[str]:
+        """一个节点可被哪几个词法归一路径命中（与 _declared_nodes 口诀一致）。"""
+        if not any(name in node for name in STAT_KEYS):
+            return []
+        declared_path = node.get('path') or node.get('source_parquet')
+        if not isinstance(declared_path, str):
+            return []
+        text = declared_path.replace('\\', '/')
+        if text.startswith(STORE_PREFIX + '/'):
+            text = text[len(STORE_PREFIX) + 1:]
+        if os.path.isabs(text):
+            return []
+        keys: list[str] = []
+        for prefix in (self.root, base, self.root.parent):
+            if prefix is None:
+                continue
+            candidate = _path_key(prefix / text)
+            if candidate is not None:
+                keys.append(candidate)
+        return keys
+
+    def _walk_declared(self, value: Any, base: Path | None,
+                       declared: dict[str, dict[str, Any]]) -> None:
+        """递归登记声明路径，顺序与 _declared_nodes 一致（setdefault 保留首个）。"""
+        if isinstance(value, dict):
+            local_base = base
+            declared_dir = value.get('dir')
+            if isinstance(declared_dir, str):
+                local_base = self.root.joinpath(*[
+                    part for part in declared_dir.replace('\\', '/').split('/')
+                    if part and part not in ('data', 'local_store')])
+            for declared_key in self._declared_keys(value, local_base):
+                declared.setdefault(declared_key, value)
+            for child in value.values():
+                if isinstance(child, (dict, list)):
+                    self._walk_declared(child, local_base, declared)
+        elif isinstance(value, list):
+            for item in value:
+                self._walk_declared(item, base, declared)
+
+    def get(self, manifest: Path) -> tuple[str, Any] | None:
+        """返回 ``(原文, 解析对象)``并确保索引已建；不存在/不可解析返回 ``None``。"""
+        loaded = self._read(manifest)
+        if loaded is None:
+            return None
+        key = _path_key(manifest)
+        if key is not None:
+            with self._lock:
+                ready = key in self._ready
+            if not ready:
+                self._build(manifest, loaded[1])
+        return loaded
+
+    def preload(self, manifests: Iterable[Path], workers: int = 1) -> None:
+        """并行预读并建索引；重复路径只处理一次。"""
+        _parallel_map(self.get, list(dict.fromkeys(manifests)), workers)
+
+    def invalidate(self, manifest: Path) -> None:
+        """manifest 被外部整份重写后丢弃缓存，下次访问重新读盘。"""
+        key = _path_key(manifest)
+        if key is None:
+            return
+        with self._lock:
+            self._payloads.pop(key, None)
+            self._missing.discard(key)
+            self._declared.pop(key, None)
+            self._filename.pop(key, None)
+            self._ready.discard(key)
+
+    def find(self, rel: str) -> dict[str, Any] | None:
+        path = self.root / rel
+        target_key = _path_key(path)
+        if target_key is not None:
+            for manifest in (path.with_suffix('.manifest.json'),
+                             path.parent / 'manifest.json'):
+                key = _path_key(manifest)
+                if key is None:
+                    break
+                if self.get(manifest) is None:
+                    continue
+                node = (self._declared.get(key) or {}).get(target_key)
+                if node is not None:
+                    return node
+                if manifest.name == 'manifest.json':
+                    node = (self._filename.get(key) or {}).get(target_key)
+                    if node is not None:
+                        return node
+        # 词法归一未命中：回退 resolve 旧逻辑（软链等触盘差异仍保持旧语义）。
+        return _find_entry(self.root, rel)
+
+
+def _find_entry(root: Path, rel: str,
+                index: _ManifestIndex | None = None) -> dict[str, Any] | None:
+    """找声明该文件的登记节点：先同级 sidecar，再同目录 manifest.json。
+
+    给出 ``index`` 时走词法归一索引；索引未命中自动回退本函数的 resolve 旧逻辑，
+    保证带索引与不带索引的结果逐项一致。
+    """
+    if index is not None:
+        return index.find(rel)
     path = root / rel
+    resolved_target = path.resolve()
     for manifest in (path.with_suffix('.manifest.json'), path.parent / 'manifest.json'):
         if not manifest.is_file():
             continue
@@ -2333,7 +2519,7 @@ def _find_entry(root: Path, rel: str) -> dict[str, Any] | None:
             payload = json.loads(manifest.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        nodes = _declared_nodes(payload, rel, root)
+        nodes = _declared_nodes(payload, rel, root, target=resolved_target)
         if not nodes and manifest.name == 'manifest.json':
             # 同目录以文件名为键的写法：{"files": {"a.parquet": {...}}}
             files = payload.get('files') if isinstance(payload, dict) else None
@@ -2377,11 +2563,14 @@ def _parallel_map(func: Callable[[Any], Any], items: Sequence[Any],
 def _refresh(root: Path, changed: dict[str, int],
              cache: FactsCache | None = None,
              facts: dict[str, dict[str, Any]] | None = None,
-             workers: int = 1) -> int:
+             workers: int = 1,
+             index: _ManifestIndex | None = None) -> int:
     """把本次改动件按磁盘实测回写进各自的 manifest（sidecar 优先，其次目录级）。
 
     回写按目标 manifest 分组，组间写的是不同文件，可安全并行；同组的多件仍由
     单个 ``refresh_manifest_files`` 串行处理，不会并发写同一个 manifest。
+    给出 ``index`` 时复用其已解析的对象（不再逐件读盘解析），回写就地更新同一份
+    对象，后继对账直接读到更新后的内容。
     """
     grouped: dict[str, list[str]] = {}
     for rel in sorted(changed):
@@ -2410,6 +2599,11 @@ def _refresh(root: Path, changed: dict[str, int],
         manifest = root / manifest_rel
         if not manifest.is_file():
             return 0
+        loaded = index.get(manifest) if index is not None else None
+        if loaded is not None:
+            return len(refresh_manifest_files(
+                manifest, root, [root / name for name in files],
+                facts_cache=cache, facts=facts, preloaded=loaded))
         return len(refresh_manifest_files(
             manifest, root, [root / name for name in files],
             facts_cache=cache, facts=facts))
@@ -2423,6 +2617,9 @@ def _refresh(root: Path, changed: dict[str, int],
         # 实测致命失败）。交给 factors 目录 manifest 的唯一产者整份重算。
         from src.data.factors_manifest import write_factors_manifest  # noqa: PLC0415
         write_factors_manifest(root)
+        if index is not None:
+            # 整份重写绕过了索引里的对象，丢弃缓存让对账重新读盘。
+            index.invalidate(root / 'factors' / 'manifest.json')
     return refreshed
 
 
@@ -2469,20 +2666,22 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
             after: dict[tuple[str, str], dict[str, Any]],
             cache: FactsCache | None = None,
             facts: dict[str, dict[str, Any]] | None = None,
-            workers: int = 1) -> dict[str, Any]:
+            workers: int = 1,
+            index: _ManifestIndex | None = None) -> dict[str, Any]:
     """逐件核对 manifest 登记值与磁盘实测；``workers`` > 1 时受控并行。
 
     每件只读自己的 sidecar / 目录 manifest 与磁盘事实，件间互不依赖，可并行；
     ``_find_entry`` 与比较都是只读，共享的 ``FactsCache`` 已加锁。结果按 ``rel``
     排序聚合（``_parallel_map`` 保序），失败件逐件进 ``mismatches`` / ``unregistered``，
-    与串行逐项一致。
+    与串行逐项一致。给出 ``index`` 时复用回写阶段的解析结果（含就地更新后的统计值），
+    未命中仍回退旧 resolve 逻辑。
     """
     known = facts or {}
     data_rels = [rel for rel in sorted(changed)
                  if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')]
 
     def _verify_one(rel: str) -> tuple[str, bool, list[str]]:
-        node = _find_entry(root, rel)
+        node = _find_entry(root, rel, index)
         if node is None:
             return rel, False, []
         if rel in known:
@@ -3608,13 +3807,23 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     plan.expected.add(QUOTES_MANIFEST_REL)
     data_facts = _changed_data_facts(root, changed, cache)
     t_facts = time.perf_counter()
+    # 一次性解析本批改动件的 sidecar / 目录 manifest，回写与对账共用同一份结果：
+    # 每件只解析一次、路径只做纯字符串归一，不再逐件 Path.resolve()（见 _ManifestIndex）。
+    index = _ManifestIndex(root)
+    manifests: list[Path] = []
+    for rel in data_facts:
+        path = root / rel
+        manifests.append(path.with_suffix('.manifest.json'))
+        manifests.append(path.parent / 'manifest.json')
+    index.preload(manifests, workers)
     started = datetime.now()
     with suspend_changelog_recording():
-        refreshed = _refresh(root, changed, cache, data_facts, workers=workers)
+        refreshed = _refresh(root, changed, cache, data_facts, workers=workers,
+                             index=index)
     t_refresh = time.perf_counter()
     _record_sidecar_refresh(refreshed, started, datetime.now(), root)
     report = _verify(root, changed, plan.expected, plan.coverage, _coverage(root),
-                     cache, data_facts, workers=workers)
+                     cache, data_facts, workers=workers, index=index)
     t_verify = time.perf_counter()
     digest = _sha256_text(
         f'{rel}:'
