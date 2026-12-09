@@ -17,6 +17,9 @@
 
 **唯一写入入口**：`src/data/changelog.py`。批量删除 `reports/**` 或 `data/local_store/**` 时，删之前调 `record_delete(path=..., task=..., reason=...)`（或用 CLI `python -m src.data.changelog --action delete --path ... --task ... --reason ...`），字段与续行由该模块统一生成，不要再手写 CSV 行。
 
+**批量落盘（2026-12-09 起，默认关闭）**：高频写盘循环可用 `changelog.batched_changelog()` 包住，台账行先进进程内缓冲，累计 200 条或距首批超 5 秒时整批一次 `write` + 一次 `fsync` 落盘；上下文退出（含异常）、`flush_changelog()`、`read_events()` 都会强制刷盘。构建（`build()`）已启用，把 9,000+ 次 fsync 压到约 50 次。**崩溃语义**：进程被强杀 / 掉电等未走正常退出的路径，最多丢失最后一批（≤200 条）台账行，这是为构建提速接受的取舍；数据文件本身已按 DG-9 原子写落盘，台账只是少记几条。缓冲仍只追加、不改历史行，进程内顺序即落盘顺序；跨进程并发由锁文件串行化。
+
+
 **自动记账（2026-11-12 起）**：所有走 `src/data/atomic_write.py` 的写盘，只要目标落在 `data/local_store/**`，写成功后自动记一条——写前不存在记 `create`，存在记 `update`，`prev_sha256` 取写前哈希。`_staging/`、`_backup/`、`reports/`、`logs/`、`research/` 不记；`delete` / `move` 仍只能显式调用，不做推断。写台账自身用 `suspend_changelog_recording()` 显式关闭埋点。记账失败不反噬数据：失败写 `logs/data_changelog_failures.csv` 并向 stderr 告警，该文件非空时 `check_changelog.py` 判失败。
 
 ## 2. 任务收口时的追加要求

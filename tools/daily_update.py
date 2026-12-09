@@ -2259,7 +2259,8 @@ def _run_version(root: Path, changed) -> tuple[bool, str]:
 
 
 def _run_build(*, since: date | None, end: date | None,
-               codes: set[str] | None, skip_factor_verify: bool = False) -> int:
+               codes: set[str] | None, skip_factor_verify: bool = False,
+               stale_plan: Path | None = None) -> int:
     cmd = [sys.executable, '-m', 'src.data.local_store', 'build']
     if codes:
         cmd += ['--codes', ','.join(sorted(codes))]
@@ -2271,9 +2272,40 @@ def _run_build(*, since: date | None, end: date | None,
         cmd += ['--max-date', end.isoformat()]
     if skip_factor_verify:
         cmd.append('--skip-factor-verify')
-    return _run_module(
-        cmd, '本地构建',
-        env_extra={'QUANT_MANIFEST_HASH_CACHE': str(_manifest_facts_cache_path())})
+    env = {'QUANT_MANIFEST_HASH_CACHE': str(_manifest_facts_cache_path())}
+    if stale_plan is not None:
+        env['QUANT_STALE_PLAN'] = str(stale_plan)
+    return _run_module(cmd, '本地构建', env_extra=env)
+
+
+def _scan_build_targets(plan: _Plan) -> dict[str, Any]:
+    """父进程一次性预扫全部源 ``.day``：判定 + 源文件指纹。
+
+    结果既用于登记本轮预期写集合，也写成临时 JSON 传给构建子进程复用，
+    省掉子进程重复扫 9,802 个源文件的 10-15s。
+    """
+    tdx_root = getattr(getattr(getattr(plan, 'config', None), 'data', None),
+                       'tdx_data_path', None)
+    if not tdx_root or not Path(tdx_root).is_dir():
+        return {}
+    from src.data.local_store.build import scan_targets  # noqa: PLC0415
+
+    return scan_targets(
+        Path(tdx_root), plan.store, data_type='all',
+        codes=plan.codes, max_date=plan.latest)
+
+
+def _registered_rels(plan: _Plan, scans: dict[str, Any]) -> set[str]:
+    """把预扫结果里判 stale 的标的映射成本轮预期写入的相对路径集合。"""
+    rels: set[str] = set()
+    for scan in scans.values():
+        if not scan.stale:
+            continue
+        rel = plan.store.quote_path(scan.kind, scan.ts_code).relative_to(
+            plan.root).as_posix()
+        rels.add(rel)
+        rels.add(Path(rel).with_suffix('.manifest.json').as_posix())
+    return rels
 
 
 def _build_targets(plan: _Plan) -> set[str]:
@@ -2284,20 +2316,26 @@ def _build_targets(plan: _Plan) -> set[str]:
     刷新误报成「预期外改动」。在构建前一刻取当前覆盖度，避免计划时点与构建
     时点之间的采集写入造成口径差。
     """
-    tdx_root = getattr(getattr(getattr(plan, 'config', None), 'data', None),
-                       'tdx_data_path', None)
-    if not tdx_root or not Path(tdx_root).is_dir():
-        return set()
-    from src.data.local_store.build import stale_targets  # noqa: PLC0415
+    return _registered_rels(plan, _scan_build_targets(plan))
 
-    rels: set[str] = set()
-    for kind, ts_code, _path in stale_targets(
-            Path(tdx_root), plan.store, data_type='all',
-            codes=plan.codes, max_date=plan.latest):
-        rel = plan.store.quote_path(kind, ts_code).relative_to(plan.root).as_posix()
-        rels.add(rel)
-        rels.add(Path(rel).with_suffix('.manifest.json').as_posix())
-    return rels
+
+def _write_stale_plan(scans: dict[str, Any], max_date: date | None) -> Path | None:
+    """把父进程预扫结果写成临时 JSON，返回路径（空结果返回 None）。"""
+    if not scans:
+        return None
+    import tempfile  # noqa: PLC0415
+
+    from src.data.local_store.build import dump_stale_plan  # noqa: PLC0415
+
+    fd, name = tempfile.mkstemp(prefix='quant_stale_plan_', suffix='.json')
+    os.close(fd)
+    path = Path(name)
+    try:
+        dump_stale_plan(scans, path, max_date=max_date)
+    except OSError:
+        path.unlink(missing_ok=True)
+        return None
+    return path
 
 
 # ----------------------------------------------------------------------
@@ -3114,11 +3152,19 @@ def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     # 基金行情（第 5 步）与基金因子（第 6 步）都已是目标日，放在这里会先于
     # 修复步骤失败并形成死锁。一致性断言统一在第 6 步刷新完成后执行。
     # 预期写目标与构建同判定、取构建前一刻的覆盖度，源文件同日刷新才不会误报。
-    rewritten = _build_targets(plan)
+    # 同一次预扫结果也写成临时 JSON 传给子进程复用，避免它再扫一遍 9,802 个源文件；
+    # 子进程只在源文件指纹未变时采信，变了就回退自查。
+    scans = _scan_build_targets(plan)
+    rewritten = _registered_rels(plan, scans)
     plan.expected.update(rewritten)
     plan.plan_quote.update(rewritten)
-    code = _run_build(since=args.start, end=plan.latest, codes=plan.codes,
-                      skip_factor_verify=True)
+    stale_plan = _write_stale_plan(scans, plan.latest)
+    try:
+        code = _run_build(since=args.start, end=plan.latest, codes=plan.codes,
+                          skip_factor_verify=True, stale_plan=stale_plan)
+    finally:
+        if stale_plan is not None:
+            stale_plan.unlink(missing_ok=True)
     if code != 0:
         return False, f'rc={code}'
     expected = _recent_completed_trade_day(plan.root)

@@ -50,8 +50,11 @@ from src.data.local_store.build import (
     build,
     build_frame,
     discover_local_files,
+    dump_stale_plan,
+    load_stale_plan,
     main,
     refresh_factors,
+    scan_targets,
     stale_targets,
     verify_incremental_target,
 )
@@ -1433,3 +1436,62 @@ def test_persist_build_facts_feeds_manifest_cache(tmp_path, monkeypatch):
     assert facts['sha256'] == hashlib.sha256(quote.read_bytes()).hexdigest()
     assert facts['rows'] == 3
     assert facts['columns']
+
+
+# ----------------------------------------------------------------------
+# 父子预扫复用（父进程预扫结果 → 子进程复用 / 指纹不符回退自查）
+# ----------------------------------------------------------------------
+def test_precomputed_targets_reuse_without_rescan(tmp_path, monkeypatch):
+    """源文件指纹未变时直接采信预扫结果，不再调用逐件自查。"""
+    _path, store, factor_store = _prepare_local(tmp_path)
+    tdx = tmp_path / 'tdx'
+    scans = scan_targets(tdx, store)
+    assert len(scans) == 1
+    assert next(iter(scans.values())).stale is False
+
+    monkeypatch.setattr(
+        build_module, '_target_is_stale',
+        lambda *a, **k: pytest.fail('指纹一致时不应再逐件自查'))
+    monkeypatch.setattr(
+        build_module, '_rebuild_target',
+        lambda *a, **k: pytest.fail('已最新的标的不得重建'))
+
+    result = build(
+        _build_config(tdx), store, factor_store, incremental=True,
+        precomputed_targets=scans)
+    assert result['skipped_uptodate'] == 1
+
+
+def test_precomputed_targets_fall_back_when_source_changed(tmp_path):
+    """源盘在两次扫描之间变化：指纹对不上，必须回退自查并把该件重建。"""
+    path, store, factor_store = _prepare_local(tmp_path)
+    tdx = tmp_path / 'tdx'
+    scans = scan_targets(tdx, store)
+    assert build_module._precomputed_verdict(scans, path) is False
+
+    _write_day(tdx, 'sh', '600000', _records(3, amount=9999.0))
+    assert build_module._precomputed_verdict(scans, path) is None
+
+    result = build(
+        _build_config(tdx), store, factor_store, incremental=True,
+        precomputed_targets=scans)
+    assert result['symbols'] == 1
+
+
+def test_stale_plan_roundtrip_and_max_date_guard(tmp_path):
+    """预扫结果可落盘回读；max_date 口径不一致时不复用（返回 None）。"""
+    _path, store, _factor = _prepare_local(tmp_path)
+    scans = scan_targets(tmp_path / 'tdx', store, max_date=date(2024, 1, 4))
+    dest = tmp_path / 'plan.json'
+    dump_stale_plan(scans, dest, max_date=date(2024, 1, 4))
+
+    loaded = load_stale_plan(dest, max_date=date(2024, 1, 4))
+    assert loaded is not None
+    assert set(loaded) == set(scans)
+    assert load_stale_plan(dest, max_date=date(2024, 1, 5)) is None
+
+    dest.write_text(
+        '{"version": 1, "entries": {"k": {"kind": "stock"}}}',
+        encoding='utf-8')
+    assert load_stale_plan(dest, max_date=None) is None
+

@@ -21,7 +21,7 @@
 约定（与 `logs/data_changelog.README.md` 一致）：只追加，不改历史行；`delete` 必须给出
 删除前的 `sha256`，`prev_sha256` 可留空。
 
-四条硬约束：
+五条硬约束：
 1. **列升级只改首行表头**：历史行按字节原样保留，列数不足的旧行由读侧 `read_events`
    补空容错，不允许把 9,821 行历史整行重写。
 2. **同事件幂等**：同一 `action + path + task` 在 `DEFAULT_DEDUPE_WINDOW_SECONDS` 内重复调用
@@ -30,18 +30,29 @@
    截断哈希（如 16 位）会被拒绝，避免写入永远对不上任何文件的记录。
 4. **追加前校验末行完整**：文件最后一个字节必须是 `\n`，否则拒绝追加（防止在上次
    写一半的残行后面继续拼接，造出永远无法解析的混合行）。
+5. **批量落盘（默认关闭）**：用 :func:`batched_changelog` 包住高频写盘循环时，台账行
+   先进入进程内缓冲；累计 ``_BATCH_MAX_LINES`` 条、或距首批超过 ``_BATCH_MAX_SECONDS``
+   秒（惰性判定，在下一次追加时触发）时，整批在跨进程锁内一次 ``write`` + 一次
+   ``fsync`` 落盘。上下文退出（含异常抛出）、:func:`flush_changelog`、
+   :func:`read_events` 都会强制刷盘。**崩溃语义**：进程被强杀 / 掉电等未走正常退出
+   的路径，最多丢失最后一批（≤N 条）台账行，这是为构建提速接受的取舍；正常异常
+   退出由上下文 ``__exit__`` 兜底，解释器退出再由 ``atexit`` 兜一层。缓冲仍遵守
+   DG-9 的追加式约定：只追加、不改历史行、不整文件重写；进程内顺序即落盘顺序。
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import csv
 import hashlib
 import io
 import os
 import re
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from src.data.atomic_write import suspend_changelog_recording, write_bytes_atomic
@@ -62,6 +73,33 @@ ACTIONS = ("create", "update", "delete")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULT_DEDUPE_WINDOW_SECONDS = 300.0
 TS_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S")
+
+#: 批量落盘的默认阈值：累计多少条、多久（秒）刷一次。只在 ``batched_changelog``
+#: 上下文内生效；上下文外每次追加仍即时 fsync，保持既有契约不变。
+_BATCH_MAX_LINES = 200
+_BATCH_MAX_SECONDS = 5.0
+
+
+class _PendingBatch:
+    """单个台账文件的一批待落盘行（保持进程内追加顺序）。"""
+
+    __slots__ = ("target", "rows", "lines", "started", "width")
+
+    def __init__(self, target: Path, width: int, started: float) -> None:
+        self.target = target
+        self.rows: list[dict[str, str]] = []
+        self.lines: list[str] = []
+        self.started = started
+        self.width = width
+
+
+#: 保护批次缓冲（进程内并发调用方）与刷盘动作；刷盘时仍在跨进程锁内写盘。
+_state_lock = threading.RLock()
+_batches: dict[str, _PendingBatch] = {}
+_batch_depth = 0
+_batch_max_lines = _BATCH_MAX_LINES
+_batch_max_seconds = _BATCH_MAX_SECONDS
+_atexit_registered = False
 
 
 def repo_root() -> Path:
@@ -200,8 +238,17 @@ def _upgrade_header(csv_path: Path) -> None:
 
 
 def read_events(csv_file: str | os.PathLike[str] | None = None) -> list[dict[str, str]]:
-    """读取台账全部记录；列数不足的旧行按当前表头补空串，不抛错。"""
+    """读取台账全部记录；列数不足的旧行按当前表头补空串，不抛错。
+
+    读之前先把该文件在进程内缓冲的行刷盘，保证「写完立刻读」看得到自己刚写的内容。
+    """
     target = Path(csv_file) if csv_file else changelog_path()
+    flush_changelog(target)
+    return _read_events_from_disk(target)
+
+
+def _read_events_from_disk(target: Path) -> list[dict[str, str]]:
+    """只读已落盘的台账（不触发缓冲刷盘），供去重与 ``read_events`` 复用。"""
     if not target.exists():
         return []
     events: list[dict[str, str]] = []
@@ -238,10 +285,18 @@ def _find_recent_duplicate(
     task: str,
     window_seconds: float,
     ref_ts: float,
+    pending: list[dict[str, str]] | None = None,
 ) -> dict[str, str] | None:
-    if window_seconds <= 0 or not target.exists():
+    """在「尚未刷盘的缓冲行 + 已落盘记录」里找窗口内同事件。
+
+    缓冲行必须一起查：否则同一批内重复调用会都被写进去，破坏「窗口内只落一条」。
+    """
+    if window_seconds <= 0:
         return None
-    for event in read_events(target):
+    candidates = list(pending or [])
+    if target.exists():
+        candidates.extend(_read_events_from_disk(target))
+    for event in candidates:
         if (event.get("action"), event.get("path"), event.get("task")) != (
             action,
             path,
@@ -280,16 +335,19 @@ def _unlock_fd(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[attr-defined]  # 仅 POSIX
 
 
-def _append_line(target: Path, line: str) -> None:
-    """严格编码后，在跨进程锁内单次 ``write`` + ``fsync`` 追加一行。
+def _append_lines(target: Path, lines: list[str]) -> None:
+    """严格编码后，在跨进程锁内一次性写盘一批行（一个 ``write`` + 一次 ``fsync``）。
 
     历史事故（2026-11-13 / 11-18）：台账里出现 6 行单列残片（``0x89``、
     ``86 99 e7 9b 98 ef bc 89``），夹在完整记录之间，内容是被截断的相邻行
     ``reason`` 尾部。文本层缓冲 + 多进程并发追加是唯一能产生「半截 UTF-8
-    字符 + 换行」的路径，故这里不再经过文本缓冲：先严格编码成字节（孤立
-    代理项等直接抛错，不会写出坏字节），再在锁文件保护下一次性写盘。
+    字符 + 换行」的路径，故这里不再经过文本缓冲：先逐行严格编码成字节
+    （孤立代理项等直接抛错，不会写出坏字节），再在锁文件保护下整批写盘。
+    整批合并成一次 ``write`` 也顺带把 N 次 fsync 压成 1 次。
     """
-    payload = line.encode("utf-8")
+    if not lines:
+        return
+    payload = b"".join(line.encode("utf-8") for line in lines)
     if not payload.endswith(b"\n"):
         raise ValueError("台账行必须以换行结尾")
     lock = target.with_name(target.name + ".lock")
@@ -303,6 +361,133 @@ def _append_line(target: Path, line: str) -> None:
     finally:
         _unlock_fd(fd)
         os.close(fd)
+
+
+def _append_line(target: Path, line: str) -> None:
+    """单行追加（非批量路径的兼容入口）。"""
+    _append_lines(target, [line])
+
+
+def _ensure_target_ready(target: Path) -> int:
+    """落盘前准备：末行完整性校验 + 表头升级（或建表头），返回当前列宽。
+
+    批量模式下每个批次只在开头做一次；单条模式每次追加都做（与原语义一致）。
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        _assert_tail_intact(target)
+        _upgrade_header(target)
+    else:
+        with open(target, "w", encoding="utf-8", newline="\n") as f:
+            csv.writer(f, lineterminator="\n").writerow(FIELDS)
+    return len(_header_fields(target))
+
+
+def _serialize_row(row: dict[str, str], width: int, task: str) -> str:
+    """按表头宽度序列化一行，并回读校验列数（字段含逗号/换行时 csv 会加引号）。"""
+    values = [row[k] for k in FIELDS][:width]
+    values += [""] * (width - len(values))
+    # 先序列化再校验再落盘：字段含逗号/换行/引号时 csv.writer 会自动加引号，
+    # 这里回读一遍确认列数等于表头宽度，避免留下「11 列的坏行」等下次核对方发现。
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\n").writerow(values)
+    line = buffer.getvalue()
+    cells = next(csv.reader([line]))
+    if len(cells) != width:
+        raise ValueError(
+            f"台账行结构异常：表头 {width} 列，序列化后 {len(cells)} 列；"
+            f"字段含未转义的逗号/换行（task={task!r}）"
+        )
+    return line
+
+
+# ----------------------------------------------------------------------
+# 批量落盘
+# ----------------------------------------------------------------------
+def _batching_active() -> bool:
+    return _batch_depth > 0
+
+
+def _prepare_batch_locked(target: Path) -> _PendingBatch:
+    """取（或新建）该台账文件的待落盘批次；超时的旧批次先刷掉。"""
+    key = str(target)
+    batch = _batches.get(key)
+    if (batch is not None and _batch_max_seconds > 0
+            and time.monotonic() - batch.started >= _batch_max_seconds):
+        _flush_batch_locked(key)
+        batch = None
+    if batch is None:
+        width = _ensure_target_ready(target)
+        batch = _PendingBatch(target=target, width=width, started=time.monotonic())
+        _batches[key] = batch
+    return batch
+
+
+def _flush_batch_locked(key: str) -> int:
+    """把某个台账文件的待落盘批次写出（调用方须持有 ``_state_lock``）。"""
+    batch = _batches.pop(key, None)
+    if batch is None or not batch.lines:
+        return 0
+    count = len(batch.lines)
+    _append_lines(batch.target, batch.lines)
+    return count
+
+
+def flush_changelog(csv_file: str | os.PathLike[str] | None = None) -> int:
+    """强制把进程内缓冲的台账行刷盘，返回写出的行数。
+
+    ``csv_file`` 为空时刷新全部缓冲文件。这同时是「退出/异常强制 flush」的入口：
+    上下文 ``__exit__`` 与 ``atexit`` 都调用它。
+    """
+    with _state_lock:
+        keys = list(_batches) if csv_file is None else [str(Path(csv_file))]
+        return sum(_flush_batch_locked(key) for key in keys)
+
+
+def _flush_all_on_exit() -> None:
+    try:
+        flush_changelog()
+    except Exception as exc:  # noqa: BLE001 - 退出阶段只能告警，不能阻断解释器退出
+        sys.stderr.write(f"[changelog] 退出时批次落盘失败：{type(exc).__name__}: {exc}\n")
+
+
+@contextmanager
+def batched_changelog(
+    *, max_lines: int = _BATCH_MAX_LINES, max_seconds: float = _BATCH_MAX_SECONDS,
+):
+    """进入批量落盘模式（可嵌套）：批次刷盘失败会向上抛出，不静默丢行。
+
+    - 累计 ``max_lines`` 条 → 立即整批落盘；
+    - 距首批超过 ``max_seconds`` 秒 → 在下一次追加时惰性刷盘；
+    - 退出上下文（正常或异常）→ 强制刷盘；解释器退出由 ``atexit`` 再兜一层。
+    """
+    global _batch_depth, _batch_max_lines, _batch_max_seconds, _atexit_registered
+    with _state_lock:
+        if _batch_depth == 0:
+            _batch_max_lines = max(1, int(max_lines))
+            _batch_max_seconds = max(0.0, float(max_seconds))
+        _batch_depth += 1
+        if not _atexit_registered:
+            atexit.register(_flush_all_on_exit)
+            _atexit_registered = True
+    try:
+        yield
+    finally:
+        with _state_lock:
+            _batch_depth -= 1
+            outermost = _batch_depth == 0
+        if outermost:
+            # 正在传播的异常优先：刷盘再失败只告警，不掩盖原异常。
+            if sys.exc_info()[1] is None:
+                flush_changelog()
+            else:
+                try:
+                    flush_changelog()
+                except Exception as flush_exc:  # noqa: BLE001
+                    sys.stderr.write(
+                        "[changelog] 批次落盘失败（原异常继续传播）："
+                        f"{type(flush_exc).__name__}: {flush_exc}\n")
+
 
 
 def append_event(
@@ -334,57 +519,61 @@ def append_event(
     target = Path(csv_file) if csv_file else changelog_path()
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "run_id": run_id or f"run_{time.strftime('%Y%m%d_%H%M%S')}",
+        "timestamp": timestamp or time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "task": task,
+        "action": action,
+        "path": path,
+        "bytes": "" if size_bytes is None else str(size_bytes),
+        "sha256": sha256,
+        "prev_sha256": prev_sha256,
+        "operator": operator,
+        "reason": reason,
+    }
     # 台账写盘全程关闭埋点：即便将来把追加改成 atomic 写，也不会自我递归记账
     with suspend_changelog_recording():
-        if target.exists():
-            _assert_tail_intact(target)
-            _upgrade_header(target)
-        else:
-            with open(target, "w", encoding="utf-8", newline="\n") as f:
-                csv.writer(f, lineterminator="\n").writerow(FIELDS)
-
-        row = {
-            "run_id": run_id or f"run_{time.strftime('%Y%m%d_%H%M%S')}",
-            "timestamp": timestamp or time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "task": task,
-            "action": action,
-            "path": path,
-            "bytes": "" if size_bytes is None else str(size_bytes),
-            "sha256": sha256,
-            "prev_sha256": prev_sha256,
-            "operator": operator,
-            "reason": reason,
-        }
-
-        if dedupe_window_seconds is not None and dedupe_window_seconds > 0:
-            ref_ts = _parse_ts(row["timestamp"]) or time.time()
-            dup = _find_recent_duplicate(
-                target,
-                action=row["action"],
-                path=row["path"],
-                task=row["task"],
-                window_seconds=dedupe_window_seconds,
-                ref_ts=ref_ts,
-            )
-            if dup is not None:
-                return {**dup, "duplicate": "true"}
-
-        width = len(_header_fields(target))
-        values = [row[k] for k in FIELDS][:width]
-        values += [""] * (width - len(values))
-        # 先序列化再校验再落盘：字段含逗号/换行/引号时 csv.writer 会自动加引号，
-        # 这里回读一遍确认列数等于表头宽度，避免留下「11 列的坏行」等下次核对方发现。
-        buffer = io.StringIO()
-        csv.writer(buffer, lineterminator="\n").writerow(values)
-        line = buffer.getvalue()
-        cells = next(csv.reader([line]))
-        if len(cells) != width:
-            raise ValueError(
-                f"台账行结构异常：表头 {width} 列，序列化后 {len(cells)} 列；"
-                f"字段含未转义的逗号/换行（task={task!r}）"
-            )
-        _append_line(target, line)
+        if _batching_active():
+            with _state_lock:
+                batch = _prepare_batch_locked(target)
+                dup = _dedupe_hit(
+                    target, row, dedupe_window_seconds, pending=batch.rows)
+                if dup is not None:
+                    return {**dup, "duplicate": "true"}
+                line = _serialize_row(row, batch.width, task)
+                batch.rows.append(row)
+                batch.lines.append(line)
+                if len(batch.lines) >= _batch_max_lines:
+                    _flush_batch_locked(str(target))
+                return {**row, "duplicate": "false"}
+        width = _ensure_target_ready(target)
+        dup = _dedupe_hit(target, row, dedupe_window_seconds)
+        if dup is not None:
+            return {**dup, "duplicate": "true"}
+        _append_line(target, _serialize_row(row, width, task))
     return {**row, "duplicate": "false"}
+
+
+def _dedupe_hit(
+    target: Path,
+    row: dict[str, str],
+    dedupe_window_seconds: float | None,
+    *,
+    pending: list[dict[str, str]] | None = None,
+) -> dict[str, str] | None:
+    """窗口内重复判定；``pending`` 为尚未刷盘的缓冲行。"""
+    if dedupe_window_seconds is None or dedupe_window_seconds <= 0:
+        return None
+    ref_ts = _parse_ts(row["timestamp"]) or time.time()
+    return _find_recent_duplicate(
+        target,
+        action=row["action"],
+        path=row["path"],
+        task=row["task"],
+        window_seconds=dedupe_window_seconds,
+        ref_ts=ref_ts,
+        pending=pending,
+    )
 
 
 def record_delete(

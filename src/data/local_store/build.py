@@ -32,9 +32,11 @@
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, cast
@@ -45,11 +47,13 @@ from polars.exceptions import PolarsError
 
 from src.data.adj_factor_calculator import AdjFactorCalculator
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.changelog import batched_changelog
 from src.data.factors_manifest import write_factors_manifest
 from src.data.local_store.session_guard import (
     filter_intraday_rows,
     filter_nontrading_rows,
     guarded_source_date,
+    should_skip_today,
     store_calendar_dates,
 )
 from src.data.local_store.store import (
@@ -316,6 +320,55 @@ def _incremental_plan(
     return stale_count, planned_rows
 
 
+@dataclass(frozen=True)
+class TargetScan:
+    """一次预扫的单个标的判定与源文件指纹。
+
+    ``size`` / ``mtime_ns`` 是判 stale 时源 ``.day`` 的实测指纹；子进程复用时
+    先比对这两项，不一致说明源盘在两次扫描之间变了，必须回退逐件自查。
+    """
+
+    kind: str
+    ts_code: str
+    path: str
+    stale: bool
+    size: int
+    mtime_ns: int
+
+
+def _scan_key(path: Path | str) -> str:
+    """预扫结果查表键：绝对化 + 大小写归一，跨父子进程稳定。"""
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def scan_targets(
+    tdx_path: Path, quote_store: LocalQuoteStore, *,
+    data_type: str = 'all', codes: Iterable[str] | None = None,
+    max_date: date | None = None,
+) -> dict[str, TargetScan]:
+    """扫描全部源 ``.day``，返回 ``{归一化源路径: 判定 + 指纹}``。
+
+    父进程（日更）用它一次算清 stale 集合与源文件指纹，把结果传给构建子进程，
+    避免子进程用同一判定再扫一遍（9,802 个源文件实测 10-15s）。单个源文件读
+    失败按「不重写」处理并跳过，与构建循环里的跳过一致。
+    """
+    wanted = {code.strip().upper() for code in (codes or ()) if code.strip()}
+    scans: dict[str, TargetScan] = {}
+    for kind, ts_code, path in discover_local_files(tdx_path, data_type):
+        if wanted and ts_code.upper() not in wanted:
+            continue
+        try:
+            stale = _target_is_stale(
+                quote_store, kind, ts_code, path, max_date=max_date)
+            stat = path.stat()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        scans[_scan_key(path)] = TargetScan(
+            kind=kind, ts_code=ts_code, path=str(path), stale=stale,
+            size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+    return scans
+
+
 def stale_targets(
     tdx_path: Path, quote_store: LocalQuoteStore, *,
     data_type: str = 'all', codes: Iterable[str] | None = None,
@@ -328,20 +381,106 @@ def stale_targets(
     只按末根日期推导预期会把这类正常刷新误报成「预期外改动」。这里只读探测，
     不落盘。
     """
-    wanted = {code.strip().upper() for code in (codes or ()) if code.strip()}
-    targets: list[tuple[str, str, Path]] = []
-    for kind, ts_code, path in discover_local_files(tdx_path, data_type):
-        if wanted and ts_code.upper() not in wanted:
-            continue
+    return [
+        (scan.kind, scan.ts_code, Path(scan.path))
+        for scan in scan_targets(
+            tdx_path, quote_store, data_type=data_type, codes=codes,
+            max_date=max_date).values()
+        if scan.stale
+    ]
+
+
+def dump_stale_plan(
+    scans: dict[str, TargetScan], dest: Path, *, max_date: date | None = None,
+) -> None:
+    """把父进程预扫结果写成子进程可读的 JSON（临时文件，不进仓库）。"""
+    payload = {
+        'version': 1,
+        'max_date': max_date.isoformat() if max_date else None,
+        # 盘中守卫的有效性依赖当前时刻；记录父进程当时的守卫状态，供子进程比对，
+        # 防止跨越 15:45 定版时刻后仍沿用「当日 bar 不参与判定」的旧结论。
+        'guard_active': should_skip_today(),
+        'entries': {
+            key: {
+                'kind': scan.kind, 'ts_code': scan.ts_code, 'path': scan.path,
+                'stale': scan.stale, 'size': scan.size,
+                'mtime_ns': scan.mtime_ns,
+            }
+            for key, scan in scans.items()
+        },
+    }
+    dest.write_text(
+        json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
+        encoding='utf-8')
+
+
+def load_stale_plan(
+    src: str | os.PathLike[str], *, max_date: date | None = None,
+) -> dict[str, TargetScan] | None:
+    """读取父进程预扫结果；格式不符或 ``max_date`` 不一致时返回 ``None``。
+
+    返回 ``None`` 表示「不可复用」，调用方回退逐件自查——宁可多扫一遍，也不
+    盲信一份口径或格式对不上的结果。
+    """
+    try:
+        payload = json.loads(Path(src).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get('version') != 1:
+        return None
+    expected_max = max_date.isoformat() if max_date else None
+    if payload.get('max_date') != expected_max:
+        return None
+    if payload.get('guard_active') != should_skip_today():
+        return None
+    entries = payload.get('entries')
+    if not isinstance(entries, dict):
+        return None
+    scans: dict[str, TargetScan] = {}
+    for key, item in entries.items():
+        if not isinstance(item, dict):
+            return None
         try:
-            stale = _target_is_stale(
-                quote_store, kind, ts_code, path, max_date=max_date)
-        # 兜底理由：单个源文件读失败按「不重写」处理，与构建循环里的跳过一致
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if stale:
-            targets.append((kind, ts_code, path))
-    return targets
+            scans[str(key)] = TargetScan(
+                kind=str(item['kind']), ts_code=str(item['ts_code']),
+                path=str(item['path']), stale=bool(item['stale']),
+                size=int(item['size']), mtime_ns=int(item['mtime_ns']))
+        except (KeyError, TypeError, ValueError):
+            return None
+    return scans
+
+
+def _precomputed_verdict(
+    scans: dict[str, TargetScan] | None, path: Path,
+) -> bool | None:
+    """用父进程预扫结果判 stale；拿不到可用结果时返回 ``None`` 交回自查。"""
+    if not scans:
+        return None
+    entry = scans.get(_scan_key(path))
+    if entry is None:
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if stat.st_size != entry.size or stat.st_mtime_ns != entry.mtime_ns:
+        # 源盘在两次扫描之间变了（重新同步/盘中追加），指纹对不上就不复用。
+        return None
+    return entry.stale
+
+
+def _target_needs_rebuild(
+    quote_store: LocalQuoteStore, kind: str, ts_code: str, path: Path, *,
+    max_date: date | None = None,
+    precomputed: dict[str, TargetScan] | None = None,
+) -> bool:
+    """是否需重建：优先复用预扫判定，指纹不符 / 无记录则回退 ``_target_is_stale``。"""
+    verdict = _precomputed_verdict(precomputed, path)
+    if verdict is not None:
+        return verdict
+    return _target_is_stale(
+        quote_store, kind, ts_code, path, max_date=max_date)
+
 
 
 def _merge_source_with_existing(
@@ -548,12 +687,39 @@ def build(
     max_date: date | None = None,
     force_intraday: bool = False,
     dry_run: bool = False,
+    precomputed_targets: dict[str, TargetScan] | None = None,
 ) -> dict[str, Any]:
     """执行构建（全量或增量），返回统计信息（供 CLI 与测试使用）。
 
-    ``incremental=True`` 时先用源 ``.day`` 末行日期与本地 ``end`` 比对，
-    只重建真正落后的标的；已到源末行的标的直接跳过（不再全量重跑）。
+    构建期所有走 ``atomic_write`` 的台账行按批落盘（累计 200 条或 5 秒刷一次，
+    退出强制 flush），把 9,000+ 次 fsync 压成约 50 次。``precomputed_targets``
+    为父进程预扫结果，仅当源文件指纹未变时复用，不一致自动回退自查。
     """
+    with batched_changelog():
+        return _build_impl(
+            config, quote_store, factor_store,
+            data_type=data_type, codes=codes, since=since,
+            incremental=incremental, target_date=target_date,
+            max_date=max_date, force_intraday=force_intraday,
+            dry_run=dry_run, precomputed_targets=precomputed_targets)
+
+
+def _build_impl(
+    config: Any,
+    quote_store: LocalQuoteStore,
+    factor_store: LocalFactorStore,
+    *,
+    data_type: str = 'all',
+    codes: Iterable[str] | None = None,
+    since: date | None = None,
+    incremental: bool = False,
+    target_date: date | None = None,
+    max_date: date | None = None,
+    force_intraday: bool = False,
+    dry_run: bool = False,
+    precomputed_targets: dict[str, TargetScan] | None = None,
+) -> dict[str, Any]:
+    """构建主体（由 :func:`build` 包一层批量台账上下文后调用）。"""
     tdx_path_raw = getattr(getattr(config, 'data', None), 'tdx_data_path', '') or ''
     tdx_path = Path(str(tdx_path_raw))
     if not tdx_path.is_dir():
@@ -611,8 +777,9 @@ def build(
 
     for index, (kind, ts_code, path) in enumerate(targets, start=1):
         try:
-            if incremental and not _target_is_stale(
-                    quote_store, kind, ts_code, path, max_date=max_date):
+            if incremental and not _target_needs_rebuild(
+                    quote_store, kind, ts_code, path, max_date=max_date,
+                    precomputed=precomputed_targets):
                 skipped_uptodate += 1
                 if index % 500 == 0 or index == total:
                     elapsed = time.perf_counter() - started
@@ -1750,12 +1917,23 @@ def _run_build_command(
     max_date = (
         datetime.strptime(args.max_date, '%Y-%m-%d').date()
         if args.max_date else None)
+    precomputed: dict[str, TargetScan] | None = None
+    plan_file = os.environ.get('QUANT_STALE_PLAN', '').strip()
+    if plan_file and not args.dry_run:
+        precomputed = load_stale_plan(plan_file, max_date=max_date)
+        if precomputed is None:
+            logger.warning(
+                '[local-store] 父进程预扫结果不可读或与本次参数不符，回退逐件自查')
+        else:
+            logger.info(
+                f'[local-store] 复用父进程预扫结果 {len(precomputed)} 件'
+                '（源文件指纹变化时自动回退自查）')
     result = build(
         config, quote_store, factor_store,
         data_type=args.data_type, codes=codes, since=since,
         incremental=incremental, target_date=target_date,
         max_date=max_date, force_intraday=args.force_intraday,
-        dry_run=args.dry_run,
+        dry_run=args.dry_run, precomputed_targets=precomputed,
     )
     logger.info(f'构建结果: {result}')
     # 换手率派生必须在新鲜度巡检之前：巡检会读 factors/stock_turnover.parquet，

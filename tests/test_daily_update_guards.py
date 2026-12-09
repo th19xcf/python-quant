@@ -230,7 +230,7 @@ def test_fund_quote_step_fails_when_source_still_behind(tmp_path, monkeypatch):
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
                                  store=du.LocalQuoteStore(tmp_path),
                                  expected=set(), plan_quote=set())
-    monkeypatch.setattr(du, '_run_module', lambda cmd, label: 0)
+    monkeypatch.setattr(du, '_run_module', lambda cmd, label, **kwargs: 0)
 
     ok, detail = du._step_fund_quotes(plan, _build_args())
     assert ok is False
@@ -672,7 +672,7 @@ def test_fund_lag_flow_reaches_factor_step(tmp_path, monkeypatch):
     plan = _factor_plan(tmp_path)
     order: list[str] = []
 
-    def fake_run_module(cmd, label, verbose=False):
+    def fake_run_module(cmd, label, verbose=False, **kwargs):
         order.append(label)
         if label == '基金行情刷新':
             _write_quotes(tmp_path, ['510300.SH'], date(2026, 11, 16))
