@@ -8,8 +8,8 @@ from datetime import date, timedelta
 
 import polars as pl
 
-from src.data.services.indicator_service import calculate_indicators_for_period
 from src.ui.task_manager import global_task_manager
+from src.usecases.indicator_service import calculate_indicators_for_period
 from src.utils.logger import logger
 
 # 柱体数唯一默认值：主窗口状态、输入框与周期切换都从这里取，不再各处硬编码 100

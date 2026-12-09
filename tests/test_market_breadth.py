@@ -2,11 +2,10 @@
 
 """大势型指标（ABI/ADL/ADR/OBOS）依赖注入测试。
 
-计算层不再自行构造 DatabaseManager：调用方需注入 db_manager 或直接传入
+计算层不再自行构造 DatabaseManager，也不从数据库取数：调用方必须直接传入
 market_breadth 数据；缺依赖时显式失败/返回 None，禁止用全 0 补齐。
 """
 
-import datetime
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +14,6 @@ import pytest
 
 from src.data.quality.code_migration import EntityIndex
 from src.data.services.breadth_service import _daily_from_quotes
-from src.tech_analysis.indicators import market_breadth as mb
 from src.tech_analysis.indicators.market_breadth import (
     MarketBreadthUnavailableError,
     calculate_abi,
@@ -23,7 +21,6 @@ from src.tech_analysis.indicators.market_breadth import (
     calculate_adr,
     calculate_market_breadth_indicators,
     calculate_obos,
-    get_market_breadth_from_db,
 )
 
 
@@ -45,21 +42,6 @@ def _ohlcv(n: int = 40) -> pl.DataFrame:
     )
 
 
-def _breadth_rows(n: int = 40) -> list[tuple]:
-    """构造与主帧日期对齐的涨跌家数行（tuple 形式，模拟数据库 Result）。"""
-    start = datetime.date(2024, 1, 1)
-    return [
-        (
-            start + datetime.timedelta(days=i),
-            10 + i,
-            5 + i,
-            0,
-            15 + 2 * i,
-        )
-        for i in range(n)
-    ]
-
-
 def _breadth_frame(n: int = 40) -> pl.DataFrame:
     """构造可直接注入的涨跌家数 DataFrame。"""
     dates = pl.date_range(
@@ -77,97 +59,13 @@ def _breadth_frame(n: int = 40) -> pl.DataFrame:
     )
 
 
-class _FakeResult:
-    """模拟 SQLAlchemy Result.all()。"""
-
-    def __init__(self, rows):
-        self._rows = rows
-
-    def all(self):
-        return list(self._rows)
-
-
-class _FakeSession:
-    """模拟数据库会话，记录 close 调用。"""
-
-    def __init__(self, rows):
-        self._rows = rows
-        self.closed = False
-
-    def execute(self, _query):
-        return _FakeResult(self._rows)
-
-    def close(self):
-        self.closed = True
-
-
-class _FakeDbManager:
-    """模拟 DatabaseManager：可返回会话、None 或抛错。"""
-
-    def __init__(self, rows=None, session=None, error=None):
-        self.session = session if session is not None else _FakeSession(rows or [])
-        self.error = error
-
-    def get_session(self):
-        if self.error is not None:
-            raise self.error
-        return self.session
-
-
-# ----------------------------------------------------------------------
-# 取数层：缺 db_manager 返回 None，注入后可取数
-# ----------------------------------------------------------------------
-
-
-def test_get_market_breadth_without_db_manager_returns_none():
-    """未注入 db_manager 时不再自行 new DatabaseManager，返回 None。"""
-    assert get_market_breadth_from_db('2024-01-01', '2024-02-01') is None
-
-
-def test_get_market_breadth_with_injected_manager_returns_frame():
-    """注入 db_manager 后按 row orient 构造带列名的 DataFrame。"""
-    rows = _breadth_rows(5)
-    manager = _FakeDbManager(rows=rows)
-
-    result = get_market_breadth_from_db('2024-01-01', '2024-02-01', db_manager=manager)
-
-    assert result is not None
-    assert result.columns == [
-        'trade_date', 'up_count', 'down_count', 'flat_count', 'total_count'
-    ]
-    assert result.height == 5
-    assert manager.session.closed is True
-
-
-def test_get_market_breadth_with_missing_session_returns_none():
-    """db_manager 未返回会话时返回 None，不抛错。"""
-    manager = _FakeDbManager(session=None)
-    manager.session = None
-
-    assert get_market_breadth_from_db('2024-01-01', '2024-02-01', db_manager=manager) is None
-
-
-def test_get_market_breadth_returns_none_for_empty_rows():
-    """数据库无数据时返回 None（不再伪造全 0）。"""
-    assert get_market_breadth_from_db(
-        '2024-01-01', '2024-02-01', db_manager=_FakeDbManager(rows=[])
-    ) is None
-
-
-def test_get_market_breadth_swallows_db_errors():
-    """取数异常记录 error 后返回 None，交由调用方显式失败。"""
-    manager = _FakeDbManager(error=RuntimeError('db down'))
-
-    assert get_market_breadth_from_db('2024-01-01', '2024-02-01', db_manager=manager) is None
-
-
 # ----------------------------------------------------------------------
 # 计算层：缺依赖显式失败，禁止全 0 补齐
 # ----------------------------------------------------------------------
 
 
 def test_calculate_abi_without_dependency_raises():
-    """单指标计算缺涨跌家数且无 db_manager 时显式报错。"""
+    """单指标计算缺涨跌家数且无 market_breadth 时显式报错。"""
     with pytest.raises(MarketBreadthUnavailableError):
         calculate_abi(_ohlcv().lazy())
 
@@ -211,13 +109,10 @@ def test_calculate_abi_value_matches_manual_formula():
     )
 
 
-def test_calculate_abi_with_injected_db_manager():
-    """注入 db_manager 时由计算层内部取数，同样不伪造全 0。"""
-    manager = _FakeDbManager(rows=_breadth_rows())
-    result = calculate_abi(_ohlcv().lazy(), db_manager=manager).collect()
-
-    assert 'abi10' in result.columns
-    assert result['abi10'].null_count() == 0
+def test_calculate_abi_ignores_db_manager_without_breadth():
+    """db_manager 已不再是取数来源：只注入它而不传 market_breadth 时显式失败。"""
+    with pytest.raises(MarketBreadthUnavailableError):
+        calculate_abi(_ohlcv().lazy(), db_manager=object())
 
 
 def test_ensure_columns_passthrough_when_present():

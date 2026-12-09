@@ -9,10 +9,10 @@
     "tests",
     "scripts"
   ],
-  "total": 330,
+  "total": 329,
   "by_rule": {
     "E722": 0,
-    "BLE001": 330
+    "BLE001": 329
   },
   "by_file": {
     "src/advice/exclusion_layer.py": 1,
@@ -46,7 +46,6 @@
     "src/data/services/data_service.py": 1,
     "src/data/services/finance_service.py": 4,
     "src/data/services/index_service.py": 1,
-    "src/data/services/indicator_service.py": 1,
     "src/data/services/local_store_daily_sync.py": 2,
     "src/data/services/panel_inputs.py": 4,
     "src/data/services/st_status_service.py": 4,
@@ -79,7 +78,6 @@
     "src/tech_analysis/gpu_acceleration.py": 3,
     "src/tech_analysis/indicator_cache.py": 4,
     "src/tech_analysis/indicator_calculator.py": 1,
-    "src/tech_analysis/indicators/market_breadth.py": 1,
     "src/tech_analysis/streaming_processor.py": 2,
     "src/ui/chart_components/indicator_renderer.py": 1,
     "src/ui/data_market_renderer.py": 1,
@@ -96,6 +94,7 @@
     "src/ui/task_manager.py": 1,
     "src/ui/workbench/server.py": 15,
     "src/ui/workbench/tab.py": 1,
+    "src/usecases/indicator_service.py": 1,
     "src/usecases/run_backtest.py": 2,
     "src/usecases/screen_stocks.py": 1,
     "src/utils/config.py": 1,
@@ -604,12 +603,6 @@
       "anchor": "IndexService._local_basic"
     },
     {
-      "file": "src/data/services/indicator_service.py",
-      "line": 48,
-      "rule": "BLE001",
-      "anchor": "_load_breadth"
-    },
-    {
       "file": "src/data/services/local_store_daily_sync.py",
       "line": 115,
       "rule": "BLE001",
@@ -1060,12 +1053,6 @@
       "anchor": "_load_benchmark_frame"
     },
     {
-      "file": "src/tech_analysis/indicators/market_breadth.py",
-      "line": 83,
-      "rule": "BLE001",
-      "anchor": "get_market_breadth_from_db"
-    },
-    {
       "file": "src/tech_analysis/streaming_processor.py",
       "line": 122,
       "rule": "BLE001",
@@ -1316,6 +1303,12 @@
       "line": 16,
       "rule": "BLE001",
       "anchor": "create_workbench_tab"
+    },
+    {
+      "file": "src/usecases/indicator_service.py",
+      "line": 48,
+      "rule": "BLE001",
+      "anchor": "_load_breadth"
     },
     {
       "file": "src/usecases/run_backtest.py",
