@@ -157,6 +157,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -2226,11 +2227,52 @@ def _run_extended_contracts(root: Path) -> tuple[bool, str]:
     return False, f'{detail} | rc={proc.returncode}'
 
 
+def _mirror_snapshot_to_backup(path: Path, dst_root: Path | None = None) -> str:
+    """把刚生成的快照增量镜像到备份仓，避免两仓对账误报「备份落后」。
+
+    对账按两仓工作区逐文件比 SHA256，而快照每个交易日都会被重写；若不在生成后
+    立即镜像，紧随其后的 ``backup_consistency`` 必然报落后。这里只 ``copy2`` 单个
+    文件（只增不删），并持有 ``backup_lock`` 与 ``mirror_backup`` / ``finalize_commit``
+    互斥，防止并发写同一备份仓。返回可读状态；失败只记提示，不影响快照步骤。
+    """
+    if not path.is_file():
+        return '；快照文件不存在，未镜像'
+    try:
+        from tools.backup_lock import BackupBusy, acquire, release
+        from tools.backup_root import BackupRootError, resolve_backup_root
+        if dst_root is None:
+            try:
+                dst_root = resolve_backup_root()
+            except BackupRootError as exc:
+                return f'；备份仓不可用，未镜像（{exc}）'
+        relative = path.relative_to(ROOT)
+        target = dst_root / relative
+        if (target.is_file()
+                and target.stat().st_size == path.stat().st_size
+                and target.stat().st_mtime == path.stat().st_mtime):
+            return '；备份仓已是当日版本'
+        try:
+            lock = acquire('data_snapshot')
+        except BackupBusy as exc:
+            return f'；备份仓加锁失败，未镜像（{exc}）'
+        if lock is None:
+            return '；备份仓正被占用，未镜像'
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+        finally:
+            release(lock)
+        return '；已镜像到备份仓'
+    except (OSError, ValueError) as exc:
+        return f'；镜像失败（{type(exc).__name__}: {exc}）'
+
+
 def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
     """数据资产快照（非致命）：每个交易日生成一次，失败只告警。
 
-    只读 ``data/``、只写 ``docs/数据快照_auto.md``；
-    已生成过同一交易日的快照则跳过，避免每次重跑都重写 docs。
+    只读 ``data/``、只写 ``docs/数据快照_auto.md``，并即时镜像到备份仓；
+    已生成过同一交易日的快照则跳过重写，但仍做一次幂等镜像（上次可能因备份仓
+    被占用而没同步）。
     """
     try:
         from src.data.trading_calendar import is_trading_day
@@ -2239,9 +2281,9 @@ def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
         from tools.data_asset_snapshot import generate_snapshot
         path, rows, skipped = generate_snapshot(
             plan.root, as_of=plan.latest, skip_if_generated_on=plan.latest)
-        if skipped:
-            return True, f'{plan.latest} 快照已生成，跳过'
-        return True, f'{len(rows)} 张契约表 → {path.name}'
+        note = (f'{plan.latest} 快照已生成，跳过' if skipped
+                else f'{len(rows)} 张契约表 → {path.name}')
+        return True, note + _mirror_snapshot_to_backup(path)
     except Exception as exc:  # noqa: BLE001 - 快照失败不能反噬日更
         return False, f'{type(exc).__name__}: {exc}'
 

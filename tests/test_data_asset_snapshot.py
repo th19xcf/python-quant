@@ -77,3 +77,43 @@ def test_skip_when_same_trading_day_already_generated(tmp_path):
     assert snap._generated_on(path) == date(2026, 11, 27)
     # 交易日不同则不跳过（这里只校验门控比较，不触发真实扫描）
     assert snap._generated_on(out) != date(2026, 11, 28)
+
+
+def test_snapshot_is_mirrored_to_backup_and_idempotent(tmp_path, monkeypatch):
+    """生成后立即镜像到备份仓：首次复制、二次同大小同 mtime 跳过。"""
+    from tools import daily_update as du
+
+    monkeypatch.setattr(du, 'ROOT', tmp_path)
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / '_locks' / 'backup.lock'))
+    source = tmp_path / 'docs' / '数据快照_auto.md'
+    source.parent.mkdir(parents=True)
+    source.write_text('v1', encoding='utf-8')
+    dst_root = tmp_path / 'backup'
+
+    detail = du._mirror_snapshot_to_backup(source, dst_root=dst_root)
+    target = dst_root / 'docs' / '数据快照_auto.md'
+    assert target.read_text(encoding='utf-8') == 'v1'
+    assert '已镜像到备份仓' in detail
+
+    again = du._mirror_snapshot_to_backup(source, dst_root=dst_root)
+    assert '已是当日版本' in again
+
+
+def test_snapshot_mirror_degrades_when_backup_unavailable(tmp_path, monkeypatch):
+    """备份仓不可用只记提示，不让快照步骤抛错。"""
+    from tools import backup_root
+    from tools import daily_update as du
+    from tools.backup_root import BackupRootError
+
+    monkeypatch.setattr(du, 'ROOT', tmp_path)
+    source = tmp_path / 'docs' / '数据快照_auto.md'
+    source.parent.mkdir(parents=True)
+    source.write_text('v1', encoding='utf-8')
+
+    def _raise() -> None:
+        raise BackupRootError('未配置')
+
+    monkeypatch.setattr(backup_root, 'resolve_backup_root', _raise)
+    detail = du._mirror_snapshot_to_backup(source)
+    assert '备份仓不可用' in detail
+
