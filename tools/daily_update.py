@@ -1264,7 +1264,7 @@ def _latest_local(coverage: dict[tuple[str, str], dict[str, Any]]) -> date | Non
 def _run_fill(config: Any, store: LocalQuoteStore, latest: date, *,
               codes: set[str] | None, data_types: Sequence[str],
               start: date | None, max_gap_days: int | None,
-              workers: int = 4) -> dict[str, Any]:
+              workers: int = 4, skip_tdx_covered: bool = False) -> dict[str, Any]:
     from src.data.tencent.client import TencentClient  # noqa: PLC0415
     from src.data.tencent.daily_fill import fill_daily_gap  # noqa: PLC0415
 
@@ -1272,7 +1272,7 @@ def _run_fill(config: Any, store: LocalQuoteStore, latest: date, *,
     return fill_daily_gap(
         config, store, TencentClient(), codes=codes, data_types=data_types,
         since=start, latest_trade_date=latest, workers=max(1, int(workers)),
-        max_gap_days=max_gap_days)
+        max_gap_days=max_gap_days, skip_tdx_covered=skip_tdx_covered)
 
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -3189,6 +3189,21 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     return True, f'本周期已重建（{period}）'
 
 
+def _fill_skip_tdx_covered(plan: _Plan, args: argparse.Namespace) -> bool:
+    """腾讯补数是否允许跳过 TDX 已覆盖标的前置绑定条件。
+
+    只有「本轮计划包含 ``build``」且「开跑前只读预检确认通达信就绪」时才允许
+    跳过：build 负责把 TDX 覆盖的标的写进本地列存，缺任一条件就退回全量抓取，
+    避免 build 失败时这些标的当日无行情。另受 ``data.fill_skip_tdx_covered``
+    总开关约束（默认开启，置 False 可回滚为全量抓取）。
+    """
+    data_cfg = getattr(getattr(plan, 'config', None), 'data', None)
+    if not bool(getattr(data_cfg, 'fill_skip_tdx_covered', True)):
+        return False
+    planned = set(getattr(args, 'planned_steps', ()) or ())
+    return 'build' in planned and getattr(args, 'tdx_preflight_ready', None) is True
+
+
 def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     if not args.allow_remote:
         return True, '未允许联网，跳过采集'
@@ -3197,7 +3212,8 @@ def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         workers = daily_fill_workers()
     stats = _run_fill(plan.config, plan.store, plan.latest, codes=plan.codes,
                       data_types=plan.data_types, start=args.start,
-                      max_gap_days=args.max_gap_days, workers=workers)
+                      max_gap_days=args.max_gap_days, workers=workers,
+                      skip_tdx_covered=_fill_skip_tdx_covered(plan, args))
     if stats.get('rows_added'):
         plan.store.flush_meta()  # 采集写盘后立即回填 daily_index 与其 manifest
     failed = int(stats.get('failed_symbols') or 0)
@@ -5317,10 +5333,14 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
                  if not only or item[0] in only]
     skipped: dict[str, str] = {}
     stale_keys: frozenset[str] | None = None
+    # 供 fill 步判定「跳过 TDX 已覆盖标的」的绑定条件：本轮计划步骤 + 预检结果。
+    args.planned_steps = tuple(item[0] for item in steps)
+    args.tdx_preflight_ready = None
     if not degraded and _tdx_preflight_enabled(args, only):
         kinds = _preflight_kinds(item[0] for item in steps)
         if kinds:
             ready, note, ends = _tdx_preflight(plan, kinds)
+            args.tdx_preflight_ready = ready
             _log_event({'event': 'tdx_preflight', 'pid': os.getpid(), 'ready': ready,
                         'target': plan.latest.isoformat(),
                         'end': {kind: value.isoformat() if value else None

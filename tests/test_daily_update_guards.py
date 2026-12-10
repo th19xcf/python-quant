@@ -1916,9 +1916,35 @@ def test_step_fill_workers_env_default_and_cli(monkeypatch) -> None:
     ok, _ = du._step_fill(plan, types.SimpleNamespace(**base))
     assert ok is True
     assert captured['workers'] == 6
+    # 无 planned_steps / 预检结果时不得跳过 TDX 已覆盖标的
+    assert captured['skip_tdx_covered'] is False
 
     du._step_fill(plan, types.SimpleNamespace(fill_workers=2, **base))
     assert captured['workers'] == 2
+
+
+def test_fill_skip_tdx_covered_binding_conditions() -> None:
+    """跳过条件必须同时满足：配置开关开 + build 在计划内 + 预检就绪。"""
+    config_on = types.SimpleNamespace(
+        data=types.SimpleNamespace(fill_skip_tdx_covered=True))
+    plan = types.SimpleNamespace(config=config_on)
+    full = types.SimpleNamespace(planned_steps=('fill', 'build'),
+                                 tdx_preflight_ready=True)
+
+    assert du._fill_skip_tdx_covered(plan, full) is True
+    assert du._fill_skip_tdx_covered(
+        plan, types.SimpleNamespace(planned_steps=('fill',),
+                                    tdx_preflight_ready=True)) is False
+    assert du._fill_skip_tdx_covered(
+        plan, types.SimpleNamespace(planned_steps=('fill', 'build'),
+                                    tdx_preflight_ready=False)) is False
+    assert du._fill_skip_tdx_covered(
+        plan, types.SimpleNamespace(planned_steps=('fill', 'build'))) is False
+
+    config_off = types.SimpleNamespace(
+        data=types.SimpleNamespace(fill_skip_tdx_covered=False))
+    assert du._fill_skip_tdx_covered(
+        types.SimpleNamespace(config=config_off), full) is False
 
 
 def test_slowest_steps_top5_and_pct() -> None:

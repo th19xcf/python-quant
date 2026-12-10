@@ -40,7 +40,7 @@ from src.data.local_store.store import (
     LocalQuoteStore,
     market_of,
 )
-from src.data.tdx_day_parser import parse_day_file
+from src.data.tdx_day_parser import parse_day_file, read_first_last_trade_date
 from src.data.tencent.client import TencentClient, TencentError
 from src.data.trading_calendar import previous_trading_day, trading_status
 from src.utils.code_converter import to_tdx_file_stem, to_ts_code
@@ -140,6 +140,16 @@ def _tdx_mtime(tdx_path: Path | None, ts_code: str) -> int | None:
         return path.stat().st_mtime_ns if path.exists() else None
     except OSError:
         return None
+
+
+def _tdx_last_trade_date(tdx_path: Path | None, ts_code: str) -> date | None:
+    """只读 TDX ``.day`` 尾部 32 字节取末根交易日（不整份解析）。"""
+    if tdx_path is None:
+        return None
+    stem = to_tdx_file_stem(ts_code)
+    path = tdx_path / stem[:2] / 'lday' / f'{stem}.day'
+    _, last = read_first_last_trade_date(path)
+    return last
 
 
 def refresh_meta(store: LocalQuoteStore,
@@ -469,6 +479,24 @@ def _split_by_gap(behind: Sequence[QuoteCoverage], latest: date,
     return sorted(behind, key=lambda cov: (cov.data_type, cov.ts_code)), []
 
 
+def _split_tdx_covered(behind: Sequence[QuoteCoverage], latest: date,
+                       tdx_path: Path | None) -> tuple[list[QuoteCoverage],
+                                                      list[QuoteCoverage]]:
+    """按 TDX ``.day`` 末根是否已达 ``latest`` 拆分待补标的。
+
+    末根已达目标日的标的由随后的 ``build`` 从 TDX 写入本地列存，无需再走腾讯；
+    末根落后或文件缺失的才进入 ``need_remote``。逐个标的读文件尾，不能用
+    ``_tdx_class_end`` 这类代表文件预检结果代替全市场判定。
+    """
+    covered: list[QuoteCoverage] = []
+    need_remote: list[QuoteCoverage] = []
+    for cov in behind:
+        last = _tdx_last_trade_date(tdx_path, cov.ts_code)
+        target = covered if last is not None and last >= latest else need_remote
+        target.append(cov)
+    return covered, need_remote
+
+
 def _run_guard(client: TencentClient, stale: Sequence[QuoteCoverage],
                tdx_path: Path | None, sample_size: int) -> dict[str, Any]:
     """写前抽样对拍腾讯原始价与 TDX，返回闸门结果字典。"""
@@ -575,6 +603,7 @@ def fill_daily_gap(
     guard_sample_size: int = 5,
     force: bool = False,
     now: datetime | None = None,
+    skip_tdx_covered: bool = False,
 ) -> dict[str, Any]:
     """把本地列存补齐到最新已完成交易日（幂等、可续跑）。
 
@@ -591,9 +620,15 @@ def fill_daily_gap(
         guard_sample_size: 写前抽样对拍数量（0 表示跳过）
         force: 抽样一致性不达标时仍强制写入（默认禁止）
         now: 判定「当日 bar 是否定版」的时刻；测试注入用，缺省取当前时间
+        skip_tdx_covered: 逐标的读 TDX ``.day`` 末根，末根已达目标日的标的跳过
+            腾讯抓取。仅在 ``drop_from`` 为空（当日已定版或历史补数）时生效；
+            还要受 ``data.fill_skip_tdx_covered`` 总开关约束。缺省关闭：调用方须
+            证明本轮 ``build`` 在计划内且预检就绪后才传 True。
 
     Returns:
         统计字典（标的数、行数、覆盖交易日、耗时、失败清单、闸门结果等）。
+        ``tdx_covered_symbols`` 为因 TDX 已覆盖而跳过抓取的标的数，
+        ``deferred_symbols`` 为仍需走腾讯抓取（本轮未能跳过）的标的数。
     """
     started = time.perf_counter()
     root = quote_store.root
@@ -634,12 +669,24 @@ def fill_daily_gap(
 
     behind = [cov for cov in candidates if cov.end < latest]
     stale, skipped_gap = _split_by_gap(behind, latest, max_gap_days)
+    # 逐标的判定 TDX 是否已到目标日：末根已到的标的由 build 从 TDX 写入本地，
+    # 不再消耗腾讯请求。仅在当日已定版/历史补数（drop_from 为空）时启用；
+    # 盘中未定版仍走上面的 settle 闸门，不放松。
+    skip_cfg = bool(getattr(getattr(config, 'data', None),
+                            'fill_skip_tdx_covered', True))
+    skip_active = (
+        skip_tdx_covered and skip_cfg and drop_from is None and tdx_path is not None)
+    if skip_active:
+        tdx_covered, need_remote = _split_tdx_covered(stale, latest, tdx_path)
+    else:
+        tdx_covered, need_remote = [], list(stale)
     if max_symbols is not None:
-        stale = stale[:max(0, int(max_symbols))]
+        need_remote = need_remote[:max(0, int(max_symbols))]
 
     logger.info(
         f'[tencent-fill] 目标交易日 {latest}，落后标的 {len(behind)} 个'
-        f'（跳过长期停更 {len(skipped_gap)} 个），待补 {len(stale)} 个'
+        f'（跳过长期停更 {len(skipped_gap)} 个），待补 {len(need_remote)} 个'
+        f'（TDX 已覆盖跳过 {len(tdx_covered)} 个）'
         + ('（dry-run，不落盘）' if dry_run else ''))
     base_stats: dict[str, Any] = {
         'latest_trade_date': str(latest),
@@ -649,10 +696,12 @@ def fill_daily_gap(
         'stale_symbols': len(stale),
         'skipped_gap_symbols': len(skipped_gap),
         'skipped_gap_codes': [cov.ts_code for cov in skipped_gap[:50]],
+        'tdx_covered_symbols': len(tdx_covered),
+        'deferred_symbols': len(need_remote),
         'max_gap_days': max_gap_days,
         'dry_run': dry_run,
     }
-    if dry_run or not stale:
+    if dry_run or not need_remote:
         base_stats.update({
             'filled_symbols': 0, 'rows_added': 0, 'by_type': {},
             'failed_symbols': 0, 'elapsed_s': round(time.perf_counter() - started, 3),
@@ -662,7 +711,7 @@ def fill_daily_gap(
 
     guard: dict[str, Any] = {'ok': True, 'skipped': True}
     if guard_sample_size > 0:
-        guard = _run_guard(client, stale, tdx_path, guard_sample_size)
+        guard = _run_guard(client, need_remote, tdx_path, guard_sample_size)
         if not guard['ok'] and not force:
             logger.error('[tencent-fill] 一致性不达标，按契约拒绝写入（可 --force 覆盖）')
             base_stats.update({
@@ -678,7 +727,8 @@ def fill_daily_gap(
         quote_store=quote_store, client=client, latest=latest,
         since=since, meta_rows=read_meta_rows(quote_store),
         drop_from=drop_from)
-    updated, by_type, failed, no_new = _fetch_and_merge(job, stale, workers, started)
+    updated, by_type, failed, no_new = _fetch_and_merge(
+        job, need_remote, workers, started)
 
     refreshed = dict(coverages)
     refreshed.update(updated)

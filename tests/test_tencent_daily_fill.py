@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import struct
 from datetime import date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import polars as pl
@@ -24,6 +26,7 @@ from src.data.tencent.daily_fill import (
     read_meta_rows,
     scan_quote_files,
 )
+from src.utils.code_converter import to_tdx_file_stem
 
 
 def _existing_frame() -> pl.DataFrame:
@@ -83,6 +86,21 @@ def _config(settle: str | None = None) -> SimpleNamespace:
     if settle is not None:
         data.daily_bar_settle_time = settle
     return SimpleNamespace(data=data)
+
+
+def _tdx_config(root: Path, *, skip_enabled: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(data=SimpleNamespace(
+        tdx_data_path=str(root), fill_skip_tdx_covered=skip_enabled))
+
+
+def _write_tdx_day(root: Path, ts_code: str, last: date) -> None:
+    """写一条最小 TDX ``.day`` 记录，仅用于末根交易日判定。"""
+    stem = to_tdx_file_stem(ts_code)
+    path = root / stem[:2] / 'lday' / f'{stem}.day'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack(
+        '<IIIIIfII', int(last.strftime('%Y%m%d')), 1000, 1000, 1000, 1000,
+        1000.0, 100, 0))
 
 
 def _remote_frame_through(day: date) -> pl.DataFrame:
@@ -411,3 +429,101 @@ def test_cli_refuses_network_without_allow_remote() -> None:
     assert main(['fill-daily']) == 2
     assert main(['verify-daily']) == 2
     assert main(['minute', '--codes', '600000.SH']) == 2
+
+
+# ----------------------------------------------------------------------
+# TDX 已到目标日则跳过腾讯抓取
+# ----------------------------------------------------------------------
+def test_fill_skips_tdx_covered_symbols_without_remote(tmp_path, monkeypatch) -> None:
+    """TDX .day 末根已到目标日：跳过腾讯抓取，也不执行写前闸门。"""
+    import src.data.tencent.daily_fill as daily_fill  # noqa: PLC0415
+
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+    tdx_root = tmp_path / 'tdx'
+    _write_tdx_day(tdx_root, '600000.SH', date(2026, 11, 2))
+    client = FakeClient()
+
+    def _fail_guard(*args, **kwargs):
+        raise AssertionError('need_remote 为空时不应执行写前闸门')
+
+    monkeypatch.setattr(daily_fill, '_run_guard', _fail_guard)
+    stats = fill_daily_gap(
+        _tdx_config(tdx_root), store, client,
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=5,
+        skip_tdx_covered=True)
+
+    assert client.calls == []
+    assert stats['tdx_covered_symbols'] == 1
+    assert stats['deferred_symbols'] == 0
+    assert stats['rows_added'] == 0
+    assert store.read_file('stock', '600000.SH').height == 2
+
+
+def test_fill_fetches_when_tdx_behind_target(tmp_path) -> None:
+    """TDX 末根落后目标日：仍走腾讯抓取。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+    tdx_root = tmp_path / 'tdx'
+    _write_tdx_day(tdx_root, '600000.SH', date(2026, 10, 19))
+    client = FakeClient()
+
+    stats = fill_daily_gap(
+        _tdx_config(tdx_root), store, client,
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=0,
+        skip_tdx_covered=True)
+
+    assert [code for code, _count in client.calls] == ['600000.SH']
+    assert stats['tdx_covered_symbols'] == 0
+    assert stats['deferred_symbols'] == 1
+    assert stats['rows_added'] == 10
+
+
+def test_fill_switch_off_and_default_restore_full_fetch(tmp_path) -> None:
+    """总开关关闭或调用方未放行时退回全量抓取。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+    tdx_root = tmp_path / 'tdx'
+    _write_tdx_day(tdx_root, '600000.SH', date(2026, 11, 2))
+
+    switched_off = FakeClient()
+    stats = fill_daily_gap(
+        _tdx_config(tdx_root, skip_enabled=False), store, switched_off,
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=0,
+        skip_tdx_covered=True)
+    assert [code for code, _count in switched_off.calls] == ['600000.SH']
+    assert stats['tdx_covered_symbols'] == 0
+    assert stats['deferred_symbols'] == 1
+
+    # 参数缺省（独立 CLI 入口）不跳过，即便 TDX 已覆盖
+    store2 = LocalQuoteStore(tmp_path / 'store2', enabled=True)
+    store2.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store2.flush_meta()
+    default_client = FakeClient()
+    default_stats = fill_daily_gap(
+        _tdx_config(tdx_root), store2, default_client,
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=0)
+    assert [code for code, _count in default_client.calls] == ['600000.SH']
+    assert default_stats['tdx_covered_symbols'] == 0
+
+
+def test_fill_does_not_skip_before_settle(tmp_path) -> None:
+    """盘中未定版（drop_from 非空）不做跳过：仍走腾讯 settle 闸门。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    store.flush_meta()
+    tdx_root = tmp_path / 'tdx'
+    _write_tdx_day(tdx_root, '600000.SH', date(2026, 12, 8))
+    client = FakeClient()
+
+    stats = fill_daily_gap(
+        _tdx_config(tdx_root), store, client,
+        latest_trade_date=date(2026, 12, 9), guard_sample_size=0,
+        skip_tdx_covered=True, now=datetime(2026, 12, 9, 15, 44))
+
+    assert stats['skip_reason'] == 'before_close_settle'
+    assert stats['tdx_covered_symbols'] == 0
+    assert [code for code, _count in client.calls] == ['600000.SH']

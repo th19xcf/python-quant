@@ -118,6 +118,14 @@ class DataSettings(BaseSettings):
     model_config = SettingsConfigDict(extra='ignore')
 
     tdx_data_path: str = Field(default="", description="通达信数据路径")
+    # 腾讯日线补数：逐标的比对 TDX .day 末根，已到目标日的标的跳过腾讯抓取，
+    # 交由同轮 build 从 TDX 写入本地列存（仅当本轮计划含 build 且开跑预检确认
+    # 通达信就绪时生效，见 tools/daily_update.py::_fill_skip_tdx_covered）。
+    # 置 False 可回滚为全量抓取。
+    fill_skip_tdx_covered: bool = Field(
+        default=True,
+        description="腾讯补数跳过 TDX .day 已有目标日末根的标的（需 build 在计划内且预检就绪）",
+    )
     max_workers: int = Field(default=4, description="数据获取最大工作线程数")
 
     # ---- 已废弃（DEPRECATED）：仅为兼容旧 .env 保留，生产代码无任何读取方 ----
