@@ -122,6 +122,11 @@ def test_plan_month_open_appends_monthly_steps():
         'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
         'dividend', 'oos']
     assert any(gate.startswith('月首交易日') for gate in plan.gates)
+    dividend = next(step for step in plan.steps if step.key == 'dividend')
+    # 链上独立运行没有调度令牌，必须走显式独立写入放行（会记 standalone ledger）。
+    assert '--apply' in dividend.commands[0]
+    assert '--allow-standalone' in dividend.commands[0]
+    assert '--standalone-reason' in dividend.commands[0]
 
 
 def test_plan_month_open_moves_to_first_trading_day():

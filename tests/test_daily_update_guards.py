@@ -277,9 +277,12 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-8:] == ['backup', 'gate', 'backup_consistency', 'dataset_health',
+    assert keys[-8:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
                          'ledger_gate', 'todo_scan', 'calendar_coverage',
                          'exchange_holiday_probe']
+    # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
+    assert keys.index('backup_consistency') < keys.index('dataset_health')
+    assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['exchange_holiday_probe']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['backup_consistency']

@@ -177,17 +177,25 @@ def _check_version_audit(store_root: Path, record: bool = True,
     }
 
 
-def _check_backups(dests: list[Path]) -> dict[str, Any]:
+def _check_backups(dests: list[Path], today: date | None = None) -> dict[str, Any]:
+    """按不可重建资产 manifest 校验备份。
+
+    门禁自身的当日报告（``artifacts/data_gate/gate_YYYYMMDD.json``）在每次运行
+    结束时都会重写，备份里存的必是上一版；把它排除，否则同一天第二次跑门禁
+    会把自己的报告判成「源已更新」而自锁失败。
+    """
     sys.path.insert(0, str(ROOT / 'tools'))
     try:
         module = importlib.import_module('backup_critical_assets')
     except Exception as exc:  # noqa: BLE001
         return {'passed': False, 'error': f'无法加载备份工具: {exc}', 'dests': {}}
 
+    day = today or date.today()
+    ignore = {f'artifacts/data_gate/gate_{day:%Y%m%d}.json'}
     results: dict[str, Any] = {}
     for dest in dests:
         try:
-            passed, failed, problems = module.verify(ROOT, dest)
+            passed, failed, problems = module.verify(ROOT, dest, ignore=ignore)
             results[str(dest)] = {
                 'passed': failed == 0,
                 'verified_files': passed,
@@ -227,7 +235,7 @@ def run_gate(
         checks['backup'] = {'passed': True, 'skipped': True, 'dests': {}}
     else:
         checks['backup'] = _check_backups(
-            backup_dests or [DEFAULT_BACKUP_DEST])
+            backup_dests or [DEFAULT_BACKUP_DEST], today)
     return {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'as_of': today.isoformat(),

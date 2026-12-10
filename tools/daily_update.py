@@ -66,11 +66,13 @@
     23.1 数据资产快照    tools/data_asset_snapshot.py（docs 机读快照；
                        每个交易日生成一次，已生成则跳过；非致命，失败只告警）
     24. 版本记录        python -m src.data.data_version（失败只告警，不改数据）
-    25. 备份            tools/backup_critical_assets.py（必须在所有写 data/ 的步骤之后）
-    26. 门禁            tools/daily_data_gate.py（必须在备份之后）
-    27. 数据集体检      tools/dataset_health_check.py（只读收尾闸门：异常数非 0 时
-                       日更整体判失败并逐条打印 ERROR/WARNING，不回滚已入库步骤；
-                       一页摘要写入 ``_staging/<批次>/dataset_health_summary.md``）
+    25. 数据集体检      tools/dataset_health_check.py（只读闸门：异常数非 0 时日更
+                       整体判失败并逐条打印 ERROR/WARNING，不回滚已入库步骤；
+                       一页摘要写入 ``_staging/<批次>/dataset_health_summary.md``。
+                       会重写 artifacts/dataset_health/**，必须先于备份）
+    26. 备份            tools/backup_critical_assets.py（必须在所有写 data/ 与
+                       artifacts/ 的步骤之后）
+    27. 门禁            tools/daily_data_gate.py（必须在备份之后）
     28. 账本缺口门禁    tools/ledger_daily_check.py --gate --json --days 1
                        （账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即
                        在本步报错，日志写清缺几笔、是哪些提交；非致命，只告警、
@@ -580,13 +582,17 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 只读 data/、只写 docs/，失败只记 warning、不改退出码。
     ('data_snapshot', '数据资产快照（docs 机读表，每交易日一次）', False),
     ('version', '数据版本记录', False),
-    ('backup', '不可重建资产备份', True),
-    ('gate', '每日数据门禁', True),
     # 两仓一致性对账：备份同步之后逐文件比 SHA256，落后/缺失只告警不改退出码；
     # 放在 dataset_health 之前，使告警并入同一份体检 warning 汇总。
     ('backup_consistency', '两仓一致性对账（落后/缺失告警，非致命）', False),
-    # 只读收尾闸门：放在门禁之后，异常只改退出码，不回滚已完成的入库步骤。
+    # 数据集体检会重写 artifacts/dataset_health/**，而 artifacts 属于不可重建资产备份
+    # 范围；必须先于备份，否则同日门禁必然报「源与备份不一致，需重跑备份」
+    # （2026-12-10 02 gate rc=1 的根因）。
     ('dataset_health', '数据集体检（一页摘要入日更日志）', True),
+    # 备份必须在所有写 data/ 与 artifacts/ 的步骤之后（含 dataset_health）。
+    ('backup', '不可重建资产备份', True),
+    # 门禁校验备份 manifest，必须在备份之后。
+    ('gate', '每日数据门禁', True),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
     # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),

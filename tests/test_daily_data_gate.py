@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -38,7 +39,8 @@ def mocked_checks(monkeypatch):
     monkeypatch.setattr(gate, '_check_freshness_summary', lambda root: state['summary'])
     monkeypatch.setattr(gate, '_check_version_audit',
                         lambda root, **kwargs: state['audit'])
-    monkeypatch.setattr(gate, '_check_backups', lambda dests: state['backup'])
+    monkeypatch.setattr(gate, '_check_backups',
+                        lambda dests, today=None: state['backup'])
     return state
 
 
@@ -154,6 +156,26 @@ def test_skip_backup_check(mocked_checks) -> None:
         today=dt.date(2026, 11, 7), skip_backup_check=True)
     assert report['checks']['backup']['skipped'] is True
     assert report['passed'] is True
+
+
+def test_backup_check_ignores_same_day_gate_report(tmp_path: Path, monkeypatch) -> None:
+    """当日门禁报告每次运行都会重写；备份校验必须排除它，否则同日二次运行自锁。"""
+    rel = 'artifacts/data_gate/gate_20261107.json'
+    src = tmp_path / 'src'
+    dst = tmp_path / 'dst'
+    (src / rel).parent.mkdir(parents=True)
+    (dst / rel).parent.mkdir(parents=True)
+    (dst / rel).write_text('old', encoding='utf-8')
+    (src / rel).write_text('new', encoding='utf-8')
+    manifest = {'files': [{'relative_path': rel, 'source_path': str(src / rel),
+                           'sha256': hashlib.sha256(b'old').hexdigest()}]}
+    (dst / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+
+    monkeypatch.syspath_prepend(str(Path(gate.__file__).resolve().parents[1] / 'tools'))
+    monkeypatch.setattr(gate, 'ROOT', src)
+    result = gate._check_backups([dst], dt.date(2026, 11, 7))
+
+    assert result['passed'] is True, result
 
 
 def test_cli_writes_report_and_exit_code(mocked_checks, tmp_path: Path) -> None:

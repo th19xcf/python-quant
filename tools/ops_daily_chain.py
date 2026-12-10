@@ -28,7 +28,8 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - L3 lineage：``tools/l3_lineage_check.py --check``（只读门禁）；
 - 备份对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py``；
 - 拐点纸面：``work/纸面验证_2日_2026-11-22/settle.py`` + ``scan.py --append``；
-- 月首交易日：``tools/refresh_dividend_monthly.py --apply``、
+- 月首交易日：``tools/refresh_dividend_monthly.py --apply --allow-standalone
+  --standalone-reason ...``（链上独立运行，写入按设计记入 standalone ledger）、
   ``tools/oos_forward_monthly.py --mode auto``；
 - 周一：``tools/dispatch_cost_report.py --days 7 --min-calls 30``；
   ``tools/external_rule_monitor.py --check --strict`` + ``--probe --strict``。
@@ -231,7 +232,9 @@ def _monthly_steps(*, catch_up: bool = False) -> tuple[Step, ...]:
     suffix = '（补跑）' if catch_up else ''
     return (
         Step('dividend', f'分红月度全量刷新{suffix}',
-             ((PY, 'tools/refresh_dividend_monthly.py', '--apply'),),
+             ((PY, 'tools/refresh_dividend_monthly.py', '--apply',
+               '--allow-standalone',
+               '--standalone-reason', f'ops_daily_chain 月频分红刷新{suffix}'),),
              needs_data=True, period='monthly', catch_up=catch_up),
         Step('oos', f'前向记录月度回填{suffix}',
              ((PY, 'tools/oos_forward_monthly.py', '--mode', 'auto'),),

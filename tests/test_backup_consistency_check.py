@@ -111,7 +111,9 @@ def test_daily_step_passes_when_consistent(monkeypatch, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('key', ['backup', 'gate', 'backup_consistency', 'dataset_health'])
-def test_step_ordering_places_check_after_backup(key: str) -> None:
+def test_step_ordering_backs_up_after_health(key: str) -> None:
+    """dataset_health 会重写 artifacts/**，备份与门禁必须排在它之后。"""
     keys = [item[0] for item in du.STEP_PLAN]
-    assert keys.index('backup') < keys.index('backup_consistency')
     assert keys.index('backup_consistency') < keys.index('dataset_health')
+    assert keys.index('dataset_health') < keys.index('backup')
+    assert keys.index('backup') < keys.index('gate')

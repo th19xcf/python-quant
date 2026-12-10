@@ -23,12 +23,18 @@
 用法（完整命令与预计耗时见 ``docs/分红数据刷新指南.md``）::
 
     python tools/refresh_dividend_monthly.py --apply
+    python tools/refresh_dividend_monthly.py --apply --allow-standalone \
+        --standalone-reason "ops_daily_chain 月频补跑"
     python tools/refresh_dividend_monthly.py               # dry-run，只打印计划
+
+独立运行（不经 ``daily_update`` 调度令牌）时必须加 ``--allow-standalone``，
+否则阶段 1 写 ``stock_dividend`` 会被写入闸门按设计拒绝。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -79,10 +85,22 @@ def _run(cmd: list[str]) -> int:
     print('$ ' + ' '.join(cmd), flush=True)
     # 子脚本（如 tools/_oneshot/*）以脚本方式启动时 sys.path[0] 不是仓库根，
     # 注入 PYTHONPATH 才能 ``from src...``；单独运行本入口时同样生效。
-    import os  # noqa: PLC0415
     env = dict(os.environ)
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(ROOT), env.get('PYTHONPATH')]))
     return subprocess.run(cmd, cwd=str(ROOT), env=env).returncode
+
+
+def _enable_standalone(reason: str) -> None:
+    """把 ``--allow-standalone`` 转成环境变量，覆盖子进程与进程内两条写入路径。
+
+    本入口由 ``tools/ops_daily_chain.py`` 的月频补跑直接拉起时不在
+    ``daily_update`` 调度令牌内，``write_dataset`` 会按设计拒绝写入；这里走
+    ``dataset_contracts`` 的显式独立写入放行通道（会记入
+    ``meta/registry/standalone_writes.jsonl``）。经日更调度调用时不带该开关，
+    仍走令牌校验。
+    """
+    os.environ['QUANT_ALLOW_STANDALONE'] = '1'
+    os.environ['QUANT_STANDALONE_REASON'] = reason
 
 
 def _py(script: str) -> str:
@@ -225,9 +243,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--interval', type=float, default=2.0, help='基金逐只两次请求间隔秒')
     parser.add_argument('--throttle', type=float, default=0.5, help='基金逐只之间的间隔秒')
     parser.add_argument('--limit', type=int, default=0, help='本轮最多取证只数（0=全量）')
+    parser.add_argument('--allow-standalone', action='store_true',
+                        help='独立运行放行受控写入（记入 standalone_writes ledger）')
+    parser.add_argument('--standalone-reason', default='',
+                        help='独立运行理由（与 --allow-standalone 配套）')
     args = parser.parse_args(argv)
 
     target = date.fromisoformat(args.date) if args.date else date.today()
+    if args.allow_standalone:
+        _enable_standalone(args.standalone_reason
+                           or f'分红月度全量刷新（{target.isoformat()}）')
     end_period = args.end_period or _quarter_periods(target)[0]
     work = Path(args.work_dir) if args.work_dir else _monthly_work_dir(target)
     state_path = work / STATE_FILE

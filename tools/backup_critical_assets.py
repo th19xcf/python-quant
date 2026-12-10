@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -257,16 +258,24 @@ def backup(root: Path, dest: Path) -> dict[str, Any]:
     return payload
 
 
-def verify(root: Path, dest: Path) -> tuple[int, int, list[str]]:
-    """按 manifest 复算哈希；返回 (通过数, 问题数, 问题描述)。"""
+def verify(root: Path, dest: Path, *,
+           ignore: Iterable[str] = ()) -> tuple[int, int, list[str]]:
+    """按 manifest 复算哈希；返回 (通过数, 问题数, 问题描述)。
+
+    ``ignore`` 为不参与比对的备份键（相对路径）：供调用方排除「会在校验后
+    立即被自己重写」的产物，如门禁自身的当日报告。
+    """
     manifest = dest / MANIFEST_NAME
     if not manifest.is_file():
         return 0, 1, [f'manifest 缺失: {manifest}']
     payload = json.loads(manifest.read_text(encoding='utf-8'))
+    skip = {str(item).replace('\\', '/') for item in ignore}
     problems: list[str] = []
     passed = 0
     for item in payload.get('files', []):
         relative = str(item['relative_path'])
+        if relative in skip:
+            continue
         # 新 manifest 带 source_path（支持项目外源数据）；旧 manifest 回退到项目内路径
         raw_source = item.get('source_path')
         source = Path(raw_source) if raw_source else root / relative
