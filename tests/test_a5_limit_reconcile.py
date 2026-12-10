@@ -106,3 +106,24 @@ def test_original_primary_priority():
     assert _original_primary('st_label_mismatch|limit_pct_wrong') == \
         'st_label_mismatch'
     assert _original_primary('') == 'unexplained'
+
+
+def test_classify_empty_frame_keeps_category_column():
+    """全量无越界时也必须带 category 列，否则 attribute 取列会抛 ColumnNotFoundError。"""
+    out = classify_rows(pl.DataFrame(schema=_SCHEMA), _ctx())
+    assert out.height == 0
+    assert 'category' in out.columns
+    assert out['category'].to_list() == []
+
+
+def test_run_attribute_empty_scan_returns_zero(tmp_path, monkeypatch):
+    """数据全量无越界时归因应正常收口 total=0，而不是抛错退 1。"""
+    import tools.a5_limit_reconcile as mod
+
+    monkeypatch.setattr(mod, 'scan_a5_violations',
+                        lambda root: (0, 0, pl.DataFrame()))
+    summary = mod.run_attribute(tmp_path, tmp_path, _ctx())
+    assert summary['total'] == 0
+    assert summary['composition'] == {}
+    assert (tmp_path / 'attribute.json').exists()
+    assert (tmp_path / 'attribute.md').exists()

@@ -275,6 +275,18 @@ def _near_board_boundary(code: str, day: date) -> bool:
             and abs((day - date(2021, 11, 15)).days) <= 10)
 
 
+#: 归因明细列与类型；输入为空（全量无越界）时据此兜底，保证下游取列不报错
+ROW_SCHEMA = {
+    'trade_date': pl.Date, 'ts_code': pl.Utf8, 'board': pl.Utf8,
+    'direction': pl.Utf8, 'close': pl.Float64, 'pre_close': pl.Float64,
+    'pct_chg': pl.Float64, 'limit_pct': pl.Float64,
+    'limit_up_price': pl.Float64, 'limit_down_price': pl.Float64,
+    'prev_date': pl.Date, 'gap_days': pl.Int64, 'actual_name': pl.Utf8,
+    'actual_st': pl.Boolean, 'st_status': pl.Utf8, 'reasons': pl.Utf8,
+    'category': pl.Utf8,
+}
+
+
 def classify_rows(frame: pl.DataFrame, ctx: dict[str, Any]) -> pl.DataFrame:
     """对 A5 越界明细逐行定性，追加 ``category`` / ``reasons``。"""
     out: list[dict[str, Any]] = []
@@ -336,7 +348,9 @@ def classify_rows(frame: pl.DataFrame, ctx: dict[str, Any]) -> pl.DataFrame:
             'st_status': row.get('st_status'), 'reasons': '|'.join(reasons),
             'category': primary,
         })
-    return pl.DataFrame(out)
+    # 数据全量无越界时 out 为空，pl.DataFrame([]) 无任何列，下游取 category 会抛
+    # ColumnNotFoundError；此处按固定 schema 返回空表，使 compare/attribute 正常收口 rc=0。
+    return pl.DataFrame(out) if out else pl.DataFrame(schema=ROW_SCHEMA)
 
 
 # --------------------------------------------------------------------------- #
