@@ -60,10 +60,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
-from src.data.dataset_contracts import write_dataset  # noqa: E402
+from src.data.dataset_contracts import (  # noqa: E402
+    write_dataset,
+    write_dataset_at,
+)
 from src.data.interval_semantics import OPEN_END_SENTINEL_WHITELIST  # noqa: E402
 from src.data.trading_calendar import trading_dates  # noqa: E402
-from src.data.dataset_contracts import write_dataset_at
+from src.utils.hashing import sha256_file  # noqa: E402
 
 STORE = ROOT / 'data' / 'local_store'
 OUT_DIR = STORE / 'meta' / 'st' / 'daily'
@@ -370,9 +373,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  {path.name}: {panel.height} 行', flush=True)
 
     evidence = pl.concat([name_ev, off_ev], how='vertical_relaxed')
+    intervals_path = OUT_DIR / 'st_daily_intervals.parquet'
     write_dataset_at(evidence.sort(['ts_code', 'start_date', 'name']),
-                     OUT_DIR / 'st_daily_intervals.parquet', root=STORE,
+                     intervals_path, root=STORE,
                      writer='tools/build_st_daily.py')
+    starts = evidence['start_date'].drop_nulls()
+    ends = evidence['end_date'].drop_nulls()
+    intervals_node = {
+        'path': 'meta/st/daily/st_daily_intervals.parquet',
+        'rows': evidence.height,
+        'start': str(starts.min()) if starts.len() else None,
+        'end': str(ends.max()) if ends.len() else None,
+        'bytes': intervals_path.stat().st_size,
+        'sha256': sha256_file(intervals_path),
+        'semantics': ('ST 状态区间证据（名称段 + 交易所简称/公告定日/人工裁定）；'
+                      '逐日面板由本表展开。单独登记，不并入 files 月分区'),
+    }
 
     produced = {item['path'] for item in files}
     if not args.incremental:
@@ -404,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
                            if prev_manifest else universe.height),
         'rows': sum(item['rows'] for item in panel_files),
         'files': panel_files,
+        'intervals': intervals_node,
         'sources': {
             'primary': f'{NAME_HISTORY.relative_to(ROOT)}（tushare namechange，'
                        'start_date=生效日）',

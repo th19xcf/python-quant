@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "note": "交易日历官方年度安排未发布期间的已登记已知缺口。仅在 provisional 生效、官方覆盖终点与 provisional 来源都与登记值一致且未过期时降级为已知缺口；条件变化或到期立即恢复告警。",
+  "gaps": [
+    {
+      "gap_id": "G-166",
+      "dataset": "official_future_trading_calendar",
+      "provisional_source": "provisional:gov_cn_2027_notice",
+      "official_coverage_end": "2026-12-31",
+      "reason": "沪深交易所 2027 年度休市安排尚未发布（SSE 休市页截至 2026-12-06 仅列 2026 年，exchange_holiday_probe 未命中 2027 年公告），官方接口 official_end=2026-12-31；现用国务院办公厅 2027 年节假日安排生成的 provisional 日历覆盖至 2027-12-31",
+      "evidence": "data/local_store/meta/trading_calendar/provisional_future.json；data/local_store/meta/trading_calendar/coverage.json；docs/数据缺口登记.md#G-166",
+      "registered_at": "2026-12-10",
+      "review_by": "2027-01-15",
+      "reminder": "exchange_holiday_probe 探测到 2027 年休市安排发布、today>review_by、或 official_coverage_end/provisional_source 与登记值不符时，立即恢复告警并重评"
+    }
+  ]
+}

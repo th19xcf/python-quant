@@ -13,6 +13,7 @@ import polars as pl
 from src.data.quality.extended_contracts import (
     CONTRACTS,
     check_contracts,
+    load_exemptions,
     main,
     summarize,
 )
@@ -104,6 +105,78 @@ def test_fail_on_gap_exit_code(tmp_path: Path) -> None:
     # 不加门禁时是只读巡检，不抛错也不写 data/**
     assert main(['--root', str(tmp_path), '--json']) == 0
     assert not (tmp_path / 'meta').exists()
+
+
+def _suspension_fixture(root: Path, *, end: str = '2026-11-05',
+                        complete: bool = False) -> None:
+    path = _suspension_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'ts_code': ['600000.SH'],
+        'trade_date': [date(2026, 11, 5)],
+        'is_suspended': [False],
+    }).write_parquet(path)
+    (path.parent / 'coverage.json').write_text(
+        json.dumps({'start': '2026-01-01', 'end': end, 'complete': complete}),
+        encoding='utf-8')
+
+
+_EXEMPTION = {
+    'gap_id': 'G-TEST',
+    'blockers': ['coverage_complete'],
+    'reason': '源端本身无法 complete（测试）',
+    'review_by': '2027-01-01',
+}
+
+
+def test_registered_exemption_downgrades_completeness(tmp_path: Path) -> None:
+    """已登记且未过期的完整性豁免：状态 ready，但豁免原因必须随结果输出。"""
+    _suspension_fixture(tmp_path)
+    results = {item['key']: item for item in check_contracts(
+        tmp_path, as_of=AS_OF, exemptions={'suspension': dict(_EXEMPTION)})}
+    item = results['suspension']
+    assert item['status'] == 'ready'
+    assert item['blockers'] == []
+    assert item['exemptions'] and 'G-TEST' in item['exemptions'][0]
+    assert summarize(list(results.values()))['exempted'] == 1
+
+
+def test_expired_exemption_keeps_warning(tmp_path: Path) -> None:
+    """豁免过期即恢复 partial，不允许一劳永逸。"""
+    _suspension_fixture(tmp_path)
+    expired = dict(_EXEMPTION, review_by='2026-11-05')
+    item = {i['key']: i for i in check_contracts(
+        tmp_path, as_of=AS_OF, exemptions={'suspension': expired})}['suspension']
+    assert item['status'] == 'partial'
+    assert any('complete=false' in b for b in item['blockers'])
+    assert item['exemptions'] == []
+
+
+def test_exemption_only_covers_declared_blockers(tmp_path: Path) -> None:
+    """豁免按阻塞码精确匹配：只登记 max_lag 时，完整性阻塞仍判 partial。"""
+    _suspension_fixture(tmp_path)
+    lag_only = dict(_EXEMPTION, blockers=['max_lag'])
+    item = {i['key']: i for i in check_contracts(
+        tmp_path, as_of=AS_OF, exemptions={'suspension': lag_only})}['suspension']
+    assert item['status'] == 'partial'
+    assert any('complete=false' in b for b in item['blockers'])
+
+    lag_only = dict(_EXEMPTION, blockers=['max_lag'])
+    _suspension_fixture(tmp_path, end='2026-01-01', complete=True)
+    item = {i['key']: i for i in check_contracts(
+        tmp_path, as_of=AS_OF, exemptions={'suspension': lag_only})}['suspension']
+    assert item['status'] == 'ready'
+    assert item['blockers'] == []
+    assert item['exemptions']
+
+
+def test_load_exemptions_reads_registry(tmp_path: Path) -> None:
+    path = tmp_path / 'registry.json'
+    path.write_text(json.dumps({'exemptions': [dict(_EXEMPTION, key='suspension')]}),
+                    encoding='utf-8')
+    registry = load_exemptions(path)
+    assert registry['suspension']['gap_id'] == 'G-TEST'
+    assert load_exemptions(tmp_path / 'missing.json') == {}
 
 
 def test_industry_contract_uses_sw_table(tmp_path: Path) -> None:

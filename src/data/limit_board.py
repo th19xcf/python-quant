@@ -1058,6 +1058,27 @@ def _compare(marks: pl.DataFrame, root: Path,
     return comparison, daily
 
 
+def _reconcile_manifest_node(
+        store_root: Path | str, daily: Any,
+        prev_manifest: dict[str, Any]) -> dict[str, Any]:
+    """构造对拍明细的 manifest 节点；增量未重算时沿用上一份登记。"""
+    if daily is None or not daily.height:
+        # 增量窗口未重算对拍（见 comparison.skipped），沿用旧登记，
+        # 否则节点消失会把该文件重新判成「未登记」。
+        return dict(prev_manifest.get('reconcile_daily') or {})
+    reconcile_file = reconcile_path(store_root)
+    return {
+        'path': 'meta/limit/reconcile_daily.parquet',
+        'rows': daily.height,
+        'start': str(daily['trade_date'].min()),
+        'end': str(daily['trade_date'].max()),
+        'bytes': reconcile_file.stat().st_size,
+        'sha256': _sha256(reconcile_file),
+        'semantics': ('limit_daily 与 breadth 的逐日对拍明细（一行 = 一个交易日）；'
+                      '单独登记，不并入 files 月分片，避免破坏分片起始日/行数合计'),
+    }
+
+
 # ----------------------------------------------------------------------
 # 主流程
 # ----------------------------------------------------------------------
@@ -1200,6 +1221,7 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
     else:
         panel_files = files
         range_start, range_end = str(start), str(end)
+    reconcile_node = _reconcile_manifest_node(root, daily, prev_manifest)
     manifest = {
         'schema': SCHEMA_VERSION,
         'mode': 'incremental' if incremental else 'full',
@@ -1260,6 +1282,8 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             '需人工补 BOARD_PREFIX_REGISTRY / PREFIX_FAMILY_BOARD。',
         ],
     }
+    if reconcile_node:
+        manifest['reconcile_daily'] = reconcile_node
     write_text_atomic(json.dumps(freshness, ensure_ascii=False, indent=2),
                       freshness_path(root))
     if not incremental:

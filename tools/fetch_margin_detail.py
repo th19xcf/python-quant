@@ -46,10 +46,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.data import margin_quality  # noqa: E402
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
 from src.data.dataset_contracts import write_dataset  # noqa: E402
 from src.data.manifest_refresh import sha256_file  # noqa: E402
-from src.data import margin_quality  # noqa: E402
 from src.data.trading_calendar import trading_dates  # noqa: E402
 
 STORE = ROOT / 'data' / 'local_store'
@@ -87,7 +87,8 @@ class SourcePartial(RuntimeError):
 
 def _exchange_counts(frame: pl.DataFrame) -> dict[str, int]:
     suffix = frame['ts_code'].cast(pl.String).str.to_uppercase().str.split('.').list.last()
-    counts = dict(zip(*suffix.value_counts().to_dict(as_series=False).values()))
+    counts = dict(zip(*suffix.value_counts().to_dict(as_series=False).values(),
+                      strict=False))
     return {ex: int(counts.get(ex, 0)) for ex in ('SH', 'SZ', 'BJ')}
 
 
@@ -231,7 +232,9 @@ def _save_state(done: set[str], failed: dict[str, str] | None = None) -> None:
                                  ensure_ascii=False), STATE_FILE)
 
 
-def _register_manifest(paths: list[Path]) -> None:
+def _register_manifest(
+        paths: list[Path],
+        note: str = '个股两融明细（自然月分区）；由 tools/fetch_margin_detail.py 生成') -> None:
     if not MANIFEST.is_file():
         return
     payload = json.loads(MANIFEST.read_text(encoding='utf-8'))
@@ -249,7 +252,7 @@ def _register_manifest(paths: list[Path]) -> None:
             'bytes': path.stat().st_size,
             'sha256': sha256_file(path),
             'columns': pl.read_parquet(path).columns,
-            'note': '个股两融明细（自然月分区）；由 tools/fetch_margin_detail.py 生成',
+            'note': note,
         })
     payload['generated_at'] = date.today().isoformat()
     write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2), MANIFEST)
@@ -362,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     if touched and not args.dry_run:
         _register_manifest(sorted(set(touched)))
         marks = margin_quality.build_completeness(STORE)
+        _register_manifest([margin_quality.completeness_path(STORE)],
+                           note='两融明细逐日完整性标记；下游按 is_complete 剔除不完整日')
         bad = marks.filter(~pl.col('is_complete'))
         if bad.height:
             print(f'[WARN] 不完整交易日 {bad.height} 天（已写入 '

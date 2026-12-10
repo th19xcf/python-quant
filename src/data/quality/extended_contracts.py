@@ -158,53 +158,134 @@ def _coverage_lag_days(payload: dict[str, Any], as_of: date) -> int | None:
     return max(0, (as_of - declared).days)
 
 
+#: 阻塞码 → 人类可读标签（豁免登记按码精确匹配，不允许按整项放行）。
+_BLOCKER_LABELS = {
+    'missing': '权威产物缺失',
+    'schema': 'Parquet schema 不可读',
+    'columns': '缺少必需列',
+    'empty': '产物为空表',
+    'rows': '行数统计失败',
+    'coverage_missing': '缺少覆盖声明',
+    'coverage_complete': '覆盖声明 complete=false（区间不完整）',
+    'max_lag': '覆盖声明过期',
+}
+
+#: 默认豁免登记表（相对仓库根）；不存在时不启用任何豁免。
+DEFAULT_EXEMPTION_REGISTRY = (
+    Path(__file__).resolve().parents[3] / 'config' / 'extended_contract_exemptions.json')
+
+
+def load_exemptions(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
+    """读取契约豁免登记表，返回 ``{契约 key: 登记条目}``；缺失/损坏返回空表。"""
+    target = Path(path) if path is not None else DEFAULT_EXEMPTION_REGISTRY
+    if not target.is_file():
+        return {}
+    try:
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    items = payload.get('exemptions') if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get('key'), str):
+            out[item['key']] = item
+    return out
+
+
+def _exemption_for(
+    key: str, exemptions: dict[str, dict[str, Any]], today: date,
+) -> dict[str, Any] | None:
+    """返回对当前契约仍生效的豁免登记；未登记、缺码或已过期均返回 ``None``。"""
+    item = exemptions.get(key)
+    if not isinstance(item, dict):
+        return None
+    blockers = item.get('blockers')
+    if not isinstance(blockers, list) or not blockers:
+        return None
+    if not str(item.get('gap_id') or '').strip() or not str(item.get('reason') or '').strip():
+        return None
+    raw_review = str(item.get('review_by') or '')[:10]
+    if raw_review:
+        try:
+            if today > date.fromisoformat(raw_review):
+                return None
+        except ValueError:
+            return None
+    return item
+
+
 def check_contracts(store_root: Path | str | None = None, *,
-                    as_of: date | None = None) -> list[dict[str, Any]]:
-    """只读巡检所有契约，返回逐项状态与阻塞原因。"""
+                    as_of: date | None = None,
+                    exemptions: dict[str, dict[str, Any]] | None = None,
+                    ) -> list[dict[str, Any]]:
+    """只读巡检所有契约，返回逐项状态与阻塞原因。
+
+    ``exemptions`` 给出 ``config/extended_contract_exemptions.json`` 的解析结果时，
+    已登记且未过期的阻塞码转为 ``exemptions``（仍随结果输出），状态记为 ``ready``；
+    未登记 / 已过期 / 新增的阻塞码继续留在 ``blockers`` 并判 ``partial``。纯函数默认
+    不启用豁免，调用方（日更 CLI）显式传入登记表，避免测试被全局配置带偏。
+    """
     root = Path(store_root) if store_root is not None else default_store_root()
     today = as_of or date.today()
+    registry = exemptions or {}
     results: list[dict[str, Any]] = []
     for spec in CONTRACTS:
         data_path = root / spec.path
         coverage_path = root / spec.coverage_path
-        blockers: list[str] = []
+        blockers: list[tuple[str, str]] = []
 
         if not data_path.is_file():
-            blockers.append(f'权威产物缺失：{spec.path}')
+            blockers.append(('missing', f'权威产物缺失：{spec.path}'))
             columns: list[str] = []
             rows: int | None = None
         else:
             columns = _read_columns(data_path) or []
             if not columns:
-                blockers.append('Parquet schema 不可读')
+                blockers.append(('schema', _BLOCKER_LABELS['schema']))
             missing_cols = [c for c in spec.required_columns if c not in columns]
             if missing_cols:
-                blockers.append(f'缺少必需列：{missing_cols}')
+                blockers.append(('columns', f'缺少必需列：{missing_cols}'))
             try:
                 rows = int(pl.scan_parquet(data_path).select(pl.len()).collect().item())
                 if rows == 0:
-                    blockers.append('产物为空表')
+                    blockers.append(('empty', _BLOCKER_LABELS['empty']))
             except (OSError, ValueError, TypeError, PolarsError):
                 rows = None
-                blockers.append('行数统计失败')
+                blockers.append(('rows', _BLOCKER_LABELS['rows']))
 
         payload = _read_coverage(coverage_path)
         complete = bool(payload.get('complete')) if payload else (
             None if not coverage_path.is_file() else False)
         if complete is None:
-            blockers.append(f'缺少覆盖声明：{spec.coverage_path}')
+            blockers.append(
+                ('coverage_missing', f'缺少覆盖声明：{spec.coverage_path}'))
         elif not complete:
-            blockers.append('覆盖声明 complete=false（区间不完整）')
+            blockers.append(('coverage_complete',
+                             '覆盖声明 complete=false（区间不完整）'))
         lag_days = _coverage_lag_days(payload, today)
         if lag_days is not None and lag_days > spec.max_lag_days:
             # 只建过一次就永远「ready」是最危险的：把过期也当成阻塞项
-            blockers.append(
+            blockers.append((
+                'max_lag',
                 f'覆盖声明 end={payload.get("end")} 滞后 {lag_days} 天'
-                f'（>{spec.max_lag_days}），需重新生成')
+                f'（>{spec.max_lag_days}），需重新生成'))
+
+        exemption = _exemption_for(spec.key, registry, today)
+        exempted_codes = set(exemption.get('blockers') or []) if exemption else set()
+        active: list[str] = []
+        exemptions_note: list[str] = []
+        for code, message in blockers:
+            if exemption and code in exempted_codes:
+                exemptions_note.append(
+                    f'已登记豁免 {exemption["gap_id"]}（{code}）：{exemption["reason"]}')
+            else:
+                active.append(message)
 
         if not data_path.is_file():
             status = 'missing'
-        elif blockers:
+        elif active:
             status = 'partial'
         else:
             status = 'ready'
@@ -219,7 +300,8 @@ def check_contracts(store_root: Path | str | None = None, *,
             'coverage_complete': complete,
             'coverage_end': payload.get('end'),
             'lag_days': lag_days,
-            'blockers': blockers,
+            'blockers': active,
+            'exemptions': exemptions_note,
         })
     return results
 
@@ -230,6 +312,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, int]:
         'ready': sum(r['status'] == 'ready' for r in results),
         'partial': sum(r['status'] == 'partial' for r in results),
         'missing': sum(r['status'] == 'missing' for r in results),
+        'exempted': sum(bool(r.get('exemptions')) for r in results),
     }
 
 
@@ -241,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='存在 missing/partial 时返回非零退出码')
     parser.add_argument('--as-of', default=None,
                         help='观察日 YYYY-MM-DD（缺省今天，用于判定覆盖是否过期）')
+    parser.add_argument('--exemptions', default=None,
+                        help='豁免登记表路径（缺省 config/extended_contract_exemptions.json，'
+                             '传空串表示不启用）')
     args = parser.parse_args(argv)
 
     as_of = None
@@ -251,7 +337,11 @@ def main(argv: list[str] | None = None) -> int:
             logger.error(f'--as-of 无法解析: {args.as_of}')
             return 2
 
-    results = check_contracts(args.root, as_of=as_of)
+    if args.exemptions == '':
+        exemptions: dict[str, dict[str, Any]] = {}
+    else:
+        exemptions = load_exemptions(args.exemptions)
+    results = check_contracts(args.root, as_of=as_of, exemptions=exemptions)
     summary = summarize(results)
     if args.json:
         sys.stdout.write(json.dumps({'summary': summary, 'contracts': results},
@@ -260,8 +350,11 @@ def main(argv: list[str] | None = None) -> int:
         logger.info(f'[contracts] 汇总：{summary}')
         for item in results:
             level = logger.warning if item['status'] != 'ready' else logger.info
+            message = item['blockers'] or ['就绪']
+            if item['exemptions']:
+                message = [*message, *item['exemptions']]
             level(f'[contracts] {item["key"]} {item["status"]}: '
-                  f'{item["blockers"] or ["就绪"]}；缺失影响：{item["impact_if_missing"]}')
+                  f'{message}；缺失影响：{item["impact_if_missing"]}')
     gaps = summary['missing'] + summary['partial']
     if args.fail_on_gap and gaps:
         logger.error(f'[contracts] {gaps} 项扩展数据契约未就绪；'

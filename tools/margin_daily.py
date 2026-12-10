@@ -537,6 +537,14 @@ def publish(cand: pl.DataFrame, *, yes: bool = False, stamp: str | None = None,
         manifest['files']['cn_market_margin_daily.parquet'].update(
             rows=final.height, coverage_end=str(final['date'].max()),
             sha256=report['final_sha256'], bytes=target.stat().st_size)
+        # CSV 是同一内容的派生视图，同样登记，否则日更对账会把它判成「未登记」。
+        manifest['files']['cn_market_margin_daily.csv'] = {
+            'rows': final.height,
+            'bytes': target_csv.stat().st_size,
+            'sha256': sha256(target_csv),
+            'semantics': 'CSV 派生视图（与 parquet 同内容）',
+            'derived_from': 'cn_market_margin_daily.parquet',
+        }
         meta = manifest['tables']['cn_market_margin_daily']
         sh_rows = int((final['market'] == 'sh').sum())
         sz_rows = int((final['market'] == 'sz').sum())

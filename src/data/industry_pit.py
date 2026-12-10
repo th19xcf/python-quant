@@ -91,6 +91,20 @@ def manifest_path(store_root: Path | str) -> Path:
     return pit_dir(store_root) / 'manifest.json'
 
 
+def coverage_path(store_root: Path | str) -> Path:
+    """契约 ``extended_contracts`` 读取的覆盖声明（与 manifest 同源派生）。"""
+    return pit_dir(store_root) / 'industry_pit_sw_coverage.json'
+
+
+#: 覆盖声明里 ``complete=false`` 的固定原因：源端分类体系本身不完整，非本地漏采。
+_INCOMPLETE_REASON = (
+    '申万只覆盖其分类体系内个股：2003 版独有行业代码无分类树（2016 年截面 3,159 只中'
+    ' 31 只名称为 null）；601399.SH 2020-06-08~2021-03-19 共 191 个交易日有行情但源端'
+    '无分类记录。区间表覆盖 {start}~{end} 的全部申万变更事件，缺口按 DG-16/DG-18'
+    ' 不推测填充。'
+)
+
+
 def validation_path(store_root: Path | str) -> Path:
     return pit_dir(store_root) / 'validation.json'
 
@@ -450,6 +464,52 @@ def attach_hierarchy(
 # --------------------------------------------------------------------------
 
 
+def _coverage_payload(manifest: dict[str, Any]) -> dict[str, Any]:
+    """由 manifest 派生覆盖声明，保证 ``end`` / ``rows`` / ``sha256`` 不会各自漂移。"""
+    raw_cov = manifest.get('coverage')
+    cov: dict[str, Any] = raw_cov if isinstance(raw_cov, dict) else {}
+    start = str(cov.get('start') or '')
+    end = str(cov.get('end') or '')
+    return {
+        'dataset': DATASET,
+        'artifact': 'meta/industry_pit/industry_pit_sw.parquet',
+        'authority': manifest.get('authority'),
+        'source': manifest.get('source'),
+        'source_url': manifest.get('source_url'),
+        'method': manifest.get('method'),
+        'granularity': manifest.get('granularity'),
+        'start': start,
+        'end': end,
+        'complete': False,
+        'rows': cov.get('rows'),
+        'codes': cov.get('codes'),
+        'open_intervals': cov.get('open_intervals'),
+        'sha256': manifest.get('sha256'),
+        'verified_at': str(manifest.get('fetched_at') or '')[:10],
+        'verified_by': 'src/data/industry_pit.py::_coverage_payload（与 manifest.json 同源派生）',
+        'incomplete_reason': _INCOMPLETE_REASON.format(start=start, end=end),
+        'known_gaps': list(manifest.get('known_gaps') or []),
+        'caveats': [
+            '2021-07-30 前后 L1 口径切换（SW2014→SW2021），跨该日不可直接比较 L1 名称',
+            '与本目录 industry_pit.parquet（通达信 T 代码树、近期快照视图）不同口径，禁止混用',
+            '禁止把 2026 年行业回填到 2016 年；查询早于 start 应返回空',
+        ],
+        'update_entry': 'python -m src.data.industry_pit build',
+        'update_schedule': (
+            '月频：tools/daily_update.py 的 industry_pit_monthly 步（需 --allow-remote，'
+            '非致命）按自然月门控执行 build + validate'),
+        'max_lag_note': '契约 max_lag_days 未放宽：滞后告警保留，待上游发布节奏实证后再定值（G-070）',
+    }
+
+
+def refresh_coverage(store_root: Path | str) -> dict[str, Any]:
+    """按现有 manifest 重写覆盖声明（不重采数据，用于修复声明与 manifest 漂移）。"""
+    manifest = json.loads(manifest_path(store_root).read_text(encoding='utf-8'))
+    payload = _coverage_payload(manifest)
+    _write_json(coverage_path(store_root), payload)
+    return payload
+
+
 def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
     raw = raw_dir(store_root)
     xls, last_modified = download_sw_history(raw, refresh=refresh)
@@ -537,6 +597,7 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
     from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
     apply_semantics(manifest, 'meta/industry_pit/manifest.json')
     _write_json(manifest_path(store_root), manifest)
+    _write_json(coverage_path(store_root), _coverage_payload(manifest))
     logger.info(
         f'[industry_pit] 已落盘 {target}（{frame.height} 行 / '
         f'{manifest["coverage"]["codes"]} 只 / '

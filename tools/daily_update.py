@@ -2198,7 +2198,8 @@ def _run_extended_contracts(root: Path) -> tuple[bool, str]:
     该巡检不进 ``iter_contracts`` 的批量体检，故单列一步让它每天可见。
     """
     cmd = [sys.executable, '-m', 'src.data.quality.extended_contracts',
-           '--root', str(root), '--json', '--fail-on-gap']
+           '--root', str(root), '--json', '--fail-on-gap',
+           '--exemptions', str(ROOT / 'config' / 'extended_contract_exemptions.json')]
     try:
         proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=600)
@@ -2212,7 +2213,8 @@ def _run_extended_contracts(root: Path) -> tuple[bool, str]:
         summary = {}
     detail = (f'就绪 {summary.get("ready", 0)}/{summary.get("total", 0)}'
               f'（missing {summary.get("missing", 0)}'
-              f' / partial {summary.get("partial", 0)}）')
+              f' / partial {summary.get("partial", 0)}'
+              f' / 已登记豁免 {summary.get("exempted", 0)}）')
     if proc.returncode == 0:
         return True, detail
     return False, f'{detail} | rc={proc.returncode}'
@@ -2396,6 +2398,26 @@ def _declared_nodes(payload: Any, rel: str, root: Path,
     return hits
 
 
+def _manifest_candidates(path: Path) -> list[Path]:
+    """列出可能登记 ``path`` 的 manifest，按查找优先级返回。
+
+    层级：① 同级 sidecar ``<file>.manifest.json``；② 父目录 ``manifest.json``；
+    ③ 祖父目录 ``manifest.json``；④ 同目录其它 ``*manifest*.json``（如
+    ``meta/multi_asset/futures_manifest.json``）。逐层未命中才进入下一层。
+    """
+    candidates = [path.with_suffix('.manifest.json'),
+                  path.parent / 'manifest.json',
+                  path.parent.parent / 'manifest.json']
+    try:
+        candidates.extend(sorted(
+            item for item in path.parent.iterdir()
+            if item.is_file() and item not in candidates
+            and 'manifest' in item.name.lower()))
+    except OSError:
+        pass
+    return candidates
+
+
 class _ManifestIndex:
     """一次解析的 manifest 声明路径索引，回写与对账共用同一份解析结果。
 
@@ -2534,11 +2556,10 @@ class _ManifestIndex:
         path = self.root / rel
         target_key = _path_key(path)
         if target_key is not None:
-            for manifest in (path.with_suffix('.manifest.json'),
-                             path.parent / 'manifest.json'):
+            for manifest in _manifest_candidates(path):
                 key = _path_key(manifest)
                 if key is None:
-                    break
+                    continue
                 if self.get(manifest) is None:
                     continue
                 node = (self._declared.get(key) or {}).get(target_key)
@@ -2554,7 +2575,7 @@ class _ManifestIndex:
 
 def _find_entry(root: Path, rel: str,
                 index: _ManifestIndex | None = None) -> dict[str, Any] | None:
-    """找声明该文件的登记节点：先同级 sidecar，再同目录 manifest.json。
+    """找声明该文件的登记节点：sidecar → 父目录 → 祖父目录 → 同目录其它 manifest。
 
     给出 ``index`` 时走词法归一索引；索引未命中自动回退本函数的 resolve 旧逻辑，
     保证带索引与不带索引的结果逐项一致。
@@ -2563,7 +2584,7 @@ def _find_entry(root: Path, rel: str,
         return index.find(rel)
     path = root / rel
     resolved_target = path.resolve()
-    for manifest in (path.with_suffix('.manifest.json'), path.parent / 'manifest.json'):
+    for manifest in _manifest_candidates(path):
         if not manifest.is_file():
             continue
         try:
@@ -4051,6 +4072,52 @@ def _step_backup_consistency(plan: _Plan) -> tuple[bool, str]:
     return False, detail
 
 
+#: 交易日历已登记已知缺口表：官方年度安排未发布、用 provisional 过渡时登记。
+CALENDAR_COVERAGE_GAPS_REL = ROOT / 'config' / 'calendar_coverage_gaps.json'
+
+
+def _registered_calendar_gap(status: dict[str, Any],
+                             today: date) -> dict[str, Any] | None:
+    """匹配一条仍生效的日历已知缺口；未登记、字段不符或已过期返回 ``None``。
+
+    只对 provisional 生效，且 ``official_coverage_end`` / ``provisional_source``
+    必须与登记值一致——官方覆盖推进或 provisional 换源即视为前提变化，恢复告警。
+    """
+    if not status.get('provisional'):
+        return None
+    path = CALENDAR_COVERAGE_GAPS_REL
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    gaps = payload.get('gaps') if isinstance(payload, dict) else None
+    if not isinstance(gaps, list):
+        return None
+    for gap in gaps:
+        if not isinstance(gap, dict):
+            continue
+        if gap.get('dataset') != 'official_future_trading_calendar':
+            continue
+        if gap.get('provisional_source') not in (None, status.get('provisional_source')):
+            continue
+        if gap.get('official_coverage_end') not in (
+                None, status.get('official_coverage_end')):
+            continue
+        if not str(gap.get('gap_id') or '').strip() or not str(gap.get('reason') or '').strip():
+            continue
+        review_by = str(gap.get('review_by') or '')[:10]
+        if review_by:
+            try:
+                if today > date.fromisoformat(review_by):
+                    continue
+            except ValueError:
+                continue
+        return gap
+    return None
+
+
 def _step_calendar_coverage(plan: _Plan,
                             today: date | None = None) -> tuple[bool, str]:
     """官方未来交易日历剩余覆盖告警（非致命）。
@@ -4070,6 +4137,16 @@ def _step_calendar_coverage(plan: _Plan,
         return False, f'交易日历覆盖检查失败：{exc}'
     detail = str(status.get('detail') or '')
     if status.get('warning'):
+        gap = _registered_calendar_gap(status, today or date.today())
+        if gap is not None:
+            known = (
+                f'已登记已知缺口 {gap["gap_id"]}：{gap["reason"]}；'
+                f'provisional 覆盖至 {status.get("coverage_end")}，'
+                f'官方覆盖止于 {status.get("official_coverage_end")}；'
+                f'到期提醒 {gap.get("review_by") or "未设"}，'
+                f'{gap.get("reminder") or "条件变化即恢复告警"}')
+            logger.info('[daily] 交易日历覆盖：{}', known)
+            return True, known
         logger.warning('[daily] 交易日历覆盖告警（阈值 {} 天）：{}',
                        COVERAGE_WARN_DAYS, detail)
         return False, detail
