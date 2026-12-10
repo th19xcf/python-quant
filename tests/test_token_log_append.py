@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import subprocess
+from datetime import date
 from pathlib import Path
 
 from tools import token_log_append as tool
@@ -183,7 +184,7 @@ def test_migrate_preserves_rows_and_backs_up(tmp_path: Path):
         'verification', 'engineering', 'docs']
     assert rows[2]['tool_calls'] == 'unmeasured'
     assert rows[2]['duration_min'] == 'unmeasured'
-    backup = tmp_path / 'token_log_legacy_backup_20261208.csv'
+    backup = tmp_path / f'token_log_legacy_backup_{date.today():%Y%m%d}.csv'
     assert backup.is_file()
     assert backup.read_text(encoding='utf-8') == before
 

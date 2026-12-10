@@ -147,6 +147,23 @@ def test_daily_missing_rate(tmp_path, capsys):
     assert payload['missing_tokens'] == 4
 
 
+def test_token_missing_split_historical_and_new(tmp_path, capsys):
+    """历史不可补与新单未采集分开计数，新单缺口单独进红灯。"""
+    _write(tmp_path / 'token_log.csv', [
+        _line(date='2026-12-01', task_id='H1', source='legacy'),
+        _line(date=report.METERING_SINCE, task_id='N1', source='finalize'),
+        _line(date=report.METERING_SINCE, task_id='M1', source='finalize',
+              input_tokens='100', output_tokens='50', total_tokens='150'),
+    ])
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['missing_tokens'] == 2
+    assert payload['missing_tokens_historical'] == 1
+    assert payload['missing_tokens_new'] == 1
+    assert payload['token_measured'] == 1
+    assert any('新单未采集' in flag for flag in payload['red_flags'])
+
+
 def test_writeback_marks_overrun_and_attribution(tmp_path, capsys):
     path = _write(tmp_path / 'token_log.csv', [
         _line(task_id='W1', tool_calls='10'),

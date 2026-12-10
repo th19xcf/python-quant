@@ -155,6 +155,9 @@ COVERAGE_RED = 0.95
 UNCLASSIFIED_RED = 2
 #: 组内样本不足时的统一标注，禁止给判定结论。
 INSUFFICIENT_LABEL = '不足，不判定'
+#: token 计量修复生效日：此前落库的行与 ``source=legacy`` 视为「历史不可补」，
+#: 此后仍未采集到 token 的行单独计「新单未采集」，两者不混成一个缺失数。
+METERING_SINCE = '2026-12-10'
 
 
 @dataclass
@@ -863,6 +866,13 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
     missing_calls = sum(1 for task in tasks if task.calls is None)
     missing_duration = sum(1 for task in tasks if task.duration is None)
     missing_tokens = sum(1 for task in tasks if task.total_tokens is None)
+    # 历史不可补（旧表迁移 / 修复生效日前）与新单未采集分开计数，不混成一个数。
+    missing_tokens_historical = sum(
+        1 for task in tasks
+        if task.total_tokens is None
+        and (task.source == 'legacy' or task.date[:10] < METERING_SINCE))
+    missing_tokens_new = missing_tokens - missing_tokens_historical
+    token_measured = len(tasks) - missing_tokens
     missing_rows = sum(1 for task in tasks
                        if task.calls is None or task.duration is None)
     missing_rate = round(missing_rows / len(tasks), 3) if tasks else 0.0
@@ -883,6 +893,10 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
                 f'{DAILY_MISSING_RED:.0%}')
     if coverage['rate'] is not None and coverage['rate'] < COVERAGE_RED:
         red_flags.append(f"流水行覆盖 {coverage['rate']:.1%} < {COVERAGE_RED:.0%}")
+    if missing_tokens_new:
+        red_flags.append(
+            f'token 新单未采集 {missing_tokens_new} 单'
+            f'（{METERING_SINCE} 起）')
     if len(unclassified) >= UNCLASSIFIED_RED:
         red_flags.append(f'未归类超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
     if any(item['red'] for item in daily):
@@ -909,6 +923,10 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'missing_calls': missing_calls,
         'missing_duration': missing_duration,
         'missing_tokens': missing_tokens,
+        'missing_tokens_historical': missing_tokens_historical,
+        'missing_tokens_new': missing_tokens_new,
+        'token_measured': token_measured,
+        'token_metering_since': METERING_SINCE,
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
         'coverage': coverage['rate'],
@@ -980,13 +998,17 @@ def _one_line(report: dict[str, Any]) -> str:
     projects = ' '.join(f'{name}:{count}' for name, count in report['projects'].items())
     coverage = report.get('coverage')
     coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
+    token_measured = report.get('token_measured', 0)
+    token_historical = report.get('missing_tokens_historical', 0)
+    token_new = report.get('missing_tokens_new', report['missing_tokens'])
     return (f"[token-cost] {date.today().isoformat()} 复核 | "
             f"{report['rows']} 单（{len(report['task_classes'])} 类 / "
             f"{len(report['models'])} 模型）| "
             f"项目 {projects or '无'} | "
             f"超支 {report['overrun_total']} 单（未归类 {len(report['unclassified'])}）| "
             f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}），"
-            f"token 未计量 {report['missing_tokens']} 单 | "
+            f"token 已计量 {token_measured} / 未计量 {report['missing_tokens']} 单"
+            f"（历史不可补 {token_historical} / 新单未采集 {token_new}）| "
             f"行覆盖 {coverage_text} | 红灯 {len(report['red_flags'])} | "
             f"复盘提示 {len(report['review_hints'])} | "
             f"{round_text} | 异常 {len(report['anomalies'])} 个 | "
@@ -1065,7 +1087,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             f'{name} {count} 单' for name, count in report['models'].items()),
         f"- 度量缺失：缺调用 {report['missing_calls']} 单 / 缺耗时 "
         f"{report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单，"
-        f"缺失率 {report['missing_rate']:.1%}；真实 token 未计量 {report['missing_tokens']} 单",
+        f"缺失率 {report['missing_rate']:.1%}；token 已计量 "
+        f"{report.get('token_measured', 0)} 单 / 未计量 {report['missing_tokens']} 单"
+        f"（历史不可补 {report.get('missing_tokens_historical', 0)} / 新单未采集 "
+        f"{report.get('missing_tokens_new', report['missing_tokens'])}）",
+        f'- token 缺因口径：历史不可补 = 旧表迁移或 {METERING_SINCE} 前落库的行；'
+        '新单未采集 = 该日之后仍无 usage，需查会话事件缓存或收口时传 '
+        '`--input-tokens/--output-tokens`，计入红灯',
         f"- 流水行覆盖：{coverage_text}（{report.get('coverage_note', '')}）",
         '- 代理口径：以 calls 与耗时为主度量，按 task_class 分层（model 有实测且同组'
         f'≥2 单时细化为 task_class × model），基线取组内 P50 / P75；超支 = 超过同组 P75'

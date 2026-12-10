@@ -228,3 +228,81 @@ def test_record_token_log_unmeasured_does_not_fail(tmp_path, monkeypatch):
     assert row[fc.token_log.COLUMNS['task_id']] == 'commit_abcdef1'
     assert row[fc.token_log.COLUMNS['calls']] == 'unmeasured'
     assert row[fc.token_log.COLUMNS['duration']] == 'unmeasured'
+    assert row[fc.token_log.COLUMNS['input_tokens']] == 'unmeasured'
+    assert 'tokens:' in row[fc.token_log.COLUMNS['missing_reason']]
+
+
+def test_tokens_summed_from_event_usage(tmp_path, monkeypatch):
+    cache = tmp_path / 'hub_cache'
+    _write_events(cache, [
+        {'type': 'model_config', 'data': {'model_name': 'm'}},
+        {'type': 'assistant',
+         'usage': {'input_tokens': 1000, 'output_tokens': 200, 'total_tokens': 1200}},
+        {'type': 'assistant', 'data': json.dumps({
+            'usage': {'prompt_tokens': 500, 'completion_tokens': 100,
+                      'total_tokens': 600}}),
+        },
+    ])
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', cache)
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+
+    result = fc.measure_metrics(_args(), rows=fc._read_rows(ledger), now=datetime.now())
+
+    assert result['input_tokens'] == 1500
+    assert result['output_tokens'] == 300
+    assert result['total_tokens'] == 1800
+    assert 'usage' in result['tokens_source']
+    assert result['tokens_reason'] == ''
+
+
+def test_tokens_derive_total_from_explicit_input_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', tmp_path / 'empty_cache')
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+
+    result = fc.measure_metrics(
+        _args(input_tokens=100, output_tokens=40), rows=fc._read_rows(ledger))
+
+    assert (result['input_tokens'], result['output_tokens'], result['total_tokens']) == (
+        100, 40, 140)
+    assert result['tokens_source'].startswith('参数')
+
+
+def test_tokens_partial_usage_is_not_lowballed(tmp_path, monkeypatch):
+    """部分事件缺 input/output 时不给该字段合计，明确写缺因而不是少算。"""
+    cache = tmp_path / 'hub_cache'
+    _write_events(cache, [
+        {'type': 'assistant', 'usage': {'total_tokens': 100}},
+        {'type': 'assistant', 'usage': {'total_tokens': 50}},
+    ])
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', cache)
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+
+    result = fc.measure_metrics(_args(), rows=fc._read_rows(ledger), now=datetime.now())
+
+    assert result['total_tokens'] == 150
+    assert result['input_tokens'] is None and result['output_tokens'] is None
+    assert '缺 input、output' in result['tokens_reason']
+
+
+def test_record_token_log_writes_measured_tokens(tmp_path, monkeypatch):
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+    token_log = tmp_path / 'token_log.csv'
+    monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', tmp_path / 'empty_cache')
+    monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('m1', None))
+
+    args = _args(tool_calls=7, duration_min=3, input_tokens=1234, output_tokens=56)
+    result = fc.record_token_log('abcdef1234567', args, 'feat(data): 加数据', quiet=True)
+
+    assert result is not None
+    assert 'tokens' not in result['missing']
+    row = next(csv.DictReader(token_log.open(encoding='utf-8-sig', newline='')))
+    assert row[fc.token_log.COLUMNS['input_tokens']] == '1234'
+    assert row[fc.token_log.COLUMNS['output_tokens']] == '56'
+    assert row[fc.token_log.COLUMNS['total_tokens']] == '1290'
+    assert 'tokens:' not in row[fc.token_log.COLUMNS['missing_reason']]

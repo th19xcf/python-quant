@@ -174,7 +174,7 @@ def test_token_log_marks_unmeasured_without_blocking(tmp_path, monkeypatch):
     assert task.total_tokens is None
     assert task.missing_reason.count('unmeasured') == 0
     assert 'tool_calls:未取到' in task.missing_reason
-    assert 'tokens:本机无逐会话 token 计量' in task.missing_reason
+    assert 'tokens:未取到' in task.missing_reason
     assert task.overrun_flag is False
 
 

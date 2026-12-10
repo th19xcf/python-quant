@@ -36,7 +36,9 @@
    调用数与耗时先取 ``--tool-calls`` / ``--duration-min`` / ``QUANT_TOOL_CALLS``，
    取不到再由脚本自测：耗时取 ``logs/task_ledger.csv`` 里本会话（或本次派单标题）
    最早一行的时间戳到当前时刻，调用数取会话事件缓存里的 tool_call 事件条数；
-   仍取不到写 ``unknown`` / ``unmeasured`` 并写明原因，不估算、不阻断收口。
+   token 先取 ``--input-tokens`` / ``--output-tokens`` / ``--total-tokens``，取不到
+   再解析会话事件缓存里模型响应的 ``usage`` 字段（input/output/total 逐条累加）；
+   三段都取不到写 ``unmeasured`` 并写明原因，不估算、不阻断收口。
 8. 输出：正常十行以内；``--oneline`` 只在成功后打印一行摘要（提交号 / 备份提交号 /
    对账结果），``--no-push`` 跳过备份仓推送（推送被拦截时留痕用）。
 
@@ -73,6 +75,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -129,6 +132,13 @@ SESSION_CACHE_ROOT = DEFAULT_CACHE_ROOT
 TOOL_EVENT_TYPES = ('tool_call', 'tool_use', 'tool_result')
 #: 事件缓存单文件扫描上限；超过即放弃扫描并写未取到，不读入大文件。
 SESSION_CACHE_LIMIT_BYTES = 50 * 1024 * 1024
+#: 事件缓存里可能承载 token 用量的容器键（不同端版本命名不一，按顺序取第一个命中）。
+USAGE_CONTAINERS = ('usage', 'token_usage', 'tokens', 'usage_metadata', 'usageMetadata')
+USAGE_INPUT_KEYS = ('input_tokens', 'prompt_tokens', 'input_token_count',
+                    'prompt_token_count', 'promptTokenCount')
+USAGE_OUTPUT_KEYS = ('output_tokens', 'completion_tokens', 'output_token_count',
+                     'completion_token_count', 'candidatesTokenCount')
+USAGE_TOTAL_KEYS = ('total_tokens', 'total_token_count', 'totalTokenCount')
 
 
 class FinalizeError(RuntimeError):
@@ -885,22 +895,155 @@ def count_session_tool_events(start: datetime | None) -> tuple[int | None, str]:
     return None, f'事件缓存 {path.name} 无 tool_call/tool_use 事件（格式未识别）'
 
 
+def _usage_dict(value: object) -> dict:
+    """``usage`` 可能是 dict 或 JSON 字符串；解析失败按空字典处理。"""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip().startswith('{'):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _pick_count(payload: dict, keys: tuple[str, ...]) -> int | None:
+    """按候选键取第一个非负整数；字符串数字也接受，其它一律视为缺省。"""
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value >= 0:
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+def _event_usage(event: dict) -> dict[str, int | None]:
+    """从单条事件取一段 usage；只回填真实存在的字段，缺失保持 ``None``。
+
+    兼容常见结构：``usage`` / ``token_usage`` / ``tokens`` / ``usageMetadata``
+    容器、``data`` 为 dict 或 JSON 字符串、以及事件或 data 顶层直接平铺
+    ``input_tokens`` / ``prompt_tokens`` 等键。同一事件只取第一个命中的容器，
+    避免容器与平铺键重复计数。
+    """
+    candidates: list[dict] = []
+    for container in USAGE_CONTAINERS:
+        candidates.append(_usage_dict(event.get(container)))
+    data = _usage_dict(event.get('data'))
+    for container in USAGE_CONTAINERS:
+        candidates.append(_usage_dict(data.get(container)))
+    candidates.extend((event, data))
+    for payload in candidates:
+        if not payload:
+            continue
+        usage = {
+            'input': _pick_count(payload, USAGE_INPUT_KEYS),
+            'output': _pick_count(payload, USAGE_OUTPUT_KEYS),
+            'total': _pick_count(payload, USAGE_TOTAL_KEYS),
+        }
+        if any(value is not None for value in usage.values()):
+            return usage
+    return {}
+
+
+def _usage_summary(totals: dict[str, int], seen: dict[str, int],
+                   events: int) -> tuple[dict[str, int], list[str]]:
+    """按「全部事件都带该字段」给出合计；缺字段记入 partial，不低估。"""
+    result: dict[str, int] = {}
+    partial: list[str] = []
+    for field in ('input', 'output', 'total'):
+        if seen[field] == events:
+            result[field] = totals[field]
+        elif seen[field]:
+            partial.append(field)
+    if 'total' not in result and 'input' in result and 'output' in result:
+        result['total'] = result['input'] + result['output']
+    return result, partial
+
+
+def scan_token_usage(path: Path) -> tuple[dict[str, int] | None, str]:
+    """扫描事件缓存 jsonl，逐条累加真实 usage；拿不到返回 ``(None, 缺因)``。
+
+    同一字段要求在全部带 usage 的事件里都出现才给合计值，任一条缺该字段就判该
+    字段未取到（宁缺不低估）；``total`` 缺失但 input/output 齐全时由二者相加。
+    文件缺失 / 超 50MB / 无 usage 字段一律不写 0，返回缺因。
+    """
+    try:
+        if path.stat().st_size > SESSION_CACHE_LIMIT_BYTES:
+            return None, f'tokens:事件缓存 {path.name} 超过 50MB，未扫描'
+    except OSError as exc:
+        return None, f'tokens:事件缓存读取失败：{exc}'
+    totals = {'input': 0, 'output': 0, 'total': 0}
+    seen = {'input': 0, 'output': 0, 'total': 0}
+    events = 0
+    try:
+        with path.open(encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    event = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                usage = _event_usage(event)
+                if not usage:
+                    continue
+                events += 1
+                for field, value in usage.items():
+                    if value is not None:
+                        totals[field] += value
+                        seen[field] += 1
+    except OSError as exc:
+        return None, f'tokens:事件缓存读取失败：{exc}'
+    if events == 0:
+        return None, f'tokens:事件缓存 {path.name} 无 usage 字段（模型响应未落用量）'
+    result, partial = _usage_summary(totals, seen, events)
+    if not result:
+        return None, (f'tokens:事件缓存 {path.name} 的 usage 字段不完整'
+                      f'（部分事件缺 {"、".join(partial) or "全部字段"}）')
+    note = f'事件缓存 {path.name} 的 usage（{events} 条）'
+    if partial:
+        note += f'；部分事件缺 {"、".join(partial)}'
+    return result, note
+
+
+def measure_token_usage(start: datetime | None) -> tuple[dict[str, int], str]:
+    """定位会话事件缓存并取 token 用量；取不到返回 ``({}, 缺因)``，从不抛错。"""
+    path, why = _session_event_file(start)
+    if path is None:
+        return {}, f'tokens:未取到（{why}）'
+    usage, label = scan_token_usage(path)
+    if usage is None:
+        return {}, label
+    return usage, label
+
+
 def measure_metrics(
     args: argparse.Namespace,
     *,
     rows: list[dict] | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """尽量由脚本自测 calls 与耗时；取不到返回 ``None`` + 缺因，绝不抛错。
+    """尽量由脚本自测 calls、耗时与 token；取不到返回 ``None`` + 缺因，绝不抛错。
 
     顺序：显式参数 → 环境变量（仅 calls）→ 账本会话/任务时间戳（耗时）→
-    会话事件缓存（calls）。返回值键：``calls`` / ``calls_source`` / ``calls_reason`` /
-    ``duration`` / ``duration_source`` / ``duration_reason``。
+    会话事件缓存（calls 与 usage）。返回值键：``calls`` / ``calls_source`` /
+    ``calls_reason`` / ``duration`` / ``duration_source`` / ``duration_reason`` /
+    ``input_tokens`` / ``output_tokens`` / ``total_tokens`` / ``tokens_source`` /
+    ``tokens_reason``。
     """
-    result = {
+    result: dict[str, Any] = {
         'calls': None, 'calls_source': '', 'calls_reason': 'tool_calls:未取到',
         'duration': None, 'duration_source': '',
         'duration_reason': 'duration_min:未取到',
+        'input_tokens': None, 'output_tokens': None, 'total_tokens': None,
+        'tokens_source': '', 'tokens_reason': '',
     }
     ledger = rows if rows is not None else _ledger_rows_safe()
     dispatch_title = resolve_ledger_title(args, commit='', rows=ledger)
@@ -935,6 +1078,34 @@ def measure_metrics(
                     f'{label}）')
             else:
                 result.update(calls=counted, calls_source=label)
+
+    explicit_tokens = {
+        'input_tokens': getattr(args, 'input_tokens', None),
+        'output_tokens': getattr(args, 'output_tokens', None),
+        'total_tokens': getattr(args, 'total_tokens', None),
+    }
+    if any(value is not None for value in explicit_tokens.values()):
+        result.update(explicit_tokens)
+        result['tokens_source'] = '参数 --input-tokens/--output-tokens/--total-tokens'
+    else:
+        usage, label = measure_token_usage(start)
+        if usage:
+            result.update(input_tokens=usage.get('input'),
+                          output_tokens=usage.get('output'),
+                          total_tokens=usage.get('total'))
+            result['tokens_source'] = label
+        else:
+            result['tokens_reason'] = label
+    if (result['total_tokens'] is None and result['input_tokens'] is not None
+            and result['output_tokens'] is not None):
+        result['total_tokens'] = result['input_tokens'] + result['output_tokens']
+    missing_tokens = [label for label, key in (
+        ('input', 'input_tokens'), ('output', 'output_tokens'),
+        ('total', 'total_tokens')) if result[key] is None]
+    if missing_tokens:
+        base = result['tokens_reason'] or 'tokens:未取到'
+        result['tokens_reason'] = (
+            f'{base}；缺 {"、".join(missing_tokens)}' if result['tokens_source'] else base)
     return result
 
 
@@ -1065,7 +1236,9 @@ def record_ledger(
 
 def _token_missing_reason(calls: int | None, duration: float | None,
                           model: str, *, calls_reason: str = '',
-                          duration_reason: str = '') -> str:
+                          duration_reason: str = '', tokens_reason: str = '',
+                          input_tokens: int | None = None,
+                          output_tokens: int | None = None) -> str:
     """收尾落流水时的缺因清单：取不到就标 unmeasured 并写明，不估算成 0。"""
     reasons: list[str] = []
     if calls is None:
@@ -1074,7 +1247,9 @@ def _token_missing_reason(calls: int | None, duration: float | None,
         reasons.append(duration_reason or 'duration_min:未取到（无 --duration-min）')
     if not model or model == 'unknown':
         reasons.append('model:无会话模型缓存')
-    reasons.append('tokens:本机无逐会话 token 计量')
+    if input_tokens is None or output_tokens is None:
+        reasons.append(tokens_reason or 'tokens:未取到（无 --input-tokens/--output-tokens，'
+                                        '且会话事件缓存无 usage 字段）')
     return ';'.join(reasons)
 
 
@@ -1083,16 +1258,19 @@ def record_token_log(
 ) -> dict | None:
     """收尾强制落 token 流水；失败只告警并返回 ``None``（提交已完成，不回滚）。
 
-    ``task_id`` 统一为 ``commit_<短哈希>``（派单标题只进 topic）；calls / 耗时先取
-    参数与环境变量，仍没有就由 :func:`measure_metrics` 从账本与会话事件缓存自测，
-    取不到写 ``unmeasured`` 并在 ``missing_reason`` 标注原因，不留空、不估算。
-    ``overrun`` 先写「否」，由 ``token_cost_report.py --writeback`` 按
-    ``task_class × model`` 基线回写。
+    ``task_id`` 统一为 ``commit_<短哈希>``（派单标题只进 topic）；calls / 耗时 / token
+    先取参数，仍没有就由 :func:`measure_metrics` 从账本与会话事件缓存自测（token 解
+    析模型响应 ``usage`` 字段逐条累加），取不到写 ``unmeasured`` 并在
+    ``missing_reason`` 标注原因，不留空、不估算。``overrun`` 先写「否」，由
+    ``token_cost_report.py --writeback`` 按 ``task_class × model`` 基线回写。
     """
     title = f'commit_{head[:7]}'
     metrics = measure_metrics(args)
     calls = metrics['calls']
     duration = metrics['duration']
+    input_tokens = metrics['input_tokens']
+    output_tokens = metrics['output_tokens']
+    total_tokens = metrics['total_tokens']
     model = (getattr(args, 'model', '') or '').strip()
     if not model:
         try:
@@ -1114,9 +1292,9 @@ def record_token_log(
         token_log.COLUMNS['model']: unmeasured if (not model or model == 'unknown') else model,
         token_log.COLUMNS['calls']: unmeasured if calls is None else str(calls),
         token_log.COLUMNS['duration']: unmeasured if duration is None else str(duration),
-        token_log.COLUMNS['input_tokens']: _tokens(getattr(args, 'input_tokens', None)),
-        token_log.COLUMNS['output_tokens']: _tokens(getattr(args, 'output_tokens', None)),
-        token_log.COLUMNS['total_tokens']: _tokens(getattr(args, 'total_tokens', None)),
+        token_log.COLUMNS['input_tokens']: _tokens(input_tokens),
+        token_log.COLUMNS['output_tokens']: _tokens(output_tokens),
+        token_log.COLUMNS['total_tokens']: _tokens(total_tokens),
         token_log.COLUMNS['overrun']: '否',
         token_log.COLUMNS['attribution']: '-',
         token_log.COLUMNS['missing_reason']: '',
@@ -1127,6 +1305,9 @@ def record_token_log(
         calls, duration, model,
         calls_reason=metrics['calls_reason'],
         duration_reason=metrics['duration_reason'],
+        tokens_reason=metrics.get('tokens_reason', ''),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
     )
     try:
         result = token_log.append_row(TOKEN_LOG, row, apply=True)
@@ -1140,8 +1321,7 @@ def record_token_log(
         missing.append('duration')
     if not model or model == 'unknown':
         missing.append('model')
-    if (getattr(args, 'input_tokens', None) is None
-            or getattr(args, 'output_tokens', None) is None):
+    if input_tokens is None or output_tokens is None:
         missing.append('tokens')
     if not quiet:
         print(f'流水：{result["state"]}（{title}，缺失 {len(missing)} 项已标 unmeasured）')
