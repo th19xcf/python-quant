@@ -211,6 +211,81 @@ def test_manifest_index_miss_and_fallback(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
+def test_manifest_index_layered_lookup_matches_full_candidates(tmp_path):
+    """分层快路径与完整候选列表逐项一致；固定两级命中时不展开目录扫描。"""
+    root = tmp_path / 'store'
+    _build_store(root)
+    stats = {'rows': 0, 'bytes': 1, 'sha256': 'stale'}
+    # 祖父级 manifest（以文件名为键）
+    stock = root / 'quotes' / 'stock'
+    (stock / 'manifest.json').write_text(json.dumps({
+        'files': {'sz/deep.parquet': dict(stats, path='quotes/stock/sz/deep.parquet')}
+    }), encoding='utf-8')
+    # 同目录其它 manifest
+    sh = stock / 'sh'
+    (sh / 'extra_manifest.json').write_text(json.dumps({
+        'path': 'quotes/stock/sh/extra.parquet', 'rows': 0, 'bytes': 1,
+        'sha256': 'x'}), encoding='utf-8')
+    # 另一件的 sidecar 作为同目录 manifest 命中（缓存按目录复用后仍须可查）
+    (sh / 'decl.manifest.json').write_text(json.dumps({
+        'path': 'quotes/stock/sh/sib.parquet', 'rows': 0, 'bytes': 1,
+        'sha256': 'x'}), encoding='utf-8')
+    # 过期 sidecar（声明别的文件）应落到父目录 manifest
+    (sh / '600004.SH.manifest.json').write_text(json.dumps({
+        'path': 'quotes/stock/sh/none.parquet', 'rows': 0, 'bytes': 1,
+        'sha256': 'x'}), encoding='utf-8')
+    (sh / 'manifest.json').write_text(json.dumps({
+        'files': {'600004.SH.parquet': dict(stats)}}), encoding='utf-8')
+
+    rels = [
+        'quotes/stock/sh/600000.SH.parquet',   # sidecar
+        'meta/events/events.parquet',          # 父目录 manifest 文件名键
+        'quotes/stock/sz/deep.parquet',        # 祖父级 manifest
+        'quotes/stock/sh/extra.parquet',       # 同目录其它 manifest
+        'quotes/stock/sh/sib.parquet',         # 另一件的 sidecar 作同目录 manifest
+        'quotes/stock/sh/600004.SH.parquet',   # 过期 sidecar → 父目录 manifest
+        'quotes/stock/sh/999999.SH.parquet',   # 全部未命中
+    ]
+
+    def legacy_find(index, rel):
+        path = root / rel
+        target = du._path_key(path)
+        if target is not None:
+            for manifest in du._manifest_candidates(path):
+                key = du._path_key(manifest)
+                if key is None or index.get(manifest) is None:
+                    continue
+                node = (index._declared.get(key) or {}).get(target)
+                if node is not None:
+                    return node
+                if manifest.name == 'manifest.json':
+                    node = (index._filename.get(key) or {}).get(target)
+                    if node is not None:
+                        return node
+        return du._find_entry(index.root, rel)
+
+    index = du._ManifestIndex(root)
+    # 固定两级命中不展开目录扫描
+    assert index.find('quotes/stock/sh/600000.SH.parquet') is not None
+    assert index.find('meta/events/events.parquet') is not None
+    assert index._siblings == {}
+    # 与完整候选列表的旧算法逐项一致（含祖父级 / 同目录 / 过期 sidecar / 未命中）
+    legacy = du._ManifestIndex(root)
+    assert [index.find(rel) for rel in rels] == [legacy_find(legacy, rel) for rel in rels]
+    # 目录清单按 parent 缓存且只在本索引对象内复用，invalidate 后失效
+    cache_index = du._ManifestIndex(root)
+    assert cache_index.find('quotes/stock/sh/extra.parquet') is not None
+    assert len(cache_index._siblings) == 1
+    snapshot = dict(cache_index._siblings)
+    assert cache_index.find('quotes/stock/sh/extra.parquet') is not None
+    assert cache_index._siblings == snapshot
+    # 目录缓存已建后，另一件仍可借同目录的 sidecar 命中
+    assert cache_index.find('quotes/stock/sh/sib.parquet') is not None
+    assert cache_index._siblings == snapshot
+    cache_index.invalidate(sh / 'extra_manifest.json')
+    assert cache_index._siblings == {}
+
+
 def test_manifest_index_symlink_falls_back_to_resolve(tmp_path):
     """软链：词法归一命中不了，必须回退 resolve 旧逻辑并保持原命中语义。"""
     root = tmp_path / 'store'

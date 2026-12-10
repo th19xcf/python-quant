@@ -2436,6 +2436,8 @@ class _ManifestIndex:
         self._declared: dict[str, dict[str, dict[str, Any]]] = {}
         self._filename: dict[str, dict[str, dict[str, Any]]] = {}
         self._ready: set[str] = set()
+        #: 同目录其它 manifest 清单，按 ``_path_key(parent)`` 缓存（单次运行内复用）
+        self._siblings: dict[str, tuple[Path, ...]] = {}
 
     def _read(self, manifest: Path) -> tuple[str, Any] | None:
         key = _path_key(manifest)
@@ -2545,30 +2547,87 @@ class _ManifestIndex:
         key = _path_key(manifest)
         if key is None:
             return
+        parent_key = _path_key(manifest.parent)
         with self._lock:
             self._payloads.pop(key, None)
             self._missing.discard(key)
             self._declared.pop(key, None)
             self._filename.pop(key, None)
             self._ready.discard(key)
+            if parent_key is not None:
+                self._siblings.pop(parent_key, None)
+
+    def _node(self, manifest: Path, target_key: str) -> dict[str, Any] | None:
+        """在单个 manifest 的索引里查目标路径；未命中返回 ``None``。"""
+        key = _path_key(manifest)
+        if key is None or self.get(manifest) is None:
+            return None
+        node = (self._declared.get(key) or {}).get(target_key)
+        if node is not None:
+            return node
+        if manifest.name == 'manifest.json':
+            return (self._filename.get(key) or {}).get(target_key)
+        return None
+
+    def _sibling_manifests(self, path: Path) -> list[Path]:
+        """同目录其它 ``*manifest*.json``（排序），按目录缓存。
+
+        缓存只存目录级清单（排除 ``manifest.json``），当前文件的 sidecar 在返回时
+        剔除，保证与 :func:`_manifest_candidates` 的候选集合一致。只对文件名含
+        ``manifest`` 的目录项建候选并用 ``os.scandir`` 的目录项元数据判文件，避免
+        对目录内全部产物逐条 ``is_file()``（行情目录可达数千条）。
+        缓存只在本次索引对象内复用，不跨运行；目录内 manifest 新增或重写后由
+        :meth:`invalidate` 清掉对应目录的缓存。
+        """
+        parent = path.parent
+        parent_key = _path_key(parent)
+        siblings: tuple[Path, ...] | None = None
+        if parent_key is not None:
+            with self._lock:
+                siblings = self._siblings.get(parent_key)
+        if siblings is None:
+            names: list[str] = []
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        lowered = entry.name.lower()
+                        if 'manifest' not in lowered or lowered == 'manifest.json':
+                            continue
+                        if not entry.is_file():
+                            continue
+                        names.append(entry.name)
+            except OSError:
+                names = []
+            siblings = tuple(sorted(parent / name for name in names))
+            if parent_key is not None:
+                with self._lock:
+                    self._siblings[parent_key] = siblings
+        sidecar = path.with_suffix('.manifest.json').name.lower()
+        return [item for item in siblings if item.name.lower() != sidecar]
 
     def find(self, rel: str) -> dict[str, Any] | None:
+        """找声明 ``rel`` 的登记节点。
+
+        先只查两个固定候选（sidecar → 父目录 ``manifest.json``），全走 O(1) 字典命中；
+        两级都未命中才展开祖父目录与同目录其它 manifest。候选语义与
+        :func:`_manifest_candidates` 的完整列表一致，只是把逐目录扫描推迟到必要场景。
+        """
         path = self.root / rel
         target_key = _path_key(path)
         if target_key is not None:
-            for manifest in _manifest_candidates(path):
-                key = _path_key(manifest)
-                if key is None:
-                    continue
-                if self.get(manifest) is None:
-                    continue
-                node = (self._declared.get(key) or {}).get(target_key)
+            node = self._node(path.with_suffix('.manifest.json'), target_key)
+            if node is not None:
+                return node
+            node = self._node(path.parent / 'manifest.json', target_key)
+            if node is not None:
+                return node
+            node = self._node(path.parent.parent / 'manifest.json', target_key)
+            if node is not None:
+                return node
+            for manifest in self._sibling_manifests(path):
+                node = self._node(manifest, target_key)
                 if node is not None:
                     return node
-                if manifest.name == 'manifest.json':
-                    node = (self._filename.get(key) or {}).get(target_key)
-                    if node is not None:
-                        return node
         # 词法归一未命中：回退 resolve 旧逻辑（软链等触盘差异仍保持旧语义）。
         return _find_entry(self.root, rel)
 
