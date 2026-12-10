@@ -28,7 +28,9 @@
     python tools/refresh_dividend_monthly.py               # dry-run，只打印计划
 
 独立运行（不经 ``daily_update`` 调度令牌）时必须加 ``--allow-standalone``，
-否则阶段 1 写 ``stock_dividend`` 会被写入闸门按设计拒绝。
+否则阶段 1 写 ``stock_dividend`` 会被写入闸门按设计拒绝。带 ``--allow-standalone``
+且五阶段全部成功时，会自动把结果回填链条台账（``--chain-date`` 指定补跑日，
+默认同 ``--date``），只在当日确有失败记录时追加 ``[reconcile]`` 行。
 """
 from __future__ import annotations
 
@@ -105,6 +107,19 @@ def _enable_standalone(reason: str) -> None:
 
 def _py(script: str) -> str:
     return str(ROOT / 'tools' / script)
+
+
+def _record_chain_recovery(day: date, reason: str, work: Path) -> bool:
+    """standalone 补跑成功后把结果回填当日链条台账；无失败记录时自动跳过。
+
+    依据 ``tools/ops_daily_chain.py`` 的 ``record_step_recovery``：只在当日日志
+    确有该步骤失败记录时追加 ``[reconcile]``，并视同期成员情况补记周期成功，
+    避免链条日志留下与事实相反的假红灯、下个交易日再把本期补跑一遍。
+    """
+    from tools import ops_daily_chain  # noqa: PLC0415
+
+    return ops_daily_chain.record_step_recovery(
+        day, 'dividend', rc=0, reason=reason, work_dir=str(work))
 
 
 def _event_keys(path: Path) -> set[tuple[str, str]]:
@@ -247,6 +262,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='独立运行放行受控写入（记入 standalone_writes ledger）')
     parser.add_argument('--standalone-reason', default='',
                         help='独立运行理由（与 --allow-standalone 配套）')
+    parser.add_argument('--chain-date', default=None,
+                        help='用于回填链条台账的日期（默认与 --date 相同；'
+                             '补跑历史失败日时显式指定）')
     args = parser.parse_args(argv)
 
     target = date.fromisoformat(args.date) if args.date else date.today()
@@ -302,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
 
     state['status'] = 'done'
     _save_state(state_path, state)
+    if args.allow_standalone:
+        chain_day = date.fromisoformat(args.chain_date) if args.chain_date else target
+        _record_chain_recovery(chain_day, args.standalone_reason, work)
     scalars = {
         'status': 'done', 'work_dir': str(work), 'state': str(state_path),
         'phases': {key: {'rc': item.get('rc'), 'elapsed_s': item.get('elapsed_s')}

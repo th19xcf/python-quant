@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -69,6 +70,8 @@ LOG_DIR = ROOT / 'work' / 'logs'
 PY = sys.executable
 WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
 PAPER_DIR = 'work/纸面验证_2日_2026-11-22'
+#: 周期步骤 → 周期键；standalone 补跑回填时据此判断本期成员是否都已成功。
+STEP_PERIOD = {'dividend': 'monthly', 'oos': 'monthly', 'a5_reconcile': 'quarterly'}
 
 
 @dataclass(frozen=True)
@@ -228,13 +231,14 @@ def _maintenance_step(day: date) -> Step:
                 critical=True)
 
 
-def _monthly_steps(*, catch_up: bool = False) -> tuple[Step, ...]:
+def _monthly_steps(day: date, *, catch_up: bool = False) -> tuple[Step, ...]:
     suffix = '（补跑）' if catch_up else ''
     return (
         Step('dividend', f'分红月度全量刷新{suffix}',
              ((PY, 'tools/refresh_dividend_monthly.py', '--apply',
                '--allow-standalone',
-               '--standalone-reason', f'ops_daily_chain 月频分红刷新{suffix}'),),
+               '--standalone-reason', f'ops_daily_chain 月频分红刷新{suffix}',
+               '--chain-date', day.isoformat()),),
              needs_data=True, period='monthly', catch_up=catch_up),
         Step('oos', f'前向记录月度回填{suffix}',
              ((PY, 'tools/oos_forward_monthly.py', '--mode', 'auto'),),
@@ -290,11 +294,11 @@ def build_plan(day: date, state: dict[str, str] | None = None) -> Plan:
         if not _period_done(periodic_state, 'monthly', day, _same_month):
             if month_open == day:
                 gates.append('月首交易日：追加分红全量刷新与前向月度回填')
-                steps.extend(_monthly_steps())
+                steps.extend(_monthly_steps(day))
             elif month_open is not None and month_open < day:
                 gates.append(
                     f'月频补跑：月首交易日 {month_open.isoformat()} 未完成，本次补跑')
-                steps.extend(_monthly_steps(catch_up=True))
+                steps.extend(_monthly_steps(day, catch_up=True))
         quarter_open = _quarter_open(day)
         if not _period_done(periodic_state, 'quarterly', day, _same_quarter):
             if quarter_open == day:
@@ -379,6 +383,25 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
     return (1 if failed else 0), results
 
 
+def _save_periodic_state(state_path: Path, state: dict[str, str],
+                         log_path: Path, updated: list[str]) -> bool:
+    """把周期成功日原子落盘并记一行 ``[periodic]``；无更新或写失败返回 False。"""
+    if not updated:
+        return False
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_name(state_path.name + '.tmp')
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True)
+                       + '\n', encoding='utf-8')
+        tmp.replace(state_path)
+    except OSError as exc:
+        sys.stderr.write(f'[chain] 周期状态写入失败（{state_path}）：{exc}\n')
+        return False
+    _append_log(log_path, '[periodic] 记录成功：' + ', '.join(
+        f'{period}={state[period]}' for period in updated))
+    return True
+
+
 def _record_periodic_success(plan: Plan, results: list[StepResult],
                              log_path: Path, state_path: Path) -> None:
     """周期组全部成功后写入上次成功日；任一步失败/跳过则不记，留待下次补跑。"""
@@ -391,19 +414,63 @@ def _record_periodic_success(plan: Plan, results: list[StepResult],
         if state.get(period) != plan.day.isoformat():
             state[period] = plan.day.isoformat()
             updated.append(period)
-    if not updated:
-        return
+    _save_periodic_state(state_path, state, log_path, updated)
+
+
+def _step_end_rcs(day: date, log_path: Path | None = None) -> dict[str, list[int]]:
+    """解析当日链条日志里每个步骤的 ``[end] ... rc=``，返回 ``{步骤: [rc, ...]}``。"""
+    path = log_path or log_path_for(day)
     try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = state_path.with_name(state_path.name + '.tmp')
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True)
-                       + '\n', encoding='utf-8')
-        tmp.replace(state_path)
-    except OSError as exc:
-        sys.stderr.write(f'[chain] 周期状态写入失败（{state_path}）：{exc}\n')
-        return
-    _append_log(log_path, '[periodic] 记录成功：' + ', '.join(
-        f'{period}={plan.day.isoformat()}' for period in updated))
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return {}
+    found: dict[str, list[int]] = {}
+    for match in re.finditer(r'\[end\] \d+ (\S+) rc=(-?\d+)', text):
+        found.setdefault(match.group(1), []).append(int(match.group(2)))
+    return found
+
+
+def record_step_recovery(day: date, step_key: str, *, rc: int = 0,
+                         reason: str = '', work_dir: str = '',
+                         log_path: Path | None = None,
+                         state_path: Path | None = None) -> bool:
+    """standalone 补跑成功后回填链条台账（只追加，不改写既有行）。
+
+    仅当当日日志里该步骤确有非零 ``rc`` 的 ``[end]`` 记录时才追加
+    ``[reconcile]`` 行，正常成功路径不产生噪音；同期其余成员当日也有 ``rc=0``
+    记录时补记周期成功，避免下个交易日把已完成的本期再补跑一次。
+    返回是否真的追加了对账记录。
+    """
+    log = log_path or log_path_for(day)
+    rcs = _step_end_rcs(day, log)
+    if rc != 0 or not any(value != 0 for value in rcs.get(step_key, [])):
+        return False
+    line = (f'[reconcile] {step_key} rc={rc} 原始失败→standalone 补跑成功'
+            f'（{reason or "手工补跑"}）')
+    if work_dir:
+        line += f'；work_dir={work_dir}'
+    _append_log(log, line)
+
+    period = STEP_PERIOD.get(step_key)
+    if period is None:
+        return True
+    members = [key for key, group in STEP_PERIOD.items() if group == period]
+    ok = {key: (key == step_key or any(value == 0 for value in rcs.get(key, [])))
+          for key in members}
+    if not all(ok.values()):
+        pending = [key for key, value in ok.items() if not value]
+        _append_log(log, f'[reconcile] {period} 暂不记成功：'
+                         f'{", ".join(pending)} 当日无 rc=0 记录')
+        return True
+    state = load_periodic_state(state_path)
+    same_window = _same_quarter if period == 'quarterly' else _same_month
+    if _period_done(state, period, day, same_window):
+        _append_log(log, f'[reconcile] {period} 本期已有成功记录'
+                         f'（{state.get(period)}），不重复记')
+        return True
+    state[period] = day.isoformat()
+    _save_periodic_state(state_path or periodic_state_path(), state, log, [period])
+    return True
 
 
 def summarize(plan: Plan, results: list[StepResult], log_path: Path) -> list[str]:

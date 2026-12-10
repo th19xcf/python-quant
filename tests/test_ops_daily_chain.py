@@ -356,3 +356,54 @@ def test_dry_run_maintenance_tier(capsys):
     assert '档位=maintenance' in out
     assert 'maintenance' in out
     assert 'daily' not in out.split('门控：')[1].split('\n')[0]
+
+
+def test_record_step_recovery_backfills_period(tmp_path):
+    """standalone 补跑成功：日志追加对账行（不改原 rc=1），同期成员齐则记周期成功。"""
+    log = tmp_path / 'ops_chain_20261210.log'
+    log.write_text(
+        '2026-12-10T17:35:40 [end] 08 dividend rc=1 elapsed=70.5s\n'
+        '2026-12-10T17:35:40 [end] 09 oos rc=0 elapsed=0.8s\n',
+        encoding='utf-8')
+    state = tmp_path / 'periodic_state.json'
+
+    assert oc.record_step_recovery(date(2026, 12, 10), 'dividend', rc=0,
+                                   reason='standalone 补跑', work_dir='work/x',
+                                   log_path=log, state_path=state)
+
+    text = log.read_text(encoding='utf-8')
+    assert '[end] 08 dividend rc=1' in text  # 原始失败行保留
+    assert ('[reconcile] dividend rc=0 原始失败→standalone 补跑成功'
+            '（standalone 补跑）') in text
+    assert 'work_dir=work/x' in text
+    assert '[periodic] 记录成功：monthly=2026-12-10' in text
+    assert oc.load_periodic_state(state)['monthly'] == '2026-12-10'
+
+
+def test_record_step_recovery_noop_without_prior_failure(tmp_path):
+    """当日日志该步骤无失败记录时不追加对账行，正常成功路径不产生噪音。"""
+    log = tmp_path / 'ops_chain_20261210.log'
+    log.write_text('2026-12-10T17:35:40 [end] 08 dividend rc=0 elapsed=70.5s\n',
+                   encoding='utf-8')
+    state = tmp_path / 'periodic_state.json'
+
+    assert not oc.record_step_recovery(date(2026, 12, 10), 'dividend',
+                                       log_path=log, state_path=state)
+    assert '[reconcile]' not in log.read_text(encoding='utf-8')
+    assert oc.load_periodic_state(state) == {}
+
+
+def test_record_step_recovery_waits_for_period_members(tmp_path):
+    """同期其它成员当日无 rc=0 时只追加对账行，不把整期标成功。"""
+    log = tmp_path / 'ops_chain_20261210.log'
+    log.write_text('2026-12-10T17:35:40 [end] 08 dividend rc=1 elapsed=70.5s\n',
+                   encoding='utf-8')
+    state = tmp_path / 'periodic_state.json'
+
+    assert oc.record_step_recovery(date(2026, 12, 10), 'dividend',
+                                   log_path=log, state_path=state)
+
+    text = log.read_text(encoding='utf-8')
+    assert '[reconcile] dividend rc=0' in text
+    assert '[reconcile] monthly 暂不记成功：oos 当日无 rc=0 记录' in text
+    assert oc.load_periodic_state(state) == {}
