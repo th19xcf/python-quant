@@ -134,6 +134,45 @@ SUSPECTED_LIMIT_UP_UNRESOLVED = frozenset({
 })
 _SUSPECTED_LIMIT_UP_KEYS = [f'{day}|{code}' for day, code in SUSPECTED_LIMIT_UP_UNRESOLVED]
 
+#: 缺 ``stock_dividend`` 记录、但已由交易所公告确定除权/除息参考价的行。
+#: key=(交易日, 代码)，value 记录原始前收、交易所参考价、算式与取证来源。
+#: 这些行不改 ``stock_dividend``（补录会改动复权因子并牵连 qfq 下游，
+#: 属另一条基础表变更），只在涨跌停表按交易所公布的参考价复算：
+#: ``prev_close`` 改写为参考价、``prev_close_source='ex_rights_reference'``、
+#: ``limit_basis`` 置为下方 basis 值，原始前收与算式留在本注册表和
+#: ``docs/evidence/limit_ex_reference_20261211/`` 的取证文件里。
+EX_RIGHTS_REFERENCE: dict[tuple[str, str], dict[str, Any]] = {
+    # 000536.SZ 2014-09-25：资本公积定向转增（除控股股东外每 10 股转增 4.5 股），
+    # 深交所公告口径「除权参考价 = 前收盘 / (1+11.2220%)」，总股本
+    # 700,493,506 → 779,102,886。前收 33.55 → 参考价 30.16，10% 跌停 27.14，
+    # 与当日 open=high=low=close=27.14 一致（一字跌停，can_sell=False）。
+    ('2014-09-25', '000536.SZ'): {
+        'prev_close_raw': 33.55,
+        'ref_price': 30.16,
+        'basis': 'share_change_derived',
+        'formula': '除权参考价=33.55/(1+11.2220%)=30.1649→30.16；'
+                   '10% 跌停=30.16×(1-10%)=27.144→27.14',
+        'source': '深交所 2014-09-19《华映科技关于控股股东承诺变更涉及资本公积金'
+                  '转增股本实施公告》，除权日 2014-09-25',
+        'source_url': 'https://disc.static.szse.cn/download/disc/disk01/finalpage/'
+                      '2014-09-19/8715c8c7-8b96-4269-b64c-f1278b25fc37.PDF',
+    },
+    # 000776.SZ 2010-05-07：原广发证券 2007/2008 剩余红利分派，每 10 股派
+    # 20.00 元（2.00 元/股），巨潮公告口径「除息参考价 = 前收盘价 - 2 元」。
+    # 前收 43.58 → 参考价 41.58，10% 跌停 37.42、涨停 45.74；当日
+    # open=40.08 未触板，can_buy/can_sell 均为 True（非跌停放行错误）。
+    ('2010-05-07', '000776.SZ'): {
+        'prev_close_raw': 43.58,
+        'ref_price': 41.58,
+        'basis': 'cash_div_ex_reference',
+        'formula': '除息参考价=43.58-2.00=41.58；10% 跌停=41.58×0.9=37.42；'
+                   '10% 涨停=41.58×1.1=45.74',
+        'source': '巨潮 2010-04-28《广发证券关于原广发证券2007年、2008年利润分配'
+                  '方案之剩余红利分派实施公告》，除息日 2010-05-07',
+        'source_url': 'http://static.cninfo.com.cn/finalpage/2010-04-28/57883916.PDF',
+    },
+}
+
 #: 除权类 ``g_share_unresolved`` 中「已登记除权、当日封涨停」的放行错误名单。
 #: 按交易所口径除权日仍设涨跌幅限制（以除权参考价为基准），当日收盘封在涨停，
 #: 原判 ``can_buy=True`` 等于允许涨停买入，属放行错误
@@ -624,12 +663,54 @@ def _mark_listing_phase(frame: pl.DataFrame,
     counters['listing_legacy_rows'] = int((frame['listing_phase'] == 'legacy').sum())
     return frame
 
+def _apply_ex_rights_reference(
+        frame: pl.DataFrame,
+        counters: dict[str, Any]) -> tuple[pl.DataFrame, pl.Expr]:
+    """把交易所公告确定的前收参考价写回 ``prev_close``，返回 (帧, basis 表达式)。
+
+    只命中 :data:`EX_RIGHTS_REFERENCE` 里的 (交易日, 代码)；其余行不动。
+    命中行若原始 ``prev_close`` 与注册表记录不一致则直接失败，避免输入漂移后
+    静默按旧参考价复算。``prev_close_source`` 改写为 ``ex_rights_reference``，
+    原始前收与算式保留在注册表及取证文件中。
+    """
+    empty = pl.lit(None, dtype=pl.Utf8).alias('_ex_ref_basis')
+    if not EX_RIGHTS_REFERENCE:
+        return frame.with_columns(empty), pl.lit(None, dtype=pl.Utf8)
+    rows = [{'date': date.fromisoformat(day), 'ts_code': code,
+             '_ex_ref_price': spec['ref_price'],
+             '_ex_ref_basis': spec['basis'],
+             '_ex_prev_raw': spec['prev_close_raw']}
+            for (day, code), spec in EX_RIGHTS_REFERENCE.items()]
+    patch = pl.DataFrame(rows, schema={
+        'date': pl.Date, 'ts_code': pl.Utf8, '_ex_ref_price': pl.Float64,
+        '_ex_ref_basis': pl.Utf8, '_ex_prev_raw': pl.Float64})
+    frame = frame.join(patch, on=['date', 'ts_code'], how='left')
+    hit = frame.filter(pl.col('_ex_ref_price').is_not_null()
+                       & pl.col('prev_close').is_not_null())
+    bad = hit.filter((pl.col('prev_close') - pl.col('_ex_prev_raw')).abs() > 1e-6)
+    if bad.height:
+        raise RuntimeError(
+            '除权参考价注册行与行情前收不一致，拒绝按旧参考价复算：'
+            f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw"]).to_dicts()}')
+    frame = frame.with_columns([
+        pl.when(pl.col('_ex_ref_price').is_not_null())
+        .then(pl.col('_ex_ref_price')).otherwise(pl.col('prev_close'))
+        .alias('prev_close'),
+        pl.when(pl.col('_ex_ref_price').is_not_null())
+        .then(pl.lit('ex_rights_reference'))
+        .otherwise(pl.col('prev_close_source')).alias('prev_close_source'),
+    ])
+    counters['ex_rights_reference_rows'] = int(hit.height)
+    return frame, pl.col('_ex_ref_basis')
+
+
 def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     frame = _ensure_mark_columns(frame)
     frame = _attach_board_pct(frame)
     frame = _mark_corporate_actions(frame)
     frame = _attach_prev_close(frame, counters)
     frame = _mark_listing_phase(frame, counters)
+    frame, ex_ref_basis = _apply_ex_rights_reference(frame, counters)
 
     valid = (pl.col('prev_close').is_not_null() & (pl.col('prev_close') > 0)
              & (pl.col('listing_phase') == 'normal') & ~pl.col('_no_limit'))
@@ -779,6 +860,8 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('_is_gshare')).then(pl.lit('g_share_reform'))
         .when(pl.col('_is_resume')).then(pl.lit('resume_reference_reset'))
         .when(pl.col('_is_delist')).then(pl.lit('delist_consolidation'))
+        # 交易所公告已定除权/除息参考价的行：按参考价复算并留证
+        .when(pl.col('_ex_ref_basis').is_not_null()).then(pl.col('_ex_ref_basis'))
         # 缺对价数据、推不出除权参考价的行：置空并留证，不臆造近似幅度
         .when(pl.col('_unresolved')).then(pl.lit('g_share_unresolved'))
         # 号段推不出板块：留证并要求人工补规则，不按主板 10% 静默处理

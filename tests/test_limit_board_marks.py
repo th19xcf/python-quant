@@ -195,6 +195,42 @@ def test_release_error_list_scope_is_five_and_excludes_pending_rows():
     assert ('2014-09-25', '000536.SZ') not in RELEASE_ERROR_LIMIT_UP_UNRESOLVED
 
 
+def test_share_change_derived_reference_fixes_000536_down_limit():
+    """000536.SZ 2014-09-25 定向转增除权：按交易所参考价 30.16 复算一字跌停。"""
+    row = _mark({'ts_code': '000536.SZ', 'date': date(2014, 9, 25), 'era': 0,
+                 'pre_close': 33.55, 'open': 27.14, 'high': 27.14,
+                 'low': 27.14, 'close': 27.14})
+    assert row['prev_close'] == pytest.approx(30.16)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'share_change_derived'
+    assert row['limit_down_price'] == pytest.approx(27.14)
+    assert row['limit_up_price'] == pytest.approx(33.18)
+    assert row['one_word_down'] is True and row['close_at_down'] is True
+    assert row['can_sell'] is False and row['can_buy'] is True
+
+
+def test_cash_div_ex_reference_fixes_000776_band_not_blocked():
+    """000776.SZ 2010-05-07 每 10 股派 20 元：参考价减 2 元后仍在带内。"""
+    row = _mark({'ts_code': '000776.SZ', 'date': date(2010, 5, 7), 'era': 0,
+                 'pre_close': 43.58, 'open': 40.08, 'high': 40.50,
+                 'low': 38.40, 'close': 38.40})
+    assert row['prev_close'] == pytest.approx(41.58)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'cash_div_ex_reference'
+    assert row['limit_down_price'] == pytest.approx(37.42)
+    assert row['limit_up_price'] == pytest.approx(45.74)
+    assert row['can_buy'] is True and row['can_sell'] is True
+
+
+def test_ex_rights_reference_raises_on_prev_close_drift():
+    """注册行的原始前收与行情不一致时失败，避免输入漂移后静默复算。"""
+    with pytest.raises(RuntimeError, match='除权参考价注册行与行情前收不一致'):
+        _apply_marks(_frame({'ts_code': '000536.SZ', 'date': date(2014, 9, 25),
+                             'era': 0, 'pre_close': 30.0, 'open': 27.14,
+                             'high': 27.14, 'low': 27.14, 'close': 27.14}), {})
+
+
+
 
 def test_star_board_listing_exempt_leaves_prices_empty():
     row = _mark({'ts_code': '688001.SH', 'board': '科创板',

@@ -1,0 +1,65 @@
+{
+  "task": "TD-A-17 跌停依据 + TD-A-05 ST 开区间外部取证",
+  "fetched_at": "2026-12-11 19:58:56",
+  "records": [
+    {
+      "ts_code": "000536.SZ",
+      "trade_date": "2014-09-25",
+      "item": "除权参考价（涨跌停复算）",
+      "source_title": "华映科技（集团）股份有限公司关于公司控股股东承诺变更涉及资本公积金转增股本实施公告",
+      "source_id": "深交所 2014-09-19 公告",
+      "source_url": "https://disc.static.szse.cn/download/disc/disk01/finalpage/2014-09-19/8715c8c7-8b96-4269-b64c-f1278b25fc37.PDF",
+      "raw_fields": {
+        "除权日": "2014-09-25",
+        "新增无限售条件流通股份上市日": "2014-09-25",
+        "转增方式": "以股本700,493,506股为基数，向除控股股东中华映管（百慕大）、中华映管（纳闽）外的全体股东每10股定向转增4.5股",
+        "除权参考价公式": "前收盘价/(1+11.2220%)",
+        "转增后总股本": "779,102,886"
+      },
+      "derived": "前收33.55/(1+11.2220%)=30.1649→按分位30.16；10%跌停=27.14，与当日open=high=low=close=27.14一致",
+      "action": "prev_close改写为30.16，limit_basis=share_change_derived，can_sell=False；stock_dividend不补录（定向转增仅非控股股东受让，无每股统一送转口径，补录会改动复权因子链，另单处理）"
+    },
+    {
+      "ts_code": "000776.SZ",
+      "trade_date": "2010-05-07",
+      "item": "除息参考价（涨跌停复算）",
+      "source_title": "广发证券股份有限公司关于原广发证券2007年、2008年利润分配方案之剩余红利分派实施公告",
+      "source_id": "公告编号 2010-057",
+      "source_url": "http://static.cninfo.com.cn/finalpage/2010-04-28/57883916.PDF",
+      "raw_fields": {
+        "股权登记日": "2010-05-06",
+        "除息日": "2010-05-07",
+        "分派方案": "以总股本2,507,045,732股为基数，每10股派20.00元人民币现金（含税）",
+        "除息参考价公式": "除息参考价等于前收盘价减2元"
+      },
+      "derived": "前收43.58-2.00=41.58；10%跌停=37.42、涨停=45.74；当日open=40.08未触板",
+      "action": "prev_close改写为41.58，limit_basis=cash_div_ex_reference，can_buy=can_sell=True；stock_dividend缺该2.00元/股派息（影响复权因子，另单处理）"
+    }
+  ],
+  "st_closures": [
+    {
+      "ts_code": "000765.SZ",
+      "delist_date": "2005-07-04",
+      "raw_fields": {"决定文号": "深证上[2005]61号", "收到决定日": "2005-06-30", "终止上市起": "2005-07-04", "暂停上市起": "2004-03-22"},
+      "source_url": "https://pdf.dfcfw.com/pdf/H22_AN201202260003831809_1.pdf"
+    },
+    {
+      "ts_code": "900951.SH",
+      "delist_date": "2020-08-27",
+      "raw_fields": {"决定文号": "上证自律监管决定书[2020]176号", "终止上市决定日": "2020-07-02", "退市整理期起": "2020-07-10", "摘牌日": "2020-08-27"},
+      "source_url": "http://www.sse.com.cn/disclosure/listedinfo/announcement/c/2020-07-03/900951_20200703_2.pdf"
+    },
+    {
+      "ts_code": "900957.SH",
+      "delist_date": "2025-06-27",
+      "raw_fields": {"公告文号": "上证公告（公司股票摘牌）[2025]049号", "终止上市原因": "连续20个交易日每日收盘价低于1元", "终止上市起": "2025-06-27"},
+      "source_url": "https://www.sse.com.cn/disclosure/announcement/listing/stock/c/c_20250627_10783301.shtml"
+    },
+    {
+      "ts_code": "839680.BJ",
+      "delist_date": "2025-12-31",
+      "raw_fields": {"决定文号": "北证发[2025]67号", "终止上市决定日": "2025-11-12", "退市整理期末": "2025-12-31", "北交所公司代码页": "839680（对应证券代码920680 广道退）"},
+      "source_url": "http://dataclouds.cninfo.com.cn/sjother2/bse_onmarket/2025/20251231/13417d9ce62f11f0a9a1fa163ee65716.pdf"
+    }
+  ]
+}
