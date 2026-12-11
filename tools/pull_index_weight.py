@@ -39,8 +39,8 @@ TOKEN_FILE = ROOT / ".secrets" / "tushare_token.txt"
 SNAPSHOT_TASK = "index_membership_snapshots_20261112"
 
 sys.path.insert(0, str(ROOT))
-from src.data.staging import staging_dir_for_store  # noqa: E402
 from src.data.dataset_contracts import write_dataset_at
+from src.data.staging import staging_dir_for_store  # noqa: E402
 
 
 def snapshot_dir(store_root: Path | None = None) -> Path:
@@ -123,6 +123,27 @@ def fetch_one(pro, index_code: str, yyyymm: str) -> pd.DataFrame:
     raise RuntimeError(f"{index_code} {yyyymm} 连续失败: {last_err}")
 
 
+def _should_fetch(path: Path, ym: str, retry_months: set[str]) -> bool:
+    """判断某月分片是否需要重新请求。
+
+    - 分片不存在：请求。
+    - 分片存在且非空：复用。
+    - 分片存在但为空：仅当该月落在最近 ``retry_months`` 内才重取。
+      月末快照次月发布，旧月份的空分片视为「源端确无」，不再反复请求；
+      最近两个月内的空分片则每轮重取，避免「首次请求时未发布→空分片被永久
+      缓存→后续永远复用空表」把已发布数据挡在门外（G-165 的成因）。
+    """
+    if not path.exists():
+        return True
+    if ym not in retry_months:
+        return False
+    try:
+        df = pd.read_parquet(path)
+    except Exception:  # noqa: BLE001 - 分片损坏按需重取
+        return True
+    return df is None or df.empty
+
+
 def phase_fetch() -> None:
     pro = get_pro()
     total = 0
@@ -130,12 +151,13 @@ def phase_fetch() -> None:
     t0 = time.time()
     for code, cfg in INDICES.items():
         months = month_range(cfg["from"], END_MONTH)
+        retry_months = set(months[-2:])
         idir = RAW_DIR / code
         idir.mkdir(parents=True, exist_ok=True)
         done = empty = 0
         for i, ym in enumerate(months, 1):
             path = idir / f"{ym}.parquet"
-            if path.exists():
+            if not _should_fetch(path, ym, retry_months):
                 reuse += 1
                 df = pd.read_parquet(path)
             else:

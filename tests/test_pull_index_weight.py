@@ -119,3 +119,28 @@ def test_load_existing_manifest_refuses_corrupt(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(piw, "MANIFEST_PATH", path)
     with pytest.raises(RuntimeError):
         piw._load_existing_manifest()
+
+
+def test_should_fetch_retries_recent_empty_shard(tmp_path) -> None:
+    """G-165 成因回归：空分片落在最近两个月内必须重取，否则已发布数据永远取不到。"""
+    import pandas as pd
+
+    missing = tmp_path / "202611.parquet"
+    assert piw._should_fetch(missing, "202611", {"202610", "202611"}) is True
+
+    empty = tmp_path / "202611.parquet"
+    pd.DataFrame().to_parquet(empty, index=False)
+    assert piw._should_fetch(empty, "202611", {"202610", "202611"}) is True
+
+    filled = tmp_path / "202611.parquet"
+    pd.DataFrame({"index_code": ["000300.SH"]}).to_parquet(filled, index=False)
+    assert piw._should_fetch(filled, "202611", {"202610", "202611"}) is False
+
+
+def test_should_fetch_keeps_old_empty_shard_cached(tmp_path) -> None:
+    """超出重试窗口的空分片视为源端确无，不再每轮请求，避免无谓开销。"""
+    import pandas as pd
+
+    old = tmp_path / "201506.parquet"
+    pd.DataFrame().to_parquet(old, index=False)
+    assert piw._should_fetch(old, "201506", {"202610", "202611"}) is False

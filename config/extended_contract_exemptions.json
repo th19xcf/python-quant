@@ -10,15 +10,6 @@
       "evidence": "data/local_store/meta/industry_pit/industry_pit_sw_coverage.json#incomplete_reason；docs/数据缺口登记.md#G-164",
       "registered_at": "2026-12-10",
       "review_by": "2027-06-30"
-    },
-    {
-      "key": "index_membership",
-      "gap_id": "G-165",
-      "blockers": ["max_lag"],
-      "reason": "tushare index_weight 2026-11 六个指数月末快照全部返回空（原始分片 3,122B/个，phase fetch 2026-12-10 实测 0 新请求），源端尚未发布 2026-11 月末成分；已发布部分截至 2026-10-30，非本地漏采",
-      "evidence": "tmp/index_weight_raw/*/202611.parquet（6 个空分片）；docs/数据缺口登记.md#G-165",
-      "registered_at": "2026-12-10",
-      "review_by": "2027-01-10"
     }
   ]
 }
