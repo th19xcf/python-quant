@@ -208,8 +208,23 @@ def _ledger_phase(work: Path) -> tuple[int, dict[str, Any]]:
         return 0, {'skipped': True,
                    'reason': f'逐只取证未完成（{done}/{expected}），保留旧台账'}
     code = _run([sys.executable, _py('build_no_dividend_ledger.py'),
-                 '--evidence', str(progress), '--preserve-non-stock'])
-    return code, {'progress': str(progress), 'probed_codes': done}
+                 '--evidence', str(progress), '--preserve-non-stock',
+                 *_stock_evidence_args()])
+    return code, {'progress': str(progress), 'probed_codes': done,
+                  'stock_evidence': _stock_evidence_paths()}
+
+
+def _stock_evidence_paths() -> list[Path]:
+    """台账目录里的个股逐只取证 JSON（持久副本，月度重建直接复用）。"""
+    root = STORE / 'meta' / 'dividend_status'
+    return sorted(root.glob('probe_evidence_stock_*.json'))
+
+
+def _stock_evidence_args() -> list[str]:
+    args: list[str] = []
+    for path in _stock_evidence_paths():
+        args += ['--stock-evidence', str(path)]
+    return args
 
 
 def _stock_factor_phase(work: Path) -> tuple[int, dict[str, Any]]:

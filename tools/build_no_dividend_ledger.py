@@ -35,8 +35,12 @@ OUT_PATH = OUT_DIR / 'no_dividend_ledger.parquet'
 
 COLUMNS = ['ts_code', 'name', 'kind', 'status', 'judgement_basis',
            'evidence_source', 'evidence_date', 'decided_at',
-           'probe_attempts', 'probe_result_seq', 'rule_version']
+           'probe_attempts', 'probe_result_seq', 'rule_version', 'evidence_kind']
 RULE_VERSION = 'probe-2req-stable-v1'
+#: 台账持久取证仓：个股逐只取证 JSON 与 window_rejected 汇总都落在这里，
+#: 月度全量重建直接复用，不依赖 work/ 临时目录。
+STOCK_EVIDENCE_GLOB = 'probe_evidence_stock_*.json'
+WINDOW_REJECTED_PATH = OUT_DIR / 'window_rejected_stock.csv'
 FUND_PROBE_SOURCE = 'akshare:fund_open_fund_info_em(分红送配详情)'
 #: 个股两源：东财详情（akshare 同源，``result=None`` 空结果已修正）+ 巨潮历史分红
 STOCK_PROBE_SOURCE = ('em:RPT_SHAREBONUS_DET(akshare:stock_fhps_detail_em 同源，'
@@ -49,8 +53,53 @@ SPLIT_REASON_PATTERN = r'送股|转增'
 SHARES_SOURCE = 'meta/factors/stock_shares.parquet(change_reason 含送股/转增)'
 
 
+def _load_evidence_json(path: Path) -> dict[str, dict]:
+    """读持久个股取证 JSON（``probe_evidence_stock_*.json``）。
+
+    记录字段与 CSV 对齐；额外支持 ``basis``（逐字保留的判定依据）与
+    ``final_status``（该代码的最终状态），用于退市股等「证据在手但需原始件」
+    的标的，重建时按原文直出，不被通用文案覆盖。
+    """
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    out: dict[str, dict] = {}
+    for rec in doc.get('codes') or []:
+        code = rec.get('ts_code') or ''
+        if not code:
+            continue
+        em_seq = rec.get('em_seq')
+        cn_seq = rec.get('cninfo_seq')
+        if isinstance(em_seq, str):
+            em_seq = [s for s in em_seq.split('/') if s]
+        if isinstance(cn_seq, str):
+            cn_seq = [s for s in cn_seq.split('/') if s]
+        seq: list[str] = []
+        seq.extend(f'em:{s}' for s in (em_seq or []))
+        seq.extend(f'cninfo:{s}' for s in (cn_seq or []))
+        rows = rec.get('rows')
+        if rows is None:
+            rows = max(int(rec.get('rows_em') or 0), int(rec.get('rows_cninfo') or 0))
+        out[code] = {
+            'source': rec.get('source') or '',
+            'date': str(rec.get('evidence_date') or rec.get('probed_at') or '')[:10],
+            'attempts': int(rec.get('attempts') or len(seq)),
+            'seq': seq,
+            'verdict': rec.get('verdict') or '',
+            'error': rec.get('error') or '',
+            'rows': int(rows or 0),
+            'basis_override': rec.get('basis') or '',
+            'final_status': rec.get('final_status') or '',
+            'evidence_kind': rec.get('evidence_kind') or '',
+        }
+    return out
+
+
 def load_evidence(csv_path: str) -> dict[str, dict]:
-    """读全量取证明细（ts_code/尝试次数/各次结果/判定/错误信息/探测时刻）。"""
+    """读全量取证明细（ts_code/尝试次数/各次结果/判定/错误信息/探测时刻）。
+
+    支持 CSV（基金 ``progress.csv``、个股 ``progress.csv``）与持久 JSON。
+    """
+    if Path(csv_path).suffix.lower() == '.json':
+        return _load_evidence_json(Path(csv_path))
     frame = pl.read_csv(csv_path, infer_schema_length=0)
     out: dict[str, dict] = {}
     for rec in frame.to_dicts():
@@ -71,8 +120,34 @@ def load_evidence(csv_path: str) -> dict[str, dict]:
             'verdict': rec.get('判定') or rec.get('verdict') or '',
             'error': rec.get('错误信息') or rec.get('error') or '',
             'rows': int(rec.get('最大返回条数') or rec.get('max_rows') or 0),
+            'basis_override': '',
+            'final_status': '',
+            'evidence_kind': '',
         }
     return out
+
+
+def load_durable_stock_evidence(out_dir: Path | None = None) -> dict[str, dict]:
+    """合并 ``meta/dividend_status/probe_evidence_stock_*.json``（后者覆盖前者）。"""
+    root = out_dir or OUT_DIR
+    merged: dict[str, dict] = {}
+    if not root.is_dir():
+        return merged
+    for path in sorted(root.glob(STOCK_EVIDENCE_GLOB)):
+        try:
+            merged.update(_load_evidence_json(path))
+        except (OSError, ValueError, TypeError):
+            continue
+    return merged
+
+
+def load_window_rejected(path: Path | None = None) -> dict[str, dict]:
+    """读「事件早于本地行情起点」汇总；默认取台账目录持久副本。"""
+    path = path or WINDOW_REJECTED_PATH
+    if not path.is_file():
+        return {}
+    return {rec['ts_code']: rec
+            for rec in pl.read_csv(path, infer_schema_length=0).to_dicts()}
 
 
 def all_one_codes(path: Path, factor_col: str = 'qfq_factor') -> dict[str, int]:
@@ -185,7 +260,11 @@ def write_ledger_manifest() -> None:
                       'local_dividend_missing / unconfirmed_coverage。confirmed_no_dividend 只认'
                       '独立探针明确空返；local_dividend_missing 表示源端已有证据（分红记录或'
                       '股本表送转）而本地缺行、可补录；「因子全 1」或「年度分红表无该代码」都不构成'
-                      '确认无分红，不得据此改写 status。'),
+                      '确认无分红，不得据此改写 status。evidence_kind 区分证据来源：'
+                      'probe_stable_empty / source_records_out_of_window / shares_split_in_window / '
+                      'probe_rows_local_missing / probe_error / delisted_pending_original / '
+                      'probe_empty_unverifiable / no_evidence；只有 probe_* 与 out_of_window '
+                      '属已取证，no_evidence 表示未验证。'),
         'rows': facts['rows'],
         'bytes': facts['bytes'],
         'sha256': facts['sha256'],
@@ -203,6 +282,12 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
     fund_basic = pl.read_parquet(STORE / 'meta' / 'fund_basic.parquet',
                                  columns=['ts_code', 'name', 'fund_type'])
     window_rejected = window_rejected or {}
+    # 持久副本兜底：月度全量重建不带 --window-rejected 时也要复用 12-07 的
+    # 「事件早于本地行情起点」结论，不能退化成「有记录=本地缺行」。
+    durable_window = load_window_rejected()
+    if durable_window:
+        durable_window.update(window_rejected)
+        window_rejected = durable_window
     stock_basic = pl.read_parquet(STORE / 'meta' / 'stock_basic.parquet',
                                   columns=['ts_code', 'name'])
     fund_names = dict(zip(fund_basic['ts_code'].to_list(), fund_basic['name'].to_list(),
@@ -279,12 +364,14 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         result, probed_rows = _probe_status(ev) if ev else ('', None)
         if result == 'empty':
             status = 'confirmed_no_dividend'
+            kind = 'probe_stable_empty'
             basis = (f'{ev["source"]} 连续 {ev["attempts"]} 次正常返回 0 行'
                      f'（各次 {"→".join(ev["seq"])}，代码存在、无分红事件）；'
                      f'本地因子 {factor_rows} 行全 1.0')
             source, ev_date = ev['source'], ev['date']
         elif result == 'rows':
             status = 'local_dividend_missing'
+            kind = 'probe_rows_local_missing'
             stable = '' if ev.get('verdict') == 'rows' else '（一次有记录一次空，源端不稳定）'
             basis = (f'{ev["source"]} 对该代码返回 {probed_rows} 条分红记录{stable}'
                      f'（各次 {"→".join(ev["seq"])}），'
@@ -293,6 +380,7 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             source, ev_date = ev['source'], ev['date']
         else:  # 无取证或取证失败/不一致：一律未确认
             status = 'unconfirmed_coverage'
+            kind = 'probe_error' if ev else 'no_evidence'
             if ev:
                 basis = (f'{ev["source"]} 逐只取证 {ev["attempts"]} 次仍报错'
                          f'（{ev.get("error", "")[:120]}），'
@@ -311,6 +399,7 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             'probe_attempts': ev.get('attempts') if ev else None,
             'probe_result_seq': ('/'.join(ev.get('seq') or []) if ev else None),
             'rule_version': RULE_VERSION if ev else None,
+            'evidence_kind': kind,
         })
 
     for code, factor_rows in stock_one.items():
@@ -322,11 +411,19 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         list_status, delist_date = stock_status.get(code, ('', None))
         win = window_rejected.get(code)
         split_dates = split_codes.get(code)
-        if split_dates:
+        if ev and ev.get('basis_override'):
+            # 取证结论直出：逐字保留原证据文案（退市股等需原始件的标的），
+            # 重建时不再套用通用空白文案。
+            status = ev.get('final_status') or 'unconfirmed_coverage'
+            kind = ev.get('evidence_kind') or 'delisted_pending_original'
+            basis = ev['basis_override']
+            source, ev_date = src, ev.get('date')
+        elif split_dates:
             # 股本表已证区间内送转过：本地分红缺行，可补录，不能归「等外部」
             shown = '、'.join(split_dates[:5]) + (
                 ' 等' if len(split_dates) > 5 else '')
             status = 'local_dividend_missing'
+            kind = 'shares_split_in_window'
             basis = (f'股本变动表显示本代码在本地行情区间内有 {len(split_dates)} 次'
                      f'「送股/转增上市」生效（{shown}），但本地 stock_dividend 无记录；'
                      '属本地分红缺行，需按股本表补录送转并补采现金分红')
@@ -335,6 +432,7 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             # 源端记录全部早于本代码本地行情起点（上市前/前身代码，北交所代码换段）：
             # 本代码行情区间内无分红事件，因子全 1.0 正确；外部历史记录不写入本表
             status = 'confirmed_no_dividend'
+            kind = 'source_records_out_of_window'
             basis = (f'{src} 返回 {win["records"]} 条记录，但除息日 '
                      f'{win["first_ex_date"]}~{win["last_ex_date"]} 全部早于本代码'
                      f'本地行情起点（{win["reason"].split("起点")[-1].strip()}），'
@@ -344,12 +442,14 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         elif win is not None:
             # 退市股不适用销标记：即使源端记录都早于行情起点，也需原始件
             status = 'unconfirmed_coverage'
+            kind = 'delisted_pending_original'
             basis = (f'{src} 返回 {win["records"]} 条记录但均在行情区间之前，'
                      f'该代码已于 {delist_date} 退市；按退市股规则保留待原始件')
             source, ev_date = src, (ev['date'] if ev else None)
         elif result == 'empty' and (not list_status or list_status != 'L'):
             # 退市股/名录未收录：两源空返不能区分「无分红」与「源端未覆盖」
             status = 'unconfirmed_coverage'
+            kind = 'delisted_pending_original' if list_status else 'probe_empty_unverifiable'
             guard = (f'该代码已于 {delist_date} 退市，源端对退市标的不覆盖'
                      if list_status else '本地 stock_basic 未收录该代码，无法核验在市状态')
             basis = (f'{src} 逐只各 2 次均正常空返（{"→".join(ev["seq"])}），'
@@ -357,12 +457,14 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             source, ev_date = src, ev['date']
         elif result == 'empty':
             status = 'confirmed_no_dividend'
+            kind = 'probe_stable_empty'
             basis = (f'{src} 两源各连续 2 次正常返回 0 行'
                      f'（{"→".join(ev["seq"])}，代码在市、无分红事件）；'
                      f'本地因子 {factor_rows} 行全 1.0')
             source, ev_date = src, ev['date']
         elif result == 'rows':
             status = 'local_dividend_missing'
+            kind = 'probe_rows_local_missing'
             stable = '' if ev.get('verdict') == 'rows' else '（一次有记录一次空，源端不稳定）'
             basis = (f'{src} 对该代码返回 {probed_rows} 条分红记录{stable}'
                      f'（{"→".join(ev["seq"])}），'
@@ -372,13 +474,15 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         else:
             status = 'unconfirmed_coverage'
             if ev:
+                kind = 'probe_error'
                 basis = (f'{src} 逐只取证 {ev["attempts"]} 次未取得稳定结果'
                          f'（{"→".join(ev["seq"])}；{ev.get("error", "")[:120]}），'
                          '不能确认无分红')
                 source, ev_date = src, ev['date']
             else:
-                status = 'unconfirmed_coverage'
-                basis = '本地分红表无记录；未取得逐只证据，不能确认无分红'
+                kind = 'no_evidence'
+                basis = ('本地分红表无记录；未取得逐只证据（未验证，'
+                         '不得视为「已确认无分红」）')
                 source, ev_date = 'factors/stock_dividend.parquet', None
         rows.append({
             'ts_code': code, 'name': stock_names.get(code) or '未知', 'kind': '个股',
@@ -387,6 +491,7 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             'probe_attempts': ev.get('attempts') if ev else None,
             'probe_result_seq': ('/'.join(ev.get('seq') or []) if ev else None),
             'rule_version': RULE_VERSION if ev else None,
+            'evidence_kind': kind,
         })
 
     frame = pl.DataFrame(rows, schema={
@@ -394,11 +499,18 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
         'judgement_basis': pl.Utf8, 'evidence_source': pl.Utf8,
         'evidence_date': pl.Utf8, 'decided_at': pl.Utf8,
         'probe_attempts': pl.Int64, 'probe_result_seq': pl.Utf8,
-        'rule_version': pl.Utf8,
+        'rule_version': pl.Utf8, 'evidence_kind': pl.Utf8,
     }).sort(['status', 'kind', 'ts_code'])
     if preserve_non_stock and OUT_PATH.exists():
         # 只重建个股部分：基金侧（ETF/LOF/分级/未知）记录原样保留，不重写
         old = pl.read_parquet(OUT_PATH)
+        if 'evidence_kind' not in old.columns:
+            old = old.with_columns(
+                pl.when(pl.col('status') == 'confirmed_no_dividend')
+                .then(pl.lit('probe_stable_empty'))
+                .when(pl.col('status') == 'local_dividend_missing')
+                .then(pl.lit('probe_rows_local_missing'))
+                .otherwise(pl.lit('no_evidence')).alias('evidence_kind'))
         frame = pl.concat([old.filter(pl.col('kind') != '个股'),
                            frame.filter(pl.col('kind') == '个股')],
                           how='vertical_relaxed').sort(['status', 'kind', 'ts_code'])
@@ -424,20 +536,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='构建无分红判定清单')
     parser.add_argument('--probe', default='', help='逐只取证的代码，逗号分隔')
     parser.add_argument('--delay', type=float, default=0.6, help='逐只取证间隔秒数')
-    parser.add_argument('--evidence', default='',
-                        help='全量取证明细 CSV（outputs/基金分红全量取证_*.csv）')
+    parser.add_argument('--evidence', action='append', default=[],
+                        help='全量取证明细 CSV/JSON，可重复（基金 progress.csv 等）')
+    parser.add_argument('--stock-evidence', action='append', default=[],
+                        help='个股逐只取证 CSV/JSON，可重复；与 --evidence 同等对待')
     parser.add_argument('--preserve-non-stock', action='store_true',
                         help='只重建个股部分，基金侧记录原样保留')
     parser.add_argument('--window-rejected', default='',
                         help='补数时被判为「事件早于本地行情起点」的汇总 CSV（ts_code/records/...）')
     args = parser.parse_args()
     codes = [c.strip() for c in args.probe.split(',') if c.strip()]
-    evidence = load_evidence(args.evidence) if args.evidence else None
+    if codes:
+        # 逐只现探：与既有行为一致，取证结果覆盖持久证据
+        evidence = None
+    else:
+        # 先取台账目录持久个股取证，再由显式传入的 CSV/JSON 覆盖
+        evidence = load_durable_stock_evidence()
+        for path in [*args.evidence, *args.stock_evidence]:
+            evidence.update(load_evidence(path))
+        evidence = evidence or None
     window_rejected = {}
     if args.window_rejected:
-        window_rejected = {
-            rec['ts_code']: rec
-            for rec in pl.read_csv(args.window_rejected, infer_schema_length=0).to_dicts()}
+        window_rejected = load_window_rejected(Path(args.window_rejected))
     frame = build(codes, args.delay, evidence=evidence,
                   preserve_non_stock=args.preserve_non_stock,
                   window_rejected=window_rejected)
