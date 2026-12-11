@@ -14,12 +14,32 @@
 ``cash_div_fix``             人工修正的每股派现，非空时覆盖 ``cash_div``
 ``share_div_fix``            人工修正的每股送转，非空时覆盖 ``share_div``
 ``no_ex_rights``             该事件不向原股东分配、原始价不除权（重整转增抵债等）
+``share_div_scope``          送转受让范围（all_holders / partial_holders / none）
+``share_div_basis``          名义送转比例的股本基准（total_shares / holder_holdings）
+``share_div_effective``      总股本口径有效每股送转，派生因子/权益记账/股本推算唯一输入
 ===========================  ====================================================
 
 唯一口径::
 
-    有效值 = {base}_fix.fill_null(原始列)
+    有效值 = share_div_effective.fill_null(share_div_fix).fill_null(原始列)
     no_ex_rights=True 的事件对「权益记账」与「复权因子」都必须剔除
+
+结构化送转口径（2026-12-11 起，TD-B-23）
+-----------------------------------------
+裸 ``share_div`` 只是**名义**比例，它回答不了两件事：这个比例按谁的股本算、
+谁真正拿到了送转股。定向转增（000536.SZ 2014-09-25「除控股股东外每 10 股转
+4.5 股」）与重整转增（000972.SZ 2026-12-14 全部用于抵债）在原始层都表现为
+一个普通比例，直接乘上去会把复权与股本推算放大数倍。
+
+- ``share_div_scope``：``all_holders``（全体股东按持股受让，默认）/
+  ``partial_holders``（仅部分股东或部分送转股份归原股东）/``none``（原股东
+  不获任何送转股份）。
+- ``share_div_basis``：``total_shares``（名义比例按总股本「每 10 股 X 股」，
+  默认）/``holder_holdings``（名义比例只按特定股东自身持股计算）。
+- ``share_div_effective``：把名义比例折算到**总股本口径**后的有效比例，
+  恒非空；``share_div_fix`` 非空时等于它，否则等于原始 ``share_div``，
+  ``no_ex_rights=True`` 的事件为 0。派生因子只准读这一列（或走
+  :func:`apply_effective_columns`），不得再直接消费裸 ``share_div``。
 
 任何消费者都必须走本模块，不得各自写一遍 ``fill_null``。
 
@@ -57,6 +77,26 @@ BASE_COLUMNS: tuple[str, ...] = ('cash_div', 'share_div')
 FIX_COLUMNS: tuple[str, ...] = tuple(f'{col}_fix' for col in BASE_COLUMNS)
 #: 完整契约：两组修正列 + 不除权标记
 CONTRACT_COLUMNS: tuple[str, ...] = (*FIX_COLUMNS, 'no_ex_rights')
+
+#: 结构化送转口径的列（新增，不并入 CONTRACT_COLUMNS，避免打穿历史调用方）
+SCOPE_COLUMN: str = 'share_div_scope'
+BASIS_COLUMN: str = 'share_div_basis'
+EFFECTIVE_SHARE_COLUMN: str = 'share_div_effective'
+STRUCTURED_COLUMNS: tuple[str, ...] = (SCOPE_COLUMN, BASIS_COLUMN, EFFECTIVE_SHARE_COLUMN)
+
+#: 受让范围取值（封闭枚举，不新造近义词）
+SCOPE_ALL: str = 'all_holders'
+SCOPE_PARTIAL: str = 'partial_holders'
+SCOPE_NONE: str = 'none'
+SCOPE_VALUES: tuple[str, ...] = (SCOPE_ALL, SCOPE_PARTIAL, SCOPE_NONE)
+
+#: 名义比例的股本基准取值
+BASIS_TOTAL: str = 'total_shares'
+BASIS_HOLDERS: str = 'holder_holdings'
+BASIS_VALUES: tuple[str, ...] = (BASIS_TOTAL, BASIS_HOLDERS)
+
+#: 比例比较容差（与自洽检查 RATIO_TOLERANCE 同量级）
+RATIO_TOLERANCE: float = 1e-6
 
 
 class DividendSchemaError(ValueError):
@@ -99,12 +139,115 @@ def apply_effective_columns(frame: pl.DataFrame, *,
     out = frame
     for base in BASE_COLUMNS:
         fix = f'{base}_fix'
-        if base in out.columns and fix in out.columns:
+        if base == 'share_div' and EFFECTIVE_SHARE_COLUMN in out.columns:
+            # 结构化口径优先：effective（总股本口径）> fix（人工修正）> 原始列
+            parts = [pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False)]
+            if fix in out.columns:
+                parts.append(pl.col(fix).cast(pl.Float64, strict=False))
+            if base in out.columns:
+                parts.append(pl.col(base).cast(pl.Float64, strict=False))
+            out = out.with_columns(pl.coalesce(parts).alias(base))
+        elif base in out.columns and fix in out.columns:
             out = out.with_columns(
                 pl.col(fix).cast(pl.Float64, strict=False)
                 .fill_null(pl.col(base).cast(pl.Float64, strict=False))
                 .alias(base))
     return out
+
+
+def ensure_effective_columns(frame: pl.DataFrame) -> pl.DataFrame:
+    """只读消费补列：缺 ``share_div_effective`` 时按 fix/raw 现算（不写盘）。
+
+    历史帧、单测自建帧、基金分红帧都可能没有新列；补列后所有消费方统一读
+    ``share_div_effective``，避免各自再写一遍 ``coalesce``。
+    """
+    if EFFECTIVE_SHARE_COLUMN in frame.columns:
+        return frame
+    return normalize_share_div_fields(frame)
+
+
+def normalize_share_div_fields(frame: pl.DataFrame) -> pl.DataFrame:
+    """补齐结构化送转字段并回算有效比例（幂等，供采集合并与写盘前统一调用）。
+
+    - ``share_div_scope`` 空 → ``all_holders``；``share_div_basis`` 空 → ``total_shares``
+    - ``share_div_effective`` = ``no_ex_rights`` ? 0 : coalesce(fix, 原始 share_div, 0)
+    """
+    out = frame
+    scope = (pl.col(SCOPE_COLUMN).cast(pl.String)
+             if SCOPE_COLUMN in out.columns else pl.lit(None, dtype=pl.String))
+    basis = (pl.col(BASIS_COLUMN).cast(pl.String)
+             if BASIS_COLUMN in out.columns else pl.lit(None, dtype=pl.String))
+    effective = (pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False)
+                 if EFFECTIVE_SHARE_COLUMN in out.columns
+                 else pl.lit(None, dtype=pl.Float64))
+    parts = [effective]
+    for col in ('share_div_fix', 'share_div'):
+        if col in out.columns:
+            parts.append(pl.col(col).cast(pl.Float64, strict=False))
+    parts.append(pl.lit(0.0, dtype=pl.Float64))
+    fallback = pl.coalesce(parts)
+    no_ex = (pl.col('no_ex_rights').fill_null(False)
+             if 'no_ex_rights' in out.columns else pl.lit(False))
+    return out.with_columns([
+        # 原股东不获任何送转股份的事件统一标 none（重整转增抵债等）
+        pl.when(no_ex).then(pl.lit(SCOPE_NONE))
+        .otherwise(pl.when(scope.is_null() | (scope == '')).then(pl.lit(SCOPE_ALL))
+                   .otherwise(scope)).alias(SCOPE_COLUMN),
+        pl.when(basis.is_null() | (basis == '')).then(pl.lit(BASIS_TOTAL))
+        .otherwise(basis).alias(BASIS_COLUMN),
+        pl.when(no_ex).then(pl.lit(0.0)).otherwise(fallback)
+        .alias(EFFECTIVE_SHARE_COLUMN),
+    ])
+
+
+def validate_share_div_fields(frame: pl.DataFrame) -> list[dict[str, Any]]:
+    """结构化送转口径自洽检查；返回违规行（含 ``_rule`` 与关键列）。
+
+    判据（TD-B-23）：
+    - ``scope`` / ``basis`` 必须在封闭枚举内，``share_div_effective`` 必须非空；
+    - ``scope='none'`` 或 ``no_ex_rights=True`` → 有效比例必须为 0；
+    - ``basis='holder_holdings'`` → 有效比例不得大于名义比例；
+    - ``scope='partial_holders'`` 且 ``basis='total_shares'`` 时必须有
+      ``share_div_fix``（否则总股本口径从未折算，裸比例会放大复权）；
+    - ``basis='total_shares'`` 且无 ``share_div_fix`` → 有效比例必须等于名义比例。
+    """
+    frame = normalize_share_div_fields(frame)
+    issues: list[dict[str, Any]] = []
+
+    def _collect(mask: pl.Expr, rule: str) -> None:
+        hit = frame.filter(mask)
+        if hit.height == 0:
+            return
+        keep = [c for c in ('ts_code', 'ex_date', 'cash_div', 'share_div',
+                            'share_div_fix', 'share_div_scope', 'share_div_basis',
+                            'share_div_effective', 'no_ex_rights', 'progress',
+                            'source') if c in hit.columns]
+        for row in hit.select(keep).to_dicts():
+            issues.append({'_rule': rule, **row})
+
+    share = pl.col('share_div').cast(pl.Float64, strict=False).fill_null(0.0)
+    eff = pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False)
+    fix = (pl.col('share_div_fix').cast(pl.Float64, strict=False)
+           if 'share_div_fix' in frame.columns else pl.lit(None, dtype=pl.Float64))
+    scope = pl.col(SCOPE_COLUMN).cast(pl.String)
+    basis = pl.col(BASIS_COLUMN).cast(pl.String)
+    no_ex = (pl.col('no_ex_rights').fill_null(False)
+             if 'no_ex_rights' in frame.columns else pl.lit(False))
+
+    _collect(~scope.is_in(list(SCOPE_VALUES)), 'scope_unknown')
+    _collect(~basis.is_in(list(BASIS_VALUES)), 'basis_unknown')
+    _collect(eff.is_null(), 'effective_missing')
+    _collect((scope == SCOPE_NONE) & (eff.fill_null(0.0) > RATIO_TOLERANCE),
+             'none_scope_nonzero')
+    _collect(no_ex & (eff.fill_null(0.0) > RATIO_TOLERANCE), 'no_ex_rights_nonzero')
+    _collect((basis == BASIS_HOLDERS) & (eff.fill_null(0.0) > share + RATIO_TOLERANCE),
+             'effective_gt_nominal')
+    _collect((scope == SCOPE_PARTIAL) & (basis == BASIS_TOTAL) & fix.is_null(),
+             'partial_total_basis_without_fix')
+    _collect((basis == BASIS_TOTAL) & fix.is_null()
+             & (eff.fill_null(0.0) - share).abs().gt(RATIO_TOLERANCE),
+             'effective_nominal_mismatch')
+    return issues
 
 
 def drop_non_ex_rights(frame: pl.DataFrame, *,

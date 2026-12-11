@@ -97,6 +97,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.dividend_effective import normalize_share_div_fields
 from src.data.local_store.paths import default_store_root, project_root
 from src.data.manifest_refresh import refresh_manifest_files
 from src.utils.code_converter import to_symbol, to_ts_code
@@ -750,18 +751,26 @@ def collect_one(ts_code: str, *, fetched_at: datetime, today: date,
 # ----------------------------------------------------------------------
 def load_dividend_events(root: Path | str | None = None,
                          ) -> dict[str, list[tuple[date, float]]]:
-    """读 ``factors/stock_dividend.parquet`` 的送转比例（只读，不改该表）。"""
+    """读 ``factors/stock_dividend.parquet`` 的送转比例（只读，不改该表）。
+
+    取**总股本口径有效比例** ``share_div_effective``（定向转增/重整转增只有
+    它能直接乘到总股本上）；缺列时退回 ``fix > 原始`` 的有效层，绝不用裸
+    ``share_div`` 名义值推算股本。
+    """
     path = _root(root) / 'factors' / 'stock_dividend.parquet'
     if not path.exists():
         return {}
-    frame = pl.read_parquet(path, columns=['ts_code', 'ex_date', 'share_div'])
-    frame = frame.filter(pl.col('share_div').is_not_null() & (pl.col('share_div') > 0))
+    frame = pl.read_parquet(path)
+    frame = normalize_share_div_fields(frame)
+    frame = frame.filter(pl.col('share_div_effective').is_not_null()
+                         & (pl.col('share_div_effective') > 0))
     events: dict[str, list[tuple[date, float]]] = {}
     for row in frame.to_dicts():
         day = _as_date(row['ex_date'])
         if day is None:
             continue
-        events.setdefault(row['ts_code'], []).append((day, float(row['share_div'])))
+        events.setdefault(row['ts_code'], []).append(
+            (day, float(row['share_div_effective'])))
     for items in events.values():
         items.sort()
     return events

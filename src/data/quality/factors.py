@@ -31,6 +31,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.adj_factor_calculator import AdjFactorCalculator
+from src.data.dividend_effective import ensure_effective_columns
 from src.utils.code_converter import is_fund_code, is_index_code
 
 #: 判定「逐行一致」的容差：重算走同一实现，Float32 化后允许 1e-6 相对误差
@@ -684,6 +685,13 @@ def audit_factors(store: Any, factor_store: Any, output_dir: Path | str = 'logs'
         if dividend_path.exists()
         else pl.DataFrame({'ts_code': [], 'ex_date': []})
     )
+    # 复权/完整性与生产同口径：一律读总股本口径的有效送转比例，不用裸 share_div
+    dividends = ensure_effective_columns(dividends)
+    if 'share_div_effective' in dividends.columns:
+        dividends = dividends.with_columns(
+            pl.col('share_div_effective').cast(pl.Float64)
+            .fill_null(pl.col('share_div').cast(pl.Float64))
+            .alias('share_div'))
     div_by_code = _split_dividends(dividends)
 
     coverage, factor_codes = _coverage_section(

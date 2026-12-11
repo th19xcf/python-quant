@@ -1168,12 +1168,24 @@ class EligibilityEngine(EligibilitySummaryMixin):
         div = pl.read_parquet(path).filter(pl.col('ex_date').is_not_null())
         keep = [
             c for c in (
-                'ex_date', 'cash_div', 'share_div', 'rights_issue_ratio',
+                'ex_date', 'cash_div', 'share_div', 'share_div_fix',
+                'share_div_effective', 'rights_issue_ratio',
                 'rights_issue_price', 'no_ex_rights')
             if c in div.columns
         ]
+        div = div.select(keep)
+        # 与复权计算同口径：送转取总股本口径有效比例，不用裸名义值
+        if 'share_div_effective' in div.columns:
+            parts = [pl.col('share_div_effective')]
+            if 'share_div_fix' in div.columns:
+                parts.append(pl.col('share_div_fix'))
+            parts.append(pl.col('share_div'))
+            div = div.with_columns(
+                pl.coalesce(parts).cast(pl.Float64).alias('share_div'))
+            div = div.drop([c for c in ('share_div_fix', 'share_div_effective')
+                            if c in div.columns])
         return {
-            str(g['ts_code'][0]): g.select(keep)
+            str(g['ts_code'][0]): g
             for g in div.partition_by('ts_code', maintain_order=True)
         }
 

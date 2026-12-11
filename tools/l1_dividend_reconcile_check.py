@@ -95,7 +95,9 @@ def load_manual_events(codes, path: Path):
     frame = frame.with_columns([
         pl.when(pl.col('no_ex_rights').fill_null(False)).then(1).otherwise(0).alias('_no'),
         pl.coalesce([pl.col('cash_div_fix'), pl.col('cash_div')]).alias('_cash'),
-        pl.coalesce([pl.col('share_div_fix'), pl.col('share_div')]).alias('_share'),
+        pl.coalesce([pl.col(c) for c in (
+            'share_div_effective', 'share_div_fix', 'share_div')
+            if c in frame.columns]).alias('_share'),
         pl.col('rights_issue_ratio').cast(pl.Float64).alias('_rights_ratio'),
         pl.col('rights_issue_price').cast(pl.Float64).alias('_rights_price'),
     ])

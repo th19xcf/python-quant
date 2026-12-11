@@ -688,10 +688,17 @@ def _a11_action_sets(root: Path) -> tuple[
         if {'ts_code', 'ex_date'} <= set(cols):
             if {'cash_div', 'share_div'} <= set(cols):
                 fields = ['cash_div', 'share_div'] + [
-                    c for c in ('rights_issue_price', 'rights_issue_ratio')
+                    c for c in ('share_div_fix', 'share_div_effective',
+                                'rights_issue_price', 'rights_issue_ratio')
                     if c in cols]
                 d = (pl.read_parquet(div, columns=['ts_code', 'ex_date', *fields])
                      .filter(pl.col('ex_date').is_not_null()))
+                effective = pl.coalesce([c for c in (
+                    pl.col('share_div_effective') if 'share_div_effective' in d.columns
+                    else None,
+                    pl.col('share_div_fix') if 'share_div_fix' in d.columns else None,
+                    pl.col('share_div')) if c is not None]).alias('share_div')
+                d = d.with_columns(effective)
                 allowed |= set(d.select('ts_code', 'ex_date').iter_rows())
                 for row in d.iter_rows(named=True):
                     div_events.setdefault(row['ts_code'], []).append({

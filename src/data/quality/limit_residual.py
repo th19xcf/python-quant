@@ -267,11 +267,14 @@ def scan_corporate_action_trace(
     if missing:
         raise ValueError(f'公司行为可追溯性检查缺少列: {missing}')
 
+    share_expr = (pl.col('share_div_effective').fill_null(pl.col('share_div'))
+                  if 'share_div_effective' in dividend.columns
+                  else pl.col('share_div'))
     work = dividend.select([
         pl.col('ts_code').cast(pl.Utf8),
         pl.col('ex_date').cast(pl.Utf8).str.slice(0, 10).alias('_ex'),
         pl.col('cash_div').cast(pl.Float64).fill_null(0.0).alias('_cash'),
-        pl.col('share_div').cast(pl.Float64).fill_null(0.0).alias('_share'),
+        share_expr.cast(pl.Float64).fill_null(0.0).alias('_share'),
         pl.col('source').cast(pl.Utf8).fill_null('').alias('_src'),
     ])
     rows: list[dict] = []

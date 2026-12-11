@@ -45,6 +45,7 @@ from src.data.atomic_write import (  # noqa: E402
     write_text_atomic,
 )
 from src.data.dataset_contracts import write_dataset
+from src.data.dividend_effective import normalize_share_div_fields  # noqa: E402
 from src.data.quality.dividend_superseded import (  # noqa: E402
     MARKER,
     SUPERSEDED,
@@ -81,8 +82,12 @@ FINAL_SCHEMA: dict[str, Any] = {
     'notice_date': pl.Date,
     'progress': pl.Utf8,
     'total_shares': pl.Float64,
+    'share_div_scope': pl.Utf8,
+    'share_div_basis': pl.Utf8,
+    'share_div_effective': pl.Float64,
 }
-NEW_COLUMNS = ('report_period', 'plan_notice_date', 'notice_date', 'progress', 'total_shares')
+NEW_COLUMNS = ('report_period', 'plan_notice_date', 'notice_date', 'progress', 'total_shares',
+               'share_div_scope', 'share_div_basis', 'share_div_effective')
 
 
 # ----------------------------------------------------------------------
@@ -446,6 +451,9 @@ class _Merger:
         final = pl.DataFrame([*self.rows, *self.appends],
                              schema={**FINAL_SCHEMA, **self.extra_schema}, strict=False)
         final = final.sort(['ts_code', 'ex_date', 'report_period'], nulls_last=True)
+        # 新增/回填行补结构化送转口径默认值（全体股东、总股本口径），
+        # 有效比例按 no_ex_rights > fix > 原始 share_div 回算，保证不留空
+        final = normalize_share_div_fields(final)
         # 每次合并（日更增量 / 月度全量）后自动重标「已被替代」：先按 source 里的
         # superseded_by 凭据补回被源端回填冲掉的标注，再按 R3 判据识别新取消行
         final, superseded = apply_superseded(final)

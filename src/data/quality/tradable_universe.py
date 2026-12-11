@@ -50,6 +50,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.dividend_effective import ensure_effective_columns
 from src.utils.code_converter import to_ts_code
 from src.utils.dates import as_date
 
@@ -515,8 +516,9 @@ def _load_dividend_events(
     path = store_root / 'factors' / 'stock_dividend.parquet'
     if not path.is_file():
         return set(), {}
-    frame = pl.read_parquet(
-        path, columns=['ts_code', 'ex_date', 'report_date', 'share_div'])
+    frame = pl.read_parquet(path)
+    frame = ensure_effective_columns(frame)
+    frame = frame.select(['ts_code', 'ex_date', 'report_date', 'share_div_effective'])
     exact: set[tuple[str, date]] = set()
     missing: dict[str, list[date]] = {}
     for item in frame.iter_rows(named=True):
@@ -525,8 +527,8 @@ def _load_dividend_events(
             exact.add((item['ts_code'], ex_date))
             continue
         report_date = _as_date(item['report_date'])
-        if (report_date is not None and item['share_div']
-                and float(item['share_div']) > 0):
+        share = item['share_div_effective']
+        if report_date is not None and share and float(share) > 0:
             missing.setdefault(item['ts_code'], []).append(report_date)
     return exact, missing
 

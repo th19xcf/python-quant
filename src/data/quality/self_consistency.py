@@ -9,6 +9,7 @@ R4 ``a11_pending_backfillable``   A11 残留登记表中按事件复算已能对
 R5 ``code_suffix_consistency``    号段-后缀一致性（已由 dataset_health 的 code_suffix 覆盖）
 R6 ``ledger_status_stale``        待办台账标「在跑」但无 owner 或长期无动作
 R7 ``dividend_duplicate_effective`` 同标的同除权日同比例的有效分红记录重复
+R8 ``share_div_scope_conflict``   送转结构化口径（scope/basis/effective）不自洽
 
 约定：
 - 全部只读，不改 ``data/**``；结果由 ``tools/dataset_health_check.py`` 并入每日体检摘要，
@@ -30,6 +31,7 @@ from typing import Any
 
 import polars as pl
 
+from src.data.dividend_effective import validate_share_div_fields
 from src.data.quality.dividend_superseded import (
     CANCEL_KEYWORDS,
     IMPLEMENTED_PROGRESS,
@@ -66,6 +68,7 @@ RULE_TITLES = {
     'code_suffix_consistency': '号段-后缀一致性（接入确认）',
     'ledger_status_stale': '台账「在跑」无负责人/无近期动作',
     'dividend_duplicate_effective': '同除权日同比例重复计入',
+    'share_div_scope_conflict': '送转结构化口径不自洽',
 }
 
 RULE_CRITERIA = {
@@ -96,6 +99,12 @@ RULE_CRITERIA = {
         '同一 ts_code 的同一 ex_date 下，ex_date 非空且 progress 非「已被替代」的记录中，'
         f'若至少两条的 cash_div 与 share_div 完全相同（容差 {RATIO_TOLERANCE:g}），'
         '判为同事件重复计入（复权按 ex_date 求和会双计）；同除权日不同比例视为独立事件，不命中'),
+    'share_div_scope_conflict': (
+        'stock_dividend 的 share_div_scope / share_div_basis 必须在封闭枚举内且 '
+        'share_div_effective 非空；scope=none 或 no_ex_rights 时有效比例必须为 0；'
+        'basis=holder_holdings 时有效比例不得大于名义比例；scope=partial_holders 且 '
+        'basis=total_shares 时必须有 share_div_fix（否则总股本口径从未折算）；'
+        'basis=total_shares 且无 share_div_fix 时有效比例必须等于名义比例'),
 }
 
 RULE_ACTIONS = {
@@ -110,6 +119,9 @@ RULE_ACTIONS = {
     'dividend_duplicate_effective': (
         '人工确认后保留实施行，把旧占位行 progress 标「已被替代」、清空 ex_date 并在 '
         'source 追加 superseded_by，再重建该标的复权因子与行情前收'),
+    'share_div_scope_conflict': (
+        '按公告核对 share_div_scope / share_div_basis 标注，并把总股本口径折算值写入 '
+        'share_div_fix（或修正 share_div_effective），再重建受影响标的复权因子'),
 }
 
 
@@ -258,13 +270,12 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
                    pl.len().alias('factor_rows'))
               .collect())
 
-    div = pl.read_parquet(
-        div_path, columns=['ts_code', 'ex_date', 'share_div', 'share_div_fix',
-                           'no_ex_rights', 'rights_issue_ratio', 'cash_div'])
-    # 复权计算以 share_div_fix 覆盖原始 share_div；no_ex_rights 表示该事件不影响
-    # 除权价，按 0 处理；原始比例为空的占位行同样跳过。
-    effective_share = pl.coalesce(
-        [pl.col('share_div_fix'), pl.col('share_div')]).fill_null(0.0)
+    div = pl.read_parquet(div_path)
+    # 复权计算读有效层：share_div_effective（总股本口径）> share_div_fix >
+    # 原始 share_div；no_ex_rights 表示该事件不影响除权价，按 0 处理
+    eff_parts = [pl.col(c) for c in (
+        'share_div_effective', 'share_div_fix', 'share_div') if c in div.columns]
+    effective_share = pl.coalesce(eff_parts).fill_null(0.0)
     div = div.with_columns(effective_share.alias('eff_share'))
     div = div.filter(
         pl.col('ex_date').is_not_null()
@@ -540,16 +551,20 @@ def _r7_dividend_duplicate(root: Path, options: dict[str, Any]) -> RuleResult:
         return _missing(key, 'factors/stock_dividend.parquet 缺失')
     tol = float(options.get('ratio_tolerance', RATIO_TOLERANCE))
     decimals = max(0, min(9, int(round(-math.log10(tol))))) if tol > 0 else 6
-    frame = pl.read_parquet(
-        path, columns=['ts_code', 'ex_date', 'cash_div', 'share_div', 'progress'])
+    frame = pl.read_parquet(path)
+    eff_parts = [pl.col(c) for c in (
+        'share_div_effective', 'share_div_fix', 'share_div') if c in frame.columns]
+    frame = frame.with_columns(pl.coalesce(eff_parts).alias('_eff_share'))
     effective = frame.filter(
         pl.col('ex_date').is_not_null()
         & (pl.col('progress').fill_null('') != SUPERSEDED))
-    # 同除权日同比例：复权按 (ts_code, ex_date) 求和时会双计；不同比例视为独立事件
+    # 同除权日同比例：复权按 (ts_code, ex_date) 求和时会双计；不同比例视为独立事件。
+    # 比例取有效层（总股本口径），名义比例相同但折算后不同的两行不算重复。
     keys = ['ts_code', 'ex_date']
     grouped = (effective.with_columns([
         pl.col('cash_div').fill_null(0.0).round(decimals).alias('_cash'),
-        pl.col('share_div').fill_null(0.0).round(decimals).alias('_share'),
+        pl.col('_eff_share').fill_null(
+            pl.col('share_div')).fill_null(0.0).round(decimals).alias('_share'),
     ])
         .group_by([*keys, '_cash', '_share']).len()
         .filter(pl.col('len') > 1))
@@ -576,6 +591,27 @@ def _r7_dividend_duplicate(root: Path, options: dict[str, Any]) -> RuleResult:
         rows=int(hits_frame['rows'].sum()) if hits_frame.height else 0,
         detail=detail, criteria=RULE_CRITERIA[key], action=RULE_ACTIONS[key],
         samples=samples)
+
+
+def _r8_share_scope(root: Path, options: dict[str, Any]) -> RuleResult:
+    key = 'share_div_scope_conflict'
+    path = root / 'factors' / 'stock_dividend.parquet'
+    if not path.is_file():
+        return _missing(key, 'factors/stock_dividend.parquet 缺失')
+    frame = pl.read_parquet(path)
+    issues = validate_share_div_fields(frame)
+    kinds = sorted({str(item['_rule']) for item in issues})
+    samples = []
+    for item in issues[:8]:
+        samples.append({k: (str(v) if isinstance(v, date) else v)
+                        for k, v in item.items()})
+    detail = (f'{frame.height:,} 行送转事件；结构化口径违规 {len(issues)} 行'
+              + (f'（{"、".join(kinds)}）' if kinds else ''))
+    return RuleResult(
+        key=key, title=RULE_TITLES[key], status='hit' if issues else 'ok',
+        hits=len(issues), codes=len({item['ts_code'] for item in issues}),
+        rows=len(issues), detail=detail, criteria=RULE_CRITERIA[key],
+        action=RULE_ACTIONS[key], samples=samples)
 
 
 def _guarded(result_factory, key: str) -> RuleResult:
@@ -619,6 +655,8 @@ def run_rules(root: Path | str, as_of: date | None = None,
         ('dividend_duplicate_effective',
          lambda: _r7_dividend_duplicate(
              base, rules['dividend_duplicate_effective'])),
+        ('share_div_scope_conflict',
+         lambda: _r8_share_scope(base, rules.get('share_div_scope_conflict', {}))),
     ):
         if selected is not None and key not in selected:
             continue

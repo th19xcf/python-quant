@@ -62,6 +62,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.data.atomic_write import write_text_atomic  # noqa: E402
 from src.data.dataset_contracts import write_dataset
+from src.data.dividend_effective import normalize_share_div_fields  # noqa: E402
 
 DEFAULT_DIV = PROJECT_ROOT / 'data/local_store/factors/stock_dividend.parquet'
 DEFAULT_SHARES = PROJECT_ROOT / 'data/local_store/meta/factors/stock_shares.parquet'
@@ -277,6 +278,9 @@ def apply_backfill(frame: pl.DataFrame,
         pl.when(fill).then(pl.lit(SOURCE_INFERRED))
         .otherwise(pl.col('share_div_source')).alias('share_div_source'),
     ).drop('_row_id', '_share_div_fix')
+    # 回补的是「按全体股东、总股本口径」的送转比例，同步刷新结构化口径列，
+    # 否则新行 share_div_effective 仍为空、下游会退回裸 share_div
+    out = normalize_share_div_fields(out)
     return out, filled_n
 
 

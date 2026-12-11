@@ -176,6 +176,12 @@ class StockDividend(Base):
     cash_div_fix = Column(Float, nullable=True, comment="每股派现修正值(元)")
     share_div_fix = Column(Float, nullable=True, comment="每股送转修正值(股)")
 
+    # 结构化送转口径：裸 share_div 只是名义比例，定向转增/重整转增必须靠
+    # scope + basis + effective 才能表达「谁受让、按谁的股本、因子用哪个比例」
+    share_div_scope = Column(String(20), nullable=True, comment="送转受让范围(全体/部分/无)")
+    share_div_basis = Column(String(20), nullable=True, comment="名义送转比例的股本基准")
+    share_div_effective = Column(Float, nullable=True, comment="总股本口径有效每股送转(股)")
+
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")
 

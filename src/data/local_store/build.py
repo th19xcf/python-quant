@@ -85,6 +85,7 @@ _DIVIDEND_COLUMNS = [
     'ts_code', 'symbol', 'name', 'dividend_year', 'report_date', 'record_date',
     'ex_date', 'pay_date', 'cash_div', 'share_div', 'total_div',
     'rights_issue_price', 'rights_issue_ratio', 'cash_div_fix', 'share_div_fix',
+    'share_div_scope', 'share_div_basis', 'share_div_effective',
 ]
 
 
