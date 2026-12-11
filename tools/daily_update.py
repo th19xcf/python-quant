@@ -36,7 +36,7 @@
     10. 申万行业指数    tools/build_sw_industry_index.py --re-pull（801xxx 段 31 只，幂等只追加；
                        源端 OHLC 落后时不追 T 日、不伪造，尾缺口记侧车 tail_gap 并登记
                        meta/registry/tail_gap_pending.json：次日日更自动重试一次，补齐
-                       自动销号并记录；源端持续未发布时只保留登记、不判失败、不加压重试；
+                       自动销号并记录；源端持续滞后时只保留登记、不判失败、不加压重试；
                        源端中段缺行登记 tail_gap.source_mid_gap；非致命，失败只告警）
     11. ST 快照与区间表  src.data.risk_flags refresh + src.data.st_history build
     12. 名录每日检查    src.main --update-fund / --update-index（有变更才落盘）
@@ -94,7 +94,7 @@
     - 致命步（行情采集、本地构建、基金行情刷新、复权因子刷新、回写校验、
       备份、门禁、数据集体检）任一真故障，退出码为 1；其余步骤失败只记录，
       不影响退出码。例外：``build`` / ``fund_quote`` 失败若只是「末日落后目标」
-      或「通达信日结未落地」（源端未发布），归 ``source_lag`` 记 amber 告警、
+      或「通达信日结未落地」（源端当日数据滞后），归 ``source_lag`` 记 amber 告警、
       不改退出码，并在汇总里提示「本次基于 T-1 行情计算 + 建议重跑」；
       子进程 rc≠0、异常、写盘失败、表缺失仍按真故障判 1。
       备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
@@ -1155,7 +1155,7 @@ def _split_source_lag(root: Path, gaps: list[dict[str, Any]]
     """把 ``tail_gap_pending`` 已登记 source_lag 的缺口单列，与未登记真缺口分开。
 
     只放行「末根紧邻登记缺口起点」的标的（周末/短假最多 4 个自然日）；同一标的
-    若出现更早的断裂，说明除源端未发布外还有额外缺口，仍按真缺口留在 ``rest``，
+    若出现更早的断裂，说明除源端晚发布（T+1）外还有额外缺口，仍按真缺口留在 ``rest``，
     不被旧登记掩盖。
     """
     covered = _registered_source_lag_codes(root)
@@ -2969,7 +2969,7 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
                                'exchange_holiday_probe'})
-#: 行情族两步：仅「末日落后目标（源端未发布）」记 ``source_lag``，其余失败仍是真故障。
+#: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
 STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
@@ -2977,8 +2977,8 @@ STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
 #: 就绪预检未通过时额外按「基于 T-1 行情」记 amber 的读行情下游（补上涨跌停与停复牌）；
 #: 只在预检开关开启且确实跳过 TDX 步骤时生效，不改变默认 source_lag 分类。
 PREFLIGHT_STALE_DOWNSTREAM_KEYS = frozenset({'limit_daily', 'suspension'})
-#: ``source_lag`` 的重试提示（只告警，不改退出码）。
-SOURCE_LAG_RETRY_HINT = '源端未就绪，建议 30 分钟后重跑'
+#: ``source_lag`` 的重试提示（只告警，不改退出码）：表达「源端晚发布」而非「不覆盖」。
+SOURCE_LAG_RETRY_HINT = '源端当日数据滞后（多为 T+1 发布），建议稍后重跑'
 
 
 def _source_lag_reason(key: str, detail: str) -> str | None:
@@ -3019,7 +3019,7 @@ class _StepOutcome:
 
     @property
     def status(self) -> str:
-        """步骤状态：ok / warning / failed；源端未发布与非致命告警都不冒充失败。"""
+        """步骤状态：ok / warning / failed；源端晚发布与非致命告警都不冒充失败。"""
         if self.ok:
             return 'ok'
         if self.category == 'source_lag':
@@ -3068,11 +3068,11 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
             reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
             if reason is not None:
                 category = 'source_lag'
-                detail = f'{detail} | 源端未发布：{reason}，{SOURCE_LAG_RETRY_HINT}'
+                detail = f'{detail} | 源端当日数据滞后：{reason}，{SOURCE_LAG_RETRY_HINT}'
             elif source_lag and key in stale:
                 # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
                 category = 'source_lag'
-                detail = f'{detail} | 源端未发布：本次基于 T-1 行情计算'
+                detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
         if category == 'source_lag':
             source_lag = True
         outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed, category))
@@ -3824,9 +3824,12 @@ def _track_tail_gap(root: Path, source: str, *, target: date, dataset: str,
     """登记 / 重试 / 销号一条尾缺口；只写登记表，不改数据、不判失败。
 
     * 首次观测到 ``tail_gap`` → 登记（第 1 次观测，等次日日更自动重试）；
-    * 次日仍缺 → 记为已重试 1 次并置 ``source_lag``，此后只刷新登记，
-      不再加压重试（视为源端确实未发布）；
+    * 次日仍缺 → 置 ``source_lag``（源端按 T+1 发布，属正常晚发布，不是不覆盖）；
+    * 此后每次实际抓取仍缺 → 如实累加 ``attempts`` 并刷新登记，但不再加压重试；
     * 缺口消失 → 销号，追加一条 closed 记录并写 ``tail_gap_closed`` 事件。
+
+    ``attempts`` 语义：日更每次实际抓取后观测到的次数（每次 +1），不是「连续
+    失败重试」计数，也不是固定封顶的 2；窗口内补齐时即为「第 N 次观测补到」。
 
     返回一行中文结论；无缺口且无历史登记时返回空串（不落盘）。
     """
@@ -3864,18 +3867,23 @@ def _track_tail_gap(root: Path, source: str, *, target: date, dataset: str,
         _log_event({'event': 'tail_gap_registered', 'source': source,
                     'gap': gap_block, 'target': target.isoformat(), 'ts': now})
     elif entry.get('status') == 'source_lag':
+        entry['attempts'] = int(entry.get('attempts') or 0) + 1
         entry.update(last_attempt=now, target=target.isoformat(), gap=gap_block)
         detail = (f'尾缺口仍在 {gap_block["start"]}~{gap_block["end"]}'
-                  f'（源端未发布，保留登记，不再加压重试）')
+                  f'（源端按 T+1 发布、待下一轮补，第 {entry["attempts"]} 次观测；'
+                  f'保留登记，不加压重试）')
         _log_event({'event': 'tail_gap_open', 'source': source,
-                    'gap': gap_block, 'status': 'source_lag', 'ts': now})
+                    'gap': gap_block, 'status': 'source_lag',
+                    'attempts': entry['attempts'], 'ts': now})
     else:
-        entry.update(attempts=2, status='source_lag', last_attempt=now,
+        entry['attempts'] = int(entry.get('attempts') or 0) + 1
+        entry.update(status='source_lag', last_attempt=now,
                      target=target.isoformat(), gap=gap_block)
         detail = (f'尾缺口仍在 {gap_block["start"]}~{gap_block["end"]}'
-                  f'（已自动重试 1 次，源端未发布；保留登记，不再加压）')
+                  f'（首次自动重试仍缺，源端按 T+1 发布、待下一轮补，'
+                  f'第 {entry["attempts"]} 次观测；保留登记，不加压重试）')
         _log_event({'event': 'tail_gap_retried', 'source': source,
-                    'gap': gap_block, 'attempts': 2, 'ts': now})
+                    'gap': gap_block, 'attempts': entry['attempts'], 'ts': now})
     _save_tail_gap_registry(root, payload)
     return detail
 
@@ -5050,7 +5058,7 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
     if warnings:
         line += f' / 告警 {len(warnings)}'
     if lagged:
-        line += (f' | 源端未发布 {len(lagged)} 步（本次基于 T-1 行情计算，'
+        line += (f' | 源端 T+1 滞后 {len(lagged)} 步（本次基于 T-1 行情计算，'
                  f'{SOURCE_LAG_RETRY_HINT}）')
     return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
             f' | 总耗时 {seconds:.1f}s')
@@ -5067,7 +5075,7 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
             for item in top))
     for item in outcomes:
         if item.category == 'source_lag':
-            print(f'[告警] {item.name}（源端未发布，本次基于 T-1 行情计算）| {item.detail}')
+            print(f'[告警] {item.name}（源端当日数据滞后，本次基于 T-1 行情计算）| {item.detail}')
         elif item.status == 'warning':
             print(f'[告警] {item.name}（非致命）| {item.detail}')
         elif item.status == 'failed':
