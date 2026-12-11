@@ -58,6 +58,9 @@ class TableFrequency:
     content_column: str | None = None
     #: ``content_ref`` 的参考源：``数据集[.列]`` 或 ``@month_end``
     reference_ref: str | None = None
+    #: 复用 ``config/extended_contract_exemptions.json`` 的登记 key（如派生表
+    #: ``index_weight_monthly`` 对应契约 ``index_membership``）；未声明则不查豁免
+    exemption_key: str | None = None
     #: False 表示未在契约登记，参数取自 ``unlabeled_policy`` 最严格兜底
     labeled: bool = True
 
@@ -113,6 +116,7 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
     content_ref = _opt_str(raw.get('content_ref'), 'content_ref', key)
     content_column = _opt_str(raw.get('content_column'), 'content_column', key)
     reference_ref = _opt_str(raw.get('reference_ref'), 'reference_ref', key)
+    exemption_key = _opt_str(raw.get('exemption_key'), 'exemption_key', key)
     if rule == 'content_ref':
         if not reference_ref:
             raise ValueError(f'{key}: content_ref 必须声明 reference_ref（数据集[.列] 或 @month_end）')
@@ -137,6 +141,7 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
         content_ref=content_ref,
         content_column=content_column,
         reference_ref=reference_ref,
+        exemption_key=exemption_key,
     )
 
 

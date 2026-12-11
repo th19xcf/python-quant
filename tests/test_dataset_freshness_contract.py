@@ -73,13 +73,16 @@ def test_migrated_tables_match_existing_contract_semantics():
 
 def _run(key: str, *, max_date: date | None = None, refresh: date | None = None,
          payload: dict | None = None, content_max: date | None = None,
-         reference_max: date | None = None) -> tuple[dict, list[dict[str, str]]]:
+         reference_max: date | None = None,
+         exemptions: dict[str, dict] | None = None,
+         today: date = TODAY) -> tuple[dict, list[dict[str, str]]]:
     entry = fc.require_entry(key)
     contract = SimpleNamespace(key=key, manifest='meta/probe/manifest.json')
     result: dict = {}
     findings: list[dict[str, str]] = []
-    _check_freshness(contract, entry, payload, max_date, refresh, TODAY, result, findings,
-                     content_max=content_max, reference_max=reference_max)
+    _check_freshness(contract, entry, payload, max_date, refresh, today, result, findings,
+                     content_max=content_max, reference_max=reference_max,
+                     exemptions=exemptions)
     return result, findings
 
 
@@ -171,3 +174,53 @@ def test_snapshot_member_observation_detects_change_and_static():
     assert second['change'] == 'changed'
     third = _observe_members('k', ('bbb', 3), state, date(2026, 12, 15))
     assert third['change'] == 'unchanged' and third['static_days'] == 7
+
+
+_EXEMPTION = {
+    'key': 'index_membership',
+    'gap_id': 'G-165',
+    'blockers': ['max_lag'],
+    'reason': 'tushare index_weight 2026-11 月末快照源端全空',
+    'review_by': '2027-02-01',
+}
+
+
+def test_index_weight_monthly_declares_exemption_key():
+    """保鲜表必须指向既有豁免登记 key，不新造一套豁免机制。"""
+    assert fc.require_entry('index_weight_monthly').exemption_key == 'index_membership'
+
+
+def test_index_weight_monthly_exempted_while_valid():
+    """豁免有效期内：只报 freshness_exempted，不出 stale / freshness_lag。"""
+    result, findings = _run(
+        'index_weight_monthly', content_max=date(2026, 10, 30),
+        reference_max=date(2027, 1, 1), today=date(2027, 1, 4),
+        exemptions={'index_membership': _EXEMPTION})
+    assert not [f for f in findings if f['kind'] in ('stale', 'freshness_lag')]
+    exempted = [f for f in findings if f['kind'] == 'freshness_exempted']
+    assert exempted and exempted[0]['level'] == 'info'
+    assert result['exemption']['gap_id'] == 'G-165'
+    assert result['lag_days'] == 63
+
+
+def test_index_weight_monthly_expired_exemption_reports_stale():
+    """豁免过期后照常按阈值报错。"""
+    expired = {**_EXEMPTION, 'review_by': '2026-12-31'}
+    result, findings = _run(
+        'index_weight_monthly', content_max=date(2026, 10, 30),
+        reference_max=date(2027, 1, 1), today=date(2027, 1, 4),
+        exemptions={'index_membership': expired})
+    stale = [f for f in findings if f['kind'] == 'stale']
+    assert stale and stale[0]['level'] == 'error'
+    assert 'exemption' not in result
+
+
+def test_index_weight_monthly_without_exemption_reports_stale():
+    """无豁免登记时照常报错。"""
+    result, findings = _run(
+        'index_weight_monthly', content_max=date(2026, 10, 30),
+        reference_max=date(2027, 1, 1), today=date(2027, 1, 4),
+        exemptions={})
+    stale = [f for f in findings if f['kind'] == 'stale']
+    assert stale and stale[0]['level'] == 'error'
+    assert 'exemption' not in result

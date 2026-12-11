@@ -103,7 +103,7 @@
     {"key": "trading_calendar", "frequency": "monthly", "note": "官方未来日历覆盖段，末日可晚于观察日"},
     {"key": "index_valuation", "frequency": "monthly", "freshness_rule": "month_end", "grace_days": 3, "note": "月末 PIT 快照：月末未到不报，缺一整月才报"},
     {"key": "etf_fee", "frequency": "monthly", "freshness_rule": "event_refresh", "freshness_source": "file_mtime", "max_lag_days": 35, "warn_lag_days": 30, "note": "ETF 费率快照：list_date 是基金上市日，保留文件刷新判活 + 成员变化观测（对照 etf_pool in_scope）"},
-    {"key": "index_weight_monthly", "frequency": "monthly", "freshness_rule": "content_ref", "reference_ref": "@month_end", "grace_days": 3, "warn_lag_days": 20, "max_lag_days": 35, "note": "指数月末权重；内容末日=max(trade_date) 与「应到月末」比较，滞后一期即告警"},
+    {"key": "index_weight_monthly", "frequency": "monthly", "freshness_rule": "content_ref", "reference_ref": "@month_end", "grace_days": 3, "warn_lag_days": 20, "max_lag_days": 35, "exemption_key": "index_membership", "note": "指数月末权重；内容末日=max(trade_date) 与「应到月末」比较，滞后一期即告警；豁免复用 extended_contract_exemptions.json 的 index_membership（G-165），到期自动恢复"},
     {"key": "fund_share_change", "frequency": "event", "freshness_rule": "content_ref", "reference_ref": "quotes_fund", "warn_lag_days": 45, "max_lag_days": 60, "note": "基金份额变动/拆分稀疏，源端无新事件时 ex_date 不前进；用 45/60 天窗口吸收空档"},
     {"key": "fund_adj_factor", "frequency": "daily"},
     {"key": "factor_panel", "frequency": "daily"},

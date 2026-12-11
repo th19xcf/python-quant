@@ -216,6 +216,16 @@ def _exemption_for(
     return item
 
 
+def active_exemption(
+    key: str, exemptions: dict[str, dict[str, Any]], today: date,
+) -> dict[str, Any] | None:
+    """公开入口：复用 ``_exemption_for`` 的既有语义（key + 阻塞码 + 到期日）。
+
+    供保鲜等其它只读消费者按契约 key 读取同一份豁免登记，不另建一套机制。
+    """
+    return _exemption_for(key, exemptions, today)
+
+
 def check_contracts(store_root: Path | str | None = None, *,
                     as_of: date | None = None,
                     exemptions: dict[str, dict[str, Any]] | None = None,

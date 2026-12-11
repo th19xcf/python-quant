@@ -56,6 +56,10 @@ from src.data.dataset_contracts import (  # noqa: E402
     resolve_files,
     validate_schema,
 )
+from src.data.quality.extended_contracts import (  # noqa: E402
+    active_exemption,
+    load_exemptions,
+)
 from src.data.quality.freshness_contract import (  # noqa: E402
     TableFrequency,
     require_entry,
@@ -76,6 +80,7 @@ DEFAULT_OUT_DIR = ROOT / 'artifacts' / 'dataset_health'
 
 ERROR = 'error'
 WARN = 'warn'
+INFO = 'info'
 
 
 def _parse_date(value: str) -> date:
@@ -322,12 +327,75 @@ def _observe_members(key: str, signature: tuple[str, int] | None,
     return observation
 
 
+def _lag_exemption(entry: TableFrequency, today: date,
+                   exemptions: dict[str, dict[str, Any]] | None
+                   ) -> dict[str, Any] | None:
+    """按契约 key 读取既有豁免登记；仅放行 ``max_lag`` 类阻塞，过期/未登记返回 None。"""
+    if not entry.exemption_key or not exemptions:
+        return None
+    item = active_exemption(entry.exemption_key, exemptions, today)
+    if item is None:
+        return None
+    if 'max_lag' not in list(item.get('blockers') or []):
+        return None
+    return item
+
+
+def _check_content_ref_freshness(entry: TableFrequency, content: date | None,
+                                 reference_max: date | None, today: date,
+                                 result: dict[str, Any],
+                                 findings: list[dict[str, str]],
+                                 exemptions: dict[str, dict[str, Any]] | None) -> None:
+    """``content_ref`` 口径：内容末日 vs 参考源末日；有效豁免期内只报豁免。"""
+    result['content_max'] = content.isoformat() if content else None
+    result['reference_max'] = reference_max.isoformat() if reference_max else None
+    result['freshness_basis'] = entry.content_ref or entry.content_column or 'max_date'
+    result['freshness_date'] = content.isoformat() if content else None
+    if content is None or reference_max is None:
+        findings.append({
+            'level': WARN, 'kind': 'freshness_unknown',
+            'detail': (f'派生表按参考源 {entry.reference_ref} 判定，但'
+                      f'内容末日={content}、参考源末日={reference_max} 取不全')})
+        return
+    lag = max(0, (reference_max - content).days)
+    result['lag_days'] = lag
+    exemption = _lag_exemption(entry, today, exemptions)
+    if exemption is not None:
+        # 已登记豁免且未过期：只报豁免，不按 stale/freshness_lag 告警；
+        # 到期后 _lag_exemption 返回 None，自动恢复原有阈值判定。
+        result['exemption'] = {
+            'gap_id': exemption.get('gap_id'),
+            'reason': exemption.get('reason'),
+            'review_by': exemption.get('review_by'),
+        }
+        findings.append({
+            'level': INFO, 'kind': 'freshness_exempted',
+            'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
+                      f'={reference_max} 共 {lag} 自然日；命中已登记豁免 '
+                      f'{exemption.get("gap_id")}（到期 '
+                      f'{exemption.get("review_by") or "—"}）：{exemption.get("reason")}')})
+        return
+    if entry.max_lag_days is not None and lag > entry.max_lag_days:
+        findings.append({
+            'level': ERROR, 'kind': 'stale',
+            'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
+                      f'={reference_max} 共 {lag} 自然日'
+                      f'（阈值 {entry.max_lag_days}，判定类型 派生/内容对比）')})
+    elif entry.warn_lag_days is not None and lag > entry.warn_lag_days:
+        findings.append({
+            'level': WARN, 'kind': 'freshness_lag',
+            'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
+                      f'={reference_max} 共 {lag} 自然日'
+                      f'（告警阈值 {entry.warn_lag_days}，上限 {entry.max_lag_days}）')})
+
+
 def _check_freshness(contract: DatasetContract, entry: TableFrequency,
                      payload: dict[str, Any] | None, max_date: date | None,
                      refresh_date: date | None, today: date, result: dict[str, Any],
                      findings: list[dict[str, str]], *,
                      content_max: date | None = None,
-                     reference_max: date | None = None) -> None:
+                     reference_max: date | None = None,
+                     exemptions: dict[str, dict[str, Any]] | None = None) -> None:
     """按表级频率契约判定新鲜度。
 
     ``content_ref``：派生/重建型表按「内容末日 vs 参考源末日」判，滞后按参考源
@@ -339,30 +407,8 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
     result['judge_type'] = judge
     if entry.freshness_rule == 'content_ref':
         content = content_max if content_max is not None else max_date
-        result['content_max'] = content.isoformat() if content else None
-        result['reference_max'] = reference_max.isoformat() if reference_max else None
-        result['freshness_basis'] = entry.content_ref or entry.content_column or 'max_date'
-        result['freshness_date'] = content.isoformat() if content else None
-        if content is None or reference_max is None:
-            findings.append({
-                'level': WARN, 'kind': 'freshness_unknown',
-                'detail': (f'派生表按参考源 {entry.reference_ref} 判定，但'
-                          f'内容末日={content}、参考源末日={reference_max} 取不全')})
-            return
-        lag = max(0, (reference_max - content).days)
-        result['lag_days'] = lag
-        if entry.max_lag_days is not None and lag > entry.max_lag_days:
-            findings.append({
-                'level': ERROR, 'kind': 'stale',
-                'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
-                          f'={reference_max} 共 {lag} 自然日'
-                          f'（阈值 {entry.max_lag_days}，判定类型 派生/内容对比）')})
-        elif entry.warn_lag_days is not None and lag > entry.warn_lag_days:
-            findings.append({
-                'level': WARN, 'kind': 'freshness_lag',
-                'detail': (f'内容末日={content} 落后参考源 {entry.reference_ref}'
-                          f'={reference_max} 共 {lag} 自然日'
-                          f'（告警阈值 {entry.warn_lag_days}，上限 {entry.max_lag_days}）')})
+        _check_content_ref_freshness(entry, content, reference_max, today,
+                                     result, findings, exemptions)
         return
     freshness_date = max_date
     freshness_basis = 'max_date'
@@ -426,7 +472,8 @@ def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
                      payload: dict[str, Any] | None,
                      resolver: ReferenceResolver | None,
                      member_state: dict[str, Any] | None, today: date,
-                     result: dict[str, Any], findings: list[dict[str, str]]) -> None:
+                     result: dict[str, Any], findings: list[dict[str, str]], *,
+                     exemptions: dict[str, dict[str, Any]] | None = None) -> None:
     """解析内容/参考源末日，交给 ``_check_freshness``，并记录快照成员变化。"""
     if resolver is not None:
         resolver.seed(contract.key, contract.date_column, max_date)
@@ -440,7 +487,8 @@ def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
             reference_max = resolver.max_of(entry.reference_ref)
     _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
                      today, result, findings,
-                     content_max=content_max, reference_max=reference_max)
+                     content_max=content_max, reference_max=reference_max,
+                     exemptions=exemptions)
     if entry.freshness_rule == 'event_refresh':
         result['member_observation'] = _observe_members(
             contract.key, _member_signature(files), member_state, today)
@@ -449,9 +497,12 @@ def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
 def check_dataset(contract: DatasetContract, root: Path, today: date,
                   ledger: dict[str, Any], *,
                   resolver: ReferenceResolver | None = None,
-                  member_state: dict[str, Any] | None = None) -> dict[str, Any]:
+                  member_state: dict[str, Any] | None = None,
+                  exemptions: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
     entry = require_entry(contract.key)
+    if exemptions is None:
+        exemptions = load_exemptions()
     if not entry.labeled:
         findings.append({
             'level': WARN, 'kind': 'unlabeled_freshness',
@@ -514,7 +565,7 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
 
     payload, manifest_state = _load_manifest(contract, root, findings)
     _apply_freshness(contract, entry, files, max_date, payload, resolver,
-                     member_state, today, result, findings)
+                     member_state, today, result, findings, exemptions=exemptions)
 
     ledger_entry = (ledger.get('datasets') or {}).get(contract.key) or {}
     last_write = ledger_entry.get('last_write') or {}
@@ -542,7 +593,8 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
                              'detail': f'缺少目录级 manifest：{contract.manifest}'})
 
     errors = [f for f in findings if f['level'] == ERROR]
-    result['status'] = 'error' if errors else ('warn' if findings else 'ok')
+    warnings = [f for f in findings if f['level'] == WARN]
+    result['status'] = 'error' if errors else ('warn' if warnings else 'ok')
     return result
 
 

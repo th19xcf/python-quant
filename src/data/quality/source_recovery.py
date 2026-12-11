@@ -2,7 +2,7 @@
 
 r"""源端恢复探测与登记自动撤销（防抖：连续两个 ISO 周命中才撤销）。
 
-背景：``meta/registry/unserved_sources.json`` 的 23 条代码级缺口和
+背景：``meta/registry/unserved_sources.json`` 的 24 条代码级缺口和
 :mod:`src.data.quality.dataset_cadence` 的停更表，此前都只能人工撤销。
 本模块把「源端恢复后撤销登记」做成可复跑的闭环：
 

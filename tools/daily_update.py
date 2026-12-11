@@ -1120,6 +1120,68 @@ def _split_known_unserved(root: Path, gaps: list[dict[str, Any]]
     return known, rest
 
 
+def _registered_source_lag_codes(root: Path) -> dict[tuple[str, str], str]:
+    """``tail_gap_pending`` 里 status=source_lag 的待处理项覆盖的 (kind, code) 与缺口起点。
+
+    ``dataset`` 是相对列存根的通配路径（如 ``quotes/index/sh/801*.parquet``），
+    按通配命中真实分片，把该来源下所有标的映射到同一缺口起点；条目补齐销号后
+    通配不再命中新分片，判定自动恢复。
+    """
+    payload = _load_tail_gap_registry(root)
+    pending = payload.get('pending')
+    covered: dict[tuple[str, str], str] = {}
+    if not isinstance(pending, dict):
+        return covered
+    for entry in pending.values():
+        if not isinstance(entry, dict) or entry.get('status') != 'source_lag':
+            continue
+        dataset = entry.get('dataset')
+        if not isinstance(dataset, str) or not dataset:
+            continue
+        parts = Path(dataset).parts
+        if len(parts) < 2:
+            continue
+        gap = entry.get('gap') if isinstance(entry.get('gap'), dict) else {}
+        start = str(gap.get('start') or '')[:10]
+        kind = parts[1]
+        for match in root.glob(dataset):
+            if match.suffix == '.parquet':
+                covered[(kind, match.stem)] = start
+    return covered
+
+
+def _split_source_lag(root: Path, gaps: list[dict[str, Any]]
+                      ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把 ``tail_gap_pending`` 已登记 source_lag 的缺口单列，与未登记真缺口分开。
+
+    只放行「末根紧邻登记缺口起点」的标的（周末/短假最多 4 个自然日）；同一标的
+    若出现更早的断裂，说明除源端未发布外还有额外缺口，仍按真缺口留在 ``rest``，
+    不被旧登记掩盖。
+    """
+    covered = _registered_source_lag_codes(root)
+    if not covered:
+        return [], gaps
+    lag, rest = [], []
+    for item in gaps:
+        start = covered.get((item.get('data_type'), item.get('ts_code')))
+        local_end = str(item.get('local_end') or '')[:10]
+        if start and local_end and _within_registered_tail_gap(local_end, start):
+            lag.append({**item, 'reason': 'source_lag'})
+        else:
+            rest.append(item)
+    return lag, rest
+
+
+def _within_registered_tail_gap(local_end: str, start: str) -> bool:
+    """末根是否紧邻登记缺口起点（含周末/短假容差），更早的断裂不算源端滞后。"""
+    try:
+        end = date.fromisoformat(local_end[:10])
+        begin = date.fromisoformat(start[:10])
+    except ValueError:
+        return False
+    return 0 <= (begin - end).days <= 4
+
+
 def _plan_gaps(coverage: dict[tuple[str, str], dict[str, Any]], latest: date,
                data_types: Sequence[str], codes: set[str] | None,
                max_gap_days: int | None = DEFAULT_MAX_GAP_DAYS
@@ -4040,9 +4102,14 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     remaining, _ = _plan_gaps(_coverage(root), plan.latest, plan.data_types,
                               plan.codes, args.max_gap_days)
     known_unserved, remaining = _split_known_unserved(root, remaining)
+    known_source_lag, remaining = _split_source_lag(root, remaining)
     if known_unserved:
         logger.info('[daily] 已知源端未服务缺口 {} 个（不计缺口，登记见 {}）',
                     len(known_unserved), UNSERVED_REL)
+    if known_source_lag:
+        logger.info('[daily] 已登记源端滞后缺口 {} 个（tail_gap_pending source_lag，'
+                    '标注为「已登记待源端」不计未登记真缺口，登记见 {}）',
+                    len(known_source_lag), TAIL_GAP_REGISTRY_REL)
     if remaining:
         logger.warning('[daily] 仍有缺口 {} 个（采集侧无新增/未服务，按 DG-35 不再复跑，'
                        '需补请另开批次）', len(remaining))
@@ -4084,6 +4151,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
         'gap': {
             'remaining': len(remaining),
             'known_unserved': len(known_unserved),
+            'known_source_lag': len(known_source_lag),
             'remaining_sample': [
                 {k: item.get(k) for k in ('data_type', 'ts_code', 'local_end')}
                 for item in remaining[:10]],

@@ -1,14 +1,20 @@
 """2026-11-29 三项定性修复的回归测试：池视图容忍度、估值超时预算、manifest 白名单。"""
 
+import json
 from datetime import date, timedelta
 
 import polars as pl
 
 from src.data.quality._freshness_tables import (
-    KIND_POOL, POOL_LAG_WARN_MAX, TableSpec, _pool_row,
+    KIND_POOL,
+    POOL_LAG_WARN_MAX,
+    TableSpec,
+    _pool_row,
 )
 from tools.daily_update import (
-    SIDE_OUTPUTS, VALUATION_TIMEOUT_MAX, _valuation_timeout_budget,
+    SIDE_OUTPUTS,
+    VALUATION_TIMEOUT_MAX,
+    _valuation_timeout_budget,
 )
 
 
@@ -79,9 +85,45 @@ def test_split_known_unserved_only_exact_local_end(tmp_path):
     assert len(rest) == 2
 
 
+def test_split_source_lag_marks_registered_pending_only(tmp_path):
+    """tail_gap_pending 的 source_lag 必须单列；更早的断裂仍算真缺口。"""
+    from tools.daily_update import TAIL_GAP_REGISTRY_REL, _split_source_lag
+
+    index_dir = tmp_path / 'quotes' / 'index' / 'sh'
+    index_dir.mkdir(parents=True)
+    for code in ('801010.SH', '801020.SH', '880665.SH'):
+        (index_dir / f'{code}.parquet').write_bytes(b'x')
+    reg = tmp_path / TAIL_GAP_REGISTRY_REL
+    reg.parent.mkdir(parents=True)
+    reg.write_text(json.dumps({'pending': {'sw_industry_index': {
+        'dataset': 'quotes/index/sh/801*.parquet',
+        'status': 'source_lag',
+        'gap': {'start': '2026-12-11', 'end': '2026-12-11'},
+    }}}, ensure_ascii=False), encoding='utf-8')
+    gaps = [
+        {'data_type': 'index', 'ts_code': '801010.SH', 'local_end': '2026-12-10'},
+        {'data_type': 'index', 'ts_code': '801020.SH', 'local_end': '2026-11-20'},
+        {'data_type': 'index', 'ts_code': '880665.SH', 'local_end': '2026-12-10'},
+    ]
+    lag, rest = _split_source_lag(tmp_path, gaps)
+    assert [item['ts_code'] for item in lag] == ['801010.SH']
+    assert lag[0]['reason'] == 'source_lag'
+    # 801020 比登记缺口早 21 天、880665 不在通配内，二者都必须留在真缺口
+    assert {item['ts_code'] for item in rest} == {'801020.SH', '880665.SH'}
+
+
+def test_split_source_lag_no_registry_keeps_everything(tmp_path):
+    from tools.daily_update import _split_source_lag
+
+    gaps = [{'data_type': 'index', 'ts_code': '801010.SH', 'local_end': '2026-12-10'}]
+    lag, rest = _split_source_lag(tmp_path, gaps)
+    assert lag == [] and rest == gaps
+
+
 def test_code_gaps_excludes_registered_and_counts_new(tmp_path):
     from src.data.quality._freshness_tables import (
-        UNSERVED_REGISTRY_REL, code_gaps,
+        UNSERVED_REGISTRY_REL,
+        code_gaps,
     )
     (tmp_path / 'meta').mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
