@@ -1,0 +1,111 @@
+"""日更状态卡（``work/logs/daily_step_card_YYYYMMDD.json``）字段与口径回归。
+
+状态卡是为了「排查日更先读一份结构化摘要，不翻 1MB+ console 日志」，因此断言的是
+字段语义：状态直接来自 ``_StepOutcome.status``（ok / warning / failed）、慢步与失败
+清单同一口径、``daily_index`` 取真实末日与行数、同一天多轮保留最近 5 轮摘要。
+"""
+
+import json
+from datetime import date, datetime
+from pathlib import Path
+
+import polars as pl
+
+from tools import daily_update as du
+
+
+def _plan(root: Path, latest: date = date(2026, 12, 11)) -> du._Plan:
+    return du._Plan(
+        root=root, config=None, store=None, factor_store=None, data_types=['stock'],
+        codes=None, latest=latest, coverage={}, gaps=[], skipped=[], inputs={},
+        expected=set(), plan_quote=set(), range_label=f'{latest} 日更', marker_ts=0.0)
+
+
+def _store(tmp_path: Path) -> Path:
+    root = tmp_path / 'store'
+    (root / 'meta').mkdir(parents=True)
+    pl.DataFrame({
+        'data_type': ['stock'], 'start': [date(2026, 12, 10)],
+        'end': [date(2026, 12, 11)], 'rows': [3],
+    }).write_parquet(root / 'meta' / 'daily_index.parquet')
+    return root
+
+
+def _outcomes() -> list[du._StepOutcome]:
+    return [
+        du._StepOutcome('build', '行情构建', True, True, '变更 3 件 | 末根 2026-12-11', 12.5),
+        du._StepOutcome('manifest', 'manifest 对账', True, False,
+                        '差异 2 件 | quotes/manifest.json 分块和 1 != 合计 2', 5.0),
+        du._StepOutcome('fund_quote', '基金行情', True, False,
+                        '末日 2026-12-10 → 2026-12-11 | rc=0 | 源端当日数据滞后',
+                        3.0, 'source_lag'),
+    ]
+
+
+def test_step_card_fields_and_status(tmp_path, monkeypatch):
+    root = _store(tmp_path)
+    logs = tmp_path / 'logs'
+    monkeypatch.setattr(du, 'STEP_CARD_DIR', logs)
+    monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-20261211-1'}))
+    plan = _plan(root)
+    outcomes = _outcomes()
+    state = {'changed': {'a.parquet': 1, 'b.parquet': 1}, 'report': {'added': 5, 'deleted': 1}}
+
+    path = du._write_step_card(plan, outcomes, state, 20.5,
+                               du._slowest_steps(outcomes, 20.5), 1, ['gate'])
+
+    assert path == logs / f'daily_step_card_{datetime.now():%Y%m%d}.json'
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert card['schema'] == 1
+    assert card['run_id'] == 'run-20261211-1'
+    assert card['target_date'] == '2026-12-11'
+    assert card['exit'] == 1
+    assert card['seconds'] == 20.5
+    assert card['counts'] == {'steps': 3, 'ok': 1, 'warning': 1, 'failed': 1,
+                             'failed_critical': 1}
+    # 状态口径与 _StepOutcome.status 同源：source_lag 记 warning，不冒充失败
+    assert {item['step']: item['status'] for item in card['steps']} == {
+        'build': 'ok', 'manifest': 'failed', 'fund_quote': 'warning'}
+    # detail 只留首行
+    build = next(item for item in card['steps'] if item['step'] == 'build')
+    assert build['detail'] == '变更 3 件 | 末根 2026-12-11'
+    assert card['slowest'][0]['step'] == 'build'
+    assert [item['step'] for item in card['failed']] == ['manifest']
+    assert [item['step'] for item in card['warnings']] == ['fund_quote']
+    assert card['not_run'] == ['gate']
+    assert card['changed_files'] == 2
+    assert card['rows'] == {'added': 5, 'deleted': 1}
+    assert card['daily_index'] == {
+        'path': 'meta/daily_index.parquet', 'end': '2026-12-11', 'rows': 1}
+    assert card['previous_runs'] == []
+
+
+def test_step_card_keeps_previous_runs_same_day(tmp_path, monkeypatch):
+    root = _store(tmp_path)
+    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-a'}))
+    plan = _plan(root)
+    outcomes = _outcomes()
+    du._write_step_card(plan, outcomes, {}, 20.5, du._slowest_steps(outcomes, 20.5), 1)
+
+    monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-b'}))
+    path = du._write_step_card(plan, outcomes, {}, 9.0, du._slowest_steps(outcomes, 9.0), 0)
+
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert card['run_id'] == 'run-b'
+    assert [item['run_id'] for item in card['previous_runs']] == ['run-a']
+    assert card['previous_runs'][0]['exit'] == 1
+
+
+def test_step_card_missing_daily_index_does_not_break(tmp_path, monkeypatch):
+    root = tmp_path / 'store'
+    root.mkdir()
+    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
+
+    path = du._write_step_card(_plan(root), [], {}, 0.0, [], 0)
+
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert card['daily_index'] == {
+        'path': 'meta/daily_index.parquet', 'end': None, 'rows': None}
+    assert card['run_id'].startswith('pid-')

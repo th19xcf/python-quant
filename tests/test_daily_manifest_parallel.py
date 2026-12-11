@@ -155,7 +155,10 @@ def test_step_manifest_writes_summary_and_uses_workers(tmp_path, monkeypatch):
 
 
 def test_manifest_parallel_workers_env(monkeypatch):
-    from src.utils.env_settings import manifest_parallel_workers
+    from src.utils.env_settings import (
+        MANIFEST_PARALLEL_WORKERS_MAX,
+        manifest_parallel_workers,
+    )
 
     monkeypatch.delenv('QUANT_MANIFEST_PARALLEL_WORKERS', raising=False)
     assert manifest_parallel_workers() == 8
@@ -165,6 +168,51 @@ def test_manifest_parallel_workers_env(monkeypatch):
 
     monkeypatch.setenv('QUANT_MANIFEST_PARALLEL_WORKERS', '0')
     assert manifest_parallel_workers() == 1
+
+    # 上限 16：调到 16 允许，超出按上限截断（防手滑写成几百路把句柄打满）
+    assert MANIFEST_PARALLEL_WORKERS_MAX == 16
+    monkeypatch.setenv('QUANT_MANIFEST_PARALLEL_WORKERS', '16')
+    assert manifest_parallel_workers() == 16
+    monkeypatch.setenv('QUANT_MANIFEST_PARALLEL_WORKERS', '99')
+    assert manifest_parallel_workers() == 16
+
+
+def test_refresh_skips_dump_and_write_when_nothing_changed(tmp_path):
+    """侧车登记值与磁盘一致时既不序列化也不落盘（10k+ 件侧车的主开销在重复写）。"""
+    from src.data import manifest_refresh as mr
+
+    root = tmp_path / 'store'
+    changed = _build_store(root)
+    facts = du._changed_data_facts(root, changed)
+
+    dumps: list[str] = []
+    writes: list[Path] = []
+    real_dump = mr._dump_payload
+    real_write = mr.write_text_atomic
+
+    def counting_dump(payload, original):
+        dumps.append('dump')
+        return real_dump(payload, original)
+
+    def counting_write(text, target, *args, **kwargs):
+        writes.append(Path(target))
+        return real_write(text, target, *args, **kwargs)
+
+    mr._dump_payload = counting_dump
+    mr.write_text_atomic = counting_write
+    try:
+        first = du._refresh(root, changed, None, facts, workers=4)
+        assert first == 5
+        assert dumps and writes, '首次登记值滞后，必须序列化并回写'
+        del dumps[:]
+        del writes[:]
+        second = du._refresh(root, changed, None, facts, workers=4)
+        assert second == 5
+        assert dumps == [], '登记值已一致时不该再序列化侧车'
+        assert writes == [], '登记值已一致时不该再落盘'
+    finally:
+        mr._dump_payload = real_dump
+        mr.write_text_atomic = real_write
 
 
 def test_manifest_index_hits_relative_case_and_filename_forms(tmp_path):

@@ -203,8 +203,12 @@ STORE_PREFIX = 'data/local_store'
 #: manifest 哈希事实缓存（``work/`` 已被 gitignore；可用 ``QUANT_MANIFEST_HASH_CACHE`` 覆盖）。
 MANIFEST_FACTS_CACHE = Path('work') / 'cache' / 'manifest_facts.json'
 #: 对账摘要落点（``work/`` 已被 gitignore）：结构化作账，供后继会话直接读摘要，
-#: 不必回读 1.3MB 全量 console 日志。
-MANIFEST_SUMMARY_DIR = Path('work') / 'logs'
+#: 不必回读 1.3MB 全量 console 日志。绝对路径：相对路径会被 CWD 改写落点，
+#: 曾经因 pytest 在仓库根跑而把摘要写进正式目录（见 :func:`_write_manifest_summary`）。
+MANIFEST_SUMMARY_DIR = ROOT / 'work' / 'logs'
+#: 日更状态卡落点：一轮 run 的全部步骤状态 / 耗时 / 失败与告警 / daily_index 末日，
+#: 排查日更先读它，不必再检索 1MB+ 的 ``logs/daily_<日期>_console.log``。
+STEP_CARD_DIR = ROOT / 'work' / 'logs'
 #: 日线收盘判定口径（与 ``src.data.tencent.daily_fill`` 一致）：15:05 前当日 K
 #: 线未完成，最近「已完成」交易日取前一交易日。
 CLOSE_CUTOFF = dtime(15, 5)
@@ -2817,9 +2821,10 @@ def _refresh(root: Path, changed: dict[str, int],
     for rel in sorted(changed):
         if not rel.startswith('quotes/') or not rel.endswith('.parquet'):
             continue
+        # 侧车存在性不在这里逐件 stat：10k+ 件串行 is_file 实测约 5s（2026-12-11），
+        # 改由 ``_refresh_one`` 在并行池里判，缺失的侧车照旧返回 0，语义不变。
         side_rel = Path(rel).with_suffix('.manifest.json').as_posix()
-        if (root / side_rel).is_file():
-            grouped.setdefault(side_rel, []).append(rel)
+        grouped.setdefault(side_rel, []).append(rel)
     for rel in sorted(changed):
         # factors/ 与 meta/ 同为目录级 manifest：因子面板增量（factor_panel）写在 factors/，
         # 2026-11-20 起因未回写目录 manifest，回写校验报 rows/bytes/sha256 不符、门禁致命失败
@@ -2838,8 +2843,8 @@ def _refresh(root: Path, changed: dict[str, int],
     def _refresh_one(item: tuple[str, list[str]]) -> int:
         manifest_rel, files = item
         manifest = root / manifest_rel
-        if not manifest.is_file():
-            return 0
+        # 存在性交给索引/``refresh_manifest_files`` 各判一次即可：缺失的侧车两边
+        # 都按「无登记可回写」返回 0，这里再 stat 一遍纯属重复（10k+ 件时约 3s）。
         loaded = index.get(manifest) if index is not None else None
         if loaded is not None:
             return len(refresh_manifest_files(
@@ -5089,6 +5094,130 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
     return 1 if any(item.critical and item.status == 'failed' for item in outcomes) else 0
 
 
+def _run_id() -> str:
+    """本进程的 run_id：优先取调度令牌里的值（``main`` 注入的环境变量）。"""
+    from src.data.dataset_contracts import RUN_TOKEN_ENV  # noqa: PLC0415
+
+    raw = os.environ.get(RUN_TOKEN_ENV, '')
+    if raw:
+        try:
+            token = json.loads(raw)
+        except ValueError:
+            token = {}
+        if isinstance(token, dict):
+            value = str(token.get('run_id') or '').strip()
+            if value:
+                return value
+    return f'pid-{os.getpid()}'
+
+
+def _daily_index_facts(root: Path | None) -> dict[str, Any]:
+    """``meta/daily_index.parquet`` 的末日与行数（取不到记 ``None``，不阻断收尾）。"""
+    facts: dict[str, Any] = {'path': 'meta/daily_index.parquet', 'end': None, 'rows': None}
+    if root is None or not (root / 'meta' / 'daily_index.parquet').is_file():
+        return facts
+    path = root / 'meta' / 'daily_index.parquet'
+    try:
+        facts['rows'] = int(pl.scan_parquet(str(path)).select(pl.len()).collect().item())
+    except (OSError, pl.exceptions.PolarsError):
+        facts['rows'] = None
+    end = _daily_index_end(root)
+    facts['end'] = end.isoformat() if end is not None else None
+    return facts
+
+
+def _step_entry(item: _StepOutcome) -> dict[str, Any]:
+    """状态卡里单步的一条记录：状态口径与 :class:`_StepOutcome` 完全同源。"""
+    detail = (item.detail or '').strip().splitlines()
+    return {
+        'step': item.key,
+        'name': item.name,
+        'status': item.status,
+        'ok': item.ok,
+        'critical': item.critical,
+        'category': item.category or None,
+        'seconds': round(item.seconds, 2),
+        'detail': detail[0][:300] if detail else '',
+    }
+
+
+def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
+                     state: dict[str, Any], seconds: float,
+                     slowest: Sequence[dict[str, Any]], code: int,
+                     not_run: Sequence[str] = ()) -> Path | None:
+    """落一份「日更状态卡」：排查日更先读它，不必再翻 1MB+ console 日志。
+
+    每步只留 ``name`` / ``seconds`` / ``ok`` 与 detail 首行，另给 Top5 慢步、总计、
+    失败与告警清单、``daily_index`` 末日与行数、``run_id``；状态字段直接取
+    :attr:`_StepOutcome.status`（ok / warning / failed），不新造口径。
+    按**运行日**命名（不是目标交易日）：同一天多轮时顶层是最后一轮，前几轮压进
+    ``previous_runs``（最多 5 条）。落盘失败只告警，不影响退出码。
+    """
+    now = datetime.now()
+    path = STEP_CARD_DIR / f'daily_step_card_{now:%Y%m%d}.json'
+    failed = [item for item in outcomes if item.status == 'failed']
+    warnings = [item for item in outcomes if item.status == 'warning']
+    report = state.get('report') or {}
+    # 测试里的 plan 是 duck-typed 替身，可能没有 root / range_label：取不到就留空，
+    # 诊断件不参与判定，不能反过来把收尾打断。
+    root = getattr(plan, 'root', None)
+    latest = getattr(plan, 'latest', None)
+    history: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            previous = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            previous = {}
+        if isinstance(previous, dict):
+            history = [item for item in (previous.get('previous_runs') or [])
+                       if isinstance(item, dict)]
+            if previous.get('run_id'):
+                history.append({key: previous.get(key) for key in (
+                    'run_id', 'generated_at', 'target_date', 'range', 'exit',
+                    'seconds', 'counts')})
+    counts = {
+        'steps': len(outcomes),
+        'ok': sum(1 for item in outcomes if item.status == 'ok'),
+        'warning': len(warnings),
+        'failed': len(failed),
+        'failed_critical': sum(1 for item in failed if item.critical),
+    }
+    card = {
+        'schema': 1,
+        'run_id': _run_id(),
+        'generated_at': now.isoformat(timespec='seconds'),
+        'date': now.date().isoformat(),
+        'target_date': latest.isoformat() if latest is not None else None,
+        'range': getattr(plan, 'range_label', ''),
+        'argv': sys.argv[1:],
+        'exit': code,
+        'seconds': round(seconds, 2),
+        'counts': counts,
+        'steps': [_step_entry(item) for item in outcomes],
+        'slowest': [dict(item) for item in slowest],
+        'failed': [_step_entry(item) for item in failed],
+        'warnings': [_step_entry(item) for item in warnings],
+        'not_run': list(not_run),
+        'changed_files': len(state.get('changed') or ()),
+        'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
+        'daily_index': _daily_index_facts(root),
+        'previous_runs': history[-5:],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError as exc:
+        logger.warning('[daily] 状态卡落盘失败（不影响判定）：{}', exc)
+        return None
+    _log_event({'event': 'step_card', 'pid': os.getpid(), 'path': str(path),
+                'run_id': card['run_id'], 'exit': code,
+                'seconds': card['seconds'], 'target': card['target_date'],
+                'failed': counts['failed'], 'warning': counts['warning']})
+    print(f'[日更] 状态卡 {path.as_posix()}（{counts["steps"]} 步 / '
+          f'失败 {counts["failed"]} / 告警 {counts["warning"]}）')
+    return path
+
+
 def _dividend_skip_note(args: argparse.Namespace) -> str:
     if args.skip_dividend_refresh:
         return '  ← 本轮跳过（--skip-dividend-refresh）'
@@ -5469,6 +5598,9 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     if degraded:
         code = 1
     done = {item.key for item in outcomes}
+    not_run = [item[0] for item in _step_list(plan, args, state)
+               if item[0] not in done]
+    _write_step_card(plan, outcomes, state, seconds, slowest, code, not_run)
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
                 'slowest': slowest,
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
@@ -5479,8 +5611,7 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
                     {'step': item['step'], 'name': item['name'],
                      'exit': item['exit']}
                     for item in (state.get('failed_noncritical') or [])],
-                'not_run': [item[0] for item in _step_list(plan, args, state)
-                            if item[0] not in done],
+                'not_run': not_run,
                 'ts': datetime.now().isoformat(timespec='seconds')})
     if args.target_holdings:
         _run_target_holdings(plan.latest, args.capital)

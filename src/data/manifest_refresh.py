@@ -22,8 +22,9 @@
 等）原样保留——本模块不写登记内容，也不新增条目：manifest 里没有该文件时保持
 沉默（``required=True`` 时才报错），避免把「漏登记」伪装成「已登记」。
 
-写盘走 :func:`src.data.atomic_write.write_text_atomic`（DG-9）；内容与原文逐字节
-相同时不落盘，因此重复调用幂等，不会在 ``logs/data_changelog.csv`` 里留下空记录。
+写盘走 :func:`src.data.atomic_write.write_text_atomic`（DG-9）；逐个登记节点比对
+统计字段，全部与磁盘实测一致时既不序列化也不落盘，因此重复调用幂等，不会在
+``logs/data_changelog.csv`` 里留下空记录，也不会把 10k+ 件侧车整体重写一遍。
 
 用法（一次性回写，产物与产者解耦时用）::
 
@@ -266,6 +267,14 @@ def _dump_indent(text: str) -> int:
     return 2
 
 
+def _dump_payload(payload: dict[str, Any], original: str) -> str:
+    """按原文缩进序列化，并在原文以换行结尾时补齐换行（逐字节比对用）。"""
+    text = json.dumps(payload, ensure_ascii=False, indent=_dump_indent(original))
+    if original.endswith('\n') and not text.endswith('\n'):
+        text += '\n'
+    return text
+
+
 def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
                            written: Iterable[Path | str], *,
                            required: bool = False,
@@ -297,6 +306,7 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
     root = Path(store_root)
     nodes = _candidates(payload, root)
     refreshed: list[str] = []
+    mutated = False
     for item in written:
         path = Path(item)
         rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
@@ -312,15 +322,17 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
                     '请先补登记再写盘（DG-3）')
             continue
         for node in hits:
-            _apply(node, path, file_facts_data)
+            if _apply(node, path, file_facts_data):
+                mutated = True
         refreshed.append(rel)
     if not refreshed:
         return []
-    text = json.dumps(payload, ensure_ascii=False, indent=_dump_indent(original))
-    if original.endswith('\n') and not text.endswith('\n'):
-        text += '\n'
-    if text != original:
-        write_text_atomic(text, target)
+    # 逐节点比对统计字段：全部与磁盘一致时连序列化都不做（10k+ 件侧车下
+    # json.dumps 本身就是主要开销），更不落盘。
+    if mutated:
+        text = _dump_payload(payload, original)
+        if text != original:
+            write_text_atomic(text, target)
     return refreshed
 
 
