@@ -6,7 +6,9 @@
 r"""为分区数据集生成目录级 ``manifest.json``（分区清单 + 总行数 + max_date + 生成时间）。
 
 格式与 ``meta/st/daily/manifest.json`` 一致：``range`` / ``max_date`` / ``rows`` /
-``files[]``（path / rows / start / end / bytes），并补 ``trading_days``。
+``files[]``（path / rows / start / end / bytes），并补 ``trading_days`` 与 ``dir``。
+``files[].path`` 只写裸文件名，``dir`` 给出相对列存根的目录，两条一起才能被
+任何消费方解析（缺 ``dir`` 时裸文件名会被按仓库根解析成假 ``file_missing``）。
 幂等：内容（文件清单、行数、日期边界）未变时不重写，保留原 ``built_at``。
 
 用法::
@@ -50,6 +52,9 @@ def build_payload(contract: Any, root: Path) -> dict[str, Any]:
     files = sorted(resolve_files(contract, root))
     if not files:
         raise FileNotFoundError(f'{contract.key} 无分区文件：{contract.pattern}')
+    # ``files[].path`` 只写裸文件名，必须同时落 ``dir``（相对列存根的目录），
+    # 否则消费方只能按仓库根解析裸名，全部判成 file_missing（2026-12-11 实测 729 条假缺失）。
+    dir_rel = Path(str(contract.manifest)).parent.as_posix()
     entries: list[dict[str, Any]] = []
     total = 0
     start: str | None = None
@@ -78,6 +83,7 @@ def build_payload(contract: Any, root: Path) -> dict[str, Any]:
         pl.col(contract.date_column).n_unique()).collect().item())
     return {
         'mode': 'full',
+        'dir': dir_rel,
         'range': {'start': start, 'end': end},
         'max_date': end,
         'trading_days': trading_days,

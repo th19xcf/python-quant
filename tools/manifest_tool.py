@@ -16,7 +16,8 @@
   ``*.manifest.json``，两者都算。
 * **路径解析**：manifest 内登记的路径一律相对 ``data/local_store``；同时兼容
   历史写法（带 ``data/local_store/`` 前缀、Windows 绝对路径、``files`` 字典
-  以文件名为键时的同目录相对路径）。
+  以文件名为键时的同目录相对路径）。条目 ``path`` 只有裸文件名时，先按顶层
+  ``dir`` 解析，未声明 ``dir`` 则回退到 manifest 所在目录（不按仓库根硬解析）。
 * **逐文件核对**：``rows``（parquet 元数据；CSV 为「首行表头之外的数据行数」）、
   ``bytes``（``os.stat``）、
   ``sha256``（1 MiB 分块）、``columns`` / ``cols``、``date_range``（仅在登记时）。
@@ -479,16 +480,18 @@ def collect_records(data: dict[str, Any], manifest_dir: Path, root: Path) -> lis
 
     1. 节点自带 ``path`` / ``source_parquet``；
     2. ``files`` 字典以数据文件名为键（同 ``dir`` 或同 manifest 所在目录）；
-    3. 顶层 ``dir`` 声明时，只写文件名的 ``path`` 挂到该目录下。
+    3. 顶层 ``dir`` 声明时，只写文件名的 ``path`` 挂到该目录下；
+       未声明 ``dir`` 时退回到 manifest 所在目录（历史 manifest 只写裸文件名，
+       按仓库根解析会全部变成假 ``file_missing``）。
     """
     declared_dir = data.get('dir')
     base = resolve(declared_dir, root) if isinstance(declared_dir, str) else manifest_dir
     records: list[Record] = []
 
     def bare_name_path(raw: str) -> Path | None:
-        """``dir`` 已声明时，把「只有文件名」的 path 挂到该目录下。"""
+        """把「只有文件名」的 path 挂到 ``dir`` 或 manifest 所在目录下。"""
         text = raw.strip().replace('\\', '/')
-        if '/' in text or (len(text) > 1 and text[1] == ':') or not isinstance(declared_dir, str):
+        if '/' in text or (len(text) > 1 and text[1] == ':'):
             return None
         return base / text
 
