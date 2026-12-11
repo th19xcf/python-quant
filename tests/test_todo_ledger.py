@@ -93,3 +93,25 @@ def test_gate_reports_md_items_missing_from_csv(tmp_path: Path, capsys):
     assert 'TD-A-04' in bucket_line   # md 未收口且未登记 → 必须报出
     assert 'TD-B-21' not in bucket_line  # 与 TODO-0033 同一笔债，不重复计数
     assert '待派=2' in out             # TODO-0033 + TD-A-04
+
+
+def test_gate_treats_md_hung_as_non_blocking(tmp_path: Path):
+    """md「挂起」= 等外部，不计入待派门禁；「待证」仍计入。"""
+    path = tmp_path / 'todo_ledger.csv'
+    md = tmp_path / '待办台账.md'
+    path.write_text(
+        'id,found_date,source,title,severity,status,owner_session,'
+        'close_evidence,updated_at,note\n',
+        encoding='utf-8',
+    )
+    md.write_text(
+        '| TD-A-05 | A | 缺证据 | s.md:1 | x | 挂起 | 等外部 | 4 条 | 2026-12-06 | 2026-12-11 | — |\n'
+        '| TD-A-17 | A | 缺参考价 | s.md:1 | x | 待证 | 等外部 | 2 行 | 2026-12-06 | 2026-12-11 | — |\n',
+        encoding='utf-8',
+    )
+    assert ledger.main(['gate', '--file', str(path), '--md', str(md)]) == 1
+    md.write_text(
+        '| TD-A-05 | A | 缺证据 | s.md:1 | x | 挂起 | 等外部 | 4 条 | 2026-12-06 | 2026-12-11 | — |\n',
+        encoding='utf-8',
+    )
+    assert ledger.main(['gate', '--file', str(path), '--md', str(md)]) == 0

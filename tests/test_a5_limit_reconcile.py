@@ -42,6 +42,14 @@ def _classify(rows: list[dict], ctx: dict | None = None) -> str:
     return out['category'][0]
 
 
+def test_closure_categories_stay_whitelisted():
+    """TD-B-01 收口依赖：越界三类必须留在 META 的 whitelist 处置。"""
+    from tools.a5_limit_reconcile import META
+    for cat in ('g_share_reform', 'resume_long_suspension',
+                'prev_close_rounding', 'ex_rights'):
+        assert META[cat][1] == 'whitelist', cat
+
+
 def test_g_share_reform_by_name():
     assert _classify([_row(actual_name='G金牛', pct_chg=-21.5,
                            close=5.84, limit_down_price=6.70)]) == 'g_share_reform'
