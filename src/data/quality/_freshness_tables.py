@@ -583,7 +583,7 @@ def _universe_row(store_root: Path, quotes_end_date: date,
               f'（stale_status 登记，不计缺口）；未登记断裂 {len(breaks)} 只')
     if source_lag:
         detail += (f'；源端滞后 {len(source_lag)} 只（manifest tail_gap 声明，'
-                   f'不计缺口）')
+                   f'源端按 T+1 发布、待补，不计缺口）')
     if not registered:
         detail += '；daily_index 不可读，跳过登记校验'
     if unregistered:
