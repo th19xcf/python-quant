@@ -141,6 +141,8 @@ def test_discover_local_files_classifies_and_filters(tmp_path):
     _write_day(tdx, 'sh', '600000', _records(1))
     _write_day(tdx, 'sh', '000001', _records(1))
     _write_day(tdx, 'sh', '510300', _records(1))
+    _write_day(tdx, 'sz', '302132', _records(1))   # 创业板新号段（中航成飞）
+    _write_day(tdx, 'sz', '303000', _records(1))   # 303 尚未分配，非股票
     _write_day(tdx, 'sh', '900901', _records(1))   # B 股：既非指数/基金/个股
     (tdx / 'sh' / 'lday' / 'sh00001.day').write_bytes(b'\x00' * 32)  # 位数不足
     (tdx / 'sh' / 'lday' / 'shabc123.day').write_bytes(b'\x00' * 32)  # 非数字
@@ -151,10 +153,23 @@ def test_discover_local_files_classifies_and_filters(tmp_path):
         '600000.SH': 'stock',
         '000001.SH': 'index',
         '510300.SH': 'fund',
+        '302132.SZ': 'stock',
     }
 
     only_stock = discover_local_files(tdx, 'stock')
-    assert [code for _, code, _ in only_stock] == ['600000.SH']
+    assert sorted(code for _, code, _ in only_stock) == ['302132.SZ', '600000.SH']
+
+
+def test_valid_tdx_stock_code_includes_chinext_302_segment():
+    """302 为创业板新号段：302132 放行，未分配的 303/309 与 B 股仍排除。"""
+    from src.data.tdx_handler import _is_valid_tdx_stock_code
+
+    assert _is_valid_tdx_stock_code('302132', 'sz') is True
+    assert _is_valid_tdx_stock_code('300001', 'sz') is True
+    assert _is_valid_tdx_stock_code('301001', 'sz') is True
+    assert _is_valid_tdx_stock_code('303000', 'sz') is False
+    assert _is_valid_tdx_stock_code('309999', 'sz') is False
+    assert _is_valid_tdx_stock_code('200001', 'sz') is False
 
 
 # ----------------------------------------------------------------------

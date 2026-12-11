@@ -75,10 +75,13 @@ def _is_valid_tdx_stock_code(code, market: str | None = None) -> bool:
     elif code.startswith('399'):
         return True
     # 深市股票：000000-002999、003000-003999（深主板新段）、
-    # 创业板 300000-301999（301 为创业板新段）
+    # 创业板 300000-302999（301 为创业板新段；302 为创业板新号段，
+    # 302132.SZ 中航成飞由 300114 迁移而来，stock_basic board=创业板；
+    # 截至 2026-12-11 通达信 lday 中 302 开头仅有 sz302132.day）。
+    # 303xxx 及以后尚未分配，不放行。
     elif code.startswith('0') or code.startswith('3'):
         num = int(code)
-        return (0 <= num <= 3999) or (300000 <= num <= 301999)
+        return (0 <= num <= 3999) or (300000 <= num <= 302999)
     # 北交所：800000-899999（原新三板精选层）
     # 810xxx 为北交所定向可转债号段（如 810011 优机定转），不属于股票/基金，
     # 不能进入 stock_basic 的股票撮合路径

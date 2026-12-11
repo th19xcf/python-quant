@@ -4889,7 +4889,7 @@ def _step_macro(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     幂等键：只补源端缺失日，按 (date, market) 追加；发布前断言既有行不变。
     """
     if not args.allow_remote:
-        return True, '本轮跳过（未加 --allow-remote）'
+        return True, '本轮跳过（本轮 argv 无 --allow-remote）'
     plan.expected.update(AUX_MACRO_OUTPUTS)
     tool = ROOT / 'tools' / 'margin_daily.py'
     for sub in ('collect', 'build'):
@@ -5093,7 +5093,7 @@ def _dividend_skip_note(args: argparse.Namespace) -> str:
     if args.skip_dividend_refresh:
         return '  ← 本轮跳过（--skip-dividend-refresh）'
     if not args.allow_remote:
-        return '  ← 本轮跳过（未加 --allow-remote）'
+        return '  ← 本轮跳过（本轮 argv 无 --allow-remote）'
     return f'  ← 基金年度批量 + 个股近两报告期，增量窗口 {args.dividend_bootstrap_days} 天兜底'
 
 
@@ -5101,7 +5101,7 @@ def _sw_index_skip_note(args: argparse.Namespace) -> str:
     if args.skip_sw_index:
         return '  ← 本轮跳过（--skip-sw-index）'
     if not args.allow_remote:
-        return '  ← 本轮跳过（未加 --allow-remote）'
+        return '  ← 本轮跳过（本轮 argv 无 --allow-remote）'
     return '  ← 801xxx 只追加本地末根之后的日期，不追 T 日'
 
 
@@ -5109,7 +5109,7 @@ def _dividend_monthly_skip_note(args: argparse.Namespace) -> str:
     if args.skip_dividend_monthly:
         return '  ← 本轮跳过（--skip-dividend-monthly）'
     if not args.allow_remote:
-        return '  ← 本轮跳过（未加 --allow-remote）'
+        return '  ← 本轮跳过（本轮 argv 无 --allow-remote）'
     due, why = _dividend_monthly_due(args.dividend_monthly_days)
     if not due:
         return f'  ← 本轮跳过（{why}）'
@@ -5143,7 +5143,7 @@ def _factor_skip_note(plan: _Plan, args: argparse.Namespace) -> str:
 def _skip_note(key: str, plan: _Plan, args: argparse.Namespace) -> str:  # noqa: C901
     """dry-run 每步的跳过/口径提示（按步骤键逐条分支，拆函数反而更难对读）。"""
     if key == 'fill' and not args.allow_remote:
-        return '  ← 本轮跳过（未加 --allow-remote）'
+        return '  ← 本轮跳过（本轮 argv 无 --allow-remote）'
     if key == 'fund_quote':
         if args.skip_fund_refresh:
             return '  ← 本轮跳过（--skip-fund-refresh）'
@@ -5165,7 +5165,7 @@ def _skip_note(key: str, plan: _Plan, args: argparse.Namespace) -> str:  # noqa:
         return _sw_index_skip_note(args)
     if key == 'industry_pit_monthly':
         if not getattr(args, 'allow_remote_industry_pit', False):
-            return '  ← 本轮跳过（未加 --allow-remote-industry-pit）'
+            return '  ← 本轮跳过（本轮 argv 无 --allow-remote-industry-pit）'
         skip, period = _period_gate(plan, key, 'monthly')
         if skip:
             return f'  ← 本轮跳过（{period}）'
@@ -5203,7 +5203,10 @@ def _skip_note(key: str, plan: _Plan, args: argparse.Namespace) -> str:  # noqa:
 def _print_dry_plan(plan: _Plan, args: argparse.Namespace) -> None:
     print(f'[日更 dry-run] {plan.range_label} | 覆盖 {len(plan.coverage)} 个标的 | '
           f'待补 {len(plan.gaps)} 个 | 计划写 {len(plan.plan_quote)} 件 | '
-          f'输入集合哈希 {plan.inputs["input_hash"][:12]}')
+          f'输入集合哈希 {plan.inputs["input_hash"][:12]} | '
+          f'--allow-remote={"on" if args.allow_remote else "off"} '
+          f'--allow-remote-industry-pit='
+          f'{"on" if getattr(args, "allow_remote_industry_pit", False) else "off"}')
     only_keys = tuple(item.strip() for item in
                       str(getattr(args, 'only', '') or '').split(',') if item.strip())
     if _full_daily_run(args, only_keys):
