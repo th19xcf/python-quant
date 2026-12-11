@@ -32,6 +32,9 @@ FALSY = frozenset({'0', 'false', 'no', 'off', ''})
 #: ``.env`` 兜底缓存：mtime 变化时重读，避免每次访问都读盘。
 _env_file_cache: dict[str, Any] = {'mtime': None, 'values': {}}
 
+#: manifest 侧车回写 / 逐件对账并行线程数的上限（超出按上限截断）。
+MANIFEST_PARALLEL_WORKERS_MAX = 16
+
 
 class EnvConfigError(ValueError):
     """环境变量缺失或类型非法。"""
@@ -98,9 +101,12 @@ ENV_SPECS: dict[str, EnvSpec] = {
     ),
     'QUANT_MANIFEST_PARALLEL_WORKERS': EnvSpec(
         name='QUANT_MANIFEST_PARALLEL_WORKERS', kind='int', default=8,
-        description=('日更 manifest 侧车回写与逐件对账的并行线程数；1=串行。'
-                     '默认 8：瓶颈是 9k+ 件小 JSON 串行读写（I/O 限制），8 路可'
-                     '近似线性加速又低于 NTFS/杀软句柄争用明显上升的阈值'),
+        description=('日更 manifest 侧车回写与逐件对账的并行线程数；1=串行，'
+                     f'上限 {MANIFEST_PARALLEL_WORKERS_MAX}（超出按上限截断）。'
+                     '默认 8：该步是 10k+ 件小 JSON 的解析/序列化（json 模块持 GIL，'
+                     '属 CPU 限制），实测 2026-12-11 本机 10,863 件侧车 workers=8 '
+                     '约 32s、workers=16 约 49s，再往上只会加剧线程争用，'
+                     '故默认留在 8、只保留人工调高的口子'),
     ),
     'QUANT_DAILY_FILL_WORKERS': EnvSpec(
         name='QUANT_DAILY_FILL_WORKERS', kind='int', default=4,
@@ -160,6 +166,11 @@ ENV_SPECS: dict[str, EnvSpec] = {
     'QUANT_TOOL_CALLS': EnvSpec(
         name='QUANT_TOOL_CALLS', kind='str', default='',
         description='收口时记录的本会话工具调用数（非数字按未提供处理）',
+    ),
+    'QUANT_SESSION_USAGE_ROOT': EnvSpec(
+        name='QUANT_SESSION_USAGE_ROOT', kind='str', default='',
+        description=('会话用量事件缓存根（含 *.jsonl）；空=先试 TRAE_HUB_EVENT_CACHE '
+                     '或原位置，再试 work/cache/session_usage'),
     ),
 }
 
@@ -337,8 +348,13 @@ def manifest_hash_cache_override() -> str:
 
 
 def manifest_parallel_workers() -> int:
-    """日更 manifest 侧车回写 / 逐件对账的并行线程数（≥1；1 表示串行）。"""
-    return max(1, int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS')))
+    """日更 manifest 侧车回写 / 逐件对账的并行线程数（1~上限；1 表示串行）。
+
+    上限 :data:`MANIFEST_PARALLEL_WORKERS_MAX` 防手滑写成几百路把句柄打满；
+    默认 8（实测优于 16，见 ``ENV_SPECS`` 里的说明）。
+    """
+    return max(1, min(MANIFEST_PARALLEL_WORKERS_MAX,
+                      int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS'))))
 
 
 def daily_fill_workers() -> int:
@@ -409,6 +425,11 @@ def tool_calls_override() -> int | None:
     """本会话工具调用数覆盖；非数字按未提供处理（保持历史行为）。"""
     raw = str(get_env('QUANT_TOOL_CALLS')).strip()
     return int(raw) if raw.isdigit() else None
+
+
+def session_usage_root_override() -> str:
+    """会话用量事件缓存根覆盖；空表示按默认顺序探测。"""
+    return str(get_env('QUANT_SESSION_USAGE_ROOT')).strip()
 
 
 def env_spec_table() -> list[dict[str, Any]]:

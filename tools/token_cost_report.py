@@ -873,6 +873,20 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         and (task.source == 'legacy' or task.date[:10] < METERING_SINCE))
     missing_tokens_new = missing_tokens - missing_tokens_historical
     token_measured = len(tasks) - missing_tokens
+    calls_measured = len(tasks) - missing_calls
+    duration_measured = len(tasks) - missing_duration
+    measurable_rows = sum(
+        1 for task in tasks
+        if task.calls is not None and task.duration is not None)
+    unmeasured_rows = sum(
+        1 for task in tasks
+        if task.calls is None and task.duration is None)
+    partial_rows = len(tasks) - measurable_rows - unmeasured_rows
+    total = len(tasks)
+
+    def _coverage(count: int) -> float:
+        return round(count / total, 3) if total else 0.0
+
     missing_rows = sum(1 for task in tasks
                        if task.calls is None or task.duration is None)
     missing_rate = round(missing_rows / len(tasks), 3) if tasks else 0.0
@@ -922,6 +936,16 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'mismatch': mismatch,
         'missing_calls': missing_calls,
         'missing_duration': missing_duration,
+        'calls_measured': calls_measured,
+        'calls_unmeasured': missing_calls,
+        'calls_coverage': _coverage(calls_measured),
+        'duration_measured': duration_measured,
+        'duration_unmeasured': missing_duration,
+        'duration_coverage': _coverage(duration_measured),
+        'measurable_rows': measurable_rows,
+        'partial_rows': partial_rows,
+        'unmeasured_rows': unmeasured_rows,
+        'measurable_coverage': _coverage(measurable_rows),
         'missing_tokens': missing_tokens,
         'missing_tokens_historical': missing_tokens_historical,
         'missing_tokens_new': missing_tokens_new,
@@ -1006,7 +1030,15 @@ def _one_line(report: dict[str, Any]) -> str:
             f"{len(report['models'])} 模型）| "
             f"项目 {projects or '无'} | "
             f"超支 {report['overrun_total']} 单（未归类 {len(report['unclassified'])}）| "
-            f"缺失 {report['missing_rows']} 单（{report['missing_rate']:.1%}），"
+            f"度量覆盖 调用 {report['calls_measured']}/{report['rows']}"
+            f"（{report['calls_coverage']:.1%}）/ 耗时 "
+            f"{report['duration_measured']}/{report['rows']}"
+            f"（{report['duration_coverage']:.1%}）/ 两项齐全 "
+            f"{report['measurable_rows']}/{report['rows']}"
+            f"（{report['measurable_coverage']:.1%}），"
+            f"未度量两项皆缺 {report['unmeasured_rows']} 单，"
+            f"缺失任一项 {report['missing_rows']} 单"
+            f"（{report['missing_rate']:.1%}，不摊入均值）| "
             f"token 已计量 {token_measured} / 未计量 {report['missing_tokens']} 单"
             f"（历史不可补 {token_historical} / 新单未采集 {token_new}）| "
             f"行覆盖 {coverage_text} | 红灯 {len(report['red_flags'])} | "
@@ -1085,9 +1117,14 @@ def render_markdown(report: dict[str, Any]) -> str:
             f'{name} {count} 单' for name, count in report['task_classes'].items()),
         '- 模型分布：' + ' / '.join(
             f'{name} {count} 单' for name, count in report['models'].items()),
-        f"- 度量缺失：缺调用 {report['missing_calls']} 单 / 缺耗时 "
-        f"{report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单，"
-        f"缺失率 {report['missing_rate']:.1%}；token 已计量 "
+        f"- 度量覆盖：调用 {report['calls_measured']}/{report['rows']} "
+        f"（{report['calls_coverage']:.1%}）/ 耗时 {report['duration_measured']}/"
+        f"{report['rows']}（{report['duration_coverage']:.1%}）/ 两项齐全 "
+        f"{report['measurable_rows']}/{report['rows']}"
+        f"（{report['measurable_coverage']:.1%}）；未度量两项皆缺 "
+        f"{report['unmeasured_rows']} 单（缺调用 {report['missing_calls']} 单 / "
+        f"缺耗时 {report['missing_duration']} 单 / 缺任一项 {report['missing_rows']} 单）；"
+        f"token 已计量 "
         f"{report.get('token_measured', 0)} 单 / 未计量 {report['missing_tokens']} 单"
         f"（历史不可补 {report.get('missing_tokens_historical', 0)} / 新单未采集 "
         f"{report.get('missing_tokens_new', report['missing_tokens'])}）",
@@ -1109,6 +1146,25 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines += [f'- 本次命中：{item}' for item in report['red_flags']]
     else:
         lines.append('- 本次无红灯')
+    lines += [
+        '',
+        '## 度量覆盖（未度量不摊入均值）',
+        '',
+        '| 维度 | 已度量 | 未度量 | 覆盖率 | 说明 |',
+        '|---|---:|---:|---:|---|',
+        f"| tool_calls | {report['calls_measured']} | {report['calls_unmeasured']} | "
+        f"{report['calls_coverage']:.1%} | 未度量不参与均值 / P50 / P75 / 超支判定 |",
+        f"| duration_min | {report['duration_measured']} | "
+        f"{report['duration_unmeasured']} | {report['duration_coverage']:.1%} | "
+        '同上，不按 0 计入 |',
+        f"| 两项齐全 | {report['measurable_rows']} | "
+        f"{report['rows'] - report['measurable_rows']} | "
+        f"{report['measurable_coverage']:.1%} | 同时算 calls 与耗时单均的样本量 |",
+        '',
+        f"> 其中部分度量 {report['partial_rows']} 单（两项只测到一项），"
+        f"完全未度量 {report['unmeasured_rows']} 单；未度量统一写 `unmeasured`，"
+        '不得估算成 0。',
+    ]
     lines += _daily_and_baseline_section(report)
     lines += [
         '',
@@ -1284,6 +1340,11 @@ def main(argv: list[str] | None = None) -> int:
             'attribution': dict.fromkeys(ATTRIBUTIONS, 0),
             'unclassified': [], 'mismatch': [],
             'missing_calls': 0, 'missing_duration': 0, 'missing_tokens': 0,
+            'calls_measured': 0, 'calls_unmeasured': 0, 'calls_coverage': 0.0,
+            'duration_measured': 0, 'duration_unmeasured': 0,
+            'duration_coverage': 0.0,
+            'measurable_rows': 0, 'partial_rows': 0, 'unmeasured_rows': 0,
+            'measurable_coverage': 0.0,
             'missing_rows': 0, 'missing_rate': 0.0,
             'coverage': None, 'coverage_note': '无数据',
             'red_flags': [], 'review_hints': [], 'insufficient': [],

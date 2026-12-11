@@ -156,6 +156,62 @@ def test_calls_unmeasured_with_reason(tmp_path, monkeypatch):
     assert '事件缓存' in result['calls_reason']
 
 
+def test_cache_root_from_env_override(tmp_path, monkeypatch):
+    """QUANT_SESSION_USAGE_ROOT 可指向稳定目录，不再依赖临时 / hub 缓存位置。"""
+    cache = tmp_path / 'stable_usage'
+    _write_events(cache, [{'type': 'tool_call'}, {'type': 'tool_call'}])
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', None)
+    monkeypatch.setenv('QUANT_SESSION_USAGE_ROOT', str(cache))
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+
+    result = fc.measure_metrics(_args(), rows=fc._read_rows(ledger),
+                                now=datetime.now())
+
+    assert result['calls'] == 2
+    assert result['cache_file'] == str(next(cache.rglob('*.jsonl')))
+
+
+def test_stable_root_used_when_hub_cache_empty(tmp_path, monkeypatch):
+    """原位置没有 jsonl 时自动退到 work/cache/session_usage 稳定目录。"""
+    from tools import task_timing_record as timing
+
+    empty_hub = tmp_path / 'hub_cache'
+    empty_hub.mkdir()
+    stable = tmp_path / 'stable_usage'
+    _write_events(stable, [{'type': 'tool_call'}])
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', None)
+    monkeypatch.setenv('TRAE_HUB_EVENT_CACHE', str(empty_hub))
+    monkeypatch.delenv('QUANT_SESSION_USAGE_ROOT', raising=False)
+    monkeypatch.setattr(timing, 'STABLE_CACHE_ROOT', stable)
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+
+    result = fc.measure_metrics(_args(), rows=fc._read_rows(ledger),
+                                now=datetime.now())
+
+    assert result['calls'] == 1
+    assert 'stable_usage' in result['cache_file']
+
+
+def test_duration_falls_back_to_cache_creation_time(tmp_path, monkeypatch):
+    """账本没有本单时间戳时，耗时退回会话缓存文件创建时间（实测区间，非估算）。"""
+    cache = tmp_path / 'hub_cache'
+    _write_events(cache, [{'type': 'tool_call'}])
+    monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', cache)
+    monkeypatch.setattr(fc, '_cache_created_at',
+                        lambda path: datetime(2026, 12, 11, 10, 0, 0))
+    ledger = tmp_path / 'task_ledger.csv'
+    _write_ledger(ledger, [])
+    monkeypatch.setenv('TRAE_CHAT_SESSION_ID', 'sess-unknown')
+
+    result = fc.measure_metrics(_args(), rows=fc._read_rows(ledger),
+                                now=datetime(2026, 12, 11, 10, 25, 0))
+
+    assert result['duration'] == 25.0
+    assert '创建时间' in result['duration_source']
+
+
 def test_unrecognized_event_cache_is_unmeasured_not_zero(tmp_path, monkeypatch):
     """有缓存但无 tool 事件时按未取到处理，绝不当成 0 次调用。"""
     cache = tmp_path / 'hub_cache'

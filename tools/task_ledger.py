@@ -89,6 +89,8 @@ GATE_CONTINUE = 'continue'
 GATE_HANDOFF = 'handoff'
 GATE_STOP = 'stop'
 UNKNOWN = 'unknown'
+#: 取不到实测值时统一写法：与 token 流水同口径，禁止留空或估算成 0。
+UNMEASURED = 'unmeasured'
 _COMMIT_RE = re.compile(r'commit\s+([0-9a-fA-F]{7,40})')
 #: 误把 commit 哈希当 title 的判据（大小写十六进制都算哈希）。
 _COMMIT_TITLE_RE = re.compile(r'^[0-9a-f]{7,40}$', re.IGNORECASE)
@@ -602,6 +604,8 @@ def append_finalize_row(
     task_id: str | None = None,
     tool_calls: int | None = None,
     duration_min: float | None = None,
+    calls_reason: str = '',
+    duration_reason: str = '',
     rounds: int | str | None = None,
     budget_calls: int | str | None = None,
     anomaly: str = '',
@@ -613,7 +617,8 @@ def append_finalize_row(
     （缺省用可追溯标识 ``commit_<短哈希>``，不再回落到裸哈希或提交标题）、
     ``rounds`` 记轮次（显式入参优先，可传 ``unknown``；否则取同标识既有行数 +1，
     找不到派单行写 ``unknown`` 并在 stderr 告警、不阻断）、``tool_calls`` 记调用数
-    （未知写 ``unknown``）、``duration_min`` 记耗时（未知留空）、``note`` 记
+    （取不到写 ``unmeasured`` 并在 note 记 ``calls_reason``）、``duration_min`` 记
+    耗时（取不到写 ``unmeasured`` 并在 note 记 ``duration_reason``）、``note`` 记
     ``commit <短哈希>`` 供去重、``budget_calls`` 沿用同标识派单行的预算。
 
     ``title`` 重复 ``session_id``（缺省为 ``commit_<短哈希>``）。``budget_calls``
@@ -650,6 +655,14 @@ def append_finalize_row(
     except ValueError as exc:
         raise RuntimeError(f'拒绝写入：{exc}') from None
     note = marker if not anomaly else f'{marker}; anomaly={anomaly}'
+    if tool_calls is None:
+        note += f'; calls={UNMEASURED}'
+        if calls_reason:
+            note += f'({calls_reason})'
+    if duration_min is None:
+        note += f'; duration={UNMEASURED}'
+        if duration_reason:
+            note += f'({duration_reason})'
     if budget_text == UNKNOWN:
         note = f'{note}; budget=unmeasured'
         print(f'警告：预算取不到，账本 {ident} 的 budget_calls 记 {UNKNOWN}（未计量）',
@@ -661,8 +674,8 @@ def append_finalize_row(
         'phase': 'done',
         'turns': '',
         'rounds': rounds_text,
-        'tool_calls': UNKNOWN if tool_calls is None else str(tool_calls),
-        'duration_min': '' if duration_min is None else str(duration_min),
+        'tool_calls': UNMEASURED if tool_calls is None else str(tool_calls),
+        'duration_min': UNMEASURED if duration_min is None else str(duration_min),
         'note': note,
         'budget_calls': budget_text,
     }

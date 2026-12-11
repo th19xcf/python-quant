@@ -97,12 +97,13 @@ from tools.task_ledger import (  # noqa: E402
     append_finalize_row,
 )
 from tools.task_timing_record import (  # noqa: E402
-    DEFAULT_CACHE_ROOT,
-    current_model,
-    record_model,
+    DEFAULT_FILE as TIMING_FILE,
 )
 from tools.task_timing_record import (  # noqa: E402
-    DEFAULT_FILE as TIMING_FILE,
+    current_model,
+    extract_model_name,
+    record_model,
+    resolve_cache_roots,
 )
 
 FAMILY_ORDER = (
@@ -126,8 +127,10 @@ BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
-#: 会话事件缓存根：与 ``task_timing_record`` 同源，取当前任务的事件流 jsonl。
-SESSION_CACHE_ROOT = DEFAULT_CACHE_ROOT
+#: 会话事件缓存根的显式覆盖（测试与 ``--session-usage-root`` 用）；``None`` 时按
+#: :func:`tools.task_timing_record.resolve_cache_roots` 的顺序探测：原位置 hub 缓存
+#: → 稳定目录 ``work/cache/session_usage``。不再把临时目录写死在代码里。
+SESSION_CACHE_ROOT: Path | None = None
 #: 计入「工具调用」的事件类型，按优先级取第一个有命中的类型（避免 call/result 双计）。
 TOOL_EVENT_TYPES = ('tool_call', 'tool_use', 'tool_result')
 #: 事件缓存单文件扫描上限；超过即放弃扫描并写未取到，不读入大文件。
@@ -845,30 +848,60 @@ def _session_start(
     return None, f'账本无本会话/本任务的时间戳（{keys}）'
 
 
-def _session_event_file(start: datetime | None) -> tuple[Path | None, str]:
-    """定位会话事件缓存 jsonl：取最新一个，且不得早于会话起始时间。"""
-    root = Path(SESSION_CACHE_ROOT)
-    if not root.is_dir():
-        return None, f'会话事件缓存目录不存在（{root}）'
-    files = [path for path in root.rglob('*.jsonl') if path.is_file()]
-    if not files:
-        return None, f'会话事件缓存无 jsonl（{root}）'
-    newest = max(files, key=lambda path: path.stat().st_mtime)
+def _session_event_file(
+    start: datetime | None,
+    cache_root: str | Path | None = None,
+) -> tuple[Path | None, str]:
+    """定位会话事件缓存 jsonl：多根依次尝试，取最新一个且不得早于会话起始时间。
+
+    根目录顺序见 :func:`tools.task_timing_record.resolve_cache_roots`：显式参数 /
+    ``QUANT_SESSION_USAGE_ROOT`` / 原位置 hub 缓存 / 稳定目录
+    ``work/cache/session_usage``。全部没有 jsonl 时返回已试路径清单，便于缺因自证。
+    """
+    explicit = cache_root if cache_root is not None else SESSION_CACHE_ROOT
+    roots = resolve_cache_roots(explicit)
+    candidates: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        files = [path for path in root.rglob('*.jsonl') if path.is_file()]
+        if files:
+            candidates.append(max(files, key=lambda path: path.stat().st_mtime))
+    if not candidates:
+        tried = '、'.join(str(root) for root in roots)
+        return None, f'会话事件缓存无 jsonl（已试：{tried}）'
+    newest = max(candidates, key=lambda path: path.stat().st_mtime)
     if start is not None and datetime.fromtimestamp(newest.stat().st_mtime) < start:
         return None, f'事件缓存 {newest.name} 早于会话起始，未计入'
     return newest, ''
 
 
-def count_session_tool_events(start: datetime | None) -> tuple[int | None, str]:
+def _cache_created_at(path: Path) -> datetime | None:
+    """缓存文件创建时间：Windows 用 ``st_ctime``（真实创建），其余平台退回同一字段。"""
+    try:
+        stamp = path.stat().st_ctime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp)
+
+
+def count_session_tool_events(
+    start: datetime | None,
+    cache_root: str | Path | None = None,
+    *,
+    path: Path | None = None,
+    reason: str = '',
+) -> tuple[int | None, str]:
     """从会话事件缓存数工具调用；数不到返回 ``(None, 原因)``，从不抛错。
 
     只统计 ``type`` 属于 :data:`TOOL_EVENT_TYPES` 的事件，并按优先级取第一个有命中的
     类型（避免同一调用既有 call 又有 result 时重复计数）。文件缺失、超过 50MB 或格式
     无法识别（有文件但 0 条命中）一律视为未取到，不写 0、不估算。
     """
-    path, why = _session_event_file(start)
     if path is None:
-        return None, why
+        path, reason = _session_event_file(start, cache_root)
+    if path is None:
+        return None, reason
     try:
         if path.stat().st_size > SESSION_CACHE_LIMIT_BYTES:
             return None, f'事件缓存 {path.name} 超过 50MB，未扫描'
@@ -1013,11 +1046,18 @@ def scan_token_usage(path: Path) -> tuple[dict[str, int] | None, str]:
     return result, note
 
 
-def measure_token_usage(start: datetime | None) -> tuple[dict[str, int], str]:
+def measure_token_usage(
+    start: datetime | None,
+    cache_root: str | Path | None = None,
+    *,
+    path: Path | None = None,
+    reason: str = '',
+) -> tuple[dict[str, int], str]:
     """定位会话事件缓存并取 token 用量；取不到返回 ``({}, 缺因)``，从不抛错。"""
-    path, why = _session_event_file(start)
     if path is None:
-        return {}, f'tokens:未取到（{why}）'
+        path, reason = _session_event_file(start, cache_root)
+    if path is None:
+        return {}, f'tokens:未取到（{reason}）'
     usage, label = scan_token_usage(path)
     if usage is None:
         return {}, label
@@ -1029,39 +1069,52 @@ def measure_metrics(
     *,
     rows: list[dict] | None = None,
     now: datetime | None = None,
+    cache_root: str | Path | None = None,
 ) -> dict:
     """尽量由脚本自测 calls、耗时与 token；取不到返回 ``None`` + 缺因，绝不抛错。
 
     顺序：显式参数 → 环境变量（仅 calls）→ 账本会话/任务时间戳（耗时）→
-    会话事件缓存（calls 与 usage）。返回值键：``calls`` / ``calls_source`` /
-    ``calls_reason`` / ``duration`` / ``duration_source`` / ``duration_reason`` /
-    ``input_tokens`` / ``output_tokens`` / ``total_tokens`` / ``tokens_source`` /
-    ``tokens_reason``。
+    会话事件缓存（calls / usage，耗时在账本无时间戳时退回缓存文件创建时间）。
+    返回值键：``calls`` / ``calls_source`` / ``calls_reason`` / ``duration`` /
+    ``duration_source`` / ``duration_reason`` / ``input_tokens`` / ``output_tokens`` /
+    ``total_tokens`` / ``tokens_source`` / ``tokens_reason`` / ``cache_file``。
     """
     result: dict[str, Any] = {
         'calls': None, 'calls_source': '', 'calls_reason': 'tool_calls:未取到',
         'duration': None, 'duration_source': '',
         'duration_reason': 'duration_min:未取到',
         'input_tokens': None, 'output_tokens': None, 'total_tokens': None,
-        'tokens_source': '', 'tokens_reason': '',
+        'tokens_source': '', 'tokens_reason': '', 'cache_file': '',
     }
     ledger = rows if rows is not None else _ledger_rows_safe()
     dispatch_title = resolve_ledger_title(args, commit='', rows=ledger)
     start, start_label = _session_start(ledger, _current_session_id(), dispatch_title)
+    event_path, event_reason = _session_event_file(start, cache_root)
+    if event_path is not None:
+        result['cache_file'] = str(event_path)
 
+    reference = now or datetime.now()
     duration = getattr(args, 'duration_min', None)
     if duration is not None:
         result.update(duration=float(duration), duration_source='参数 --duration-min')
-    elif start is None:
-        result['duration_reason'] = f'duration_min:未取到（无 --duration-min；{start_label}）'
-    else:
-        reference = now or datetime.now()
+    elif start is not None:
         minutes = (reference - start).total_seconds() / 60.0
         if minutes < 0:
             result['duration_reason'] = (
                 f'duration_min:未取到（{start_label} 晚于当前时间 {reference.isoformat()}）')
         else:
             result.update(duration=round(minutes, 1), duration_source=start_label)
+    else:
+        created = _cache_created_at(event_path) if event_path is not None else None
+        minutes = ((reference - created).total_seconds() / 60.0
+                   if created is not None else -1.0)
+        if created is not None and event_path is not None and minutes >= 0:
+            source = (f'会话事件缓存文件创建时间 {created.isoformat()}'
+                      f'（{event_path.name}）')
+            result.update(duration=round(minutes, 1), duration_source=source)
+        else:
+            result['duration_reason'] = (
+                f'duration_min:未取到（无 --duration-min；{start_label}；{event_reason}）')
 
     calls = getattr(args, 'tool_calls', None)
     if calls is not None:
@@ -1071,7 +1124,8 @@ def measure_metrics(
         if env_calls is not None:
             result.update(calls=env_calls, calls_source='环境变量 QUANT_TOOL_CALLS')
         else:
-            counted, label = count_session_tool_events(start)
+            counted, label = count_session_tool_events(
+                start, path=event_path, reason=event_reason)
             if counted is None:
                 result['calls_reason'] = (
                     'tool_calls:未取到（无 --tool-calls/QUANT_TOOL_CALLS；'
@@ -1088,7 +1142,8 @@ def measure_metrics(
         result.update(explicit_tokens)
         result['tokens_source'] = '参数 --input-tokens/--output-tokens/--total-tokens'
     else:
-        usage, label = measure_token_usage(start)
+        usage, label = measure_token_usage(
+            start, path=event_path, reason=event_reason)
         if usage:
             result.update(input_tokens=usage.get('input'),
                           output_tokens=usage.get('output'),
@@ -1193,10 +1248,14 @@ def record_ledger(
         rows = []
     ident = f'commit_{head[:7]}'
     dispatch_title = resolve_ledger_title(args, commit='', rows=rows)
-    metrics = measure_metrics(args, rows=rows)
+    cache_root = getattr(args, 'session_usage_root', None)
+    metrics = measure_metrics(args, rows=rows, cache_root=cache_root)
     calls = metrics['calls']
     if calls is None:
-        print(f'warning：调用数取不到，账本写 unknown（{metrics["calls_reason"]}）',
+        print(f'warning：调用数取不到，账本写 unmeasured（{metrics["calls_reason"]}）',
+              file=sys.stderr)
+    if metrics['duration'] is None:
+        print(f'warning：耗时取不到，账本写 unmeasured（{metrics["duration_reason"]}）',
               file=sys.stderr)
     budget = getattr(args, 'budget_calls', None)
     if budget is None:
@@ -1217,6 +1276,8 @@ def record_ledger(
             task_id=ident,
             tool_calls=calls,
             duration_min=metrics['duration'],
+            calls_reason=metrics['calls_reason'],
+            duration_reason=metrics['duration_reason'],
             budget_calls=budget,
             anomaly=anomaly,
         )
@@ -1265,7 +1326,8 @@ def record_token_log(
     ``token_cost_report.py --writeback`` 按 ``task_class × model`` 基线回写。
     """
     title = f'commit_{head[:7]}'
-    metrics = measure_metrics(args)
+    cache_root = getattr(args, 'session_usage_root', None)
+    metrics = measure_metrics(args, cache_root=cache_root)
     calls = metrics['calls']
     duration = metrics['duration']
     input_tokens = metrics['input_tokens']
@@ -1273,10 +1335,14 @@ def record_token_log(
     total_tokens = metrics['total_tokens']
     model = (getattr(args, 'model', '') or '').strip()
     if not model:
-        try:
-            model = current_model()[0]
-        except Exception:  # noqa: BLE001 —— 模型读取永不阻断收口
-            model = 'unknown'
+        cache_file = metrics.get('cache_file') or ''
+        if cache_file:
+            model = extract_model_name(Path(cache_file))
+        if not model or model == 'unknown':
+            try:
+                model = current_model()[0]
+            except Exception:  # noqa: BLE001 —— 模型读取永不阻断收口
+                model = 'unknown'
     unmeasured = token_log.UNMEASURED
 
     def _tokens(value: object) -> str:
@@ -1440,6 +1506,9 @@ def main(argv: list[str] | None = None) -> int:
                              'rules/docs/ops/query）；缺省按提交标题推断')
     parser.add_argument('--model', default='',
                         help='token 流水 model；缺省读会话缓存，取不到标 unmeasured')
+    parser.add_argument('--session-usage-root', default='',
+                        help='会话用量事件缓存根；缺省按 QUANT_SESSION_USAGE_ROOT、'
+                             '原位置 hub 缓存、work/cache/session_usage 顺序探测')
     parser.add_argument('--input-tokens', type=int, help='输入 token 实测值；缺省标 unmeasured')
     parser.add_argument('--output-tokens', type=int, help='输出 token 实测值；缺省标 unmeasured')
     parser.add_argument('--total-tokens', type=int, help='总 token 实测值；缺省标 unmeasured')

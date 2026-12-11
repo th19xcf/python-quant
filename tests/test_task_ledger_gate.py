@@ -84,14 +84,18 @@ def test_append_finalize_row_is_idempotent_per_commit(tmp_path):
     assert len(_rows(ledger)) == 1
 
 
-def test_append_finalize_row_marks_unknown_calls(tmp_path):
-    """调用数与耗时取不到时写 unknown / 留空；任务标识必须显式给，不再退化为哈希。"""
+def test_append_finalize_row_marks_unmeasured_calls(tmp_path):
+    """调用数与耗时取不到时写 unmeasured + 缺因；任务标识必须显式给，不再退化为哈希。"""
     ledger = tmp_path / 'task_ledger.csv'
-    append_finalize_row(ledger, commit='cafe1234', task_id='任务X', tool_calls=None,
-                        duration_min=None, budget_calls=5)
+    append_finalize_row(
+        ledger, commit='cafe1234', task_id='任务X', tool_calls=None,
+        duration_min=None, calls_reason='tool_calls:无会话缓存',
+        duration_reason='duration_min:无账本时间戳', budget_calls=5)
     row = _rows(ledger)[0]
-    assert row['tool_calls'] == 'unknown'
-    assert row['duration_min'] == ''
+    assert row['tool_calls'] == 'unmeasured'
+    assert row['duration_min'] == 'unmeasured'
+    assert 'calls=unmeasured(tool_calls:无会话缓存)' in row['note']
+    assert 'duration=unmeasured(duration_min:无账本时间戳)' in row['note']
     assert row['session_id'] == '任务X'
     assert row['title'] == '任务X'
     assert row['budget_calls'] == '5'

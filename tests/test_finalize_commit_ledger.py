@@ -153,6 +153,19 @@ def _token_rows(path):
     return tasks
 
 
+def test_record_ledger_writes_unmeasured_reasons(tmp_path, monkeypatch):
+    """账本取不到 calls / 耗时时写 unmeasured 与缺因，不留空、不估算。"""
+    ok = fc.record_ledger('abcdef1234567', _args(), 'chore(x): y')
+
+    assert ok is True
+    rows = fc._read_rows(fc.DEFAULT_LEDGER)
+    done = rows[-1]
+    assert done['tool_calls'] == 'unmeasured'
+    assert done['duration_min'] == 'unmeasured'
+    assert 'calls=unmeasured' in done['note']
+    assert 'duration=unmeasured' in done['note']
+
+
 def test_token_log_marks_unmeasured_without_blocking(tmp_path, monkeypatch):
     """收尾取不到 calls / 耗时 / 模型时写 unmeasured + 缺因，不估算也不阻断。"""
     token_log = tmp_path / 'token_log.csv'

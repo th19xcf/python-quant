@@ -231,6 +231,30 @@ def test_json_output_structure(tmp_path, capsys):
     assert len(payload['daily_missing']) == 1
 
 
+def test_coverage_separates_measured_and_unmeasured(tmp_path, capsys):
+    """可度量样本量与未度量分开统计，未度量不摊入均值。"""
+    _write(tmp_path / 'token_log.csv', [
+        _line(task_id='B1', tool_calls='10', duration_min='5'),
+        _line(task_id='C1', tool_calls='12', duration_min='unmeasured'),
+        _line(task_id='D1', tool_calls='unmeasured', duration_min='7'),
+        _line(task_id='E1', tool_calls='unmeasured', duration_min='unmeasured'),
+    ])
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['calls_measured'] == 2
+    assert payload['calls_unmeasured'] == 2
+    assert payload['calls_coverage'] == 0.5
+    assert payload['duration_measured'] == 2
+    assert payload['duration_unmeasured'] == 2
+    assert payload['duration_coverage'] == 0.5
+    assert payload['measurable_rows'] == 1
+    assert payload['partial_rows'] == 2
+    assert payload['unmeasured_rows'] == 1
+    assert payload['measurable_coverage'] == 0.25
+    assert payload['missing_rows'] == 3
+    assert payload['missing_rate'] == 0.75
+
+
 def test_baseline_p50_p75_and_insufficient_label(tmp_path, capsys):
     """分层基线用 P50/P75；组内 <2 单标「不足，不判定」，不跨组借用。"""
     _write(tmp_path / 'token_log.csv', [
