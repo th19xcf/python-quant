@@ -171,6 +171,27 @@ EX_RIGHTS_REFERENCE: dict[tuple[str, str], dict[str, Any]] = {
                   '方案之剩余红利分派实施公告》，除息日 2010-05-07',
         'source_url': 'http://static.cninfo.com.cn/finalpage/2010-04-28/57883916.PDF',
     },
+    # 000972.SZ 2026-12-14：重整计划资本公积转增（每 10 股转增 10 股，共
+    # 771,283,579 股），转增股票不向原股东分配，全部用于引入重整投资人
+    # （1.91/2.52 元每股）与清偿债务。交易所按重整口径调整除权参考价：
+    # [(3.58-0)×771,283,579+1,260,242,916.00+1,245,824,307.63]
+    # ÷(771,283,579+210,040,486+561,243,093)=3.41。股权登记日 2026-12-11
+    # 停牌一天，2026-12-14 复牌。沪深主板 ST 幅度自 2026-07-06 起由 5% 放宽
+    # 至 10%，故复牌首日按 3.41 的 10% 设限。
+    ('2026-12-14', '000972.SZ'): {
+        'prev_close_raw': 3.58,
+        'ref_price': 3.41,
+        'basis': 'share_change_derived',
+        'formula': '除权参考价=[(3.58-0)×771,283,579+1,260,242,916.00'
+                   '+1,245,824,307.63]÷(771,283,579+210,040,486+561,243,093)'
+                   '=3.41；沪深主板 ST 10%（2026-07-06 起）：'
+                   '涨停=3.41×1.10=3.751→3.75，跌停=3.41×0.90=3.069→3.07',
+        'source': '巨潮 2026-12-12《关于资本公积金转增股本实施后首个交易日开盘'
+                  '参考价调整的提示公告》(2026-91号) 与《关于重整计划资本公积金'
+                  '转增股本实施进展暨公司股票复牌的公告》，复牌日 2026-12-14',
+        'source_url': 'https://static.cninfo.com.cn/finalpage/2026-12-12/'
+                      '1225722687.PDF',
+    },
 }
 
 #: 除权类 ``g_share_unresolved`` 中「已登记除权、当日封涨停」的放行错误名单。
@@ -692,13 +713,23 @@ def _apply_ex_rights_reference(
         raise RuntimeError(
             '除权参考价注册行与行情前收不一致，拒绝按旧参考价复算：'
             f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw"]).to_dicts()}')
+    # 交易所已为当日公布除权参考价，说明当日按参考价设涨跌幅限制。若该日同时
+    # 被复牌规则判为「不设涨跌幅」（如 000972 股权登记日停牌一天后复牌），
+    # 以公告参考价为准恢复限制：只清掉复牌这一项，退市整理首日/股改/北交所
+    # 平移等其它不设限原因保持不变。
+    ex_ref = pl.col('_ex_ref_price').is_not_null()
     frame = frame.with_columns([
-        pl.when(pl.col('_ex_ref_price').is_not_null())
+        pl.when(ex_ref)
         .then(pl.col('_ex_ref_price')).otherwise(pl.col('prev_close'))
         .alias('prev_close'),
-        pl.when(pl.col('_ex_ref_price').is_not_null())
+        pl.when(ex_ref)
         .then(pl.lit('ex_rights_reference'))
         .otherwise(pl.col('prev_close_source')).alias('prev_close_source'),
+        pl.when(ex_ref)
+        .then(pl.col('_delist_first') | pl.col('_is_gshare') | pl.col('_is_bse_pre'))
+        .otherwise(pl.col('_no_limit')).alias('_no_limit'),
+        pl.when(ex_ref).then(pl.lit(False)).otherwise(pl.col('_is_resume'))
+        .alias('_is_resume'),
     ])
     counters['ex_rights_reference_rows'] = int(hit.height)
     return frame, pl.col('_ex_ref_basis')

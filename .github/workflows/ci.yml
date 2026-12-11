@@ -83,6 +83,7 @@ jobs:
           pytest tests/test_cost_model_rates.py tests/test_cost_impact.py \
             tests/test_execution_core_consistency.py tests/test_engine_equivalence.py \
             tests/test_limit_table_rules.py tests/test_limit_table_contract.py \
+            tests/test_limit_board_marks.py \
             tests/test_st_limit_relax_2026.py tests/test_tradability.py \
             tests/test_risk_engine.py tests/test_p0_hardening.py \
             tests/test_core_usecases.py tests/test_optional_dependency_isolation.py \

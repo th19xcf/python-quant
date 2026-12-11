@@ -27,6 +27,7 @@ _SCHEMA = {
     'board': pl.Utf8, 'list_date': pl.Date, 'listing_days': pl.Int32,
     'issue_price': pl.Float64, 'issue_price_is_zero': pl.Boolean,
     'st_status': pl.Utf8, 'st_rank': pl.Int8, 'era': pl.Int8,
+    'is_resume': pl.Boolean,
 }
 
 _BASE = {
@@ -35,7 +36,7 @@ _BASE = {
     'pre_close': 10.0, 'volume': 1_000_000.0,
     'board': '沪市主板', 'list_date': date(2000, 1, 4), 'listing_days': 5000,
     'issue_price': None, 'issue_price_is_zero': None,
-    'st_status': 'non_st', 'st_rank': 0, 'era': 1,
+    'st_status': 'non_st', 'st_rank': 0, 'era': 1, 'is_resume': False,
 }
 
 
@@ -220,6 +221,33 @@ def test_cash_div_ex_reference_fixes_000776_band_not_blocked():
     assert row['limit_down_price'] == pytest.approx(37.42)
     assert row['limit_up_price'] == pytest.approx(45.74)
     assert row['can_buy'] is True and row['can_sell'] is True
+
+
+def test_reorg_share_reference_000972_resume_keeps_st_limit():
+    """000972.SZ 2026-12-14 重整转增复牌：按公告参考价 3.41 设主板 ST 10% 限制。"""
+    row = _mark({'ts_code': '000972.SZ', 'date': date(2026, 12, 14),
+                 'board': '深市主板', 'st_status': 'st', 'st_rank': 1, 'era': 2,
+                 'pre_close': 3.58, 'open': 3.41, 'high': 3.50,
+                 'low': 3.30, 'close': 3.45})
+    assert row['prev_close'] == pytest.approx(3.41)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'share_change_derived'
+    assert row['limit_pct'] == pytest.approx(0.10)
+    assert row['limit_up_price'] == pytest.approx(3.75)
+    assert row['limit_down_price'] == pytest.approx(3.07)
+    assert row['can_buy'] is True and row['can_sell'] is True
+
+
+def test_ex_rights_reference_overrides_resume_no_limit():
+    """复牌首日本身不设限，但交易所已公布参考价时按参考价恢复涨跌停。"""
+    row = _mark({'ts_code': '000972.SZ', 'date': date(2026, 12, 14),
+                 'board': '深市主板', 'st_status': 'st', 'st_rank': 1, 'era': 2,
+                 'pre_close': 3.58, 'is_resume': True, 'open': 3.41,
+                 'high': 3.50, 'low': 3.30, 'close': 3.45})
+    assert row['limit_basis'] == 'share_change_derived'
+    assert row['limit_pct'] == pytest.approx(0.10)
+    assert row['limit_up_price'] == pytest.approx(3.75)
+    assert row['limit_down_price'] == pytest.approx(3.07)
 
 
 def test_ex_rights_reference_raises_on_prev_close_drift():
