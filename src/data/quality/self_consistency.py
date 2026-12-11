@@ -30,6 +30,17 @@ from typing import Any
 
 import polars as pl
 
+from src.data.quality.dividend_superseded import (
+    CANCEL_KEYWORDS,
+    IMPLEMENTED_PROGRESS,
+    RATIO_TOLERANCE,
+    SUPERSEDED,
+    scan_superseded,
+)
+from src.data.quality.dividend_superseded import (
+    WINDOW_DAYS as DIVIDEND_WINDOW_DAYS,
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = ROOT / 'config' / 'self_consistency_rules.json'
 DEFAULT_OUT_DIR = ROOT / 'artifacts' / 'dataset_health'
@@ -40,18 +51,11 @@ FLAT_TOLERANCE = 1e-9
 MIN_EXPECTED_DILUTION = 0.10
 #: 实际因子涨幅不足理论摊薄的该比例即判「不相称」
 MIN_REALIZED_FRACTION = 0.50
-#: 取消/否决与实施行的相近时间窗（自然日）；今日已知案例最大 333 天
-DIVIDEND_WINDOW_DAYS = 366
-#: 比例相同的判定容差（现金分红元/股、送转股/股）
-RATIO_TOLERANCE = 1e-6
 #: A11 事件复算「能对上」的最大相对误差
 A11_MAX_CALC_ERR = 0.01
 #: 待办台账「在跑」超过该天数未更新视为无近期动作
 LEDGER_STALE_DAYS = 14
 
-_IMPLEMENTED_PROGRESS = ('实施分配', '实施', '已实施')
-_CANCEL_KEYWORDS = ('取消分配', '股东大会否决')
-_CANCEL_RESOLVED = '已被替代'
 _SPLIT_SHARE_REASONS = ('送股', '转增', '拆股', '送转', '合并')
 
 RULE_TITLES = {
@@ -97,7 +101,9 @@ RULE_CRITERIA = {
 RULE_ACTIONS = {
     'adj_factor_event_conflict': '核对送转/配股公告与因子重建链路；事件成立则重算该标的因子',
     'coverage_start_violation': '把 coverage_start 校正到行情起点，或补该标的行情/登记缺口',
-    'dividend_status_conflict': '人工确认后把被替代行标「已被替代」，终态行保留并注记',
+    'dividend_status_conflict': (
+        '重建/重写路径已自动识别并标「已被替代」'
+        '（src/data/quality/dividend_superseded.py）；仍命中说明同比例实施行缺失或被删，人工核对'),
     'a11_pending_backfillable': '按事件+价格复算结果把该行回填为 resolved，无需等外部原始件',
     'code_suffix_consistency': '无需动作：已由 dataset_health 的 code_suffix 项每日扫描',
     'ledger_status_stale': '补 owner_session 或改回待派/待验收；无实际动作不应长期占「在跑」',
@@ -412,52 +418,18 @@ def _r3_dividend(root: Path, options: dict[str, Any]) -> RuleResult:
         return _missing(key, 'factors/stock_dividend.parquet 缺失')
     window = int(options.get('window_days', DIVIDEND_WINDOW_DAYS))
     tol = float(options.get('ratio_tolerance', RATIO_TOLERANCE))
-    columns = ['ts_code', 'ex_date', 'cash_div', 'share_div', 'progress',
-               'report_period', 'plan_notice_date']
-    frame = pl.read_parquet(path, columns=columns)
-    progress = pl.col('progress').fill_null('')
-    cancels = frame.filter(
-        pl.any_horizontal([progress.str.contains(k) for k in _CANCEL_KEYWORDS])
-        & (progress != _CANCEL_RESOLVED))
-    impls = frame.filter(progress.is_in(list(_IMPLEMENTED_PROGRESS))
-                         & pl.col('ex_date').is_not_null())
-
-    hits: list[dict[str, Any]] = []
-    unresolved = 0
-    for row in cancels.iter_rows(named=True):
-        anchor = (_as_date(row['ex_date'])
-                  or _as_date(row['plan_notice_date'])
-                  or _as_date(row['report_period']))
-        if anchor is None:
-            unresolved += 1
-            continue
-        same = impls.filter(pl.col('ts_code') == row['ts_code'])
-        cancel_period = _as_date(row['report_period'])
-        for impl in same.iter_rows(named=True):
-            gap = abs((impl['ex_date'] - anchor).days)
-            impl_period = _as_date(impl['report_period'])
-            # 前一报告期的实施行与本年取消只是比例巧合，不算被替代
-            if cancel_period is None or impl_period is None \
-                    or impl_period < cancel_period:
-                continue
-            cash_ok = abs(float(row['cash_div'] or 0)
-                          - float(impl['cash_div'] or 0)) <= tol
-            share_ok = abs(float(row['share_div'] or 0)
-                           - float(impl['share_div'] or 0)) <= tol
-            if gap <= window and cash_ok and share_ok:
-                hits.append({
-                    'ts_code': row['ts_code'],
-                    'cancel_ex_date': str(row['ex_date']) if row['ex_date'] else None,
-                    'cancel_report_period': (str(row['report_period'])
-                                             if row['report_period'] else None),
-                    'progress': row['progress'],
-                    'superseded_by_ex_date': str(impl['ex_date']),
-                    'days': gap,
-                })
-                break
-    samples = hits[:8]
-    detail = (f'取消/否决行 {cancels.height} 行（其中 {unresolved} 行无日期锚点）；'
-              f'命中同比例实施行 {len(hits)} 行')
+    frame = pl.read_parquet(path, columns=[
+        'ts_code', 'ex_date', 'cash_div', 'share_div', 'progress',
+        'report_period', 'plan_notice_date'])
+    scanned = scan_superseded(frame, window_days=window, ratio_tolerance=tol)
+    hits = scanned.hits
+    samples = [
+        {name: hit[name] for name in (
+            'ts_code', 'cancel_ex_date', 'cancel_report_period', 'progress',
+            'superseded_by_ex_date', 'days')}
+        for hit in hits[:8]]
+    detail = (f'取消/否决行 {scanned.cancels} 行（其中 {scanned.unresolved} 行'
+              f'无日期锚点）；命中同比例实施行 {len(hits)} 行')
     return RuleResult(
         key=key, title=RULE_TITLES[key], status='hit' if hits else 'ok',
         hits=len(hits), codes=len({h['ts_code'] for h in hits}), rows=len(hits),
@@ -572,7 +544,7 @@ def _r7_dividend_duplicate(root: Path, options: dict[str, Any]) -> RuleResult:
         path, columns=['ts_code', 'ex_date', 'cash_div', 'share_div', 'progress'])
     effective = frame.filter(
         pl.col('ex_date').is_not_null()
-        & (pl.col('progress').fill_null('') != _CANCEL_RESOLVED))
+        & (pl.col('progress').fill_null('') != SUPERSEDED))
     # 同除权日同比例：复权按 (ts_code, ex_date) 求和时会双计；不同比例视为独立事件
     keys = ['ts_code', 'ex_date']
     grouped = (effective.with_columns([

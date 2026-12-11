@@ -1428,6 +1428,12 @@ def refresh_factors(
                       if factor_store.dividend_path.exists() else None)
     dividends, preserved = _attach_local_only_columns(local_snapshot, dividends)
     planned['preserved_local_columns'] = preserved
+    # 分红的「已被替代」终态随 progress 回接；此处再按 source 凭据与 R3 判据
+    # 自动重标一次，防止覆盖后标注与取消/否决行状态不一致
+    from src.data.quality.dividend_superseded import apply_superseded  # noqa: PLC0415
+
+    dividends, superseded = apply_superseded(dividends)
+    planned['superseded_annotations'] = superseded
     planned['dividends'] = dividends.height
 
     if dry_run:

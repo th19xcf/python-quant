@@ -23,6 +23,12 @@ from collect_stock_dividend import (  # noqa: E402
     reconcile_conflicts,
 )
 
+from src.data.quality.dividend_superseded import (  # noqa: E402
+    apply_superseded,
+    scan_superseded,
+)
+from src.data.quality.self_consistency import run_rules  # noqa: E402
+
 
 def _row(code: str, ex: date, cash: float, share: float, **overrides: object) -> dict:
     row = dict.fromkeys(FINAL_SCHEMA)
@@ -50,6 +56,27 @@ def _frame(rows: list[dict]) -> pl.DataFrame:
         return pl.DataFrame(schema=FINAL_SCHEMA)
     return pl.DataFrame(rows).select(
         [pl.col(name).cast(dtype, strict=False) for name, dtype in FINAL_SCHEMA.items()])
+
+
+def _plan_row(code: str, report: date, cash: float, share: float,
+              progress: str = '取消分配', *, source: str = 'em_fhps_bulk',
+              plan: date | None = None) -> dict:
+    """已公告未除权（ex_date 为空）的取消/否决行。"""
+    row = dict.fromkeys(FINAL_SCHEMA)
+    row.update({
+        'ts_code': code,
+        'symbol': code.split('.')[0],
+        'name': code,
+        'dividend_year': str(report.year),
+        'cash_div': cash,
+        'share_div': share,
+        'rights_issue_ratio': 0.0,
+        'source': source,
+        'report_period': report,
+        'plan_notice_date': plan or report,
+        'progress': progress,
+    })
+    return row
 
 
 def test_same_day_relanded_report_period_not_appended():
@@ -244,3 +271,96 @@ def test_extra_columns_preserved_through_merge():
     assert kept['total_div_est_all'].to_list() == [pytest.approx(1.23)]
     appended = final.filter(pl.col('ts_code') == '600000.SH')
     assert appended['cash_div_fix'].to_list() == [None]
+
+
+
+# ----------------------------------------------------------------------
+# 「已被替代」终态标注：合并/重写后的自动保真
+# ----------------------------------------------------------------------
+def test_merge_keeps_superseded_annotation_when_source_resets_progress():
+    """源端回填 progress 不得冲掉 source 里已固化的「已被替代」标注。"""
+    existing = _frame([
+        _plan_row('000048.SZ', date(2018, 12, 31), 0.0, 0.03, '已被替代',
+                  source='mysql_remote|superseded_by=2019-08-31@2019-11-08',
+                  plan=date(2019, 4, 15)),
+        _row('000048.SZ', date(2019, 11, 8), 0.0, 0.03, progress='实施分配',
+             report_period=date(2019, 8, 31)),
+    ])
+    new = _frame([
+        _plan_row('000048.SZ', date(2018, 12, 31), 0.0, 0.03, '股东大会否决',
+                  plan=date(2019, 4, 15)),
+    ])
+    final, _, _ = merge_frames(existing, new)
+    cancel = final.filter((pl.col('ts_code') == '000048.SZ')
+                          & pl.col('ex_date').is_null())
+    assert cancel['progress'].to_list() == ['已被替代']
+    assert cancel['source'].to_list() == [
+        'mysql_remote|superseded_by=2019-08-31@2019-11-08']
+
+
+def test_merge_auto_marks_new_cancel_row_and_keeps_implemented_row():
+    """新增合规取消行按 R3 判据自动标「已被替代」，实施行原样不动。"""
+    existing = _frame([
+        _plan_row('920075.BJ', date(2018, 12, 31), 0.189, 0.0, '取消分配',
+                  plan=date(2019, 1, 10)),
+    ])
+    new = _frame([
+        _row('920075.BJ', date(2019, 11, 20), 0.189, 0.0, progress='实施分配',
+             report_period=date(2019, 6, 30)),
+    ])
+    final, stats, _ = merge_frames(existing, new)
+    assert stats['superseded_marked'] == 1
+    cancel = final.filter(pl.col('ex_date').is_null())
+    assert cancel['progress'].to_list() == ['已被替代']
+    assert cancel['cash_div'].to_list() == [pytest.approx(0.189)]
+    impl = final.filter(pl.col('ex_date').is_not_null())
+    assert impl['progress'].to_list() == ['实施分配']
+    assert impl['ex_date'].to_list() == [date(2019, 11, 20)]
+    assert impl['cash_div'].to_list() == [pytest.approx(0.189)]
+
+
+def test_cancel_outside_window_not_marked():
+    """920023 形态：取消与实施相隔 376 天 > 366，规则不得误标。"""
+    frame = _frame([
+        _plan_row('920023.BJ', date(2016, 12, 31), 0.02, 0.0, '取消分配',
+                  plan=date(2017, 5, 18)),
+        _row('920023.BJ', date(2018, 5, 29), 0.02, 0.0, progress='实施分配',
+             report_period=date(2018, 3, 31)),
+    ])
+    out, stats = apply_superseded(frame)
+    assert stats['marked'] == 0
+    assert out.filter(pl.col('progress') == '已被替代').height == 0
+    assert out.filter(pl.col('progress') == '取消分配').height == 1
+
+
+def test_apply_superseded_restores_from_source_marker():
+    """progress 被重写冲掉后，按 source 里的 superseded_by 凭据补回终态。"""
+    frame = _frame([
+        _plan_row('920023.BJ', date(2016, 12, 31), 0.02, 0.0, '取消分配',
+                  source='mysql_remote|superseded_by=2018-04-16@2018-05-29',
+                  plan=date(2017, 5, 18)),
+    ])
+    out, stats = apply_superseded(frame)
+    assert stats['reapplied'] == 1
+    assert out['progress'].to_list() == ['已被替代']
+    assert out['source'].to_list() == [
+        'mysql_remote|superseded_by=2018-04-16@2018-05-29']
+
+
+def test_rebuilt_table_r3_zero(tmp_path):
+    """重建后的表直接过 R3：自动重标后不再命中取消/实施并存。"""
+    rows = _frame([
+        _plan_row('000958.SZ', date(2020, 12, 31), 0.06, 0.0, '取消分配',
+                  plan=date(2021, 4, 27)),
+        _row('000958.SZ', date(2021, 11, 15), 0.06, 0.0, progress='实施分配',
+             report_period=date(2021, 8, 27)),
+    ])
+    final, stats, _ = merge_frames(rows, _frame([]))
+    assert stats['superseded_marked'] == 1
+    assert scan_superseded(final).hits == []
+    path = tmp_path / 'factors'
+    path.mkdir(parents=True)
+    final.write_parquet(path / 'stock_dividend.parquet')
+    result = run_rules(tmp_path, date(2026, 12, 11),
+                       enabled=['dividend_status_conflict'])[0]
+    assert result.hits == 0

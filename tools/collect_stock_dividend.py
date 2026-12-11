@@ -44,8 +44,13 @@ from src.data.atomic_write import (  # noqa: E402
     write_parquet_atomic,
     write_text_atomic,
 )
-from src.data.staging import STAGING_ROOT  # noqa: E402
 from src.data.dataset_contracts import write_dataset
+from src.data.quality.dividend_superseded import (  # noqa: E402
+    MARKER,
+    SUPERSEDED,
+    apply_superseded,
+)
+from src.data.staging import STAGING_ROOT  # noqa: E402
 
 DEFAULT_OUT = PROJECT_ROOT / 'data/local_store/factors/stock_dividend.parquet'
 #: 分页采集断点缓存。无运行期消费者，按 DG-32 落仓库根 ``_staging/``（2026-11-12 迁出正式层）。
@@ -205,8 +210,14 @@ def _new_row(src: dict[str, Any]) -> dict[str, Any]:
 
 def _enrich(row: dict[str, Any], src: dict[str, Any]) -> None:
     for col in NEW_COLUMNS:
-        if src.get(col) is not None:
-            row[col] = src[col]
+        if src.get(col) is None:
+            continue
+        # 「已被替代」是终态标注：源端回填进度时不得把它冲回取消/否决
+        if col == 'progress' and (
+                row.get('progress') == SUPERSEDED
+                or MARKER in str(row.get('source') or '')):
+            continue
+        row[col] = src[col]
     for col in ('record_date', 'ex_date', 'report_period'):
         if row.get(col) is None and src.get(col) is not None:
             row[col] = src[col]
@@ -435,6 +446,11 @@ class _Merger:
         final = pl.DataFrame([*self.rows, *self.appends],
                              schema={**FINAL_SCHEMA, **self.extra_schema}, strict=False)
         final = final.sort(['ts_code', 'ex_date', 'report_period'], nulls_last=True)
+        # 每次合并（日更增量 / 月度全量）后自动重标「已被替代」：先按 source 里的
+        # superseded_by 凭据补回被源端回填冲掉的标注，再按 R3 判据识别新取消行
+        final, superseded = apply_superseded(final)
+        self.stats['superseded_reapplied'] = superseded.get('reapplied', 0)
+        self.stats['superseded_marked'] = superseded.get('marked', 0)
         return final, self.stats, self.conflicts
 
 
