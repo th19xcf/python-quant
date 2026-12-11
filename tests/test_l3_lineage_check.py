@@ -219,6 +219,20 @@ def test_empty_family_table_rejects_verdict(tmp_path):
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass')
     errors = _validate(tmp_path, evidence, [])
     assert any('未在族表登记' in message for message in errors)
+    assert any('--import-preregistration' in message for message in errors)
+
+
+def test_family_ntrials_counted_per_family(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass', family=FAM,
+                   M_batch=2)
+    _write_verdict(evidence, 'b/verdict.md', L2, 1, 'pass', family='fam2',
+                   M_batch=2)
+    events = [_prereg(lineage=L1, family=FAM, n_seq=1),
+              _prereg(lineage=L2, family='fam2', n_seq=1),
+              _verdict_event(lineage=L1, family=FAM, n_seq=1),
+              _verdict_event(lineage=L2, family='fam2', n_seq=1)]
+    assert _validate(tmp_path, evidence, events) == []
 
 
 def test_below_500_bootstrap_requires_sample_limited(tmp_path):
@@ -420,6 +434,93 @@ def test_preregister_writes_family_ledger(tmp_path, capsys):
     assert l3.main(args) == 0
     assert '已登记预注册 n_seq=2' in capsys.readouterr().out
     assert len(l3.load_families(ledger)) == 2
+
+
+def test_preregister_nseq_is_per_family(tmp_path, capsys):
+    ledger = _write_ledger(tmp_path, [])
+    accepted = _write_accepted(tmp_path, signals=[])
+    evidence = tmp_path / 'evidence'
+    evidence.mkdir()
+    args = ['--dir', str(evidence), '--preregister', str(tmp_path / 'spec.json'),
+            '--families', str(ledger), '--accepted', str(accepted)]
+    for family, hold in ((FAM, 1), ('fam2', 2)):
+        spec = _spec(hold_period_h=hold)
+        (tmp_path / 'spec.json').write_text(
+            json.dumps({'family_id': family, 'spec': spec,
+                        'spec_hash': l3.canonical_spec_hash(spec),
+                        'batch_key': BATCH}), encoding='utf-8')
+        assert l3.main(args) == 0
+    events = l3.load_families(ledger)
+    assert [row['n_seq'] for row in events] == [1, 1]
+    assert [row['family_id'] for row in events] == [FAM, 'fam2']
+
+
+def test_import_preregistration_backfills_executed_verdict(tmp_path, capsys):
+    spec = _spec()
+    spec_hash = l3.canonical_spec_hash(spec)
+    lineage = spec_hash[:12]
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', lineage, 1, 'pass',
+                   v3='no_control', v3_n=0)
+    ledger = _write_ledger(tmp_path, [])
+    accepted = _write_accepted(tmp_path, signals=[])
+    prereg = tmp_path / 'preregistration.json'
+    prereg.write_text(json.dumps({'family_id': FAM, 'spec': spec,
+                                  'spec_hash': spec_hash,
+                                  'batch_key': BATCH}), encoding='utf-8')
+    args = ['--dir', str(evidence), '--import-preregistration', str(prereg),
+            '--families', str(ledger), '--accepted', str(accepted)]
+    assert l3.main(args) == 0
+    assert '已补登记预注册' in capsys.readouterr().out
+    events = l3.load_families(ledger)
+    assert events[0]['event'] == 'preregister'
+    assert events[0]['n_seq'] == 1
+    assert events[0]['family_id'] == FAM
+    assert events[0]['source'].endswith('preregistration.json')
+
+    assert l3.main(args) == 2  # 同 spec_hash 重复补登记
+    verdict_args = ['--dir', str(evidence),
+                    '--verdict', str(evidence / 'a' / 'verdict.md'),
+                    '--judge-seq', '1', '--families', str(ledger),
+                    '--accepted', str(accepted)]
+    assert l3.main(verdict_args) == 0
+    assert len(l3.load_families(ledger)) == 2
+    assert l3.main(['--dir', str(evidence), '--families', str(ledger),
+                    '--accepted', str(accepted)]) == 0
+
+
+def test_verdict_accepts_relative_path(tmp_path, monkeypatch):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass',
+                   v3='no_control', v3_n=0)
+    ledger = _write_ledger(tmp_path, [_prereg()])
+    accepted = _write_accepted(tmp_path, signals=[])
+    monkeypatch.chdir(tmp_path)
+    rc = l3.main(['--dir', str(evidence), '--verdict', 'evidence/a/verdict.md',
+                  '--judge-seq', '1', '--families', str(ledger),
+                  '--accepted', str(accepted)])
+    assert rc == 0
+    assert len(l3.load_families(ledger)) == 2
+
+
+def test_verdict_batch_backfills_all_pending(tmp_path):
+    evidence = tmp_path / 'evidence'
+    _write_verdict(evidence, 'a/verdict.md', L1, 1, 'pass',
+                   v3='no_control', v3_n=0, M_batch=2)
+    _write_verdict(evidence, 'b/verdict.md', L2, 1, 'pass', family='fam2',
+                   v3='no_control', v3_n=0, M_batch=2)
+    ledger = _write_ledger(tmp_path, [_prereg(lineage=L1),
+                                      _prereg(lineage=L2, family='fam2')])
+    accepted = _write_accepted(tmp_path, signals=[])
+    rc = l3.main(['--dir', str(evidence),
+                  '--verdict', str(evidence / 'a' / 'verdict.md'),
+                  '--verdict', str(evidence / 'b' / 'verdict.md'),
+                  '--judge-seq', '1', '--families', str(ledger),
+                  '--accepted', str(accepted)])
+    assert rc == 0
+    assert len(l3.load_families(ledger)) == 4
+    assert l3.main(['--dir', str(evidence), '--families', str(ledger),
+                    '--accepted', str(accepted)]) == 0
 
 
 def test_preregister_rejects_stub_spec(tmp_path, capsys):

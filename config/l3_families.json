@@ -1,5 +1,50 @@
 {
   "schema_version": 1,
-  "description": "L3 试验族台账（append-only 事件流）。工具 --preregister 追加 preregister、--verdict 追加 verdict、--accept-signal 追加 accepted 事件；不手工改写历史。n_trials 以事件顺序为准，重判计入 N。",
-  "events": []
+  "description": "L3 试验族台账（append-only 事件流）。工具 --preregister / --import-preregistration 追加 preregister、--verdict 追加 verdict、--accept-signal 追加 accepted 事件；不手工改写历史。n_trials 按 family_id 内的试验序号计数（跨族不合并），重判计入 N。",
+  "events": [
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-ts-510050-v1",
+      "lineage_id": "a8b43d5da8fd",
+      "n_seq": 1,
+      "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0",
+      "batch_key": "l3-formal-firstrun-20261206",
+      "at": "2026-12-11",
+      "source": "docs/evidence/a8b43d5da8fd_2026-12-04/preregistration.json"
+    },
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-cs-200-v1",
+      "lineage_id": "be41b07b35a5",
+      "n_seq": 1,
+      "spec_hash": "be41b07b35a5a3da29f58d63788577d424cb5867a859302235b1f5cfdc16ef2b",
+      "batch_key": "l3-formal-firstrun-20261206",
+      "at": "2026-12-11",
+      "source": "docs/evidence/be41b07b35a5_2026-12-04/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-ts-510050-v1",
+      "lineage_id": "a8b43d5da8fd",
+      "n_seq": 1,
+      "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0",
+      "batch_key": "l3-formal-firstrun-20261206",
+      "at": "2026-12-11",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 1
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-cs-200-v1",
+      "lineage_id": "be41b07b35a5",
+      "n_seq": 1,
+      "spec_hash": "be41b07b35a5a3da29f58d63788577d424cb5867a859302235b1f5cfdc16ef2b",
+      "batch_key": "l3-formal-firstrun-20261206",
+      "at": "2026-12-11",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 1
+    }
+  ]
 }

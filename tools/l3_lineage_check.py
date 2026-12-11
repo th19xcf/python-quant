@@ -43,8 +43,12 @@
 - 同一 ``spec_hash`` 的新预注册直接以退出码 2 拒绝；唯一放行条件是预注册 JSON 同时声明
   ``upstream_elimination_rule=7``、``uncomputable_reason`` 为三种不可估计原因之一、
   ``fix_scope=harness_only``（淘汰第 7 条重开）。
-- ``--verdict`` 追加判决事件，``n_trials`` 必须等于族表按事件顺序算出的 N；
-  重判（judge_seq=2）计入 N，因此其 ``n_trials`` 比首判大 1。
+- ``--import-preregistration`` 用于补登记已执行管线产出的 ``preregistration.json``：只校验
+  顶层字段、14 键与 canonical hash（与管线 P0 同一口径），补记 ``preregister`` 事件并写入
+  ``source`` 溯源路径；新定义仍走 ``--preregister`` 的完整子字段校验。
+- 族内试验序号 ``n_seq`` 以 ``family_id`` 为单位从 1 起计，跨族不合并；首判
+  ``n_trials`` 等于该族已登记的试验序号，重判（judge_seq=2）计入 N，比首判大 1。
+- ``--verdict`` 可重复，多条判决一次性校验并写入，用于批量补登记已执行管线。
 
 扫描范围：默认 ``docs/evidence/**/verdict.md``；历史非 schema 文件见 ``LEGACY_VERDICTS``
 显式白名单，其余首行不合 schema 或读不到一律报错。
@@ -370,8 +374,12 @@ def _verdict_events(lineage_id: str, events: list[dict],
     return rows
 
 
-def _max_n_seq(events: list[dict]) -> int:
-    return max((row['n_seq'] for row in events if 'n_seq' in row), default=0)
+def _max_n_seq(events: list[dict], family_id: str | None = None) -> int:
+    """族内试验序号：按 ``family_id`` 分别计数，跨族不合并（标准 §2.9）。"""
+    return max((row['n_seq'] for row in events
+                if 'n_seq' in row
+                and (family_id is None or row.get('family_id') == family_id)),
+               default=0)
 
 
 def _short_segment(evidence: dict) -> bool:
@@ -448,7 +456,13 @@ def _validate_ledger(record: Verdict, events: list[dict],
                      errors: list[str]) -> None:
     preregs = _prereg_events(record.lineage_id, events)
     if not preregs:
-        errors.append(f'{record.lineage_id}: family {record.family_id} 未在族表登记')
+        errors.append(
+            f'{record.lineage_id}: family {record.family_id} 未在族表登记'
+            f'（{DEFAULT_FAMILIES.name} 缺 preregister 事件）；补登记：'
+            '已执行管线用 python tools/l3_lineage_check.py '
+            f'--import-preregistration docs/evidence/{record.lineage_id}_'
+            f'{record.data_end}/preregistration.json，新定义用 --preregister，'
+            f'再执行 --verdict <verdict.md> --judge-seq {record.judge_seq} 追加判决事件')
         return
     prereg = preregs[0]
     if prereg['family_id'] != record.family_id:
@@ -871,17 +885,22 @@ def verdict_status(lineage_id: str, judge_seq: int, unfreeze: str, v3: str,
           and evidence['K'] <= first_record.evidence['K']
           and min(evidence['K_seg']) <= min(first_record.evidence['K_seg'])):
         return False, 'extend_data 要求 data_end/K/K_seg 严格增加', 0
-    expected = _max_n_seq(events) + 1
+    expected = _max_n_seq(events, preregs[0]['family_id']) + 1
     return True, f'lineage {lineage_id} 可重判（配额未用尽）', expected
 
 
-def _append_event(path: Path, event: dict) -> None:
-    guard_no_evidence_write(path, event)
+def _append_events(path: Path, new_events: list[dict]) -> None:
+    """一次写入多条事件，避免批量补登记出现中间态。"""
+    for event in new_events:
+        guard_no_evidence_write(path, event)
     payload = json.loads(path.read_text(encoding='utf-8'))
-    events = payload.setdefault('events', [])
-    events.append(event)
+    payload.setdefault('events', []).extend(new_events)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
                     encoding='utf-8')
+
+
+def _append_event(path: Path, event: dict) -> None:
+    _append_events(path, [event])
 
 
 def _base_event(record: Verdict, event: str, n_seq: int, batch_key: str,
@@ -904,8 +923,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check', action='store_true', help='扫描并校验（默认）')
     group.add_argument('--preregister', type=Path, help='待写入预注册 JSON')
+    group.add_argument('--import-preregistration', type=Path,
+                       help='补登记已执行管线的 preregistration.json')
     group.add_argument('--spec-hash', help='64 位 spec_hash 快速查询')
-    group.add_argument('--verdict', type=Path, help='待写入 verdict 文件')
+    group.add_argument('--verdict', type=Path, action='append',
+                       help='待写入 verdict 文件（可重复，批量补登记）')
     group.add_argument('--accept-signal', type=Path,
                        help='把首个/新增已接受信号写入清单与族表')
     parser.add_argument('--judge-seq', type=int, choices=(1, 2, 3))
@@ -935,6 +957,9 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         if args.preregister is not None:
             return _run_preregister(args, records, errors, events,
                                     accepted_errors)
+        if args.import_preregistration is not None:
+            return _run_import_preregister(args, records, errors, events,
+                                           accepted_errors)
         if args.spec_hash is not None:
             return _run_spec_hash(args, records, errors, events, accepted_errors)
     except ShadowIsolationError as exc:
@@ -961,51 +986,62 @@ def _run_verdict(args, records: list[Verdict], errors: list[str],
     if args.judge_seq is None:
         print('[l3-lineage] 使用 --verdict 时必须给 --judge-seq 1 或 2')
         return 1
-    try:
-        candidate = parse_verdict(args.verdict)
-    except contract.ContractError as exc:
-        print(f'[l3-lineage] {exc}')
-        return 2
-    except (OSError, ValueError) as exc:
-        print(f'[l3-lineage] {exc}')
-        return 1
-    if candidate is None or candidate.judge_seq != args.judge_seq:
-        print('[l3-lineage] --judge-seq 与文件首行不一致')
-        return 1
-    if candidate.verdict == 'none':
-        print('[l3-lineage] 非统计结论（退回/数据不足）不写族表判决事件，'
-              '由 S7 状态机接管')
-        return 2
-    existing = [r for r in records if r.path != candidate.path]
-    allowed, reason, expected = verdict_status(
-        candidate.lineage_id, candidate.judge_seq, candidate.unfreeze,
-        candidate.v3, existing, events, accepted_signals, candidate.evidence,
-        candidate.data_end)
-    if allowed and candidate.n_trials != expected:
-        allowed = False
-        reason = f'n_trials={candidate.n_trials} 应为 {expected}（重判计入 N）'
-    preregs = _prereg_events(candidate.lineage_id, events)
-    pending = None
-    if allowed and preregs:
+    candidates: list[Verdict] = []
+    for path in args.verdict:
+        try:
+            candidate = parse_verdict(path)
+        except contract.ContractError as exc:
+            print(f'[l3-lineage] {exc}')
+            return 2
+        except (OSError, ValueError) as exc:
+            print(f'[l3-lineage] {exc}')
+            return 1
+        if candidate is None or candidate.judge_seq != args.judge_seq:
+            print(f'[l3-lineage] --judge-seq 与文件首行不一致：{path}')
+            return 1
+        if candidate.verdict == 'none':
+            print('[l3-lineage] 非统计结论（退回/数据不足）不写族表判决事件，'
+                  '由 S7 状态机接管')
+            return 2
+        candidates.append(candidate)
+    paths = {candidate.path.resolve() for candidate in candidates}
+    existing = [r for r in records
+                if r.path is None or r.path.resolve() not in paths]
+    pendings: list[dict] = []
+    allowed_all = True
+    for candidate in candidates:
+        allowed, reason, expected = verdict_status(
+            candidate.lineage_id, candidate.judge_seq, candidate.unfreeze,
+            candidate.v3, existing, events + pendings, accepted_signals,
+            candidate.evidence, candidate.data_end)
+        if allowed and candidate.n_trials != expected:
+            allowed = False
+            reason = f'n_trials={candidate.n_trials} 应为 {expected}（重判计入 N）'
+        preregs = _prereg_events(candidate.lineage_id, events)
+        allowed_all = allowed_all and allowed
+        print(f'[l3-lineage] verdict lineage={candidate.lineage_id} '
+              f'judge_seq={candidate.judge_seq} '
+              f'{"允许" if allowed else "拒绝"}：{reason}')
+        if not (allowed and preregs):
+            continue
         pending = _base_event(candidate, 'verdict', expected,
                               preregs[0]['batch_key'], preregs[0]['spec_hash'])
         pending.update({'judge_seq': candidate.judge_seq,
                         'verdict': candidate.verdict,
                         'n_trials': expected})
+        pendings.append(pending)
     validation_errors = validate(
-        existing + [candidate], errors, events + ([pending] if pending else []),
+        existing + candidates, errors, events + pendings,
         accepted_signals, accepted_errors)
     for message in validation_errors:
         print(f'[l3-lineage] ERROR {message}')
-    print(f'[l3-lineage] verdict lineage={candidate.lineage_id} '
-          f'judge_seq={candidate.judge_seq} '
-          f'{"允许" if allowed else "拒绝"}：{reason}')
-    if not allowed:
+    if not allowed_all:
         return 2
     if validation_errors:
         return 1
-    _append_event(args.families, pending)
-    print(f'[l3-lineage] 已登记判决事件 n_seq={expected}')
+    _append_events(args.families, pendings)
+    for pending in pendings:
+        print(f'[l3-lineage] 已登记判决事件 n_seq={pending["n_seq"]}')
     return 0
 
 
@@ -1107,7 +1143,7 @@ def _run_preregister(args, records: list[Verdict], errors: list[str],
         return 2
     if errors:
         return 1
-    n_seq = _max_n_seq(events) + 1
+    n_seq = _max_n_seq(events, family_id) + 1
     event = {
         'event': 'preregister',
         'family_id': family_id,
@@ -1119,6 +1155,60 @@ def _run_preregister(args, records: list[Verdict], errors: list[str],
     }
     _append_event(args.families, event)
     print(f'[l3-lineage] 已登记预注册 n_seq={n_seq}')
+    return 0
+
+
+def _run_import_preregister(args, records: list[Verdict], errors: list[str],
+                            events: list[dict],
+                            accepted_errors: list[str]) -> int:
+    """补登记已执行管线的预注册：校验 14 键与 canonical hash 后追加事件。"""
+    source = args.import_preregistration
+    try:
+        payload = json.loads(source.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f'[l3-lineage] 预注册读取失败：{exc}')
+        return 1
+    try:
+        payload = contract.validate_preregistration(payload)
+    except contract.ContractError as exc:
+        print(f'[l3-lineage] {exc}')
+        return 1
+    family_id = payload['family_id']
+    batch_key = payload['batch_key']
+    spec_hash = payload['spec_hash']
+    if not isinstance(batch_key, str) or not batch_key.strip():
+        print('[l3-lineage] 预注册 batch_key 必须非空')
+        return 1
+    if _has_spec_hash(events, spec_hash):
+        print(f'[l3-lineage] spec_hash 已登记，退出码 2 拒绝：{spec_hash}')
+        return 2
+    lineage_id = spec_hash[:args.lineage_len]
+    occupied = ({row['lineage_id'] for row in events}
+                | {record.lineage_id for record in records})
+    occupied.discard(lineage_id)
+    if _lineage_conflict(lineage_id, occupied):
+        print(f'[l3-lineage] lineage {lineage_id} 与既有血脉前缀碰撞，拒绝')
+        return 2
+    for message in errors:
+        print(f'[l3-lineage] ERROR {message}')
+    for message in accepted_errors:
+        print(f'[l3-lineage] ERROR {message}')
+    if errors:
+        return 1
+    n_seq = _max_n_seq(events, family_id) + 1
+    event = {
+        'event': 'preregister',
+        'family_id': family_id,
+        'lineage_id': lineage_id,
+        'n_seq': n_seq,
+        'spec_hash': spec_hash,
+        'batch_key': batch_key,
+        'at': date.today().isoformat(),
+        'source': source.as_posix(),
+    }
+    _append_event(args.families, event)
+    print(f'[l3-lineage] 已补登记预注册 family={family_id} '
+          f'lineage={lineage_id} n_seq={n_seq}')
     return 0
 
 
