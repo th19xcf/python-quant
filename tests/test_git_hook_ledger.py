@@ -283,12 +283,14 @@ def test_post_commit_token_fallback_for_direct_commit(repo):
     assert 'direct_commit' in row['missing_reason']
 
 
-def test_post_commit_skips_token_fallback_for_finalize_commit(repo):
+def test_post_commit_skips_fallbacks_for_finalize_commit(repo):
+    """finalize 提交由本进程用实测值写账本与流水，钩子不得先写 unknown 行。"""
     install_git_hooks.install(repo)
     _commit(repo, message='feat(data): 收尾提交',
             env=_env(QUANT_FINALIZE_COMMIT='1'))
 
     assert not (repo / 'logs' / 'token_log.csv').is_file()
+    assert not (repo / 'logs' / 'task_ledger.csv').is_file()
 
 
 def test_commit_paths_marks_its_own_commit(repo):

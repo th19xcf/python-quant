@@ -8,10 +8,12 @@
   未走 ``tools/finalize_commit.py`` 的提交默认阻断并给出可操作提示；
   ``finalize_commit`` 用 ``QUANT_FINALIZE_COMMIT=1`` 放行，人工确需直接提交用
   ``QUANT_ALLOW_DIRECT_COMMIT=1``（会写 ``logs/git_hook_ledger.log`` 留痕）。
-- ``post-commit``：调用 ``tools/task_ledger.py hook`` 追加任务账本 done 行；
-  非 finalize 提交再调用 ``tools/token_log_append.py --from-commit`` 补一行
-  token 流水（calls/耗时/tokens 标 unmeasured），保证 ``--no-verify`` 直接提交
-  也不会漏行。任何异常只写 ``logs/git_hook_ledger.log``，不阻断、不回滚提交。
+- ``post-commit``：非 finalize 提交调用 ``tools/task_ledger.py hook`` 追加任务账本
+  done 行，再调用 ``tools/token_log_append.py --from-commit`` 补一行 token 流水
+  （calls/耗时/tokens 标 unmeasured），保证 ``--no-verify`` 直接提交也不会漏行。
+  ``QUANT_FINALIZE_COMMIT=1`` 时两项都跳过：finalize 进程会在提交后立即用实测值
+  写账本与流水，避免钩子先写一行 ``unknown`` 导致去重后实测值进不来。
+  任何异常只写 ``logs/git_hook_ledger.log``，不阻断、不回滚提交。
 
 幂等：重复执行只在解释器或脚本路径变化时重写；遇到非本工具安装的同名钩子
 默认拒绝覆盖，加 ``--force`` 会先备份为 ``<hook>.bak.<时间戳>``。
@@ -59,6 +61,8 @@ def render_hook(
 
     任务账本每次提交都写；token 流水只在非 finalize 提交时兜底写一行
     ``unmeasured``，防止 ``--no-verify`` 等直接提交在流水里留下空洞。
+    ``QUANT_FINALIZE_COMMIT=1`` 时账本与流水都跳过，交给 finalize 进程用实测值
+    写第一行（钩子先写会让 finalize 的去重逻辑失效）。
     """
     python = Path(python_exe or sys.executable).as_posix()
     ledger = Path(ledger_script or LEDGER_SCRIPT).as_posix()
@@ -68,9 +72,9 @@ def render_hook(
         f'{MARKER} v1 —— 由 tools/install_git_hooks.py 生成，请勿手改\n'
         'root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0\n'
         'mkdir -p "$root/logs" 2>/dev/null\n'
-        f'"{python}" "{ledger}" --ledger "$root/logs/task_ledger.csv" '
-        'hook --repo "$root" >>"$root/logs/git_hook_ledger.log" 2>&1\n'
         'if [ "${QUANT_FINALIZE_COMMIT:-0}" != "1" ]; then\n'
+        f'    "{python}" "{ledger}" --ledger "$root/logs/task_ledger.csv" '
+        'hook --repo "$root" >>"$root/logs/git_hook_ledger.log" 2>&1\n'
         f'    "{python}" "{token}" --file "$root/logs/token_log.csv" '
         '--from-commit HEAD --repo "$root" --apply '
         '>>"$root/logs/git_hook_ledger.log" 2>&1\n'
