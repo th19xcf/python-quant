@@ -343,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         write_dataset('new_share', frame, rel_path=_rel,
                       root=STORE, writer='tools/build_new_share.py')
     sidecar['sha256'] = sha256_file(OUT)
+    from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+    apply_semantics(sidecar, 'meta/new_share.manifest.json')
     write_text_atomic(json.dumps(sidecar, ensure_ascii=False, indent=2), SIDECAR)
     _register(OUT, frame)
     print(f'已写入 {OUT} sha256={sidecar["sha256"]}')

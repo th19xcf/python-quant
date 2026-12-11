@@ -651,6 +651,12 @@ def apply_staging(paths: dict[str, Path], summary: dict[str, Any]) -> dict[str, 
             'sha256': _sha256(target),
             'bytes': target.stat().st_size,
         }
+        if name.endswith('.json'):
+            # JSON 文档没有可数数据行：登记的 rows 是排除代码数（count 字段），
+            # 不是物理行，按 manifest_tool 的口径显式声明不可核对。
+            manifest['files'][name]['rows_unverifiable_reason'] = (
+                'rows 是排除代码数（excluded_by_rule.count），本件为 JSON 文档'
+                '而非表格，没有可数的数据行；文件完整性由 sha256 / bytes 承担')
     from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
     apply_semantics(manifest, 'meta/multi_asset/manifest.json')
     write_text_atomic(

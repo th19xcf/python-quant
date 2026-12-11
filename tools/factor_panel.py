@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
 
 #: RD-9 标注口径与财务快照指纹（G-072），与 src/advice、src/alpha 的因子输出同一份常量。
 from src.data.financials.store import FIN_SNAPSHOT, PIT_LAG_UNKNOWN  # noqa: E402
+from src.utils.hashing import sha256_file  # noqa: E402
 
 #: 默认正式表根（全量本地权威，无 staging 依赖）；``--store-root`` 可覆盖。
 DATA_ROOT = ROOT / 'data/local_store'
@@ -395,7 +396,10 @@ def _write_manifest(path: Path, rows: int, cols: list[str],
     now = datetime.now().isoformat()
     manifest.update({
         'table': 'factor_panel',
+        'path': 'factors/factor_panel.parquet',
         'rows': rows,
+        'bytes': path.stat().st_size,
+        'sha256': sha256_file(path),
         'cols': cols,
         'updated_at': now,
         'sources': MANIFEST_SOURCES,
@@ -416,6 +420,8 @@ def _write_manifest(path: Path, rows: int, cols: list[str],
     if day is not None:
         manifest['last_incremental_date'] = day.isoformat()
         manifest['last_incremental_rows'] = int(day_rows or 0)
+    from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+    apply_semantics(manifest, 'factors/factor_panel.manifest.json')
     tmp = mf.with_name(mf.name + '.tmp')
     tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
                    encoding='utf-8')

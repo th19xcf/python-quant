@@ -95,6 +95,8 @@ def build_payload(contract: Any, root: Path) -> dict[str, Any]:
 def write_manifest(contract: Any, root: Path, *, dry_run: bool = False) -> str:
     target = root / str(contract.manifest)
     payload = build_payload(contract, root)
+    from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+    payload = apply_semantics(payload, Path(str(contract.manifest)).as_posix())
     old: dict[str, Any] = {}
     if target.is_file():
         try:

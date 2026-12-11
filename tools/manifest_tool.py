@@ -13,7 +13,9 @@
 设计口径（与项目数据治理规则一致）：
 
 * **遍历范围**：``data/local_store/**`` 下所有 ``manifest.json`` 与
-  ``*.manifest.json``，两者都算。
+  ``*.manifest.json``，两者都算；``backtest_runs/``（回测运行归档）与
+  ``_backup/``（回滚快照）整段不参与核对，与 ``coverage_gaps``、
+  ``daily_update.SKIP_DIRS`` 同口径（见 :func:`discover`）。
 * **路径解析**：manifest 内登记的路径一律相对 ``data/local_store``；同时兼容
   历史写法（带 ``data/local_store/`` 前缀、Windows 绝对路径、``files`` 字典
   以文件名为键时的同目录相对路径）。条目 ``path`` 只有裸文件名时，先按顶层
@@ -43,6 +45,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,6 +111,40 @@ def is_placeholder(text: str) -> bool:
     按真实路径核对只会得到假 ``file_missing``。
     """
     return any(token in text for token in ('{', '}', '*', '<', '>'))
+
+
+#: 整串都是路径安全字符才算路径 token；出现空格、中文或中文标点即视为描述文本。
+PATH_TOKEN_RE = re.compile(r'^[A-Za-z0-9_\-./\\:~]+$')
+
+#: 中间态目录名：``_staging``（候选/试跑）与 ``_backup``（回滚快照）。
+INTERMEDIATE_DIRS = frozenset({'_staging', '_backup'})
+
+
+def in_intermediate_dir(rel: str) -> bool:
+    """相对路径是否落在中间态目录里（任一层叫 ``_staging`` / ``_backup``）。
+
+    ``collect_records`` 早就按 ``'_staging/'`` / ``'_backup/'`` 跳过这类路径，
+    覆盖率统计与 ``discover`` 必须同口径，否则候选/快照 parquet 会被算成
+    「无 manifest」或拿去核对（2026-12-12 实测：``_staging/**`` 104 个候选
+    parquet 加 ``factors/_backup`` 1 个快照把结论顶成 FAIL，而它们在 record
+    收集处本来就不计入）。
+    """
+    return any(part in INTERMEDIATE_DIRS for part in rel.split('/')[:-1])
+
+
+def looks_like_path_token(text: str) -> bool:
+    """整串是否「就是一个路径」，而不是以路径结尾的一句描述。
+
+    历史 manifest 里有把路径写成裸字符串的条目（``files`` 字典的值），本工具
+    需要据此收 record；但同一位置上也可能是一句描述，例如申万指数侧车的
+    ``authority``：「本分片是申万行业指数（801 段）在本地 quotes/index 的唯一
+    正式层；列表元数据登记于 meta/index_basic.parquet」——它以 ``.parquet``
+    结尾又含 ``/``，按路径解析必然 ``file_missing``（2026-12-12 实测 31 条
+    假缺失，每份申万行业指数侧车各一条）。判据：整串只能是 ASCII 路径安全
+    字符，不含空格、中文与中文标点。
+    """
+    text = text.strip()
+    return bool(text) and bool(PATH_TOKEN_RE.match(text)) and not is_placeholder(text)
 
 
 def human(n: Any) -> str:
@@ -468,7 +505,7 @@ def _container_items(container: Any) -> list[tuple[str, dict[str, Any], str | No
                 raw = item.get('path') or item.get('source_parquet')
                 out.append((key, item, raw))
             elif isinstance(item, str) and item.lower().endswith('.parquet') \
-                    and not is_placeholder(item):
+                    and looks_like_path_token(item):
                 out.append((key, {}, item))
     return out
 
@@ -524,7 +561,8 @@ def collect_records(data: dict[str, Any], manifest_dir: Path, root: Path) -> lis
                                                   bare_name_path(explicit) or resolve(explicit, root),
                                                   item))
                 elif isinstance(value, str) and value.lower().endswith('.parquet') \
-                        and not is_placeholder(value) and ('/' in value or '\\' in value):
+                        and ('/' in value or '\\' in value) \
+                        and looks_like_path_token(value):
                     text = value.replace('\\', '/')
                     if '_staging/' in text or '_backup/' in text:
                         continue  # 中间态 / 回滚快照，不是正式数据
@@ -813,11 +851,13 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
     索引）是结果归档而非数据表，按定义没有 manifest，计入只会长期刷
     ``no_manifest_nonparquet`` 噪声。
 
-    ``_backup/`` 整段跳过：回滚快照是正式文件的副本，不是独立数据集；本文件
-    已在 record 收集处（``collect_records`` 的 ``'_backup/' in text`` 分支）按
-    同一口径排除，覆盖率统计必须与之同口径，否则同一工具两处判定互相矛盾
-    （2026-11-18 实测：7 个 ``_backup/**`` 快照 parquet 把全库 check 从 PASS 顶成
-    FAIL）。快照的正确性由备份/恢复链负责，不由数据集核对负责。
+    ``_backup/`` 与 ``_staging/`` 整段跳过：回滚快照与候选试跑件都不是独立数据集，
+    正式件副本/中间态；本文件已在 record 收集处（``collect_records`` 的
+    ``'_backup/'`` / ``'_staging/'`` 分支）按同一口径排除，覆盖率统计必须与之
+    同口径，否则同一工具两处判定互相矛盾（2026-11-18 实测：7 个 ``_backup/**``
+    快照 parquet 把全库 check 从 PASS 顶成 FAIL；2026-12-12 又实测 ``_staging/**``
+    104 个候选 parquet 与 ``factors/_backup`` 1 个快照同样顶成 FAIL）。快照与候选
+    的正确性由备份/恢复链与候选隔离流程负责，不由数据集核对负责。
     """
     covered = covered_paths(results, root)
     manifest_dirs = {path.parent.resolve() for path in discover(root)}
@@ -827,7 +867,7 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
         if not path.is_file() or path.name.endswith('manifest.json'):
             continue
         rel = path.relative_to(root).as_posix()
-        if rel.startswith('backtest_runs/') or rel.startswith('_backup/'):
+        if rel.startswith('backtest_runs/') or in_intermediate_dir(rel):
             continue
         if str(path.resolve()).lower() in covered:
             continue
@@ -844,11 +884,27 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
 # 主流程
 # --------------------------------------------------------------------------- #
 def discover(root: Path) -> list[Path]:
+    """``data/local_store`` 下参与核对的 manifest。
+
+    与 :func:`coverage_gaps` 和 ``daily_update.SKIP_DIRS`` 同口径排除两段：
+
+    * ``backtest_runs/``：回测运行归档（``strategy_lab_run_manifest/v1``，自有
+      ``files[].name`` + sha256 结构），不是数据集清单；2026-12-12 实测 9 份
+      ``strategy_lab_示例_*`` 长期各报 4 项「语义未登记」，属口径错位而非缺登记。
+    * ``_backup/``：回滚快照是当时正式件的副本，登记值描述的是「当时」；
+      拿它对照今天的磁盘必然 ``bytes`` / ``sha256`` / ``rows`` 不一致
+      （2026-12-12 实测 4 份快照 27 条），快照正确性由备份/恢复链负责。
+    """
     found = []
     for path in root.rglob('*.json'):
         name = path.name
-        if name.endswith('manifest.json'):
-            found.append(path)
+        if not name.endswith('manifest.json'):
+            continue
+        if path.relative_to(root).as_posix().startswith('backtest_runs/'):
+            continue
+        if in_intermediate_dir(path.relative_to(root).as_posix()):
+            continue
+        found.append(path)
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())
 
 

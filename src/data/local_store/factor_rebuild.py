@@ -198,6 +198,8 @@ def _load_manifest(path: Path) -> dict[str, Any]:
 def _write_manifest(path: Path, payload: dict[str, Any]) -> None:
     payload = dict(payload)
     payload['updated_at'] = datetime.now().isoformat(timespec='seconds')
+    from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
+    apply_semantics(payload, 'factors/rebuild/manifest.json')
     write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2), path)
 
 

@@ -6,6 +6,51 @@
 """
 
 SEMANTICS: dict[str, dict[str, str]] = {
+    "factors/factor_panel.manifest.json": {
+        "authority": "factors/factor_panel.parquet 是因子面板唯一正式路径（契约 key=factor_panel，见 src/data/dataset_contracts.py 的 CONTRACTS）；本表与 meta/financials/valuation_daily.parquet 同源派生，不能互相当独立第二来源。",
+        "dataset": "factors/factor_panel.parquet：日频因子面板宽表，一行 = 一个 (ts_code, signal_date)；估值类 ep/bp/dy、质量类 accruals/gross_margin、行业 industry_l1 与分位示例列 ep_ind_pct，逐文件 rows / cols / sha256 实测回写。",
+        "source": "由 tools/factor_panel.py 产出：全量走 _write_full → 契约 write_dataset；日更 _upsert_day 按 signal_date 分区 upsert 后回写本 sidecar。输入 valuation_daily / income / balance / cashflow / industry_pit_sw / stock_shares，见 sources 段。",
+        "semantics": "一行 = 一个 (ts_code, signal_date) 的因子截面；财务字段按 ann_date PIT 对齐、估值按 trade_date；ep_ind_pct 只是行业 L1 内分位示例列，不是中性化因子（见 neutralization 段）。"
+    },
+    "factors/rebuild/manifest.json": {
+        "authority": "本文件是因子分块重建断点的唯一记录；docs/数据权威路径清单.md「非数据资产」节（factors/rebuild/ 行）登记其为操作产物，不是可对拍数据集。",
+        "dataset": "factors/rebuild/manifest.json：因子分块重建断点记录，字段 codes_hash / chunk_size / completed_parts / total_parts / status / updated_at；不承载任何观测值。",
+        "source": "由 src/data/local_store/factor_rebuild.py 写出并读取（_load_manifest / _write_manifest / _inspect_resume_state），入口 python -m src.data.local_store rebuild-factors。",
+        "semantics": "过程记录不是观测事实：重跑或续跑按当时状态覆盖，没有「某年某月的正确值」可对拍；它只能用来判断哪几块已跑完，不能当因子数据或覆盖结论引用。"
+    },
+    "meta/limit/manifest.json": {
+        "authority": "契约 key=limit（src/data/dataset_contracts.py）规定涨跌停族的唯一路径约定与列契约；本文件是目录级汇总，不承载行情。",
+        "dataset": "涨跌停族目录级汇总：日表 meta/limit/daily/** 的分区清单、总行数与日期边界；逐分区明细在 meta/limit/daily/manifest.json。",
+        "source": "由 tools/build_partition_manifest.py 按契约逐分区实测（文件 → rows / start / end / bytes），并同时写 dir 与裸文件名两条，保证消费方可解析。",
+        "semantics": "本文件只描述覆盖（哪些分区、多少行、日期边界），不含任何涨跌停判定值；判定口径见 meta/limit/daily 的 manifest 与契约列定义。"
+    },
+    "meta/limit/daily/manifest.json": {
+        "authority": "契约 key=limit_daily（src/data/dataset_contracts.py）规定唯一路径 pattern 与列契约；本目录是该契约的正式层。",
+        "dataset": "涨跌停日表：一行 = 一个 (ts_code, trade_date) 的涨跌停触达状态，含 touch / close / one_word 三类口径，limit_pct 为当日涨跌幅限制值；按月分区。",
+        "source": "由 tools/build_partition_manifest.py 按契约逐分区实测生成（rows / start / end / bytes，dir + 裸文件名）。",
+        "semantics": "一行 = 一个标的在一个交易日的涨跌停状态；三类口径互不等价（touch 只看盘中触及、close 看收盘是否封板、one_word 看一字板），引用时须写明用的是哪一类。"
+    },
+    "meta/margin_detail/manifest.json": {
+        "authority": "契约 key=margin_detail（src/data/dataset_contracts.py）规定唯一路径 pattern 与列契约；本目录是该契约的正式层。",
+        "dataset": "两融明细：一行 = 一个 (ts_code, trade_date) 的融资融券余额与买入额；按月分区，目录级汇总见 files 段。",
+        "source": "由 tools/build_partition_manifest.py 按契约逐分区实测生成（rows / start / end / bytes，dir + 裸文件名）。",
+        "semantics": "一行 = 一个标的在一个交易日的两融数据；空表月份表示源端无数据，不等价于全市场零余额，不得按 0 参与统计。"
+    },
+    "meta/st/daily/manifest.json": {
+        "authority": "契约 key=st_daily（src/data/dataset_contracts.py）规定唯一路径 pattern 与列契约；本目录是该契约的正式层，ST 区间由 meta/st/st_intervals.parquet 承担。",
+        "dataset": "ST 日状态：一行 = 一个 (ts_code, trade_date) 当日是否 ST；按月分区，目录级汇总见 files 段。",
+        "source": "由 tools/build_partition_manifest.py 按契约逐分区实测生成（rows / start / end / bytes，dir + 裸文件名）。",
+        "semantics": "一行 = 一个标的在一个交易日的 ST 布尔状态；status 只表达当日是否 ST，不带区间语义，区间口径必须查 meta/st/st_intervals.parquet。"
+    },
+    "meta/trading_calendar/manifest.json": {
+        "authority": "清单 L73（session 台账）、L109（coverage.json 覆盖声明）、L211（official_future 原为未登记残留已归位）：三件各自唯一，不得用工作日近似替代官方日历。",
+        "dataset": "交易日历目录：session_ledger.parquet（一行 = 一个交易日的 session / closed 判定与证据）、coverage.json（官方接口覆盖声明）、official_future.parquet（严格晚于本地边界的官方未来交易日）。",
+        "source": "session 台账与 official_future 由 src/data/trading_calendar.py 与 tools/build_trading_calendar.py 维护；本 manifest 无代码写点，人工维护。",
+        "semantics": "一行 = 一个交易日的 session 判定（session / closed）与证据；official_future 只含官方日历给出的未来交易日，缺段不得用工作日近似或插值补造。"
+    },
+    "meta/new_share.manifest.json": {
+        "semantics": "一行 = 一只证券的发行记录；ipo_date 是上网发行日、issue_date 是上市日，二者不可互相替代；price=0 的行按 price_is_zero 标出、原样保留，不猜值。"
+    },
     "factors/manifest.json": {
         "authority": "各表在 docs/数据权威路径清单.md 各有唯一正式路径登记行：个股复权因子 L74、基金复权因子 L75、个股换手率 L76、基金分红事件 L77、基金份额折算与分拆 L78、个股分红 L37；本文件只是这些正式表的目录级记账，不替代其中任何一张。",
         "source": "由 src/data/factors_manifest.py 生成：MANIFEST_NAME 常量 L34、_SUB_MANIFESTS L54、写点 write_text_atomic L213-L214（目标路径 L209）；逐文件 rows / cols / codes / 日期区间与上游 quotes 及 meta/factors/stock_shares 的 mtime 全部读磁盘实测、不推算（模块 docstring L3-L9）。六张表的字段说明见同目录 meta.json 与 fund_meta.json。",

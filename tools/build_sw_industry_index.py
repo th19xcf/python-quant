@@ -289,7 +289,7 @@ def write_sidecar(parquet: Path, ts_code: str, df: pl.DataFrame, tail_gap: dict)
                    '单次返回全历史，无需分页）；成交量 亿股×1e8→股、成交额 亿元×1e8→元；'
                    'produced_by tools/build_sw_industry_index.py'),
         'authority': '本分片是申万行业指数（801 段）在本地 quotes/index 的唯一正式层；'
-                     '列表元数据登记于 meta/index_basic.parquet',
+                     '列表元数据登记于 meta/index_basic.parquet（index_basic 表）',
         'semantics': ('一行 = 一个交易日；pre_close 取前一交易日 close（首行取当日 close），'
                       'change 与 pct_chg 由 close/pre_close 派生；指数不复权，'
                       'qfq_factor/hfq_factor 恒为 1.0'),

@@ -49,6 +49,9 @@ def test_build_partition_manifest_writes_dir_and_bare_paths(tmp_path):
     write_manifest(contract, root)
     written = json.loads((root / 'meta/st/daily/manifest.json').read_text(encoding='utf-8'))
     assert written['dir'] == 'meta/st/daily'
+    # 生成侧必须同时落语义四项（manifest_semantics 单一文本源），否则全库核对报未登记
+    for key in ('dataset', 'source', 'authority', 'semantics'):
+        assert written.get(key)
     assert _file_missing(root, 'meta/st/daily/manifest.json') == []
 
 
