@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-06",
+  "updated": "2026-12-11",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -359,6 +359,21 @@
       "callers": [
         "tests/test_l3_vs_backtest_equivalence.py",
         "人工交叉验证"
+      ]
+    },
+    {
+      "path": "tools/related_tests.py",
+      "category": "CI 门禁与质量",
+      "purpose": "按 git 改动（含未跟踪）映射到相关测试并执行，缩短日常迭代等待；映射不到时保守兜底跑整个 tests/，不替代提交前全量。",
+      "usage": [
+        "python tools/related_tests.py --help",
+        "python tools/related_tests.py",
+        "python tools/related_tests.py --dry-run",
+        "python tools/related_tests.py src/advice/factor_panel.py"
+      ],
+      "callers": [
+        "人工日常迭代",
+        "收尾脚本按文件列表调用"
       ]
     }
   ],

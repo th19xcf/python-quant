@@ -350,7 +350,10 @@ cp .env.example .env
 - `gpu` 组是「运行时依赖固定 `==`」的唯一例外写法：PyPI 的 `cupy` 14.2.0 只发布 sdist（`cupy-14.2.0.tar.gz`，无任何 wheel），Windows + cp314 无法安装，因此声明变体分发 `cupy-cuda12x = "==14.2.0"`（提供 `cp314-cp314-win_amd64.whl`，`import cupy` 名称不变）；CUDA 13.x 环境把依赖名换成 `cupy-cuda13x = "==14.2.0"` 即可，代码无需改动
 - 提交路径：项目目录 `e:\code\python\quant` 为 Git 仓库；每次提交前先同步备份目录 `G:\git\python-quant`（保持相同相对路径）
 - 数据库迁移：Alembic（`.\.venv\Scripts\python.exe -m alembic upgrade head`；改表必须先 `alembic revision --autogenerate -m "..."` 生成脚本，禁止手写 DDL，`create_tables()` 内部已走 `alembic upgrade head`）
-- 测试：pytest 全量回归（`.\.venv\Scripts\python.exe -m pytest tests -q`）
+- 测试分两档，日常迭代不等全量：
+  - **日常迭代**：`python tools/related_tests.py` 按 `git diff` + 未跟踪改动映射到相关测试并只跑这些；也可显式传文件列表（`python tools/related_tests.py src/advice/factor_panel.py`），映射不到时保守跑整个 `tests/`，`--dry-run` 只看映射。
+  - **提交前**：pytest 全量回归（`.\.venv\Scripts\python.exe -m pytest tests -q`），或至少跑 CI 的 21 个定向测试文件（清单见 `.github/workflows/ci.yml` 的 `Targeted tests + coverage` 步骤）。
+  - 默认 `addopts` 排除 `perf` 与 `slow`（`-m 'not perf and not slow'`）；3 个 `slow` 测试点（14 个用例：真实列存截断对拍 + 合成随机撮合门禁）由 CI 的 `pytest -m slow -q` 步骤跑回，本地提交前也可直接执行该命令。
 - 质量门禁（CI 与本地分工，基线见 [工程门禁_覆盖率、mypy 与裸捕获棘轮](docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md)）：
   - `ruff check src` + tools 正式入口（含 `tools/mypy_ratchet.py`），CI 执行；
   - 裸捕获 / 盲捕获：`ruff check --select E722,BLE001 .`，CI 执行；存量 327 条 `BLE001`（`E722` 为 0）逐行 `# noqa: BLE001` 冻结，清单在 `config/ruff_blind_except_baseline.json`，新增行即失败，清理时删 noqa 并下调清单；

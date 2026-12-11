@@ -165,9 +165,12 @@ testpaths = ["tests"]
 # sys.path，tests 里的 `import src.*` 会 ModuleNotFoundError('src') 而在收集期全灭；
 # 本机惯用 `python -m pytest` 会把 cwd 塞进 sys.path[0]，因而掩盖了这个问题。
 pythonpath = ["."]
-# 默认套件排除墙钟性能门禁（-m perf），避免机器负载波动导致假红；
+# 默认套件排除墙钟性能门禁（-m perf）与依赖本地真实列存的慢速集成测试
+# （-m slow）：日常迭代要快。提交前仍须跑全量或 CI 定向套件；CI 另有
+# `pytest -m slow` 步骤（数据缺失的用例自带 skip）把 3 个 slow 测试点
+# （14 个用例）跑回来，
 # 性能回归请显式执行 `pytest -m perf`。
-addopts = "-q -m 'not perf'"
+addopts = "-q -m 'not perf and not slow'"
 markers = [
     "perf: 性能回归门禁（固定 seed、多次取中位数、含真实耗时断言）",
     "slow: 依赖本地真实列存的慢速集成测试（截断重跑防前视对拍）",
@@ -331,6 +334,7 @@ files = [
     "tools/l3_vs_backtest_equivalence.py",
     "tools/exchange_holiday_probe.py",
     "tools/backup_consistency_check.py",
+    "tools/related_tests.py",
 ]
 follow_imports = "silent"
 

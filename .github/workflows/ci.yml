@@ -36,7 +36,8 @@ jobs:
             tools/l3_pipeline.py tools/l3_scale_bench.py \
             tools/l3_vs_backtest_equivalence.py \
             tools/exchange_holiday_probe.py \
-            tools/backup_consistency_check.py
+            tools/backup_consistency_check.py \
+            tools/related_tests.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
@@ -99,6 +100,12 @@ jobs:
             --cov-report=term-missing --cov-report=json:coverage.json \
             --cov-fail-under=0
           python tools/check_module_coverage.py --blocks --coverage-json coverage.json
+      - name: Slow integration tests (excluded from default addopts)
+        # 默认 addopts 排除 slow（日常迭代快），这里显式跑回 3 个 slow 测试点
+        # （14 个用例）：
+        # 依赖本地真实列存的 2 例在 CI 无数据时自带 skip，合成数据的随机撮合
+        # 门禁照常执行；提交前本地可跑同一命令确认。
+        run: pytest -m slow -q
 
   ledger-gate:
     # 账本缺口门禁：当日 git commit 数 − 台账 done 行数 ≠ 0 即失败。
