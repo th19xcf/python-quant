@@ -6,6 +6,8 @@
 判定门槛（严格）：
 * ``confirmed_no_dividend``：只认独立证据——分红接口对该代码返回明确空记录
   （代码在本地名录中存在、接口正常返回 0 行）。由 ``--probe`` 逐只串行取证。
+  退市股另有分支：至少两个独立第三方源、全历史均为「不分配」、覆盖到摘牌前
+  报告期且无退市后占位行（``delisted-2src-wide-v1``），才判确认无分红。
 * ``local_dividend_missing``：股本变动表显示该代码在本地行情区间内有
   「送股/转增上市」生效日，但本地分红表无记录——属本地缺行，需按股本表补录
   送转并补采现金分红，**不是**源端未覆盖。
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -37,6 +40,9 @@ COLUMNS = ['ts_code', 'name', 'kind', 'status', 'judgement_basis',
            'evidence_source', 'evidence_date', 'decided_at',
            'probe_attempts', 'probe_result_seq', 'rule_version', 'evidence_kind']
 RULE_VERSION = 'probe-2req-stable-v1'
+#: 退市股「多源全历史均为不分配」判定口径：与在市标的的两源空返分离，
+#: 要求至少两个独立第三方源、覆盖到摘牌前报告期、且不含退市后占位行。
+RULE_VERSION_DELISTED = 'delisted-2src-wide-v1'
 #: 台账持久取证仓：个股逐只取证 JSON 与 window_rejected 汇总都落在这里，
 #: 月度全量重建直接复用，不依赖 work/ 临时目录。
 STOCK_EVIDENCE_GLOB = 'probe_evidence_stock_*.json'
@@ -89,6 +95,7 @@ def _load_evidence_json(path: Path) -> dict[str, dict]:
             'basis_override': rec.get('basis') or '',
             'final_status': rec.get('final_status') or '',
             'evidence_kind': rec.get('evidence_kind') or '',
+            'no_dividend_sources': rec.get('no_dividend_sources') or [],
         }
     return out
 
@@ -123,6 +130,7 @@ def load_evidence(csv_path: str) -> dict[str, dict]:
             'basis_override': '',
             'final_status': '',
             'evidence_kind': '',
+            'no_dividend_sources': [],
         }
     return out
 
@@ -148,6 +156,81 @@ def load_window_rejected(path: Path | None = None) -> dict[str, dict]:
         return {}
     return {rec['ts_code']: rec
             for rec in pl.read_csv(path, infer_schema_length=0).to_dicts()}
+
+
+_VENDOR_HINTS = (
+    ('sina', ('sina', '新浪')),
+    ('ths', ('ths', '同花顺')),
+    ('em', ('eastmoney', '东财', 'rpt_sharebonus', 'stock_fhps_detail_em')),
+    ('cninfo', ('cninfo', '巨潮')),
+)
+
+
+def _source_vendor(source: str) -> str:
+    """来源串 → 数据商短名；认不出时用原文，保证不同源不会被并成一个。"""
+    text = str(source or '').lower()
+    for vendor, keys in _VENDOR_HINTS:
+        if any(key in text for key in keys):
+            return vendor
+    return text or 'unknown'
+
+
+_VENDOR_LABEL = {'sina': '新浪', 'ths': '同花顺', 'em': '东财', 'cninfo': '巨潮'}
+
+
+def _vendor_label(source: str) -> str:
+    vendor = _source_vendor(source)
+    return _VENDOR_LABEL.get(vendor, vendor)
+
+
+def _year_of(text: str) -> int | None:
+    match = re.search(r'(\d{4})', str(text or ''))
+    return int(match.group(1)) if match else None
+
+
+def delisted_no_dividend_check(ev: dict, list_status: str,
+                               delist_date: date | None) -> tuple[bool, str]:
+    """退市股「多源全历史均为不分配」判定；返回 (是否成立, 不成立原因)。
+
+    门槛（四项同时满足才确认）：
+    1. 标的已退市（名录 status != 'L' 且有摘牌日）；
+    2. 至少两个**独立**第三方源（按数据商去重后 >= 2）；
+    3. 每源 rows>0、现金分红与送转均为 0、无退市后占位行；
+    4. 每源覆盖到摘牌前一年的报告期，且末条日期不晚于摘牌日。
+    """
+    if list_status == 'L' or not delist_date:
+        return False, '非退市标的'
+    if isinstance(delist_date, str):
+        try:
+            delist_date = date.fromisoformat(delist_date[:10])
+        except ValueError:
+            return False, '摘牌日无法解析'
+    sources = ev.get('no_dividend_sources') or []
+    if len(sources) < 2:
+        return False, f'仅 {len(sources)} 个源'
+    if len({_source_vendor(s.get('source') or '') for s in sources}) < 2:
+        return False, '源不独立'
+    delist_year = delist_date.year
+    for src in sources:
+        label = _vendor_label(src.get('source') or '')
+        if int(src.get('rows') or 0) <= 0:
+            return False, f'{label} 无记录'
+        if (float(src.get('cash_div_max') or 0) > 0
+                or float(src.get('share_div_max') or 0) > 0):
+            return False, f'{label} 存在分红或送转'
+        if int(src.get('post_delist_rows') or 0) > 0:
+            return False, f'{label} 含退市后占位行'
+        last_date = str(src.get('last_date') or '')[:10]
+        if last_date:
+            try:
+                if date.fromisoformat(last_date) > delist_date:
+                    return False, f'{label} 末条晚于摘牌日'
+            except ValueError:
+                pass
+        covered = _year_of(src.get('period_last') or '') or _year_of(last_date)
+        if covered is None or covered < delist_year - 1:
+            return False, f'{label} 未覆盖到摘牌前一年'
+    return True, ''
 
 
 def all_one_codes(path: Path, factor_col: str = 'qfq_factor') -> dict[str, int]:
@@ -263,8 +346,10 @@ def write_ledger_manifest() -> None:
                       '确认无分红，不得据此改写 status。evidence_kind 区分证据来源：'
                       'probe_stable_empty / source_records_out_of_window / shares_split_in_window / '
                       'probe_rows_local_missing / probe_error / delisted_pending_original / '
-                      'probe_empty_unverifiable / no_evidence；只有 probe_* 与 out_of_window '
-                      '属已取证，no_evidence 表示未验证。'),
+                      'delisted_multi_source_no_dividend / probe_empty_unverifiable / no_evidence；'
+                      '只有 probe_*、out_of_window 与 delisted_multi_source_no_dividend 属已取证，'
+                      'no_evidence 表示未验证。退市股走 delisted-2src-wide-v1：至少两个独立源、'
+                      '覆盖到摘牌前报告期、无退市后占位行才判 confirmed_no_dividend。'),
         'rows': facts['rows'],
         'bytes': facts['bytes'],
         'sha256': facts['sha256'],
@@ -418,6 +503,31 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             kind = ev.get('evidence_kind') or 'delisted_pending_original'
             basis = ev['basis_override']
             source, ev_date = src, ev.get('date')
+        elif (list_status != 'L' and delist_date is not None
+              and ev and ev.get('no_dividend_sources')):
+            # 退市股多源全历史核查：达到门槛才确认「无分红」，否则保留待原始件
+            ok, reason = delisted_no_dividend_check(ev, list_status, delist_date)
+            if ok:
+                parts = [
+                    f'{_vendor_label(s.get("source") or "")} '
+                    f'{int(s.get("rows") or 0)} 期'
+                    f'（{s.get("period_first") or ""}~{s.get("period_last") or ""}）'
+                    for s in ev['no_dividend_sources']]
+                status = 'confirmed_no_dividend'
+                kind = 'delisted_multi_source_no_dividend'
+                basis = (f'退市股多源全历史无分红：{"、".join(parts)} 均为 '
+                         '0 派息/0 送转，覆盖到摘牌前报告期且无退市后占位行'
+                         f'（摘牌 {delist_date}）；本地 stock_dividend 无记录，'
+                         f'因子 {factor_rows} 行全 1.0')
+                source = ' + '.join(
+                    str(s.get('source') or '') for s in ev['no_dividend_sources'])
+                ev_date = ev.get('date')
+            else:
+                status = 'unconfirmed_coverage'
+                kind = 'delisted_pending_original'
+                basis = (f'退市股多源核查未达确认门槛（{reason}）：需退市前年报等'
+                         '原始件确认「不分配」；本地 stock_dividend 无记录')
+                source, ev_date = src, ev.get('date')
         elif split_dates:
             # 股本表已证区间内送转过：本地分红缺行，可补录，不能归「等外部」
             shown = '、'.join(split_dates[:5]) + (
@@ -490,7 +600,9 @@ def build(probe_codes: list[str], delay: float,  # noqa: C901
             'evidence_source': source, 'evidence_date': ev_date, 'decided_at': decided,
             'probe_attempts': ev.get('attempts') if ev else None,
             'probe_result_seq': ('/'.join(ev.get('seq') or []) if ev else None),
-            'rule_version': RULE_VERSION if ev else None,
+            'rule_version': (RULE_VERSION_DELISTED
+                             if kind == 'delisted_multi_source_no_dividend'
+                             else (RULE_VERSION if ev else None)),
             'evidence_kind': kind,
         })
 

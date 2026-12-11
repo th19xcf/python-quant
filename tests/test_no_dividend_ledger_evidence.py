@@ -61,6 +61,17 @@ def _by_code(frame: pl.DataFrame) -> dict[str, dict]:
     return {rec['ts_code']: rec for rec in frame.to_dicts()}
 
 
+def _src(source: str, rows: int, period_first: str, period_last: str,
+         last_date: str | None = None, post: int = 0,
+         cash: float = 0.0, share: float = 0.0) -> dict:
+    return {
+        'source': source, 'rows': rows, 'cash_div_max': cash,
+        'share_div_max': share, 'period_first': period_first,
+        'period_last': period_last, 'last_date': last_date,
+        'post_delist_rows': post,
+    }
+
+
 def test_rebuild_reuses_evidence_and_does_not_regress(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup_store(tmp_path, monkeypatch)
@@ -105,6 +116,61 @@ def test_delisted_evidence_basis_kept_verbatim_after_rebuild(
     assert first['judgement_basis'] == second['judgement_basis'] == basis
     assert first['evidence_kind'] == 'delisted_pending_original'
     assert first['evidence_source'].startswith('em+cninfo')
+
+
+def test_delisted_multi_source_no_dividend_confirms(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_store(tmp_path, monkeypatch)
+    sources = [
+        _src('akshare:stock_history_dividend_detail(新浪)', 17,
+             '2005-04-05', '2024-04-30', '2024-04-30'),
+        _src('akshare:stock_fhps_detail_ths(同花顺)', 45, '1999中报', '2024中报'),
+    ]
+    evidence = {'000004.SZ': _evidence(
+        'stable_empty', ['em:empty', 'cninfo:empty'],
+        no_dividend_sources=sources)}
+
+    row = _by_code(bnl.build([], 0.0, evidence=evidence))['000004.SZ']
+
+    assert row['status'] == 'confirmed_no_dividend'
+    assert row['evidence_kind'] == 'delisted_multi_source_no_dividend'
+    assert row['rule_version'] == 'delisted-2src-wide-v1'
+    assert '多源全历史无分红' in row['judgement_basis']
+
+
+def test_delisted_multi_source_with_post_delist_rows_not_confirmed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_store(tmp_path, monkeypatch)
+    sources = [
+        _src('akshare:stock_history_dividend_detail(新浪)', 20,
+             '2005-03-26', '2024-04-30', '2024-04-30'),
+        _src('akshare:stock_fhps_detail_ths(同花顺)', 58, '1997年报', '2026中报',
+             post=3),
+    ]
+    evidence = {'000004.SZ': _evidence(
+        'stable_empty', ['em:empty', 'cninfo:empty'],
+        no_dividend_sources=sources)}
+
+    row = _by_code(bnl.build([], 0.0, evidence=evidence))['000004.SZ']
+
+    assert row['status'] == 'unconfirmed_coverage'
+    assert row['evidence_kind'] == 'delisted_pending_original'
+    assert '退市后占位行' in row['judgement_basis']
+
+
+def test_delisted_single_source_not_confirmed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_store(tmp_path, monkeypatch)
+    sources = [_src('akshare:stock_history_dividend_detail(新浪)', 17,
+                    '2005-04-05', '2021-04-30', '2021-04-30')]
+    evidence = {'000004.SZ': _evidence(
+        'stable_empty', ['em:empty', 'cninfo:empty'],
+        no_dividend_sources=sources)}
+
+    row = _by_code(bnl.build([], 0.0, evidence=evidence))['000004.SZ']
+
+    assert row['status'] == 'unconfirmed_coverage'
+    assert '仅 1 个源' in row['judgement_basis']
 
 
 def test_window_rejected_marks_confirmed_out_of_window(
