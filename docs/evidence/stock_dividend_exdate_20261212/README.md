@@ -47,3 +47,26 @@
 ```powershell
 .venv\Scripts\python.exe -c "import polars as pl;from datetime import date;from src.data.quality.pending_items import _dividend_group_counts;print(_dividend_group_counts(pl.read_parquet('data/local_store/factors/stock_dividend.parquet'),date(2026,12,11)))"
 ```
+
+## 五、② 类 29 行取证处置（2026-12-12）
+
+单连接串行 + 节流 2s，逐码取东财 F10 `BonusFinancing/PageAjax`（主源）与巨潮
+`p_sysapi1139` 实施分配明细（交叉源），原始响应留档 `sources/em_f10_<code>.json`、
+`sources/cninfo_<code>.csv`；逐行结论见 `取证结论_2026-12-12.csv`。
+
+| 处置 | 行数 | 说明 |
+|---|---:|---|
+| 回填除权日 | **3** | 000166.SZ（双源一致 2026-12-21）；601059.SH / 601198.SH（东财实施方案，除权 2026-07-28，巨潮该两码无返回，单源+快照） |
+| 未取到 | **26** | 17 行 2026 中期/年度方案仅到预案/股东大会阶段，源端无实施公告；9 行历史行源端无该期独立实施记录（同额实施行经核实属相邻报告期或早于本行预案日） |
+
+回填后按 DG-35 一次性重建：`stock_dividend` → 复权因子（3 只 / 6,501 行）→ 行情内嵌因子副本
+（2 只 / 5,364 行）→ `limit_daily` 2026-07~2026-12 六分区（2026-07 内容差 4 行，2 行为本单修复，
+另 2 行为窗口内既有停牌/ST 判定刷新）；其余 258 个分区 sha256 未变，2026-08~2026-11 字节变化但
+逐行 diff 为 0。
+
+复跑：
+
+```powershell
+.venv\Scripts\python.exe work\dividend_exdate_20261212\fetch_exdate.py        # 重新取证（各源 1 次/码）
+.venv\Scripts\python.exe work\dividend_exdate_20261212\finalize_conclusion.py  # 出结论 CSV + 缺口计数
+```
