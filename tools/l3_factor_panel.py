@@ -158,9 +158,30 @@ def needs_factor(spec: Mapping[str, Any]) -> bool:
     return {'volume', SHARE_COLUMN} <= fields
 
 
+PANEL_TURNOVER = 'turnover_20'
+PANEL_EP = 'ep'
+EP_INPUT_FIELDS = frozenset({'parent_net_profit', 'total_mv'})
+
+
+def panel_kind(spec: Mapping[str, Any]) -> str | None:
+    """按 spec 的 ``input_fields`` 判定面板类型；未登记的组合返回 ``None``。"""
+    signal = spec.get('signal_definition')
+    if not isinstance(signal, Mapping):
+        return None
+    fields = set(signal.get('input_fields') or [])
+    if {'volume', SHARE_COLUMN} <= fields:
+        return PANEL_TURNOVER
+    if EP_INPUT_FIELDS <= fields:
+        return PANEL_EP
+    return None
+
+
 __all__ = [
+    'EP_INPUT_FIELDS',
     'FACTOR_FIELD',
     'MIN_PERIODS',
+    'PANEL_EP',
+    'PANEL_TURNOVER',
     'WINDOW',
     'FactorPanelError',
     'add_turnover_20',
@@ -169,4 +190,5 @@ __all__ = [
     'attach_turnover_20',
     'load_float_share',
     'needs_factor',
+    'panel_kind',
 ]

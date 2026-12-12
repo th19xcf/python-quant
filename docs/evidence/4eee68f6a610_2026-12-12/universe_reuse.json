@@ -1,0 +1,24 @@
+{
+  "reused_from": "docs/evidence/495d58a5c8ab_2026-12-12",
+  "source_files": [
+    "frozen.json",
+    "universe_excluded.csv",
+    "universe_freeze.json"
+  ],
+  "data_end": "2026-12-11",
+  "sample_start": "2010-01-01",
+  "pool_codes": 5497,
+  "universe_codes_sha256": "3aae7d2af9759432898f39933cb52a7332a1e902045cec1a4bc0b19c41d93098",
+  "excluded_rows": 817,
+  "excluded_intervals": 817,
+  "excluded_codes": 757,
+  "by_reason": {
+    "AMOUNT_VOLUME_DIVERGENCE": 43,
+    "EX_DATE_MISSING": 632,
+    "PRE_REG_EXCLUDED": 41,
+    "QFQ_DEGRADED": 101
+  },
+  "excluded_sha256": "3c558bbda131cf830a561022719ed7693c8663eb39e4dacbec8c4f99a91ee00f",
+  "excluded_csv_sha256": "b5977937b08583f0a93edf681d35e774ab6faa357678f00f92ccc1d93f342d3b",
+  "note": "候选池规则相同（沪深 A 股、2010 起、含退市），按契约第六节第 1、6 条原样复用，不重新展开。"
+}

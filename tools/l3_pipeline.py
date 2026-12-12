@@ -53,6 +53,7 @@ from src.backtest.performance.benchmark_eval import (  # noqa: E402
 from tools import l3_contract as contract  # noqa: E402
 from tools import l3_cross_section as cross_section  # noqa: E402
 from tools import l3_diagnostics_chain as diagnostics_chain  # noqa: E402
+from tools import l3_ep_panel as ep_panel  # noqa: E402
 from tools import l3_execution as execution  # noqa: E402
 from tools import l3_factor_panel as factor_panel  # noqa: E402
 from tools import l3_frozen_sample as frozen_sample  # noqa: E402
@@ -591,6 +592,17 @@ def _factor_provider(base: Callable[..., Any]) -> Callable[..., Any]:
     return provider
 
 
+def _ep_provider(base: Callable[..., Any]) -> Callable[..., Any]:
+    """在取数出口注入财务 PIT 输入列（归母净利累计/TTM/总市值）。"""
+    def provider(codes, start, end, frequency, adjustment, as_of):
+        result = base(codes, start, end, frequency, adjustment, as_of)
+        frames, degradation = frozen_sample._split_provider_result(result)
+        return ep_panel.attach_inputs(
+            frames, start=start, codes=codes), degradation
+
+    return provider
+
+
 def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  # noqa: C901
              provider=None, out_root: Path | None = None,
              ledger_path: Path | None = None, batch_size: int = 1,
@@ -629,7 +641,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
 
     ctx: dict[str, Any] = {
         "prereg": None, "frozen": None, "frames": None, "windows": None,
-        "cs": None, "factor": False, "provider": provider,
+        "cs": None, "factor": False, "panel": None, "provider": provider,
         "exec": None, "stats": None, "stats_block": None, "diag": None,
         "state": None, "dsr": None, "p": None, "uncomputable": "",
         "ledger_status": "replay" if replay else "", "replay": replay,
@@ -651,18 +663,22 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
 
     def p1():
         start = case.get("sample_start")
-        ctx["factor"] = factor_panel.needs_factor(spec)
+        kind = factor_panel.panel_kind(spec)
+        ctx["panel"] = kind
+        ctx["factor"] = bool(kind)
         prov = provider
-        if ctx["factor"]:
+        if kind:
             # 横截面口径含已退市标的（契约第六节），取数不过滤退市；
             # 候选池内无法评估的标的（无行情行/无股本）登记到 universe_skipped。
             base = provider or frozen_sample.make_provider(include_delisted=True)
-            prov = _factor_provider(base)
+            prov = (_ep_provider(base) if kind == factor_panel.PANEL_EP
+                    else _factor_provider(base))
         ctx["provider"] = prov
         ctx["frozen"] = frozen_sample.build_frozen_sample(
             spec, data_end, start=start, provider=prov,
-            require_full_coverage=not ctx["factor"],
-            allow_empty_codes=ctx["factor"])
+            require_full_coverage=not kind,
+            allow_empty_codes=bool(kind),
+            allow_null_fields=kind == factor_panel.PANEL_EP)
         (out_dir / "frozen.json").write_text(
             json.dumps(ctx["frozen"], ensure_ascii=False, sort_keys=True,
                        indent=2) + "\n", encoding="utf-8")
@@ -672,7 +688,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         frozen = ctx["frozen"]
         ctx["frames"] = frozen_sample.load_frozen_sample(
             frozen, provider=ctx["provider"])
-        if ctx["factor"]:
+        if ctx.get("panel") == factor_panel.PANEL_EP:
+            ctx["frames"] = ep_panel.attach_ep(ctx["frames"])
+        elif ctx["factor"]:
             ctx["frames"] = factor_panel.attach_turnover_20(ctx["frames"])
         win = windows_mod.build_windows(
             frozen, ctx["frames"], h=h, line=line,
@@ -684,8 +702,11 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
             return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
         if line == "cs_top_decile_long":
             factor_field = case.get("factor_field")
-            if not factor_field and ctx["factor"]:
-                factor_field = factor_panel.FACTOR_FIELD
+            if not factor_field:
+                if ctx.get("panel") == factor_panel.PANEL_EP:
+                    factor_field = ep_panel.EP_FIELD
+                elif ctx["factor"]:
+                    factor_field = factor_panel.FACTOR_FIELD
             cs = cross_section.build_cross_section(
                 spec, ctx["frozen"], ctx["frames"], win,
                 factor_field=factor_field,

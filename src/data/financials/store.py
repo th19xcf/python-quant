@@ -301,11 +301,13 @@ def write_table(frame: pl.DataFrame, table: str,
 def read_table(table: str, store_root: Path | str | None = None, *,
                ts_code: str | None = None, codes: Iterable[str] | None = None,
                start: Any = None, end: Any = None,
-               date_column: str | None = None) -> pl.DataFrame:
+               date_column: str | None = None,
+               columns: Iterable[str] | None = None) -> pl.DataFrame:
     """读取事实表（可选按代码与日期区间过滤）。
 
     ``start/end`` 作用于 ``date_column``（默认：三表用 ``end_date``，
-    估值用 ``trade_date``）；只做切片，不做可见性判断。
+    估值用 ``trade_date``）；只做切片，不做可见性判断。``columns`` 只做
+    列选择（用于宽表按需解码，避免把整张宽表读进内存），未知列显式报错。
     """
     path = table_path(table, store_root)
     if not path.exists():
@@ -323,6 +325,12 @@ def read_table(table: str, store_root: Path | str | None = None, *,
         lazy = lazy.filter(pl.col(col) >= start_dt)
     if end_dt is not None:
         lazy = lazy.filter(pl.col(col) <= end_dt)
+    if columns is not None:
+        selected = list(columns)
+        unknown = [name for name in selected if name not in SCHEMAS[table]]
+        if unknown:
+            raise ValueError(f'columns 不在 {table} 表结构内：{unknown}')
+        lazy = lazy.select(selected)
     return lazy.collect()
 
 

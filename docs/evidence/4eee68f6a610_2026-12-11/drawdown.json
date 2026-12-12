@@ -1,0 +1,16 @@
+{
+  "T_total": 4114,
+  "annual_convention": "252/T_total，T_total=4114；累计=逐日复利净值末值-1，年化=(1+累计)^(252/T_total)-1",
+  "annual_return": 0.033414295924105275,
+  "calmar": 0.043419314723401985,
+  "cum_return": 0.7101582819139642,
+  "drawdown_days": 2772,
+  "drawdown_peak_date": "2015-06-17",
+  "drawdown_recovery_date": null,
+  "drawdown_trough_date": "2018-12-25",
+  "equity_curve": "E:\\code\\python\\quant\\docs\\evidence\\4eee68f6a610_2026-12-11\\equity_curve.csv",
+  "h": 21,
+  "max_drawdown": -0.7695721624573628,
+  "n_days": 4095,
+  "trading_days_per_year": 252
+}

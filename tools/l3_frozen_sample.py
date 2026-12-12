@@ -78,10 +78,11 @@ FREEZE_KEYS = frozenset({
     'freeze_version', 'price_source', 'adjustment', 'as_of', 'frequency',
     'sample_start', 'data_end', 'input_fields', 'universe', 'universe_hash',
     'symbols', 'series_hash', 'fingerprint', QFQ_DEGRADATION_KEY,
-    UNIVERSE_SKIPPED_KEY,
+    UNIVERSE_SKIPPED_KEY, 'allow_null_fields',
 })
-#: 旧冻结描述没有降级审计与无行标的审计，读取时保持向后兼容
-FREEZE_OPTIONAL_KEYS = frozenset({QFQ_DEGRADATION_KEY, UNIVERSE_SKIPPED_KEY})
+#: 旧冻结描述没有降级审计、无行标的审计与空值容忍标记，读取时保持向后兼容
+FREEZE_OPTIONAL_KEYS = frozenset({
+    QFQ_DEGRADATION_KEY, UNIVERSE_SKIPPED_KEY, 'allow_null_fields'})
 SYMBOL_KEYS = frozenset({
     'ts_code', 'rows', 'start', 'end', 'input_fields', 'sha256',
 })
@@ -190,8 +191,10 @@ def _to_date_expr(frame: pl.DataFrame) -> pl.Expr:
     return pl.col('date').cast(pl.Date)
 
 
-def _canonical_cell(value: Any, where: str) -> str:
+def _canonical_cell(value: Any, where: str, *, allow_null: bool = False) -> str:
     if value is None:
+        if allow_null:
+            return 'null'
         raise FreezeDataError(f'{where}: 输入字段含空值，禁止静默补空')
     if isinstance(value, bool):
         return '1' if value else '0'
@@ -204,11 +207,13 @@ def _canonical_cell(value: Any, where: str) -> str:
     return str(value)
 
 
-def _series_sha256(frame: pl.DataFrame, fields: list[str]) -> str:
+def _series_sha256(frame: pl.DataFrame, fields: list[str],
+                   *, allow_null: bool = False) -> str:
     lines = []
     for row in frame.iter_rows(named=True):
         parts = [_iso(row['date'], 'series.date')]
-        parts.extend(_canonical_cell(row[field], f'series.{field}') for field in fields)
+        parts.extend(_canonical_cell(row[field], f'series.{field}',
+                                     allow_null=allow_null) for field in fields)
         lines.append('\t'.join(parts))
     return _sha256_text('\n'.join(lines))
 
@@ -222,6 +227,7 @@ def _prepare_frame(
     *,
     require_full_coverage: bool,
     allow_empty: bool = False,
+    allow_null_fields: bool = False,
 ) -> tuple[pl.DataFrame | None, dict[str, Any] | None]:
     if not isinstance(frame, pl.DataFrame) or frame.height == 0:
         if allow_empty:
@@ -240,9 +246,10 @@ def _prepare_frame(
         raise FreezeDataError(
             f'{code}: {start.isoformat()}~{end.isoformat()} 区间内无行情行')
     frame = frame.sort('date')
-    empty_fields = [field for field in fields if frame[field].null_count() > 0]
-    if empty_fields:
-        raise FreezeDataError(f'{code}: 输入字段含空值 {empty_fields}')
+    if not allow_null_fields:
+        empty_fields = [field for field in fields if frame[field].null_count() > 0]
+        if empty_fields:
+            raise FreezeDataError(f'{code}: 输入字段含空值 {empty_fields}')
     first = _parse_date(frame['date'].min(), f'{code}.start')
     last = _parse_date(frame['date'].max(), f'{code}.end')
     if require_full_coverage:
@@ -260,7 +267,7 @@ def _prepare_frame(
         'start': first.isoformat(),
         'end': last.isoformat(),
         'input_fields': list(fields),
-        'sha256': _series_sha256(frame, fields),
+        'sha256': _series_sha256(frame, fields, allow_null=allow_null_fields),
     }
     return frame, record
 
@@ -359,6 +366,7 @@ def build_frozen_sample(
     frequency: str = DEFAULT_FREQUENCY,
     require_full_coverage: bool = True,
     allow_empty_codes: bool = False,
+    allow_null_fields: bool = False,
 ) -> dict[str, Any]:
     """按 spec 的标的池与 data_end 生成冻结描述（可复现的输入指纹）。
 
@@ -395,7 +403,8 @@ def build_frozen_sample(
         _prepared, record = _prepare_frame(
             code, frame, start_date, end_date, fields,
             require_full_coverage=require_full_coverage,
-            allow_empty=allow_empty_codes)
+            allow_empty=allow_empty_codes,
+            allow_null_fields=allow_null_fields)
         if record is None:
             no_rows.append(code)
             continue
@@ -421,6 +430,10 @@ def build_frozen_sample(
         QFQ_DEGRADATION_KEY: _summarize_qfq_degradation(degradation),
         UNIVERSE_SKIPPED_KEY: sorted(no_rows),
     }
+    if allow_null_fields:
+        # 财务 PIT 面板的输入列在「首份可见公告前 / 当日无估值记录」段为空，
+        # 这是区间事实而非补值；显式登记后按 ``null`` 参与序列指纹。
+        base['allow_null_fields'] = True
     return {**base, 'fingerprint': _sha256_text(canonical_json(base))}
 
 
@@ -534,6 +547,15 @@ def _validate_no_rows(frozen: dict) -> None:
             f'frozen.{UNIVERSE_SKIPPED_KEY} 必须是去重升序的标的数组')
 
 
+def _validate_allow_null(frozen: dict) -> None:
+    """校验可选的「输入字段空值容忍」标记；旧冻结描述缺失该键时保持兼容。"""
+    flag = frozen.get('allow_null_fields')
+    if flag is None:
+        return
+    if not isinstance(flag, bool):
+        raise FreezeError('frozen.allow_null_fields 必须是布尔值')
+
+
 def _validate_frozen(frozen: Any) -> dict[str, Any]:
     if not isinstance(frozen, dict):
         raise FreezeError('冻结描述必须是对象')
@@ -544,6 +566,7 @@ def _validate_frozen(frozen: Any) -> dict[str, Any]:
     _validate_header(frozen)
     _validate_qfq_degradation(frozen)
     _validate_no_rows(frozen)
+    _validate_allow_null(frozen)
     fields, universe = _validate_fields_universe(frozen)
     symbols = frozen['symbols']
     if not isinstance(symbols, list):
@@ -588,7 +611,8 @@ def load_frozen_sample(
         try:
             prepared, actual = _prepare_frame(
                 code, frame, start, end, list(expected['input_fields']),
-                require_full_coverage=False)
+                require_full_coverage=False,
+                allow_null_fields=bool(doc.get('allow_null_fields', False)))
         except FreezeDataError as exc:
             problems.append(str(exc))
             continue
