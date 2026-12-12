@@ -58,7 +58,8 @@ from tools.l3_judge_model import (  # noqa: E402
 
 LEDGER_PATH = ROOT / "config" / "l3_trial_ledger.json"
 STEP_EVENTS = ("executed", "statistics", "diagnostics")
-LEDGER_EVENTS = ("registered", "reopened", *STEP_EVENTS, "settled")
+#: ``noted`` 只追加结论注记，不改状态、不占序号、不参与步骤幂等判定。
+LEDGER_EVENTS = ("registered", "reopened", *STEP_EVENTS, "settled", "noted")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX12_16 = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-f]{16})$")
 
@@ -551,6 +552,31 @@ def record_step(path=LEDGER_PATH, *, trial_id: str, event: str,
             "event": event,
             "trial_id": trial_id,
             "attempt": attempt,
+            "payload": _jsonable(payload or {}),
+            "payload_sha256": digest,
+            "at": _now(at),
+        }
+        _append(view, [record])
+        return {"status": "recorded", "trial": view.trials[trial_id]}
+
+    return _transaction(path, mutate)
+
+
+def note(path=LEDGER_PATH, *, trial_id: str, payload: dict | None = None,
+         at: str | None = None) -> dict:
+    """给已登记 trial 追加结论注记：不改状态、不改 judge_seq、不参与步骤幂等判定。"""
+    digest = _digest(payload or {})
+
+    def mutate(view: _LedgerView) -> dict:
+        trial = view.trials.get(trial_id)
+        if trial is None:
+            raise LedgerError(f"trial {trial_id} 未注册")
+        for item in view.by_trial.get(trial_id, []):
+            if item["event"] == "noted" and item.get("payload_sha256") == digest:
+                return {"status": "duplicate", "trial": trial}
+        record = {
+            "event": "noted",
+            "trial_id": trial_id,
             "payload": _jsonable(payload or {}),
             "payload_sha256": digest,
             "at": _now(at),

@@ -256,3 +256,24 @@ def test_reopen_links_parent_and_continues_seq(tmp_path):
     assert third["judge_seq"] == 3
     with pytest.raises(ledger.LedgerError):
         ledger.reopen(path, parent_trial_id=grand["trial_id"])
+
+
+def test_note_is_annotation_only(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    ledger.record_step(path, trial_id=LINEAGE, event="executed", payload={})
+    ledger.record_step(path, trial_id=LINEAGE, event="diagnostics", payload={})
+    ledger.settle(path, trial_id=LINEAGE, state="ELIMINATED", reason="veto")
+    before = ledger.lookup(path, LINEAGE)[0]
+
+    note = {"conclusion": "统计通过、经济不成立", "action": "不进入组合叠加"}
+    assert ledger.note(path, trial_id=LINEAGE, payload=note)["status"] == "recorded"
+    assert ledger.note(path, trial_id=LINEAGE, payload=note)["status"] == "duplicate"
+
+    assert _walk(path)[-1] == "noted"
+    after = ledger.lookup(path, LINEAGE)[0]
+    assert after["state"] == before["state"] == "ELIMINATED"
+    assert after["judge_seq"] == before["judge_seq"] == 1
+    assert after["state_change"] == before["state_change"]
+    with pytest.raises(ledger.LedgerError):
+        ledger.note(path, trial_id="ffffffffffff", payload=note)
