@@ -58,6 +58,7 @@ from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
 from src.data.interval_semantics import (
     OPEN_END_SENTINEL,
+    OPEN_END_SENTINEL_WHITELIST,
     finalize_open_ends,
 )
 from src.data.staging import staging_dir_for_store
@@ -99,6 +100,10 @@ VERIFICATION_INDIRECT = 'indirect'      # 用名称史/公告等间接证据自�
 VERIFICATION_UNVERIFIED = 'unverified'  # 无行情且无间接证据，结论按「未验证」处理
 #: 无行情裁定行生效时给 ``source`` 加的后缀，使「未验证」在正式表里可见。
 UNVERIFIED_SOURCE_SUFFIX = '_unverified'
+#: 同一事件在新旧代码各一条时给旧码行追加的 ``source`` 标记：
+#: ``|superseded_by:<新码>``。只标记不删行，方向与 ``name_history`` 的
+#: ``carried_from:<旧码>`` 相反（那边是旧码事件沿用到新码，这边是新码已有同事件）。
+SUPERSEDED_SOURCE_PREFIX = 'superseded_by:'
 
 #: 人工裁定输入 ``raw/reviewed_coverage.parquet`` 的列（窗口逐只裁定结论）。
 _REVIEWED_COVERAGE_SCHEMA = {
@@ -777,6 +782,71 @@ def _segments_to_intervals(code: str, segments: list[tuple[date, str]], coverage
             'fetched_at': datetime.now(),
         })
     return rows
+
+
+def _event_end_key(day: date | None) -> date | None:
+    """区间终点的事件键：未结束（NULL 或 9999-12-31 哨兵）统一记为 ``None``。"""
+    return None if day is None or day in OPEN_END_SENTINEL_WHITELIST else day
+
+
+def load_code_migration_pairs(store_root: Path | str) -> list[tuple[str, str]]:
+    """读取 ``meta/code_migration.parquet`` 的旧→新代码对；缺失/坏文件返回空。"""
+    path = Path(store_root) / 'meta' / 'code_migration.parquet'
+    if not path.is_file():
+        return []
+    try:
+        frame = pl.read_parquet(path, columns=['old_ts_code', 'new_ts_code'])
+    except Exception:  # noqa: BLE001  缺列/坏文件不阻断 ST 构建
+        logger.warning(f'[st] 代码迁移映射不可读，旧码去重跳过: {path}')
+        return []
+    pairs: set[tuple[str, str]] = set()
+    for row in frame.to_dicts():
+        old = str(row.get('old_ts_code') or '').strip().upper()
+        new = str(row.get('new_ts_code') or '').strip().upper()
+        if old and new and old != new:
+            pairs.add((old, new))
+    return sorted(pairs)
+
+
+def mark_superseded_legacy_events(
+        frame: pl.DataFrame,
+        pairs: Iterable[tuple[str, str]]) -> tuple[pl.DataFrame, int]:
+    """同一事件在旧码与新码各一条时，保留现用代码那条，旧码行只做标记。
+
+    事件键 = ``(flag, start_date, end_date)``：同一公告日经同一 ``_event_date``
+    解析必得同一生效日（``start_date``），``flag`` 即变动类型；「同公司」由
+    ``meta/code_migration.parquet`` 已登记的旧→新映射保证，不按代码前缀猜。
+    命中时在旧码行的 ``source`` 后追加 ``|superseded_by:<新码>``（幂等），
+    行与区间值都不删、不改，供审计追溯；按代码计 ST 规模时跳过该标记行。
+    """
+    if frame.height == 0:
+        return frame, 0
+    codes = set(frame['ts_code'].to_list())
+    targets: dict[str, tuple[str, set[tuple[str, date, date | None]]]] = {}
+    for old, new in pairs:
+        if old not in codes or new not in codes:
+            continue
+        keys = {
+            (str(row['flag']), row['start_date'], _event_end_key(row['end_date']))
+            for row in frame.filter(pl.col('ts_code') == new).to_dicts()
+        }
+        if keys:
+            targets[old] = (new, keys)
+    if not targets:
+        return frame, 0
+    marked = 0
+    out: list[dict[str, Any]] = []
+    for row in frame.to_dicts():
+        source = str(row.get('source') or '')
+        target = targets.get(str(row['ts_code']))
+        if target is not None and SUPERSEDED_SOURCE_PREFIX not in source:
+            new, keys = target
+            key = (str(row['flag']), row['start_date'], _event_end_key(row['end_date']))
+            if key in keys:
+                row = {**row, 'source': f'{source}|{SUPERSEDED_SOURCE_PREFIX}{new}'}
+                marked += 1
+        out.append(row)
+    return pl.DataFrame(out, schema=frame.schema), marked
 
 
 def _snapshot_days(store_root: Path | str, upto: date | None = None) -> list[date]:
@@ -1616,6 +1686,11 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
     coverage_frame = coverage_frame.with_columns(
         pl.lit(run_at).alias('fetched_at')).sort('ts_code')
 
+    # 旧码/新码同事件去重：同一事件在新旧两个代码各一条时保留现用代码，
+    # 旧码行只追加 ``|superseded_by:<新码>`` 标记（不删行、不改区间值）。
+    frame, superseded_legacy_rows = mark_superseded_legacy_events(
+        frame, load_code_migration_pairs(root))
+
     # 未结束区间：显式 is_open_ended + 哨兵结束日（NULL 不再落盘）
     frame = finalize_open_ends(frame, 'end_date', 'is_open_ended')
 
@@ -1639,6 +1714,7 @@ def build_store(store_root: Path | str, *, apply_snapshot: bool = True,
         'snapshot_closed_intervals': stats['closes'],
         'snapshot_dropped_intervals': stats['dropped'],
         'closure_fixed_intervals': closure_fixed,
+        'superseded_legacy_rows': superseded_legacy_rows,
         'supplement_interval_rows': supp_intervals.height,
         'supplement_coverage_rows': supp_coverage.height,
         'reviewed_interval_rows': int(
@@ -2045,6 +2121,9 @@ def _daily_series(intervals: pl.DataFrame,
     """按交易日统计 ST 只数与环比突变日。"""
     deltas: dict[date, int] = {}
     for row in intervals.to_dicts():
+        # 旧码/新码同事件：旧码行只做标记，不重复计入按代码计的 ST 规模
+        if SUPERSEDED_SOURCE_PREFIX in str(row.get('source') or ''):
+            continue
         deltas[row['start_date']] = deltas.get(row['start_date'], 0) + 1
         if row['end_date'] is not None:
             after = row['end_date'] + timedelta(days=1)
