@@ -1,0 +1,19 @@
+{
+  "pool_codes": 5497,
+  "excluded_rows": 817,
+  "excluded_intervals": 817,
+  "excluded_codes": 757,
+  "by_reason": {
+    "AMOUNT_VOLUME_DIVERGENCE": 43,
+    "EX_DATE_MISSING": 632,
+    "PRE_REG_EXCLUDED": 41,
+    "QFQ_DEGRADED": 101
+  },
+  "adj_factor_missing": 0,
+  "qfq_degraded": 101,
+  "exdate_unresolved": 650,
+  "universe_codes_sha256": "3aae7d2af9759432898f39933cb52a7332a1e902045cec1a4bc0b19c41d93098",
+  "excluded_sha256": "3c558bbda131cf830a561022719ed7693c8663eb39e4dacbec8c4f99a91ee00f",
+  "data_end": "2026-12-11",
+  "sample_start": "2010-01-01"
+}
