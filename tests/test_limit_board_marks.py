@@ -413,6 +413,62 @@ def test_legacy_first_day_with_issue_price_uses_44_36_band():
     assert row['can_buy'] is True              # 开盘 6.0 未触板，仍可买入
 
 
+def test_legacy_first_day_missing_issue_price_falls_back_to_open():
+    """issue_price 为空时「首日开盘代前收」兜底仍命中（此前被空值传播吞掉）。"""
+    row = _mark({'ts_code': '600004.SH', 'date': date(2016, 6, 1),
+                 'list_date': date(2016, 6, 1), 'listing_days': 1, 'era': 0,
+                 'issue_price': None, 'issue_price_is_zero': None,
+                 'pre_close': None, 'open': 6.0, 'high': 6.6, 'low': 5.4,
+                 'close': 6.3})
+    assert row['listing_phase'] == 'legacy'
+    assert row['prev_close'] == pytest.approx(6.0)
+    assert row['prev_close_source'] == 'first_day_open'
+    assert row['limit_basis'] == 'new_stock_legacy_first_day_open'
+    assert row['limit_pct'] == pytest.approx(0.10)
+    assert row['limit_up_price'] == pytest.approx(6.60)
+    assert row['limit_down_price'] == pytest.approx(5.40)
+    assert row['touch_up'] is True
+    assert row['can_buy'] is True
+
+
+def test_legacy_first_day_known_missing_price_rows_stay_blank():
+    """13 行缺参考价首日不得被新兜底填值：basis 保留 board/st，价格仍为空。"""
+    from src.data.quality.limit_residual import PRICE_MISSING_LISTING_DAY_KEYS
+
+    assert len(PRICE_MISSING_LISTING_DAY_KEYS) == 13
+    st_codes = {'601975.SH', '601399.SH'}
+    for day, code in sorted(PRICE_MISSING_LISTING_DAY_KEYS):
+        board = ('创业板' if code.startswith('300')
+                 else '深市主板' if code.startswith(('000', '001'))
+                 else '沪市主板')
+        st = code in st_codes
+        row = _mark({'ts_code': code, 'date': day, 'board': board,
+                     'list_date': day, 'listing_days': 1,
+                     'era': 0 if day < date(2020, 8, 24) else 1,
+                     'issue_price': None, 'issue_price_is_zero': None,
+                     'pre_close': None, 'open': 10.0, 'high': 10.5,
+                     'low': 9.5, 'close': 10.2,
+                     'st_status': 'st' if st else 'non_st',
+                     'st_rank': 1 if st else 0})
+        assert row['limit_basis'] == ('st' if st else 'board'), (day, code)
+        assert row['limit_pct'] == pytest.approx(0.05 if st else 0.10)
+        assert row['limit_up_price'] is None and row['limit_down_price'] is None
+        assert row['can_buy'] is False and row['can_sell'] is False
+
+
+def test_legacy_missing_price_without_open_stays_unpriced():
+    """名单外、且无开盘价可代前收的行：仍走 unpriced 双禁，不落到 board 静默放行。"""
+    row = _mark({'ts_code': '600005.SH', 'date': date(2016, 6, 1),
+                 'list_date': date(2016, 6, 1), 'listing_days': 1, 'era': 0,
+                 'issue_price': None, 'issue_price_is_zero': None,
+                 'pre_close': None, 'open': None, 'high': 10.5, 'low': 9.5,
+                 'close': 10.2})
+    assert row['prev_close_source'] == 'none'
+    assert row['limit_basis'] == 'new_stock_legacy_unpriced'
+    assert row['limit_up_price'] is None and row['limit_down_price'] is None
+    assert row['can_buy'] is False and row['can_sell'] is False
+
+
 def _write_store(root: Path, *, with_new_share: bool) -> None:
     """最小列存：两日行情 + 交易日历 + 上市信息 + 逐日 ST 面板。"""
     (root / 'quotes' / 'stock').mkdir(parents=True)

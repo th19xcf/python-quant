@@ -48,7 +48,11 @@
     （+44%/-36%），``limit_basis='new_stock_legacy_44_36'``，``limit_pct``
     留空（上下边界不对称，以价格列为准）；
   - ``>= 2014-01-01`` 但缺发行价（``price=0``/``issue_date`` 缺失）或无线
-    上行情：继续 fail-closed（双禁），``limit_basis='new_stock_legacy_unpriced'``。
+    上行情：继续 fail-closed（双禁），``limit_basis='new_stock_legacy_unpriced'``；
+  - 例外：:data:`src.data.quality.limit_residual.PRICE_MISSING_LISTING_DAY_KEYS`
+    的 13 行（换股吸并/重新上市/分立/B 转 A 首日，本地无交易所参考价）保持
+    ``limit_basis='board'/'st'`` 与置空的涨跌停价，既不用开盘价代前收，也不改判
+    unpriced，供残差检查按「应设限却缺参考价」口径追踪。
   发行价来源 ``data/local_store/meta/new_share.parquet``（3,390 行，仅
   300646.SZ 的 price=0）；北交所（精选层/新三板平移）首日制度不纳入本次
   重建，仍走 unpriced 保守分支。
@@ -86,6 +90,7 @@ from loguru import logger
 from src.core.market_rules import ExecutionRules
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
+from src.data.quality.limit_residual import PRICE_MISSING_LISTING_DAY_KEYS
 
 SCHEMA_VERSION = 'limit_board/v1'
 DEFAULT_START = date(2005, 1, 1)
@@ -244,6 +249,15 @@ MISSING_REFERENCE_LIMIT_UNSELLABLE = frozenset({
 })
 _MISSING_REFERENCE_LIMIT_UNSELLABLE_KEYS = [
     f'{day}|{code}' for day, code in MISSING_REFERENCE_LIMIT_UNSELLABLE]
+
+#: 「上市首日缺价格」13 行，唯一真源为
+#: :data:`src.data.quality.limit_residual.PRICE_MISSING_LISTING_DAY_KEYS`。
+#: 这些行制度上应设涨跌幅（basis=board/st），但行情首根无前收、meta/new_share
+#: 无发行价，本地拿不到交易所开盘参考价：保持 basis 与置空的涨跌停价，
+#: 既不用当日开盘价臆造前收（9/13 行收盘会落到臆造带外），也不改判
+#: ``new_stock_legacy_unpriced``（那会把「应设限却缺参考价」的口径缺口藏起来）。
+_PRICE_MISSING_REFERENCE_KEYS = [
+    f'{day.isoformat()}|{code}' for day, code in PRICE_MISSING_LISTING_DAY_KEYS]
 
 #: 交易所公告明确「当日不设涨跌幅限制」的新增股份上市日行。交易规则的不设限
 #: 情形含「本所认定的其他情形」，下列两行有公告原文，属制度性不设限，不写
@@ -863,10 +877,14 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     # meta/new_share；price=0 或 issue_date 缺失的不参与，继续保守双禁。
     # 沪深主板与改革前创业板适用；北交所（精选层/新三板平移）首日制度不
     # 纳入本次重建，仍走 unpriced 保守分支。
+    # ``issue_price`` 缺失时 ``(issue_price > 0)`` 为空值，与其它条件做 AND 后
+    # 整列变空：polars 的 ``pl.when(null)`` 按 false 处理，后续 ``~_legacy_priced``
+    # 与 ``~_open_prev`` 也随之为空，导致缺发行价的行静默落到 ``otherwise('board')``、
+    # 绕过「首日开盘代前收」兜底（13 行残差的成因）。这里显式归一成布尔。
     legacy_priced = (
         (pl.col('listing_phase') == 'legacy')
         & (pl.col('date') >= _date_lit(LEGACY_UNPRICED_SINCE))
-        & (pl.col('issue_price') > 0)
+        & (pl.col('issue_price') > 0).fill_null(False)
         & ~pl.col('issue_price_is_zero').fill_null(False)
         & pl.col('board').is_in(list(MAIN_BOARDS) + ['创业板'])
     )
@@ -930,14 +948,21 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     legacy_no_limit = (pl.col('listing_phase') == 'legacy') & (
         pl.col('date') < _date_lit(LEGACY_UNPRICED_SINCE))
     # 前收缺失、但已用首日开盘代前收的非北交所行：给常规幅度，降为单禁。
+    # 已定性的 13 行缺参考价首日按名单排除：开盘价不是它们当日的有效参考价
+    # （9/13 行收盘落在开盘价推出的带外），必须保持置空。
+    _missing_reference_day = pl.concat_str(
+        [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
+    ).is_in(_PRICE_MISSING_REFERENCE_KEYS)
     first_day_open_row = ((pl.col('listing_phase') == 'legacy')
                           & (pl.col('date') >= _date_lit(LEGACY_UNPRICED_SINCE))
                           & ~pl.col('_legacy_priced')
+                          & ~_missing_reference_day
                           & (pl.col('prev_close_source') == 'first_day_open'))
     frame = frame.with_columns(first_day_open_row.alias('_open_prev'))
     legacy_unpriced = ((pl.col('listing_phase') == 'legacy')
                        & (pl.col('date') >= _date_lit(LEGACY_UNPRICED_SINCE))
-                       & ~pl.col('_legacy_priced') & ~pl.col('_open_prev'))
+                       & ~pl.col('_legacy_priced') & ~pl.col('_open_prev')
+                       & ~_missing_reference_day)
     can_buy = (pl.when(pl.col('listing_phase') == 'exempt').then(~pl.col('suspended'))
                .when(legacy_no_limit).then(~pl.col('suspended'))
                .when(pl.col('_no_limit')).then(~pl.col('suspended'))
