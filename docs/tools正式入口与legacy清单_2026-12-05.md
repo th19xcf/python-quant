@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（221 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（223 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 27 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 28 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（27 个）
+## 二、正式入口（28 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -41,6 +41,7 @@
 | 25 | `tools/l3_scale_bench.py` | L3 单信号检验 | L3 规模压测：按真实取数覆盖选样，批量跑单标的 P0–P7，记录耗时、峰值内存、失败率与冻结/窗口/成交/统计/诊断逐阶段占比。 | `docs/L3正式首跑与规模验证_2026-12-06.md`；人工规模验证 |
 | 26 | `tools/exchange_holiday_probe.py` | 体检与校验 | 交易所年度休市公告探测（TD-A-11）：每周检查上交所/深交所下一年度休市安排是否已发布，正文落文件只取四字段，发布后只标记与告警，不自动改交易日历。 | `tools/daily_update.py` 维护档 `exchange_holiday_probe` 步骤；人工确认替换 provisional 日历前 |
 | 27 | `tools/related_tests.py` | CI 门禁与质量 | 按 git 改动（含未跟踪）映射到相关测试并执行：tests 自身、src 模块的精确 import / 父包前缀 / 文件名兜底；映射不到时保守跑整个 `tests/`，不替代提交前全量。 | 人工日常迭代；收尾脚本按文件列表调用 |
+| 28 | `tools/source_probe.py` | 体检与校验 | 外部数据源探活与空返回归因（只读）：按 `config/external_sources.json` 做端点自检，把空结果归为源端确实没有 / 限流 / 需登录 / 端点错 / 未接线 / 网络失败，命中即存 URL、标题、日期、关键字段与 sha256 到 `probe_evidence`。 | 人工排查「取不到」时先探活归因；CI 离线单测 |
 
 常用命令：
 
@@ -108,6 +109,9 @@ python tools/exchange_holiday_probe.py --run --json
 python tools/related_tests.py --help
 python tools/related_tests.py --dry-run
 python tools/related_tests.py
+python tools/source_probe.py --check
+python tools/source_probe.py --domain dividend_rights
+python tools/source_probe.py --domain trading_calendar --json
 ```
 
 ## 三、legacy 清单（195 个）
@@ -237,7 +241,7 @@ app_main  generate_config_docs  rebuild_index_constituents
 
 1. `Ruff (tools official entrypoints)`：对 26 个正式入口跑 `ruff check`；
 2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
-3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 221 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 223 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 

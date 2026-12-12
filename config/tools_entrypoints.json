@@ -375,6 +375,21 @@
         "人工日常迭代",
         "收尾脚本按文件列表调用"
       ]
+    },
+    {
+      "path": "tools/source_probe.py",
+      "category": "体检与校验",
+      "purpose": "外部数据源探活与空返回归因（只读，不抓业务数据入库）：按登记表做端点自检，把空结果归为源端确实没有/限流/需登录/端点错/未接线/网络失败，命中即存 URL、标题、日期、关键字段与 sha256 到 probe_evidence。",
+      "usage": [
+        "python tools/source_probe.py --check",
+        "python tools/source_probe.py --domain dividend_rights",
+        "python tools/source_probe.py --domain trading_calendar --json",
+        "python tools/source_probe.py --source em_f10_bonus --no-record"
+      ],
+      "callers": [
+        "人工排查「取不到」时先探活归因",
+        ".github/workflows/ci.yml 离线单测 tests/test_source_probe.py"
+      ]
     }
   ],
   "legacy_groups": [

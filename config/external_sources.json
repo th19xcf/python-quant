@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "task": "外部数据源获取策略：源登记与空返回归因（只读探活，不抓业务数据入库）",
+  "doc": "docs/外部数据源获取策略.md",
+  "updated_at": "2026-12-12",
+  "target_year_offset": 1,
+  "default_throttle_seconds": 2.0,
+  "empty_classes": {
+    "ok": "非空且通过成功判据，可进入后续对拍；仍不等于数据已入库",
+    "source_absent": "源端正常应答且明确无该记录（含目标期尚未发布）",
+    "rate_limited": "被限流 / 封禁，须退避停手",
+    "auth_required": "需登录、需 token 或无权限",
+    "endpoint_error": "端点选错或结构不符（HTTP 4xx、正文为空、成功判据或必需字段未命中）",
+    "unwired": "源已登记但未接线 / 无成功判据 / 仅做可达性探测",
+    "network_error": "本地网络或源端 5xx，属基础设施失败，不得当作任何数据结论"
+  },
+  "domains": [
+    {
+      "id": "dividend_rights",
+      "name": "分红权益",
+      "status": "covered",
+      "notes": "单标的分红权益详情与公告原文；全市场分红送转表主源见 docs/数据资产主文档.md，两者口径不同。",
+      "sources": [
+        {
+          "id": "em_f10_bonus",
+          "name": "东方财富 F10 分红融资（PageAjax）",
+          "priority": 1,
+          "status": "verified",
+          "verified_at": "2026-12-12",
+          "scope": "单标的分红权益详情",
+          "access": {
+            "method": "GET",
+            "endpoint": "https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/PageAjax?code={em_code}",
+            "params": {
+              "em_code": "SH600083"
+            },
+            "headers": {
+              "Referer": "https://emweb.securities.eastmoney.com/"
+            },
+            "throttle_seconds": 2.0
+          },
+          "probe_mode": "content",
+          "success_markers": [
+            "IMPL_PLAN_PROFILE"
+          ],
+          "required_fields": [
+            "EX_DIVIDEND_DATE",
+            "IMPL_PLAN_PROFILE"
+          ],
+          "field_map": {
+            "EX_DIVIDEND_DATE": "ex_date",
+            "EQUITY_RECORD_DATE": "record_date",
+            "IMPL_PLAN_PROFILE": "plan_profile",
+            "BONUS_IT_RATIO": "bonus_ratio",
+            "PRETAX_BONUS_RMB": "cash_div_pretax"
+          },
+          "evidence": {
+            "record_path": "",
+            "key_fields": [
+              "IMPL_PLAN_PROFILE",
+              "EX_DIVIDEND_DATE",
+              "PRETAX_BONUS_RMB"
+            ]
+          },
+          "notes": "2026-12-12 实测可用：code 取 SH/SZ/BJ 前缀 + 6 位代码；返回 JSON 内 IMPL_PLAN_PROFILE、EX_DIVIDEND_DATE 可直接区分「不分配不转增」与除权日，空返回为 data 为空对象而非 HTTP 空响应。"
+        },
+        {
+          "id": "cninfo_announcement",
+          "name": "巨潮资讯历史公告检索",
+          "priority": 2,
+          "status": "verified",
+          "verified_at": "2026-12-12",
+          "scope": "单标的分红 / 权益分派公告原文",
+          "access": {
+            "method": "POST",
+            "endpoint": "http://www.cninfo.com.cn/new/hisAnnouncement/query",
+            "form": {
+              "pageNum": "1",
+              "pageSize": "30",
+              "column": "szse",
+              "tabName": "fulltext",
+              "plate": "",
+              "stock": "600083,gssh0600083",
+              "searchkey": "",
+              "secid": "",
+              "category": "",
+              "trade": "",
+              "seDate": "2018-01-01~2026-12-12",
+              "sortName": "",
+              "sortType": "",
+              "isHLtitle": "true"
+            },
+            "headers": {
+              "Referer": "http://www.cninfo.com.cn/new/disclosure/stock?stockCode=600083&orgId=gssh0600083",
+              "X-Requested-With": "XMLHttpRequest",
+              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+            },
+            "throttle_seconds": 3.0
+          },
+          "probe_mode": "content",
+          "success_markers": [
+            "announcements"
+          ],
+          "required_fields": [
+            "announcementTitle",
+            "announcementTime",
+            "adjunctUrl"
+          ],
+          "field_map": {
+            "announcementTitle": "title",
+            "announcementTime": "publish_time",
+            "adjunctUrl": "pdf_path",
+            "secName": "name"
+          },
+          "evidence": {
+            "record_path": "announcements",
+            "title_field": "announcementTitle",
+            "date_field": "announcementTime",
+            "key_fields": [
+              "announcementTitle",
+              "announcementTime",
+              "adjunctUrl"
+            ]
+          },
+          "limits": {
+            "page_size_max": 30,
+            "rate_limit_after_requests": 1000,
+            "on_403": "停止本轮并退避，不得加压重试"
+          },
+          "notes": "2026-12-12 实测可用：历史公告检索 + 原始 PDF（adjunctUrl 拼 http://static.cninfo.com.cn/）。有效空返回是 announcements 为空数组；连续约 1000 次请求后返回 403，需限速与退避。"
+        },
+        {
+          "id": "em_datacenter_sharebonus",
+          "name": "东方财富数据中心 RPT_SHAREBONUS_DET",
+          "priority": 3,
+          "status": "known_broken",
+          "verified_at": "2026-12-12",
+          "scope": "单标的分红权益详情场景（已知端点选错）",
+          "access": {
+            "method": "GET",
+            "endpoint": "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_SHAREBONUS_DET&columns=ALL&filter=(SECURITY_CODE%3D%22600083%22)",
+            "throttle_seconds": 2.0
+          },
+          "probe_mode": "content",
+          "success_markers": [
+            "result"
+          ],
+          "required_fields": [
+            "result"
+          ],
+          "field_map": {
+            "EX_DIVIDEND_DATE": "ex_date",
+            "PRETAX_BONUS_RMB": "cash_div_pretax",
+            "BONUS_IT_RATIO": "bonus_ratio"
+          },
+          "evidence": {
+            "record_path": "result.data",
+            "key_fields": [
+              "EX_DIVIDEND_DATE",
+              "PRETAX_BONUS_RMB",
+              "BONUS_IT_RATIO"
+            ]
+          },
+          "notes": "2026-12-12 实测：该端点对长期不分红 / 已退市标的返回 result=null、data 为空，与「确实无分红」无法区分；本场景空返回属端点选错，不得据此落「无数据」。全市场分红送转表仍以该端点为生产主源（见 docs/数据资产主文档.md），两者口径不同。"
+        }
+      ]
+    },
+    {
+      "id": "trading_calendar",
+      "name": "交易日历",
+      "status": "covered",
+      "notes": "以交易所官方休市安排 / 交易日历为准；发布节奏决定「尚未发布」与「源端没有」必须分开。",
+      "sources": [
+        {
+          "id": "sse_closed_page",
+          "name": "上交所休市安排",
+          "priority": 1,
+          "status": "verified",
+          "verified_at": "2026-12-12",
+          "access": {
+            "method": "GET",
+            "endpoint": "https://www.sse.com.cn/disclosure/dealinstruc/closed/",
+            "headers": {
+              "Referer": "https://www.sse.com.cn/"
+            },
+            "throttle_seconds": 2.0
+          },
+          "probe_mode": "content",
+          "success_markers": [
+            "休市安排"
+          ],
+          "required_fields": [
+            "休市安排"
+          ],
+          "coverage_regex": "(20\\d{2})\\s*年\\s*休市安排",
+          "coverage_target_offset": 1,
+          "field_map": {
+            "休市安排正文": "closed_days",
+            "公告标题": "notice_title",
+            "发布日期": "publish_date"
+          },
+          "evidence": {
+            "title_regex": "<title>([^<]*)</title>",
+            "date_regex": "(20\\d{2})\\s*年\\s*休市安排",
+            "key_fields": []
+          },
+          "notes": "2026-12-12 实测：页面可访问，但年度只到 2026；2027 年安排属「尚未发布」，不得判成「源端没有交易日历」。"
+        },
+        {
+          "id": "szse_calendar_page",
+          "name": "深交所官方交易日历",
+          "priority": 2,
+          "status": "verified",
+          "verified_at": "2026-12-12",
+          "access": {
+            "method": "GET",
+            "endpoint": "https://www.szse.cn/English/services/trading/calendar/index.html",
+            "headers": {
+              "Referer": "https://www.szse.cn/"
+            },
+            "throttle_seconds": 2.0
+          },
+          "probe_mode": "content",
+          "success_markers": [
+            "Holiday"
+          ],
+          "required_fields": [
+            "Holiday"
+          ],
+          "coverage_regex": "HolidaySchedule\\((\\d{4})\\)",
+          "coverage_target_offset": 1,
+          "field_map": {
+            "HolidaySchedule(YYYY)": "coverage_year",
+            "Holiday Schedule": "closed_days"
+          },
+          "evidence": {
+            "title_regex": "<title>([^<]*)</title>",
+            "date_regex": "HolidaySchedule\\((\\d{4})\\)",
+            "key_fields": []
+          },
+          "notes": "2026-12-12 沿用 exchange_holiday_probe 结论：中文通知列表为 JS 渲染，改用服务端渲染的交易日历页，以 HolidaySchedule(YYYY) 年度标记判定。"
+        },
+        {
+          "id": "gov_cn_holiday",
+          "name": "中国政府网节假日安排",
+          "priority": 3,
+          "status": "unverified",
+          "access": {
+            "method": "GET",
+            "endpoint": "https://www.gov.cn/zhengce/zuixin/",
+            "headers": {
+              "Referer": "https://www.gov.cn/"
+            },
+            "throttle_seconds": 2.0
+          },
+          "probe_mode": "reachability",
+          "success_markers": [],
+          "required_fields": [],
+          "field_map": {
+            "节假日安排通知": "holiday_notice"
+          },
+          "evidence": {
+            "key_fields": []
+          },
+          "notes": "第三备源：国务院办公厅年度节假日安排通知，页面路径随年份变化、尚未接线；只做可达性探测，不得据此判定交易日历有无。"
+        }
+      ]
+    },
+    {
+      "id": "suspension",
+      "name": "停复牌",
+      "status": "reserved",
+      "notes": "扩展位：按同结构列 2–3 个独立源（交易所停复牌公告 + 行情源状态位），并区分「当日无停牌」与「源端未覆盖」。",
+      "sources": []
+    },
+    {
+      "id": "index_constituents",
+      "name": "指数成分",
+      "status": "reserved",
+      "notes": "扩展位：中证指数编制方案 / 调样公告与交易所、第三方成分表；登记时须区分编制方案口径与调样生效日。",
+      "sources": []
+    },
+    {
+      "id": "limit_reference",
+      "name": "涨跌停参考价",
+      "status": "reserved",
+      "notes": "扩展位：交易所当日限价与收盘价复算两路；登记时须注明参考价口径差，不得混用 pre_close 复算值。",
+      "sources": []
+    }
+  ]
+}

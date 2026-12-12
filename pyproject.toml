@@ -335,6 +335,7 @@ files = [
     "tools/exchange_holiday_probe.py",
     "tools/backup_consistency_check.py",
     "tools/related_tests.py",
+    "tools/source_probe.py",
 ]
 follow_imports = "silent"
 

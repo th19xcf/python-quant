@@ -37,7 +37,8 @@ jobs:
             tools/l3_vs_backtest_equivalence.py \
             tools/exchange_holiday_probe.py \
             tools/backup_consistency_check.py \
-            tools/related_tests.py
+            tools/related_tests.py \
+            tools/source_probe.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
@@ -62,6 +63,9 @@ jobs:
         run: pytest tests/test_tools_entrypoints.py::test_registry_covers_all_tracked_scripts -q
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
+      - name: External source probe offline tests
+        # 探活工具只用本地假抓取器，不联网；覆盖登记表结构与空返回归因回归。
+        run: pytest tests/test_source_probe.py -q
       - name: Git hook ledger tests
         run: pytest tests/test_git_hook_ledger.py -q
       - name: Syntax check tools/scripts

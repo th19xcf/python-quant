@@ -72,7 +72,7 @@ def test_registry_covers_all_tracked_scripts():
     missing, extra = _registry_diff(tracked, official, legacy)
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
-    assert len(official) == 27
+    assert len(official) == 28
     assert len(legacy) == 195
 
 
