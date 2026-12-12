@@ -235,6 +235,24 @@ def test_delisting_rules(tmp_path: Path) -> None:
     assert result.unknowns['delist'] == 0
 
 
+def test_delisting_window_beyond_calendar_coverage(tmp_path: Path) -> None:
+    """delist_date 超出日历覆盖：远期不算整理期，近期仍按窗口剔除。
+
+    夹具日历止于 as_of（未接官方未来日历），覆盖外的剩余交易日曾按 0 计，
+    600963.SH（岳阳林纸，L，delist_date 在 400 天后）被误判成整理期。
+    """
+    codes = ['600963.SH', '600961.SH']
+    _setup(tmp_path, codes)
+    _write_stock_basic(tmp_path, [
+        ('600963.SH', 'L', AS_OF + timedelta(days=400)),
+        ('600961.SH', 'L', AS_OF + timedelta(days=10)),
+    ])
+    result = filter_universe(AS_OF, codes, store_root=tmp_path)
+    assert result.dropped[RULE_DELISTING] == ['600961.SH']
+    assert result.kept == ['600963.SH']
+    assert result.unknowns['delist'] == 0
+
+
 def test_delisting_dual_path(tmp_path: Path) -> None:
     """双路并集：已退市 / 整理期（PIT 简称含退）/ 正常 / D 无日期 fail-closed。
 

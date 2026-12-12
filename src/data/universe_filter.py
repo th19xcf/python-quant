@@ -670,6 +670,29 @@ def _board_reason(code: str, cfg: UniverseFilterConfig) -> str | None:
     return RULE_BOARD if _board_excluded(board_of(code), cfg) else None
 
 
+def _remaining_trading_days(calendar: Any, day: date, end: date) -> int:
+    """``(day, end]`` 内剩余交易日数；日历覆盖外的尾部按工作日近似。
+
+    ``TradingCalendar`` 自 70fdc52 起对未来段只认官方日历，未覆盖日期不进
+    ``dates``，``count`` 只统计已覆盖段。直接把 ``count`` 当剩余交易日数会把
+    「未知」读成「0 个」，使远期退市公告（如夹具里的 600963.SH，delist_date
+    在 400 天后）被误判成整理期。故未覆盖尾部按周一到周五、扣除日历已知节假日
+    近似计数；近似只用于「剩余是否 ≤ 窗口」的远近判定，不参与任何交易日编排。
+    """
+    coverage = getattr(calendar, 'coverage_end', None)
+    if coverage is None or end <= coverage:
+        return calendar.count(day, end)
+    covered = calendar.count(day, coverage) if coverage > day else 0
+    holidays = getattr(calendar, 'holidays', frozenset())
+    tail = 0
+    current = max(day, coverage) + timedelta(days=1)
+    while current <= end:
+        if current.weekday() < 5 and current not in holidays:
+            tail += 1
+        current += timedelta(days=1)
+    return covered + tail
+
+
 def _delisting_reason(code: str, cfg: UniverseFilterConfig, day: date,
                       basic: dict[str, tuple[str | None, date | None]],
                       history: dict[str, tuple[tuple[date, date | None, str], ...]],
@@ -705,7 +728,7 @@ def _delisting_reason(code: str, cfg: UniverseFilterConfig, day: date,
         return RULE_DELISTED
     if cfg.exclude_delisting_period and delist_day is not None and delist_day > day:
         window = cfg.delisting_window_trading_days
-        if window <= 0 or calendar.count(day, delist_day) <= window:
+        if window <= 0 or _remaining_trading_days(calendar, day, delist_day) <= window:
             return RULE_DELISTING
     if (cfg.exclude_delisting_period and cfg.enable_name_based_delisting
             and _pit_name_has_marker(code, day, history, cfg, unknowns)):
