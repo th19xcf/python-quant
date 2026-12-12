@@ -122,7 +122,7 @@ def test_step_manifest_writes_summary_and_uses_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, '_sync_disk_scan_ledger', lambda r: 'stub')
     monkeypatch.setattr(mod, 'MANIFEST_FACTS_CACHE', tmp_path / 'facts.json')
     summary_dir = tmp_path / 'work_logs'
-    monkeypatch.setattr(mod, 'MANIFEST_SUMMARY_DIR', summary_dir)
+    monkeypatch.setattr(mod, 'WORK_LOG_DIR', summary_dir)
     monkeypatch.setattr(mod, 'manifest_parallel_workers', lambda: 4)
     all_files = set(mod._walk(root, 0.0))
 

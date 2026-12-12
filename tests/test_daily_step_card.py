@@ -1,7 +1,7 @@
 """日更状态卡（``work/logs/daily_step_card_YYYYMMDD.json``）字段与口径回归。
 
 状态卡是为了「排查日更先读一份结构化摘要，不翻 1MB+ console 日志」，因此断言的是
-字段语义：状态直接来自 ``_StepOutcome.status``（ok / warning / failed）、慢步与失败
+字段语义：状态直接来自 ``_StepOutcome.status``（ok / skipped / warning / failed）、慢步与失败
 清单同一口径、``daily_index`` 取真实末日与行数、同一天多轮保留最近 5 轮摘要。
 """
 
@@ -45,7 +45,7 @@ def _outcomes() -> list[du._StepOutcome]:
 def test_step_card_fields_and_status(tmp_path, monkeypatch):
     root = _store(tmp_path)
     logs = tmp_path / 'logs'
-    monkeypatch.setattr(du, 'STEP_CARD_DIR', logs)
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', logs)
     monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-20261211-1'}))
     plan = _plan(root)
     outcomes = _outcomes()
@@ -83,7 +83,7 @@ def test_step_card_fields_and_status(tmp_path, monkeypatch):
 
 def test_step_card_keeps_previous_runs_same_day(tmp_path, monkeypatch):
     root = _store(tmp_path)
-    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
     monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-a'}))
     plan = _plan(root)
     outcomes = _outcomes()
@@ -101,7 +101,7 @@ def test_step_card_keeps_previous_runs_same_day(tmp_path, monkeypatch):
 def test_step_card_skipped_not_counted_as_ok(tmp_path, monkeypatch):
     """跳过/未运行的步骤记 skipped，不混进 ok；源端滞后仍单独记 warning。"""
     root = _store(tmp_path)
-    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
     monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
     outcomes = [
         du._StepOutcome('dividend', '分红日频增量', False, True,
@@ -125,10 +125,29 @@ def test_step_card_skipped_not_counted_as_ok(tmp_path, monkeypatch):
     assert '跳过 1' in line and '告警 1' in line
 
 
+def test_step_card_preflight_skip_exposes_reason_category(tmp_path, monkeypatch):
+    """预检未就绪的 skipped 条目带 category，状态卡能看出「为什么没跑」。"""
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
+    monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
+    outcomes = [du._StepOutcome(
+        'build', '行情构建', True, True,
+        '通达信未就绪（目标 2026-12-11）：股票末根 2026-12-10',
+        0.0, du.PRECHECK_SKIP_CATEGORY, True)]
+
+    path = du._write_step_card(_plan(_store(tmp_path)), outcomes, {}, 1.0,
+                               du._slowest_steps(outcomes, 1.0), 0)
+
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert card['counts']['skipped'] == 1 and card['counts']['warning'] == 0
+    entry = card['skipped'][0]
+    assert entry['status'] == 'skipped'
+    assert entry['category'] == 'precheck_not_ready'
+
+
 def test_step_card_missing_daily_index_does_not_break(tmp_path, monkeypatch):
     root = tmp_path / 'store'
     root.mkdir()
-    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
     monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
 
     path = du._write_step_card(_plan(root), [], {}, 0.0, [], 0)

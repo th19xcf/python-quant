@@ -9,8 +9,8 @@
                        `--tdx-download` 显式开启，开启后失败自动重试 1 次（共 2 次），
                        仍失败则进入降级路径：留告警记录后继续后续步骤，通达信依赖步
                        由落盘守卫判失败且不写数据（--only / --codes 定向运行时不跑）
-                       默认跳过时自动做开跑前就绪预检：股票/指数末根滞后按 source_lag
-                       降级处理，不因跳过下载判整链失败
+                       默认跳过时自动做开跑前就绪预检：股票/指数/基金末根滞后时，对应写盘
+                       步骤记 skipped（category=precheck_not_ready），不因跳过下载判整链失败
      1. 证券码表        tools/build_names_json.py → tools/build_name_history.py → tools/build_stock_basic.py
      2. 行业快照        python -m src.data.industry refresh
      3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=N) + LocalQuoteStore.flush_meta()
@@ -205,13 +205,12 @@ STAT_KEYS = ('rows', 'bytes', 'sha256')
 STORE_PREFIX = 'data/local_store'
 #: manifest 哈希事实缓存（``work/`` 已被 gitignore；可用 ``QUANT_MANIFEST_HASH_CACHE`` 覆盖）。
 MANIFEST_FACTS_CACHE = Path('work') / 'cache' / 'manifest_facts.json'
-#: 对账摘要落点（``work/`` 已被 gitignore）：结构化作账，供后继会话直接读摘要，
-#: 不必回读 1.3MB 全量 console 日志。绝对路径：相对路径会被 CWD 改写落点，
-#: 曾经因 pytest 在仓库根跑而把摘要写进正式目录（见 :func:`_write_manifest_summary`）。
-MANIFEST_SUMMARY_DIR = ROOT / 'work' / 'logs'
-#: 日更状态卡落点：一轮 run 的全部步骤状态 / 耗时 / 失败与告警 / daily_index 末日，
-#: 排查日更先读它，不必再检索 1MB+ 的 ``logs/daily_<日期>_console.log``。
-STEP_CARD_DIR = ROOT / 'work' / 'logs'
+#: 日更结构化产物唯一落点（``work/`` 已被 gitignore）：对账摘要
+#: ``manifest_reconcile_summary_*.json`` 与状态卡 ``daily_step_card_*.json`` 共用本目录。
+#: 摘要供后继会话直接读，不必回读 1.3MB 全量 console 日志；状态卡是一轮 run 的全部
+#: 步骤状态 / 耗时 / 失败与告警 / daily_index 末日。绝对路径：相对路径会被 CWD 改写
+#: 落点，曾经因 pytest 在仓库根跑而把摘要写进正式目录（见 :func:`_write_manifest_summary`）。
+WORK_LOG_DIR = ROOT / 'work' / 'logs'
 #: 日线收盘判定口径（与 ``src.data.tencent.daily_fill`` 一致）：15:05 前当日 K
 #: 线未完成，最近「已完成」交易日取前一交易日。
 CLOSE_CUTOFF = dtime(15, 5)
@@ -801,9 +800,9 @@ def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool
 def _tdx_preflight_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
     """默认跳过下载的完整日更自动开启只读预检；显式 ``--tdx-preflight`` 也开启。
 
-    预检把「股票/指数末根滞后」归 ``source_lag`` amber 并跳过对应写盘步骤，
-    避免默认跳过下载后因数据未落地把整链判失败。显式开启下载时保持原有行为
-    （失败走降级路径），不额外预检。
+    预检把「股票/指数/基金末根滞后」的对应写盘步骤记 ``skipped``
+    （``category=precheck_not_ready``），避免默认跳过下载后因数据未落地把整链判失败。
+    显式开启下载时保持原有行为（失败走降级路径），不额外预检。
     """
     if getattr(args, 'tdx_preflight', False):
         return True
@@ -3004,6 +3003,9 @@ SOURCE_LAG_RETRY_HINT = '源端当日数据滞后（多为 T+1 发布），建�
 #: ``skipped``；未运行/跳过不得混进 ``ok``，也不得与 ``source_lag``（源端滞后）或
 #: 真失败混为一谈。前缀在记 outcome 前剥掉，控制台与状态卡看到的仍是原明细。
 SKIP_TAG = '[unrun] '
+#: 预检未就绪而本轮不执行的步骤 category：与 ``_skip()`` 同归 ``skipped``（不冒充成功，
+#: 也不算 source_lag / 真故障），仅用 category 区分「为什么没跑」。
+PRECHECK_SKIP_CATEGORY = 'precheck_not_ready'
 
 
 def _skip(detail: str) -> tuple[bool, str]:
@@ -3052,8 +3054,9 @@ class _StepOutcome:
     def status(self) -> str:
         """步骤状态：ok / skipped / warning / failed。
 
-        ``skipped`` 是「本轮没跑」的独立终态（参数跳过、未允许联网、未到期、已对齐），
-        不得冒充成功；``source_lag``（源端晚发布）与非致命告警记 warning，不冒充失败。
+        ``skipped`` 是「本轮没跑」的独立终态（参数跳过、未允许联网、未到期、已对齐、
+        预检未就绪），不得冒充成功；``source_lag``（源端晚发布）与非致命告警记
+        warning，不冒充失败。跳过原因看 ``category``（如 ``precheck_not_ready``）。
         """
         if self.ok and self.skipped:
             return 'skipped'
@@ -3081,12 +3084,13 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     传入 ``state`` 时把非致命失败（步名 + 退出码）写进 ``state['failed_noncritical']``，
     供收尾体检走既有 warning 通道汇总；退出码口径不变。
 
-    ``skipped`` 给出「不执行但记 source_lag amber」的步骤（键 → 说明），用于就绪
-    预检未通过时跳过 TDX 步骤；``stale_keys`` 覆盖「基于 T-1 行情」的下游白名单
-    （缺省沿用 ``STALE_DOWNSTREAM_KEYS``）。
+    ``skipped`` 给出预检未就绪、本轮不执行的步骤（键 → 原因）：记 ``skipped`` 终态并标
+    ``category=PRECHECK_SKIP_CATEGORY``；其下游读旧行情的失败仍按 ``source_lag`` amber，
+    ``stale_keys`` 覆盖「基于 T-1 行情」的下游白名单（缺省沿用 ``STALE_DOWNSTREAM_KEYS``）。
     """
     outcomes: list[_StepOutcome] = []
     source_lag = False
+    precheck_stale = False
     skips = skipped or {}
     stale = STALE_DOWNSTREAM_KEYS if stale_keys is None else frozenset(stale_keys)
     for key, name, critical, func in steps:
@@ -3094,8 +3098,10 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         category = ''
         skipped_step = False
         if key in skips:
-            ok, detail = False, skips[key]
-            category = 'source_lag'
+            ok, detail = True, skips[key]
+            category = PRECHECK_SKIP_CATEGORY
+            skipped_step = True
+            precheck_stale = True
         else:
             try:
                 ok, detail = func()
@@ -3111,7 +3117,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
             if reason is not None:
                 category = 'source_lag'
                 detail = f'{detail} | 源端当日数据滞后：{reason}，{SOURCE_LAG_RETRY_HINT}'
-            elif source_lag and key in stale:
+            elif (source_lag or precheck_stale) and key in stale:
                 # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
                 category = 'source_lag'
                 detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
@@ -4085,7 +4091,7 @@ def _write_manifest_summary(summary: dict[str, Any]) -> Path | None:
     1MB+ 全量 console 日志。落盘失败只告警，不影响已完成的回写与对账。
     """
     day = str(summary.get('date') or date.today().isoformat()).replace('-', '')
-    path = MANIFEST_SUMMARY_DIR / f'manifest_reconcile_summary_{day}.json'
+    path = WORK_LOG_DIR / f'manifest_reconcile_summary_{day}.json'
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
@@ -5132,7 +5138,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
             mark = '致命' if item.critical else '只记录'
             print(f'[失败] {item.name}（{mark}）| {item.detail}')
         elif item.status == 'skipped':
-            print(f'[跳过] {item.name}（本轮未执行，不计成功）| {item.detail}')
+            why = f'，原因 {item.category}' if item.category else ''
+            print(f'[跳过] {item.name}（本轮未执行{why}，不计成功）| {item.detail}')
     for line in _due_not_automated(plan):
         print(line)
     for line in _entrypoint_issues():
@@ -5203,7 +5210,7 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
     ``previous_runs``（最多 5 条）。落盘失败只告警，不影响退出码。
     """
     now = datetime.now()
-    path = STEP_CARD_DIR / f'daily_step_card_{now:%Y%m%d}.json'
+    path = WORK_LOG_DIR / f'daily_step_card_{now:%Y%m%d}.json'
     failed = [item for item in outcomes if item.status == 'failed']
     warnings = [item for item in outcomes if item.status == 'warning']
     skipped = [item for item in outcomes if item.status == 'skipped']

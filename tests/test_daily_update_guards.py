@@ -916,8 +916,8 @@ def test_preflight_kinds_follow_selected_steps():
     assert du._preflight_kinds(['breadth', 'manifest']) == ()
 
 
-def test_run_steps_skipped_tdx_steps_are_amber_and_downstream_t1(tmp_path, monkeypatch):
-    """预检未就绪跳过的 TDX 步骤不执行、记 amber；下游失败标 T-1 且不改 rc。"""
+def test_run_steps_skipped_tdx_steps_are_skipped_and_downstream_t1(tmp_path, monkeypatch):
+    """预检未就绪跳过的 TDX 步骤记 skipped（category 标原因）；下游失败标 T-1 且不改 rc。"""
     monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8),
                                  range_label='x', expected=set(), plan_quote=set())
@@ -932,8 +932,12 @@ def test_run_steps_skipped_tdx_steps_are_amber_and_downstream_t1(tmp_path, monke
         stale_keys=du.STALE_DOWNSTREAM_KEYS | du.PREFLIGHT_STALE_DOWNSTREAM_KEYS)
 
     assert called == []
-    assert [item.category for item in outcomes] == ['source_lag'] * 3
-    assert [item.status for item in outcomes] == ['warning'] * 3
+    # 预检跳过的 TDX 步骤：skipped 终态 + category 标原因，不再冒充 source_lag warning
+    assert [item.status for item in outcomes] == ['skipped', 'warning', 'warning']
+    assert outcomes[0].category == du.PRECHECK_SKIP_CATEGORY
+    assert outcomes[0].ok and outcomes[0].skipped
+    assert outcomes[0].detail == note
+    assert [item.category for item in outcomes[1:]] == ['source_lag'] * 2
     assert all('本次基于 T-1 行情计算' in item.detail for item in outcomes[1:])
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
 
@@ -959,7 +963,7 @@ def test_run_steps_marks_unrun_step_as_skipped_not_ok(tmp_path, monkeypatch):
 
 
 def test_run_apply_preflight_skips_tdx_steps_keeps_exit_code(tmp_path, monkeypatch):
-    """预检未就绪：只滞后类别的 TDX 步不执行，记 source_lag，整体 rc 仍为 0。"""
+    """预检未就绪：只滞后类别的 TDX 步不执行、记 skipped，整体 rc 仍为 0。"""
     log_file = tmp_path / 'daily_update.log'
     monkeypatch.setattr(du, 'DAILY_LOG', log_file)
     monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
@@ -992,11 +996,12 @@ def test_run_apply_preflight_skips_tdx_steps_keeps_exit_code(tmp_path, monkeypat
     assert run_start['skipped'] == ['fund_quote']
     end = [e for e in events if e.get('event') == 'run_end'][0]
     assert end['exit'] == 0 and end['failed'] == []
-    assert end['source_lag'] == ['fund_quote', 'breadth_ma']
+    assert end['skipped'] == ['fund_quote']
+    assert end['source_lag'] == ['breadth_ma']
 
 
 def test_run_apply_preflight_skips_build_when_stock_lags(tmp_path, monkeypatch):
-    """股票/指数滞后：build 不执行、记 source_lag；基金已就绪时 fund_quote 照常跑。"""
+    """股票/指数滞后：build 不执行、记 skipped；基金已就绪时 fund_quote 照常跑。"""
     log_file = tmp_path / 'daily_update.log'
     monkeypatch.setattr(du, 'DAILY_LOG', log_file)
     monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
@@ -1021,7 +1026,8 @@ def test_run_apply_preflight_skips_build_when_stock_lags(tmp_path, monkeypatch):
     assert du._run_apply(plan, args) == 0
     assert calls == ['fund']
     end = [e for e in _read_events(log_file) if e.get('event') == 'run_end'][0]
-    assert end['exit'] == 0 and end['source_lag'] == ['build']
+    assert end['exit'] == 0 and end['skipped'] == ['build']
+    assert end['source_lag'] == []
 
 
 def test_tdx_download_default_off_and_preflight_auto_on():
@@ -1039,7 +1045,7 @@ def test_tdx_download_default_off_and_preflight_auto_on():
 
 
 def test_run_apply_default_skips_download_and_marks_stock_lag(tmp_path, monkeypatch):
-    """默认日更不调下载；股票末根滞后时 build 不执行、记 source_lag，整体 rc 仍 0。"""
+    """默认日更不调下载；股票末根滞后时 build 不执行、记 skipped，整体 rc 仍 0。"""
     log_file = tmp_path / 'daily_update.log'
     monkeypatch.setattr(du, 'DAILY_LOG', log_file)
     monkeypatch.setattr(du, '_write_staging', lambda *args, **kwargs: None)
@@ -1066,7 +1072,8 @@ def test_run_apply_default_skips_download_and_marks_stock_lag(tmp_path, monkeypa
     assert not [e for e in events if e.get('event') == 'tdx_download_degraded']
     assert [e for e in events if e.get('event') == 'tdx_preflight'][0]['ready'] is False
     end = [e for e in events if e.get('event') == 'run_end'][0]
-    assert end['exit'] == 0 and end['source_lag'] == ['build']
+    assert end['exit'] == 0 and end['skipped'] == ['build']
+    assert end['source_lag'] == []
 
 
 def test_resume_step_keys_takes_suffix_of_step_plan():

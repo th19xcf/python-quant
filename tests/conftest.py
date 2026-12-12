@@ -73,18 +73,17 @@ def _allow_standalone_dataset_write(request, monkeypatch):
 def _isolate_daily_structured_artifacts(tmp_path_factory, monkeypatch):
     """把日更的结构化产物（对账摘要 / 状态卡）重定向到临时目录。
 
-    ``tools.daily_update.MANIFEST_SUMMARY_DIR`` 与 ``STEP_CARD_DIR`` 默认落在仓库
-    ``work/logs``；单测直接调 ``_step_manifest`` 时会用假日期覆盖正式摘要
-    （2026-12-11 实测：82 次 pytest 写把 ``manifest_reconcile_summary_20261127.json``
-    反复覆盖成测试夹具）。这里统一改道，正式目录只留真实 run 的产物。
+    ``tools.daily_update.WORK_LOG_DIR`` 默认落在仓库 ``work/logs``；单测直接调
+    ``_step_manifest`` 时会用假日期覆盖正式摘要（2026-12-11 实测：82 次 pytest 写把
+    ``manifest_reconcile_summary_20261127.json`` 反复覆盖成测试夹具）。这里统一改道，
+    正式目录只留真实 run 的产物。
     """
     try:
         module = importlib.import_module('tools.daily_update')
     except ImportError:  # pragma: no cover - 模块不可导入时由对应用例自行失败
         return
     base = tmp_path_factory.mktemp('daily_artifacts')
-    monkeypatch.setattr(module, 'MANIFEST_SUMMARY_DIR', base)
-    monkeypatch.setattr(module, 'STEP_CARD_DIR', base)
+    monkeypatch.setattr(module, 'WORK_LOG_DIR', base)
 
 
 @pytest.fixture(scope="session")
