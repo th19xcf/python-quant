@@ -13,7 +13,8 @@
 ----------
 每行 = (trade_date, ts_code)，列：
 
-* ``prev_close``：前收盘。优先取行情 ``pre_close``（原始未复权价）；缺失或
+* ``prev_close``：前收盘。优先取行情 ``pre_close``：非除权日为原始前收，除权日
+  已由行情按复权因子重算为交易所除权参考价（两种形态都是合法输入）；缺失或
   ≤0 时用同日之前的最近收盘补齐，并记 ``prev_close_source``。上市首根 bar
   无前收时留空。
 * ``limit_pct`` / ``limit_up_price`` / ``limit_down_price``：幅度由
@@ -758,9 +759,12 @@ def _apply_ex_rights_reference(
     """把交易所公告确定的前收参考价写回 ``prev_close``，返回 (帧, basis 表达式)。
 
     只命中 :data:`EX_RIGHTS_REFERENCE` 里的 (交易日, 代码)；其余行不动。
-    命中行若原始 ``prev_close`` 与注册表记录不一致则直接失败，避免输入漂移后
-    静默按旧参考价复算。``prev_close_source`` 改写为 ``ex_rights_reference``，
-    原始前收与算式保留在注册表及取证文件中。
+    命中行的 ``prev_close`` 允许两种合法形态：注册表登记的原始前收，或行情按
+    复权因子重算后的除权参考价（如 000536.SZ 2014-09-25 = 30.1648954）。
+    参考价在注册表里按交易所口径取到分，故该分支先归一到分再比，容差 1e-6；
+    两者都不符才失败，避免输入漂移后静默按旧参考价复算。
+    ``prev_close_source`` 改写为 ``ex_rights_reference``，原始前收与算式保留在
+    注册表及取证文件中。
     """
     empty = pl.lit(None, dtype=pl.Utf8).alias('_ex_ref_basis')
     if not EX_RIGHTS_REFERENCE:
@@ -776,11 +780,17 @@ def _apply_ex_rights_reference(
     frame = frame.join(patch, on=['date', 'ts_code'], how='left')
     hit = frame.filter(pl.col('_ex_ref_price').is_not_null()
                        & pl.col('prev_close').is_not_null())
-    bad = hit.filter((pl.col('prev_close') - pl.col('_ex_prev_raw')).abs() > 1e-6)
+    # 除权日行情 pre_close 已按复权因子重算：000536.SZ 2014-09-25 = 30.1648954
+    # 对应注册表按分发布的参考价 30.16，故参考价分支先归一到分再比。
+    prev_cents = (pl.col('prev_close') * 100).round(0)
+    ref_cents = (pl.col('_ex_ref_price') * 100).round(0)
+    hit_raw = (pl.col('prev_close') - pl.col('_ex_prev_raw')).abs() <= 1e-6
+    hit_ref = (prev_cents - ref_cents).abs() <= 1e-6
+    bad = hit.filter(~hit_raw & ~hit_ref)
     if bad.height:
         raise RuntimeError(
-            '除权参考价注册行与行情前收不一致，拒绝按旧参考价复算：'
-            f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw"]).to_dicts()}')
+            '除权参考价注册行与行情前收不一致（原始前收与除权参考价均不符）：'
+            f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw", "_ex_ref_price"]).to_dicts()}')
     # 交易所已为当日公布除权参考价，说明当日按参考价设涨跌幅限制。若该日同时
     # 被复牌规则判为「不设涨跌幅」（如 000972 股权登记日停牌一天后复牌），
     # 以公告参考价为准恢复限制：只清掉复牌这一项，退市整理首日/股改/北交所
@@ -1436,6 +1446,9 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
                             '逐样本与 resolve_limit_price 对拍'),
             'reference_price': ('前收按交易所分位参考价口径先归一到分（47.145→47.15），'
                                 '再计算涨跌停价，修复「差一分」越界'),
+            'prev_close': ('取行情 pre_close：非除权行为原始前收，除权日已按复权因子'
+                           '重算为交易所除权参考价（两种形态都合法，'
+                           'EX_RIGHTS_REFERENCE 守卫同时接受）；缺失时用最近收盘补齐'),
             'st_narrow': ('仅沪深主板 / B 股 ST 收窄 5%；创业板任何时点不收窄'
                           '（改革前无 ST 制度、改革后 20%）'),
             'no_limit_days': ('退市整理期首日、股改复牌、北交所开市前新三板（2021-11-15 前）、'

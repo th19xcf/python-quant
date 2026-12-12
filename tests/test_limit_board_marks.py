@@ -346,6 +346,35 @@ def test_ex_rights_reference_raises_on_prev_close_drift():
                              'high': 27.14, 'low': 27.14, 'close': 27.14}), {})
 
 
+def test_ex_rights_reference_accepts_raw_prev_close():
+    """守卫接受「原始前收」形态：000776.SZ 行情仍为 43.58。"""
+    row = _mark({'ts_code': '000776.SZ', 'date': date(2010, 5, 7), 'era': 0,
+                 'pre_close': 43.58, 'open': 40.08, 'high': 40.50,
+                 'low': 38.40, 'close': 38.40})
+    assert row['prev_close'] == pytest.approx(41.58)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'cash_div_ex_reference'
+
+
+def test_ex_rights_reference_accepts_factor_derived_ref_price():
+    """守卫接受「除权参考价」形态：000536.SZ 行情已按因子重算为 30.1648954。"""
+    row = _mark({'ts_code': '000536.SZ', 'date': date(2014, 9, 25), 'era': 0,
+                 'pre_close': 30.16489543435651, 'open': 27.14, 'high': 27.14,
+                 'low': 27.14, 'close': 27.14})
+    assert row['prev_close'] == pytest.approx(30.16)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'share_change_derived'
+    assert row['limit_down_price'] == pytest.approx(27.14)
+
+
+def test_ex_rights_reference_raises_when_raw_and_ref_both_mismatch():
+    """原始前收与除权参考价都不符时仍失败。"""
+    with pytest.raises(RuntimeError, match='均不符'):
+        _apply_marks(_frame({'ts_code': '000776.SZ', 'date': date(2010, 5, 7),
+                             'era': 0, 'pre_close': 40.00, 'open': 40.08,
+                             'high': 40.50, 'low': 38.40, 'close': 38.40}), {})
+
+
 
 
 def test_star_board_listing_exempt_leaves_prices_empty():
