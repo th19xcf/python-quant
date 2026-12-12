@@ -196,6 +196,83 @@ def test_release_error_list_scope_is_five_and_excludes_pending_rows():
     assert ('2014-09-25', '000536.SZ') not in RELEASE_ERROR_LIMIT_UP_UNRESOLVED
 
 
+def test_missing_reference_rows_cannot_sell():
+    """缺参考价、涨跌停价不可计算且当日触界/临界：只禁卖，basis 与空价格保留。"""
+    cases = [
+        # 2021-12-15 *ST康美 复牌一字（resume_reference_reset）
+        {'ts_code': '600518.SH', 'date': date(2021, 12, 15),
+         'board': '沪市主板', 'st_status': 'st', 'st_rank': 1,
+         'pre_close': 4.58, 'is_resume': True, 'open': 4.09,
+         'high': 4.09, 'low': 4.09, 'close': 4.09},
+        # 2006-05-08 ST天仪 股改复牌收在最高（g_share_unresolved）
+        {'ts_code': '000710.SZ', 'date': date(2006, 5, 8), 'era': 0,
+         'board': '深市主板', 'st_status': 'st', 'st_rank': 1,
+         'pre_close': 2.56, 'open': 2.56, 'high': 2.70,
+         'low': 2.56, 'close': 2.70},
+    ]
+    for override in cases:
+        row = _mark(override)
+        assert row['limit_up_price'] is None and row['limit_down_price'] is None
+        assert row['can_sell'] is False
+        assert row['can_buy'] is True
+
+
+def test_missing_reference_row_basis_and_prices_unchanged():
+    """禁卖不臆造参考价：basis 保留原值，涨跌停价仍为空。"""
+    row = _mark({'ts_code': '600518.SH', 'date': date(2021, 12, 15),
+                 'board': '沪市主板', 'st_status': 'st', 'st_rank': 1,
+                 'pre_close': 4.58, 'is_resume': True, 'open': 4.09,
+                 'high': 4.09, 'low': 4.09, 'close': 4.09})
+    assert row['limit_basis'] == 'resume_reference_reset'
+    assert row['limit_pct'] is None
+    assert row['limit_up_price'] is None and row['limit_down_price'] is None
+
+
+def test_announced_no_limit_rows_stay_sellable():
+    """确有公告依据的不设限日不改：不在禁卖名单，仍可买卖。"""
+    from src.data.limit_board import MISSING_REFERENCE_LIMIT_UNSELLABLE
+
+    assert ('2010-10-15', '000738.SZ') not in MISSING_REFERENCE_LIMIT_UNSELLABLE
+    assert ('2010-07-16', '600225.SH') not in MISSING_REFERENCE_LIMIT_UNSELLABLE
+    row = _mark({'ts_code': '000738.SZ', 'date': date(2010, 10, 15),
+                 'era': 1, 'pre_close': 13.58, 'is_resume': True, 'open': 15.0,
+                 'high': 18.0, 'low': 14.5, 'close': 17.69})
+    assert row['limit_basis'] == 'no_limit_new_share_listing'
+    assert row['can_buy'] is True and row['can_sell'] is True
+
+
+def test_normal_rows_unaffected_by_missing_reference_sell():
+    """正常设限行不受影响：价格落地且可卖。"""
+    row = _mark({})
+    assert row['limit_basis'] == 'board'
+    assert row['limit_up_price'] == pytest.approx(11.00)
+    assert row['can_sell'] is True
+
+
+def test_missing_reference_sell_list_scope_is_21_and_excludes_buy_lists():
+    from src.data.limit_board import (
+        MISSING_REFERENCE_LIMIT_UNSELLABLE,
+        RELEASE_ERROR_LIMIT_UP_UNRESOLVED,
+        SUSPECTED_LIMIT_UP_UNRESOLVED,
+    )
+
+    assert len(MISSING_REFERENCE_LIMIT_UNSELLABLE) == 21
+    one_word = {
+        ('2021-12-15', '600518.SH'), ('2021-12-22', '600515.SH'),
+        ('2022-06-23', '002219.SZ'), ('2022-12-21', '002076.SZ'),
+        ('2022-12-23', '600601.SH'), ('2023-12-29', '002021.SZ'),
+        ('2023-12-29', '600589.SH'), ('2024-12-26', '603007.SH'),
+        ('2024-12-26', '603559.SH'), ('2025-03-13', '002647.SZ'),
+        ('2025-12-11', '600165.SH'), ('2025-12-12', '002200.SZ'),
+        ('2026-03-11', '000908.SZ'),
+    }
+    assert one_word <= MISSING_REFERENCE_LIMIT_UNSELLABLE
+    assert not (MISSING_REFERENCE_LIMIT_UNSELLABLE
+                & SUSPECTED_LIMIT_UP_UNRESOLVED)
+    assert not (MISSING_REFERENCE_LIMIT_UNSELLABLE
+                & RELEASE_ERROR_LIMIT_UP_UNRESOLVED)
+
+
 def test_share_change_derived_reference_fixes_000536_down_limit():
     """000536.SZ 2014-09-25 定向转增除权：按交易所参考价 30.16 复算一字跌停。"""
     row = _mark({'ts_code': '000536.SZ', 'date': date(2014, 9, 25), 'era': 0,

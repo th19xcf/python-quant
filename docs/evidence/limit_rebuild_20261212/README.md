@@ -67,5 +67,47 @@
 2026-12-12 基线：`limit_daily` 16,269,493 行，`price_missing_for_pct` **13 行**（均为
 上市/重新上市首日无前收、`can_buy=can_sell=false`，与本 73 行无交集）；`stock_dividend`
 未登记缺除权日 **2 行** = `600036.SH` 2026-06-30、`920433.BJ` 2021-03-31（2026-12-12
-复核更正：603435/688835 本就在 unresolved 清单内，不属「未登记」）。本轮未改数据，
-残差与 2026-12-11 持平未变差。
+复核更正：603435/688835 本就在 unresolved 清单内，不属「未登记」）。73 行定性轮未改
+数据；can_sell 修复见第五节，残差仍与 2026-12-11 持平未变差。
+
+## 五、2026-12-12 can_sell 只禁卖修复（21 行）
+
+**改了什么**：`src/data/limit_board.py` 新增名单 `MISSING_REFERENCE_LIMIT_UNSELLABLE`
+（21 项 = 19 行触界 + 2 行临界，其中 13 行一字），在 `can_sell` 之后只把名单命中的
+`_unresolved` / `_is_resume` 行置 `False`；`can_buy`、`limit_basis`、置空的涨跌停价
+全部不动。名单依据 `work/涨跌停21行可卖判定核查_2026-12-12.md`：修复前这 21 行
+`can_sell` 全为 `True`，撮合按次日开盘成交，13 行一字若方向为跌停即在跌停板上虚假成交。
+
+**为什么用名单而不是按 basis 一刀切**：同为 `resume_reference_reset` /
+`g_share_unresolved` 的其余行当日收盘严格在本地幅度带内（未触界），一刀切会误禁
+合法卖出；只有这 21 行当日价格触界/临界、无法排除封跌停。
+
+**数据**（staging → 逐件校验 → `write_dataset` 原子替换 12 个月分区）：
+
+- 21 行 `can_sell` 由 `True` 全部改为 `False`；`can_buy` 21/21 仍为 `True`，
+  涨跌停价 42 格仍为空。
+- 全表 16,269,493 行不变；其余 252 个月分区 sha256 逐字节不变（`work/` 快照对比）。
+- `meta/limit/manifest.json` 12 件 `rows/bytes/sha256` 回写、`rules` 补
+  `missing_reference_sell`；`meta/limit/daily/manifest.json` 与 `auto_register.json` 同步。
+- 逐行清单（日期 / 代码 / 分类 / basis / 前后值）：`can_sell_fix_21_20261212.csv`。
+
+**校验**：`pytest tests/test_limit_board_marks.py tests/test_limit_table_rules.py
+tests/test_limit_table_contract.py tests/test_limit_board_prefix.py
+tests/test_limit_residual.py` 104 例通过；`limit_residual_check check --scope all
+--asof 2026-12-12` → 16,269,493 行、违规 13 行（全部既有 `price_missing_for_pct`）、
+缺除权日 2 行，与修复前一致。
+
+**已知阻塞**：`tools/build_limit_board.py` 全量重建当前会在 `EX_RIGHTS_REFERENCE`
+守卫处失败——上游行情已把 000536.SZ 2014-09-25、000776.SZ 2010-05-07 的 `pre_close`
+改成除权调整后前收（30.1649 / 41.58），与注册表登记的原始前收（33.55 / 43.58）
+不一致，守卫按设计拒绝复算。本轮未动该守卫，只对受影响分区做定点补丁。
+
+**复跑**：
+
+```powershell
+.venv\Scripts\python.exe work\limit_can_sell_fix_20261212\snapshot_before.py
+.venv\Scripts\python.exe work\limit_can_sell_fix_20261212\apply_patch.py --allow-standalone --standalone-reason "limit can_sell 21 行修复"
+.venv\Scripts\python.exe tools\build_partition_manifest.py --only limit_daily
+.venv\Scripts\python.exe work\limit_can_sell_fix_20261212\verify_patch.py
+```
+

@@ -210,6 +210,40 @@ RELEASE_ERROR_LIMIT_UP_UNRESOLVED = frozenset({
 _RELEASE_ERROR_LIMIT_UP_KEYS = [
     f'{day}|{code}' for day, code in RELEASE_ERROR_LIMIT_UP_UNRESOLVED]
 
+#: 缺交易所参考价、涨跌停价不可计算、且当日价格触界/临界（收盘在当日最高/最低
+#: 或越出本地幅度带）的 21 行：无法排除当日封跌停，``can_sell`` 置 False。
+#: 与 ``SUSPECTED_LIMIT_UP_UNRESOLVED`` / ``RELEASE_ERROR_LIMIT_UP_UNRESOLVED``
+#: （只禁买）对称，本名单只禁卖；``limit_basis`` 与置空的涨跌停价保持原值，
+#: 不臆造参考价。构成：触界 19 行（13 行一字 + 4 行收在最高 + 2 行收在最低）
+#: + 临界 2 行，来自 ``work/涨跌停21行可卖判定核查_2026-12-12.md`` 的逐行定性。
+#: 同属 resume_reference_reset / g_share_unresolved 的其余行当日收盘在本地
+#: 幅度带内（未触界），不因本名单改动，避免误禁合法卖出。
+MISSING_REFERENCE_LIMIT_UNSELLABLE = frozenset({
+    ('2006-05-08', '000710.SZ'),
+    ('2006-05-08', '000882.SZ'),
+    ('2007-03-02', '600889.SH'),
+    ('2007-03-12', '600658.SH'),
+    ('2007-05-30', '600553.SH'),
+    ('2007-05-31', '000562.SZ'),
+    ('2008-04-17', '000722.SZ'),
+    ('2021-12-15', '600518.SH'),
+    ('2021-12-22', '600515.SH'),
+    ('2022-06-23', '002219.SZ'),
+    ('2022-12-21', '002076.SZ'),
+    ('2022-12-23', '600601.SH'),
+    ('2022-12-23', '600654.SH'),
+    ('2023-12-29', '002021.SZ'),
+    ('2023-12-29', '600589.SH'),
+    ('2024-12-26', '603007.SH'),
+    ('2024-12-26', '603559.SH'),
+    ('2025-03-13', '002647.SZ'),
+    ('2025-12-11', '600165.SH'),
+    ('2025-12-12', '002200.SZ'),
+    ('2026-03-11', '000908.SZ'),
+})
+_MISSING_REFERENCE_LIMIT_UNSELLABLE_KEYS = [
+    f'{day}|{code}' for day, code in MISSING_REFERENCE_LIMIT_UNSELLABLE]
+
 #: 交易所公告明确「当日不设涨跌幅限制」的新增股份上市日行。交易规则的不设限
 #: 情形含「本所认定的其他情形」，下列两行有公告原文，属制度性不设限，不写
 #: 涨跌停价、不参与除权参考价推导：
@@ -952,6 +986,14 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
     ).is_in(_RELEASE_ERROR_LIMIT_UP_KEYS)
     can_buy = (pl.when(_release_error & (limit_basis == pl.lit('g_share_unresolved')))
                .then(pl.lit(False)).otherwise(can_buy))
+    # 缺交易所参考价、涨跌停价不可计算且当日触界/临界：无法排除封跌停，只禁卖。
+    # 名单唯一真源为 MISSING_REFERENCE_LIMIT_UNSELLABLE；basis 与空价格不动。
+    _missing_reference = pl.concat_str(
+        [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
+    ).is_in(_MISSING_REFERENCE_LIMIT_UNSELLABLE_KEYS)
+    can_sell = (pl.when(_missing_reference
+                        & (pl.col('_unresolved') | pl.col('_is_resume')))
+                .then(pl.lit(False)).otherwise(can_sell))
     frame = frame.with_columns([
         touch_up.alias('touch_up'), touch_down.alias('touch_down'),
         close_up.alias('close_at_up'), close_down.alias('close_at_down'),
@@ -1405,6 +1447,11 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             'unresolved_no_limit': ('股改对价送股、重整转增等缺对价数据、无法推出除权参考价的行：'
                                     '参考价未除权却越出幅度，置空并标 g_share_unresolved，不臆造近似幅度'),
             'tradeability': 'ExecutionRules.block_reason 同序（停牌→开盘触板→一字退化）',
+            'missing_reference_sell': ('缺交易所参考价、涨跌停价不可计算且当日价格触界/临界的 21 行'
+                                       '（13 行一字 + 4 行收在最高 + 2 行收在最低 + 2 行临界）：'
+                                       '只禁卖，can_sell=False；limit_basis 与置空的涨跌停价保持原值。'
+                                       '名单唯一真源 MISSING_REFERENCE_LIMIT_UNSELLABLE，'
+                                       '同 basis 其余未触界行不受影响'),
             'st_source': 'meta/st/daily（生效日切换）',
             'board_prefix': ('ExecutionRules.BOARD_PREFIX_REGISTRY（已登记号段）+ '
                              'PREFIX_FAMILY_BOARD（新号段自动补充）；'
