@@ -5,8 +5,9 @@
 
 * ``td_a12_unresolved_rows`` / ``td_a12_600691_can_buy``：TD-A-12 官方参考价
   待补 9 行，以及 600691.SH 的 *ST 档待决状态；
-* ``dividend_unconfirmed_delisted_rows``：TD-A-15 退市股分红待确认只数
-  （``no_dividend_ledger`` 的 ``unconfirmed_coverage``）；
+* ``dividend_unconfirmed_coverage_codes``：TD-A-15 无分红台账
+  ``unconfirmed_coverage`` 标的只数（按 ``ts_code`` 去重）。该计数**不按
+  上市/退市状态过滤**，退市股只是当前残留子集，故键名不带「退市」；
 * ``a11_factor_without_action_rows`` / ``a11_residual_codes``：TD-A-14 的
   A11 登记表残留待证行数/只数（取最新登记表的 ``pending_external`` 行）；
   ``a11_live_unmatched_rows`` 为实时复算未匹配行数，与登记表 pending 行比对；
@@ -93,7 +94,7 @@ RISE_ANOMALY_COUNTERS = frozenset({
     'td_a12_unresolved_rows',
     'a11_factor_without_action_rows',
     'a11_live_unmatched_rows',
-    'dividend_unconfirmed_delisted_rows',
+    'dividend_unconfirmed_coverage_codes',
     'dividend_missing_ex_date_rows',
     'dividend_missing_share_pending_rows',
     'dividend_missing_ratio_mismatch_rows',
@@ -110,8 +111,8 @@ _CAUSES: dict[str, str] = {
         'can_buy 是否随之变化',
     'td_a12_600691_can_buy':
         '600691 的 *ST 档已裁决或该行被改写；核对 2015-07-09 档位权威依据',
-    'dividend_unconfirmed_delisted_rows':
-        '无分红台账复核或退市股原始件回补；核对 unconfirmed_coverage 是否下降',
+    'dividend_unconfirmed_coverage_codes':
+        '无分红台账复核或源端原始件回补；核对 unconfirmed_coverage 只数是否下降',
     'a11_factor_without_action_rows':
         'A11 残留登记表更新或因子表重建；核对 pending_external 行是否下降',
     'a11_residual_codes':
@@ -144,7 +145,7 @@ _CAUSES: dict[str, str] = {
 _COUNTER_LABELS: dict[str, str] = {
     'td_a12_unresolved_rows': '官方参考价待补（TD-A-12）',
     'td_a12_600691_can_buy': '600691 *ST 档可买状态',
-    'dividend_unconfirmed_delisted_rows': '退市股分红待确认（TD-A-15）',
+    'dividend_unconfirmed_coverage_codes': '无分红台账未确认覆盖只数（TD-A-15）',
     'a11_factor_without_action_rows': 'A11 登记表残留 pending 行（TD-A-14）',
     'a11_residual_codes': 'A11 登记表残留 pending 只数',
     'a11_live_unmatched_rows': 'A11 实时未匹配行（复算）',
@@ -349,17 +350,19 @@ def _st_unverified_count(root: Path) -> int | None:
     return frame.filter(pl.col('verification') == 'unverified').height
 
 
-def _unconfirmed_delisted_count(root: Path) -> int | None:
+def _unconfirmed_coverage_codes(root: Path) -> int | None:
+    """无分红台账 ``unconfirmed_coverage`` 只数（按 ``ts_code`` 去重，不分上市/退市）。"""
     path = (Path(root) / 'meta' / 'dividend_status'
             / 'no_dividend_ledger.parquet')
     if not path.is_file():
         return None
     try:
-        frame = pl.read_parquet(path, columns=['status'])
+        frame = pl.read_parquet(path, columns=['ts_code', 'status'])
     except (OSError, pl.exceptions.PolarsError) as exc:
         logger.warning(f'无分红台账不可读，按缺值处理：{exc}')
         return None
-    return frame.filter(pl.col('status') == 'unconfirmed_coverage').height
+    return frame.filter(pl.col('status') == 'unconfirmed_coverage')[
+        'ts_code'].n_unique()
 
 
 def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
@@ -372,7 +375,7 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
     counts: dict[str, Any] = {
         'td_a12_unresolved_rows': None,
         'td_a12_600691_can_buy': None,
-        'dividend_unconfirmed_delisted_rows': _unconfirmed_delisted_count(base),
+        'dividend_unconfirmed_coverage_codes': _unconfirmed_coverage_codes(base),
         'a11_live_unmatched_rows': a11_unmatched,
         'dividend_missing_ex_date_rows': None,
         'st_unverified_coverage_rows': _st_unverified_count(base),

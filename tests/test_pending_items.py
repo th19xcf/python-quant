@@ -175,7 +175,7 @@ def test_pending_state_reads_all_external_gap_counts(
     root = _make_extended_root(tmp_path)
     result = _run(root, tmp_path / 'state.json', a11=3)
     counts = result.counts
-    assert counts['dividend_unconfirmed_delisted_rows'] == 3
+    assert counts['dividend_unconfirmed_coverage_codes'] == 3
     assert counts['td_a12_unresolved_rows'] == 9
     assert counts['a11_factor_without_action_rows'] == 2
     assert counts['a11_residual_codes'] == 2
@@ -191,6 +191,25 @@ def test_pending_state_reads_all_external_gap_counts(
     assert counts['calendar_provisional_active'] is True
     assert counts['calendar_official_remaining_days'] == 24
     assert counts['st_unverified_coverage_rows'] == 2
+
+
+def test_unconfirmed_coverage_counts_codes_without_delisted_filter(
+        tmp_path: Path) -> None:
+    """计数按 ts_code 去重，且不隐含退市过滤（键名不再写 delisted）。"""
+    root = _make_extended_root(tmp_path)
+    pl.DataFrame({
+        'ts_code': ['600083.SH', '600146.SH', '600146.SH', '600001.SH',
+                    '600000.SH'],
+        'kind': ['个股', '个股', '个股', 'ETF', '个股'],
+        'status': ['unconfirmed_coverage', 'unconfirmed_coverage',
+                   'unconfirmed_coverage', 'unconfirmed_coverage',
+                   'confirmed_no_dividend'],
+    }).write_parquet(
+        root / 'meta' / 'dividend_status' / 'no_dividend_ledger.parquet')
+    counts = _run(root, tmp_path / 'state.json', a11=3).counts
+    assert 'dividend_unconfirmed_delisted_rows' not in counts
+    # 600146 重复行只计 1 只；600001（ETF，未退市）同样计入
+    assert counts['dividend_unconfirmed_coverage_codes'] == 3
 
 
 def test_pending_state_excludes_marked_non_events(tmp_path: Path) -> None:
@@ -304,7 +323,8 @@ def test_dataset_health_entry_invokes_pending_check(
 
     calls: dict[str, int] = {}
 
-    def fake_check(contract, root, today, ledger):
+    def fake_check(contract, root, today, ledger, *, resolver=None,
+                   member_state=None):
         return {
             'key': contract.key, 'label': contract.label,
             'category': contract.category, 'partition': contract.partition,
