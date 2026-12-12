@@ -2,7 +2,8 @@
 
 生产者脚本在写 manifest 前调用 :func:`apply_semantics`，把各键合并进即将落盘的 dict，
 保证重跑重建 manifest 时语义不丢失。每个键的取值都是对 ``docs/数据权威路径清单.md``
-登记行或代码写入点的引用；改动文本时须同步核对所引行号仍然成立。
+登记行的引用；对该清单一律按「节名 + 条目名」引用，不写行号（清单会持续增行），
+代码写入点才用行号。
 """
 
 SEMANTICS: dict[str, dict[str, str]] = {
@@ -43,7 +44,7 @@ SEMANTICS: dict[str, dict[str, str]] = {
         "semantics": "一行 = 一个标的在一个交易日的 ST 布尔状态；status 只表达当日是否 ST，不带区间语义，区间口径必须查 meta/st/st_intervals.parquet。"
     },
     "meta/trading_calendar/manifest.json": {
-        "authority": "清单 L73（session 台账）、L109（coverage.json 覆盖声明）、L211（official_future 原为未登记残留已归位）：三件各自唯一，不得用工作日近似替代官方日历。",
+        "authority": "清单「权威路径」节两条：『交易日 session 台账』（session_ledger.parquet）、『交易日历覆盖声明』（coverage.json）；「已废弃路径」节一条：official_future.parquet（只退役 2026-11-12 旧件，路径现由生成器重建）：三件各自唯一，不得用工作日近似替代官方日历。",
         "dataset": "交易日历目录：session_ledger.parquet（一行 = 一个交易日的 session / closed 判定与证据）、coverage.json（官方接口覆盖声明）、official_future.parquet（严格晚于本地边界的官方未来交易日）。",
         "source": "session 台账与 official_future 由 src/data/trading_calendar.py 与 tools/build_trading_calendar.py 维护；本 manifest 无代码写点，人工维护。",
         "semantics": "一行 = 一个交易日的 session 判定（session / closed）与证据；official_future 只含官方日历给出的未来交易日，缺段不得用工作日近似或插值补造。"

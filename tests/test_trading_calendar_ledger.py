@@ -135,11 +135,14 @@ def test_session_ledger_read_only_by_calendar_module() -> None:
     故不计为读取方（2026-11-22 契约接入、2026-11-29 频率登记后出现）。
     ``src/data/quality/l0_health.py`` 的 A12（日期覆盖无洞）只读台账的
     session/kind 用于解释差异日，不写台账（2026-11-23 随 A11-A14 固化接入）。
+    ``src/data/manifest_semantics.py`` 只在语义侧车文本里引用台账路径，是
+    纯字符串常量表，不读取台账内容（2026-12-12 随 trading_calendar 语义四项接入）。
     """
-    #: 只登记契约/频率、不读内容的元数据模块
+    #: 只登记契约/频率/语义文本、不读内容的元数据模块
     registry_only = {
         'src/data/dataset_contracts.py',
         'src/data/quality/dataset_cadence.py',
+        'src/data/manifest_semantics.py',
     }
     consumers = [
         path.relative_to(PROJECT_ROOT).as_posix()
