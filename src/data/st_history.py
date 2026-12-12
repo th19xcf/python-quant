@@ -100,9 +100,11 @@ VERIFICATION_INDIRECT = 'indirect'      # 用名称史/公告等间接证据自�
 VERIFICATION_UNVERIFIED = 'unverified'  # 无行情且无间接证据，结论按「未验证」处理
 #: 无行情裁定行生效时给 ``source`` 加的后缀，使「未验证」在正式表里可见。
 UNVERIFIED_SOURCE_SUFFIX = '_unverified'
-#: 同一事件在新旧代码各一条时给旧码行追加的 ``source`` 标记：
+#: 同一事件在新旧代码各一条、且旧码区间起点晚于新码首个交易日（迁移后事件，
+#: 旧码当时已不交易，属公告源重复记录）时给旧码行追加的 ``source`` 标记：
 #: ``|superseded_by:<新码>``。只标记不删行，方向与 ``name_history`` 的
 #: ``carried_from:<旧码>`` 相反（那边是旧码事件沿用到新码，这边是新码已有同事件）。
+#: 旧码区间起点早于新码首个交易日的属迁移前事件，由新码承接，旧码行照常计入。
 SUPERSEDED_SOURCE_PREFIX = 'superseded_by:'
 
 #: 人工裁定输入 ``raw/reviewed_coverage.parquet`` 的列（窗口逐只裁定结论）。
@@ -789,41 +791,65 @@ def _event_end_key(day: date | None) -> date | None:
     return None if day is None or day in OPEN_END_SENTINEL_WHITELIST else day
 
 
-def load_code_migration_pairs(store_root: Path | str) -> list[tuple[str, str]]:
-    """读取 ``meta/code_migration.parquet`` 的旧→新代码对；缺失/坏文件返回空。"""
+def load_code_migration_pairs(
+        store_root: Path | str) -> list[tuple[str, str, date | None]]:
+    """读取 ``meta/code_migration.parquet`` 的旧→新代码对与新码首个交易日。
+
+    返回 ``(旧码, 新码, 新码首个交易日)``；``new_first_trade`` 列缺失或为空时
+    第三项记 ``None``（无法判定迁移后事件，按既有规则处理）。缺失/坏文件返回空。
+    """
     path = Path(store_root) / 'meta' / 'code_migration.parquet'
     if not path.is_file():
         return []
     try:
-        frame = pl.read_parquet(path, columns=['old_ts_code', 'new_ts_code'])
+        frame = pl.read_parquet(path)
     except (OSError, pl.exceptions.PolarsError):  # 缺列/坏文件不阻断 ST 构建
         logger.warning(f'[st] 代码迁移映射不可读，旧码去重跳过: {path}')
         return []
-    pairs: set[tuple[str, str]] = set()
+    pairs: set[tuple[str, str, date | None]] = set()
     for row in frame.to_dicts():
         old = str(row.get('old_ts_code') or '').strip().upper()
         new = str(row.get('new_ts_code') or '').strip().upper()
         if old and new and old != new:
-            pairs.add((old, new))
-    return sorted(pairs)
+            pairs.add((old, new, as_date(row.get('new_first_trade'))))
+    return sorted(pairs, key=lambda item: (item[0], item[1]))
+
+
+def _is_post_migration_event(start: date | None, new_first_trade: date | None) -> bool:
+    """旧码区间起点是否落在新码开始交易之后（迁移后事件）。
+
+    迁移后旧码已不交易，此时旧码上的同事件记录只能是公告源的重复；新码首个
+    交易日未知时无法证伪，按既有规则（同事件即去重）处理。
+    """
+    if new_first_trade is None or start is None:
+        return True
+    return start > new_first_trade
 
 
 def mark_superseded_legacy_events(
         frame: pl.DataFrame,
-        pairs: Iterable[tuple[str, str]]) -> tuple[pl.DataFrame, int]:
+        pairs: Iterable[tuple[str, str] | tuple[str, str, date | None]]
+) -> tuple[pl.DataFrame, int]:
     """同一事件在旧码与新码各一条时，保留现用代码那条，旧码行只做标记。
 
     事件键 = ``(flag, start_date, end_date)``：同一公告日经同一 ``_event_date``
     解析必得同一生效日（``start_date``），``flag`` 即变动类型；「同公司」由
     ``meta/code_migration.parquet`` 已登记的旧→新映射保证，不按代码前缀猜。
+    另加一条判定：旧码区间起点晚于新码首个交易日（迁移后事件，旧码当时已不
+    交易）才不承接、给旧码行打标；起点早于新码首个交易日的属迁移前事件，由
+    新码承接，旧码行照常计入。新码首个交易日缺失（二元组或第三项为 ``None``）
+    时按既有规则处理。
     命中时在旧码行的 ``source`` 后追加 ``|superseded_by:<新码>``（幂等），
     行与区间值都不删、不改，供审计追溯；按代码计 ST 规模时跳过该标记行。
     """
     if frame.height == 0:
         return frame, 0
     codes = set(frame['ts_code'].to_list())
-    targets: dict[str, tuple[str, set[tuple[str, date, date | None]]]] = {}
-    for old, new in pairs:
+    targets: dict[
+        str, tuple[str, set[tuple[str, date, date | None]], date | None]] = {}
+    for pair in pairs:
+        old, new = pair[0], pair[1]
+        first_trade = pair[2] if len(pair) > 2 else None
         if old not in codes or new not in codes:
             continue
         keys = {
@@ -831,7 +857,7 @@ def mark_superseded_legacy_events(
             for row in frame.filter(pl.col('ts_code') == new).to_dicts()
         }
         if keys:
-            targets[old] = (new, keys)
+            targets[old] = (new, keys, first_trade)
     if not targets:
         return frame, 0
     marked = 0
@@ -840,9 +866,11 @@ def mark_superseded_legacy_events(
         source = str(row.get('source') or '')
         target = targets.get(str(row['ts_code']))
         if target is not None and SUPERSEDED_SOURCE_PREFIX not in source:
-            new, keys = target
-            key = (str(row['flag']), row['start_date'], _event_end_key(row['end_date']))
-            if key in keys:
+            new, keys, first_trade = target
+            key = (str(row['flag']), row['start_date'],
+                   _event_end_key(row['end_date']))
+            if key in keys and _is_post_migration_event(
+                    row['start_date'], first_trade):
                 row = {**row, 'source': f'{source}|{SUPERSEDED_SOURCE_PREFIX}{new}'}
                 marked += 1
         out.append(row)

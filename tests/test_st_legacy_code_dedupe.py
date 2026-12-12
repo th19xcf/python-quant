@@ -96,3 +96,71 @@ def test_superseded_rows_are_not_counted_in_st_scale():
         frame, [('839680.BJ', '920680.BJ')])
     series, _ = ST._daily_series(marked, [date(2025, 5, 1)])
     assert series == [{'date': '2025-05-01', 'st_count': 1}]
+
+
+def test_post_migration_event_is_marked_and_not_counted():
+    """旧码区间起点晚于新码首个交易日：迁移后事件不承接，打标且只计 1 只。"""
+    frame = _rows([
+        _row('839680.BJ', date(2025, 4, 30), date(2025, 12, 31), '*st',
+             'cninfo_notice'),
+        _row('920680.BJ', date(2025, 4, 30), date(2025, 12, 31), '*st',
+             'cninfo_notice_dated'),
+    ])
+    out, marked = ST.mark_superseded_legacy_events(
+        frame, [('839680.BJ', '920680.BJ', date(2021, 11, 15))])
+    assert marked == 1 and out.height == 2
+    by_code = {row['ts_code']: row for row in out.to_dicts()}
+    assert by_code['839680.BJ']['source'] == 'cninfo_notice|superseded_by:920680.BJ'
+    assert by_code['920680.BJ']['source'] == 'cninfo_notice_dated'
+    series, _ = ST._daily_series(out, [date(2025, 5, 1)])
+    assert series == [{'date': '2025-05-01', 'st_count': 1}]
+
+
+def test_pre_migration_event_is_kept_without_mark():
+    """旧码区间起点早于新码首个交易日：迁移前事件由新码承接，旧码行照常计入。"""
+    frame = _rows([
+        _row('601268.SH', date(2019, 1, 8), date(2019, 3, 28), 'st',
+             'cninfo_notice'),
+        _row('601399.SH', date(2019, 1, 8), date(2019, 3, 28), 'st',
+             'cninfo_notice_dated'),
+    ])
+    out, marked = ST.mark_superseded_legacy_events(
+        frame, [('601268.SH', '601399.SH', date(2020, 6, 8))])
+    assert marked == 0 and out.to_dicts() == frame.to_dicts()
+    series, _ = ST._daily_series(out, [date(2019, 1, 9)])
+    assert series == [{'date': '2019-01-09', 'st_count': 2}]
+
+
+def test_unknown_new_first_trade_keeps_legacy_marking():
+    """新码首个交易日缺失（第三项 None）时无法判迁移后，按既有规则打标。"""
+    frame = _rows([
+        _row('839680.BJ', date(2025, 4, 30), date(2025, 12, 31), '*st',
+             'cninfo_notice'),
+        _row('920680.BJ', date(2025, 4, 30), date(2025, 12, 31), '*st',
+             'cninfo_notice_dated'),
+    ])
+    out, marked = ST.mark_superseded_legacy_events(
+        frame, [('839680.BJ', '920680.BJ', None)])
+    assert marked == 1
+    by_code = {row['ts_code']: row for row in out.to_dicts()}
+    assert by_code['839680.BJ']['source'] == 'cninfo_notice|superseded_by:920680.BJ'
+
+
+def test_load_code_migration_pairs_reads_new_first_trade(tmp_path):
+    """映射表读取带出新码首个交易日；缺该列时第三项退化为 None。"""
+    meta = tmp_path / 'meta'
+    meta.mkdir()
+    pl.DataFrame({
+        'old_ts_code': ['839680.BJ'],
+        'new_ts_code': ['920680.BJ'],
+        'new_first_trade': [date(2021, 11, 15)],
+    }).write_parquet(meta / 'code_migration.parquet')
+    assert ST.load_code_migration_pairs(tmp_path) == [
+        ('839680.BJ', '920680.BJ', date(2021, 11, 15))]
+
+    pl.DataFrame({
+        'old_ts_code': ['839680.BJ'],
+        'new_ts_code': ['920680.BJ'],
+    }).write_parquet(meta / 'code_migration.parquet')
+    assert ST.load_code_migration_pairs(tmp_path) == [
+        ('839680.BJ', '920680.BJ', None)]
