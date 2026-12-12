@@ -36,6 +36,7 @@ NO_LIMIT_BASES = frozenset({
     'bse_neeq_no_limit',
     'delisting_initial',
     'g_share_reform',
+    'no_limit_new_share_listing',
     'resume_reference_reset',
     'g_share_unresolved',
 })

@@ -250,6 +250,17 @@ def test_ex_rights_reference_overrides_resume_no_limit():
     assert row['limit_down_price'] == pytest.approx(3.07)
 
 
+def test_announced_no_limit_new_share_listing_overrides_resume():
+    """交易所公告明确新增股份上市日不设涨跌幅：盖过复牌判定并单独留 basis。"""
+    row = _mark({'ts_code': '000738.SZ', 'date': date(2010, 10, 15),
+                 'era': 1, 'pre_close': 13.58, 'is_resume': True, 'open': 15.0,
+                 'high': 18.0, 'low': 14.5, 'close': 17.69})
+    assert row['limit_basis'] == 'no_limit_new_share_listing'
+    assert row['limit_pct'] is None
+    assert row['limit_up_price'] is None and row['limit_down_price'] is None
+    assert row['can_buy'] is True and row['can_sell'] is True
+
+
 def test_ex_rights_reference_raises_on_prev_close_drift():
     """注册行的原始前收与行情不一致时失败，避免输入漂移后静默复算。"""
     with pytest.raises(RuntimeError, match='除权参考价注册行与行情前收不一致'):

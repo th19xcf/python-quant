@@ -209,6 +209,34 @@ RELEASE_ERROR_LIMIT_UP_UNRESOLVED = frozenset({
 })
 _RELEASE_ERROR_LIMIT_UP_KEYS = [
     f'{day}|{code}' for day, code in RELEASE_ERROR_LIMIT_UP_UNRESOLVED]
+
+#: 交易所公告明确「当日不设涨跌幅限制」的新增股份上市日行。交易规则的不设限
+#: 情形含「本所认定的其他情形」，下列两行有公告原文，属制度性不设限，不写
+#: 涨跌停价、不参与除权参考价推导：
+#:   * 000738.SZ 2010-10-15（新增股份上市 + 撤销 ST）：巨潮 2010-10-14
+#:     《关于公司股票交易撤销其他特别处理的公告》原文「鉴于同日公司新增股份
+#:     上市，2010 年 10 月 15 日公司股票交易不设涨跌幅限制」。
+#:   * 600225.SH 2010-07-16（股改追加对价 + 转增股份上市）：上海证券报
+#:     2010-07-09《股权分置改革补充承诺暨资本公积金转增股本方案实施公告》原文
+#:     「新增无限售条件流通股份上市流通日：2010 年 7 月 16 日，当日股价不设
+#:     涨跌幅限制」。
+#: 其余「复牌/转增除权日」（如 2021 年康美转增，除权日与转增股份上市日分离）
+#: 不在此名单，仍按除权参考价设限。
+NO_LIMIT_ANNOUNCED: dict[tuple[str, str], dict[str, str]] = {
+    ('2010-10-15', '000738.SZ'): {
+        'basis': 'no_limit_new_share_listing',
+        'source': '巨潮 2010-10-14《中航动力控制股份有限公司关于公司股票交易'
+                  '撤销其他特别处理的公告》',
+        'source_url': 'http://static.cninfo.com.cn/finalpage/2010-10-14/58520778.PDF',
+    },
+    ('2010-07-16', '600225.SH'): {
+        'basis': 'no_limit_new_share_listing',
+        'source': '上海证券报 2010-07-09《天津松江股份有限公司股权分置改革补充'
+                  '承诺暨资本公积金转增股本方案实施公告》',
+        'source_url': 'https://paper.cnstock.com/html/2010-07/09/content_31879.htm',
+    },
+}
+_NO_LIMIT_ANNOUNCED_KEYS = [f'{day}|{code}' for day, code in NO_LIMIT_ANNOUNCED]
 OUTPUT_COLUMNS = [
     'trade_date', 'ts_code', 'board', 'st_status', 'listing_days',
     'listing_phase', 'prev_close', 'prev_close_source', 'limit_pct',
@@ -617,14 +645,20 @@ def _mark_corporate_actions(frame: pl.DataFrame) -> pl.DataFrame:
                  & (pl.col('date') <= _date_lit(date(2007, 12, 31)))).fill_null(False)
     is_bse_pre = (pl.col('ts_code').str.ends_with('.BJ')
                   & (pl.col('date') < _date_lit(BSE_UNLIMITED_SINCE))).fill_null(False)
+    # 交易所公告明确不设涨跌幅的新增股份上市日：盖过复牌判定，单独留 basis。
+    announced = pl.concat_str(
+        [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
+    ).is_in(_NO_LIMIT_ANNOUNCED_KEYS).fill_null(False)
     frame = frame.with_columns([
         is_delist.alias('_is_delist'), delist_first.alias('_delist_first'),
         is_gshare.alias('_is_gshare'), is_bse_pre.alias('_is_bse_pre'),
-        pl.col('is_resume').fill_null(False).alias('_is_resume'),
+        announced.alias('_no_limit_announced'),
+        (pl.col('is_resume').fill_null(False) & ~announced).alias('_is_resume'),
     ])
     frame = frame.with_columns(
         (pl.col('_delist_first') | pl.col('_is_gshare')
-         | pl.col('_is_bse_pre') | pl.col('_is_resume')).alias('_no_limit'))
+         | pl.col('_is_bse_pre') | pl.col('_is_resume')
+         | pl.col('_no_limit_announced')).alias('_no_limit'))
     # 退市整理期（非首日）按板块常规幅度，不套 ST 5%；首日已置空
     frame = frame.with_columns(
         pl.when(pl.col('_is_delist') & ~pl.col('_delist_first'))
@@ -889,6 +923,7 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .when(pl.col('_is_bse_pre')).then(pl.lit('bse_neeq_no_limit'))
         .when(pl.col('_delist_first')).then(pl.lit('delisting_initial'))
         .when(pl.col('_is_gshare')).then(pl.lit('g_share_reform'))
+        .when(pl.col('_no_limit_announced')).then(pl.lit('no_limit_new_share_listing'))
         .when(pl.col('_is_resume')).then(pl.lit('resume_reference_reset'))
         .when(pl.col('_is_delist')).then(pl.lit('delist_consolidation'))
         # 交易所公告已定除权/除息参考价的行：按参考价复算并留证
@@ -1362,9 +1397,11 @@ def build(store_root: Path | str, *, since: str | date = DEFAULT_START,
             'st_narrow': ('仅沪深主板 / B 股 ST 收窄 5%；创业板任何时点不收窄'
                           '（改革前无 ST 制度、改革后 20%）'),
             'no_limit_days': ('退市整理期首日、股改复牌、北交所开市前新三板（2021-11-15 前）、'
-                              '复牌首日（间隔≥2 自然日且期间有停牌日）limit_pct 与价格置空，'
+                              '复牌首日（间隔≥2 自然日且期间有停牌日）、交易所公告明确不设涨跌幅的'
+                              '新增股份上市日，limit_pct 与价格置空，'
                               'basis 分别见 delisting_initial / g_share_reform / '
-                              'bse_neeq_no_limit / resume_reference_reset；退市整理期非首日按板块常规幅度'),
+                              'bse_neeq_no_limit / resume_reference_reset / '
+                              'no_limit_new_share_listing；退市整理期非首日按板块常规幅度'),
             'unresolved_no_limit': ('股改对价送股、重整转增等缺对价数据、无法推出除权参考价的行：'
                                     '参考价未除权却越出幅度，置空并标 g_share_unresolved，不臆造近似幅度'),
             'tradeability': 'ExecutionRules.block_reason 同序（停牌→开盘触板→一字退化）',
