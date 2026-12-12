@@ -18,6 +18,38 @@
     "n_days": 4095,
     "trading_days_per_year": 252
   },
+  "economics_evidence": {
+    "annual_excess_pp": -2.4586,
+    "annual_turnover": 1.8484,
+    "attribution_pp": {
+      "execution_cost": -0.36,
+      "pool_beta": -0.5,
+      "top_decile_selection": -2.86
+    },
+    "benchmark_annual": 0.058,
+    "cost_sensitivity": {
+      "25bp": 0.03184,
+      "35bp": 0.02999
+    },
+    "cum_excess_ratio": -0.3188,
+    "decile_spearman": 0.2242,
+    "generated_at": "2026-12-12",
+    "random_459_subset_percentile": 0.033,
+    "realized_cost_annual": 0.01399,
+    "report": "docs/evidence/4eee68f6a610_2026-12-11/经济性与稳健性证据_2026-12-12.md",
+    "segment_annual": [
+      0.0701,
+      -0.0482,
+      0.0747
+    ],
+    "shadow_vs_full_gap_pp": -3.72,
+    "top_decile_excess_annual": -0.0114,
+    "verdict_unchanged": true,
+    "worst_year": {
+      "return": -0.4579,
+      "year": 2018
+    }
+  },
   "exit_code": 0,
   "family_id": "l3-formal-cs-ep-v1",
   "ledger_status": "settled",
