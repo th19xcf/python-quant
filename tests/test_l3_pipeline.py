@@ -218,6 +218,44 @@ def test_m399_stats_block_keeps_real_p_with_limited_marker():
     assert reason == ""
 
 
+def test_equity_curve_metrics_reports_drawdown_and_calmar(tmp_path):
+    """逐日净值曲线：回撤取曲线起点 NAV=1 为初始峰值，回撤区间与 Calmar 可复核。"""
+    days = [day.isoformat() for day in _weekdays("2020-01-06", "2020-02-14")]
+    assert len(days) == 30
+    nets = [0.05, -0.10, 0.02]
+    windows = {
+        "h": 10, "T_total": 30,
+        "windows": [
+            {"window_id": f"w{index}", "void": False, "segment": 0,
+             "days": days[index * 10:(index + 1) * 10]}
+            for index in range(3)
+        ],
+    }
+    execution = {"window_returns": [
+        {"window_id": f"w{index}", "net_return": net}
+        for index, net in enumerate(nets)]}
+    metrics = pipeline.equity_curve_metrics(windows, execution)
+
+    cum = 1.05 * 0.90 * 1.02 - 1.0
+    assert metrics["n_days"] == 30
+    assert metrics["cum_return"] == pytest.approx(cum, abs=1e-12)
+    assert metrics["max_drawdown"] == pytest.approx(-0.10, abs=1e-12)
+    assert metrics["drawdown_peak_date"] == days[9]
+    assert metrics["drawdown_trough_date"] == days[19]
+    assert metrics["drawdown_recovery_date"] is None
+    assert metrics["drawdown_days"] == 20
+    annual = (1.0 + cum) ** (252 / 30) - 1.0
+    assert metrics["annual_return"] == pytest.approx(annual, abs=1e-12)
+    assert metrics["calmar"] == pytest.approx(annual / 0.10, abs=1e-12)
+
+    out = pipeline.write_equity_curve(tmp_path, metrics)
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "date,nav,drawdown,window_id"
+    assert len(lines) == 31 and lines[1].startswith(days[0] + ",")
+    record = pipeline.drawdown_record(metrics, out)
+    assert "nav" not in record and record["equity_curve"] == str(out)
+
+
 def test_evaluate_m399_produces_evidence_not_data_insufficient():
     """统计层 M=399 按实际样本出 p，不得降级成 DATA_INSUFFICIENT。"""
     k, h = 400, 1

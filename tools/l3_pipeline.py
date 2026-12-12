@@ -64,6 +64,7 @@ from tools import l3_stats as stats  # noqa: E402
 from tools import l3_windows as windows_mod  # noqa: E402
 
 PIPELINE_VERSION = "L3-PIPE-v1"
+TRADING_DAYS = 252
 THRESHOLD_VERSION = "L3-THRESH-2026-12-06"
 MODES = ("shadow", "formal")
 SNAPSHOT_SUFFIX = "T15:00:00Z"
@@ -150,6 +151,7 @@ def _daily_series(windows: Mapping[str, Any],
     returns: list[float] = []
     positions: list[float] = []
     segments: list[int] = []
+    window_ids: list[str] = []
     for window in windows["windows"]:
         if window["void"]:
             continue
@@ -166,10 +168,12 @@ def _daily_series(windows: Mapping[str, Any],
             returns.append(daily)
             positions.append(weight)
             segments.append(int(window["segment"]))
+            window_ids.append(str(window["window_id"]))
     return {
         "dates": dates,
         "returns": np.asarray(returns, dtype=float),
         "positions": np.asarray(positions, dtype=float),
+        "window_ids": window_ids,
         "segments": [np.asarray([r for r, s in zip(returns, segments,
                                                    strict=False)
                                  if s == index], dtype=float)
@@ -191,6 +195,94 @@ def _dsr_from_returns(values, n_trials: int, h: int, t_eff: int) -> float:
     value = l3_deflated_sharpe_ratio(
         sharpe, g3, g4, int(x.size), int(n_trials), float(h) / float(t_eff))
     return float(value) if np.isfinite(value) else float("nan")
+
+
+def equity_curve_metrics(windows: Mapping[str, Any],
+                         exec_result: Mapping[str, Any]) -> dict[str, Any]:
+    """由 S4 窗口净收益摊出逐日净值曲线，并算最大回撤、回撤区间与 Calmar。
+
+    口径与 ``_daily_series`` 完全同源（每窗净收益按该窗交易日等幂分摊，
+    逐日复利），不做二次平滑、不换权重；回撤以曲线起点 ``NAV=1`` 作为
+    初始峰值，逐日 ``nav/running_max-1`` 取最小值；年化按窗口切分所用
+    交易日数 ``T_total`` 折算（``252/T_total``），与 S3 统计块
+    ``annualized_net_sharpe`` 的 ``252/h`` 同源。Calmar = 年化 / |最大回撤|；
+    ``drawdown_days`` 为峰值日至收复日的交易日数，未收复按到曲线末端计。
+    """
+    daily = _daily_series(windows, exec_result)
+    returns = np.asarray(daily["returns"], dtype=float)
+    if returns.size == 0:
+        raise PipelineError("P7_ledger", "EQUITY_EMPTY",
+                            "逐日收益为空，无法构造净值曲线")
+    nav = np.cumprod(1.0 + returns)
+    peak = np.maximum.accumulate(np.concatenate(([1.0], nav)))[1:]
+    drawdown = nav / peak - 1.0
+    trough = int(np.argmin(drawdown))
+    max_drawdown = float(drawdown[trough])
+    peak_value = float(peak[trough])
+    dates = list(daily["dates"])
+    if peak_value > 1.0:
+        peak_index = int(np.argmax(nav[:trough + 1]))
+        peak_date = dates[peak_index]
+    else:
+        peak_index = -1
+        peak_date = None
+    recovery_index = None
+    for index in range(trough + 1, nav.size):
+        if nav[index] >= peak_value:
+            recovery_index = index
+            break
+    t_total = int(windows["T_total"])
+    cum_return = float(nav[-1] - 1.0)
+    annual_return = float(nav[-1] ** (TRADING_DAYS / t_total) - 1.0)
+    duration = ((recovery_index if recovery_index is not None else nav.size - 1)
+                - peak_index)
+    return {
+        "n_days": int(nav.size),
+        "T_total": t_total,
+        "h": int(windows["h"]),
+        "trading_days_per_year": TRADING_DAYS,
+        "annual_convention": f"252/T_total，T_total={t_total}",
+        "cum_return": cum_return,
+        "annual_return": annual_return,
+        "max_drawdown": max_drawdown,
+        "drawdown_peak_date": peak_date,
+        "drawdown_trough_date": dates[trough],
+        "drawdown_recovery_date": (dates[recovery_index]
+                                   if recovery_index is not None else None),
+        "drawdown_days": int(duration),
+        "calmar": (float(annual_return / abs(max_drawdown))
+                   if max_drawdown < 0 else None),
+        "dates": dates,
+        "nav": nav,
+        "drawdown": drawdown,
+        "window_ids": daily["window_ids"],
+    }
+
+
+EQUITY_CURVE_COLUMNS = ("date", "nav", "drawdown", "window_id")
+
+
+def write_equity_curve(out_dir: Path, metrics: Mapping[str, Any]) -> Path:
+    """把逐日净值曲线落盘为 ``equity_curve.csv``；只写明细，不改判决产物。"""
+    path = Path(out_dir) / "equity_curve.csv"
+    dates = list(metrics["dates"])
+    nav = np.asarray(metrics["nav"], dtype=float)
+    drawdown = np.asarray(metrics["drawdown"], dtype=float)
+    window_ids = list(metrics["window_ids"])
+    lines = [",".join(EQUITY_CURVE_COLUMNS)]
+    for date, value, dd, window_id in zip(dates, nav, drawdown, window_ids,
+                                          strict=True):
+        lines.append(f"{date},{value:.10f},{dd:.10f},{window_id}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def drawdown_record(metrics: Mapping[str, Any], curve_path: Path) -> dict[str, Any]:
+    """记录用（不含逐日数组）的回撤字段；落 run_summary 与 drawdown.json。"""
+    record = {key: value for key, value in metrics.items()
+              if key not in ("dates", "nav", "drawdown", "window_ids")}
+    record["equity_curve"] = str(curve_path)
+    return record
 
 
 def _shift_evaluator(windows: Mapping[str, Any], daily: Mapping[str, Any],
@@ -756,6 +848,13 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
             out_dir / "verdict.md", fields, evidence, shadow=shadow)
         (out_dir / "evidence.json").write_text(
             contract.evidence_json(evidence) + "\n", encoding="utf-8")
+        # 逐日净值曲线与回撤指标：判决产物之外单独落盘，不改 evidence 契约字段。
+        metrics = equity_curve_metrics(ctx["windows"], ctx["exec"])
+        curve_path = write_equity_curve(out_dir, metrics)
+        ctx["drawdown"] = drawdown_record(metrics, curve_path)
+        (out_dir / "drawdown.json").write_text(
+            json.dumps(ctx["drawdown"], ensure_ascii=False, sort_keys=True,
+                       indent=2, default=str) + "\n", encoding="utf-8")
         ctx["verdict_created"] = created
         ctx["verdict_path"] = out_dir / "verdict.md"
         return orchestrator.ok("VERDICT_WRITTEN")
@@ -785,6 +884,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         "verdict": (VERDICT_FOR_STATE[ctx["state"]] if ctx["state"] else None),
         "DSR": ctx["dsr"],
         "p_empirical": ctx["p"],
+        "drawdown": ctx.get("drawdown"),
         "stage": pipeline["stopped_at"] or last.get("stage"),
         "code": last.get("code", ""),
         "reason": "" if pipeline["exit_code"] == 0 else ctx["uncomputable"],
@@ -951,7 +1051,10 @@ if __name__ == "__main__":
 __all__ = [
     "PipelineError",
     "assemble_evidence",
+    "drawdown_record",
+    "equity_curve_metrics",
     "normalize_signal",
     "run_batch",
     "run_case",
+    "write_equity_curve",
 ]

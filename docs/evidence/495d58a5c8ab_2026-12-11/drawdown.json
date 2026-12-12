@@ -1,0 +1,16 @@
+{
+  "T_total": 4114,
+  "annual_convention": "252/T_total，T_total=4114",
+  "annual_return": -0.058446601401325626,
+  "calmar": -0.07853819935040038,
+  "cum_return": -0.6258820752120684,
+  "drawdown_days": 2772,
+  "drawdown_peak_date": "2015-06-17",
+  "drawdown_recovery_date": null,
+  "drawdown_trough_date": "2026-11-16",
+  "equity_curve": "E:\\code\\python\\quant\\docs\\evidence\\495d58a5c8ab_2026-12-11\\equity_curve.csv",
+  "h": 21,
+  "max_drawdown": -0.7441805628948084,
+  "n_days": 4095,
+  "trading_days_per_year": 252
+}
