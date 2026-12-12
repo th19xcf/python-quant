@@ -52,8 +52,8 @@
   口径差，非记录错误**，本地无法复现。
 - 定性：9 条统一判「①参考价口径差（记录正确、需交易所原始涨停价）」，均**不可用
   本地数据回填**；缺的同一项证据=**交易所当日除权参考价/涨停价**（9 个日期）。
-- 600691.SH 另叠加 *ST 5% 档与当日 +10.63% 冲突：名称史 2015-04-13~2016-04-20 为
-  *ST阳化（5% 档成立），故残差为参考价重估而非档位错误，仍需当日交易所限价裁决。
+- 600691.SH 已于 2026-12-12 定案并重建（见 §六）：*ST 5% 档成立，错因是行情
+  `pre_close=3.69697` 为复权口径、非交易所参考价；公告参考价 4.08 下收盘 4.09 在带内。
 
 ## 四、复跑
 
@@ -110,4 +110,38 @@ tests/test_limit_residual.py` 104 例通过；`limit_residual_check check --scop
 .venv\Scripts\python.exe tools\build_partition_manifest.py --only limit_daily
 .venv\Scripts\python.exe work\limit_can_sell_fix_20261212\verify_patch.py
 ```
+
+## 六、2026-12-12 600691.SH 2015-07-09 定案重建（1 行）
+
+**证据**：上海证券报 2015-07-03《阳煤化工股份有限公司资本公积金转增股本实施公告》
+（临2015-052，证券简称与落款均为 `*ST阳化`，5% 档成立）——转增仅向除阳煤集团外
+其他股东每 10 股转增 3.2 股，总股本 1,467,856,020→1,756,786,906 股（实际增加
+288,930,886 股 = 19.68%），原文「**除权参考价格=前收盘价格/(1+19.68%)**」。
+
+**错因**：本地用行情 `pre_close=3.69697` 当参考价，该值是复权因子 1/1.32
+（定向转增对个人股东 1.32 倍）重算的持有者口径。交易所参考价 = 4.88/1.1968 =
+4.0775→4.08；`*ST` 5% 带 = [3.88, 4.28]，与当日 open=low=3.88、high=4.26、
+close=4.09 完全吻合。真实涨幅 +0.25%（4.09/4.08），**+10.63% 是复权前收口径的
+持有者收益，不是当日交易所带宽**——档位判定本身没有错。
+
+**改动**（`src/data/limit_board.py::EX_RIGHTS_REFERENCE` 新增该行，附
+`prev_close_quote=3.69697` 守卫上游漂移；重建结果与现行分区差异恰 1 行）：
+
+| 字段 | 改前 | 改后 |
+|---|---|---|
+| `prev_close` / `prev_close_source` | 3.69697 / `quote` | 4.08 / `ex_rights_reference` |
+| `limit_pct` / `limit_basis` | 空 / `g_share_unresolved` | 0.05 / `share_change_derived` |
+| `limit_up_price` / `limit_down_price` | 空 / 空 | 4.28 / 3.88 |
+| `touch_down` | 空 | true（最低 3.88 = 跌停） |
+| `can_buy` / `can_sell` | true / true | true / false（开盘即跌停，既有「开盘价触板」规则） |
+
+**范围与校验**：`limit_daily_201507.parquet` sha256 `4ea8ad81…`→`91150b74…`，
+其余 263 个分区 sha256 逐字节不变；全表 16,269,494 行不变；父/目录 manifest 回写。
+`limit_residual_check check --scope all --asof 2026-12-12` → `violations=0`；
+`pytest tests/test_limit_board_marks.py tests/test_limit_residual.py
+tests/test_limit_table_rules.py tests/test_limit_table_contract.py
+tests/test_limit_board_prefix.py tests/test_pending_items.py` 127 例通过。
+逐字段对照 `fix_600691_20261212.csv`；复现
+`work/limit_600691_fix_20261212/rebuild_201507.py --apply --allow-standalone
+--standalone-reason "600691 2015-07-09 档位定案重建"`。
 

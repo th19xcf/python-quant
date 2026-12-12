@@ -3,8 +3,8 @@
 跟踪 ``docs/待办台账.md`` 中「挂起（等外部）」缺口的规模与标记状态，
 体检报告把它渲染成「外部缺口摘要」：
 
-* ``td_a12_unresolved_rows`` / ``td_a12_600691_can_buy``：TD-A-12 官方参考价
-  待补 9 行，以及 600691.SH 的 *ST 档待决状态；
+* ``td_a12_unresolved_rows``：TD-A-12 官方参考价待补 8 行
+  （600691.SH 2015-07-09 已于 2026-12-12 由交易所公告定案，移出该组）；
 * ``dividend_unconfirmed_coverage_codes``：TD-A-15 无分红台账
   ``unconfirmed_coverage`` 标的只数（按 ``ts_code`` 去重）。该计数**不按
   上市/退市状态过滤**，退市股只是当前残留子集，故键名不带「退市」；
@@ -55,10 +55,11 @@ def _as_date(value: Any) -> date | None:
             return None
     return None
 
-#: TD-A-12 的 9 行（除权日, 代码），与 docs/需外部输入待办_2026-12-06.md 一致
+#: TD-A-12 的 8 行（除权日, 代码），与 docs/需外部输入待办_2026-12-06.md 一致。
+#: 600691.SH 2015-07-09 已于 2026-12-12 由交易所公告定案（除权参考价 4.08，
+#: 见 src/data/limit_board.py::EX_RIGHTS_REFERENCE），不再计入本组。
 TD_A12_ROWS: tuple[tuple[date, str], ...] = (
     (date(2015, 6, 2), '002592.SZ'),
-    (date(2015, 7, 9), '600691.SH'),
     (date(2022, 7, 14), '603661.SH'),
     (date(2023, 5, 31), '002919.SZ'),
     (date(2023, 6, 7), '002908.SZ'),
@@ -67,8 +68,6 @@ TD_A12_ROWS: tuple[tuple[date, str], ...] = (
     (date(2026, 6, 9), '688368.SH'),
     (date(2026, 7, 1), '300873.SZ'),
 )
-#: TD-A-12 中另需裁决 *ST 档的行
-TD_A12_600691 = (date(2015, 7, 9), '600691.SH')
 #: 缺 ex_date 统计的起始报告期（与 TD-A-13 既有口径一致）
 DIVIDEND_MISSING_START = date(2010, 1, 4)
 #: TD-A-13 已核实为非事件的 progress 标记：无除权日需求，不计入缺口
@@ -109,8 +108,6 @@ _CAUSES: dict[str, str] = {
     'td_a12_unresolved_rows':
         '涨跌停表被重建/回填或行情更新；核对是否取得交易所参考价、'
         'can_buy 是否随之变化',
-    'td_a12_600691_can_buy':
-        '600691 的 *ST 档已裁决或该行被改写；核对 2015-07-09 档位权威依据',
     'dividend_unconfirmed_coverage_codes':
         '无分红台账复核或源端原始件回补；核对 unconfirmed_coverage 只数是否下降',
     'a11_factor_without_action_rows':
@@ -144,7 +141,6 @@ _CAUSES: dict[str, str] = {
 
 _COUNTER_LABELS: dict[str, str] = {
     'td_a12_unresolved_rows': '官方参考价待补（TD-A-12）',
-    'td_a12_600691_can_buy': '600691 *ST 档可买状态',
     'dividend_unconfirmed_coverage_codes': '无分红台账未确认覆盖只数（TD-A-15）',
     'a11_factor_without_action_rows': 'A11 登记表残留 pending 行（TD-A-14）',
     'a11_residual_codes': 'A11 登记表残留 pending 只数',
@@ -374,7 +370,6 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
     base = Path(root)
     counts: dict[str, Any] = {
         'td_a12_unresolved_rows': None,
-        'td_a12_600691_can_buy': None,
         'dividend_unconfirmed_coverage_codes': _unconfirmed_coverage_codes(base),
         'a11_live_unmatched_rows': a11_unmatched,
         'dividend_missing_ex_date_rows': None,
@@ -384,26 +379,13 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
     counts.update(_calendar_counts(base, asof))
     files = sorted(base.glob('meta/limit/daily/limit_daily_[0-9]*.parquet'))
     if files:
-        target_date, target_code = TD_A12_600691
-        frame = (
-            pl.scan_parquet([str(p) for p in files])
-            .select('trade_date', 'ts_code', 'limit_basis', 'can_buy')
-            .filter(
-                (pl.col('limit_basis') == 'g_share_unresolved')
-                | ((pl.col('ts_code') == target_code)
-                   & (pl.col('trade_date') == target_date)))
-            .collect()
-        )
         unresolved = set(
-            frame.filter(pl.col('limit_basis') == 'g_share_unresolved')
-            .select('trade_date', 'ts_code').iter_rows())
+            pl.scan_parquet([str(p) for p in files])
+            .select('trade_date', 'ts_code', 'limit_basis')
+            .filter(pl.col('limit_basis') == 'g_share_unresolved')
+            .select('trade_date', 'ts_code').collect().iter_rows())
         counts['td_a12_unresolved_rows'] = sum(
             1 for key in TD_A12_ROWS if key in unresolved)
-        target = frame.filter(
-            (pl.col('ts_code') == target_code)
-            & (pl.col('trade_date') == target_date))
-        counts['td_a12_600691_can_buy'] = (
-            bool(target['can_buy'][0]) if target.height else None)
 
     dividend_path = base / 'factors' / 'stock_dividend.parquet'
     if dividend_path.is_file():
@@ -423,11 +405,9 @@ def collect_pending_counts(root: Path | str, a11_unmatched: int | None,
 
 
 def _is_released(item: str, before: Any, after: Any) -> bool:
-    """计数归零或 600691 由可买变不可买，视为该标记被解除。"""
+    """计数归零视为该标记被解除。"""
     if before is None or after is None:
         return False
-    if item == 'td_a12_600691_can_buy':
-        return bool(before) and not bool(after)
     return int(after) == 0 and int(before) != 0
 
 
@@ -577,7 +557,6 @@ __all__ = [
     'RATIO_MISMATCH_KEYS',
     'RISE_ANOMALY_COUNTERS',
     'SHARE_PENDING_KEYS',
-    'TD_A12_600691',
     'TD_A12_ROWS',
     'collect_pending_counts',
     'detect_anomalies',

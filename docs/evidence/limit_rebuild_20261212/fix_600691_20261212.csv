@@ -1,0 +1,15 @@
+trade_date,ts_code,field,before,after
+2015-07-09,600691.SH,"","",""
+2015-07-09,600691.SH,prev_close,3.696969696969697,4.08
+2015-07-09,600691.SH,prev_close_source,quote,ex_rights_reference
+2015-07-09,600691.SH,limit_pct,"",0.05
+2015-07-09,600691.SH,limit_basis,g_share_unresolved,share_change_derived
+2015-07-09,600691.SH,limit_up_price,"",4.28
+2015-07-09,600691.SH,limit_down_price,"",3.88
+2015-07-09,600691.SH,touch_up,"",False
+2015-07-09,600691.SH,touch_down,"",True
+2015-07-09,600691.SH,close_at_up,"",False
+2015-07-09,600691.SH,close_at_down,"",False
+2015-07-09,600691.SH,one_word_up,"",False
+2015-07-09,600691.SH,one_word_down,"",False
+2015-07-09,600691.SH,can_sell,True,False

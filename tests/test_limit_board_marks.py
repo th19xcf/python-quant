@@ -367,6 +367,33 @@ def test_ex_rights_reference_accepts_factor_derived_ref_price():
     assert row['limit_down_price'] == pytest.approx(27.14)
 
 
+def test_share_change_derived_reference_fixes_600691_st_band():
+    """600691.SH 2015-07-09 定向转增：公告参考价 4.08，*ST 5% 带 [3.88, 4.28]。"""
+    row = _mark({'ts_code': '600691.SH', 'date': date(2015, 7, 9), 'era': 0,
+                 'board': '沪市主板', 'st_status': 'st', 'st_rank': 1,
+                 'pre_close': 3.69697, 'open': 3.88, 'high': 4.26,
+                 'low': 3.88, 'close': 4.09})
+    assert row['prev_close'] == pytest.approx(4.08)
+    assert row['prev_close_source'] == 'ex_rights_reference'
+    assert row['limit_basis'] == 'share_change_derived'
+    assert row['limit_pct'] == pytest.approx(0.05)
+    assert row['limit_up_price'] == pytest.approx(4.28)
+    assert row['limit_down_price'] == pytest.approx(3.88)
+    assert row['touch_down'] is True and row['touch_up'] is False
+    assert row['close_at_up'] is False and row['close_at_down'] is False
+    # 开盘 3.88 即跌停：按既有「开盘价触板」规则买方不受限、卖方不可成交
+    assert row['can_buy'] is True and row['can_sell'] is False
+
+
+def test_ex_rights_reference_raises_on_600691_prev_close_drift():
+    """600691 注册行的上游前收漂移（非 3.69697 / 4.88 / 4.08）时失败。"""
+    with pytest.raises(RuntimeError, match='均不符'):
+        _apply_marks(_frame({'ts_code': '600691.SH', 'date': date(2015, 7, 9),
+                             'era': 0, 'board': '沪市主板', 'st_status': 'st',
+                             'st_rank': 1, 'pre_close': 3.80, 'open': 3.88,
+                             'high': 4.26, 'low': 3.88, 'close': 4.09}), {})
+
+
 def test_ex_rights_reference_raises_when_raw_and_ref_both_mismatch():
     """原始前收与除权参考价都不符时仍失败。"""
     with pytest.raises(RuntimeError, match='均不符'):

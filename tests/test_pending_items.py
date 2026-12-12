@@ -39,11 +39,10 @@ _DIV_SCHEMA = {
 }
 
 
-def _limit_rows(basis: str = 'g_share_unresolved',
-                can_buy_600691: bool = True) -> list[dict]:
+def _limit_rows(basis: str = 'g_share_unresolved') -> list[dict]:
     return [
         {'trade_date': day, 'ts_code': code, 'limit_basis': basis,
-         'can_buy': (can_buy_600691 if code == '600691.SH' else True)}
+         'can_buy': True}
         for day, code in TD_A12_ROWS
     ]
 
@@ -165,8 +164,8 @@ def test_pending_state_quiet_when_unchanged(tmp_path: Path) -> None:
     assert second.status == 'pass'
     assert second.changes == []
     assert second.anomalies == []
-    assert second.counts['td_a12_unresolved_rows'] == 9
-    assert second.counts['td_a12_600691_can_buy'] is True
+    assert second.counts['td_a12_unresolved_rows'] == 8
+    assert 'td_a12_600691_can_buy' not in second.counts
     assert second.counts['dividend_missing_ex_date_rows'] == 2
 
 
@@ -176,7 +175,7 @@ def test_pending_state_reads_all_external_gap_counts(
     result = _run(root, tmp_path / 'state.json', a11=3)
     counts = result.counts
     assert counts['dividend_unconfirmed_coverage_codes'] == 3
-    assert counts['td_a12_unresolved_rows'] == 9
+    assert counts['td_a12_unresolved_rows'] == 8
     assert counts['a11_factor_without_action_rows'] == 2
     assert counts['a11_residual_codes'] == 2
     assert counts['a11_live_unmatched_rows'] == 3
@@ -231,8 +230,8 @@ def test_pending_state_alerts_on_count_change(tmp_path: Path) -> None:
     changed = _run(root, state, a11=2)
     assert changed.status == 'changed'
     by_item = {change.item: change for change in changed.changes}
-    assert by_item['td_a12_unresolved_rows'].before == 9
-    assert by_item['td_a12_unresolved_rows'].after == 8
+    assert by_item['td_a12_unresolved_rows'].before == 8
+    assert by_item['td_a12_unresolved_rows'].after == 7
     assert by_item['dividend_missing_ex_date_rows'].after == 1
     assert by_item['a11_live_unmatched_rows'].after == 2
 
@@ -246,15 +245,12 @@ def test_pending_state_alerts_when_marker_released(tmp_path: Path) -> None:
     state = tmp_path / 'state.json'
     _run(root, state)
 
-    _make_root(root, limit_rows=_limit_rows(basis='board',
-                                            can_buy_600691=False))
+    _make_root(root, limit_rows=_limit_rows(basis='board'))
     released = _run(root, state)
     assert released.status == 'changed'
     by_item = {change.item: change for change in released.changes}
     assert by_item['td_a12_unresolved_rows'].after == 0
     assert by_item['td_a12_unresolved_rows'].released is True
-    assert by_item['td_a12_600691_can_buy'].after is False
-    assert by_item['td_a12_600691_can_buy'].released is True
     assert '标记解除' in released.detail
 
 

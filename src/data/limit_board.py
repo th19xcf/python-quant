@@ -126,8 +126,9 @@ UNKNOWN_BOARD_LIMIT_PCT = ExecutionRules.ST_LIMIT_PCT
 #: 5 行「已登记除权、当日封涨停」的放行错误另见
 #: ``RELEASE_ERROR_LIMIT_UP_UNRESOLVED``，剩余保持原样。明细与依据见
 #: ``docs/evidence/limit_unresolved_buy_20261206/README.md``（TD-A-12）。
-#: 600691.SH（2015-07-09）单独保留：*ST 5% 档与当日 +10.63% 冲突，
-#: 须等交易所 *ST 档起始公告与官方参考价，本名单不收。
+#: 600691.SH（2015-07-09）原也在 TD-A-12 待证，2026-12-12 已由交易所公告
+#: 定案并移入 :data:`EX_RIGHTS_REFERENCE`（定向转增除权参考价 4.08），
+#: 当日收盘回到 5% 带内，本名单不收。
 SUSPECTED_LIMIT_UP_UNRESOLVED = frozenset({
     ('2015-06-02', '002592.SZ'),
     ('2022-07-14', '603661.SH'),
@@ -176,6 +177,26 @@ EX_RIGHTS_REFERENCE: dict[tuple[str, str], dict[str, Any]] = {
         'source': '巨潮 2010-04-28《广发证券关于原广发证券2007年、2008年利润分配'
                   '方案之剩余红利分派实施公告》，除息日 2010-05-07',
         'source_url': 'http://static.cninfo.com.cn/finalpage/2010-04-28/57883916.PDF',
+    },
+    # 600691.SH 2015-07-09：2014 年度资本公积「定向转增」——仅向除控股股东
+    # 阳煤集团外的其他股东每 10 股转增 3.2 股，总股本 1,467,856,020 →
+    # 1,756,786,906 股（实际增加 288,930,886 股 = 19.68%）。公告原文明确
+    # 「除权参考价格=前收盘价格/(1+19.68%)」：4.88/(1+19.68%)=4.0775→4.08；
+    # 当日 *ST阳化 为 5% 档，涨停 4.08×1.05=4.284→4.28、跌停 4.08×0.95=
+    # 3.876→3.88，与当日 open=low=3.88、high=4.26、close=4.09 吻合（收盘在
+    # 带内，非涨停/越界）。行情 pre_close=3.69697 是按复权因子 1/1.32（定向
+    # 转增对个人股东为 1.32 倍）重算的持有者口径，不是交易所除权参考价，
+    # 故以公告参考价为准；`prev_close_quote` 登记该上游值以便继续守卫输入漂移。
+    ('2015-07-09', '600691.SH'): {
+        'prev_close_raw': 4.88,
+        'prev_close_quote': 3.69697,
+        'ref_price': 4.08,
+        'basis': 'share_change_derived',
+        'formula': '除权参考价=4.88/(1+19.68%)=4.0775→4.08；*ST 5%：'
+                   '涨停=4.08×1.05=4.284→4.28，跌停=4.08×0.95=3.876→3.88',
+        'source': '上海证券报 2015-07-03《阳煤化工股份有限公司资本公积金转增股本'
+                  '实施公告》（临2015-052，证券简称 *ST阳化）',
+        'source_url': 'https://paper.cnstock.com/html/2015-07/03/content_549644.htm',
     },
     # 000972.SZ 2026-12-14：重整计划资本公积转增（每 10 股转增 10 股，共
     # 771,283,579 股），转增股票不向原股东分配，全部用于引入重整投资人
@@ -773,10 +794,12 @@ def _apply_ex_rights_reference(
     """把交易所公告确定的前收参考价写回 ``prev_close``，返回 (帧, basis 表达式)。
 
     只命中 :data:`EX_RIGHTS_REFERENCE` 里的 (交易日, 代码)；其余行不动。
-    命中行的 ``prev_close`` 允许两种合法形态：注册表登记的原始前收，或行情按
-    复权因子重算后的除权参考价（如 000536.SZ 2014-09-25 = 30.1648954）。
+    命中行的 ``prev_close`` 允许三种合法形态：注册表登记的原始前收、行情按
+    复权因子重算后的除权参考价（如 000536.SZ 2014-09-25 = 30.1648954），或
+    注册表显式登记的行情供给值 ``prev_close_quote``（如 600691.SH 2015-07-09
+    的 3.69697：定向转增的持有者复权口径 ≠ 交易所总股本参考价）。
     参考价在注册表里按交易所口径取到分，故该分支先归一到分再比，容差 1e-6；
-    两者都不符才失败，避免输入漂移后静默按旧参考价复算。
+    三者都不符才失败，避免输入漂移后静默按旧参考价复算。
     ``prev_close_source`` 改写为 ``ex_rights_reference``，原始前收与算式保留在
     注册表及取证文件中。
     """
@@ -786,11 +809,13 @@ def _apply_ex_rights_reference(
     rows = [{'date': date.fromisoformat(day), 'ts_code': code,
              '_ex_ref_price': spec['ref_price'],
              '_ex_ref_basis': spec['basis'],
-             '_ex_prev_raw': spec['prev_close_raw']}
+             '_ex_prev_raw': spec['prev_close_raw'],
+             '_ex_prev_quote': spec.get('prev_close_quote')}
             for (day, code), spec in EX_RIGHTS_REFERENCE.items()]
     patch = pl.DataFrame(rows, schema={
         'date': pl.Date, 'ts_code': pl.Utf8, '_ex_ref_price': pl.Float64,
-        '_ex_ref_basis': pl.Utf8, '_ex_prev_raw': pl.Float64})
+        '_ex_ref_basis': pl.Utf8, '_ex_prev_raw': pl.Float64,
+        '_ex_prev_quote': pl.Float64})
     frame = frame.join(patch, on=['date', 'ts_code'], how='left')
     hit = frame.filter(pl.col('_ex_ref_price').is_not_null()
                        & pl.col('prev_close').is_not_null())
@@ -800,11 +825,14 @@ def _apply_ex_rights_reference(
     ref_cents = (pl.col('_ex_ref_price') * 100).round(0)
     hit_raw = (pl.col('prev_close') - pl.col('_ex_prev_raw')).abs() <= 1e-6
     hit_ref = (prev_cents - ref_cents).abs() <= 1e-6
-    bad = hit.filter(~hit_raw & ~hit_ref)
+    hit_quote = (pl.col('_ex_prev_quote').is_not_null()
+                 & ((pl.col('prev_close') - pl.col('_ex_prev_quote')).abs() <= 1e-6))
+    bad = hit.filter(~hit_raw & ~hit_ref & ~hit_quote)
     if bad.height:
         raise RuntimeError(
-            '除权参考价注册行与行情前收不一致（原始前收与除权参考价均不符）：'
-            f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw", "_ex_ref_price"]).to_dicts()}')
+            '除权参考价注册行与行情前收不一致（原始前收、除权参考价与登记'
+            '行情值均不符）：'
+            f'{bad.select(["ts_code", "date", "prev_close", "_ex_prev_raw", "_ex_ref_price", "_ex_prev_quote"]).to_dicts()}')
     # 交易所已为当日公布除权参考价，说明当日按参考价设涨跌幅限制。若该日同时
     # 被复牌规则判为「不设涨跌幅」（如 000972 股权登记日停牌一天后复牌），
     # 以公告参考价为准恢复限制：只清掉复牌这一项，退市整理首日/股改/北交所
