@@ -908,6 +908,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         "DSR": ctx["dsr"],
         "p_empirical": ctx["p"],
         "drawdown": ctx.get("drawdown"),
+        "data_quality": ((ctx.get("exec") or {}).get("data_quality")),
         "stage": pipeline["stopped_at"] or last.get("stage"),
         "code": last.get("code", ""),
         "reason": "" if pipeline["exit_code"] == 0 else ctx["uncomputable"],

@@ -1,15 +1,42 @@
 {
   "cases": [
     {
-      "DSR": 0.2764384244734174,
+      "DSR": 0.8780459732154682,
       "code": "VERDICT_WRITTEN",
       "data_end": "2026-12-11",
+      "data_quality": {
+        "degraded": false,
+        "warnings": [
+          {
+            "error": "codes: 000024.SZ、000033.SZ、000418.SZ、000511.SZ、000522.SZ…",
+            "impact": "36 只标的分档滑点输入缺失，已降级到兜底档计费（个股 30bp/边、ETF 取 params.slippage），与分档滑点口径不一致",
+            "severity": "warning",
+            "stage": "cost_slippage_fallback"
+          }
+        ]
+      },
+      "drawdown": {
+        "T_total": 4114,
+        "annual_convention": "252/T_total，T_total=4114；累计=逐日复利净值末值-1，年化=(1+累计)^(252/T_total)-1",
+        "annual_return": 0.0346268142247641,
+        "calmar": 0.04491770403152469,
+        "cum_return": 0.7432121918419428,
+        "drawdown_days": 2772,
+        "drawdown_peak_date": "2015-06-17",
+        "drawdown_recovery_date": null,
+        "drawdown_trough_date": "2018-12-25",
+        "equity_curve": "E:\\code\\python\\quant\\docs\\evidence\\4eee68f6a610_2026-12-11\\equity_curve.csv",
+        "h": 21,
+        "max_drawdown": -0.7708945720035443,
+        "n_days": 4095,
+        "trading_days_per_year": 252
+      },
       "exit_code": 0,
-      "family_id": "l3-formal-cs-turnover20-v1",
-      "ledger_status": "settled",
-      "lineage_id": "495d58a5c8ab",
+      "family_id": "l3-formal-cs-ep-v1",
+      "ledger_status": "replay",
+      "lineage_id": "4eee68f6a610",
       "mode": "formal",
-      "p_empirical": 1.0,
+      "p_empirical": 0.0001999600079984003,
       "pipeline_version": "L3-PIPE-v1",
       "ran": [
         {
@@ -33,12 +60,17 @@
           "stage": "P3_statistics"
         },
         {
-          "code": "DIRECTION_FLIP",
-          "decision": "settle",
+          "code": "DIAGNOSTICS_PASS",
+          "decision": "continue",
           "stage": "P4_diagnostics"
         },
         {
-          "code": "STATE_SETTLED",
+          "code": "CORRELATION_CHECKED",
+          "decision": "continue",
+          "stage": "P5_correlation"
+        },
+        {
+          "code": "STATE_REPLAYED",
           "decision": "continue",
           "stage": "P6_state"
         },
@@ -49,20 +81,18 @@
         }
       ],
       "reason": "",
-      "replay": false,
-      "skipped": [
-        "P5_correlation"
-      ],
-      "spec_hash": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
-      "stage": "P4_diagnostics",
-      "state": "ELIMINATED",
+      "replay": true,
+      "skipped": [],
+      "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "stage": "P7_ledger",
+      "state": "STATISTICAL_PASS",
       "status": "ok",
-      "verdict": "eliminate",
-      "verdict_path": "E:\\code\\python\\quant\\docs\\evidence\\495d58a5c8ab_2026-12-11\\verdict.md"
+      "verdict": "pass",
+      "verdict_path": "E:\\code\\python\\quant\\docs\\evidence\\4eee68f6a610_2026-12-11\\verdict.md"
     }
   ],
   "completed": [
-    "l3-formal-cs-turnover20-v1"
+    "l3-formal-cs-ep-v1"
   ],
   "data_end": "2026-12-11",
   "exit_code": 0,

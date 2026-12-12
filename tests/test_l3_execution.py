@@ -327,3 +327,44 @@ def test_windows_from_s3_are_consumed():
     assert len(result['window_returns']) == built['K']
     assert [row['window_id'] for row in result['window_returns']] == [
         item['window_id'] for item in built['windows'] if not item['void']]
+
+
+def _run_stock(days, opens, closes, targets, *, total_mv=None):
+    """个股执行：可选注入 ``total_mv``（元）以验证分档滑点是否贯通。"""
+    frame = _frame(days, opens, closes)
+    if total_mv is not None:
+        frame = frame.with_columns(
+            pl.Series('total_mv', [float(value) for value in total_mv]))
+    payload = _manual_windows(days)
+    signal = _signal(payload, targets)
+    return execution.execute(
+        signal, payload, {STOCK: frame}, primary_symbol=STOCK,
+        limit_table=False)
+
+
+def test_stock_slippage_uses_total_mv_tier():
+    """市值列透传后个股滑点按分档计费，且不产生兜底档告警。"""
+    days = _weekdays(date(2024, 1, 2), 6)
+    result = _run_stock(
+        days, [10.0] * 6, [10.0] * 6, {1: 1.0, 2: 0.0},
+        total_mv=[800e8] * 6)
+    buy = next(t for t in result['trades'] if t['side'] == 'buy')
+    sell = next(t for t in result['trades'] if t['side'] == 'sell')
+    # 总市值 800 亿元 ≥ 500 亿档 → 15bp/边，而不是缺失时的 30bp
+    assert buy['slippage_rate'] == pytest.approx(0.0015)
+    assert sell['slippage_rate'] == pytest.approx(0.0015)
+    assert result['data_quality'] is None
+    assert result['cost_inputs']['tiered_symbols'] == [STOCK]
+
+
+def test_missing_total_mv_warns_fallback_not_silent():
+    """市值整段缺失时必须显式报「降级到兜底档」并留痕 data_quality.warnings。"""
+    days = _weekdays(date(2024, 1, 2), 6)
+    result = _run_stock(days, [10.0] * 6, [10.0] * 6, {1: 1.0, 2: 0.0})
+    buy = next(t for t in result['trades'] if t['side'] == 'buy')
+    assert buy['slippage_rate'] == pytest.approx(0.003)
+    warnings = result['data_quality']['warnings']
+    assert warnings[0]['stage'] == 'cost_slippage_fallback'
+    assert '降级到兜底档' in warnings[0]['impact']
+    assert STOCK in warnings[0]['error']
+    assert result['cost_inputs']['fallback_symbols'] == [STOCK]

@@ -1,106 +1,161 @@
 {
-  "DSR": 0.8748028966284471,
+  "DSR": 0.8780459732154682,
   "code": "VERDICT_WRITTEN",
-  "cost_breakdown": {
-    "annual_turnover": 1.8484,
-    "basis": "成交额加权；bp=1e-4；往返以两侧成交额均值 30176535.42 元为分母；买 30392507.46、卖 29960563.38",
-    "buy": {
-      "bps": 33.5377,
-      "commission_bps": 2.5,
-      "cost": 101929.44,
-      "impact_bps": 0.0,
-      "notional": 30392507.46,
-      "slippage_bps": 30.0,
-      "stamp_bps": 0.0,
-      "transfer_bps": 1.0377
+  "cost_fix_comparison": {
+    "after": {
+      "B": 5000,
+      "annual": 0.0346268142247641,
+      "commission_bps_two_way": 5.0,
+      "cost_bps_two_way": 64.8769931032449,
+      "cum": 0.7432121918419428,
+      "cum_excess_ratio": -0.3055963212601156,
+      "data_quality": {
+        "degraded": false,
+        "warnings": [
+          {
+            "error": "codes: 000024.SZ、000033.SZ、000418.SZ、000511.SZ、000522.SZ…",
+            "impact": "36 只标的分档滑点输入缺失，已降级到兜底档计费（个股 30bp/边、ETF 取 params.slippage），与分档滑点口径不一致",
+            "severity": "warning",
+            "stage": "cost_slippage_fallback"
+          }
+        ]
+      },
+      "dsr": 0.8780459732154682,
+      "excess_annual_pp": -2.33731857752359,
+      "mdd": -0.7708945720035443,
+      "p": 0.0001999600079984003,
+      "sharpe": 0.08567679430274368,
+      "sharpe_annualized": 0.29679312152395954,
+      "slippage_bps_two_way": 49.215575,
+      "slippage_tiering": {
+        "fallback_symbols": 36,
+        "input_columns": [
+          "total_mv (元, shift 1)",
+          "total_mv_yi (亿元, shift 1)",
+          "amount (元, shift 1)",
+          "category"
+        ],
+        "lag_bars": 1,
+        "note": "分档输入随行情透传到撮合内核；整段缺失的标的落兜底档，并在 data_quality.warnings 显式留痕",
+        "tiered_symbols": 5458
+      },
+      "state": "STATISTICAL_PASS",
+      "tax_fee_bps_two_way": 10.661418103244898,
+      "turnover_annual": 1.8713849272714547,
+      "verdict": "pass"
     },
-    "contract_round_trip_bps": 16.5,
-    "gap_bps": 59.1837,
-    "gap_by_item_bps": {
-      "commission": 0.0,
-      "impact": 0.0,
-      "slippage": 48.5,
-      "stamp": 8.6084,
-      "transfer": 2.0754
+    "before": {
+      "B": 5000,
+      "annual": 0.033414295924105275,
+      "commission_bps_two_way": 5.0,
+      "cost_bps_two_way": 75.6837,
+      "cum": 0.7101582819139642,
+      "cum_excess_ratio": -0.3187632534087901,
+      "dsr": 0.8748028966284471,
+      "excess_annual_pp": -2.4585704075894728,
+      "mdd": -0.7695721624573628,
+      "p": 0.0001999600079984003,
+      "sharpe": 0.0845336987552583,
+      "sharpe_annualized": 0.29283332239165866,
+      "slippage_bps_two_way": 60.0,
+      "state": "STATISTICAL_PASS",
+      "tax_fee_bps_two_way": 10.6838,
+      "turnover_annual": 1.8484,
+      "verdict": "pass"
     },
-    "realized_cost_annual": 0.01399,
-    "realized_round_trip_bps": 75.6837,
-    "rerun": false,
-    "rerun_note": "不改实现、不重算：契约第九节禁止中途改成本口径；实际成本高于名义 16.5bp，判决更保守，DSR/state/verdict 不变（若按 16.5bp 计年化约 +1.09pp，仍为负超额）",
-    "sell": {
-      "bps": 42.2081,
-      "commission_bps": 2.5,
-      "cost": 126457.88,
-      "impact_bps": 0.0,
-      "notional": 29960563.38,
-      "slippage_bps": 30.0,
-      "stamp_bps": 8.6704,
-      "transfer_bps": 1.0377
+    "cost_breakdown": {
+      "after": {
+        "bps": 64.8769931032449,
+        "commission_bps": 5.0,
+        "slippage_bps": 49.215575,
+        "tax_fee_bps": 10.661418103244898
+      },
+      "before": {
+        "bps": 75.6837,
+        "commission_bps": 5.0,
+        "slippage_bps": 60.0,
+        "tax_fee_bps": 10.6838
+      }
     },
-    "source": "docs/evidence/4eee68f6a610_2026-12-11/成本口径核查_2026-12-12.md",
-    "two_way": {
-      "bps": 75.6837,
-      "commission_bps": 5.0,
-      "cost": 228387.32,
-      "impact_bps": 0.0,
-      "slippage_bps": 60.0,
-      "stamp_bps": 8.6084,
-      "transfer_bps": 2.0754
+    "data_quality": {
+      "degraded": false,
+      "warnings": [
+        {
+          "error": "codes: 000024.SZ、000033.SZ、000418.SZ、000511.SZ、000522.SZ…",
+          "impact": "36 只标的分档滑点输入缺失，已降级到兜底档计费（个股 30bp/边、ETF 取 params.slippage），与分档滑点口径不一致",
+          "severity": "warning",
+          "stage": "cost_slippage_fallback"
+        }
+      ]
     },
-    "verdict_unchanged": true
+    "delta": {
+      "annual_pp": 0.1212518300658827,
+      "cost_bps_two_way": -10.806706896755102,
+      "cum_pp": 3.305390992797852,
+      "dsr": 0.0032430765870210543,
+      "excess_annual_pp": 0.1212518300658827,
+      "mdd_pp": -0.13224095461814578,
+      "p": 0.0,
+      "sharpe": 0.0011430955474853732,
+      "sharpe_annualized": 0.0039597991323008785,
+      "slippage_bps_two_way": -10.784424999999999
+    },
+    "fix": "L3 执行层 _normalize_frame 透传 total_mv（元）/amount/category 至撮合内核，个股滑点按市值分档；冲击成本 impact_coef=0 不变",
+    "judge_seq": 1,
+    "report": "docs/evidence/4eee68f6a610_2026-12-11/成本链修复与ep重算对照_2026-12-12.md",
+    "slippage_tiering": {
+      "fallback_symbols": 36,
+      "input_columns": [
+        "total_mv (元, shift 1)",
+        "total_mv_yi (亿元, shift 1)",
+        "amount (元, shift 1)",
+        "category"
+      ],
+      "lag_bars": 1,
+      "note": "分档输入随行情透传到撮合内核；整段缺失的标的落兜底档，并在 data_quality.warnings 显式留痕",
+      "tiered_symbols": 5458
+    },
+    "source_after": "docs/evidence/4eee68f6a610_2026-12-11/",
+    "source_before": "work/l3_ep_cost_fix_2026-12-12/old/",
+    "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+    "spec_hash_unchanged": true,
+    "threshold_crossed": false,
+    "thresholds": {
+      "dsr_pass": 0.85,
+      "p_max": 0.05
+    }
   },
   "data_end": "2026-12-11",
+  "data_quality": {
+    "degraded": false,
+    "warnings": [
+      {
+        "error": "codes: 000024.SZ、000033.SZ、000418.SZ、000511.SZ、000522.SZ…",
+        "impact": "36 只标的分档滑点输入缺失，已降级到兜底档计费（个股 30bp/边、ETF 取 params.slippage），与分档滑点口径不一致",
+        "severity": "warning",
+        "stage": "cost_slippage_fallback"
+      }
+    ]
+  },
   "drawdown": {
     "T_total": 4114,
     "annual_convention": "252/T_total，T_total=4114；累计=逐日复利净值末值-1，年化=(1+累计)^(252/T_total)-1",
-    "annual_return": 0.033414295924105275,
-    "calmar": 0.043419314723401985,
-    "cum_return": 0.7101582819139642,
+    "annual_return": 0.0346268142247641,
+    "calmar": 0.04491770403152469,
+    "cum_return": 0.7432121918419428,
     "drawdown_days": 2772,
     "drawdown_peak_date": "2015-06-17",
     "drawdown_recovery_date": null,
     "drawdown_trough_date": "2018-12-25",
     "equity_curve": "E:\\code\\python\\quant\\docs\\evidence\\4eee68f6a610_2026-12-11\\equity_curve.csv",
     "h": 21,
-    "max_drawdown": -0.7695721624573628,
+    "max_drawdown": -0.7708945720035443,
     "n_days": 4095,
     "trading_days_per_year": 252
   },
-  "economics_evidence": {
-    "annual_excess_pp": -2.4586,
-    "annual_turnover": 1.8484,
-    "attribution_pp": {
-      "execution_cost": -0.36,
-      "pool_beta": -0.5,
-      "top_decile_selection": -2.86
-    },
-    "benchmark_annual": 0.058,
-    "cost_sensitivity": {
-      "25bp": 0.03184,
-      "35bp": 0.02999
-    },
-    "cum_excess_ratio": -0.3188,
-    "decile_spearman": 0.2242,
-    "generated_at": "2026-12-12",
-    "random_459_subset_percentile": 0.033,
-    "realized_cost_annual": 0.01399,
-    "report": "docs/evidence/4eee68f6a610_2026-12-11/经济性与稳健性证据_2026-12-12.md",
-    "segment_annual": [
-      0.0701,
-      -0.0482,
-      0.0747
-    ],
-    "shadow_vs_full_gap_pp": -3.72,
-    "top_decile_excess_annual": -0.0114,
-    "verdict_unchanged": true,
-    "worst_year": {
-      "return": -0.4579,
-      "year": 2018
-    }
-  },
   "exit_code": 0,
   "family_id": "l3-formal-cs-ep-v1",
-  "ledger_status": "settled",
+  "ledger_status": "replay",
   "lineage_id": "4eee68f6a610",
   "mode": "formal",
   "p_empirical": 0.0001999600079984003,
@@ -137,7 +192,7 @@
       "stage": "P5_correlation"
     },
     {
-      "code": "STATE_SETTLED",
+      "code": "STATE_REPLAYED",
       "decision": "continue",
       "stage": "P6_state"
     },
@@ -148,7 +203,7 @@
     }
   ],
   "reason": "",
-  "replay": false,
+  "replay": true,
   "skipped": [],
   "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
   "stage": "P7_ledger",

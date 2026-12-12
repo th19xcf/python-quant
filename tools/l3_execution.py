@@ -52,9 +52,12 @@ from src.backtest.strategies.base_strategy import BaseStrategy
 from src.core.market_rules import ExecutionRules
 from tools.l3_contract import EVIDENCE_FIELDS
 
-EXECUTION_VERSION = 'L3-EXEC-v1'
-COST_VERSION = 'L3-COST-v1'
+EXECUTION_VERSION = 'L3-EXEC-v2'
+COST_VERSION = 'L3-COST-v2'
 REQUIRED_BAR_FIELDS = ('open', 'high', 'low', 'close', 'volume')
+#: 分档滑点/冲击成本的输入列：行情里存在就必须原样透传给撮合内核，
+#: 否则 ``universe_preprocessor`` 取不到列，个股滑点会静默退化为 30bp 兜底档。
+OPTIONAL_COST_FIELDS = ('total_mv', 'total_mv_yi', 'amount', 'category')
 DEFAULT_INITIAL_CAPITAL = 1_000_000.0
 DEFAULT_LOT_SIZE = 100
 #: 无操作类订单：目标仓位已满足或本来无仓可卖，不是被市场约束拦住。
@@ -136,6 +139,12 @@ def _normalize_frame(code: str, frame: Any) -> pl.DataFrame:
     if len(set(dates)) != len(dates):
         raise L3ExecutionError(f'{code}: 行情日期重复')
     columns = {name: frame[name].to_list() for name in REQUIRED_BAR_FIELDS}
+    # 分档成本输入（总市值/成交额/品种标签）必须随行情进入撮合内核：
+    # 撮合在 t 日开盘成交，内核按 t-1 的可得分档信息定价，这里只透传不滞后。
+    columns.update({
+        name: frame[name].to_list()
+        for name in OPTIONAL_COST_FIELDS if name in frame.columns
+    })
     return pl.DataFrame({'date': dates, **columns}).sort('date')
 
 
@@ -286,6 +295,7 @@ def _normalized_trades(result: Mapping[str, Any]) -> list[dict[str, Any]]:
             'price': float(raw['price']),
             'shares': int(raw['shares']),
             'cost': float(raw.get('cost') or 0.0),
+            'slippage_rate': float(raw.get('slippage_rate') or 0.0),
             '_seq': seq,
         })
     trades.sort(key=lambda row: (row['date'], row['ts_code'], row['_seq']))
@@ -614,6 +624,30 @@ def _cash_reconciliation(
     }
 
 
+def _cost_input_quality(cost_inputs: Mapping[str, Any]) -> dict[str, Any] | None:
+    """把分档滑点输入缺失转成 ``data_quality.warnings`` 条目，禁止静默兜底。
+
+    撮合内核在标的整段缺 ``total_mv``（个股）或 ``amount``（ETF）时会把滑点
+    落到兜底档（个股 30bp/边、ETF 取 ``params.slippage``）；二者口径不同，
+    必须在结果里显式标记，不能只在进程日志里出现。
+    """
+    fallback = [str(code) for code in (cost_inputs.get('fallback_symbols') or [])]
+    if not fallback:
+        return None
+    shown = '、'.join(fallback[:5]) + ('…' if len(fallback) > 5 else '')
+    return {
+        'degraded': False,
+        'warnings': [{
+            'stage': 'cost_slippage_fallback',
+            'severity': 'warning',
+            'impact': (
+                f'{len(fallback)} 只标的分档滑点输入缺失，已降级到兜底档计费'
+                '（个股 30bp/边、ETF 取 params.slippage），与分档滑点口径不一致'),
+            'error': f'codes: {shown}',
+        }],
+    }
+
+
 def execute(  # noqa: C901
     signal: Mapping[str, Any],
     windows: Mapping[str, Any],
@@ -694,6 +728,8 @@ def execute(  # noqa: C901
     if not result:
         raise L3ExecutionError('回测引擎未返回结果（信号表为空或全部无效）')
 
+    cost_inputs = dict(result.get('cost_inputs') or {})
+    data_quality = _cost_input_quality(cost_inputs)
     trades = _normalized_trades(result)
     curve = _position_curve(trades, calendar, codes)
     window_returns = _window_returns(
@@ -720,6 +756,22 @@ def execute(  # noqa: C901
         and curve.get((code, _as_date(frame['date'].to_list()[-1])), 0) != 0)
 
     round_trip_bps = (params['commission_rate'] + params['slippage']) * 2 * 1e4
+    # 实测滑点：按每笔 ``slippage_rate × 成交额`` 汇总，用于核对分档是否真的生效。
+    slippage_amount = {
+        side: math.fsum(
+            t['price'] * t['shares'] * t['slippage_rate']
+            for t in trades if t['side'] == side)
+        for side in ('buy', 'sell')
+    }
+    slippage_bps = {
+        side: (slippage_amount[side] / cash[f'{side}_notional'] * 1e4
+               if cash[f'{side}_notional'] else 0.0)
+        for side in ('buy', 'sell')
+    }
+    two_way_denominator = (cash['buy_notional'] + cash['sell_notional']) / 2.0
+    slippage_bps['two_way'] = (
+        math.fsum(slippage_amount.values()) / two_way_denominator * 1e4
+        if two_way_denominator else 0.0)
     cost_record = {
         'version': COST_VERSION,
         'round_trip_bps': round(round_trip_bps, 6),
@@ -731,6 +783,19 @@ def execute(  # noqa: C901
         'impact_coef': params['impact_coef'],
         'source': 'src/backtest/costs/cost_model.py::RESEARCH_ROUND_TRIP_BPS',
         'fill_price_adjustment': 'none（滑点计入成本，不改成交价）',
+        'realized_slippage_bps': {
+            key: round(float(value), 6) for key, value in slippage_bps.items()
+        },
+        'slippage_tiering': {
+            'tiered_symbols': int(cost_inputs.get('tiered_count') or 0),
+            'fallback_symbols': int(cost_inputs.get('fallback_count') or 0),
+            'input_columns': ['total_mv (元, shift 1)',
+                              'total_mv_yi (亿元, shift 1)',
+                              'amount (元, shift 1)', 'category'],
+            'lag_bars': 1,
+            'note': ('分档输入随行情透传到撮合内核；整段缺失的标的落兜底档，'
+                     '并在 data_quality.warnings 显式留痕'),
+        },
     }
     actual_turnover = (
         (cash['buy_notional'] + cash['sell_notional'])
@@ -792,6 +857,8 @@ def execute(  # noqa: C901
         'evidence': evidence,
         'window_returns': window_returns,
         'trades': trades,
+        'cost_inputs': cost_inputs,
+        'data_quality': data_quality,
         'targets': targets_by_window,
         'delisting_codes': delisting_codes,
         'limit_table_stats': dict(result.get('limit_table_stats') or {}),
