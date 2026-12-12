@@ -4,6 +4,7 @@ import pytest
 
 from src.utils.code_converter import (
     infer_market,
+    is_b_share_code,
     is_fund_code,
     parse_code,
     to_baostock_code,
@@ -13,6 +14,23 @@ from src.utils.code_converter import (
     to_tdx_market,
     to_ts_code,
 )
+
+
+class TestBShareCode:
+    """B 股口径排除（用户 2026-12-12 决定：900/200 号段不采集、不分析）。"""
+
+    @pytest.mark.parametrize('code', [
+        '900901', '900901.SH', '900939.SH', '200011', '200011.SZ',
+    ])
+    def test_b_share(self, code: str) -> None:
+        assert is_b_share_code(code) is True
+
+    @pytest.mark.parametrize('code', [
+        '600000.SH', '000001.SZ', '300001.SZ', '920001.BJ', '',
+        None,
+    ])
+    def test_not_b_share(self, code: str | None) -> None:
+        assert is_b_share_code(code) is False
 
 
 class TestParseCode:

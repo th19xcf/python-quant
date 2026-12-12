@@ -16,6 +16,7 @@ from src.data.sources.base import DataSourceBase
 from src.data.tdx_day_parser import parse_day_file as parse_tdx_day_file
 from src.data.tdx_day_parser import read_recent_records
 from src.utils.code_converter import (
+    is_b_share_code,
     is_fund_code,
     is_index_code,
     parse_code,
@@ -59,8 +60,9 @@ def _is_valid_tdx_stock_code(code, market: str | None = None) -> bool:
         return False
     if not code.isdigit():
         return False
-    # 忽略 B 股：900 开头（沪市 B 股）、200 开头（深市 B 股）
-    if code.startswith('900') or code.startswith('200'):
+    # 口径排除（非遗漏）：B 股不采集、不做分析（沪市 900xxx / 深市 200xxx），
+    # 依据用户 2026-12-12 决定，见 docs/数据缺口登记.md「缺口分类口径」。
+    if is_b_share_code(code):
         return False
     # 沪市指数：000001-000999
     if code.startswith('000'):

@@ -182,6 +182,8 @@ class UniverseFilterConfig:
     min_amount: float = 1.0e7
     min_price: float = 1.5
     # --- 板块 ---
+    #: B 股（900xxx.SH / 200xxx.SZ）不采集、不分析，属口径排除而非遗漏：
+    #: 用户 2026-12-12 决定，见 docs/数据缺口登记.md「缺口分类口径」。
     exclude_b_share: bool = True
     #: 具名口径：selection=选股/交易（排除 status='D'）；backtest=回测（纳入退市股，
     #: 仅按 delist_date ≤ as_of 截断）。退市类规则只由它决定，不再靠布尔默认值。

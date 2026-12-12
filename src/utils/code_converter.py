@@ -29,6 +29,18 @@ MARKET_BJ = 'BJ'
 _VALID_MARKETS = (MARKET_SH, MARKET_SZ, MARKET_BJ)
 _TDX_PREFIXES = ('sh', 'sz', 'bj')
 
+#: B 股号段：沪市 900xxx、深市 200xxx。用户 2026-12-12 决定「所有 B 股
+#: 不采集、不做分析」，属口径排除而非数据缺口；采集白名单与选池均按此排除。
+B_SHARE_PREFIXES = ('900', '200')
+
+
+def is_b_share_code(code: str | None) -> bool:
+    """判断是否 B 股号段（沪市 900xxx / 深市 200xxx）。"""
+    if not code:
+        return False
+    symbol = str(code).strip().upper().split('.')[0]
+    return symbol.startswith(B_SHARE_PREFIXES)
+
 
 def infer_market(symbol: str) -> str:
     """
