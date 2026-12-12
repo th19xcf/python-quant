@@ -1,0 +1,97 @@
+{
+  "archived_from": "data/local_store/meta/dividend_status/probe_evidence_stock_delisted_2026-12-12.json",
+  "scope": "退市股多源全历史分红核查补证（600083.SH，2026-12-12）",
+  "rule_version": "delisted-2src-wide-v1",
+  "note": "600083.SH 原合格源仅新浪 1 个（同花顺含 3 条退市后占位行）；本次补巨潮公告原始件与东财 F10 两个独立源，按 delisted-2src-wide-v1 复核。全部字段来自 2026-12-12 实际请求与 PDF 原文抽取，未取到的字段一律不填。",
+  "codes": [
+    {
+      "ts_code": "600083.SH",
+      "name": "*ST博信",
+      "em_seq": [
+        "empty",
+        "empty"
+      ],
+      "cninfo_seq": [
+        "empty",
+        "empty"
+      ],
+      "rows_em": 0,
+      "rows_cninfo": 0,
+      "verdict": "stable_empty",
+      "error": "",
+      "probed_at": "2026-12-12T10:10:23",
+      "source": "akshare:stock_history_dividend_detail(新浪) + cninfo:hisAnnouncement/query(巨潮资讯网公告检索+原始件PDF) + em:PC_HSF10/BonusFinancing/PageAjax(东财F10)",
+      "no_dividend_sources": [
+        {
+          "source": "akshare:stock_history_dividend_detail(新浪)",
+          "rows": 20,
+          "cash_div_max": 0,
+          "share_div_max": 0,
+          "period_first": "2005-03-26",
+          "period_last": "2024-04-30",
+          "last_date": "2024-04-30",
+          "post_delist_rows": 0,
+          "note": "2026-12-11 已探明，20 个报告期全「不分配」；本次复核沿用"
+        },
+        {
+          "source": "cninfo:hisAnnouncement/query(巨潮资讯网公告检索+原始件PDF)",
+          "rows": 21,
+          "rows_definition": "年报类公告 15 条（2017–2023 年报全文/摘要，含 2019-08-10 的 2018 年年度报告补充公告）+ 利润分配类公告 6 条（2019–2023 年度各 1 条「拟不进行利润分配」+ 2017 年度独立董事意见 1 条）",
+          "annual_report_count": 15,
+          "profit_distribution_announcement_count": 6,
+          "equity_distribution_keyword_hits": 0,
+          "cash_div_max": 0,
+          "share_div_max": 0,
+          "period_first": "2018-04-25",
+          "period_last": "2024-04-30",
+          "last_date": "2024-04-30",
+          "post_delist_rows": 0,
+          "query": {
+            "endpoint": "http://www.cninfo.com.cn/new/hisAnnouncement/query",
+            "stock": "600083,gssh0600083",
+            "seDate": "2018-01-01~2025-03-05",
+            "totalAnnouncementDeclared": 997,
+            "fetched": 990,
+            "totalpages": 33,
+            "page_size": 30,
+            "fulltext_search": {
+              "权益分派": 0,
+              "利润分配": 9
+            }
+          },
+          "evidence_documents": [
+            {
+              "title": "博信股份关于2023年度拟不进行利润分配的公告",
+              "date": "2024-04-30",
+              "url": "http://static.cninfo.com.cn/finalpage/2024-04-30/1219926357.PDF",
+              "quote": "公司2023年度拟不进行利润分配，不以资本公积转增股本。"
+            },
+            {
+              "title": "博信股份2023年年度报告全文",
+              "date": "2024-04-30",
+              "url": "http://static.cninfo.com.cn/finalpage/2024-04-30/1219926358.PDF",
+              "quote": "根据《公司章程》有关规定，公司2023年度利润分配预案为：不进行利润分配，不以资本公积转增股本。"
+            }
+          ],
+          "note": "全库全文检索「权益分派」0 条；「利润分配」9 条均为「拟不进行利润分配」或历史独立董事意见，无任何权益分派实施公告；2018-01-01~2025-03-05 公告 990 条无除权除息类公告，末条 2024-04-30 早于摘牌日 2025-03-05"
+        },
+        {
+          "source": "em:PC_HSF10/BonusFinancing/PageAjax(东财F10)",
+          "rows": 10,
+          "rows_definition": "fhyx 分红送转 10 期（2020-04-28~2024-08-31）；lnfhrz 历年分红 6 年（2019–2024）TOTAL_DIVIDEND 均为 0",
+          "cash_div_max": 0,
+          "share_div_max": 0,
+          "period_first": "2020-04-28",
+          "period_last": "2024-08-31",
+          "last_date": "2024-08-31",
+          "post_delist_rows": 0,
+          "query": {
+            "endpoint": "https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/PageAjax?code=SH600083"
+          },
+          "note": "10 期 IMPL_PLAN_PROFILE 均为「不分配不转增」，EX_DIVIDEND_DATE 全为 null；此前 RPT_SHAREBONUS_DET 端点返回空属选错端点"
+        }
+      ],
+      "evidence_date": "2026-12-12"
+    }
+  ]
+}
