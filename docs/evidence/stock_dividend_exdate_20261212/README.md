@@ -70,3 +70,46 @@
 .venv\Scripts\python.exe work\dividend_exdate_20261212\fetch_exdate.py        # 重新取证（各源 1 次/码）
 .venv\Scripts\python.exe work\dividend_exdate_20261212\finalize_conclusion.py  # 出结论 CSV + 缺口计数
 ```
+
+## 六、③ 类「方案未实施」6 行置终态与下游重建（2026-12-12）
+
+按 DG-35 一次性处理余 6 行：`progress` 写 `未实施（终态）`（与 2026-12-07 已定案 5 行同口径）、
+`source` 追加凭据 `no_impl_announcement_no_ex_gap@2026-12-12`；**不删行、不改比例/日期/除权日等历史值**。
+
+| ts_code | 名称 | 报告期 | 计划公告日 | 每股派现 | 行情窗口 bar | qfq 最大跳变 | `pre_close` 相对上日收盘偏离 | 判定依据 |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| 000048.SZ | 京基智农 | 2015-12-31 | 2016-04-26 | 0.1066 | 313 | 1.000000 | 0 | 三源无实施公告 + 窗口内无除权跳空 |
+| 002859.SZ | 洁美科技 | 2015-12-31 | 2017-03-13 | 0.30 | 67 | 1.000000 | 0 | 计划公告日早于上市日（2017-04-07），上市前无除权可能 |
+| 002908.SZ | 德生科技 | 2015-12-31 | 2017-09-25 | 0.16 | 0 | — | — | 行情首根 2017-10-20 晚于事件窗口，上市前无除权可能 |
+| 920405.BJ | 海希通讯 | 2015-12-31 | 2016-04-01 | 0.25 | 0 | — | — | 行情首根 2021-11-05 晚于事件窗口 |
+| 920932.BJ | 科达自控 | 2014-12-31 | 2015-04-20 | 0.08 | 0 | — | — | 行情首根 2021-11-15 晚于事件窗口 |
+| 920981.BJ | 晶赛科技 | 2018-06-30 | 2018-08-24 | 2.60 | 0 | — | — | 行情首根 2021-11-15 晚于事件窗口（2018 年报 10 派 8 元已于 2019-06-28 实施，非本行） |
+
+三源字段（巨潮 `p_sysapi1139` / 东财 F10 `SHAREBONUS_DET` / 新浪）逐只取值见
+`方案未实施6行终态_2026-12-12.csv` 的 `cninfo_*` / `em_ex_date` / `sina_ex_date` 列，
+原始三源核对见 `docs/evidence/stock_dividend_preannounce_20261212/preannounce_8_verify_2026-12-12.csv`。
+
+**变更与下游（DG-35 一次走完）**
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| `stock_dividend` 行数 | 60,608 | 60,608（不变，仅 6 行 `progress`/`source` 变） |
+| `stock_dividend` sha256 | `fe970354b1212d76`（前 16 位） | `02c4f47fa6e7db29` |
+| 未改动行 | — | 逐列 `equals` 通过，历史值 0 改动 |
+| `stock_adj_factor` 6 只重建 | 15,803 行 | 15,803 行，逐行 Δ=0；整表 sha `0d23376c98df0e09` 未变 |
+| 行情内嵌因子副本 | — | 重写 0 只 / 0 行（已一致 6 只） |
+| `factors/manifest.json` | — | 两表 rows/bytes/sha256 与磁盘实测一致；`meta.json` `dividend_rows` 60602→60608 |
+| `dividend_missing_ex_date_rows` | 140 | 134 |
+
+因子 Δ=0 的原因：终态标注只改 `progress`/`source`，不引入或撤销任何除权事件，
+故 6 只因子按原分红事件重算后逐行不变（本轮重建用于证伪漂移，不是修数）。
+
+**复跑**
+
+```powershell
+.venv\Scripts\python.exe work\dividend_exdate_20261212\mark_terminal.py `
+    --allow-standalone --standalone-reason "TD-A-13 6行方案未实施置终态 DG-35"
+.venv\Scripts\python.exe work\dividend_exdate_20261212\terminal_evidence.py
+```
+
+改前快照：`data/local_store/_backup/snapshots/stock_dividend_tda13_terminal_2026-12-12/`。

@@ -258,3 +258,8 @@ _external_inputs/
 /docs/evidence/factor_constant_20261202/*.csv
 /docs/evidence/summary/summary.json
 /docs/evidence/volume_unit_repair_20261112/rows.csv
+
+# L3 流程运行产物不入库（R19 第二节「不收：运行产物」）：tools/l3_pipeline.py 每次运行按
+# data_end 日期写出 docs/evidence/l3_pipeline_summary_<日期>.json，属运行产物、非可复现证据，
+# 一律忽略（口径见 .trae/rules/docs-content.md 第二节）；证据目录只收 README 与判定 CSV
+/docs/evidence/l3_pipeline_summary_*.json
