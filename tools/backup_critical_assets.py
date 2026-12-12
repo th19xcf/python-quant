@@ -48,8 +48,8 @@ DEFAULT_DEST = PROJECT_ROOT / 'backups' / 'critical_assets'
 #: 权威快照丢失后只能靠 _backup/ 里的零散时间戳副本救回。这里把全部
 #: 「代码无法重建 / 重建代价高」的资产显式列全。
 #: 刻意排除：factors/_bench_last.parquet（基准临时产物）、
-#: meta/financials/batch_*.parquet（采集中间分片，可由 collect_financials 重建）、
-#: quotes/**（可由通达信 .day 重建，体积过大）。
+#: meta/financials/batch_*.parquet（采集中间分片，可由 collect_financials 重建）。
+#: 2026-12-12 起收录 quotes/limit/trading_calendar（见 L2 备份审计结论）。
 CRITICAL_FILES: tuple[str, ...] = (
     # 权威因子与事件快照（读侧 overlay 的唯一依据）
     'data/local_store/factors/stock_adj_factor.parquet',
@@ -113,6 +113,18 @@ CRITICAL_FILES: tuple[str, ...] = (
     # 第二份留存由 G:\git\python-quant 镜像承担。
     'research/events/data/announcements_raw.parquet',
     'research/events/data/yjyg_raw.parquet',
+    # 2026-12-12 L2 备份审计补齐：全市场复权因子面板、分红历史备份与
+    # factors 侧车 manifest。factor_panel 由多表合成，重建需完整行情与财务输入。
+    'data/local_store/factors/factor_panel.parquet',
+    'data/local_store/factors/factor_panel.manifest.json',
+    'data/local_store/factors/manifest.json',
+    'data/local_store/factors/factors/manifest.json',
+    'data/local_store/factors/stock_dividend_backup_20261130.parquet',
+    'data/local_store/factors/_backup/stock_dividend_20261211_pre_TD-B-23.parquet',
+    # 财务最终表侧车：公告日映射与 2018 前估值补丁（非采集分片，不可由 batch 重建）
+    'data/local_store/meta/financials/ann_date_map.parquet',
+    'data/local_store/meta/financials/valuation_pre2018_patch.parquet',
+    'data/local_store/meta/financials/manifest.json',
 )
 
 #: 整目录（相对项目根），保留目录内相对结构
@@ -147,6 +159,11 @@ CRITICAL_DIRS: tuple[str, ...] = (
     # docs/数据权威路径清单.md「research/events/data/ 整体不是正式数据路径」条。
     'research/events/data/backfill',
     'research/events/data/backfill_supplement',
+    # 2026-12-12 L2 备份审计补齐：行情、涨跌停与交易日历此前完全未收录
+    # （审计 work/备份完整性审计_2026-12-12.md §3.2）。
+    'data/local_store/quotes',
+    'data/local_store/meta/limit',
+    'data/local_store/meta/trading_calendar',
 )
 
 #: 项目外的不可重建源数据：(相对通达信安装目录, 备份目录内相对键)。
