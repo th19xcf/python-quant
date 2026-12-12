@@ -4,7 +4,7 @@
   "data_end": "2026-12-11",
   "drawdown": {
     "T_total": 4114,
-    "annual_convention": "252/T_total，T_total=4114",
+    "annual_convention": "252/T_total，T_total=4114；累计=逐日复利净值末值-1，年化=(1+累计)^(252/T_total)-1",
     "annual_return": -0.058446601401325626,
     "calmar": -0.07853819935040038,
     "cum_return": -0.6258820752120684,

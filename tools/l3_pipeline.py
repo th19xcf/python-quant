@@ -241,7 +241,9 @@ def equity_curve_metrics(windows: Mapping[str, Any],
         "T_total": t_total,
         "h": int(windows["h"]),
         "trading_days_per_year": TRADING_DAYS,
-        "annual_convention": f"252/T_total，T_total={t_total}",
+        "annual_convention": (f"252/T_total，T_total={t_total}；"
+                              "累计=逐日复利净值末值-1，"
+                              "年化=(1+累计)^(252/T_total)-1"),
         "cum_return": cum_return,
         "annual_return": annual_return,
         "max_drawdown": max_drawdown,
