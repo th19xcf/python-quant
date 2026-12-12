@@ -34,7 +34,7 @@ from src.data.atomic_write import write_parquet_atomic  # noqa: E402
 
 ST_DIR = ROOT / 'data/local_store/meta/st'
 LOCAL = ST_DIR / 'st_intervals.parquet'
-BACKUP = ST_DIR / 'st_intervals_backup_20261121.parquet'
+BACKUP = ROOT / 'backups/manual_snapshots/st_intervals_backup_20261121.parquet'
 TS = ST_DIR / 'st_tushare_intervals_20261121.parquet'
 OUT = ROOT / 'work' / 'ST退市过滤_2026-11-21'
 QUOTES = ROOT / 'data/local_store/quotes/stock'

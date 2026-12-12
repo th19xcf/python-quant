@@ -4,7 +4,7 @@
 
 ## 1. st_intervals
 
-- 备份：`data/local_store/meta/st/st_intervals_backup_20261130.parquet`（修复前 2,393 行）。
+- 备份：`data/local_store/meta/st/st_intervals_backup_20261130.parquet`（修复前 2,393 行；2026-12-12 迁至 `backups/manual_snapshots/st_intervals_backup_20261130.parquet`，文件名不变）。
 - 规则：同一 `(ts_code, start_date)` 保留区间最长的一行；删除 `end_date < start_date` 的倒挂 `*st` 记录。
 - 影响：2,393 → 2,368 行，删除 25 行（对应 25 组同起点 st/*st 双记录）。
 - 回滚：用备份覆盖原表即可。
