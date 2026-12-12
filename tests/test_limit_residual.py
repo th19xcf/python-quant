@@ -72,6 +72,40 @@ def test_scan_limit_consistency_ignores_no_limit_bases() -> None:
     assert scan_limit_consistency(frame).height == 0
 
 
+def test_scan_limit_consistency_known_listing_day_not_reported() -> None:
+    # 已定性的上市首日（本地无前收）在默认名单内，不报 price_missing
+    frame = _limit_frame([{
+        'trade_date': date(2019, 1, 8), 'ts_code': '601975.SH',
+        'limit_basis': 'st', 'limit_pct': 0.05,
+        'limit_up_price': None, 'limit_down_price': None,
+    }])
+    assert scan_limit_consistency(frame).height == 0
+
+
+def test_scan_limit_consistency_unknown_price_missing_reported() -> None:
+    # 名单之外的缺价格行必须报警（同一 basis / 幅度口径）
+    frame = _limit_frame([{
+        'trade_date': date(2026, 1, 5), 'ts_code': '601975.SH',
+        'limit_basis': 'st', 'limit_pct': 0.05,
+        'limit_up_price': None, 'limit_down_price': None,
+    }])
+    out = scan_limit_consistency(frame)
+    assert out.height == 1
+    assert out['violation'][0] == VIOLATION_PRICE_MISSING
+
+
+def test_scan_limit_consistency_known_list_can_be_disabled() -> None:
+    # 传空集即关闭豁免：名单内的行也照报，证明豁免来自名单比对而非口径放行
+    frame = _limit_frame([{
+        'trade_date': date(2015, 1, 26), 'ts_code': '000166.SZ',
+        'limit_basis': 'board', 'limit_pct': 0.10,
+        'limit_up_price': None, 'limit_down_price': None,
+    }])
+    out = scan_limit_consistency(frame, known_price_missing=frozenset())
+    assert out.height == 1
+    assert out['violation'][0] == VIOLATION_PRICE_MISSING
+
+
 def _dividend_frame(rows: list[dict]) -> pl.DataFrame:
     return pl.DataFrame(rows, schema={
         'ts_code': pl.Utf8, 'report_date': pl.Utf8, 'ex_date': pl.Date,

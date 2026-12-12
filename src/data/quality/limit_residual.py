@@ -8,7 +8,10 @@
    「有明确 basis」；``limit_pct`` 为空时 ``limit_basis`` 必须是显式的不设
    涨跌幅口径（见 :data:`NO_LIMIT_BASES`），不能是普通 ``board`` / ``st``
    这类「本应有涨跌幅」的 basis；``limit_pct`` 非空时两个价格必须同时落地。
-   这三条分别对应「basis 空」「置空未标依据」「有幅度没价格」。
+   这三条分别对应「basis 空」「置空未标依据」「有幅度没价格」。其中
+   「有幅度没价格」先剔除已定性的上市首日名单
+   （:data:`PRICE_MISSING_LISTING_DAY_KEYS`，本地无前收属口径类），
+   名单外的任何命中仍照报。
 2. **已宣告但缺除权日**：``stock_dividend`` 中进度已到「董事会/股东大会
    决议通过」、有现金或送转分量、报告期已过去 ``min_age_days`` 天，但
    ``ex_date`` 为空且未登记在显式 unresolved 清单里的行，视为待补除权日。
@@ -74,6 +77,32 @@ VIOLATION_BASIS_MISSING = 'basis_missing'
 VIOLATION_NULL_PCT_UNLABELED = 'null_pct_unlabeled'
 VIOLATION_PRICE_MISSING = 'price_missing_for_pct'
 
+#: 已逐行定性的 ``price_missing_for_pct`` 名单（``(trade_date, ts_code)``）。
+#: 13 行全部是上市 / 重新上市 / 换股吸并 / 分立 / B 转 A 首日：本地行情首根
+#: 即当日、``pre_close=0.0``、``meta/stock_basic.list_date`` 等于当日，不存在
+#: 上一交易日收盘，涨跌幅百分比按定义无法计算，属口径类而非缺值，禁止填
+#: 前收或占位值。定性依据见 ``docs/数据缺口登记.md``「13 行 price_missing_for_pct」
+#: 一节与 ``docs/evidence/limit_residual_2026-12-06/README.md`` §五。
+#:
+#: 名单固化在代码内而不是数据文件：这 13 行是已冻结的口径结论，与判据同版本
+#: 演进；数据文件缺失时会被静默当成空名单而放过新残差，代码常量不会。
+#: 名单只豁免精确命中；名单外的任何 ``price_missing_for_pct`` 一律照报。
+PRICE_MISSING_LISTING_DAY_KEYS = frozenset({
+    (date(2015, 1, 26), '000166.SZ'),
+    (date(2015, 11, 2), '300498.SZ'),
+    (date(2015, 12, 4), '601155.SH'),
+    (date(2015, 12, 30), '001979.SZ'),
+    (date(2017, 3, 31), '601200.SH'),
+    (date(2017, 12, 25), '001965.SZ'),
+    (date(2019, 1, 8), '601975.SH'),
+    (date(2019, 1, 18), '601598.SH'),
+    (date(2020, 6, 8), '601399.SH'),
+    (date(2020, 12, 25), '601956.SH'),
+    (date(2021, 9, 28), '601868.SH'),
+    (date(2021, 11, 17), '001267.SZ'),
+    (date(2022, 1, 24), '001289.SZ'),
+})
+
 #: 公司行为可追溯性检查：源端确认快照（只含已由东财+巨潮双源核对过的事件）
 #: 与原因码。快照缺失时该检查自动跳过，不影响日更。
 DEFAULT_CONFIRM_REGISTRY = 'docs/evidence/corporate_action_trace_20261206/confirmed.csv'
@@ -93,11 +122,18 @@ _TRACE_VIOLATION_SCHEMA = {
 }
 
 
-def scan_limit_consistency(frame: pl.DataFrame) -> pl.DataFrame:
+def scan_limit_consistency(
+        frame: pl.DataFrame,
+        known_price_missing: frozenset[tuple[date, str]] | None = None,
+) -> pl.DataFrame:
     """检测 ``limit_daily`` 的 basis / 价格一致性，返回违规明细。
 
     需要列：``trade_date`` / ``ts_code`` / ``limit_basis`` / ``limit_pct`` /
     ``limit_up_price`` / ``limit_down_price``。缺列直接抛错，避免静默放过。
+
+    ``known_price_missing`` 为已定性的「上市首日无前收」名单，默认取
+    :data:`PRICE_MISSING_LISTING_DAY_KEYS`；名单内精确命中的
+    ``price_missing_for_pct`` 不报，名单外的照报。传空集即关闭豁免（单测用）。
     """
     required = ('trade_date', 'ts_code', 'limit_basis', 'limit_pct',
                 'limit_up_price', 'limit_down_price')
@@ -105,8 +141,22 @@ def scan_limit_consistency(frame: pl.DataFrame) -> pl.DataFrame:
     if missing:
         raise ValueError(f'涨跌停一致性检查缺少列: {missing}')
 
+    known = (PRICE_MISSING_LISTING_DAY_KEYS if known_price_missing is None
+             else frozenset(known_price_missing))
+    known_keys = [f'{day.isoformat()}|{code}' for day, code in known]
+
     basis = pl.col('limit_basis').cast(pl.Utf8)
     basis_text = basis.fill_null('')
+
+    price_missing = (
+        pl.col('limit_pct').is_not_null()
+        & basis_text.is_in(list(LIMIT_BEARING_BASES))
+        & (pl.col('limit_up_price').is_null()
+           | pl.col('limit_down_price').is_null()))
+    if known_keys:
+        row_key = (pl.col('trade_date').cast(pl.Utf8) + pl.lit('|')
+                   + pl.col('ts_code').cast(pl.Utf8))
+        price_missing = price_missing & ~row_key.is_in(known_keys)
 
     masks = {
         # basis 为空：无法判断该行是否应设涨跌幅
@@ -116,12 +166,9 @@ def scan_limit_consistency(frame: pl.DataFrame) -> pl.DataFrame:
             pl.col('limit_pct').is_null()
             & (basis_text != '')
             & ~basis_text.is_in(list(NO_LIMIT_BASES)),
-        # limit_pct 有值却缺价格：置空后没有重建（仅对「本应有涨跌幅」口径）
-        VIOLATION_PRICE_MISSING:
-            pl.col('limit_pct').is_not_null()
-            & basis_text.is_in(list(LIMIT_BEARING_BASES))
-            & (pl.col('limit_up_price').is_null()
-               | pl.col('limit_down_price').is_null()),
+        # limit_pct 有值却缺价格：置空后没有重建（仅对「本应有涨跌幅」口径；
+        # 已定性的上市首日名单除外）
+        VIOLATION_PRICE_MISSING: price_missing,
     }
 
     outputs: list[pl.DataFrame] = []
@@ -355,6 +402,7 @@ __all__ = [
     'DEFAULT_EXDATE_REGISTRY',
     'LIMIT_BEARING_BASES',
     'NO_LIMIT_BASES',
+    'PRICE_MISSING_LISTING_DAY_KEYS',
     'VIOLATION_BASIS_MISSING',
     'VIOLATION_CONFIRMED_MISMATCH',
     'VIOLATION_CONFIRMED_MISSING_LOCAL',
