@@ -1,0 +1,6 @@
+month,trade_date,ts_code,field,before,after
+201406,2014-06-16,600317.SH,prev_close,2.4703333333333335,2.47
+201406,2014-06-16,600317.SH,prev_close_source,quote,ex_rights_reference
+201406,2014-06-16,600317.SH,limit_basis,board,share_change_derived
+201912,2019-12-30,601258.SH,prev_close_source,quote,ex_rights_reference
+201912,2019-12-30,601258.SH,limit_basis,st,share_change_derived

@@ -1,0 +1,75 @@
+{
+  "task": "核定两行除权日交易所参考价：600317.SH 2014-06-16、601258.SH 2019-12-30",
+  "fetched_at": "2026-12-12 17:35:00",
+  "fetched_by": "work/exref_evidence_20261212/fetch_evidence.py + dl_pdfs.py（单连接串行，节流 2s）",
+  "records": [
+    {
+      "ts_code": "600317.SH",
+      "trade_date": "2014-06-16",
+      "item": "除权参考价（涨跌停复算）",
+      "local_records": {
+        "stock_dividend": [
+          {"source": "sina_verified", "cash_div": 0.2, "share_div": 2.0, "record_date": "2014-06-13", "ex_date": "2014-06-16"},
+          {"source": "audit_fix_20261110", "cash_div": 0.329, "share_div": 0.0, "record_date": "2014-06-13", "ex_date": "2014-06-16", "progress": "实施分配"}
+        ],
+        "stock_dividend_aggregate": "现金 0.2+0.329=0.529 元/股；送转 2.0（10 转 20）",
+        "adj_factor": "qfq 0.2934120→0.9430677；hfq 2.505425→8.052789（比例 3.21413 = 7.94/2.470333）",
+        "ex_rights_reference_registered": false,
+        "quote_pre_close": 2.4703333333333335,
+        "quote_bar": {"date": "2014-06-16", "open": 2.48, "high": 2.72, "low": 2.44, "close": 2.72, "pct_chg": 10.106598299824586}
+      },
+      "contradiction": "同一天两行：sina 行(现金0.2+送转2.0) 单用算 (7.94-0.2)/3=2.58，与行情 pre_close 2.470333 差 -0.110；audit_fix 行仅现金 0.329。两行合起来 0.529+2.0 才与行情/因子一致。",
+      "source_title": "营口港务股份有限公司2013年度利润分配实施公告（临2014-023）",
+      "source_id": "巨潮 2014-06-10",
+      "source_url": "http://static.cninfo.com.cn/finalpage/2014-06-10/64119683.PDF",
+      "raw_fields": {
+        "每10股转增股数": "20",
+        "每股转增股数": "2",
+        "每股现金红利（扣税前）": "0.529",
+        "每10股派发现金红利": "5.29000 元（含税）",
+        "股权登记日": "2014-06-13",
+        "除权（除息）日": "2014-06-16",
+        "方案构成": "2013年度每10股派2元 + 重组过渡期间每10股派3.29元 = 每10股派5.29元"
+      },
+      "derived": "除权参考价=(7.94-0.529)/(1+2.0)=2.470333→按分 2.47；主板10%：涨停=2.47×1.1=2.717→2.72、跌停=2.47×0.9=2.223→2.22，与当日 open=2.48/high=2.72/close=2.72 吻合",
+      "verdict": "已定：参考价 2.47（与行情/因子一致）",
+      "action": "写入 EX_RIGHTS_REFERENCE（ref_price=2.47，prev_close_quote=2.470333），重建 limit_daily_201406（差异恰 1 行）"
+    },
+    {
+      "ts_code": "601258.SH",
+      "trade_date": "2019-12-30",
+      "item": "除权参考价（涨跌停复算）",
+      "local_records": {
+        "stock_dividend_raw": {"source": "sina_verified", "cash_div": 0.0, "share_div": 0.56416},
+        "stock_dividend_effective": {"cash_div_fix": 0.04, "share_div_fix": 0.0, "share_div_effective": 0.0},
+        "adj_factor": "qfq 0.9726027→1.0；hfq 5.022455→5.163933（比例 1.028169 = 1.46/1.42）",
+        "ex_rights_reference_registered": false,
+        "quote_pre_close": 1.42,
+        "quote_bar": {"date": "2019-12-30", "open": 1.43, "high": 1.49, "low": 1.4, "close": 1.45, "pct_chg": 2.1126760563380254}
+      },
+      "contradiction": "原始层(现金0/送转0.56416)算 1.46/1.56416=0.9335，有效层(现金_fix0.04/送转0)算 (1.46-0.04)/1=1.42，两套差 0.4865；行情 pre_close=1.42 支持有效层，但 0.04 派现是凑参考价的近似，并非事件实质。",
+      "source_title": "*ST庞大关于重整计划资本公积金转增股本事项实施的公告 与 关于资本公积金转增股本除权事项的提示性公告",
+      "source_id": "巨潮 2019-12-24 / 2019-12-27（EM AN201912231372466758 / AN201912261372658558）",
+      "source_url": "https://pdf.dfcfw.com/pdf/H2_AN201912231372466758_1.pdf",
+      "raw_fields": {
+        "转增比例": "每10股转增5.641598股（共368,874.67万股）",
+        "总股本": "653,847.84 万股 → 1,022,722.50 万股",
+        "转增股去向": "不向原股东分配；70,000 万股由重整投资人以 1 元/股受让，298,874.67 万股按 5.98 元/股抵债",
+        "股权登记日": "2019-12-27",
+        "除权除息日": "2019-12-30",
+        "除权参考价公式": "前收>1且≤5.98元：[(前收-现金红利)+转增股份由重整投资人认购价格×认购导致流通股份变动比例]÷(1+认购导致流通股份变动比例)",
+        "公式代入": "[(1.46-0)+1×70,000/653,847.84]÷(1+70,000/653,847.84)=1.4155",
+        "公告明示参考价": "调整后的除权（息）参考价格为 1.42 元/股"
+      },
+      "derived": "除权参考价 1.42 元/股（公告原文）；*ST 5%：涨停=1.42×1.05=1.491→1.49、跌停=1.42×0.95=1.349→1.35，与当日 open=1.43/high=1.49/close=1.45 吻合",
+      "verdict": "已定：参考价 1.42（重整转增公式，非 0.04 派现）",
+      "action": "写入 EX_RIGHTS_REFERENCE（ref_price=1.42），重建 limit_daily_201912（差异恰 1 行）"
+    }
+  ],
+  "source_probe_notes": {
+    "em_f10": "https://emweb.securities.eastmoney.com/PC_HSF10/BonusFinancing/PageAjax 两码均 200；601258 fhyx 明列 2019-12-24 实施方案 10转5.641598、除权 2019-12-30",
+    "cninfo_p_sysapi1139": "两码均 resultcode=200 success 但 records=[]（该接口对这两码无返回，非限流）",
+    "cninfo_ann_query": "600317 返回 18 条公告（含 2014-06-10 实施公告）；601258 orgId 查询 total=0，改用 EM 公告列表定位并下载 PDF",
+    "announcement_pdfs": "公告 PDF 不入库，本地留存 work/exref_evidence_20261212/pdfs/；按 records[].source_url 可复取。EM 抓到的两个专项意见为扫描件，文字层为空，以提示性公告文字层为准"
+  }
+}
