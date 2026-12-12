@@ -103,5 +103,54 @@ def test_entrypoint_check_flags_missing_script():
     assert len(issues) == 1 and '脚本不存在' in issues[0]
 
 
+def test_entrypoint_scripts_parses_pipeline_command():
+    assert du._entrypoint_scripts(
+        'python tools/a.py --x && python tools/b.py --y') == ['tools/a.py', 'tools/b.py']
+
+
+def test_help_probe_reports_nonzero_exit_and_accepts_help(tmp_path):
+    bad = tmp_path / 'bad_entry.py'
+    bad.write_text('import sys\nsys.exit(2)\n', encoding='utf-8')
+    issue = du._help_probe(bad, 'bad_entry.py')
+    assert issue and '退出码 2' in issue
+    good = tmp_path / 'ok_entry.py'
+    good.write_text('print("usage: ok")\n', encoding='utf-8')
+    assert du._help_probe(good, 'ok_entry.py') is None
+
+
+def test_entrypoint_issues_probes_each_script_once(monkeypatch):
+    """同一脚本被多个数据集登记时只跑一次 `--help`（历史耗时主因是重复探测）。"""
+    probed: list[str] = []
+
+    def _fake_probe(path, token, timeout=30):
+        probed.append(token)
+        return None
+
+    monkeypatch.setattr(du, '_help_probe', _fake_probe)
+    fake = {
+        'a': SimpleNamespace(entrypoint='python tools/backup_root.py --x'),
+        'b': SimpleNamespace(entrypoint='python tools/backup_root.py --y'),
+    }
+    monkeypatch.setattr('src.data.quality.dataset_cadence.CADENCE', fake)
+    assert du._entrypoint_issues() == []
+    assert probed == ['tools/backup_root.py']
+
+
+def test_entrypoint_issues_reports_probe_failure_per_key(monkeypatch):
+    monkeypatch.setattr(du, '_help_probe',
+                        lambda path, token, timeout=30: f'--help 退出码 2（{token}）')
+    fake = {
+        'a': SimpleNamespace(entrypoint='python tools/backup_root.py'),
+        'b': SimpleNamespace(entrypoint='python tools/backup_root.py --real'),
+        'c': SimpleNamespace(entrypoint='python tools/not_exist_anywhere.py'),
+    }
+    monkeypatch.setattr('src.data.quality.dataset_cadence.CADENCE', fake)
+    assert du._entrypoint_issues() == [
+        'a: --help 退出码 2（tools/backup_root.py）',
+        'b: --help 退出码 2（tools/backup_root.py）',
+        'c: 脚本不存在 tools/not_exist_anywhere.py',
+    ]
+
+
 def test_registered_entrypoints_are_executable():
     assert du._entrypoint_issues() == []

@@ -4794,36 +4794,72 @@ def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
     return True, f'本周期已更新（{period}）'
 
 
-def _check_entrypoint(entrypoint: str) -> list[str]:
-    """校验登记入口里每个 .py 脚本存在且 `--help` 可跑（不求值副作用）。"""
-    import subprocess  # noqa: PLC0415
+def _entrypoint_scripts(entrypoint: str) -> list[str]:
+    """从入口命令串里取出全部 `.py` 脚本 token（保持出现顺序）。"""
+    return [tok for segment in entrypoint.split('&&') for tok in segment.split()
+            if tok.endswith('.py')]
 
+
+def _help_probe(path: Path, token: str, timeout: float = 30) -> str | None:
+    """对单个脚本跑 `--help`，返回问题描述；None 表示可执行（不求值副作用）。"""
+    try:
+        proc = subprocess.run([sys.executable, str(path), '--help'],
+                              capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f'--help 执行失败 {token}: {exc}'
+    if proc.returncode != 0:
+        return f'--help 退出码 {proc.returncode}（{token}）'
+    return None
+
+
+def _check_entrypoint(entrypoint: str) -> list[str]:
+    """校验单个入口串里每个 .py 脚本存在且 `--help` 可跑。"""
     root = Path(__file__).resolve().parents[1]
     issues: list[str] = []
-    for segment in entrypoint.split('&&'):
-        scripts = [tok for tok in segment.split() if tok.endswith('.py')]
-        for token in scripts:
-            path = (root / token).resolve()
-            if not path.is_file():
-                issues.append(f'脚本不存在 {token}')
-                continue
-            try:
-                proc = subprocess.run([sys.executable, str(path), '--help'],
-                                      capture_output=True, timeout=30)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                issues.append(f'--help 执行失败 {token}: {exc}')
-                continue
-            if proc.returncode != 0:
-                issues.append(f'--help 退出码 {proc.returncode}（{token}）')
+    for token in _entrypoint_scripts(entrypoint):
+        path = (root / token).resolve()
+        if not path.is_file():
+            issues.append(f'脚本不存在 {token}')
+            continue
+        issue = _help_probe(path, token)
+        if issue:
+            issues.append(issue)
     return issues
 
 
+#: `--help` 探测并发数：单次探测要付解释器启动 + pandas/polars 全量导入
+#: （实测 2~10s），串行 25 次是历史耗时主因；去重后 15 个脚本按 4 路并发收敛轮次。
+#: 不再往上加：8/12 路并发时单次探测在慢机（30s 超时）下会误报退出失败。
+_HELP_PROBE_WORKERS = 4
+
+
 def _entrypoint_issues() -> list[str]:
+    """全部登记入口的可执行性自检：先去重脚本，再并发跑 `--help`。
+
+    同一脚本被多个数据集登记时只探测一次，但问题仍按各自 key 逐条报出。
+    """
     from src.data.quality.dataset_cadence import CADENCE  # noqa: PLC0415
+
+    root = Path(__file__).resolve().parents[1]
+    tokens: dict[str, Path] = {}
+    for entry in CADENCE.values():
+        for token in _entrypoint_scripts(entry.entrypoint):
+            tokens.setdefault(token, (root / token).resolve())
+    missing = {tok for tok, path in tokens.items() if not path.is_file()}
+    runnable = {tok: path for tok, path in tokens.items() if path.is_file()}
+    probes: dict[str, str | None] = {}
+    if runnable:
+        with ThreadPoolExecutor(max_workers=min(_HELP_PROBE_WORKERS, len(runnable))) as pool:
+            futures = {tok: pool.submit(_help_probe, path, tok)
+                       for tok, path in runnable.items()}
+            probes = {tok: fut.result() for tok, fut in futures.items()}
     lines: list[str] = []
     for key, entry in CADENCE.items():
-        for issue in _check_entrypoint(entry.entrypoint):
-            lines.append(f'{key}: {issue}')
+        for token in _entrypoint_scripts(entry.entrypoint):
+            if token in missing:
+                lines.append(f'{key}: 脚本不存在 {token}')
+            elif probes.get(token):
+                lines.append(f'{key}: {probes[token]}')
     return lines
 
 
