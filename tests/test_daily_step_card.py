@@ -61,8 +61,8 @@ def test_step_card_fields_and_status(tmp_path, monkeypatch):
     assert card['target_date'] == '2026-12-11'
     assert card['exit'] == 1
     assert card['seconds'] == 20.5
-    assert card['counts'] == {'steps': 3, 'ok': 1, 'warning': 1, 'failed': 1,
-                             'failed_critical': 1}
+    assert card['counts'] == {'steps': 3, 'ok': 1, 'skipped': 0, 'warning': 1,
+                             'failed': 1, 'failed_critical': 1, 'not_run': 1}
     # 状态口径与 _StepOutcome.status 同源：source_lag 记 warning，不冒充失败
     assert {item['step']: item['status'] for item in card['steps']} == {
         'build': 'ok', 'manifest': 'failed', 'fund_quote': 'warning'}
@@ -72,6 +72,7 @@ def test_step_card_fields_and_status(tmp_path, monkeypatch):
     assert card['slowest'][0]['step'] == 'build'
     assert [item['step'] for item in card['failed']] == ['manifest']
     assert [item['step'] for item in card['warnings']] == ['fund_quote']
+    assert card['skipped'] == []
     assert card['not_run'] == ['gate']
     assert card['changed_files'] == 2
     assert card['rows'] == {'added': 5, 'deleted': 1}
@@ -95,6 +96,33 @@ def test_step_card_keeps_previous_runs_same_day(tmp_path, monkeypatch):
     assert card['run_id'] == 'run-b'
     assert [item['run_id'] for item in card['previous_runs']] == ['run-a']
     assert card['previous_runs'][0]['exit'] == 1
+
+
+def test_step_card_skipped_not_counted_as_ok(tmp_path, monkeypatch):
+    """跳过/未运行的步骤记 skipped，不混进 ok；源端滞后仍单独记 warning。"""
+    root = _store(tmp_path)
+    monkeypatch.setattr(du, 'STEP_CARD_DIR', tmp_path / 'logs')
+    monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
+    outcomes = [
+        du._StepOutcome('dividend', '分红日频增量', False, True,
+                        '已跳过（--skip-dividend-refresh）', 0.0, '', True),
+        du._StepOutcome('fund_quote', '基金行情', True, False,
+                        '末日 2026-12-10 → 2026-12-11 | rc=0 | 源端当日数据滞后',
+                        3.0, 'source_lag'),
+    ]
+
+    path = du._write_step_card(_plan(root), outcomes, {}, 3.0,
+                               du._slowest_steps(outcomes, 3.0), 0)
+
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert {item['step']: item['status'] for item in card['steps']} == {
+        'dividend': 'skipped', 'fund_quote': 'warning'}
+    assert card['counts']['ok'] == 0
+    assert card['counts']['skipped'] == 1
+    assert card['counts']['warning'] == 1
+    assert [item['step'] for item in card['skipped']] == ['dividend']
+    line = du._summary_line(_plan(root), outcomes, {}, 3.0)
+    assert '跳过 1' in line and '告警 1' in line
 
 
 def test_step_card_missing_daily_index_does_not_break(tmp_path, monkeypatch):

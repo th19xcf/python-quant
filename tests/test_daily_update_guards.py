@@ -938,6 +938,26 @@ def test_run_steps_skipped_tdx_steps_are_amber_and_downstream_t1(tmp_path, monke
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
 
 
+def test_run_steps_marks_unrun_step_as_skipped_not_ok(tmp_path, monkeypatch):
+    """参数跳过/未允许联网的步骤记 skipped：既不算成功，也不算失败或源端滞后。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 11),
+                                 range_label='x', expected=set(), plan_quote=set())
+
+    outcomes = du._run_steps([
+        ('dividend', '分红日频增量', False,
+         lambda: du._skip('已跳过（--skip-dividend-refresh）')),
+    ])
+
+    assert outcomes[0].status == 'skipped'
+    assert outcomes[0].skipped is True
+    assert outcomes[0].detail == '已跳过（--skip-dividend-refresh）'
+    assert du.SKIP_TAG not in outcomes[0].detail
+    line = du._summary_line(plan, outcomes, {}, 0.0)
+    assert '跳过 1' in line and 'ok 0' in line
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
+
+
 def test_run_apply_preflight_skips_tdx_steps_keeps_exit_code(tmp_path, monkeypatch):
     """预检未就绪：只滞后类别的 TDX 步不执行，记 source_lag，整体 rc 仍为 0。"""
     log_file = tmp_path / 'daily_update.log'

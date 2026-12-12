@@ -1766,9 +1766,9 @@ def _run_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     预算回落到基础段；区间回补按交易日数线性放宽，上限防源端卡死。
     """
     if args.skip_valuation:
-        return True, '已跳过（--skip-valuation）'
+        return _skip('已跳过（--skip-valuation）')
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     last = _valuation_last_date(plan.root)
     if last is None:
         return False, '估值表缺失，无法推算起点'
@@ -1792,12 +1792,12 @@ def _run_index_valuation(plan: _Plan, args: argparse.Namespace) -> tuple[bool, s
     不产生任何网络请求。失败只记录，不影响后续步骤与门禁。
     """
     if args.skip_index_valuation:
-        return True, '已跳过（--skip-index-valuation）'
+        return _skip('已跳过（--skip-index-valuation）')
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     due, why = _index_valuation_due(plan.root, plan.latest)
     if not due:
-        return True, why
+        return _skip(why)
     plan.expected.update(AUX_INDEX_VALUATION_OUTPUTS)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'collect_index_valuation.py'),
@@ -1865,7 +1865,7 @@ def _step_factor_panel(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     无估值快照（非交易日/估值未更新）时脚本自己跳过并返回 0，不写空分区。
     """
     if args.skip_factor_panel:
-        return True, '已跳过（--skip-factor-panel）'
+        return _skip('已跳过（--skip-factor-panel）')
     plan.expected.update(AUX_FACTOR_PANEL_OUTPUTS)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'factor_panel.py'),
@@ -1889,9 +1889,9 @@ def _step_b_topn_picks(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     不碰 ``data/``、不产生任何交易指令。非调仓日直接跳过，不落盘。
     """
     if args.skip_b_topn_picks:
-        return True, '已跳过（--skip-b-topn-picks）'
+        return _skip('已跳过（--skip-b-topn-picks）')
     if not _is_month_end_signal(plan.root, plan.latest):
-        return True, f'{plan.latest} 非月末调仓日，跳过'
+        return _skip(f'{plan.latest} 非月末调仓日，跳过')
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'b_topn_picks.py'),
          '--date', plan.latest.isoformat(),
@@ -1931,7 +1931,7 @@ def _step_st(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     ``st_history build``，与紧随其后的规范表重建重复，还会多打一份快照。
     """
     if args.skip_st_refresh:
-        return True, '已跳过（--skip-st-refresh）'
+        return _skip('已跳过（--skip-st-refresh）')
     store_args = ['--store-root', str(plan.root)]
     snapshot = _run_module(
         [sys.executable, '-m', 'src.data.risk_flags', 'refresh',
@@ -2097,10 +2097,10 @@ def _step_st_daily(plan: _Plan, args: argparse.Namespace,
     """ST 逐日面板增量重建（月分区整月重写）；未推进到行情末日即判失败。"""
     if args.skip_st_daily:
         state['st_daily'] = {'ok': True, 'skipped': True}
-        return True, '已跳过（--skip-st-daily）'
+        return _skip('已跳过（--skip-st-daily）')
     if args.codes:
         state['st_daily'] = {'ok': True, 'skipped': True}
-        return True, '代码清单补数模式，跳过低频全市场派生表'
+        return _skip('代码清单补数模式，跳过低频全市场派生表')
     window = _derived_window(plan, args)
     cmd = [sys.executable, str(ROOT / 'tools' / 'build_st_daily.py'),
            '--since', window['since'].isoformat()]
@@ -2130,11 +2130,11 @@ def _step_limit_daily(plan: _Plan, args: argparse.Namespace,
                       state: dict[str, Any]) -> tuple[bool, str]:
     """涨跌停逐日增量重建；上游 ST 未成功/未推进到行情末日时直接阻断。"""
     if args.skip_limit_daily:
-        return True, '已跳过（--skip-limit-daily）'
+        return _skip('已跳过（--skip-limit-daily）')
     if args.skip_st_daily:
-        return True, '已跳过（上游 ST 逐日已跳过）'
+        return _skip('已跳过（上游 ST 逐日已跳过）')
     if args.codes:
-        return True, '代码清单补数模式，跳过低频全市场派生表'
+        return _skip('代码清单补数模式，跳过低频全市场派生表')
     upstream = state.get('st_daily') or {}
     if not upstream.get('ok'):
         logger.warning('[daily] 涨跌停逐日被阻断：上游 ST 逐日失败/未执行')
@@ -2198,7 +2198,7 @@ def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     的漂移要等下一轮才报，期间仍按旧 10%/20% 口径运行。
     """
     if args.skip_basic_refresh:
-        return True, '已跳过（--skip-basic-refresh）'
+        return _skip('已跳过（--skip-basic-refresh）')
     problems: list[str] = []
     done: list[str] = []
     due = _basic_due(plan.root, args.basic_refresh_days)
@@ -2343,7 +2343,7 @@ def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
     try:
         from src.data.trading_calendar import is_trading_day
         if not is_trading_day(plan.latest, plan.root):
-            return True, f'{plan.latest} 非交易日，跳过'
+            return _skip(f'{plan.latest} 非交易日，跳过')
         from tools.data_asset_snapshot import generate_snapshot
         path, rows, skipped = generate_snapshot(
             plan.root, as_of=plan.latest, skip_if_generated_on=plan.latest)
@@ -2984,6 +2984,15 @@ STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
 PREFLIGHT_STALE_DOWNSTREAM_KEYS = frozenset({'limit_daily', 'suspension'})
 #: ``source_lag`` 的重试提示（只告警，不改退出码）：表达「源端晚发布」而非「不覆盖」。
 SOURCE_LAG_RETRY_HINT = '源端当日数据滞后（多为 T+1 发布），建议稍后重跑'
+#: 步骤「本轮未执行」标记：``_skip()`` 把前缀贴在 detail 上，``_run_steps`` 据此记
+#: ``skipped``；未运行/跳过不得混进 ``ok``，也不得与 ``source_lag``（源端滞后）或
+#: 真失败混为一谈。前缀在记 outcome 前剥掉，控制台与状态卡看到的仍是原明细。
+SKIP_TAG = '[unrun] '
+
+
+def _skip(detail: str) -> tuple[bool, str]:
+    """步骤本轮未执行（跳过/未允许联网/未到期/已对齐）但仍不算故障。"""
+    return True, f'{SKIP_TAG}{detail}'
 
 
 def _source_lag_reason(key: str, detail: str) -> str | None:
@@ -3021,10 +3030,17 @@ class _StepOutcome:
     detail: str
     seconds: float
     category: str = ''
+    skipped: bool = False
 
     @property
     def status(self) -> str:
-        """步骤状态：ok / warning / failed；源端晚发布与非致命告警都不冒充失败。"""
+        """步骤状态：ok / skipped / warning / failed。
+
+        ``skipped`` 是「本轮没跑」的独立终态（参数跳过、未允许联网、未到期、已对齐），
+        不得冒充成功；``source_lag``（源端晚发布）与非致命告警记 warning，不冒充失败。
+        """
+        if self.ok and self.skipped:
+            return 'skipped'
         if self.ok:
             return 'ok'
         if self.category == 'source_lag':
@@ -3060,6 +3076,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     for key, name, critical, func in steps:
         started = time.perf_counter()
         category = ''
+        skipped_step = False
         if key in skips:
             ok, detail = False, skips[key]
             category = 'source_lag'
@@ -3068,6 +3085,10 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
                 ok, detail = func()
             except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
                 ok, detail = False, f'{type(exc).__name__}: {exc}'
+            # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
+            if detail.startswith(SKIP_TAG):
+                detail = detail[len(SKIP_TAG):]
+                skipped_step = True
         elapsed = time.perf_counter() - started
         if not ok and not category:
             reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
@@ -3080,7 +3101,8 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
                 detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
         if category == 'source_lag':
             source_lag = True
-        outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed, category))
+        outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed,
+                                     category, skipped_step))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
         _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
                     'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
@@ -3234,10 +3256,10 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     契约巡检每轮持续报出（complete=false 与 end 滞后均可见）。
     """
     if not args.allow_remote_industry_pit:
-        return True, '未允许联网（--allow-remote-industry-pit），跳过'
+        return _skip('未允许联网（--allow-remote-industry-pit），跳过')
     skip, period = _period_gate(plan, 'industry_pit_monthly', 'monthly')
     if skip:
-        return True, period
+        return _skip(period)
     # 本步重建的 3 件必须登记为预期写件：不登记会被 manifest 步判「预期外改动」
     # 致整链致命失败（2026-12-08 实测）。validation.json 仅在 validate 成功时写，
     # 白名单不要求必须存在，缺失不会被判差异。
@@ -3273,7 +3295,7 @@ def _fill_skip_tdx_covered(plan: _Plan, args: argparse.Namespace) -> bool:
 
 def _step_fill(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     if not args.allow_remote:
-        return True, '未允许联网，跳过采集'
+        return _skip('未允许联网，跳过采集')
     workers = getattr(args, 'fill_workers', None)
     if workers is None:
         workers = daily_fill_workers()
@@ -3401,13 +3423,13 @@ def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
 def _step_fund_quotes(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     """基金行情刷新：通达信本地 lday 增量；末日已到目标则跳过不重算（致命步）。"""
     if args.skip_fund_refresh:
-        return True, '已跳过（--skip-fund-refresh）'
+        return _skip('已跳过（--skip-fund-refresh）')
     if getattr(args, 'tdx_degraded', False):
         return False, '通达信盘后日线下载失败（降级模式）：跳过基金行情刷新，不写任何数据'
     target = plan.latest
     before = _daily_index_end(plan.root, kinds=('fund',))
     if before is not None and before >= target:
-        return True, f'末日 {before} 已到 {target}，跳过不重算'
+        return _skip(f'末日 {before} 已到 {target}，跳过不重算')
     if before is None:
         return False, '基金行情在 meta/daily_index 中缺失（无 fund 覆盖）'
     behind = sorted(code for code, end in _quote_end_by_code(plan.root, 'fund').items()
@@ -3534,6 +3556,7 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     notes: list[str] = []
     remaining_stock: list[str] = []
     remaining_fund: list[str] = []
+    refreshed = False
     if args.skip_factor_refresh:
         notes.append('已跳过刷新（--skip-factor-refresh）')
     else:
@@ -3546,6 +3569,7 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
             _register_quote_paths(plan, 'stock', stock_codes)
             _register_quote_paths(plan, 'fund', fund_codes)
             plan.expected.update(AUX_FACTOR_OUTPUTS)
+            refreshed = True
             if stock_codes:
                 from src.data.local_store.factor_rebuild import (  # noqa: PLC0415
                     rebuild_factors_from_local,
@@ -3583,6 +3607,8 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
             mismatch.get('stock', 0), mismatch.get('index', 0), mismatch.get('fund', 0)))
         return False, ' | '.join(notes)
     notes.append('副本一致（个股/指数/基金 0/0/0）')
+    if not refreshed and not (remaining_stock or remaining_fund):
+        return _skip(' | '.join(notes))
     return not (remaining_stock or remaining_fund), ' | '.join(notes)
 
 
@@ -3593,13 +3619,13 @@ def _step_dividend_monthly(plan: _Plan, args: argparse.Namespace) -> tuple[bool,
     失败只告警、不阻断后续步骤。脚本内部自行重建受影响标的的复权因子。
     """
     if args.skip_dividend_monthly:
-        return True, '已跳过（--skip-dividend-monthly）'
+        return _skip('已跳过（--skip-dividend-monthly）')
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     due, why = _dividend_monthly_due(args.dividend_monthly_days)
     if not due:
         _note_dividend_monthly_skip('not_due', why, args.dividend_monthly_days, plan.latest)
-        return True, f'未到期，跳过（{why}）'
+        return _skip(f'未到期，跳过（{why}）')
     plan.expected.update(AUX_DIVIDEND_OUTPUTS)
     plan.expected.update(AUX_FACTOR_OUTPUTS)
     cmd = [sys.executable, str(ROOT / 'tools' / 'refresh_dividend_monthly.py'), '--apply']
@@ -3718,9 +3744,9 @@ def _step_dividend(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     并从状态台账取受影响标的登记行情路径。
     """
     if args.skip_dividend_refresh:
-        return True, '已跳过（--skip-dividend-refresh）'
+        return _skip('已跳过（--skip-dividend-refresh）')
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     plan.expected.update(AUX_DIVIDEND_OUTPUTS)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'refresh_dividend_daily.py'),
@@ -3760,7 +3786,7 @@ def _step_events(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     失败处理。覆盖声明 ``coverage.end`` 不由本步推进（口径：需人工隔日推进）。
     """
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     plan.expected.update(AUX_EVENTS_OUTPUTS)
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'update_events.py'),
@@ -3778,7 +3804,7 @@ def _step_margin(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     （状态文件已完成的日期零请求）。
     """
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'fetch_margin_detail.py'),
          '--end', plan.latest.isoformat()], '融资融券明细日更', timeout=900)
@@ -3903,9 +3929,9 @@ def _step_sw_index(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     ``meta/registry/tail_gap_pending.json``：次日日更自动重试一次，补齐后销号。
     """
     if args.skip_sw_index:
-        return True, '已跳过（--skip-sw-index）'
+        return _skip('已跳过（--skip-sw-index）')
     if not args.allow_remote:
-        return True, '未允许联网，跳过（只告警）'
+        return _skip('未允许联网，跳过（只告警）')
     plan.expected.update(_sw_index_paths(plan.root))
     stage = ROOT / '_staging' / f'sw_index_{plan.latest:%Y%m%d}'
     summary_path = stage / 'summary.json'
@@ -4366,7 +4392,7 @@ def _step_exchange_holiday_probe(plan: _Plan) -> tuple[bool, str]:
     """
     skip, period = _period_gate(plan, 'exchange_holiday_probe', 'weekly')
     if skip:
-        return True, period
+        return _skip(period)
     target = plan.latest.year + 1
     proc = subprocess.run(
         [sys.executable, str(ROOT / 'tools' / 'exchange_holiday_probe.py'),
@@ -4676,7 +4702,7 @@ def _step_weekly_run(plan: _Plan, key: str, label: str,
     """按周门控串行执行若干命令（非致命）。"""
     skip, info = _weekly_gate(plan, key)
     if skip:
-        return True, info
+        return _skip(info)
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
@@ -4711,7 +4737,7 @@ def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[st
     """按周/月门控串行执行若干命令（非致命）。"""
     skip, period = _period_gate(plan, key, cadence)
     if skip:
-        return True, period
+        return _skip(period)
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
@@ -4731,7 +4757,7 @@ def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
     """信用债曲线周频探测：EMPTY（rc=3）视为正常，只记录不失败。"""
     skip, period = _period_gate(plan, 'credit_curve_weekly', 'weekly')
     if skip:
-        return True, period
+        return _skip(period)
     try:
         code = _run_module([sys.executable, _tool('build_credit_yield_curve.py'), '--fetch'],
                            '信用债曲线（周更探测）', timeout=1800)
@@ -4739,7 +4765,7 @@ def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
         _register_periodic_outputs(plan, 'credit_curve_weekly')
     if code == 3:
         _weekly_mark(plan, 'credit_curve_weekly', period)
-        return True, '源端返回 EMPTY，本周期跳过'
+        return _skip('源端返回 EMPTY，本周期跳过')
     if code != 0:
         return False, f'rc={code}'
     _weekly_mark(plan, 'credit_curve_weekly', period)
@@ -4784,13 +4810,13 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
     """按周/月门控执行；rc=3（源端 EMPTY）视为正常并标记本周期。"""
     skip, period = _period_gate(plan, key, cadence)
     if skip:
-        return True, period
+        return _skip(period)
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
             if code == 3:
                 _weekly_mark(plan, key, period)
-                return True, '源端返回 EMPTY，本周期跳过'
+                return _skip('源端返回 EMPTY，本周期跳过')
             if code != 0:
                 return False, f'rc={code}'
     finally:
@@ -4876,7 +4902,7 @@ def _step_universe_layers(plan: _Plan) -> tuple[bool, str]:
     manifest = plan.root / 'meta' / 'universe' / 'layers' / 'manifest.json'
     skip, why = _weekly_skip(manifest, plan.latest)
     if skip:
-        return True, why
+        return _skip(why)
     code = _run_module(
         [sys.executable, str(root / 'tools' / 'build_universe_layers.py'),
          '--apply', '--as-of', plan.latest.isoformat()],
@@ -4894,7 +4920,7 @@ def _step_macro(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     幂等键：只补源端缺失日，按 (date, market) 追加；发布前断言既有行不变。
     """
     if not args.allow_remote:
-        return True, '本轮跳过（本轮 argv 无 --allow-remote）'
+        return _skip('本轮跳过（本轮 argv 无 --allow-remote）')
     plan.expected.update(AUX_MACRO_OUTPUTS)
     tool = ROOT / 'tools' / 'margin_daily.py'
     for sub in ('collect', 'build'):
@@ -5053,15 +5079,18 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                   state: dict[str, Any], seconds: float) -> str:
     failed = [item for item in outcomes if item.status == 'failed']
     warnings = [item for item in outcomes if item.status == 'warning']
+    skipped = [item for item in outcomes if item.status == 'skipped']
     lagged = [item for item in outcomes if item.category == 'source_lag']
     fatal = [item for item in failed if item.critical]
     report = state.get('report') or {}
     changed = len(state.get('changed') or ())
     line = (f'[日更] {plan.range_label} | {len(outcomes)} 步 '
-            f'ok {len(outcomes) - len(failed) - len(warnings)} / 失败 {len(failed)}'
-            f'（致命 {len(fatal)}）')
+            f'ok {len(outcomes) - len(failed) - len(warnings) - len(skipped)} / '
+            f'失败 {len(failed)}（致命 {len(fatal)}）')
     if warnings:
         line += f' / 告警 {len(warnings)}'
+    if skipped:
+        line += f' / 跳过 {len(skipped)}'
     if lagged:
         line += (f' | 源端 T+1 滞后 {len(lagged)} 步（本次基于 T-1 行情计算，'
                  f'{SOURCE_LAG_RETRY_HINT}）')
@@ -5086,6 +5115,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         elif item.status == 'failed':
             mark = '致命' if item.critical else '只记录'
             print(f'[失败] {item.name}（{mark}）| {item.detail}')
+        elif item.status == 'skipped':
+            print(f'[跳过] {item.name}（本轮未执行，不计成功）| {item.detail}')
     for line in _due_not_automated(plan):
         print(line)
     for line in _entrypoint_issues():
@@ -5134,6 +5165,7 @@ def _step_entry(item: _StepOutcome) -> dict[str, Any]:
         'name': item.name,
         'status': item.status,
         'ok': item.ok,
+        'skipped': item.skipped,
         'critical': item.critical,
         'category': item.category or None,
         'seconds': round(item.seconds, 2),
@@ -5149,7 +5181,8 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
 
     每步只留 ``name`` / ``seconds`` / ``ok`` 与 detail 首行，另给 Top5 慢步、总计、
     失败与告警清单、``daily_index`` 末日与行数、``run_id``；状态字段直接取
-    :attr:`_StepOutcome.status`（ok / warning / failed），不新造口径。
+    :attr:`_StepOutcome.status`（ok / skipped / warning / failed），不新造口径，
+    另单列 ``skipped``（本轮未执行）与 ``not_run``（本轮没排上的步骤）。
     按**运行日**命名（不是目标交易日）：同一天多轮时顶层是最后一轮，前几轮压进
     ``previous_runs``（最多 5 条）。落盘失败只告警，不影响退出码。
     """
@@ -5157,6 +5190,7 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
     path = STEP_CARD_DIR / f'daily_step_card_{now:%Y%m%d}.json'
     failed = [item for item in outcomes if item.status == 'failed']
     warnings = [item for item in outcomes if item.status == 'warning']
+    skipped = [item for item in outcomes if item.status == 'skipped']
     report = state.get('report') or {}
     # 测试里的 plan 是 duck-typed 替身，可能没有 root / range_label：取不到就留空，
     # 诊断件不参与判定，不能反过来把收尾打断。
@@ -5178,9 +5212,11 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
     counts = {
         'steps': len(outcomes),
         'ok': sum(1 for item in outcomes if item.status == 'ok'),
+        'skipped': len(skipped),
         'warning': len(warnings),
         'failed': len(failed),
         'failed_critical': sum(1 for item in failed if item.critical),
+        'not_run': len(not_run),
     }
     card = {
         'schema': 1,
@@ -5197,6 +5233,7 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
         'slowest': [dict(item) for item in slowest],
         'failed': [_step_entry(item) for item in failed],
         'warnings': [_step_entry(item) for item in warnings],
+        'skipped': [_step_entry(item) for item in skipped],
         'not_run': list(not_run),
         'changed_files': len(state.get('changed') or ()),
         'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
@@ -5214,7 +5251,8 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
                 'seconds': card['seconds'], 'target': card['target_date'],
                 'failed': counts['failed'], 'warning': counts['warning']})
     print(f'[日更] 状态卡 {path.as_posix()}（{counts["steps"]} 步 / '
-          f'失败 {counts["failed"]} / 告警 {counts["warning"]}）')
+          f'失败 {counts["failed"]} / 告警 {counts["warning"]} / '
+          f'跳过 {counts["skipped"]} / 未运行 {counts["not_run"]}）')
     return path
 
 
@@ -5604,6 +5642,7 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
                 'slowest': slowest,
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
+                'skipped': [item.key for item in outcomes if item.status == 'skipped'],
                 'source_lag': [item.key for item in outcomes
                                if item.category == 'source_lag'],
                 'degraded': degraded,
