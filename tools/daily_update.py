@@ -176,7 +176,10 @@ if str(ROOT) not in sys.path:
 import polars as pl  # noqa: E402
 from loguru import logger  # noqa: E402
 
-from src.data.atomic_write import suspend_changelog_recording  # noqa: E402
+from src.data.atomic_write import (  # noqa: E402
+    suspend_changelog_recording,
+    write_text_atomic,
+)
 from src.data.dataset_contracts import MONTH_END_PUBLISH_GRACE_DAYS  # noqa: E402
 from src.data.hash_cache import (  # noqa: E402
     FactsCache,
@@ -1158,9 +1161,9 @@ def _split_source_lag(root: Path, gaps: list[dict[str, Any]]
                       ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把 ``tail_gap_pending`` 已登记 source_lag 的缺口单列，与未登记真缺口分开。
 
-    只放行「末根紧邻登记缺口起点」的标的（周末/短假最多 4 个自然日）；同一标的
-    若出现更早的断裂，说明除源端晚发布（T+1）外还有额外缺口，仍按真缺口留在 ``rest``，
-    不被旧登记掩盖。
+    只放行「末根紧邻登记缺口起点」的标的（起点须为末根的下一交易日，周末与
+    国庆/春节长假按交易日间隔判定）；同一标的若出现更早的断裂，说明除源端晚发布
+    （T+1）外还有额外缺口，仍按真缺口留在 ``rest``，不被旧登记掩盖。
     """
     covered = _registered_source_lag_codes(root)
     if not covered:
@@ -1169,21 +1172,34 @@ def _split_source_lag(root: Path, gaps: list[dict[str, Any]]
     for item in gaps:
         start = covered.get((item.get('data_type'), item.get('ts_code')))
         local_end = str(item.get('local_end') or '')[:10]
-        if start and local_end and _within_registered_tail_gap(local_end, start):
+        if start and local_end and _within_registered_tail_gap(
+                local_end, start, root):
             lag.append({**item, 'reason': 'source_lag'})
         else:
             rest.append(item)
     return lag, rest
 
 
-def _within_registered_tail_gap(local_end: str, start: str) -> bool:
-    """末根是否紧邻登记缺口起点（含周末/短假容差），更早的断裂不算源端滞后。"""
+def _within_registered_tail_gap(local_end: str, start: str, root: Path) -> bool:
+    """末根是否紧邻登记缺口起点（按交易日历算间隔），更早的断裂不算源端滞后。
+
+    登记起点必须落在本地末根的**下一交易日**：周末、短假与国庆/春节长假
+    （含调休，自然日间隔可达 7~10 天）在交易日口径下都只隔 1 个交易日，
+    照常放行；起点跨过更多交易日说明分片内部还有缺日，仍按真缺口处理。
+    """
     try:
         end = date.fromisoformat(local_end[:10])
         begin = date.fromisoformat(start[:10])
     except ValueError:
         return False
-    return 0 <= (begin - end).days <= 4
+    if begin < end:
+        return False
+    from src.data.trading_calendar import next_trading_day  # noqa: PLC0415
+
+    if begin == end:
+        return True
+    nxt = next_trading_day(end, root)
+    return nxt is not None and begin == nxt
 
 
 def _plan_gaps(coverage: dict[tuple[str, str], dict[str, Any]], latest: date,
@@ -5242,7 +5258,10 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding='utf-8')
+        # 同目录临时文件 + os.replace 原子落盘：并发/中断不会留下半截状态卡，
+        # 读改写流程与字段语义不变（写入模块见 src.data.atomic_write）。
+        write_text_atomic(
+            json.dumps(card, ensure_ascii=False, indent=2), path, encoding='utf-8')
     except OSError as exc:
         logger.warning('[daily] 状态卡落盘失败（不影响判定）：{}', exc)
         return None

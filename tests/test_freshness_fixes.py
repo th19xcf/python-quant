@@ -120,6 +120,55 @@ def test_split_source_lag_no_registry_keeps_everything(tmp_path):
     assert lag == [] and rest == gaps
 
 
+def _register_source_lag(tmp_path, start: str) -> None:
+    """写一条 source_lag 登记，并铺出可被通配命中的指数分片。"""
+    from tools.daily_update import TAIL_GAP_REGISTRY_REL
+
+    index_dir = tmp_path / 'quotes' / 'index' / 'sh'
+    index_dir.mkdir(parents=True, exist_ok=True)
+    for code in ('801010.SH', '801020.SH'):
+        (index_dir / f'{code}.parquet').write_bytes(b'x')
+    reg = tmp_path / TAIL_GAP_REGISTRY_REL
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text(json.dumps({'pending': {'sw_industry_index': {
+        'dataset': 'quotes/index/sh/801*.parquet',
+        'status': 'source_lag',
+        'gap': {'start': start, 'end': start},
+    }}}, ensure_ascii=False), encoding='utf-8')
+
+
+def test_split_source_lag_tolerates_long_holiday_gaps(tmp_path, monkeypatch):
+    """国庆 8 天 / 春节 10 天间隔在交易日口径下只差 1 个交易日，不算真缺口。"""
+    from tools.daily_update import _split_source_lag
+
+    for local_end, start in (('2026-09-30', '2026-10-08'),
+                             ('2027-02-05', '2027-02-15')):
+        _register_source_lag(tmp_path, start)
+        def _stub(day, root=None, *, _start=start, **_):
+            return date.fromisoformat(_start)
+
+        monkeypatch.setattr(
+            'src.data.trading_calendar.next_trading_day', _stub)
+        gaps = [{'data_type': 'index', 'ts_code': '801010.SH',
+                 'local_end': local_end}]
+        lag, rest = _split_source_lag(tmp_path, gaps)
+        assert [item['ts_code'] for item in lag] == ['801010.SH'], (local_end, start)
+        assert lag[0]['reason'] == 'source_lag'
+        assert rest == []
+
+
+def test_split_source_lag_weekend_gap_unchanged(tmp_path):
+    """短假行为不变：周五末根、周一登记起点仍按源端滞后放行（真实工作日日历）。"""
+    from tools.daily_update import _split_source_lag
+
+    _register_source_lag(tmp_path, '2026-12-14')
+    gaps = [{'data_type': 'index', 'ts_code': '801010.SH',
+             'local_end': '2026-12-11'}]
+    lag, rest = _split_source_lag(tmp_path, gaps)
+    assert [item['ts_code'] for item in lag] == ['801010.SH']
+    assert rest == []
+
+
 def test_code_gaps_excludes_registered_and_counts_new(tmp_path):
     from src.data.quality._freshness_tables import (
         UNSERVED_REGISTRY_REL,
