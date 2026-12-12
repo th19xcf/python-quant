@@ -139,7 +139,7 @@ def _should_fetch(path: Path, ym: str, retry_months: set[str]) -> bool:
         return False
     try:
         df = pd.read_parquet(path)
-    except Exception:  # noqa: BLE001 - 分片损坏按需重取
+    except (OSError, ValueError):  # 分片损坏按需重取
         return True
     return df is None or df.empty
 

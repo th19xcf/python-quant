@@ -421,6 +421,8 @@ def load_stock_basic(store_root: Path | str) -> pl.DataFrame:
             '跳过远程 stock_basic 查询，按无数据处理')
         frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)
     else:
+        from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
+
         from src.database.db_manager import DatabaseManager  # noqa: PLC0415
         from src.utils.config import get_config  # noqa: PLC0415
 
@@ -439,7 +441,8 @@ def load_stock_basic(store_root: Path | str) -> pl.DataFrame:
             finally:
                 db.disconnect()
         # 兜底理由：离线/库不可用时按无数据处理，不阻断代码迁移映射构建
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, RuntimeError, SQLAlchemyError,
+                pl.exceptions.PolarsError) as exc:
             logger.warning(
                 f'[code_migration] stock_basic 不可用，按无数据处理: {exc}')
             frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)

@@ -68,7 +68,7 @@ def wrong_suffix_codes(values: Iterable[Any]) -> list[str]:
 def _scan_parquet(path: Path, rel: str) -> list[dict[str, Any]]:
     try:
         schema = pl.read_parquet_schema(path)
-    except Exception:  # noqa: BLE001 - 坏文件交给体检主流程报
+    except (OSError, pl.exceptions.PolarsError):  # 坏文件交给体检主流程报
         return []
     columns = [col for col in schema if col in _CODE_COLUMNS]
     if not columns:

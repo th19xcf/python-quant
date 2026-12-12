@@ -310,7 +310,7 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
                              .select('ts_code',
                                      pl.col('effective_date').alias('ex_date'))
                              .unique())
-        except Exception:  # noqa: BLE001 - 股本表口径异常不阻断其余规则
+        except (OSError, ValueError, pl.exceptions.PolarsError):  # 股本表口径异常不阻断其余规则
             shares_events = pl.DataFrame(
                 schema={'ts_code': pl.String, 'ex_date': pl.Date})
 
@@ -618,7 +618,8 @@ def _guarded(result_factory, key: str) -> RuleResult:
     start = time.perf_counter()
     try:
         result = result_factory()
-    except Exception as exc:  # noqa: BLE001 - 单条规则失败不得影响其余规则与日更退出码
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+            pl.exceptions.PolarsError) as exc:  # 单条规则失败不得影响其余规则与日更退出码
         result = RuleResult(
             key=key, title=RULE_TITLES[key], status='error', hits=0,
             codes=0, rows=0, detail=f'规则执行失败：{exc}',

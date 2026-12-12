@@ -1341,7 +1341,7 @@ def record_token_log(
         if not model or model == 'unknown':
             try:
                 model = current_model()[0]
-            except Exception:  # noqa: BLE001 —— 模型读取永不阻断收口
+            except (OSError, ValueError, KeyError, IndexError, TypeError):  # 模型读取永不阻断收口
                 model = 'unknown'
     unmeasured = token_log.UNMEASURED
 

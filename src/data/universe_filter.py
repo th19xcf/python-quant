@@ -683,7 +683,7 @@ def _remaining_trading_days(calendar: Any, day: date, end: date) -> int:
     if coverage is None or end <= coverage:
         return calendar.count(day, end)
     covered = calendar.count(day, coverage) if coverage > day else 0
-    holidays = getattr(calendar, 'holidays', frozenset())
+    holidays: Any = getattr(calendar, 'holidays', frozenset())
     tail = 0
     current = max(day, coverage) + timedelta(days=1)
     while current <= end:

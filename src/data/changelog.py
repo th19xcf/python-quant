@@ -447,7 +447,7 @@ def flush_changelog(csv_file: str | os.PathLike[str] | None = None) -> int:
 def _flush_all_on_exit() -> None:
     try:
         flush_changelog()
-    except Exception as exc:  # noqa: BLE001 - 退出阶段只能告警，不能阻断解释器退出
+    except (OSError, ValueError) as exc:  # 退出阶段只能告警，不能阻断解释器退出
         sys.stderr.write(f"[changelog] 退出时批次落盘失败：{type(exc).__name__}: {exc}\n")
 
 
@@ -483,7 +483,7 @@ def batched_changelog(
             else:
                 try:
                     flush_changelog()
-                except Exception as flush_exc:  # noqa: BLE001
+                except (OSError, ValueError) as flush_exc:
                     sys.stderr.write(
                         "[changelog] 批次落盘失败（原异常继续传播）："
                         f"{type(flush_exc).__name__}: {flush_exc}\n")

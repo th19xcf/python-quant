@@ -248,7 +248,7 @@ class ReferenceResolver:
                     .select(pl.col(column).max()).collect()
                 value = _as_date(frame.row(0, named=False)[0])
             # 兜底理由：参考源取不到时必须落成 freshness_unknown，不能中断体检
-            except Exception:  # noqa: BLE001
+            except (OSError, pl.exceptions.PolarsError):
                 value = None
         self._cache[(key, column)] = value
         return value
@@ -283,7 +283,7 @@ def _member_signature(files: list[Path]) -> tuple[str, int] | None:
         frame = pl.scan_parquet([str(p) for p in files]).select(
             'ts_code').collect() if files else None
     # 兜底理由：成员列读取失败只影响观测，不影响新鲜度主判定
-    except Exception:  # noqa: BLE001
+    except (OSError, pl.exceptions.PolarsError):
         frame = None
     if frame is not None and 'ts_code' in frame.columns:
         codes = sorted({str(c) for c in frame['ts_code'].to_list() if c is not None})
@@ -292,7 +292,7 @@ def _member_signature(files: list[Path]) -> tuple[str, int] | None:
     try:
         rows = pl.scan_parquet([str(p) for p in files]).select(pl.len()).collect().row(0)[0]
     # 兜底理由：同上，观测失败不阻断主流程
-    except Exception:  # noqa: BLE001
+    except (OSError, pl.exceptions.PolarsError):
         return None
     digest = hashlib.sha256(str(rows).encode('utf-8')).hexdigest()[:16]
     return digest, int(rows)
@@ -806,7 +806,8 @@ def _self_consistency_entry(root: Path, out_dir: Path,
             'results': [item.as_dict() for item in results],
         }
     # 兜底理由：自洽规则是 advisory，任何失败都不得阻断既有体检与日更
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+            pl.exceptions.PolarsError) as exc:
         return {
             'summary': f'数值自洽性：执行失败（{exc}）',
             'error': str(exc),

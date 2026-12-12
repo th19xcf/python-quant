@@ -796,7 +796,7 @@ def load_code_migration_pairs(store_root: Path | str) -> list[tuple[str, str]]:
         return []
     try:
         frame = pl.read_parquet(path, columns=['old_ts_code', 'new_ts_code'])
-    except Exception:  # noqa: BLE001  缺列/坏文件不阻断 ST 构建
+    except (OSError, pl.exceptions.PolarsError):  # 缺列/坏文件不阻断 ST 构建
         logger.warning(f'[st] 代码迁移映射不可读，旧码去重跳过: {path}')
         return []
     pairs: set[tuple[str, str]] = set()

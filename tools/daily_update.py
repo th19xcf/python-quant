@@ -1147,7 +1147,8 @@ def _registered_source_lag_codes(root: Path) -> dict[tuple[str, str], str]:
         parts = Path(dataset).parts
         if len(parts) < 2:
             continue
-        gap = entry.get('gap') if isinstance(entry.get('gap'), dict) else {}
+        raw_gap = entry.get('gap')
+        gap: dict[str, Any] = raw_gap if isinstance(raw_gap, dict) else {}
         start = str(gap.get('start') or '')[:10]
         kind = parts[1]
         for match in root.glob(dataset):
@@ -1169,7 +1170,8 @@ def _split_source_lag(root: Path, gaps: list[dict[str, Any]]
         return [], gaps
     lag, rest = [], []
     for item in gaps:
-        start = covered.get((item.get('data_type'), item.get('ts_code')))
+        key = (str(item.get('data_type') or ''), str(item.get('ts_code') or ''))
+        start = covered.get(key)
         local_end = str(item.get('local_end') or '')[:10]
         if start and local_end and _within_registered_tail_gap(
                 local_end, start, root):
@@ -2291,7 +2293,7 @@ def _run_extended_contracts(root: Path) -> tuple[bool, str]:
     try:
         proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=600)
-    except Exception as exc:  # noqa: BLE001 - 契约巡检失败不能反噬日更
+    except (OSError, subprocess.SubprocessError) as exc:  # 契约巡检失败不能反噬日更
         return False, f'契约巡检跳过（{type(exc).__name__}）'
     summary: dict[str, Any] = {}
     try:

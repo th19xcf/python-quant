@@ -817,7 +817,7 @@ class FinancialsCollector:
             try:
                 rows = self._fetch_valuation_day(day)
             # 兜底理由：单日失败（含分页中断）只记失败，不让整轮回补报废
-            except Exception as exc:  # noqa: BLE001
+            except (RuntimeError, ValueError, TypeError, KeyError) as exc:
                 failed_days += 1
                 result.failed += 1
                 logger.error(f'[financials] 估值批量 {day} 拉取失败: {exc}')
