@@ -14,6 +14,12 @@ r"""不可重建数据资产备份 + SHA256 校验。
 （路径 / 字节数 / sha256 / mtime）；``--verify`` 逐项复算哈希。
 只做复制与校验，**绝不删除任何文件**。
 
+源端已删除 / 改名 / 退役的副本不再属于在役清单，但可能是某份数据的唯一
+留存，只能归档：``archive_orphans`` 把它们整体移入备份目录下的
+``_archived_orphans/``（保留相对路径、逐件比对移入前后 sha256）。
+``--verify`` 只核对 manifest 内的在役件，归档区由 ``archived_summary``
+单独统计，不计入在役件数，也不参与缺失判定。
+
 典型用法::
 
     python tools/backup_critical_assets.py --dest G:/git/python-quant-critical
@@ -197,6 +203,9 @@ def _resolve_tdx_root() -> Path:
     return Path('D:/zxzq')
 
 MANIFEST_NAME = 'manifest.json'
+#: 归档区目录名（相对备份根）：源已不存在的孤儿副本移入此处，保留原相对路径。
+#: 归档件不计入在役件数、不参与 ``--verify`` 的缺失判定，只做单独统计。
+ARCHIVED_DIRNAME = '_archived_orphans'
 
 
 def external_assets() -> list[tuple[Path, str]]:
@@ -250,6 +259,58 @@ def _entry(path: Path, key: str) -> dict[str, Any]:
     }
 
 
+def _is_archived(relative: str) -> bool:
+    """判断备份键是否落在归档区（``_archived_orphans/``）内。"""
+    normalized = str(relative).replace('\\', '/')
+    return normalized == ARCHIVED_DIRNAME or normalized.startswith(f'{ARCHIVED_DIRNAME}/')
+
+
+def archived_summary(dest: Path) -> dict[str, Any]:
+    """归档区单独统计（件数 / 字节），不计入在役件数。"""
+    base = dest / ARCHIVED_DIRNAME
+    if not base.is_dir():
+        return {'file_count': 0, 'total_bytes': 0}
+    files = [path for path in base.rglob('*') if path.is_file()]
+    return {
+        'file_count': len(files),
+        'total_bytes': sum(path.stat().st_size for path in files),
+    }
+
+
+def archive_orphans(dest: Path, relatives: Iterable[str]) -> list[dict[str, Any]]:
+    """把备份目录内的孤儿副本移入 ``_archived_orphans/``，保留相对路径。
+
+    只移动、不删除、不改写内容：逐件比较移入前后 sha256，不一致即抛错。
+    目标已存在或源不存在时抛错，不做覆盖（避免两份不同内容相互顶替）。
+    """
+    base = dest / ARCHIVED_DIRNAME
+    entries: list[dict[str, Any]] = []
+    for raw in relatives:
+        relative = str(raw).replace('\\', '/').strip()
+        if not relative:
+            continue
+        if _is_archived(relative):
+            raise ValueError(f'已在归档区内: {relative}')
+        source = dest / relative
+        if not source.is_file():
+            raise FileNotFoundError(f'待归档文件不存在: {relative}')
+        target = base / relative
+        if target.exists():
+            raise FileExistsError(f'归档目标已存在: {relative}')
+        before = _sha256(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(target))
+        after = _sha256(target)
+        if before != after:
+            raise RuntimeError(f'移入后 SHA256 不一致: {relative}')
+        entries.append({
+            'relative_path': relative,
+            'bytes': target.stat().st_size,
+            'sha256': after,
+        })
+    return entries
+
+
 def backup(root: Path, dest: Path) -> dict[str, Any]:
     """复制资产并写 manifest，返回清单载荷。"""
     assets = collect_assets(root)
@@ -281,6 +342,9 @@ def verify(root: Path, dest: Path, *,
 
     ``ignore`` 为不参与比对的备份键（相对路径）：供调用方排除「会在校验后
     立即被自己重写」的产物，如门禁自身的当日报告。
+
+    只核对 manifest 内的在役件：归档区（``_archived_orphans/``）的条目跳过，
+    既不参与通过数也不参与缺失判定，由 :func:`archived_summary` 单独统计。
     """
     manifest = dest / MANIFEST_NAME
     if not manifest.is_file():
@@ -290,15 +354,18 @@ def verify(root: Path, dest: Path, *,
     problems: list[str] = []
     passed = 0
     for item in payload.get('files', []):
-        relative = str(item['relative_path'])
-        if relative in skip:
+        relative = str(item['relative_path']).replace('\\', '/')
+        if relative in skip or _is_archived(relative):
             continue
         # 新 manifest 带 source_path（支持项目外源数据）；旧 manifest 回退到项目内路径
         raw_source = item.get('source_path')
         source = Path(raw_source) if raw_source else root / relative
         target = dest / relative
         if not target.is_file():
-            problems.append(f'备份文件缺失: {relative}')
+            if (dest / ARCHIVED_DIRNAME / relative).is_file():
+                problems.append(f'在役件仅存在于归档区: {relative}')
+            else:
+                problems.append(f'备份文件缺失: {relative}')
             continue
         actual = _sha256(target)
         if actual != item['sha256']:
@@ -328,7 +395,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         passed, failed, problems = verify(root, dest)
-        logger.info(f'校验完成: 通过 {passed} 项，问题 {failed} 项')
+        archived = archived_summary(dest)
+        logger.info(
+            f'校验完成: 在役通过 {passed} 项，问题 {failed} 项；'
+            f'归档区 {archived["file_count"]} 件 / {archived["total_bytes"]} B'
+            '（单独统计，不计入在役）'
+        )
         for problem in problems:
             logger.error(problem)
         return 1 if failed else 0
