@@ -466,7 +466,7 @@
     {
       "category": "体检、校验与审计",
       "replacement": "tools/dataset_health_check.py",
-      "count": 44,
+      "count": 45,
       "scripts": [
         "tools/a5_limit_reconcile.py",
         "tools/bench_local_store.py",
@@ -494,6 +494,7 @@
         "tools/l3_cross_section.py",
         "tools/l3_diagnostics.py",
         "tools/l3_execution.py",
+        "tools/l3_factor_panel.py",
         "tools/l3_judge_model.py",
         "tools/l3_lineage_check.py",
         "tools/l3_second_impl.py",

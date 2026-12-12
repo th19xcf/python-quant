@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+# [LEGACY] P2-1 登记：内部因子面板模块，无命令行入口，不单独对外提供入口。
+"""L3 因子面板桥接：把契约冻结的因子算好并注入 S2 冻结行情的 ``frames``。
+
+职责边界：
+
+- 只做「股本对齐 → 因子列计算 → 注入 frames」这一层，不取行情（S2 负责）、
+  不切窗口（S3）、不撮合（S4）、不统计（S5）、不判决（S6/S7/S8）。
+- 口径唯一来源 ``docs/L3单信号检验契约_20日换手率_2026-12-12.md`` 第三、四、
+  十一节，与 ``tools/l3_contract.py`` 的 ``formula_digest`` 一一对应：
+
+  * ``float_share`` 取 ``data/local_store/meta/factors/stock_shares.parquet``，
+    按 ``effective_date`` 做 as-of 前向填充（区间事实，不按公告日提前使用）；
+  * ``turnover_20 = rolling_mean(((volume*100)/float_share), 20, min_periods=20)``，
+    ``volume`` 单位「手」×100 转股，窗口不足 20 个有效行即置空，不做部分窗口；
+  * 字段名固定 ``turnover_20``，与契约 ``factor_field`` 一致。
+
+显式失败（``FactorPanelError``）：行情缺 ``date``/``volume`` 列、行情日期未按
+升序、股本表缺该标的、或 as-of 后仍有空股本。不得静默补空或用近似因子顶替。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping
+
+import polars as pl
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_STORE_ROOT = ROOT / 'data' / 'local_store'
+SHARE_COLUMN = 'float_share'
+FACTOR_FIELD = 'turnover_20'
+WINDOW = 20
+MIN_PERIODS = 20
+VOLUME_TO_SHARES = 100.0
+
+
+class FactorPanelError(ValueError):
+    """因子面板输入非法或无法按冻结口径构造。"""
+
+
+def load_float_share(store_root: Any = None) -> pl.DataFrame:
+    """读取股本表并只保留正股本的 ``(ts_code, effective_date, float_share)``。"""
+    from src.data.local_store.share_capital import read_shares
+
+    frame = read_shares(root=store_root,
+                        columns=['ts_code', 'effective_date', SHARE_COLUMN])
+    if frame is None or frame.height == 0:
+        raise FactorPanelError(
+            f'{Path(store_root or DEFAULT_STORE_ROOT)}: 股本表缺失或为空')
+    frame = frame.filter(pl.col(SHARE_COLUMN) > 0)
+    if frame.height == 0:
+        raise FactorPanelError('股本表内没有正股本记录')
+    return frame.sort(['ts_code', 'effective_date'])
+
+
+def _shares_by_code(shares: pl.DataFrame) -> dict[str, pl.DataFrame]:
+    if not isinstance(shares, pl.DataFrame):
+        raise FactorPanelError('shares 必须是 polars.DataFrame')
+    missing = [name for name in ('ts_code', 'effective_date', SHARE_COLUMN)
+               if name not in shares.columns]
+    if missing:
+        raise FactorPanelError(f'shares 缺列：{missing}')
+    grouped = shares.sort(['ts_code', 'effective_date']).partition_by(
+        'ts_code', as_dict=True)
+    return {key[0]: part for key, part in grouped.items()}
+
+
+def attach_float_share(frames: Mapping[str, Any],
+                       shares: pl.DataFrame | None = None,
+                       *, allow_missing: bool = False) -> dict[str, pl.DataFrame]:
+    """按 ``effective_date`` as-of 前向填充，把 ``float_share`` 注入逐票行情。
+
+    ``allow_missing=True`` 时，股本表完全没有记录的标的整只剔除（不补空）：
+    这类标的不可能算出冻结公式的因子，由 S2 冻结登记到 ``universe_skipped``。
+    """
+    if not isinstance(frames, Mapping):
+        raise FactorPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    table = load_float_share() if shares is None else shares
+    by_code = _shares_by_code(table)
+    out: dict[str, pl.DataFrame] = {}
+    problems: list[str] = []
+    for code, frame in frames.items():
+        if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+            out[code] = frame
+            continue
+        if 'date' not in frame.columns:
+            raise FactorPanelError(f'{code}: 行情缺 date 列')
+        part = by_code.get(code)
+        if part is None or part.height == 0:
+            if allow_missing:
+                continue
+            problems.append(f'{code}: 股本表无该标的')
+            continue
+        base = frame.drop(SHARE_COLUMN) if SHARE_COLUMN in frame.columns else frame
+        base = base.sort('date').with_row_index('_l3_row')
+        merged = base.join_asof(
+            part.select(['effective_date', SHARE_COLUMN]),
+            left_on='date', right_on='effective_date', strategy='backward')
+        nulls = merged[SHARE_COLUMN].null_count()
+        if nulls:
+            problems.append(
+                f'{code}: as-of 后仍有 {nulls} 行无股本'
+                f'（首行 {merged["date"].min()}）')
+            continue
+        out[code] = merged.drop('_l3_row')
+    if problems:
+        raise FactorPanelError('股本对齐失败：' + ' | '.join(problems[:20]))
+    return out
+
+
+def has_factor_inputs(frame: pl.DataFrame, code: str = '?') -> bool:
+    """判断行情是否具备因子计算所需列（date/volume/float_share）。"""
+    missing = [name for name in ('date', 'volume', SHARE_COLUMN)
+               if name not in frame.columns]
+    if missing:
+        raise FactorPanelError(f'{code}: 行情缺因子输入列 {missing}')
+    return True
+
+
+def add_turnover_20(frame: pl.DataFrame, code: str = '?') -> pl.DataFrame:
+    """按冻结公式追加 ``turnover_20``；窗口不足 20 个有效行即置空。"""
+    if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+        raise FactorPanelError(f'{code}: 行情必须是非空 DataFrame')
+    has_factor_inputs(frame, code)
+    if not frame['date'].is_sorted():
+        raise FactorPanelError(f'{code}: 行情日期未按升序，无法按行滚动')
+    turnover = (
+        pl.when(pl.col(SHARE_COLUMN) > 0)
+        .then(pl.col('volume') * VOLUME_TO_SHARES / pl.col(SHARE_COLUMN))
+        .otherwise(None)
+    )
+    factor = turnover.rolling_mean(
+        window_size=WINDOW, min_samples=MIN_PERIODS).alias(FACTOR_FIELD)
+    return frame.with_columns(factor)
+
+
+def attach_turnover_20(frames: Mapping[str, Any]) -> dict[str, pl.DataFrame]:
+    """对已含 ``float_share`` 的逐票行情批量追加 ``turnover_20``。"""
+    if not isinstance(frames, Mapping):
+        raise FactorPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    return {code: add_turnover_20(frame, code) for code, frame in frames.items()}
+
+
+def attach_factor(frames: Mapping[str, Any],
+                  shares: pl.DataFrame | None = None) -> dict[str, pl.DataFrame]:
+    """一次完成「股本注入 + 因子列注入」，供 S2 冻结与 S4 横截面共用。"""
+    aligned = attach_float_share(frames, shares=shares)
+    return {code: add_turnover_20(frame, code) for code, frame in aligned.items()}
+
+
+def needs_factor(spec: Mapping[str, Any]) -> bool:
+    """按 spec 的 ``input_fields`` 判断本 case 是否需要因子面板。"""
+    signal = spec.get('signal_definition')
+    if not isinstance(signal, Mapping):
+        return False
+    fields = set(signal.get('input_fields') or [])
+    return {'volume', SHARE_COLUMN} <= fields
+
+
+__all__ = [
+    'FACTOR_FIELD',
+    'MIN_PERIODS',
+    'WINDOW',
+    'FactorPanelError',
+    'add_turnover_20',
+    'attach_factor',
+    'attach_float_share',
+    'attach_turnover_20',
+    'load_float_share',
+    'needs_factor',
+]

@@ -266,7 +266,9 @@ def build_windows(  # noqa: C901
     tail_days = total - full_windows * h
     if full_windows == 0:
         raise WindowDataError(f'分析样本 {total} 个交易日不足一个持有期 h={h}')
-    analysis_offset = calendar.index(analysis_start_date)
+    # 分析样本起点可能不是交易日（如 2010-01-01）：以首个满足
+    # ``day >= analysis_start`` 的交易日为切窗起点，信号日仍取日历上的前一交易日。
+    analysis_offset = calendar.index(analysis_days[0])
 
     windows: list[dict[str, Any]] = []
     for index in range(full_windows):

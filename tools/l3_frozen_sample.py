@@ -71,13 +71,17 @@ SOURCE_KEYS = ('codes', 'ts_codes', 'symbols', 'universe')
 START_KEYS = ('start', 'start_date', 'analysis_start')
 #: 复权降级审计（可选键）：{count: 降级次数, codes: 受影响标的升序清单}
 QFQ_DEGRADATION_KEY = 'qfq_degradation'
+#: 候选池内未进入评分池的标的（可选键）：升序代码清单
+#: 情形：分析区间无行情行，或因子输入（``float_share``）整只缺记录。
+UNIVERSE_SKIPPED_KEY = 'universe_skipped'
 FREEZE_KEYS = frozenset({
     'freeze_version', 'price_source', 'adjustment', 'as_of', 'frequency',
     'sample_start', 'data_end', 'input_fields', 'universe', 'universe_hash',
     'symbols', 'series_hash', 'fingerprint', QFQ_DEGRADATION_KEY,
+    UNIVERSE_SKIPPED_KEY,
 })
-#: 旧冻结描述没有降级审计，读取时保持向后兼容
-FREEZE_OPTIONAL_KEYS = frozenset({QFQ_DEGRADATION_KEY})
+#: 旧冻结描述没有降级审计与无行标的审计，读取时保持向后兼容
+FREEZE_OPTIONAL_KEYS = frozenset({QFQ_DEGRADATION_KEY, UNIVERSE_SKIPPED_KEY})
 SYMBOL_KEYS = frozenset({
     'ts_code', 'rows', 'start', 'end', 'input_fields', 'sha256',
 })
@@ -217,8 +221,11 @@ def _prepare_frame(
     fields: list[str],
     *,
     require_full_coverage: bool,
-) -> tuple[pl.DataFrame, dict[str, Any]]:
+    allow_empty: bool = False,
+) -> tuple[pl.DataFrame | None, dict[str, Any] | None]:
     if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+        if allow_empty:
+            return None, None
         raise FreezeDataError(f'{code}: 请求区间内无行情行')
     if 'date' not in frame.columns:
         raise FreezeDataError(f'{code}: 行情缺 date 列')
@@ -228,6 +235,8 @@ def _prepare_frame(
     frame = frame.with_columns(_to_date_expr(frame))
     frame = frame.filter((pl.col('date') >= start) & (pl.col('date') <= end))
     if frame.is_empty():
+        if allow_empty:
+            return None, None
         raise FreezeDataError(
             f'{code}: {start.isoformat()}~{end.isoformat()} 区间内无行情行')
     frame = frame.sort('date')
@@ -256,21 +265,69 @@ def _prepare_frame(
     return frame, record
 
 
+def make_provider(*, include_delisted: bool = False) -> Provider:
+    """构造生产取数 provider；``include_delisted`` 时不过滤退市标的。
+
+    横截面口径要求「含已退市标的，避免幸存者偏差」（契约第六节），因此 L3
+    需要绕过回测批量入口的退市剔除；退市标的仍只读本地列存并走同一出口
+    复权（``_batch_from_local_store``），不改变复权与时点口径。取数结果以
+    ``(frames, degradation)`` 返回，降级记录供冻结审计使用。
+    """
+    from src.usecases.run_backtest import _get_shared_data_fetcher
+
+    def provider(codes: list[str], start: str, end: str, frequency: str,
+                 adjustment: str, as_of: str) -> tuple[dict[str, Any], list]:
+        fetcher, _db = _get_shared_data_fetcher()
+        anchor = date.fromisoformat(as_of) if as_of else None
+        if not include_delisted:
+            degradation: list[dict[str, Any]] = []
+            frames = fetcher.get_stock_batch(
+                list(codes), start, end, frequency=frequency,
+                adjustment_type=adjustment, as_of=anchor,
+                degradation_sink=degradation)
+            return frames, degradation
+        from src.data.managers.data_fetcher import _qfq_degrade_collection
+
+        with _qfq_degrade_collection() as collector:
+            cache_params = {
+                'frequency': frequency,
+                'adjustment_type': adjustment,
+                'as_of': str(anchor) if anchor else None,
+            }
+            frames, pending = fetcher._batch_from_local_store(  # noqa: SLF001
+                list(codes), start, end, frequency, adjustment, anchor,
+                cache_params)
+            for code in pending:
+                try:
+                    frame = fetcher.get_stock_data(
+                        code, start, end, frequency, adjustment, anchor)
+                except Exception:  # noqa: BLE001 - 先判定本地是否真的无行
+                    probe = fetcher._get_data_from_local_store(  # noqa: SLF001
+                        'stock', code, start, end, frequency)
+                    if probe is None or probe.is_empty():
+                        # 区间内本地确无行情行（如早年退市标的），不伪造行，
+                        # 由冻结的 universe_skipped 审计登记。
+                        continue
+                    raise
+                if not frame.is_empty():
+                    frames[code] = frame
+            degradation = list(collector.records)
+        return frames, degradation
+
+    return provider
+
+
 def _default_provider(
     codes: list[str], start: str, end: str, frequency: str,
     adjustment: str, as_of: str,
     degradation_sink: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """生产取数：复用回测取数单入口，不在此处直接读 parquet。"""
-    from src.usecases.run_backtest import _get_shared_data_fetcher
-
-    fetcher, _db = _get_shared_data_fetcher()
-    return fetcher.get_stock_batch(
-        list(codes), start, end, frequency=frequency,
-        adjustment_type=adjustment,
-        as_of=date.fromisoformat(as_of) if as_of else None,
-        degradation_sink=degradation_sink,
-    )
+    frames, degradation = make_provider()(
+        list(codes), start, end, frequency, adjustment, as_of)
+    if degradation_sink is not None:
+        degradation_sink.extend(degradation)
+    return frames
 
 
 def _split_provider_result(result: Any) -> tuple[Any, list[dict[str, Any]]]:
@@ -301,11 +358,17 @@ def build_frozen_sample(
     provider: Provider | None = None,
     frequency: str = DEFAULT_FREQUENCY,
     require_full_coverage: bool = True,
+    allow_empty_codes: bool = False,
 ) -> dict[str, Any]:
     """按 spec 的标的池与 data_end 生成冻结描述（可复现的输入指纹）。
 
     ``start`` 优先级：显式参数 > ``spec.stock_universe.start``。二者都缺即报错，
     因为「从最早可用数据开始」会随实时表状态漂移，不可复现。
+
+    ``allow_empty_codes`` 为横截面留活口：候选池内某标的在分析区间完全没有
+    行情行、或因子输入整只缺失时，不伪造行、不补空，而是登记到
+    ``universe_skipped`` 并排除出评分池（用于「候选池 − 不可评估标的 =
+    实际评估池」的可回溯口径）。
     """
     if not isinstance(spec, dict):
         raise FreezeError('spec 必须是对象')
@@ -326,13 +389,21 @@ def build_frozen_sample(
         frames, degradation = _split_provider_result(provider(*args))
 
     symbols: list[dict[str, Any]] = []
+    no_rows: list[str] = []
     for code in universe:
         frame = frames.get(code) if isinstance(frames, dict) else None
         _prepared, record = _prepare_frame(
             code, frame, start_date, end_date, fields,
-            require_full_coverage=require_full_coverage)
+            require_full_coverage=require_full_coverage,
+            allow_empty=allow_empty_codes)
+        if record is None:
+            no_rows.append(code)
+            continue
         symbols.append(record)
     symbols.sort(key=lambda item: item['ts_code'])
+    evaluated = [code for code in universe if code not in set(no_rows)]
+    if not evaluated:
+        raise FreezeDataError('候选池内没有任何标的在分析区间有行情行')
 
     base = {
         'freeze_version': FREEZE_VERSION,
@@ -343,11 +414,12 @@ def build_frozen_sample(
         'sample_start': start_date.isoformat(),
         'data_end': end_date.isoformat(),
         'input_fields': list(fields),
-        'universe': list(universe),
-        'universe_hash': _sha256_text(canonical_json(universe)),
+        'universe': evaluated,
+        'universe_hash': _sha256_text(canonical_json(evaluated)),
         'symbols': symbols,
         'series_hash': _sha256_text(canonical_json(symbols)),
         QFQ_DEGRADATION_KEY: _summarize_qfq_degradation(degradation),
+        UNIVERSE_SKIPPED_KEY: sorted(no_rows),
     }
     return {**base, 'fingerprint': _sha256_text(canonical_json(base))}
 
@@ -449,6 +521,19 @@ def _validate_qfq_degradation(frozen: dict) -> None:
             f'frozen.{QFQ_DEGRADATION_KEY}.codes 必须是去重升序的标的数组')
 
 
+def _validate_no_rows(frozen: dict) -> None:
+    """校验可选的「候选池无行情行」审计；旧冻结描述缺失该键时保持兼容。"""
+    codes = frozen.get(UNIVERSE_SKIPPED_KEY)
+    if codes is None:
+        return
+    if (not isinstance(codes, list)
+            or any(not isinstance(code, str) or not TOKEN.fullmatch(code)
+                   for code in codes)
+            or codes != sorted(set(codes))):
+        raise FreezeError(
+            f'frozen.{UNIVERSE_SKIPPED_KEY} 必须是去重升序的标的数组')
+
+
 def _validate_frozen(frozen: Any) -> dict[str, Any]:
     if not isinstance(frozen, dict):
         raise FreezeError('冻结描述必须是对象')
@@ -458,6 +543,7 @@ def _validate_frozen(frozen: Any) -> dict[str, Any]:
         raise FreezeError(f'冻结描述键不合法：多 {unknown} 缺 {missing}')
     _validate_header(frozen)
     _validate_qfq_degradation(frozen)
+    _validate_no_rows(frozen)
     fields, universe = _validate_fields_universe(frozen)
     symbols = frozen['symbols']
     if not isinstance(symbols, list):

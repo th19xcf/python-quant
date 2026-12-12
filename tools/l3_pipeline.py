@@ -54,6 +54,7 @@ from tools import l3_contract as contract  # noqa: E402
 from tools import l3_cross_section as cross_section  # noqa: E402
 from tools import l3_diagnostics_chain as diagnostics_chain  # noqa: E402
 from tools import l3_execution as execution  # noqa: E402
+from tools import l3_factor_panel as factor_panel  # noqa: E402
 from tools import l3_frozen_sample as frozen_sample  # noqa: E402
 from tools import l3_judge_model as judge_model  # noqa: E402
 from tools import l3_ledger as ledger  # noqa: E402
@@ -485,6 +486,17 @@ def _guard_stage(stage: str, func: Callable[[], Any]) -> Callable[[], Any]:
     return run
 
 
+def _factor_provider(base: Callable[..., Any]) -> Callable[..., Any]:
+    """在取数出口注入 ``float_share``，其余帧内容与降级记录原样透传。"""
+    def provider(codes, start, end, frequency, adjustment, as_of):
+        result = base(codes, start, end, frequency, adjustment, as_of)
+        frames, degradation = frozen_sample._split_provider_result(result)
+        return factor_panel.attach_float_share(
+            frames, allow_missing=True), degradation
+
+    return provider
+
+
 def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  # noqa: C901
              provider=None, out_root: Path | None = None,
              ledger_path: Path | None = None, batch_size: int = 1,
@@ -523,7 +535,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
 
     ctx: dict[str, Any] = {
         "prereg": None, "frozen": None, "frames": None, "windows": None,
-        "cs": None,
+        "cs": None, "factor": False, "provider": provider,
         "exec": None, "stats": None, "stats_block": None, "diag": None,
         "state": None, "dsr": None, "p": None, "uncomputable": "",
         "ledger_status": "replay" if replay else "", "replay": replay,
@@ -545,8 +557,18 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
 
     def p1():
         start = case.get("sample_start")
+        ctx["factor"] = factor_panel.needs_factor(spec)
+        prov = provider
+        if ctx["factor"]:
+            # 横截面口径含已退市标的（契约第六节），取数不过滤退市；
+            # 候选池内无法评估的标的（无行情行/无股本）登记到 universe_skipped。
+            base = provider or frozen_sample.make_provider(include_delisted=True)
+            prov = _factor_provider(base)
+        ctx["provider"] = prov
         ctx["frozen"] = frozen_sample.build_frozen_sample(
-            spec, data_end, start=start, provider=provider)
+            spec, data_end, start=start, provider=prov,
+            require_full_coverage=not ctx["factor"],
+            allow_empty_codes=ctx["factor"])
         (out_dir / "frozen.json").write_text(
             json.dumps(ctx["frozen"], ensure_ascii=False, sort_keys=True,
                        indent=2) + "\n", encoding="utf-8")
@@ -555,7 +577,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
     def p2():
         frozen = ctx["frozen"]
         ctx["frames"] = frozen_sample.load_frozen_sample(
-            frozen, provider=provider)
+            frozen, provider=ctx["provider"])
+        if ctx["factor"]:
+            ctx["frames"] = factor_panel.attach_turnover_20(ctx["frames"])
         win = windows_mod.build_windows(
             frozen, ctx["frames"], h=h, line=line,
             segment_rule=str(case.get("segment_rule", "default_three")),
@@ -565,9 +589,12 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         if not win["data_sufficient"]:
             return orchestrator.stop_no_ledger("DATA_INSUFFICIENT")
         if line == "cs_top_decile_long":
+            factor_field = case.get("factor_field")
+            if not factor_field and ctx["factor"]:
+                factor_field = factor_panel.FACTOR_FIELD
             cs = cross_section.build_cross_section(
                 spec, ctx["frozen"], ctx["frames"], win,
-                factor_field=case.get("factor_field"),
+                factor_field=factor_field,
                 list_dates=case.get("list_dates"),
                 delisting_recovery=case.get("delisting_recovery"))
             if not cs["data_sufficient"]:
@@ -597,7 +624,11 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         win = ctx["windows"]
         daily = _daily_series(win, ctx["exec"])
         if line == "cs_top_decile_long":
-            n_perm = int((spec.get("null_distribution") or {}).get("B") or 500)
+            # 置换规模可被 case.n_perm 覆盖：契约 B=500 为下限，判决按扩样上限
+            # B=5000 执行；spec 内 null_distribution.B 保持不变（spec_hash 冻结）。
+            n_perm = int(case.get("n_perm")
+                         or (spec.get("null_distribution") or {}).get("B") or 500)
+            ctx["n_perm"] = n_perm
             result = stats.evaluate(
                 win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
                 data_end=win["data_end"], v_rule=_v_rule(spec),
@@ -696,6 +727,11 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
             diag_result=ctx["diag"], batch_key=str(case["batch_key"]),
             batch_size=batch_size, uncomputable_reason=reason,
             accepted_list_hash=str(case.get("accepted_list_hash", "none")))
+        if ctx.get("n_perm"):
+            # 冻结 spec 记录 B 下限；实际置换规模单独登记，避免口径看起来是 500。
+            evidence["null_distribution"] = {
+                **evidence["null_distribution"],
+                "B_executed": int(ctx["n_perm"])}
         fields = {
             "root_lineage_id": lineage_id,
             "lineage_id": lineage_id,
