@@ -289,8 +289,11 @@ def _merge_number_text(value: float | None) -> str:
 
 def merge_group(group: list[dict[str, str]]) -> tuple[dict[str, str], dict[str, Any]]:
     """合并同一日期 + 同一主题的多行：实测调用优先取大、耗时取大、归因取一致。"""
-    measured = [(_merge_number(row.get(COLUMNS['calls'])), row) for row in group]
-    measured = [(num, row) for num, row in measured if num is not None]
+    raw_calls = [(_merge_number(row.get(COLUMNS['calls'])), row) for row in group]
+    measured: list[tuple[float, dict[str, str]]] = []
+    for num, row in raw_calls:
+        if num is not None:
+            measured.append((num, row))
     if measured:
         best_calls = max(num for num, _ in measured)
         candidates = [row for num, row in measured if num == best_calls]

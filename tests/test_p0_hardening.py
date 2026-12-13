@@ -730,11 +730,49 @@ def test_shared_fetcher_close_releases_and_is_idempotent(monkeypatch):
     assert released == ['fetcher', 'db']
 
 
+def test_shared_fetcher_shutdown_is_idempotent_and_atexit_does_not_repeat(
+        monkeypatch):
+    """显式 ``shutdown()`` 可重复调用，且 atexit 兜底不得二次回收。
+
+    回收若只发生在解释器 finalize，线程池已被
+    ``concurrent.futures.thread._python_exit`` 先行 join，再 shutdown 会在
+    Windows 上触发 0xC0000409；因此要求调用方显式收尾、atexit 仅兜底且不重复。
+    """
+    rb = importlib.import_module('src.usecases.run_backtest')
+
+    released: list[str] = []
+
+    class _FakeFetcher:
+        def close(self) -> None:
+            released.append('fetcher')
+
+    class _FakeDb:
+        def disconnect(self) -> None:
+            released.append('db')
+
+    monkeypatch.setattr(rb, '_shared_fetcher', _FakeFetcher())
+    monkeypatch.setattr(rb, '_shared_db_manager', _FakeDb())
+
+    rb.shutdown()
+    rb.shutdown()
+    assert released == ['fetcher', 'db']
+
+    # atexit 兜底：资源已显式收尾，兜底路径不得再回收一次
+    rb._atexit_shutdown()
+    assert released == ['fetcher', 'db']
+
+    # 兜底本身仍要有效：未显式收尾时 atexit 必须完成回收
+    monkeypatch.setattr(rb, '_shared_fetcher', _FakeFetcher())
+    monkeypatch.setattr(rb, '_shared_db_manager', _FakeDb())
+    rb._atexit_shutdown()
+    assert released == ['fetcher', 'db', 'fetcher', 'db']
+
+
 def test_shared_fetcher_is_released_at_interpreter_exit():
     """P1-4：退出钩子必须真的挂在 atexit 上，进程退出时释放长驻资源。
 
     子进程内只导入用例模块、塞入假单例，不做任何显式 close；若没有
-    ``atexit.register(close_shared_data_fetcher)``，两个释放标记都不会出现。
+    ``atexit.register(_atexit_shutdown)``，两个释放标记都不会出现。
     """
     script = (
         'import importlib\n'

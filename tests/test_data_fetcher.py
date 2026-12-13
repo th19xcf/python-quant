@@ -544,6 +544,9 @@ def test_subprocess_isolation_timeout_terminates_workers():
 
     before_pids = {p.pid for p in psutil.Process().children(recursive=True)}
     try:
+        # 池预热（spawn 子进程 + 模块导入）不计入 per_source_timeout：
+        # 产品口径见 _get_process_executor 的 warmup 注释，故计时也从预热后开始。
+        fetcher._get_process_executor()
         t0 = time.time()
         out = fetcher._try_remote_sources_sequential(
             [src], "index", "000001.SH", "20240101", "20241231", "1d", "hfq",

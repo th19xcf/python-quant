@@ -137,11 +137,30 @@ def close_shared_data_fetcher() -> None:
         db.disconnect()
 
 
+def shutdown() -> None:
+    """显式收尾入口（幂等）：解释器退出前由调用方主动回收长驻取数资源。
+
+    不能只靠 ``atexit`` 兜底：CPython 的
+    ``concurrent.futures.thread._python_exit`` 经 ``threading._register_atexit``
+    注册，在 ``threading._shutdown`` 阶段（早于普通 ``atexit`` 回调）就 join 掉
+    线程池工作线程；等到普通 ``atexit`` 再 close，等于对已拆解的池做二次回收，
+    Windows 上表现为 ``__fastfail``/0xC0000409 且没有 traceback。因此 CLI/GUI
+    退出与 pytest 会话收尾都先显式调用本函数，``atexit`` 只作兜底。
+    """
+    close_shared_data_fetcher()
+
+
+def _atexit_shutdown() -> None:
+    """atexit 兜底：仅在调用方未显式收尾时回收，避免重复关闭已拆解的池。"""
+    if _shared_fetcher is None and _shared_db_manager is None:
+        return
+    close_shared_data_fetcher()
+
+
 # 长驻资源不随单次回测释放（每次释放就让线程池/连接池反复重建，正是本模块
-# 引入单例要解决的问题），因此唯一的释放点是进程退出：注册退出钩子后，
-# DataFetcher 的线程池/子进程池与 DatabaseManager 的连接会话在解释器关闭前
-# 被真正回收。close_shared_data_fetcher 可重复调用，重复注册也无副作用。
-atexit.register(close_shared_data_fetcher)
+# 引入单例要解决的问题）；正常释放点是调用方显式 ``shutdown()``，解释器退出
+# 由 ``_atexit_shutdown`` 兜底，且已显式收尾过则不再重复回收。
+atexit.register(_atexit_shutdown)
 
 
 def _assemble_risk_engine(

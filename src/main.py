@@ -666,6 +666,15 @@ def _cleanup_system(plugin_manager, db_manager):
     except Exception as workbench_error:  # noqa: BLE001
         logger.warning(f"回测工作台收尾失败: {workbench_error}")
 
+    # 回测长驻取数资源（线程池/子进程池）必须在解释器 finalize 前显式回收，
+    # 只靠 atexit 兜底会撞上 concurrent.futures 的线程池已先行 join 的时序。
+    try:
+        from src.usecases.run_backtest import shutdown as backtest_shutdown
+
+        backtest_shutdown()
+    except Exception as backtest_error:  # noqa: BLE001
+        logger.warning(f"回测取数资源收尾失败: {backtest_error}")
+
     shutdown_event_bus()
     logger.info("事件总线已关闭")
 

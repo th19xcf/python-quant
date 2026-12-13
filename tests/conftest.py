@@ -9,6 +9,7 @@ import functools
 import importlib
 import json
 import os
+import sys
 import warnings
 
 _external_qpa_platform = os.environ.get("QT_QPA_PLATFORM")
@@ -173,6 +174,23 @@ def _isolate_daily_structured_artifacts(tmp_path_factory, monkeypatch):
         return
     base = tmp_path_factory.mktemp('daily_artifacts')
     monkeypatch.setattr(module, 'WORK_LOG_DIR', base)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _shutdown_shared_backtest_resources():
+    """会话收尾显式回收回测长驻取数资源（线程池/子进程池）。
+
+    只靠 ``run_backtest`` 的 ``atexit`` 兜底会把回收推迟到解释器 finalize：
+    ``concurrent.futures`` 的线程池已由 ``threading._register_atexit(_python_exit)``
+    先行 join，再 shutdown 已拆解的池在 Windows 上会触发 0xC0000409（``__fastfail``，
+    无 traceback）。这里在 pytest 仍能正常执行 Python 的阶段调用幂等 ``shutdown()``。
+
+    只在模块已被用例导入时才调用，避免为收尾额外承担导入开销与副作用。
+    """
+    yield
+    module = sys.modules.get('src.usecases.run_backtest')
+    if module is not None:
+        module.shutdown()
 
 
 @pytest.fixture(scope="session")
