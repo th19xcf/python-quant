@@ -114,15 +114,15 @@ python tools/source_probe.py --domain dividend_rights
 python tools/source_probe.py --domain trading_calendar --json
 ```
 
-## 三、legacy 清单（196 个）
+## 三、legacy 清单（197 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
-### 3.1 已知边界（legacy 196 个）
+### 3.1 已知边界（legacy 197 个）
 
 - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
 - **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 26 个正式入口，不列本清单；冒烟测试同理。
-- **为什么不整目录放开**：一次性把 196 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
+- **为什么不整目录放开**：一次性把 197 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
 - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
 - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。
 
