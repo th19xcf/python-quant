@@ -1,16 +1,19 @@
-"""数据集体检三处修复的回归测试（2026-12-06）。
+"""数据集体检的回归测试（2026-12-06 起，2026-12-13 补快照表判活）。
 
 覆盖：
 - session_ledger 新鲜度按 manifest.generated_at 判定（普通日不误报 stale）；
 - quotes_* 目录 manifest 行数落后于磁盘时能报 manifest_lag；
 - index_valuation 月末快照缺失后的补采重试判定；
-- 申万指数写盘后回写 quotes/manifest.json（修复 manifest 滞后）。
+- 申万指数写盘后回写 quotes/manifest.json（修复 manifest 滞后）；
+- 幂等写的快照表（futures_contracts）按 max(文件 mtime, manifest 构建时间) 判活；
+- ledger 登记为 standalone 局部重建时不拿它跟磁盘全表末日比滞后。
 """
 
 from __future__ import annotations
 
 import json
-from datetime import date
+import os
+from datetime import date, datetime, time
 from pathlib import Path
 
 import polars as pl
@@ -176,4 +179,121 @@ def test_index_valuation_month_end_rule(tmp_path, as_of, last, expect_stale, exp
     assert result['freshness_due'] is not None
     if expect_stale:
         assert '缺' in stale[0]['detail'] and '月末快照' in stale[0]['detail']
+
+
+
+# ----------------------------------------------------------------------
+# 2026-12-13：快照表幂等写与文件刷新日判活的冲突（futures_contracts 长期误报）
+# ----------------------------------------------------------------------
+_ROW = {
+    'ts_code': 'IF2412.CFX', 'symbol': 'IF2412', 'exchange': 'CFX', 'name': '沪深300',
+    'fut_code': 'IF', 'multiplier': 300.0, 'trade_unit': '手', 'per_unit': '300',
+    'quote_unit': '点', 'quote_unit_desc': '指数点', 'd_mode_desc': '现金交割',
+    'list_date': date(2024, 4, 22), 'delist_date': date(2024, 12, 20),
+    'd_month': '202412', 'last_ddate': '20241220',
+}
+
+
+def _write_futures_contracts(root: Path, *, mtime: date) -> None:
+    """写一份最小合约表，并把 mtime 固定在「最后一次内容变更日」。"""
+    contract = contract_for_key('futures_contracts')
+    target = root / 'meta' / 'multi_asset'
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / 'futures_contracts.parquet'
+    _cast(pl.DataFrame([_ROW]), contract).write_parquet(path)
+    stamp = datetime.combine(mtime, time(9, 0)).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+def _futures_ledger() -> dict:
+    """登记口径与磁盘对齐的 ledger（避免测试因 unregistered 告警变成 warn）。"""
+    return {'datasets': {'futures_contracts': {'last_write': {
+        'max_date': '2024-04-22', 'write_mode': 'scheduled'}}}}
+
+
+def _write_futures_manifest(root: Path, built_at: str | None) -> None:
+    path = root / 'meta' / 'multi_asset' / 'futures_manifest.json'
+    if built_at is None:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(json.dumps({'built_at': built_at, 'rows': 1}), encoding='utf-8')
+
+
+def test_snapshot_table_freshness_uses_freshness_manifest(tmp_path):
+    """内容不变→文件不落盘（mtime 停在 12-01），但流程每天都跑（manifest 12-11）。
+
+    只按 mtime 判活会把「跑了但没新合约上市」误判成停摆（lag 12 > 10 报 stale）；
+    并取 manifest 构建时间后应判 ok，且判据明确写成 manifest.built_at。
+    """
+    _write_futures_contracts(tmp_path, mtime=date(2026, 12, 1))
+    _write_futures_manifest(tmp_path, '2026-12-11T16:54:41')
+
+    result = check_dataset(contract_for_key('futures_contracts'), tmp_path,
+                           date(2026, 12, 13), _futures_ledger())
+
+    assert not [f for f in result['findings'] if f['kind'] == 'stale']
+    assert result['status'] == 'ok'
+    assert result['lag_days'] == 2
+    assert result['freshness_basis'] == 'manifest.built_at'
+    # 文件刷新日仍单独留证，便于区分「内容变更日」与「流程运行日」。
+    assert result['file_refresh_date'] == '2026-12-01'
+
+
+def test_snapshot_table_still_stale_when_manifest_also_old(tmp_path):
+    """manifest 也停在旧日 → 判停摆照旧（并取较晚者不等于放宽口径）。"""
+    _write_futures_contracts(tmp_path, mtime=date(2026, 12, 1))
+    _write_futures_manifest(tmp_path, '2026-12-01T18:04:39')
+
+    result = check_dataset(contract_for_key('futures_contracts'), tmp_path,
+                           date(2026, 12, 13), _futures_ledger())
+
+    stale = [f for f in result['findings'] if f['kind'] == 'stale']
+    assert stale and result['status'] == 'error'
+    assert '滞后 12 自然日' in stale[0]['detail']
+
+
+def test_snapshot_table_missing_manifest_warns_and_falls_back_to_mtime(tmp_path):
+    """声明了 freshness_manifest 却读不到：显式告警，不静默退回 mtime 判活。"""
+    _write_futures_contracts(tmp_path, mtime=date(2026, 12, 1))
+    _write_futures_manifest(tmp_path, None)
+
+    result = check_dataset(contract_for_key('futures_contracts'), tmp_path,
+                           date(2026, 12, 13), _futures_ledger())
+
+    kinds = {f['kind'] for f in result['findings']}
+    assert 'freshness_manifest_missing' in kinds
+    assert result['freshness_basis'] == 'file_mtime'
+
+
+def test_ledger_lag_skipped_for_standalone_write(tmp_path):
+    """standalone 是登记在案的一次性局部重建：max_date 只代表该分区，不判滞后。
+
+    limit_daily 被这样回写过 201912 分区后，ledger max_date 长期停在 2019-12-31；
+    拿它跟磁盘全表末日比会永久告警，把真告警淹没。
+    """
+    contract = contract_for_key('limit_daily')
+    month_dir = tmp_path / 'meta' / 'limit' / 'daily'
+    month_dir.mkdir(parents=True)
+    frame = pl.DataFrame([{
+        'trade_date': date(2026, 12, 11), 'ts_code': '000001.SZ', 'board': 'main',
+        'st_status': None, 'listing_days': 100, 'listing_phase': 'normal',
+        'prev_close': 10.0, 'prev_close_source': 'close', 'limit_pct': 10.0,
+        'limit_basis': 'main', 'limit_up_price': 11.0, 'limit_down_price': 9.0,
+        'touch_up': False, 'touch_down': False, 'close_at_up': False,
+        'close_at_down': False, 'one_word_up': False, 'one_word_down': False,
+        'suspended': False, 'can_buy': True, 'can_sell': True,
+    }])
+    _cast(frame, contract).write_parquet(month_dir / 'limit_daily_202612.parquet')
+
+    ledger = {'datasets': {'limit_daily': {'last_write': {
+        'max_date': '2019-12-31', 'write_mode': 'standalone',
+        'standalone_reason': '除权参考价定案重建'}}}}
+    result = check_dataset(contract, tmp_path, date(2026, 12, 12), ledger)
+    assert not [f for f in result['findings'] if f['kind'] == 'ledger_lag']
+    assert result['ledger_lag_basis'] == 'standalone_skipped'
+
+    # 同一份登记改成 scheduled（表级覆盖）后，滞后照旧要报。
+    ledger['datasets']['limit_daily']['last_write']['write_mode'] = 'scheduled'
+    result = check_dataset(contract, tmp_path, date(2026, 12, 12), ledger)
+    assert [f for f in result['findings'] if f['kind'] == 'ledger_lag']
 

@@ -10,10 +10,14 @@ r"""每日数据集体检：按契约注册表扫磁盘，输出一页可读报�
 4. 空值率：契约声明的关键列（日期、主键）出现任何空值即异常；
 5. 新鲜度：频率与滞后窗口统一读 ``config/dataset_freshness_contract.json``；
    日更/周更/月更/季更按日期列滞后判定，按月快照（``month_end``）比「应到月末」，
-   事件表按文件刷新日判停摆，例外台账按 manifest 重建时间判；未登记表按最严格
-   日更口径判定并显式告警 ``unlabeled_freshness``；
+   事件表按文件刷新日判停摆（声明 ``freshness_manifest`` 的表并取 manifest 构建
+   时间，两者取较晚者——幂等写下「流程跑过但内容没变」不算停摆），例外台账按
+   manifest 重建时间判；未登记表按最严格日更口径判定并显式告警
+   ``unlabeled_freshness``；
 6. 登记对账（warn，不计入退出码）：ledger 最近一次写入是否落后于磁盘、
    目录级 manifest 登记行数是否落后于磁盘实测（D-01 类滞后会自动暴露）；
+   ``write_mode=standalone`` 的一次性局部重建只登记口径、不判滞后（其
+   ``max_date`` 只代表被回写的那个分区）；
 7. 外部缺口摘要（advisory，不计入退出码）：汇总「等外部/挂起项」六类计数
    （退市股分红待确认、官方参考价待补、A11 公司行为残留、缺除权日分组、
    2027 provisional 日历、TD-B-22 未验证覆盖率），给出与上次快照的差值；
@@ -114,6 +118,39 @@ def _manifest_stamp(payload: dict[str, Any] | None) -> tuple[date | None, str | 
             if parsed is not None:
                 return parsed, key
     return None, None
+
+
+def _freshness_manifest_stamp(entry: TableFrequency, root: Path,
+                              findings: list[dict[str, str]]
+                              ) -> tuple[date | None, str | None]:
+    """``freshness_manifest`` 声明的构建时间（快照型表并用的判活来源）。
+
+    快照型表是「内容不变就不落盘」的幂等写：mtime 停在最后一次内容变更日，
+    而 manifest 每次构建都刷新，故并取 manifest 时间才能回答「流程有没有跑」。
+    声明了却读不到时显式告警，不静默退回 mtime 判活。
+    """
+    rel = entry.freshness_manifest
+    if not rel:
+        return None, None
+    path = root / rel
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except OSError:
+        findings.append({
+            'level': WARN, 'kind': 'freshness_manifest_missing',
+            'detail': f'新鲜度并用的 manifest 不存在：{rel}'})
+        return None, None
+    except ValueError as exc:
+        findings.append({
+            'level': WARN, 'kind': 'freshness_manifest_invalid',
+            'detail': f'新鲜度并用的 manifest 无法解析：{rel}（{exc}）'})
+        return None, None
+    stamp, field = _manifest_stamp(payload)
+    if stamp is None:
+        findings.append({
+            'level': WARN, 'kind': 'freshness_manifest_undated',
+            'detail': f'新鲜度并用的 manifest 无 generated_at/built_at：{rel}'})
+    return stamp, field
 
 
 def _manifest_rows(payload: dict[str, Any], contract: DatasetContract) -> int | None:
@@ -395,13 +432,17 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
                      findings: list[dict[str, str]], *,
                      content_max: date | None = None,
                      reference_max: date | None = None,
+                     refresh_stamp: date | None = None,
+                     refresh_stamp_basis: str | None = None,
                      exemptions: dict[str, dict[str, Any]] | None = None) -> None:
     """按表级频率契约判定新鲜度。
 
     ``content_ref``：派生/重建型表按「内容末日 vs 参考源末日」判，滞后按参考源
     计算，避免把源端本就稀疏、或内容合法停在旧日的表误判为失鲜；
     ``event_refresh``：快照型表按文件刷新日判活（成员变化观测在 ``check_dataset``
-    内另行记录）；其余规则沿用日期列 / manifest 生成时间。
+    内另行记录）；声明了 ``freshness_manifest`` 时并取其构建时间，两者取较晚者，
+    表达「流程有没有跑过」而不是「内容有没有变过」；其余规则沿用日期列 /
+    manifest 生成时间。
     """
     judge = _judge_type(entry)
     result['judge_type'] = judge
@@ -424,7 +465,14 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
             freshness_date = stamp
             freshness_basis = f'manifest.{field}'
     elif entry.freshness_source == 'file_mtime':
-        if refresh_date is None:
+        # 快照型表是幂等写：内容不变就不落盘，mtime 停在上次内容变更日。
+        # 声明了 freshness_manifest 时并取其构建时间，取较晚者判活——流水线跑过
+        # 但内容没变，不算停摆；manifest 也查不到时才算无可判据。
+        if refresh_stamp is not None and (refresh_date is None or refresh_stamp > refresh_date):
+            freshness_date = refresh_stamp
+            freshness_basis = refresh_stamp_basis or 'manifest'
+            result['reference_max'] = refresh_stamp.isoformat()
+        elif refresh_date is None:
             findings.append({
                 'level': WARN, 'kind': 'freshness_unknown',
                 'detail': '新鲜度按文件刷新日判定，但取不到文件 mtime'})
@@ -433,6 +481,8 @@ def _check_freshness(contract: DatasetContract, entry: TableFrequency,
             freshness_date = refresh_date
             freshness_basis = 'file_mtime'
             result['reference_max'] = refresh_date.isoformat()
+        if refresh_date is not None:
+            result['file_refresh_date'] = refresh_date.isoformat()
     result['freshness_date'] = freshness_date.isoformat() if freshness_date else None
     result['freshness_basis'] = freshness_basis
     if freshness_date is None:
@@ -473,6 +523,8 @@ def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
                      resolver: ReferenceResolver | None,
                      member_state: dict[str, Any] | None, today: date,
                      result: dict[str, Any], findings: list[dict[str, str]], *,
+                     refresh_stamp: date | None = None,
+                     refresh_stamp_basis: str | None = None,
                      exemptions: dict[str, dict[str, Any]] | None = None) -> None:
     """解析内容/参考源末日，交给 ``_check_freshness``，并记录快照成员变化。"""
     if resolver is not None:
@@ -488,6 +540,8 @@ def _apply_freshness(contract: DatasetContract, entry: TableFrequency,
     _check_freshness(contract, entry, payload, max_date, _file_refresh_date(files),
                      today, result, findings,
                      content_max=content_max, reference_max=reference_max,
+                     refresh_stamp=refresh_stamp,
+                     refresh_stamp_basis=refresh_stamp_basis,
                      exemptions=exemptions)
     if entry.freshness_rule == 'event_refresh':
         result['member_observation'] = _observe_members(
@@ -564,15 +618,27 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
         findings.extend(_record_null_rates(contract, stats, rows, result))
 
     payload, manifest_state = _load_manifest(contract, root, findings)
+    refresh_stamp, refresh_stamp_basis = _freshness_manifest_stamp(entry, root, findings)
     _apply_freshness(contract, entry, files, max_date, payload, resolver,
-                     member_state, today, result, findings, exemptions=exemptions)
+                     member_state, today, result, findings,
+                     refresh_stamp=refresh_stamp,
+                     refresh_stamp_basis=(f'manifest.{refresh_stamp_basis}'
+                                          if refresh_stamp_basis else None),
+                     exemptions=exemptions)
 
     ledger_entry = (ledger.get('datasets') or {}).get(contract.key) or {}
     last_write = ledger_entry.get('last_write') or {}
     result['ledger_max_date'] = last_write.get('max_date')
+    result['ledger_write_mode'] = last_write.get('write_mode')
     if not last_write:
         findings.append({'level': WARN, 'kind': 'unregistered',
                          'detail': 'ledger 无写入登记（尚未走受控写入或为历史数据）'})
+    elif last_write.get('write_mode') == 'standalone':
+        # ``standalone`` 是登记在案的一次性局部重建（只回写某个月分区），其
+        # ``max_date`` 只代表那个分区，不构成整表覆盖度，拿来和磁盘全表末日比
+        # 必然长期告警（limit_daily 停在 2019-12-31 即此类）。整表停摆由上面的
+        # 新鲜度判定负责，这里只登记口径、不判滞后。
+        result['ledger_lag_basis'] = 'standalone_skipped'
     elif last_write.get('max_date') and result['max_date'] \
             and str(last_write['max_date']) < str(result['max_date']):
         findings.append({

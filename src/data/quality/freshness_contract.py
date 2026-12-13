@@ -12,6 +12,10 @@
   按「内容末日 vs 参考源末日」判定，``lag = 参考末日 - 内容末日``）；
 - ``freshness_source``：``max_date`` / ``file_mtime`` / ``manifest_generated_at`` /
   ``reference``（``content_ref`` 专用）；
+- ``freshness_manifest``：仅 ``file_mtime`` 用；快照型表写入是「内容不变就不落盘」的
+  幂等写，文件 mtime 会停在上一次内容变更日，而 manifest 每次构建都刷新
+  ``built_at``/``generated_at``。声明本项后按 ``max(文件 mtime, manifest 构建时间)``
+  判活，避免把「流程跑过但内容没变」误判成停摆；
 - ``max_lag_days`` / ``warn_lag_days`` / ``grace_days``：允许滞后窗口与宽限；
 - ``content_ref`` / ``content_column``：``content_ref`` 选内容末日来源，缺省取
   本表 ``date_column`` 最大值；``content_ref`` 形如 ``数据集.列``，用于取同批
@@ -58,6 +62,9 @@ class TableFrequency:
     content_column: str | None = None
     #: ``content_ref`` 的参考源：``数据集[.列]`` 或 ``@month_end``
     reference_ref: str | None = None
+    #: ``file_mtime`` 判活时并用的 manifest（相对 local_store 根），如
+    #: ``meta/multi_asset/futures_manifest.json``；取 ``max(mtime, built_at)``
+    freshness_manifest: str | None = None
     #: 复用 ``config/extended_contract_exemptions.json`` 的登记 key（如派生表
     #: ``index_weight_monthly`` 对应契约 ``index_membership``）；未声明则不查豁免
     exemption_key: str | None = None
@@ -117,6 +124,11 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
     content_column = _opt_str(raw.get('content_column'), 'content_column', key)
     reference_ref = _opt_str(raw.get('reference_ref'), 'reference_ref', key)
     exemption_key = _opt_str(raw.get('exemption_key'), 'exemption_key', key)
+    freshness_manifest = _opt_str(raw.get('freshness_manifest'), 'freshness_manifest', key)
+    if freshness_manifest and source != 'file_mtime':
+        raise ValueError(
+            f'{key}: freshness_manifest 只配合 freshness_source=file_mtime 使用，'
+            f'实际 source={source!r}')
     if rule == 'content_ref':
         if not reference_ref:
             raise ValueError(f'{key}: content_ref 必须声明 reference_ref（数据集[.列] 或 @month_end）')
@@ -142,6 +154,7 @@ def _build_entry(key: str, raw: dict[str, Any], frequencies: dict[str, Any]) -> 
         content_column=content_column,
         reference_ref=reference_ref,
         exemption_key=exemption_key,
+        freshness_manifest=freshness_manifest,
     )
 
 
