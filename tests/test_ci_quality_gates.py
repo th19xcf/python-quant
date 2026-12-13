@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -20,12 +21,15 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
 PYPROJECT = ROOT / 'pyproject.toml'
 BASELINE = ROOT / 'config' / 'mypy_baseline.json'
 RUFF_BASELINE = ROOT / 'config' / 'ruff_blind_except_baseline.json'
 RUFF_CHECKER = ROOT / 'tools' / 'ruff_blind_except_check.py'
+OFFLINE_REGISTRY = ROOT / 'config' / 'test_offline_registry.json'
 
 
 def _ci_text() -> str:
@@ -187,3 +191,123 @@ def test_ruff_checker_passes_when_baseline_matches(tmp_path):
     proc = _run_checker(tmp_path, baseline)
 
     assert proc.returncode == 0, f'基线一致却失败：{proc.stdout}{proc.stderr}'
+
+
+# === 离线全量 job 与 requires_data 跳过机制（审查报告第 1 条） ===
+
+def _offline_payload() -> dict:
+    return json.loads(OFFLINE_REGISTRY.read_text(encoding='utf-8'))
+
+
+def _conftest_module():
+    spec = importlib.util.spec_from_file_location(
+        'project_tests_conftest', ROOT / 'tests' / 'conftest.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _FakeItem:
+    """最小 Item 替身：只需 path / nodeid / marker 三个接口。"""
+
+    def __init__(self, path: Path, nodeid: str) -> None:
+        self.path = path
+        self.nodeid = nodeid
+        self._markers = []
+
+    def add_marker(self, marker) -> None:
+        self._markers.append(marker)
+
+    def get_closest_marker(self, name: str):
+        for marker in self._markers:
+            if marker.name == name:
+                return marker
+        return None
+
+
+def test_offline_full_job_wired_and_targeted_job_kept():
+    text = _ci_text()
+    assert 'offline-full:' in text, 'CI 未新增离线全量 job'
+    assert 'pytest -m "not requires_data' in text, '离线 job 未按 requires_data 排除数据用例'
+    # 现有定向 job 原样保留（至少两处代表步骤仍在）
+    assert 'pytest tests/test_cost_model_rates.py' in text
+    assert 'tools/check_module_coverage.py --blocks' in text
+
+
+def test_requires_data_marker_declared():
+    config = tomllib.loads(PYPROJECT.read_text(encoding='utf-8'))
+    markers = config['tool']['pytest']['ini_options']['markers']
+    assert any(m.startswith('requires_data:') for m in markers), (
+        'pyproject 未声明 requires_data 标记，-m 过滤会报 unknown marker')
+    assert any(m.startswith('slow:') for m in markers), 'slow 标记被误删'
+
+
+def test_offline_registry_is_consistent():
+    payload = _offline_payload()
+    assert payload['version'] == 1
+    assert payload['marker'] == 'requires_data'
+    registered = set(payload['registered'])
+    assert registered, '登记表为空'
+    for rel in registered:
+        assert (ROOT / rel).is_file(), f'登记了不存在的测试文件：{rel}'
+    for group in ('requires_data', 'known_failures'):
+        for nodeid, entry in payload[group].items():
+            rel = nodeid.split('::')[0]
+            assert rel in registered, f'{group} 条目未登记文件：{nodeid}'
+            assert entry.get('reason'), f'{group} 条目缺原因：{nodeid}'
+    baseline = payload['baseline']
+    for key in ('measured_at', 'commit', 'collected_files', 'collected_cases',
+                'offline_passed', 'offline_skipped'):
+        assert key in baseline, f'基线缺少字段 {key}'
+
+
+def test_offline_guard_skips_requires_data_without_store(monkeypatch):
+    module = _conftest_module()
+    nodeid = next(iter(_offline_payload()['requires_data']))
+    rel = nodeid.split('::')[0]
+    monkeypatch.setattr(module, 'data_store_available', lambda: False)
+
+    item = _FakeItem(ROOT / rel, nodeid)
+    module.pytest_collection_modifyitems(None, [item])
+
+    assert item.get_closest_marker('requires_data') is not None, '未按登记表打标记'
+    assert item.get_closest_marker('skip') is not None, '缺数据时未自动跳过'
+
+
+def test_offline_guard_keeps_requires_data_with_store(monkeypatch):
+    module = _conftest_module()
+    nodeid = next(iter(_offline_payload()['requires_data']))
+    monkeypatch.setattr(module, 'data_store_available', lambda: True)
+
+    item = _FakeItem(ROOT / nodeid.split('::')[0], nodeid)
+    module.pytest_collection_modifyitems(None, [item])
+
+    assert item.get_closest_marker('requires_data') is not None
+    assert item.get_closest_marker('skip') is None, '有数据时不得跳过'
+
+
+def test_offline_guard_warns_on_unregistered_file(monkeypatch):
+    module = _conftest_module()
+    monkeypatch.setattr(module, 'data_store_available', lambda: True)
+    item = _FakeItem(ROOT / 'tests' / 'test_unregistered_probe.py',
+                     'tests/test_unregistered_probe.py::test_x')
+
+    with pytest.warns(pytest.PytestWarning, match='未登记'):
+        module.pytest_collection_modifyitems(None, [item])
+
+    assert item.get_closest_marker('skip') is None, '未登记只告警，不得跳过'
+
+
+def test_data_store_available_probe(monkeypatch, tmp_path):
+    module = _conftest_module()
+    store = tmp_path / 'store'
+    quotes = store / 'quotes'
+    quotes.mkdir(parents=True)
+    monkeypatch.delenv('QUANT_TEST_FORCE_OFFLINE', raising=False)
+    monkeypatch.setenv('DATA__LOCAL_STORE_PATH', str(store))
+
+    assert module.data_store_available() is False, '空 quotes 目录不应判为可用'
+    (quotes / '000001.SH.parquet').write_bytes(b'')
+    assert module.data_store_available() is True
+    monkeypatch.setenv('QUANT_TEST_FORCE_OFFLINE', '1')
+    assert module.data_store_available() is False, '强制离线开关未生效'

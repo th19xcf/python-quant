@@ -5,7 +5,9 @@ UI 相关测试使用 Qt 离屏平台，避免依赖真实显示器。
 环境变量必须在导入 PySide6 之前设置，因此放在 conftest 顶部。
 """
 
+import functools
 import importlib
+import json
 import os
 import warnings
 
@@ -23,6 +25,93 @@ os.environ.setdefault("PYQTGRAPH_QT_OPENGL", "software")
 from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+OFFLINE_REGISTRY = ROOT / 'config' / 'test_offline_registry.json'
+
+
+def _store_root() -> Path:
+    """``DATA__LOCAL_STORE_PATH`` 指定的列存根目录（缺省为仓库内默认路径）。"""
+    raw = (os.environ.get('DATA__LOCAL_STORE_PATH') or '').strip()
+    if not raw:
+        return ROOT / 'data' / 'local_store'
+    path = Path(raw)
+    return path if path.is_absolute() else ROOT / path
+
+
+def data_store_available() -> bool:
+    """真实列存是否可用。
+
+    CI 检出不含被 ``.gitignore`` 忽略的 ``data/local_store``，那里只应跑
+    「不依赖真实列存」的用例。判据是 ``quotes`` 域下至少有一条 parquet，
+    避免把空目录误认成有数据；``QUANT_TEST_FORCE_OFFLINE=1`` 可在本机模拟
+    离线环境做自查。
+    """
+    if os.environ.get('QUANT_TEST_FORCE_OFFLINE') == '1':
+        return False
+    quotes = _store_root() / 'quotes'
+    if not quotes.is_dir():
+        return False
+    return next(quotes.rglob('*.parquet'), None) is not None
+
+
+@functools.lru_cache(maxsize=1)
+def _offline_registry() -> dict:
+    """读取 ``config/test_offline_registry.json``（缺失时退化为空登记表）。"""
+    if not OFFLINE_REGISTRY.is_file():
+        return {'registered': frozenset(), 'requires_data': {}, 'known_failures': {}}
+    payload = json.loads(OFFLINE_REGISTRY.read_text(encoding='utf-8'))
+    registered = frozenset(entry['path'] if isinstance(entry, dict) else entry
+                           for entry in payload.get('registered', []))
+    requires_data = {nodeid: (entry.get('reason') or '')
+                     for nodeid, entry in payload.get('requires_data', {}).items()}
+    known_failures = dict(payload.get('known_failures', {}))
+    return {'registered': registered,
+            'requires_data': requires_data,
+            'known_failures': known_failures}
+
+
+def _relative_test_path(path: Path) -> str | None:
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:  # pragma: no cover - 只收集仓库内 tests/ 下的用例
+        return None
+
+
+def pytest_collection_modifyitems(config, items):
+    """离线环境自动跳过依赖真实列存的用例，并对未登记测试文件告警。
+
+    跳过依据登记表 ``requires_data``（nodeid → 原因），不逐文件改源码；结
+    构上仍支持在用例上显式写 ``@pytest.mark.requires_data``。未登记的新测
+    试文件只发 ``PytestWarning``，不影响退出码。
+    """
+    registry = _offline_registry()
+    registered = registry['registered']
+    requires_data = registry['requires_data']
+    unregistered: set[str] = set()
+    marked = []
+    for item in items:
+        rel = _relative_test_path(Path(str(item.path)))
+        if rel is not None and rel not in registered:
+            unregistered.add(rel)
+        reason = requires_data.get(item.nodeid)
+        if reason is not None:
+            item.add_marker(pytest.mark.requires_data(reason))
+        if item.get_closest_marker('requires_data'):
+            marked.append(item)
+    if unregistered:
+        warnings.warn(
+            '以下测试文件未登记 config/test_offline_registry.json：'
+            + '、'.join(sorted(unregistered))
+            + '（若依赖 data/local_store 请登记 requires_data，否则补登记 category=offline）',
+            pytest.PytestWarning,
+            stacklevel=1,
+        )
+    if data_store_available():
+        return
+    skip = pytest.mark.skip(reason='离线环境缺少 data/local_store 真实列存')
+    for item in marked:
+        item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)

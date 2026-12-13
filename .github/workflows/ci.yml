@@ -111,6 +111,32 @@ jobs:
         # 门禁照常执行；提交前本地可跑同一命令确认。
         run: pytest -m slow -q
 
+  offline-full:
+    # 补覆盖率缺口（2026-12-13）：上面的 test job 只跑约 21 个定向测试文件，其余
+    # 用例因依赖未入库的 data/local_store 一直只在本地跑。本 job 在干净检出上跑
+    # 全量套件，依赖真实列存的用例由 tests/conftest.py 依
+    # config/test_offline_registry.json 自动打 requires_data 并 skip，无需逐文件
+    # 改源码；新增测试文件未登记只告警（PytestWarning），不挂退出码。
+    # 注意：pytest 的 -m 是覆盖式选项，CLI 上的 -m 会顶掉 pyproject addopts 里的
+    # `-m 'not perf and not slow'`，故这里显式带上同样的排除项，避免墙钟性能门禁
+    # 与依赖真实列存的 slow 用例混入。
+    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install poetry
+          poetry config virtualenvs.create false
+          poetry install --with dev
+      - name: Offline full suite (data-dependent cases auto-skipped)
+        run: pytest -m "not requires_data and not perf and not slow" -q
+
   ledger-gate:
     # 账本缺口门禁：当日 git commit 数 − 台账 done 行数 ≠ 0 即失败。
     # 台账明细 logs/task_ledger.csv 不入库，CI 用入库的日粒度快照
