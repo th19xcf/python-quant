@@ -34,7 +34,7 @@ import shutil
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -42,6 +42,7 @@ if str(ROOT) not in sys.path:
 
 from src.data.atomic_write import write_text_atomic  # noqa: E402
 from src.data.trading_calendar import PROVISIONAL_FUTURE_REL  # noqa: E402
+from src.utils.dates import as_date  # noqa: E402
 
 DATASET = "provisional_future_trading_calendar"
 SOURCE = "provisional:gov_cn_2027_notice"
@@ -114,10 +115,6 @@ HOLIDAYS_2027: tuple[dict[str, Any], ...] = (
 )
 
 
-def _as_date(text: str) -> date:
-    return date.fromisoformat(text)
-
-
 def _iter_days(start: date, end: date) -> list[date]:
     out: list[date] = []
     cursor = start
@@ -138,11 +135,15 @@ def build_payload(
     closed: set[date] = set()
     makeup: set[date] = set()
     for item in HOLIDAYS_2027:
-        start, end = _as_date(item["start"]), _as_date(item["end"])
+        # 内置节假日窗口为合法 ISO 文本；strict=True 保持原 date.fromisoformat 的抛错语义
+        start = cast(date, as_date(item["start"], strict=True))
+        end = cast(date, as_date(item["end"], strict=True))
         days = _iter_days(start, end)
         closed_weekdays = [d for d in days if d.weekday() < 5]
         closed.update(closed_weekdays)
-        makeup.update(_as_date(d) for d in item["makeup_workdays"])
+        makeup.update(
+            cast(date, as_date(d, strict=True)) for d in item["makeup_workdays"]
+        )
         holidays.append(
             {
                 "name": item["name"],
@@ -190,9 +191,9 @@ def _validate(payload: dict[str, Any]) -> None:
     if not str(payload.get("source") or "").startswith("provisional:"):
         raise ValueError("source 必须带 provisional: 前缀")
     year = int(payload["year"])
-    trading = {_as_date(d) for d in payload["trading_dates"]}
+    trading = {cast(date, as_date(d, strict=True)) for d in payload["trading_dates"]}
     uncertain = {
-        _as_date(d["date"])
+        cast(date, as_date(d["date"], strict=True))
         for d in payload.get("uncertain_dates") or []
         if isinstance(d, dict) and d.get("date")
     }

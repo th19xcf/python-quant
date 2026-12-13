@@ -41,19 +41,7 @@ from src.data.trading_calendar import (
     OFFICIAL_FUTURE_REL,
     PROVISIONAL_FUTURE_REL,
 )
-
-
-def _as_date(value: Any) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value[:10])
-        except ValueError:
-            return None
-    return None
+from src.utils.dates import as_date
 
 #: TD-A-12 的 8 行（除权日, 代码），与 docs/需外部输入待办_2026-12-06.md 一致。
 #: 600691.SH 2015-07-09 已于 2026-12-12 由交易所公告定案（除权参考价 4.08，
@@ -261,7 +249,7 @@ def _dividend_group_counts(dividend: pl.DataFrame, asof: date) -> dict[str, int]
     }
     for row in missing.select('ts_code', 'report_date', 'progress').iter_rows(
             named=True):
-        day = _as_date(row['report_date'])
+        day = as_date(row['report_date'])
         key = (row['ts_code'], day)
         progress = row['progress']
         if progress in WAITING_PROGRESS:
@@ -309,7 +297,7 @@ def _calendar_counts(root: Path, asof: date) -> dict[str, Any]:
         try:
             frame = pl.read_parquet(official, columns=['trade_date'])
             days: list[date] = [
-                day for day in (_as_date(v) for v in frame['trade_date'].to_list())
+                day for day in (as_date(v) for v in frame['trade_date'].to_list())
                 if day is not None]
             official_end = max(days) if days else None
         except (OSError, pl.exceptions.PolarsError) as exc:
@@ -321,7 +309,7 @@ def _calendar_counts(root: Path, asof: date) -> dict[str, Any]:
             payload = json.loads(provisional.read_text(encoding='utf-8'))
             if isinstance(payload, dict) and payload.get('provisional'):
                 prov_days = [
-                    day for day in (_as_date(v) for v in payload.get('trading_dates') or [])
+                    day for day in (as_date(v) for v in payload.get('trading_dates') or [])
                     if day is not None]
         except (OSError, ValueError) as exc:
             logger.warning(f'provisional 日历不可读，按缺值处理：{exc}')

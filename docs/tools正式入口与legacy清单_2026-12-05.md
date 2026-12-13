@@ -114,22 +114,22 @@ python tools/source_probe.py --domain dividend_rights
 python tools/source_probe.py --domain trading_calendar --json
 ```
 
-## 三、legacy 清单（195 个）
+## 三、legacy 清单（196 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
-### 3.1 已知边界（legacy 195 个）
+### 3.1 已知边界（legacy 196 个）
 
 - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
 - **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 26 个正式入口，不列本清单；冒烟测试同理。
-- **为什么不整目录放开**：一次性把 195 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
+- **为什么不整目录放开**：一次性把 196 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
 - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
 - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。
 
 | 类别 | 数量 | 替代入口 |
 |---|---:|---|
 | 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
-| 体检、校验与审计 | 44 | `tools/dataset_health_check.py` |
+| 体检、校验与审计 | 46 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
@@ -155,7 +155,7 @@ refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift
 treasury_yield  update_calibrate_stock_dividend  update_events
 ```
 
-### 体检、校验与审计（44 个）
+### 体检、校验与审计（46 个）
 
 替代入口：`tools/dataset_health_check.py`
 
@@ -164,7 +164,7 @@ a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accura
 check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
 d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
 l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_contract  l3_cross_section  l3_diagnostics
-l3_execution  l3_judge_model  l3_lineage_check  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
+l3_ep_panel  l3_execution  l3_factor_panel  l3_judge_model  l3_lineage_check  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
 l3_thresholds_cs  l3_thresholds_ts  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check
 scan_price_jumps  verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector
 verify_stock_daily_consistency

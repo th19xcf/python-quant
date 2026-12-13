@@ -38,9 +38,10 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 from pathlib import Path
 from typing import Any
+
+from src.utils.hashing import sha256_file
 
 # === BEGIN GENERATED DATA ===
 SOURCE_PATH = 'meta/fund_basic.parquet'
@@ -184,14 +185,6 @@ _END = '# === ' + 'END GENERATED DATA ==='
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2] / 'data' / 'local_store'
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def scan(root: Path | str | None = None) -> dict[str, Any]:
     """按名称规则扫描 ``fund_basic``，返回派生索引与来源元信息。
 
@@ -233,7 +226,7 @@ def scan(root: Path | str | None = None) -> dict[str, Any]:
         'kechuang': frozenset(kechuang),
         'excluded': dict(sorted(excluded.items())),
         'source_path': SOURCE_PATH,
-        'source_sha256': _sha256(path),
+        'source_sha256': sha256_file(path),
         'source_rows': int(len(frame)),
         'rule_signature': FUND_LIMIT_NAME_RULE_SIGNATURE,
     }

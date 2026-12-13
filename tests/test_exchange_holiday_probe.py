@@ -117,7 +117,8 @@ def test_fetch_failure_does_not_break_main_flow(tmp_path, monkeypatch):
 
     # 探测失败不影响日更：步骤返回非致命告警，不抛异常、不标记本周期
     monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
-    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 12, 4))
+    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 12, 4),
+                           expected=set())
     ok, detail = du._step_exchange_holiday_probe(plan)
     assert not ok and '探测失败' in detail
     assert not (tmp_path / 'meta' / 'registry' / 'weekly_steps.json').exists()
@@ -168,7 +169,8 @@ def test_config_controls_probed_sources(tmp_path):
 
 
 def test_daily_step_gates_and_marks_periods(tmp_path, monkeypatch):
-    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 12, 4))
+    plan = SimpleNamespace(root=tmp_path, latest=date(2026, 12, 4),
+                           expected=set())
     iso = plan.latest.isocalendar()
     period = f'{iso[0]}-W{iso[1]:02d}'
 

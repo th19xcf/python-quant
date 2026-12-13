@@ -452,27 +452,6 @@
       "reason": "国债收益率发布要读真实指数行情 parquet"
     }
   },
-  "known_failures": {
-    "tests/test_date_contract.py::test_as_date_copies_are_locked": {
-      "reason": "HEAD 存量：src 下仍有 _as_date 副本（src/backtest/costs/cost_model.py:116 等）"
-    },
-    "tests/test_date_contract.py::test_no_duplicate_sha256_helpers": {
-      "reason": "HEAD 存量：src 下仍有 SHA256 副本（src/core/fund_limit_universe.py:187 等）"
-    },
-    "tests/test_exchange_holiday_probe.py::test_daily_step_gates_and_marks_periods": {
-      "reason": "HEAD 存量：假对象缺 expected 属性（工具与用例未同步）"
-    },
-    "tests/test_mypy_ratchet.py::test_mypy_baseline_matches_measured_and_blocks_growth": {
-      "reason": "HEAD 存量：实测 mypy 6 条 vs 基线记录 0 条"
-    },
-    "tests/test_tools_entrypoints.py::test_registry_covers_all_tracked_scripts": {
-      "reason": "HEAD 存量：tools/l3_ep_panel.py 已跟踪但未登记 config/tools_entrypoints.json"
-    },
-    "tests/test_tools_entrypoints.py::test_untracked_script_does_not_fail_contract": {
-      "reason": "HEAD 存量：同 tools/l3_ep_panel.py 未登记（派生断言）"
-    },
-    "tests/test_provisional_calendar.py::test_provisional_triggers_warning_and_trading": {
-      "reason": "HEAD 存量：有本地数据时同样失败（coverage_end 期望与实现不一致）"
-    }
-  }
+  "known_failures": {},
+  "known_failures_note": "2026-12-13 清零：date_contract×2（删除 4 处新增 _as_date 副本与 2 处重复 SHA256 实现，统一改用 src.utils.dates.as_date / src.utils.hashing.sha256_file）、tools_entrypoints×2（tools/l3_ep_panel.py 登记 legacy 组）、exchange_holiday_probe（用例假 plan 补 expected 集合）、provisional_calendar（用例按已登记已知缺口降级 + 未登记恢复告警两分支重写）、mypy_ratchet（a33871b 已修复 6 条，实测 0/0）。重开条件：上述任一项再次出现失败即在本表登记新条目并写明原因与重开条件，不得直接放宽断言。"
 }

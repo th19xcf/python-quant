@@ -83,7 +83,8 @@ def test_official_future_recognises_trading_day(tmp_path: Path) -> None:
     assert get_calendar(tmp_path, as_of=date(2026, 12, 6)).provisional is False
 
 
-def test_provisional_triggers_warning_and_trading(tmp_path: Path) -> None:
+def test_provisional_triggers_warning_and_trading(tmp_path: Path,
+                                                  monkeypatch) -> None:
     _write_root(tmp_path)
     _write_provisional(tmp_path, pc.build_payload(generated_at="2026-12-06T00:00:00"))
 
@@ -102,9 +103,27 @@ def test_provisional_triggers_warning_and_trading(tmp_path: Path) -> None:
     assert trading is True
     assert "provisional" in reason
 
+    # 未登记已知缺口：provisional 生效即告警（下游按 failed_noncritical 处理）
+    monkeypatch.setattr(du, 'CALENDAR_COVERAGE_GAPS_REL',
+                        tmp_path / 'no_gaps.json')
     ok, detail = du._step_calendar_coverage(_plan(tmp_path), today=date(2027, 1, 4))
     assert ok is False
     assert "provisional" in detail
+
+    # 已登记已知缺口（官方未发布 + 来源与覆盖终点一致 + 未过期）降级为已知缺口
+    gaps = tmp_path / 'gaps.json'
+    gaps.write_text(json.dumps({'gaps': [{
+        'gap_id': 'G-TEST',
+        'dataset': 'official_future_trading_calendar',
+        'provisional_source': pc.SOURCE,
+        'official_coverage_end': '2026-12-31',
+        'reason': '用例登记的已知缺口',
+        'review_by': '2027-12-31',
+    }]}, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setattr(du, 'CALENDAR_COVERAGE_GAPS_REL', gaps)
+    ok, detail = du._step_calendar_coverage(_plan(tmp_path), today=date(2027, 1, 4))
+    assert ok is True
+    assert 'G-TEST' in detail
 
 
 def test_uncertain_date_is_not_trading(tmp_path: Path) -> None:

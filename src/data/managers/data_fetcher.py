@@ -28,7 +28,7 @@ from src.data.data_source_health import (
 )
 from src.data.local_store import get_local_quote_store, remote_database_enabled
 from src.data.local_store import metrics as route_metrics
-from src.data.managers.source_worker import call_source, init_worker
+from src.data.managers.source_worker import call_source, init_worker, warmup
 from src.data.quality.quarantine import drop_quarantined
 from src.data.tdx_day_parser import build_day_file_path, read_recent_records
 from src.utils.code_converter import is_fund_code, is_index_code, parse_code
@@ -630,6 +630,10 @@ class SourceResolutionMixin:
                     initargs=(self.config,),
                 )
                 self._process_executor = pool
+                # 预热一个 worker：spawn 子进程的解释器启动与模块导入不得计入
+                # 首个取数的 per_source_timeout，否则高负载下首个隔离调用会被
+                # 误判超时。串行 failover 一次只用 1 个 worker，无需预热全池。
+                pool.submit(warmup, 0).result()
             return pool
 
     def _abort_process_pool(self) -> None:

@@ -42,6 +42,7 @@ from src.data.quality.dividend_superseded import (
 from src.data.quality.dividend_superseded import (
     WINDOW_DAYS as DIVIDEND_WINDOW_DAYS,
 )
+from src.utils.dates import as_date
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = ROOT / 'config' / 'self_consistency_rules.json'
@@ -211,17 +212,6 @@ def _missing(key: str, detail: str) -> RuleResult:
         key=key, title=RULE_TITLES[key], status='skipped', hits=0,
         codes=0, rows=0, detail=detail,
         criteria=RULE_CRITERIA[key], action=RULE_ACTIONS[key])
-
-
-def _as_date(value: Any) -> date | None:
-    if isinstance(value, date):
-        return value
-    if value is None:
-        return None
-    try:
-        return date.fromisoformat(str(value)[:10])
-    except ValueError:
-        return None
 
 
 def _quote_bounds(root: Path, codes: list[str]) -> pl.DataFrame:
@@ -522,7 +512,7 @@ def _r6_ledger(root: Path, as_of: date, options: dict[str, Any]) -> RuleResult:
             if str(row.get('status') or '').strip() != '在跑':
                 continue
             owner = str(row.get('owner_session') or '').strip()
-            updated = _as_date(row.get('updated_at'))
+            updated = as_date(row.get('updated_at'))
             age = (as_of - updated).days if updated else None
             reason = ''
             if not owner:

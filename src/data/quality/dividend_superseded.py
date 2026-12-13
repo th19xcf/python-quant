@@ -22,6 +22,8 @@ from typing import Any
 
 import polars as pl
 
+from src.utils.dates import as_date
+
 #: 终态标注值（R3 / R7 均把它视为已处理）
 SUPERSEDED = '已被替代'
 #: 取消/否决行关键字（progress 子串匹配）
@@ -47,17 +49,6 @@ class SupersededScan:
     unresolved: int = 0
     hits: list[dict[str, Any]] = field(default_factory=list)
     missing: str = ''
-
-
-def _as_date(value: Any) -> date | None:
-    if isinstance(value, date):
-        return value
-    if value is None:
-        return None
-    try:
-        return date.fromisoformat(str(value)[:10])
-    except ValueError:
-        return None
 
 
 def scan_superseded(
@@ -88,16 +79,16 @@ def scan_superseded(
     hits: list[dict[str, Any]] = []
     unresolved = 0
     for row in cancels.iter_rows(named=True):
-        anchor = (_as_date(row['ex_date'])
-                  or _as_date(row['plan_notice_date'])
-                  or _as_date(row['report_period']))
+        anchor = (as_date(row['ex_date'])
+                  or as_date(row['plan_notice_date'])
+                  or as_date(row['report_period']))
         if anchor is None:
             unresolved += 1
             continue
-        cancel_period = _as_date(row['report_period'])
+        cancel_period = as_date(row['report_period'])
         for impl in impl_by_code.get(row['ts_code'], ()):
             gap = abs((impl['ex_date'] - anchor).days)
-            impl_period = _as_date(impl['report_period'])
+            impl_period = as_date(impl['report_period'])
             # 前一报告期的实施行与本年取消只是比例巧合，不算被替代
             if cancel_period is None or impl_period is None \
                     or impl_period < cancel_period:

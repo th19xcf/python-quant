@@ -34,6 +34,16 @@ def init_worker(config: Any = None) -> None:
     _WORKER_CONFIG = config
 
 
+def warmup(_index: int) -> str:
+    """建池预热哨兵：让 spawn 子进程先完成解释器启动与模块导入。
+
+    首次取数若把子进程冷启动耗时计入 ``per_source_timeout``，高负载下会误判
+    超时并重建进程池（实测全量测试时首个隔离取数 5s 内未返回）。建池后先在
+    每个 worker 上跑一遍本函数，使超时只度量真正的取数调用。
+    """
+    return 'ok'
+
+
 def call_source(payload: dict) -> tuple[bool, str, pl.DataFrame]:
     """
     子进程入口：重建数据源并调用取数方法。

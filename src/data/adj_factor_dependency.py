@@ -10,21 +10,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+from src.utils.hashing import sha256_file
+
 #: 依赖的复权因子文件（相对列存根）
 ADJ_FACTOR_REL = Path('factors') / 'stock_adj_factor.parquet'
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for block in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def adj_factor_fingerprint(store_root: str | Path) -> dict[str, Any]:
@@ -34,7 +27,7 @@ def adj_factor_fingerprint(store_root: str | Path) -> dict[str, Any]:
         return {}
     return {
         'path': ADJ_FACTOR_REL.as_posix(),
-        'sha256': _sha256(path),
+        'sha256': sha256_file(path),
         'bytes': path.stat().st_size,
     }
 
