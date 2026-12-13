@@ -857,6 +857,22 @@ def test_source_resolution_methods_live_in_mixin() -> None:
     assert _SourceAttempts is not None
 
 
+def test_resolve_source_future_timeout_is_required() -> None:
+    """审查报告第 10 条：100ms 默认超时会在网络抖动/源端重试时误判超时，必须显式传值。"""
+    import inspect
+
+    from src.data.managers.data_fetcher import SourceResolutionMixin
+
+    param = inspect.signature(
+        SourceResolutionMixin._resolve_source_future
+    ).parameters['timeout']
+    assert param.default is inspect.Parameter.empty, 'timeout 不得有默认值（0.1s 会误判远程源超时）'
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    # 回归：漏传 timeout 必须在绑定参数阶段就报错，不能静默走默认超时
+    with pytest.raises(TypeError):
+        SourceResolutionMixin._resolve_source_future(None, object(), False, 0.0, None)
+
+
 def test_data_fetcher_class_size_budget() -> None:
     """B-11：DataFetcher 拆分后类体不得超过 1600 行。"""
     import ast

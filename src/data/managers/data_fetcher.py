@@ -513,9 +513,14 @@ class SourceResolutionMixin:
     def _resolve_source_future(self, future, src, isolated: bool,
                                start_time: float,
                                attempts: _SourceAttempts | None = None,
-                               *, timeout: float = 0.1,
+                               *, timeout: float,
                                abort_pool_on_timeout: bool = False) -> pl.DataFrame | None:
-        """解析单个取数 future，成功返回 DataFrame（可能为空），失败/超时返回 None"""
+        """解析单个取数 future，成功返回 DataFrame（可能为空），失败/超时返回 None。
+
+        timeout 必须由调用方显式给出，不得设默认值：历史上默认 0.1s（100ms）只够
+        本地毫秒级调用，远程源在网络抖动或 handler 内部重试时会被误判为超时，
+        并连带 cancel future、记故障、重建进程池，故改为必填参数（审查报告第 10 条）。
+        """
         source_name = getattr(src, 'name', src.__class__.__name__)
         try:
             if isolated:
