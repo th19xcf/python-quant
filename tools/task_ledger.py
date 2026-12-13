@@ -223,12 +223,24 @@ def _file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     ``TimeoutError``，由调用方（钩子）写日志告警而不是静默跳过。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 加锁前禁止改写锁文件：Windows 字节锁会拒绝其它句柄写入被锁字节，并发下
-    # 这次"空文件预置 1 字节"的 flush 会抛 PermissionError 使调用方整行丢失；
-    # LockFile 允许锁住超出文件末尾的区间，空文件直接锁第 0 字节即可。
-    handle = path.open('a+b')
+    # 两点并发纪律：
+    # 1. 加锁前不改写锁文件：Windows 字节锁拒绝其它句柄写入被锁字节，"预置 1
+    #    字节"的 flush 会抛 PermissionError 丢行；LockFile 允许锁超出文件末尾，
+    #    空文件直接锁第 0 字节即可。
+    # 2. 打开锁文件本身也必须在重试循环内：Windows 下并发 open 同一 .lock 会抛
+    #    瞬时 PermissionError（与字节锁冲突无关，是 open 动作本身），051ae24
+    #    只做了第 1 点却把 open 留在循环外，异常直接冒出仍会丢行。
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            handle = path.open('a+b')
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f'账本锁文件打开超时（{timeout:.0f}s）：{path}') from None
+            time.sleep(0.05)
     try:
-        deadline = time.monotonic() + timeout
         while True:
             try:
                 handle.seek(0)

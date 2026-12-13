@@ -224,6 +224,56 @@ def test_lock_file_not_written_before_lock(tmp_path):
     assert lock.stat().st_size == 0
 
 
+def test_file_lock_retries_transient_open_permission_error(tmp_path, monkeypatch):
+    """锁文件 open 的瞬时 PermissionError 必须重试，不得让整行记账丢失。
+
+    回归 051ae24 的不完整修复：该提交只去掉了"加锁前预置字节"，却把
+    ``path.open('a+b')`` 留在重试循环之外。Windows 下并发 open 同一 .lock
+    会抛瞬时 PermissionError（实测 15 次纯净复现约 3-4 次命中），异常直接
+    冒出即丢一行。这里用 monkeypatch 稳定制造前两次 open 失败，验证第 3 次
+    能拿到锁并正常写入，不依赖机器负载。
+    """
+    ledger = tmp_path / 'task_ledger.csv'
+    lock = task_ledger._lock_path(ledger)
+    real_open = Path.open
+    state = {'attempts': 0}
+
+    def flaky_open(self, *args, **kwargs):
+        if self == lock:
+            state['attempts'] += 1
+            if state['attempts'] <= 2:
+                raise PermissionError(13, 'Permission denied', str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', flaky_open)
+
+    written = task_ledger._append_rows(ledger, [_row(7)])
+
+    assert written == 'written'
+    assert state['attempts'] == 3
+    assert len(task_ledger._read_rows(ledger)) == 1
+
+
+def test_file_lock_open_timeout_raises(tmp_path, monkeypatch):
+    """锁文件 open 持续 PermissionError 超过 timeout 必须抛 TimeoutError。
+
+    保证重试不是无限等待：调用方（钩子）能捕获告警而不是静默挂死。
+    """
+    ledger = tmp_path / 'task_ledger.csv'
+    lock = task_ledger._lock_path(ledger)
+
+    def denied_open(self, *args, **kwargs):
+        if self == lock:
+            raise PermissionError(13, 'Permission denied', str(self))
+        return Path.open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', denied_open)
+
+    with pytest.raises(TimeoutError):
+        with task_ledger._file_lock(lock, timeout=0.2):
+            pass
+
+
 def test_append_row_count_mismatch_raises(repo, monkeypatch):
     """写后行数增量不符必须抛错告警，不得静默通过（真实追加分支）。"""
     _commit(repo)
