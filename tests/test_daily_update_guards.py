@@ -1301,9 +1301,14 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
         'print(pid, flush=True)\n'
         'time.sleep(120)\n'
     )
+    # 子进程会 import daily_update 并打中文日志；Windows 控制台默认 GBK 输出、
+    # 父侧读取按 UTF-8 解码会在 reader 线程抛 UnicodeDecodeError，把「中继没回报
+    # pid」伪装成超时。统一用 PYTHONUTF8=1 + errors=replace 固定两端编码。
+    wrapper_env = {**os.environ, 'PYTHONUTF8': '1'}
     wrapper = subprocess.Popen([sys.executable, '-c', wrapper_code],
                                cwd=str(du.ROOT), stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True)
+                               stderr=subprocess.PIPE, text=True,
+                               encoding='utf-8', errors='replace', env=wrapper_env)
     pid = 0
     try:
         line = wrapper.stdout.readline().strip()
@@ -1315,7 +1320,8 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
 
         # 模拟 2026-11-25 16:11 的事故：父终端按进程树硬杀拉起方
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(wrapper.pid)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       encoding='utf-8', errors='replace')
         wrapper.wait(timeout=10)
         before = heartbeat.read_text(encoding='utf-8')
         grew = _poll_until(lambda: len(heartbeat.read_text(encoding='utf-8')) > len(before))
@@ -1325,7 +1331,8 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
     finally:
         if pid:
             subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True,
+                           encoding='utf-8', errors='replace')
         if wrapper.poll() is None:
             wrapper.kill()
 
@@ -1713,6 +1720,28 @@ def test_noncritical_failure_enters_health_warning_lines():
     assert len(lines) == 1
     assert '[WARNING]' in lines[0] and 'suspension' in lines[0] and 'exit=7' in lines[0]
     assert du._noncritical_warning_lines({}) == []
+
+
+def test_noncritical_warning_line_keeps_step_detail():
+    """只写退出码会把唯一有效信息丢掉：detail 必须进 WARNING 行。
+
+    todo_scan 这类步骤没有子进程退出码，detail（「新增 16（疑似A 10）」）是
+    收尾汇总里唯一能看出「发生了什么」的内容，不能被 exit=? 顶掉。
+    """
+    state = {'failed_noncritical': [{
+        'step': 'todo_scan', 'name': '待办扫描', 'exit': None,
+        'detail': '新增 16（疑似A 10） / 状态变化 2 / 已消失 1'}]}
+    line = du._noncritical_warning_lines(state)[0]
+    assert 'todo_scan' in line and '新增 16（疑似A 10）' in line
+    assert 'exit=?' not in line
+
+
+def test_todo_scan_suspected_a_is_warning_status_not_failed():
+    """命中疑似 A 属「待人工看」而不是流程故障：状态记 warning，仍不改退出码。"""
+    outcome = du._StepOutcome('todo_scan', '待办扫描', critical=False,
+                              ok=False, detail='新增 2（疑似A 1）', seconds=0.1)
+    assert outcome.status == 'warning'
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['todo_scan'] is False
 
 
 # ----------------------------------------------------------------------

@@ -5,6 +5,13 @@
 过滤（``data/``、``work/``、``_locks/``、``_backup/``、``_staging/``、``.env``、
 ``.trae/attachments/``、``docs/evidence/summary/`` 等磁盘副本与运行产物）。
 
+**外加磁盘镜像范围**（``MIRROR_SUBDIRS``）：``data/local_store/``、``reports/``、
+``_backup/snapshots/`` 在备份仓是 ``.gitignore`` 掉的磁盘副本，不经过 git，
+``git ls-files`` 看不到；规则要求它们按「只增不删」全量镜像，所以必须单独按文件系统
+枚举比对，否则「镜像没跑完 / 落后」在这道闸门上完全不可见（2026-12-13 实测：对账报
+两仓一致，同一时刻 ``data/local_store/meta`` 有 6 个文件落后、``reports`` 缺 2 个）。
+``--no-mirror`` 可跳过这部分（口径之外的快速自查）。
+
 判定口径：
 
 - 主仓有、备份仓无 → ``missing``（备份缺失）；
@@ -18,6 +25,7 @@
 
     python tools/backup_consistency_check.py
     python tools/backup_consistency_check.py --json
+    python tools/backup_consistency_check.py --no-mirror
 """
 
 from __future__ import annotations
@@ -46,6 +54,11 @@ EXCLUDED_PREFIXES = (
 EXCLUDED_NAMES = ('.env',)
 EXCLUDED_PARTS = ('__pycache__',)
 EXCLUDED_SUFFIXES = ('.pyc', '.pyo')
+
+#: 磁盘镜像范围：备份仓里被 .gitignore 忽略、只按 copy2 镜像的数据资产与报告。
+#: 与 :data:`tools.mirror_backup.DEFAULT_SUBDIRS` 中的非 git 部分保持一致
+#: （``src``/``tests``/``tools``/``docs`` 已由 git 范围覆盖，不重复枚举）。
+MIRROR_SUBDIRS = ('data/local_store', 'reports', '_backup/snapshots')
 
 REPORT_DIR = ROOT / 'work' / 'logs'
 
@@ -146,6 +159,39 @@ def collect_scope(src_root: Path, dst_root: Path) -> list[str]:
     return sorted(rel for rel in rels if not is_excluded(rel))
 
 
+def _walk_files(base: Path, subdir: str) -> set[str]:
+    """枚举 ``base/subdir`` 下的普通文件（相对路径，posix），跳过字节码产物。"""
+    root = base / subdir
+    if not root.is_dir():
+        return set()
+    out: set[str] = set()
+    for path in root.rglob('*'):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(base).as_posix()
+        if any(part in EXCLUDED_PARTS for part in rel.split('/')):
+            continue
+        if rel.lower().endswith(EXCLUDED_SUFFIXES):
+            continue
+        out.add(rel)
+    return out
+
+
+def collect_mirror_scope(src_root: Path, dst_root: Path,
+                         subdirs: tuple[str, ...] = MIRROR_SUBDIRS) -> list[str]:
+    """镜像范围：``MIRROR_SUBDIRS`` 在两仓的文件并集（不走 git，直接枚举文件系统）。
+
+    这些路径在备份仓被 ``.gitignore`` 忽略，``git ls-files`` 与 ``git status``
+    都看不到，只能按目录枚举；枚举两侧并集，才能同时暴露「备份缺失」「备份落后」
+    与「只在备份侧」三类差异。
+    """
+    rels: set[str] = set()
+    for subdir in subdirs:
+        rels |= _walk_files(src_root, subdir)
+        rels |= _walk_files(dst_root, subdir)
+    return sorted(rels)
+
+
 def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
     """把不一致清单写 ``out_dir/backup_consistency_<时间戳>.json``，返回路径。"""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--dst', type=Path, default=None, help='备份仓根（缺省经 backup_root 解析）')
     parser.add_argument('--out-dir', type=Path, default=REPORT_DIR, help='不一致清单输出目录')
     parser.add_argument('--json', action='store_true', help='stdout 输出机读 JSON')
+    parser.add_argument('--no-mirror', action='store_true',
+                        help='跳过磁盘镜像范围（data/local_store、reports、_backup/snapshots）')
     args = parser.parse_args(argv)
 
     try:
@@ -174,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if not args.no_mirror:
+        rels = sorted(set(rels) | set(collect_mirror_scope(args.src, dst_root)))
     report = compare(args.src, dst_root, rels)
     path = write_report(report, args.out_dir)
 

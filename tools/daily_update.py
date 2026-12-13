@@ -2990,8 +2990,10 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 # 主流程
 # ----------------------------------------------------------------------
+#: 非致命步骤里「命中即待人工查看」的告警步：状态记 warning 而非 failed。
+#: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
-                               'exchange_holiday_probe'})
+                               'exchange_holiday_probe', 'todo_scan'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
@@ -4496,12 +4498,22 @@ def _step_todo_scan(plan: _Plan) -> tuple[bool, str]:
 
 
 def _noncritical_warning_lines(state: dict[str, Any]) -> list[str]:
-    """把本轮非致命步骤失败渲染成体检 warning 行（只告警，不改退出码）。"""
+    """把本轮非致命步骤失败渲染成体检 warning 行（只告警，不改退出码）。
+
+    带上步骤 ``detail``：只写退出码等于把「新增 16（疑似A 10）」这类唯一有效
+    信息丢掉，收尾告警就退化成 ``exit=?``——看的人只能去翻状态卡。
+    """
     lines: list[str] = []
     for item in state.get('failed_noncritical') or []:
         code = item.get('exit')
-        lines.append(f'[WARNING] {item.get("step")}（{item.get("name", "")}）'
-                     f'· 非致命步骤失败：exit={code if code is not None else "?"}')
+        detail = str(item.get('detail') or '').strip()
+        if len(detail) > 200:
+            detail = detail[:197] + '...'
+        head = (f'[WARNING] {item.get("step")}（{item.get("name", "")}）'
+                f'· 非致命步骤未通过')
+        if code is not None:
+            head += f'（exit={code}）'
+        lines.append(f'{head}：{detail}' if detail else head)
     return lines
 
 

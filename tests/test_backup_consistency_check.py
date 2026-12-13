@@ -72,6 +72,41 @@ def test_is_excluded_covers_rule_exclusions() -> None:
         assert not bcc.is_excluded(rel), rel
 
 
+def test_mirror_scope_detects_missing_and_behind(tmp_path: Path) -> None:
+    """镜像范围走文件系统枚举：git 看不到的 data/、reports/ 也要能被对出来。
+
+    2026-12-13 实测事故：对账报两仓一致，同一时刻 data/local_store/meta 有 6 个
+    文件落后、reports 缺 2 个——都因这些路径 .gitignore 掉了，git 范围看不见。
+    """
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'data' / 'local_store' / 'meta' / 'a.json', '{"v": 2}\n')
+    _write(dst / 'data' / 'local_store' / 'meta' / 'a.json', '{"v": 1}\n')
+    _write(src / 'data' / 'local_store' / 'meta' / 'b.parquet', 'x\n')
+    _write(src / 'reports' / 'r1' / 'report.json', 'new\n')
+    _write(dst / 'reports' / 'r1' / 'report.json', 'old\n')
+
+    rels = bcc.collect_mirror_scope(src, dst)
+    assert set(rels) == {
+        'data/local_store/meta/a.json', 'data/local_store/meta/b.parquet',
+        'reports/r1/report.json',
+    }
+
+    report = bcc.compare(src, dst, rels)
+    assert not report.ok
+    assert report.missing == ['data/local_store/meta/b.parquet']
+    assert report.behind == ['data/local_store/meta/a.json', 'reports/r1/report.json']
+
+
+def test_mirror_scope_skips_bytecode_and_absent_subdir(tmp_path: Path) -> None:
+    """镜像范围同样跳过 __pycache__/*.pyc；只有一侧存在的子目录不报错。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'data' / 'local_store' / '__pycache__' / 'a.pyc', 'x')
+    _write(src / 'data' / 'local_store' / 'ok.parquet', 'x\n')
+    dst.mkdir()
+
+    assert bcc.collect_mirror_scope(src, dst) == ['data/local_store/ok.parquet']
+
+
 def test_write_report_contains_mismatch_lists(tmp_path: Path) -> None:
     report = bcc.ConsistencyReport(checked=2, missing=['m.py'], behind=['b.py'])
     path = bcc.write_report(report, out_dir=tmp_path)
