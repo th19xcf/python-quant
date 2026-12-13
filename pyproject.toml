@@ -14,10 +14,9 @@ packages = [
 [tool.poetry.dependencies]
 # 支持矩阵以实测为准（2026-12-13）：真实跑过的只有 CI 的 3.13（ubuntu-latest）
 # 与本机 venv 3.14.11，故声明 >=3.13,<3.15；3.12 与 3.15+ 均未实测，不再保留纸面支持。
-# 本次未重锁：poetry.lock 的 metadata 仍为旧约束 >=3.12,<3.16 且 content-hash 未更新，
-# 故 `poetry install` / `poetry check --lock` 会报 lock 与 pyproject 不一致
-# （Error: pyproject.toml changed significantly since poetry.lock was last generated）；
-# 切换解释器前须执行 `poetry lock`（Poetry 2.x 默认不升级已锁定版本）并重建 venv。
+# poetry.lock 已同轮同步（`poetry lock`，Poetry 2.x 默认不升级已锁定版本）：
+# 仅更新 metadata 的 python-versions / content-hash 并剪掉 3.15+ 分支的 marker 重复项，
+# 依赖版本未变，`poetry check --lock` 通过；切换解释器后仍需重建 venv。
 python = ">=3.13,<3.15"
 # 数据处理
 pandas = "==3.1.0"

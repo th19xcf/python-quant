@@ -350,7 +350,7 @@ cp .env.example .env
   - 3.13：跑过。CI（`.github/workflows/ci.yml`，ubuntu-latest，`python-version: '3.13'`）依次执行 `poetry install --with dev`、`ruff check src` 与 tools 正式入口、`python tools/mypy_ratchet.py --check`、定向 pytest（含覆盖率分块）与 `pytest -m slow -q`。
   - 3.14（本机 `.venv` 3.14.11）：跑过。本机日常开发与 `python -m pytest tests -q`、`pip check`。
   - 3.12、3.15 及以上：未验证，已移出声明；此前的 `>=3.12,<3.16` 属纸面支持。
-  - 本次未重锁：只改声明与工具 target，`poetry.lock` 仍按旧约束生成（metadata 为 `>=3.12,<3.16`、content-hash 未更新），`poetry check --lock` 会报 lock 与 pyproject 不一致；切到新解释器前需 `poetry lock`（Poetry 2.x 默认不升级已锁定版本）并重建 venv。
+  - lock 已同轮同步：`poetry lock`（Poetry 2.x 默认不升级已锁定版本）后 `poetry check --lock` 通过，`poetry.lock` 仅更新 metadata 与 python 分支 marker，依赖版本未变；切到新解释器仍需重建 venv。
 - `gpu` 组是「运行时依赖固定 `==`」的唯一例外写法：PyPI 的 `cupy` 14.2.0 只发布 sdist（`cupy-14.2.0.tar.gz`，无任何 wheel），Windows + cp314 无法安装，因此声明变体分发 `cupy-cuda12x = "==14.2.0"`（提供 `cp314-cp314-win_amd64.whl`，`import cupy` 名称不变）；CUDA 13.x 环境把依赖名换成 `cupy-cuda13x = "==14.2.0"` 即可，代码无需改动
 - 提交路径：项目目录 `e:\code\python\quant` 为 Git 仓库；每次提交前先同步备份目录 `G:\git\python-quant`（保持相同相对路径）
 - 数据库迁移：Alembic（`.\.venv\Scripts\python.exe -m alembic upgrade head`；改表必须先 `alembic revision --autogenerate -m "..."` 生成脚本，禁止手写 DDL，`create_tables()` 内部已走 `alembic upgrade head`）
