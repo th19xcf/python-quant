@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from tools import token_weekly_review as review
+
+HEADER = '日期,会话主题,类型,工具调用数,耗时分钟,是否超支,归因类别\n'
+
+
+def _write_csv(path: Path, body: str) -> Path:
+    path.write_text(HEADER + body, encoding='utf-8')
+    return path
+
+
+def _run(tmp_path: Path, log: Path, report_date: str = '2026-12-13',
+         previous: Path | None = None) -> dict:
+    out_dir = tmp_path / 'work'
+    argv = ['--log', str(log), '--out-dir', str(out_dir), '--date', report_date]
+    if previous is not None:
+        argv += ['--previous', str(previous)]
+    assert review.main(argv) == 0
+    return json.loads((out_dir / f'{review.REPORT_PREFIX}_{report_date}.json')
+                      .read_text(encoding='utf-8'))
+
+
+def test_all_four_attributions_classified(tmp_path, capsys):
+    log = _write_csv(tmp_path / 'log.csv', (
+        '2026-12-01,摸底A,摸底,60,30,是,重复摸底\n'
+        '2026-12-01,重建B,分析,55,40,是,上下文重建\n'
+        '2026-12-02,灌水C,收尾,50,20,是,回报灌水\n'
+        '2026-12-02,重试D,首判,70,35,是,无效重试\n'
+        '2026-12-03,正常E,查数,20,5,否,-\n'))
+    report = _run(tmp_path, log)
+    counted = report['attribution']['counts']
+    assert all(counted[name] == 1 for name in review.ATTRIBUTIONS)
+    assert report['attribution']['unclassified'] == []
+    assert report['attribution']['hint'] == ''
+    assert report['metrics']['overall']['avg_calls'] == 51.0
+    assert report['metrics']['overall']['overrun_rate'] == 0.8
+    capsys.readouterr()
+
+
+def test_unclassified_overrun_hints_fix_baseline(tmp_path, capsys):
+    log = _write_csv(tmp_path / 'log.csv', (
+        '2026-12-01,摸底A,摸底,60,30,是,重复摸底\n'
+        '2026-12-02,说不清F,杂项,80,45,是,其他原因\n'))
+    report = _run(tmp_path, log)
+    unclassified = report['attribution']['unclassified']
+    assert len(unclassified) == 1
+    assert unclassified[0]['topic'] == '说不清F'
+    assert report['attribution']['hint'] == review.UNCLASSIFIED_HINT
+    md = (tmp_path / 'work' / f'{review.REPORT_PREFIX}_2026-12-13.md').read_text(
+        encoding='utf-8')
+    assert review.UNCLASSIFIED_HINT in md
+    capsys.readouterr()
+
+
+def test_two_consecutive_declines_is_final(tmp_path, capsys):
+    log = _write_csv(tmp_path / 'log.csv', (
+        '2026-12-10,降一,实现,30,10,否,-\n'
+        '2026-12-11,降二,实现,40,12,否,-\n'))
+    previous = tmp_path / f'{review.REPORT_PREFIX}_2026-12-06.json'
+    previous.write_text(json.dumps({
+        'date': '2026-12-06',
+        'metrics': {'overall': {'avg_calls': 60.0}},
+        'comparison': {'decline_streak': 1},
+    }, ensure_ascii=False), encoding='utf-8')
+    report = _run(tmp_path, log, previous=previous)
+    assert report['comparison']['verdict'] == '定稿'
+    assert report['comparison']['decline_streak'] == 2
+    assert report['comparison']['calls_change_pct'] < 0
+    capsys.readouterr()
+
+
+def test_rebound_rolls_back_last_rule_change(tmp_path, capsys):
+    log = _write_csv(tmp_path / 'log.csv', (
+        '2026-12-05,规则治理收口,规则治理,20,8,否,-\n'
+        '2026-12-11,反弹一,实现,70,20,否,-\n'
+        '2026-12-12,反弹二,实现,80,25,否,-\n'))
+    previous = tmp_path / f'{review.REPORT_PREFIX}_2026-12-06.json'
+    previous.write_text(json.dumps({
+        'date': '2026-12-06',
+        'metrics': {'overall': {'avg_calls': 40.0}},
+        'comparison': {'decline_streak': 2},
+    }, ensure_ascii=False), encoding='utf-8')
+    report = _run(tmp_path, log, previous=previous)
+    comparison = report['comparison']
+    assert comparison['verdict'] == '回滚'
+    assert comparison['decline_streak'] == 0
+    assert comparison['rollback_target']['topic'] == '规则治理收口'
+    assert '回滚上一处改动' in comparison['note']
+    capsys.readouterr()
