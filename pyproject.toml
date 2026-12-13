@@ -313,7 +313,7 @@ files = [
     "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant",
     "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/main.py",
     # tools 正式入口（config/tools_entrypoints.json 的 official_entrypoints）。
-    # 精确到清单而非整个 tools/：195 个 legacy 脚本只保证 compileall 可编译，
+    # 精确到清单而非整个 tools/：197 个 legacy 脚本只保证 compileall 可编译，
     # 不纳入类型门禁，边界见 docs/tools正式入口与legacy清单_2026-12-05.md。
     # 新增正式入口必须同步此清单，tests/test_tools_entrypoints.py 会校验一致性。
     "tools/maintenance_entry.py",
@@ -344,6 +344,7 @@ files = [
     "tools/backup_consistency_check.py",
     "tools/related_tests.py",
     "tools/source_probe.py",
+    "tools/token_weekly_review.py",
 ]
 follow_imports = "silent"
 

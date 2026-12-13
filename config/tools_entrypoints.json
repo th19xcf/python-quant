@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-13",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -389,6 +389,19 @@
       "callers": [
         "人工排查「取不到」时先探活归因",
         ".github/workflows/ci.yml 离线单测 tests/test_source_probe.py"
+      ]
+    },
+    {
+      "path": "tools/token_weekly_review.py",
+      "category": "报告与展示",
+      "purpose": "token 消耗四步闭环周复核（只读 token_log）：度量、四类归因、与上一轮报告比较判定稿/回滚，输出中文周报与同名 JSON。",
+      "usage": [
+        "python tools/token_weekly_review.py --help",
+        "python tools/token_weekly_review.py",
+        "python tools/token_weekly_review.py --log <token_log.csv> --out-dir work"
+      ],
+      "callers": [
+        "每周 token 复核（rules/token-loop.md）"
       ]
     }
   ],
