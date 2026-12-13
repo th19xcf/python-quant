@@ -41,6 +41,10 @@
    三段都取不到写 ``unmeasured`` 并写明原因，不估算、不阻断收口。
 8. 输出：正常十行以内；``--oneline`` 只在成功后打印一行摘要（提交号 / 备份提交号 /
    对账结果），``--no-push`` 跳过备份仓推送（推送被拦截时留痕用）。
+9. token 记账门禁（提交前，默认开启）：本次会话主题在当日 token 流水里必须有行；
+   ``--calls`` / ``--token-row`` 的调用数与流水行相差 >20% 即拒提交；调用数 >40
+   时 ``work/progress.md`` 必须含该主题。逃生口 ``--skip-token-gate`` + 理由
+   （或 ``QUANT_SKIP_TOKEN_GATE=<理由>``），跳过时写 ``work/logs/token_gate_skip.log``。
 
 幂等：重复执行同一条命令时，若 ``--paths`` 已无改动且 HEAD 的提交信息与
 ``--message`` 一致，直接打印「无改动」并返回 0，不产生空提交、不重复推送。
@@ -65,6 +69,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -127,6 +132,16 @@ BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
+#: token 记账门禁：传入调用数 > 该值时必须先有 ``work/progress.md`` 且含本主题记录。
+TOKEN_GATE_PROGRESS_CALLS = 40
+#: token 记账门禁：声明调用数与流水行允许的最大相对偏差，超过即拒提交。
+TOKEN_GATE_TOLERANCE = 0.20
+#: token 记账门禁逃生口环境变量；值即留痕理由，未设置 = 校验开启（默认）。
+TOKEN_GATE_SKIP_ENV = 'QUANT_SKIP_TOKEN_GATE'  # noqa: S105 - 环境变量名，非密钥
+#: 调用数 >40 时必须先存在的进度记录文件。
+PROGRESS_FILE = ROOT / 'work' / 'progress.md'
+#: 逃生口留痕日志（跳过门禁时必须写一行）。
+TOKEN_GATE_SKIP_LOG = ROOT / 'work' / 'logs' / 'token_gate_skip.log'
 #: 会话事件缓存根的显式覆盖（测试与 ``--session-usage-root`` 用）；``None`` 时按
 #: :func:`tools.task_timing_record.resolve_cache_roots` 的顺序探测：原位置 hub 缓存
 #: → 稳定目录 ``work/cache/session_usage``。不再把临时目录写死在代码里。
@@ -1351,7 +1366,7 @@ def record_token_log(
     row = {
         token_log.COLUMNS['date']: date.today().isoformat(),
         token_log.COLUMNS['task_id']: title,
-        token_log.COLUMNS['topic']: (message.strip().splitlines() or [title])[0].strip(),
+        token_log.COLUMNS['topic']: _gate_topic(args, message) or title,
         token_log.COLUMNS['task_class']: (
             getattr(args, 'task_class', '') or token_log.infer_task_class(message)),
         token_log.COLUMNS['source']: 'finalize',
@@ -1395,6 +1410,220 @@ def record_token_log(
         print(f'token 流水：已落行，缺失 {len(missing)} 项标 unmeasured（{title}）',
               file=sys.stderr)
     return {'state': result['state'], 'missing': missing}
+
+
+@dataclass(frozen=True)
+class TokenGate:
+    """token 记账门禁结果；``skipped`` 为真时 ``note`` 是逃生口留痕理由。"""
+
+    skipped: bool
+    note: str = ''
+
+
+def _gate_topic(args: argparse.Namespace, message: str) -> str:
+    """会话主题：优先 ``--topic``，缺省取提交信息首行（与 token 流水写入口径一致）。"""
+    topic = (getattr(args, 'topic', '') or '').strip()
+    if topic:
+        return topic
+    return (message.strip().splitlines() or [''])[0].strip()
+
+
+def _gate_number(value: object) -> float | None:
+    """把流水里的 calls / duration 转成数字；unmeasured / unknown / 空值一律返 None。"""
+    text = str(value if value is not None else '').strip()
+    if not text or text.lower() in {'unmeasured', 'unknown', 'none', 'null', '-'}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _gate_read_rows(path: Path) -> list[dict[str, str]]:
+    """读 token 流水；表头无法识别等错误转成带路径的可操作报错。"""
+    try:
+        return token_log._read_existing(path)
+    except (ValueError, OSError) as exc:
+        raise FinalizeError(f'token 流水无法读取（{path}）：{exc}') from exc
+
+
+def _gate_token_row(path_text: str) -> dict[str, str]:
+    """读 ``--token-row`` 的 JSON 行（对象或单元素数组），键别名与写入口一致。"""
+    path = Path(path_text)
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError) as exc:
+        raise FinalizeError(f'--token-row 无法读取（{path}）：{exc}') from exc
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        raise FinalizeError(f'--token-row 必须是 JSON 对象（{path}）')
+    row: dict[str, str] = {}
+    for key, value in data.items():
+        field = token_log.KEY_ALIASES.get(str(key), str(key))
+        if field in token_log.FIELDS:
+            row[field] = '' if value is None else str(value).strip()
+    return row
+
+
+def _gate_template_row(topic: str, day: str, calls: float | None,
+                       minutes: float | None, message: str) -> tuple[str, str]:
+    """生成「应追加的 CSV 行」：表头 + 一行占位模板，缺值标 unmeasured/占位符。"""
+    values = dict.fromkeys(token_log.FIELDS, token_log.UNMEASURED)
+    values[token_log.COLUMNS['date']] = day
+    values[token_log.COLUMNS['task_id']] = 'commit_<短哈希>'
+    values[token_log.COLUMNS['topic']] = topic
+    values[token_log.COLUMNS['task_class']] = token_log.infer_task_class(message)
+    values[token_log.COLUMNS['source']] = 'manual'
+    values[token_log.COLUMNS['calls']] = 'N' if calls is None else str(int(calls))
+    values[token_log.COLUMNS['duration']] = (
+        'M' if minutes is None else str(minutes))
+    values[token_log.COLUMNS['overrun']] = '否'
+    values[token_log.COLUMNS['attribution']] = '-'
+    values[token_log.COLUMNS['project']] = '量化'
+    values[token_log.COLUMNS['legacy_kind']] = ''
+    values[token_log.COLUMNS['missing_reason']] = ''
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=token_log.FIELDS, lineterminator='\n')
+    writer.writerow({field: values[field] for field in token_log.FIELDS})
+    return ','.join(token_log.FIELDS), buffer.getvalue().strip()
+
+
+def _gate_declared(args: argparse.Namespace, message: str,
+                   ) -> tuple[str, str, float | None, float | None]:
+    """解析本次声明的 (日期, 主题, 调用数, 耗时)：``--token-row`` 优先，其次命令行。"""
+    day = date.today().isoformat()
+    topic = _gate_topic(args, message)
+    if not topic:
+        raise FinalizeError('token 门禁：提交信息缺少可用作会话主题的标题行。')
+    declared: dict[str, str] = {}
+    token_row = (getattr(args, 'token_row', '') or '').strip()
+    if token_row:
+        declared = _gate_token_row(token_row)
+        day = declared.get(token_log.COLUMNS['date'], '').strip() or day
+        topic = declared.get(token_log.COLUMNS['topic'], '').strip() or topic
+    calls: float | None = None
+    if getattr(args, 'calls', None) is not None:
+        calls = float(args.calls)
+    elif declared:
+        calls = _gate_number(declared.get(token_log.COLUMNS['calls']))
+    minutes: float | None = None
+    if getattr(args, 'minutes', None) is not None:
+        minutes = float(args.minutes)
+    elif declared:
+        minutes = _gate_number(declared.get(token_log.COLUMNS['duration']))
+    return day, topic, calls, minutes
+
+
+def _gate_matching_rows(rows: list[dict[str, str]], day: str,
+                        topic: str) -> list[dict[str, str]]:
+    """当日且同会话主题的流水行。"""
+    return [
+        row for row in rows
+        if row.get(token_log.COLUMNS['date'], '').strip() == day
+        and row.get(token_log.COLUMNS['topic'], '').strip() == topic
+    ]
+
+
+def _gate_require_row(log_path: Path, day: str, topic: str, calls: float | None,
+                      minutes: float | None, message: str) -> None:
+    """校验一：当日必须有该会话主题的流水行，缺失即拒提交并给补录命令与行模板。"""
+    if _gate_matching_rows(_gate_read_rows(log_path), day, topic):
+        return
+    header, sample = _gate_template_row(topic, day, calls, minutes, message)
+    task_class = token_log.infer_task_class(message)
+    duration = 'unmeasured' if minutes is None else str(minutes)
+    calls_text = 'N' if calls is None else str(int(calls))
+    raise FinalizeError(
+        f'token 门禁：{log_path} 里没有 {day} 的会话主题「{topic}」流水行，已拒绝提交。'
+        f'\n先补录：python tools/token_log_append.py --date {day} --topic "{topic}" '
+        f'--task-class {task_class} --calls {calls_text} '
+        f'--duration {duration} --apply'
+        f'\n应追加的 CSV 行：\n{header}\n{sample}')
+
+
+def _gate_check_calls(matches: list[dict[str, str]], day: str, topic: str,
+                      calls: float | None) -> None:
+    """校验二：声明调用数与流水行相对偏差 >20% 即拒提交并显示两个数字。"""
+    if calls is None:
+        return
+    logged: float | None = None
+    for row in reversed(matches):
+        logged = _gate_number(row.get(token_log.COLUMNS['calls']))
+        if logged is not None:
+            break
+    if logged is None:
+        raise FinalizeError(
+            f'token 门禁：{day}「{topic}」的流水行调用数为 unmeasured，'
+            f'无法与声明的 {int(calls)} 核对；请先补实测值再提交。')
+    baseline = max(abs(calls), 1.0)
+    gap = abs(logged - calls) / baseline
+    if gap > TOKEN_GATE_TOLERANCE:
+        raise FinalizeError(
+            f'token 门禁：流水调用数 {int(logged)} 与声明 {int(calls)} 相差 '
+            f'{gap:.0%}，超过 {TOKEN_GATE_TOLERANCE:.0%}，已拒绝提交。')
+
+
+def _gate_check_progress(progress: Path, topic: str, calls: float | None) -> None:
+    """校验三：声明调用数 >40 时，进度文件必须存在且含该会话主题。"""
+    if calls is None or calls <= TOKEN_GATE_PROGRESS_CALLS:
+        return
+    if not progress.is_file():
+        raise FinalizeError(
+            f'token 门禁：声明调用数 {int(calls)} > {TOKEN_GATE_PROGRESS_CALLS}，'
+            f'但进度文件 {progress} 不存在；请先在进度文件追加本会话主题「{topic}」'
+            '的记录再提交。')
+    text = progress.read_text(encoding='utf-8-sig', errors='ignore')
+    if topic not in text:
+        raise FinalizeError(
+            f'token 门禁：声明调用数 {int(calls)} > {TOKEN_GATE_PROGRESS_CALLS}，'
+            f'但 {progress} 未记录会话主题「{topic}」；请先追加一条进度行再提交。')
+
+
+def check_token_gate(args: argparse.Namespace, message: str, *,
+                     token_log_path: Path | None = None,
+                     progress_path: Path | None = None) -> TokenGate:
+    """提交前置 token 记账门禁；任一不过抛 :class:`FinalizeError` 并给出可操作提示。
+
+    三项校验（默认全开）：
+
+    1. 本次声明的会话主题在当日 token 流水里必须有一行，缺失即拒提交并打印
+       应追加的 CSV 行模板与 ``tools/token_log_append.py`` 补录命令；
+    2. 传了 ``--calls`` / ``--token-row`` 的调用数时，与流水行相差 >20% 拒提交并
+       显示两个数字；
+    3. 传了 >40 的调用数时，``work/progress.md`` 必须存在且含该会话主题。
+
+    逃生口只认 ``--skip-token-gate`` + 理由（或环境变量 ``QUANT_SKIP_TOKEN_GATE``
+    的值为理由），默认关闭；跳过时由调用方写留痕日志。
+    """
+    env_reason = (os.environ.get(TOKEN_GATE_SKIP_ENV) or '').strip()
+    if getattr(args, 'skip_token_gate', False) or env_reason:
+        note = ((getattr(args, 'skip_token_gate_reason', '') or '').strip()
+                or env_reason)
+        if not note:
+            raise FinalizeError(
+                '--skip-token-gate 必须同时给出 --skip-token-gate-reason'
+                f'（或设置 {TOKEN_GATE_SKIP_ENV}=<理由>）：逃生口必须留痕。')
+        return TokenGate(skipped=True, note=note)
+
+    day, topic, calls, minutes = _gate_declared(args, message)
+    log_path = token_log_path or TOKEN_LOG
+    _gate_require_row(log_path, day, topic, calls, minutes, message)
+    matches = _gate_matching_rows(_gate_read_rows(log_path), day, topic)
+    _gate_check_calls(matches, day, topic, calls)
+    _gate_check_progress(progress_path or PROGRESS_FILE, topic, calls)
+    return TokenGate(skipped=False, note='')
+
+
+def _log_token_gate_skip(gate: TokenGate, topic: str) -> None:
+    """逃生口留痕：写一行到 ``work/logs/token_gate_skip.log``，写失败不阻断。"""
+    try:
+        TOKEN_GATE_SKIP_LOG.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().isoformat(timespec='seconds')
+        with TOKEN_GATE_SKIP_LOG.open('a', encoding='utf-8') as handle:
+            handle.write(f'{stamp}\t{topic}\t{gate.note}\n')
+    except OSError as exc:
+        print(f'token 门禁逃生口留痕写入失败：{exc}', file=sys.stderr)
 
 
 def finalize_apply(
@@ -1512,6 +1741,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--input-tokens', type=int, help='输入 token 实测值；缺省标 unmeasured')
     parser.add_argument('--output-tokens', type=int, help='输出 token 实测值；缺省标 unmeasured')
     parser.add_argument('--total-tokens', type=int, help='总 token 实测值；缺省标 unmeasured')
+    parser.add_argument('--topic', default='',
+                        help='token 流水会话主题；缺省取提交信息首行')
+    parser.add_argument('--calls', type=int,
+                        help='本次声明的工具调用数；与当日流水行相差 >20%% 即拒提交')
+    parser.add_argument('--minutes', type=float,
+                        help='本次声明的耗时（分钟）；用于生成补录流水行模板')
+    parser.add_argument('--token-row', default='',
+                        help='token 流水行 JSON（含 date/topic/calls/duration）；给出时优先取其值')
+    parser.add_argument('--skip-token-gate', action='store_true',
+                        help='跳过 token 记账门禁（须同时给理由，留痕到 work/logs/token_gate_skip.log）')
+    parser.add_argument('--skip-token-gate-reason', default='',
+                        help='跳过 token 记账门禁的理由（逃生口留痕用）')
     args = parser.parse_args(argv)
 
     lock = None
@@ -1544,6 +1785,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.apply:
             print('[dry-run] 未写入任何内容；确认无误后加 --apply 执行')
             return 0
+        gate = check_token_gate(args, message)
+        if gate.skipped:
+            _log_token_gate_skip(gate, _gate_topic(args, message))
+            print(f'token 门禁：已跳过（{gate.note}）｜留痕 {TOKEN_GATE_SKIP_LOG}',
+                  file=sys.stderr)
         try:
             lock = acquire('finalize_commit')
         except BackupBusy as exc:
