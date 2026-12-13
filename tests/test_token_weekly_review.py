@@ -24,6 +24,24 @@ def _run(tmp_path: Path, log: Path, report_date: str = '2026-12-13',
                       .read_text(encoding='utf-8'))
 
 
+def test_missing_header_or_field_errors_instead_of_skipping(tmp_path, capsys):
+    """主流水缺表头 / 缺必需字段必须报错退出，不得静默当 0 单。"""
+    out_dir = tmp_path / 'work'
+
+    empty = tmp_path / 'empty.csv'
+    empty.write_text('', encoding='utf-8')
+    assert review.main(['--log', str(empty), '--out-dir', str(out_dir)]) == 1
+    err = capsys.readouterr().err
+    assert '缺少必需列' in err and '无数据' in err
+
+    partial = tmp_path / 'partial.csv'
+    partial.write_text('日期,会话主题\n2026-12-01,缺调用列\n', encoding='utf-8')
+    assert review.main(['--log', str(partial), '--out-dir', str(out_dir)]) == 1
+    err = capsys.readouterr().err
+    assert '缺少必需列' in err and '工具调用数' not in err
+    assert not list(out_dir.glob('*.json'))
+
+
 def test_all_four_attributions_classified(tmp_path, capsys):
     log = _write_csv(tmp_path / 'log.csv', (
         '2026-12-01,摸底A,摸底,60,30,是,重复摸底\n'
