@@ -12,9 +12,13 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-# 支持矩阵：3.12 / 3.13 / 3.14 / 3.15（上限不含 3.16）。当前开发环境 3.14，
-# CI 以 3.13 校验下限兼容性；切换/升级解释器需重新 lock 并重建环境。
-python = ">=3.12,<3.16"
+# 支持矩阵以实测为准（2026-12-13）：真实跑过的只有 CI 的 3.13（ubuntu-latest）
+# 与本机 venv 3.14.11，故声明 >=3.13,<3.15；3.12 与 3.15+ 均未实测，不再保留纸面支持。
+# 本次未重锁：poetry.lock 的 metadata 仍为旧约束 >=3.12,<3.16 且 content-hash 未更新，
+# 故 `poetry install` / `poetry check --lock` 会报 lock 与 pyproject 不一致
+# （Error: pyproject.toml changed significantly since poetry.lock was last generated）；
+# 切换解释器前须执行 `poetry lock`（Poetry 2.x 默认不升级已锁定版本）并重建 venv。
+python = ">=3.13,<3.15"
 # 数据处理
 pandas = "==3.1.0"
 polars = "==2.1.0"
@@ -149,7 +153,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.black]
 line-length = 88
-target-version = ['py312']
+target-version = ['py313']
 include = '\.pyi?$'
 extend-exclude = '''
 /(\.
@@ -175,11 +179,16 @@ markers = [
     "perf: 性能回归门禁（固定 seed、多次取中位数、含真实耗时断言）",
     "slow: 依赖本地真实列存的慢速集成测试（截断重跑防前视对拍）",
     "write_gate: 不放行写入闸门，用于验证 check_write_context 的拒绝行为",
+    # CI 检出不含被 .gitignore 的 data/local_store。离线全量 job 用
+    # `-m "not requires_data"` 排除本标记；本机有数据时照常执行。
+    # 登记表 config/test_offline_registry.json（nodeid → 跳过原因），
+    # tests/conftest.py 在数据目录缺失时自动打标并 skip，不逐文件改源码。
+    "requires_data: 依赖 data/local_store 真实列存，离线环境自动跳过",
 ]
 
 [tool.ruff]
 line-length = 88
-target-version = "py312"
+target-version = "py313"
 exclude = ["venv", ".venv", "build", "dist"]
 
 [tool.ruff.lint]
@@ -292,7 +301,7 @@ max-complexity = 15
 "tests/test_workbench_shell.py" = ["S310"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 mypy_path = "."
 explicit_package_bases = true
 ignore_missing_imports = true

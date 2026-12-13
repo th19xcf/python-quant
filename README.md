@@ -2,7 +2,7 @@
 
 基于 Windows 平台的 Python 量化分析系统，专注于 A 股技术分析、回测引擎、多因子选股与可视化。
 
-**技术栈**：Python 声明 `>=3.12,<3.16`（当前环境仍是 3.14）/ PySide6（可选组 `gui`）/ Polars / SQLAlchemy + MySQL / Loguru / Poetry（`poetry.lock` 锁定全部传递依赖）
+**技术栈**：Python 声明 `>=3.13,<3.15`（实测矩阵见「开发约定」）/ PySide6（可选组 `gui`）/ Polars / SQLAlchemy + MySQL / Loguru / Poetry（`poetry.lock` 锁定全部传递依赖）
 
 **许可证**：[MIT](LICENSE)
 
@@ -346,7 +346,11 @@ cp .env.example .env
 
 - 依赖管理：Poetry；运行时直接依赖固定为 `==` 版本，`poetry.lock` 锁定全部传递依赖（不要在未更新锁文件的情况下手工 `pip install` 升级依赖，否则回测结果不可复现）
 - 可选依赖组：`dev`（pytest / ruff / mypy / black，默认安装）、`gui`（PySide6 / pyqtgraph）、`gpu`（`cupy-cuda12x`，`poetry install --with gpu`）；`poetry install --without gui` 只装核心回测与因子引擎，缺 Qt 时 CLI 子命令照常运行，仅桌面窗口启动会提示安装 gui 组；GPU 缺失时 `gpu_acceleration.py` 自动降级为 NumPy
-- Python 版本声明：`pyproject.toml` 下限已改为 `>=3.12`，ruff / black 的 `target-version` 与 mypy 的 `python_version` 同步为 `py312`。本次只改声明，未重新 lock、未重建环境；实际切到 3.12 需重新 `poetry lock` 并重建 venv，且需先验证工具链自身（pytest 9 / mypy 2 / black 26 / ruff 0.17）的 `requires-python` 与 3.12 行为，存在工具链不支持 3.12 的前置风险
+- Python 版本声明（2026-12-13 按实测收窄）：`pyproject.toml` 为 `>=3.13,<3.15`，ruff / black 的 `target-version` 与 mypy 的 `python_version` 同步为 `py313` / `3.13`。实测矩阵：
+  - 3.13：跑过。CI（`.github/workflows/ci.yml`，ubuntu-latest，`python-version: '3.13'`）依次执行 `poetry install --with dev`、`ruff check src` 与 tools 正式入口、`python tools/mypy_ratchet.py --check`、定向 pytest（含覆盖率分块）与 `pytest -m slow -q`。
+  - 3.14（本机 `.venv` 3.14.11）：跑过。本机日常开发与 `python -m pytest tests -q`、`pip check`。
+  - 3.12、3.15 及以上：未验证，已移出声明；此前的 `>=3.12,<3.16` 属纸面支持。
+  - 本次未重锁：只改声明与工具 target，`poetry.lock` 仍按旧约束生成（metadata 为 `>=3.12,<3.16`、content-hash 未更新），`poetry check --lock` 会报 lock 与 pyproject 不一致；切到新解释器前需 `poetry lock`（Poetry 2.x 默认不升级已锁定版本）并重建 venv。
 - `gpu` 组是「运行时依赖固定 `==`」的唯一例外写法：PyPI 的 `cupy` 14.2.0 只发布 sdist（`cupy-14.2.0.tar.gz`，无任何 wheel），Windows + cp314 无法安装，因此声明变体分发 `cupy-cuda12x = "==14.2.0"`（提供 `cp314-cp314-win_amd64.whl`，`import cupy` 名称不变）；CUDA 13.x 环境把依赖名换成 `cupy-cuda13x = "==14.2.0"` 即可，代码无需改动
 - 提交路径：项目目录 `e:\code\python\quant` 为 Git 仓库；每次提交前先同步备份目录 `G:\git\python-quant`（保持相同相对路径）
 - 数据库迁移：Alembic（`.\.venv\Scripts\python.exe -m alembic upgrade head`；改表必须先 `alembic revision --autogenerate -m "..."` 生成脚本，禁止手写 DDL，`create_tables()` 内部已走 `alembic upgrade head`）

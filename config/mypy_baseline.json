@@ -4,7 +4,7 @@
   "commit": "9976c4d",
   "command": "python -m mypy --output=json（目录取 pyproject [tool.mypy] files）",
   "mypy_version": "mypy 2.4.1 (compiled: yes)",
-  "python_version": "mypy config 3.12；本地实测解释器 3.14.10",
+  "python_version": "mypy config 3.13；本地实测解释器 3.14.11",
   "total_errors": 0,
   "file_count": 0,
   "by_module": {},
