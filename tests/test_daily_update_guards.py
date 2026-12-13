@@ -1277,10 +1277,21 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
     child_code = (
         'import sys, time\n'
         'path = sys.argv[1]\n'
-        'for _ in range(20):\n'
+        'for _ in range(240):\n'
         '    open(path, "a", encoding="utf-8").write("x")\n'
         '    time.sleep(0.5)\n'
     )
+    # 全量套件并发时机器负载会把固定窗口吃穿（2026-12-13 实测：中继回报 pid 已用 8s，
+    # 子进程解释器启动再被拖慢），因此一律用「每 100ms 复查、总上限 30s」的条件轮询，
+    # 不用固定 sleep 放大超时；断言仍是「脱离后仍存活 + 心跳继续增长」。
+    def _poll_until(cond, timeout: float = 30.0, interval: float = 0.1) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if cond():
+                return True
+            time.sleep(interval)
+        return cond()
+
     wrapper_code = (
         'import sys, time\n'
         'from pathlib import Path\n'
@@ -1298,10 +1309,8 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
         line = wrapper.stdout.readline().strip()
         assert line.isdigit(), f'中继未回报 pid：{line!r} / {wrapper.stderr.read()[:500]}'
         pid = int(line)
-        deadline = time.time() + 10
-        while time.time() < deadline and not (heartbeat.is_file()
-                                              and heartbeat.stat().st_size > 0):
-            time.sleep(0.2)
+        _poll_until(lambda: heartbeat.is_file() and heartbeat.stat().st_size > 0
+                    and du._pid_alive(pid))
         assert du._pid_alive(pid), '脱离拉起的子进程没起来'
 
         # 模拟 2026-11-25 16:11 的事故：父终端按进程树硬杀拉起方
@@ -1309,11 +1318,10 @@ def test_detached_child_survives_parent_tree_kill(tmp_path):
                        capture_output=True, text=True)
         wrapper.wait(timeout=10)
         before = heartbeat.read_text(encoding='utf-8')
-        time.sleep(2.0)
+        grew = _poll_until(lambda: len(heartbeat.read_text(encoding='utf-8')) > len(before))
 
         assert du._pid_alive(pid), '父进程被树杀后子进程也没了（未真正脱离）'
-        assert len(heartbeat.read_text(encoding='utf-8')) > len(before), \
-            '子进程存活但心跳停了'
+        assert grew, '子进程存活但心跳停了'
     finally:
         if pid:
             subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)],
@@ -1638,7 +1646,7 @@ def test_tdx_download_failure_degrades_and_continues(tmp_path, monkeypatch):
     monkeypatch.setattr(du, '_mark_applied', lambda *args, **kwargs: None)
     monkeypatch.setattr(du, '_print_run_summary', lambda *args, **kwargs: 0)
     monkeypatch.setattr(du, '_run_steps',
-                        lambda steps, state: (calls.append('steps'), [])[1])
+                        lambda steps, state, **kwargs: (calls.append('steps'), [])[1])
     monkeypatch.setattr(
         du, '_unique_batch_dir', lambda base: tmp_path / '_staging' / base)
     monkeypatch.setattr(du, '_step_list', lambda plan, args, state: [
