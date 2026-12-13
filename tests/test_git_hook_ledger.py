@@ -188,18 +188,40 @@ def _row(index: int) -> dict[str, str]:
 
 
 def test_concurrent_append_keeps_every_row(tmp_path):
-    """并发追加不丢行：写入在独占锁内，行数必须等于写入次数。"""
+    """并发追加不丢行：写入在独占锁内，行数必须等于写入次数。
+
+    线程内异常必须显式收集：只数行数时，"加锁前写锁文件"这类竞态会让线程
+    抛 ``PermissionError`` 静默丢行，命中率随机器负载波动（单跑常漏）。
+    """
     ledger = tmp_path / 'task_ledger.csv'
-    threads = [
-        threading.Thread(target=task_ledger._append_rows, args=(ledger, [_row(i)]))
-        for i in range(8)
-    ]
+    errors: list[str] = []
+
+    def append(index: int) -> None:
+        try:
+            task_ledger._append_rows(ledger, [_row(index)])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(f'{type(exc).__name__}: {exc}')
+
+    threads = [threading.Thread(target=append, args=(i,)) for i in range(8)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=30)
 
+    assert errors == []
     assert len(task_ledger._read_rows(ledger)) == 8
+
+
+def test_lock_file_not_written_before_lock(tmp_path):
+    """加锁前不得改写锁文件，确定性覆盖上面的丢行竞态。
+
+    旧实现会对空锁文件预置 1 字节再拿锁；并发时该写入落在别处已持有的
+    Windows 字节锁区间上，flush 抛 ``PermissionError`` 使本次记账行丢失。
+    """
+    lock = task_ledger._lock_path(tmp_path / 'task_ledger.csv')
+    with task_ledger._file_lock(lock, timeout=5):
+        assert lock.stat().st_size == 0
+    assert lock.stat().st_size == 0
 
 
 def test_append_row_count_mismatch_raises(repo, monkeypatch):

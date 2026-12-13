@@ -223,11 +223,11 @@ def _file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     ``TimeoutError``，由调用方（钩子）写日志告警而不是静默跳过。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    # 加锁前禁止改写锁文件：Windows 字节锁会拒绝其它句柄写入被锁字节，并发下
+    # 这次"空文件预置 1 字节"的 flush 会抛 PermissionError 使调用方整行丢失；
+    # LockFile 允许锁住超出文件末尾的区间，空文件直接锁第 0 字节即可。
     handle = path.open('a+b')
     try:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b'\0')
-            handle.flush()
         deadline = time.monotonic() + timeout
         while True:
             try:
