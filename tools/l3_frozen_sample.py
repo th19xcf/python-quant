@@ -330,8 +330,10 @@ def _default_provider(
     degradation_sink: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """生产取数：复用回测取数单入口，不在此处直接读 parquet。"""
-    frames, degradation = make_provider()(
-        list(codes), start, end, frequency, adjustment, as_of)
+    frames, degradation = _split_provider_result(make_provider()(
+        list(codes), start, end, frequency, adjustment, as_of))
+    if not isinstance(frames, dict):
+        raise FreezeDataError('取数结果必须是 {ts_code: DataFrame} 映射')
     if degradation_sink is not None:
         degradation_sink.extend(degradation)
     return frames
@@ -414,7 +416,7 @@ def build_frozen_sample(
     if not evaluated:
         raise FreezeDataError('候选池内没有任何标的在分析区间有行情行')
 
-    base = {
+    base: dict[str, Any] = {
         'freeze_version': FREEZE_VERSION,
         'price_source': PRICE_SOURCE,
         'adjustment': ADJUSTMENT,
@@ -615,6 +617,9 @@ def load_frozen_sample(
                 allow_null_fields=bool(doc.get('allow_null_fields', False)))
         except FreezeDataError as exc:
             problems.append(str(exc))
+            continue
+        if prepared is None or actual is None:
+            problems.append(f'{code}: 请求区间内无行情行')
             continue
         diffs = [f'{key}: 冻结 {expected[key]} ≠ 实得 {actual[key]}'
                  for key in ('rows', 'start', 'end', 'sha256')
