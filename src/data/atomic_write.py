@@ -264,6 +264,11 @@ def _prepare_record(target: Path, kind: str) -> dict[str, Any] | None:
         return {'existed': existed, 'prev_sha256': prev, 'kind': kind}
     except Exception as exc:  # noqa: BLE001 - 记账不得影响数据写入
         _record_failure(target, kind, exc)
+        from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+        record_data_notice(
+            'atomic_write_prepare_record', exc,
+            '写前状态抓取失败，本次写入未记入变更台账（数据照常写入但不留痕）',
+            source='atomic_write')
         return None
 
 

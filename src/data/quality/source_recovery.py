@@ -223,6 +223,11 @@ def _probe_code(code: str, data_type: str, local_end: str) -> ProbeResult:
     try:
         import akshare as ak  # noqa: PLC0415 - 延迟导入，构建/测试不必拉起网络栈
     except Exception as exc:  # noqa: BLE001
+        from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+        record_data_notice(
+            'source_recovery_probe_import', exc,
+            'akshare 不可用，源端停更探测记为 failed（本次未采集）',
+            source='source_recovery')
         return ProbeResult('failed', None, f'akshare 不可用: {type(exc).__name__}: {exc}'[:200])
 
     attempts: list[tuple[str, Callable[[], Any]]] = []
@@ -287,6 +292,11 @@ def probe_stale_source(key: str, since: str) -> ProbeResult:
 
         raw = ak.bond_china_yield(f'{start:%Y%m%d}', f'{end:%Y%m%d}')
     except Exception as exc:  # noqa: BLE001
+        from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+        record_data_notice(
+            'source_recovery_probe_fetch', exc,
+            '信用债曲线探测请求失败，记为 failed（本次未采集）',
+            source='source_recovery')
         return ProbeResult('failed', None, f'bond_china_yield: {type(exc).__name__}: {exc}'[:200])
     if not _first_non_empty(raw):
         return ProbeResult('empty', None, 'bond_china_yield 返回空（EMPTY rc=3 口径）')

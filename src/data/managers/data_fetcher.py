@@ -106,6 +106,40 @@ class StaleNotice:
 
 
 # ---------------------------------------------------------------------------
+# 数据层吞错留痕（模块级）
+# ---------------------------------------------------------------------------
+# 无法拿到 DataFetcher 实例的读取/构建模块在 except 内登记一条 notice：只观测，
+# 不返回、不修改任何业务数据。用例层 drain 后并入 data_quality.warnings，既有
+# ``degraded = any(severity == 'degraded')`` 自动生效；不设阈值、不计数折算。
+_DATA_NOTICES: dict[tuple[str, str], dict[str, Any]] = {}
+_DATA_NOTICES_LOCK = threading.Lock()
+
+
+def record_data_notice(stage: str, exc: BaseException | str, impact: str,
+                       *, source: str | None = None) -> None:
+    """登记一次被吞掉的异常并写 WARNING；不抛出、不改变调用方返回值。"""
+    error = exc if isinstance(exc, str) else f'{type(exc).__name__}: {exc}'
+    name = source or stage
+    notice = {
+        'stage': stage, 'severity': 'degraded', 'impact': impact,
+        'error': error, 'source': name,
+    }
+    with _DATA_NOTICES_LOCK:
+        _DATA_NOTICES[(stage, name)] = notice
+    logger.warning(
+        f'[data-notice] {stage} 降级: {error}',
+        **{'stage': stage, 'source': name})
+
+
+def drain_data_notices() -> list[dict[str, Any]]:
+    """取走并清空模块级 notice（供用例层写入 ``data_quality.warnings``）。"""
+    with _DATA_NOTICES_LOCK:
+        notices = list(_DATA_NOTICES.values())
+        _DATA_NOTICES.clear()
+    return notices
+
+
+# ---------------------------------------------------------------------------
 # 复权降级（因子全为 1.0）的归类、批量汇总与明细落盘
 # ---------------------------------------------------------------------------
 # 背景：基金长尾（ETF 中多数无分红）与个股长尾都会出现「请求复权但因子全 1.0」。

@@ -784,6 +784,9 @@ def run_backtest(  # noqa: C901 - 用例入口的编排分支，拆分需单独�
     )
     # P0-4：所有数据降级事件统一收集，最终写入结果 data_quality
     data_warnings: list[dict] = []
+    # 数据层吞错留痕：drain 模块级 notice 并入 warnings，degraded 由既有规则重算
+    from src.data.managers.data_fetcher import drain_data_notices  # noqa: PLC0415
+    data_warnings.extend(drain_data_notices())
     st_status = _load_st_status(
         st_status, data, ts_code, start_date, end_date, db, db_manager,
         warnings_out=data_warnings,

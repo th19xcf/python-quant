@@ -111,6 +111,25 @@ def test_stale_with_empty_local_falls_back_to_source(monkeypatch, tmp_path):
     assert len(fetcher.peek_stale_notices()) == 1
 
 
+def test_snapshot_date_span_swallow_records_notice(tmp_path):
+    """吞错触发时必须留下 notice；drain 一次后清空。"""
+    from src.data.managers.data_fetcher import drain_data_notices
+    from src.data.snapshot_manifest import _date_span
+
+    drain_data_notices()
+    path = tmp_path / 'snapshot.parquet'
+    pl.DataFrame({'date': ['2026-01-01']}).write_parquet(path)
+
+    assert _date_span(path, 'missing_column') is None
+
+    notices = drain_data_notices()
+    assert len(notices) == 1
+    assert notices[0]['stage'] == 'snapshot_manifest_date_span'
+    assert notices[0]['severity'] == 'degraded'
+    assert 'missing_column' in notices[0]['error']
+    assert drain_data_notices() == []
+
+
 def test_missing_local_file_raises_file_missing(monkeypatch, tmp_path):
     fetcher = _fetcher(monkeypatch, tmp_path, _FakeStore(_frame(), stale=True),
                        source_exists=False)

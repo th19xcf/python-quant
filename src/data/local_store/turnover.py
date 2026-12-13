@@ -451,6 +451,11 @@ def _worker_task(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         records = _fetch_code(code, start, end)
     except Exception as exc:  # noqa: BLE001 - 子进程必须把异常回传主进程，不能中断整批
+        from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+        record_data_notice(
+            'turnover_worker_fetch', exc,
+            '换手率单票抓取异常，该票本次无数据（错误已回传主进程）',
+            source='turnover')
         return {'code': code, 'records': None, 'error': f'{type(exc).__name__}: {exc}'}
     if records.is_empty():
         return {'code': code, 'records': None, 'error': 'empty'}

@@ -529,6 +529,11 @@ class FinancialsCollector:
             except Exception as exc:  # noqa: BLE001
                 self._record_failure(f'{table}_bj', ts_code=code, period='ALL',
                                      error=str(exc), retries=retries)
+                from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+                record_data_notice(
+                    'financials_bj_normalize', exc,
+                    f'北交所单票 {table} 字段归一化失败，该票该表本次不写入',
+                    source='financials')
                 return table, code, None, str(exc)
 
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
@@ -713,6 +718,11 @@ class FinancialsCollector:
             except Exception as exc:  # noqa: BLE001
                 self._record_failure('valuation', ts_code=code, period='ALL',
                                      error=str(exc), retries=retries)
+                from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+                record_data_notice(
+                    'financials_valuation_normalize', exc,
+                    '估值单票字段归一化失败，该票本次估值不写入',
+                    source='financials')
                 return code, None, str(exc)
 
         def _flush() -> None:

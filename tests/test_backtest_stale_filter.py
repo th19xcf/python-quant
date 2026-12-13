@@ -207,3 +207,31 @@ def test_run_backtest_reports_universe_filter(monkeypatch, panel) -> None:
     assert stats['excluded_count'] == 1
     assert stats['universe_before'] == 3
     assert stats['universe_after'] == 2
+
+
+def test_drained_data_notice_marks_result_degraded(monkeypatch, panel) -> None:
+    """数据层吞错 notice 经用例层 drain 后进入 data_quality.warnings 并置 degraded。"""
+    from src.backtest.strategies.ma_strategy import MAStrategy
+    from src.data.managers.data_fetcher import drain_data_notices, record_data_notice
+
+    drain_data_notices()  # 清掉其它用例可能留下的 notice
+    _patch_stale(monkeypatch, None)
+    record_data_notice(
+        'snapshot_manifest_date_span', ValueError('缺列'),
+        '快照 manifest 未登记日期区间', source='snapshot_manifest')
+    strategies = {code: MAStrategy(short_window=5, long_window=10) for code in panel}
+
+    result = rb.run_backtest(
+        data=panel,
+        strategies=strategies,
+        st_status={},
+        oos_ratio=0,
+        enable_default_risk=False,
+        apply_dividends=False,
+        exclude_stale=False,
+    )
+
+    warnings = result['data_quality']['warnings']
+    assert any(w['stage'] == 'snapshot_manifest_date_span' for w in warnings)
+    assert result['data_quality']['degraded'] is True
+    assert drain_data_notices() == []

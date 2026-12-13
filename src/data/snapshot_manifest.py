@@ -46,7 +46,12 @@ def _date_span(path: Path, column: str) -> list[str] | None:
     """取某日期列的最小/最大值；列不存在或全空返回 ``None``。"""
     try:
         series = pl.read_parquet(path, columns=[column])[column]
-    except Exception:  # noqa: BLE001 - 缺列只让该份快照不登记日期区间
+    except Exception as exc:  # noqa: BLE001 - 缺列只让该份快照不登记日期区间
+        from src.data.managers.data_fetcher import record_data_notice  # noqa: PLC0415
+        record_data_notice(
+            'snapshot_manifest_date_span', exc,
+            '快照 manifest 未登记该文件日期区间（rows/columns 仍正常登记）',
+            source='snapshot_manifest')
         return None
     low, high = series.min(), series.max()
     if low is None or high is None:
