@@ -271,6 +271,113 @@ def _write(path: Path, rows: list[dict[str, str]]) -> None:
     os.replace(tmp, path)
 
 
+def _merge_number(value: Any) -> float | None:
+    text = _normalize(value)
+    if text.lower() in UNKNOWN_TOKENS:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _merge_number_text(value: float | None) -> str:
+    if value is None:
+        return UNMEASURED
+    return str(int(value)) if value.is_integer() else str(value)
+
+
+def merge_group(group: list[dict[str, str]]) -> tuple[dict[str, str], dict[str, Any]]:
+    """合并同一日期 + 同一主题的多行：实测调用优先取大、耗时取大、归因取一致。"""
+    measured = [(_merge_number(row.get(COLUMNS['calls'])), row) for row in group]
+    measured = [(num, row) for num, row in measured if num is not None]
+    if measured:
+        best_calls = max(num for num, _ in measured)
+        candidates = [row for num, row in measured if num == best_calls]
+        base = next((row for row in candidates
+                     if _normalize(row.get(COLUMNS['source'])) == 'finalize'), candidates[0])
+    else:
+        best_calls = None
+        base = group[0]
+
+    durations = [num for num in
+                 (_merge_number(row.get(COLUMNS['duration'])) for row in group)
+                 if num is not None]
+    best_duration = max(durations) if durations else None
+    parts: list[str] = []
+    for row in group:
+        value = _normalize(row.get(COLUMNS['attribution']))
+        if not value or value == '-':
+            continue
+        for part in value.replace('，', '+').replace('、', '+').replace(',', '+').split('+'):
+            part = part.strip()
+            if part and part not in parts:
+                parts.append(part)
+
+    merged = dict(base)
+    merged[COLUMNS['calls']] = _merge_number_text(best_calls)
+    merged[COLUMNS['duration']] = _merge_number_text(best_duration)
+    merged[COLUMNS['attribution']] = '+'.join(parts) if parts else '-'
+    merged[COLUMNS['overrun']] = '是' if any(
+        _normalize(row.get(COLUMNS['overrun'])) in {'是', 'yes', 'true', 'True', '1'}
+        for row in group) else '否'
+    note = {
+        'date': _normalize(merged.get(COLUMNS['date'])),
+        'topic': _normalize(merged.get(COLUMNS['topic'])),
+        'rows': len(group),
+        'task_ids': [_normalize(row.get(COLUMNS['task_id'])) for row in group],
+        'kept_task_id': _normalize(merged.get(COLUMNS['task_id'])),
+        'calls': merged[COLUMNS['calls']],
+        'duration': merged[COLUMNS['duration']],
+        'attribution': merged[COLUMNS['attribution']],
+    }
+    return merged, note
+
+
+def merge_duplicates(
+        rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    """合并全部同日同主题重复行，保持首次出现顺序。"""
+    groups: dict[tuple[str, str], list[dict[str, str]]] = {}
+    order: list[tuple[str, str]] = []
+    for row in rows:
+        key = (_normalize(row.get(COLUMNS['date'])), _normalize(row.get(COLUMNS['topic'])))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    merged_rows: list[dict[str, str]] = []
+    notes: list[dict[str, Any]] = []
+    for key in order:
+        group = groups[key]
+        if len(group) == 1:
+            merged_rows.append(group[0])
+            continue
+        merged, note = merge_group(group)
+        merged_rows.append(merged)
+        notes.append(note)
+    return merged_rows, notes
+
+
+def dedup_file(path: Path, archive: Path | None, *, apply: bool,
+               day: str) -> dict[str, Any]:
+    """归档原文件后把同日同主题重复行合并写回；返回统计与归档路径。"""
+    if not path.is_file():
+        raise ValueError(f'文件不存在：{path}')
+    _, rows = _read_raw(path)
+    merged, notes = merge_duplicates(rows)
+    result: dict[str, Any] = {'notes': notes, 'before': len(rows),
+                              'after': len(merged), 'archive': None}
+    if apply and notes:
+        target = archive or (ROOT / 'work' / 'logs' / f'token_log_archive_{day}.csv')
+        if target.exists():
+            raise ValueError(f'归档已存在，拒绝覆盖：{target}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        _write(path, merged)
+        result['archive'] = target
+    return result
+
+
 def append_row(path: Path, raw: dict[str, Any], *, apply: bool = True) -> dict[str, Any]:
     """追加或就地更新一行；返回 ``{'state', 'rows', 'row'}``。
 
@@ -470,6 +577,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--repo', default='.', help='--from-commit 使用的 git 仓库根')
     parser.add_argument('--migrate', action='store_true',
                         help='把旧表（中文列）一次性迁移到新结构；配合 --apply 落盘')
+    parser.add_argument('--dedup-duplicates', action='store_true',
+                        help='合并同日同主题重复行；--apply 时先归档再写回')
+    parser.add_argument('--archive', default='',
+                        help='去重归档路径；缺省 work/logs/token_log_archive_<日期>.csv')
     parser.add_argument('--date', default=None, help='日期 YYYY-MM-DD，缺省今天')
     parser.add_argument('--task-id', default=None, help='任务主键；缺省用 --topic')
     parser.add_argument('--topic', default=None, help='会话主题')
@@ -496,6 +607,25 @@ def main(argv: list[str] | None = None) -> int:
 
     path = Path(args.file)
     try:
+        if args.dedup_duplicates:
+            result = dedup_file(
+                path, Path(args.archive) if args.archive else None,
+                apply=args.apply, day=args.date or date.today().isoformat())
+            for note in result['notes']:
+                print(f"重复合并：{note['date']} {note['topic']} | "
+                      f"{note['rows']} 行 → 1 行 | calls={note['calls']} "
+                      f"duration={note['duration']} attribution={note['attribution']} | "
+                      f"task_id={note['task_ids']} → {note['kept_task_id']}")
+            print(f"合计 {result['before']} 行 → {result['after']} 行"
+                  f"（减少 {result['before'] - result['after']} 行）")
+            if not result['notes']:
+                print(f'无同日同主题重复行：{path}（{result["before"]} 行）')
+            elif not args.apply:
+                print('dry-run：未改动文件（加 --apply 执行归档与写回）')
+            else:
+                print(f"已归档：{result['archive']}")
+                print(f"已写回：{path}（{result['after']} 行）")
+            return 0
         if args.migrate:
             result = migrate_legacy(path, apply=args.apply)
             if result['status'] == 'current':

@@ -400,6 +400,7 @@
     "tests/test_todo_scan.py",
     "tests/test_token_cost_report.py",
     "tests/test_token_log_append.py",
+    "tests/test_token_log_dedup.py",
     "tests/test_token_weekly_review.py",
     "tests/test_tools_changelog_wiring.py",
     "tests/test_tools_entrypoints.py",

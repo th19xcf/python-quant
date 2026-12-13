@@ -29,7 +29,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -161,6 +161,31 @@ def _overrun_stats(rows: list[Row]) -> dict[str, Any]:
     }
 
 
+def window_label(orders: int, days: int, size: int) -> str:
+    """本轮窗口标签；标题与每节标题都必须带，避免与全历史混读。"""
+    if days > 0 and orders > 0:
+        return f'最近 {days} 日且不超过 {orders} 单（实际 {size} 单）'
+    if days > 0:
+        return f'最近 {days} 日（实际 {size} 单）'
+    return f'最近 {orders} 单（实际 {size} 单）'
+
+
+def select_window(rows: list[Row], orders: int, days: int = 0) -> list[Row]:
+    """取本轮窗口：按日期排序后先按日历日截断，再取最近 orders 单。"""
+    ordered = [row for _, row in sorted(enumerate(rows),
+                                        key=lambda item: (item[1].date, item[0]))]
+    if days > 0:
+        dates = [_parse_date(row.date) for row in ordered]
+        known = [day for day in dates if day is not None]
+        if known:
+            cutoff = max(known) - timedelta(days=days - 1)
+            ordered = [row for row, day in zip(ordered, dates, strict=True)
+                       if day is not None and day >= cutoff]
+    if orders > 0:
+        ordered = ordered[-orders:]
+    return ordered
+
+
 def aggregate(rows: list[Row]) -> dict[str, Any]:
     """按日 / 周聚合单均调用与耗时、超支数与占比，并给调用数 Top 10。"""
     by_day: dict[str, list[Row]] = {}
@@ -185,10 +210,14 @@ def aggregate(rows: list[Row]) -> dict[str, Any]:
             })
         return result
 
-    ordered = sorted(
-        (row for row in rows if row.calls is not None),
-        key=lambda row: (-row.calls, row.date, row.topic),
-    )
+    ranked: list[tuple[float, Row]] = []
+    for row in rows:
+        calls = row.calls
+        if calls is None:
+            continue
+        ranked.append((calls, row))
+    ranked.sort(key=lambda item: (-item[0], item[1].date, item[1].topic))
+    ordered = [row for _, row in ranked]
     top10 = [{
         'date': row.date,
         'topic': row.topic,
@@ -258,19 +287,27 @@ def previous_report(out_dir: Path, today: str) -> Path | None:
     return max(candidates)[1] if candidates else None
 
 
-def compare(report: dict[str, Any], previous: dict[str, Any] | None,
-            rules: list[dict[str, Any]]) -> dict[str, Any]:
-    """与上一轮报告比较单均调用数：连降两轮判定稿，反弹判回滚。"""
-    current = report['metrics']['overall']['avg_calls']
+def _previous_window_avg(previous: dict[str, Any]) -> float | None:
+    """取上一轮报告的本轮窗口单均调用；旧报告无 windows 时回退到全历史。"""
+    window = previous.get('windows', {}).get('current', {})
+    avg = window.get('metrics', {}).get('overall', {}).get('avg_calls')
+    if avg is not None:
+        return avg
+    return previous.get('metrics', {}).get('overall', {}).get('avg_calls')
+
+
+def compare(current: float | None, previous: dict[str, Any] | None,
+            rules: list[dict[str, Any]], scope: str) -> dict[str, Any]:
+    """只用本轮窗口的单均调用比较：连降两轮判定稿，反弹判回滚。"""
     if previous is None:
         return {'verdict': '首轮', 'previous_date': None,
                 'previous_avg_calls': None, 'calls_change_pct': None,
-                'decline_streak': 0, 'rollback_target': None,
+                'decline_streak': 0, 'rollback_target': None, 'window': scope,
                 'note': '无上一轮报告，建立基线，不判定连降 / 反弹'}
-    prev_avg = previous.get('metrics', {}).get('overall', {}).get('avg_calls')
+    prev_avg = _previous_window_avg(previous)
     prev_streak = int(previous.get('comparison', {}).get('decline_streak') or 0)
     base = {'previous_date': previous.get('date'),
-            'previous_avg_calls': prev_avg}
+            'previous_avg_calls': prev_avg, 'window': scope}
 
     def _change() -> float | None:
         if current is None or not prev_avg:
@@ -302,16 +339,35 @@ def compare(report: dict[str, Any], previous: dict[str, Any] | None,
 
 
 def build_report(rows: list[Row], source: Path, previous: dict[str, Any] | None,
-                 rules: list[dict[str, Any]], today: str) -> dict[str, Any]:
+                 rules: list[dict[str, Any]], today: str,
+                 window_orders: int = 10, window_days: int = 0) -> dict[str, Any]:
+    window_rows = select_window(rows, window_orders, window_days)
+    label = window_label(window_orders, window_days, len(window_rows))
+    history_label = f'全历史（累计 {len(rows)} 单）'
+    current_metrics = aggregate(window_rows)
+    current_attribution = attribute(window_rows)
     report: dict[str, Any] = {
         'date': today,
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'source': str(source),
+        'window': {'orders': window_orders, 'days': window_days,
+                   'size': len(window_rows), 'label': label},
+        'windows': {
+            'current': {'label': label, 'rows': len(window_rows),
+                        'metrics': current_metrics,
+                        'attribution': current_attribution},
+            'history': {'label': history_label, 'rows': len(rows),
+                        'metrics': aggregate(rows),
+                        'attribution': attribute(rows)},
+        },
         'metrics': aggregate(rows),
         'attribution': attribute(rows),
         'rule_records': rules,
     }
-    report['comparison'] = compare(report, previous, rules)
+    window_rules = rule_records(window_rows)
+    report['comparison'] = compare(
+        current_metrics['overall']['avg_calls'], previous,
+        window_rules or rules, label)
     return report
 
 
@@ -321,23 +377,16 @@ def _fmt(value: Any, digits: int = 1) -> str:
     return f'{value:.{digits}f}' if isinstance(value, float) else str(value)
 
 
-def render_markdown(report: dict[str, Any]) -> str:
-    metrics = report['metrics']
+def _scope_metrics_lines(metrics: dict[str, Any], attribution: dict[str, Any],
+                         scope: str) -> list[str]:
     overall = metrics['overall']
-    attribution = report['attribution']
-    comparison = report['comparison']
     lines = [
-        f"# token 消耗闭环周报（{report['date']}）",
+        f'- 单数：{overall["count"]}',
+        f'- 单均调用：{_fmt(overall["avg_calls"], 2)} 次',
+        f'- 单均耗时：{_fmt(overall["avg_duration"], 2)} 分钟',
+        f'- 超支：{overall["overrun_count"]} 单，占比 {overall["overrun_rate"]:.1%}',
         '',
-        f"- 数据源：`{report['source']}`",
-        f"- 本单 {overall['count']} 单：单均调用 {_fmt(overall['avg_calls'], 2)} 次，"
-        f"单均耗时 {_fmt(overall['avg_duration'], 2)} 分钟",
-        f"- 超支 {overall['overrun_count']} 单，占比 {overall['overrun_rate']:.1%}",
-        f"- 本轮判定：**{comparison['verdict']}**（{comparison['note']}）",
-        '',
-        '## 一、度量',
-        '',
-        '### 按周',
+        f'#### 按周（{scope}）',
         '',
         '| 周 | 单数 | 单均调用 | 单均耗时(min) | 超支单数 | 超支占比 |',
         '|---|---:|---:|---:|---:|---:|',
@@ -349,7 +398,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{item['overrun_rate']:.1%} |")
     lines += [
         '',
-        '### 按日',
+        f'#### 按日（{scope}）',
         '',
         '| 日期 | 单数 | 单均调用 | 单均耗时(min) | 超支单数 | 超支占比 |',
         '|---|---:|---:|---:|---:|---:|',
@@ -361,7 +410,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{item['overrun_rate']:.1%} |")
     lines += [
         '',
-        '### 调用数 Top 10',
+        f'#### 调用数 Top 10（{scope}）',
         '',
         '| 日期 | 会话主题 | 类型 | 调用 | 耗时(min) | 超支 | 归因 |',
         '|---|---|---|---:|---:|---|---|',
@@ -376,7 +425,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{item['attribution']} |")
     lines += [
         '',
-        '## 二、归因',
+        f'#### 归因分布（{scope}）',
         '',
         '| 归因类别 | 超支单数 |',
         '|---|---:|',
@@ -396,13 +445,34 @@ def render_markdown(report: dict[str, Any]) -> str:
             lines.append(
                 f"| {item['date']} | {item['topic']} | {_fmt(item['calls'], 0)} | "
                 f"{_fmt(item['duration'], 1)} | {item['attribution']} |")
-    lines += [
+    return lines
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    current = report['windows']['current']
+    history = report['windows']['history']
+    comparison = report['comparison']
+    current_scope = f'本轮窗口：{current["label"]}'
+    history_scope = f'全历史窗口：{history["label"]}'
+    current_avg = current['metrics']['overall']['avg_calls']
+    lines = [
+        f"# token 消耗闭环周报（{report['date']}，双窗口）",
         '',
-        '## 三、与上一轮对比',
+        f"- 数据源：`{report['source']}`",
+        f"- 本轮窗口：{current['label']}",
+        f"- 全历史窗口：{history['label']}",
+        '- 判定窗口：**只用本轮窗口**；全历史窗口仅作累计参照，不参与连降 / 反弹判定',
+        f"- 本轮判定：**{comparison['verdict']}**（{comparison['note']}）",
+        '',
+        f'## 一、本轮窗口（{current["label"]}）—— 度量与归因',
+        '',
+        *_scope_metrics_lines(current['metrics'], current['attribution'], current_scope),
+        '',
+        f'## 二、本轮判定（仅本轮窗口：{current["label"]}）',
         '',
         f"- 上一轮日期：{comparison['previous_date'] or '无'}",
-        f"- 上一轮单均调用：{_fmt(comparison['previous_avg_calls'], 2)}",
-        f"- 本轮单均调用：{_fmt(overall['avg_calls'], 2)}"
+        f"- 上一轮窗口单均调用：{_fmt(comparison['previous_avg_calls'], 2)}",
+        f"- 本轮窗口单均调用：{_fmt(current_avg, 2)}"
         f"（变化 {_fmt(comparison['calls_change_pct'])}%）",
         f"- 连降轮数：{comparison['decline_streak']}",
         f"- 判定：**{comparison['verdict']}** —— {comparison['note']}",
@@ -411,7 +481,15 @@ def render_markdown(report: dict[str, Any]) -> str:
     if target:
         lines.append(
             f"- 建议回滚目标：{target['date']} `{target['topic']}`（类型 {target['kind']}）")
-    lines += ['', '## 四、规则变更记录（反弹时作回滚候选）', '']
+    lines += [
+        '',
+        f'## 三、全历史窗口（{history["label"]}）—— 度量与归因',
+        '',
+        *_scope_metrics_lines(history['metrics'], history['attribution'], history_scope),
+        '',
+        '## 四、规则变更记录（全历史窗口，反弹时作回滚候选）',
+        '',
+    ]
     if report['rule_records']:
         for item in report['rule_records']:
             lines.append(f"- {item['date']} {item['topic']}（{item['kind']}）")
@@ -429,11 +507,15 @@ def _load_json(path: Path) -> dict[str, Any] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='token 消耗闭环周复核（只读）')
+    parser = argparse.ArgumentParser(description='token 消耗闭环周复核（只读，双窗口）')
     parser.add_argument('--log', default=str(DEFAULT_LOG), help='token 流水 CSV')
     parser.add_argument('--out-dir', default=str(DEFAULT_OUT_DIR), help='报告输出目录')
     parser.add_argument('--date', default=date.today().isoformat(), help='报告日期')
     parser.add_argument('--previous', default='', help='上一轮报告 JSON；缺省自动发现')
+    parser.add_argument('--window-orders', type=int, default=10,
+                        help='本轮窗口：最近 N 单（默认 10）')
+    parser.add_argument('--window-days', type=int, default=0,
+                        help='本轮窗口：最近 N 个日历日，0 表示不按日期截断')
     args = parser.parse_args(argv)
 
     rows, error = _read_csv(Path(args.log))
@@ -446,14 +528,18 @@ def main(argv: list[str] | None = None) -> int:
                      else previous_report(out_dir, args.date))
     previous = _load_json(previous_path) if previous_path else None
     rules = rule_records(rows)
-    report = build_report(rows, Path(args.log), previous, rules, args.date)
+    report = build_report(rows, Path(args.log), previous, rules, args.date,
+                          window_orders=args.window_orders,
+                          window_days=args.window_days)
 
     md_path = out_dir / f'{REPORT_PREFIX}_{args.date}.md'
     json_path = out_dir / f'{REPORT_PREFIX}_{args.date}.json'
     md_path.write_text(render_markdown(report), encoding='utf-8')
     json_path.write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    print(f"报告：{md_path}\nJSON：{json_path}\n判定：{report['comparison']['verdict']}")
+    print(f"报告：{md_path}\nJSON：{json_path}\n"
+          f"本轮窗口：{report['window']['label']}\n"
+          f"判定：{report['comparison']['verdict']}")
     return 0
 
 

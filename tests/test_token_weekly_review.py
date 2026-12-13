@@ -109,3 +109,34 @@ def test_rebound_rolls_back_last_rule_change(tmp_path, capsys):
     assert comparison['rollback_target']['topic'] == '规则治理收口'
     assert '回滚上一处改动' in comparison['note']
     capsys.readouterr()
+
+
+def test_window_judgment_isolated_from_history_overruns(tmp_path, capsys):
+    """判定只用本轮窗口：历史超支行不得进入本轮超支数与连降判定。"""
+    history = ''.join(
+        f'2026-11-{day:02d},历史{day},分析,200,30,是,重复摸底\n' for day in range(1, 9))
+    log = _write_csv(tmp_path / 'log.csv', history + (
+        '2026-12-10,本轮一,实现,20,5,否,-\n'
+        '2026-12-11,本轮二,实现,30,6,否,-\n'))
+    previous = tmp_path / f'{review.REPORT_PREFIX}_2026-12-06.json'
+    previous.write_text(json.dumps({
+        'date': '2026-12-06',
+        'metrics': {'overall': {'avg_calls': 200.0}},
+        'windows': {'current': {'metrics': {'overall': {'avg_calls': 40.0}}}},
+        'comparison': {'decline_streak': 0},
+    }, ensure_ascii=False), encoding='utf-8')
+    out_dir = tmp_path / 'work'
+    assert review.main([
+        '--log', str(log), '--out-dir', str(out_dir), '--date', '2026-12-13',
+        '--window-orders', '2', '--previous', str(previous)]) == 0
+    report = json.loads((out_dir / f'{review.REPORT_PREFIX}_2026-12-13.json')
+                        .read_text(encoding='utf-8'))
+    assert report['windows']['current']['rows'] == 2
+    assert report['windows']['current']['metrics']['overall']['overrun_count'] == 0
+    assert report['windows']['history']['metrics']['overall']['overrun_count'] == 8
+    assert report['comparison']['verdict'] == '下降（未定稿）'
+    assert report['comparison']['decline_streak'] == 1
+    assert '最近 2 单' in report['windows']['current']['label']
+    md = (out_dir / f'{review.REPORT_PREFIX}_2026-12-13.md').read_text(encoding='utf-8')
+    assert '## 一、本轮窗口' in md and '## 三、全历史窗口' in md
+    capsys.readouterr()
