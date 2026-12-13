@@ -156,3 +156,47 @@ def test_step_card_missing_daily_index_does_not_break(tmp_path, monkeypatch):
     assert card['daily_index'] == {
         'path': 'meta/daily_index.parquet', 'end': None, 'rows': None}
     assert card['run_id'].startswith('pid-')
+
+
+def test_step_card_verbose_detail_carries_traceback(tmp_path, monkeypatch):
+    """verbose 下异常步的 detail 带截断 traceback；非 verbose 的 detail 与改动前一致。"""
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
+    monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
+    plan = _plan(_store(tmp_path))
+
+    def _boom() -> tuple[bool, str]:
+        raise ValueError('建表失败')
+
+    verbose_outcomes = du._run_steps([('build', '行情构建', True, _boom)], verbose=True)
+    assert verbose_outcomes[0].detail == 'ValueError: 建表失败'
+    path = du._write_step_card(plan, verbose_outcomes, {}, 0.1,
+                               du._slowest_steps(verbose_outcomes, 0.1), 1,
+                               verbose=True)
+    card = json.loads(path.read_text(encoding='utf-8'))
+    entry = card['steps'][0]
+    assert entry['status'] == 'failed'
+    assert entry['detail'].splitlines()[0] == 'ValueError: 建表失败'
+    assert 'Traceback (most recent call last)' in entry['detail']
+    assert 'raise ValueError' in entry['detail']
+    assert card['failed'][0]['detail'] == entry['detail']
+
+    quiet = du._run_steps([('build', '行情构建', True, _boom)])
+    assert quiet[0].detail == 'ValueError: 建表失败'
+    assert quiet[0].traceback == ''
+    path = du._write_step_card(plan, quiet, {}, 0.1, du._slowest_steps(quiet, 0.1), 1)
+    assert json.loads(path.read_text(encoding='utf-8'))['steps'][0]['detail'] == (
+        'ValueError: 建表失败')
+
+
+def test_trim_traceback_caps_frames_and_size():
+    """traceback 只留末 20 帧且总长 ≤4KB，避免状态卡被单步异常撑爆。"""
+    frames = [f'  File "f{i}.py", line 1, in f{i}' for i in range(60)]
+    text = '\n'.join(['Traceback (most recent call last):'] + frames + ['ValueError: boom'])
+
+    trimmed = du._trim_traceback(text)
+
+    assert trimmed.startswith('Traceback (most recent call last):')
+    assert 'f0.py' not in trimmed and 'f59.py' in trimmed
+    assert len(trimmed.splitlines()) <= 1 + du.TRACEBACK_MAX_FRAMES * 2
+    huge = 'Traceback (most recent call last):\n' + 'x' * 10000
+    assert len(du._trim_traceback(huge)) <= du.TRACEBACK_MAX_CHARS

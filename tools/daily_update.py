@@ -162,6 +162,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -3051,6 +3052,7 @@ class _StepOutcome:
     seconds: float
     category: str = ''
     skipped: bool = False
+    traceback: str = ''
 
     @property
     def status(self) -> str:
@@ -3080,7 +3082,8 @@ def _step_exit_code(detail: str) -> int | None:
 def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
                state: dict[str, Any] | None = None, *,
                skipped: dict[str, str] | None = None,
-               stale_keys: Iterable[str] | None = None) -> list[_StepOutcome]:
+               stale_keys: Iterable[str] | None = None,
+               verbose: bool = False) -> list[_StepOutcome]:
     """按顺序执行步骤：单步失败或异常只记录，继续跑后续步骤。
 
     传入 ``state`` 时把非致命失败（步名 + 退出码）写进 ``state['failed_noncritical']``，
@@ -3089,6 +3092,9 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     ``skipped`` 给出预检未就绪、本轮不执行的步骤（键 → 原因）：记 ``skipped`` 终态并标
     ``category=PRECHECK_SKIP_CATEGORY``；其下游读旧行情的失败仍按 ``source_lag`` amber，
     ``stale_keys`` 覆盖「基于 T-1 行情」的下游白名单（缺省沿用 ``STALE_DOWNSTREAM_KEYS``）。
+
+    ``verbose`` 打开时把异常步的完整 traceback 挂到 outcome 上，供状态卡 ``detail``
+    留证（默认关闭，控制台明细与判定口径不变）。
     """
     outcomes: list[_StepOutcome] = []
     source_lag = False
@@ -3099,6 +3105,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         started = time.perf_counter()
         category = ''
         skipped_step = False
+        tb_text = ''
         if key in skips:
             ok, detail = True, skips[key]
             category = PRECHECK_SKIP_CATEGORY
@@ -3109,6 +3116,8 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
                 ok, detail = func()
             except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
                 ok, detail = False, f'{type(exc).__name__}: {exc}'
+                if verbose:
+                    tb_text = traceback.format_exc()
             # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
             if detail.startswith(SKIP_TAG):
                 detail = detail[len(SKIP_TAG):]
@@ -3126,7 +3135,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         if category == 'source_lag':
             source_lag = True
         outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed,
-                                     category, skipped_step))
+                                     category, skipped_step, tb_text))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
         _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
                     'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
@@ -5218,9 +5227,31 @@ def _daily_index_facts(root: Path | None) -> dict[str, Any]:
     return facts
 
 
-def _step_entry(item: _StepOutcome) -> dict[str, Any]:
-    """状态卡里单步的一条记录：状态口径与 :class:`_StepOutcome` 完全同源。"""
+#: verbose 下写进状态卡 ``detail`` 的 traceback 上限：末 20 帧（每帧约 2 行）、总长 ≤4KB，
+#: 避免单步异常把状态卡撑爆；非 verbose 不落 traceback，输出逐字不变。
+TRACEBACK_MAX_FRAMES = 20
+TRACEBACK_MAX_CHARS = 4096
+
+
+def _trim_traceback(text: str) -> str:
+    """traceback 只留末 ``TRACEBACK_MAX_FRAMES`` 帧且总长不超 ``TRACEBACK_MAX_CHARS``。"""
+    lines = (text or '').strip().splitlines()
+    head = lines[:1] if lines and lines[0].startswith('Traceback') else []
+    body = lines[len(head):]
+    out = '\n'.join(head + body[-(TRACEBACK_MAX_FRAMES * 2):])
+    return out[-TRACEBACK_MAX_CHARS:]
+
+
+def _step_entry(item: _StepOutcome, *, verbose: bool = False) -> dict[str, Any]:
+    """状态卡里单步的一条记录：状态口径与 :class:`_StepOutcome` 完全同源。
+
+    ``detail`` 默认只留首行（≤300 字）；``verbose`` 且该步由异常终结时，在首行后追加
+    截断后的 traceback，排障不必重跑。字段本身不新增，仍写 ``detail``。
+    """
     detail = (item.detail or '').strip().splitlines()
+    text = detail[0][:300] if detail else ''
+    if verbose and item.traceback:
+        text = f'{text}\n{_trim_traceback(item.traceback)}'
     return {
         'step': item.key,
         'name': item.name,
@@ -5230,14 +5261,15 @@ def _step_entry(item: _StepOutcome) -> dict[str, Any]:
         'critical': item.critical,
         'category': item.category or None,
         'seconds': round(item.seconds, 2),
-        'detail': detail[0][:300] if detail else '',
+        'detail': text,
     }
 
 
 def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
                      state: dict[str, Any], seconds: float,
                      slowest: Sequence[dict[str, Any]], code: int,
-                     not_run: Sequence[str] = ()) -> Path | None:
+                     not_run: Sequence[str] = (), *,
+                     verbose: bool = False) -> Path | None:
     """落一份「日更状态卡」：排查日更先读它，不必再翻 1MB+ console 日志。
 
     每步只留 ``name`` / ``seconds`` / ``ok`` 与 detail 首行，另给 Top5 慢步、总计、
@@ -5290,11 +5322,11 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
         'exit': code,
         'seconds': round(seconds, 2),
         'counts': counts,
-        'steps': [_step_entry(item) for item in outcomes],
+        'steps': [_step_entry(item, verbose=verbose) for item in outcomes],
         'slowest': [dict(item) for item in slowest],
-        'failed': [_step_entry(item) for item in failed],
-        'warnings': [_step_entry(item) for item in warnings],
-        'skipped': [_step_entry(item) for item in skipped],
+        'failed': [_step_entry(item, verbose=verbose) for item in failed],
+        'warnings': [_step_entry(item, verbose=verbose) for item in warnings],
+        'skipped': [_step_entry(item, verbose=verbose) for item in skipped],
         'not_run': list(not_run),
         'changed_files': len(state.get('changed') or ()),
         'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
@@ -5679,9 +5711,10 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     _log_event(run_start)
     started = time.perf_counter()
     if skipped or stale_keys is not None:
-        outcomes = _run_steps(steps, state, skipped=skipped, stale_keys=stale_keys)
+        outcomes = _run_steps(steps, state, skipped=skipped, stale_keys=stale_keys,
+                              verbose=bool(getattr(args, 'verbose', False)))
     else:
-        outcomes = _run_steps(steps, state)
+        outcomes = _run_steps(steps, state, verbose=bool(getattr(args, 'verbose', False)))
     seconds = time.perf_counter() - started
 
     report = state.get('report') or {}
@@ -5702,7 +5735,8 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     done = {item.key for item in outcomes}
     not_run = [item[0] for item in _step_list(plan, args, state)
                if item[0] not in done]
-    _write_step_card(plan, outcomes, state, seconds, slowest, code, not_run)
+    _write_step_card(plan, outcomes, state, seconds, slowest, code, not_run,
+                     verbose=bool(getattr(args, 'verbose', False)))
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
                 'slowest': slowest,
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
