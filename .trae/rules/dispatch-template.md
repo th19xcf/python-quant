@@ -50,6 +50,9 @@ python tools/dispatch_precheck.py --session-id <目标会话id> --goal "<本单�
 ⑬ 新建 `tools/` 下脚本必须在同一提交登记 `config/tools_entrypoints.json`（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），同提交补 CI ruff 清单、入口清单文档与 `tests/test_tools_entrypoints.py` 计数；未登记即判本单不合格。
 ⑭ 禁止 `git reset`（任何形式，含 `--soft/--mixed/--hard`）、禁止 `git add -A` / `git add .`、禁止清空或改写他单已暂存内容、禁止删除 `.git/index.lock` 等锁文件与 `_locks/*.lock`；锁冲突或暂存异常只报不动，由主控处置。
 ⑮ 长跑任务与输出落盘按 §C、§D 执行：超单次工具超时的计算不得以「后台已启动」交棒，回报只给判决数字。
+⑯ 禁止按进程名或通配过滤终止进程：只能 `StopCommand` 自己启动的 `command_id`，定位不到目标就停手并上报主控，不得用 `*pytest*`、`python*` 之类通配批量杀。理由：项目内多会话共享同一工作区与进程表，通配会命中他人正在产证据的长命令（2026-12-13 已有实例：两次外部 pytest 被误杀，一次全量验证作废）。
+⑰ 本机跑全量测试或重压测前先确认无人并行：若无法确认其他会话是否在跑重活，先报告再跑，不得直接开跑抢资源（2026-12-13 已有实例：全量套件被资源竞争 SIGTERM）。
+收尾自查：每单回报须附一句——本轮是否终止过他人进程、是否清过他人暂存、是否在他人长任务运行期间开过全量；三项都为否才写「无」。
 本单增量约束（至多三行，只写与上面不同的部分）：
 - 
 - 
