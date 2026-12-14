@@ -100,7 +100,7 @@ ENV_SPECS: dict[str, EnvSpec] = {
         description='manifest 事实缓存文件覆盖路径；空用 work/cache/manifest_facts.json',
     ),
     'QUANT_MANIFEST_PARALLEL_WORKERS': EnvSpec(
-        name='QUANT_MANIFEST_PARALLEL_WORKERS', kind='int', default=8,
+        name='QUANT_MANIFEST_PARALLEL_WORKERS', kind='int', default=1,
         description=('日更 manifest 侧车回写与逐件对账的并行线程数；1=串行，'
                      f'上限 {MANIFEST_PARALLEL_WORKERS_MAX}（超出按上限截断）。'
                      '默认 8：该步是 10k+ 件小 JSON 的解析/序列化（json 模块持 GIL，'
@@ -351,7 +351,7 @@ def manifest_parallel_workers() -> int:
     """日更 manifest 侧车回写 / 逐件对账的并行线程数（1~上限；1 表示串行）。
 
     上限 :data:`MANIFEST_PARALLEL_WORKERS_MAX` 防手滑写成几百路把句柄打满；
-    默认 8（实测优于 16，见 ``ENV_SPECS`` 里的说明）。
+    默认 1（2026-12-14 生产实测并行收益不足 5 分钟，回退串行；需要并行时显式设 >1）。
     """
     return max(1, min(MANIFEST_PARALLEL_WORKERS_MAX,
                       int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS'))))

@@ -161,7 +161,7 @@ def test_manifest_parallel_workers_env(monkeypatch):
     )
 
     monkeypatch.delenv('QUANT_MANIFEST_PARALLEL_WORKERS', raising=False)
-    assert manifest_parallel_workers() == 8
+    assert manifest_parallel_workers() == 1
 
     monkeypatch.setenv('QUANT_MANIFEST_PARALLEL_WORKERS', '3')
     assert manifest_parallel_workers() == 3
