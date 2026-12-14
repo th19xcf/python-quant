@@ -417,6 +417,47 @@
       "callers": [
         "每周 token 复核（rules/token-loop.md）"
       ]
+    },
+    {
+      "path": "tools/execution_ladder.py",
+      "category": "L5 执行阶梯",
+      "purpose": "L5 执行阶梯 R0-R4 的成本/时点/约束逐档配置生成与衰减分解（不另写引擎）；落实施工图评估 §9.4② 的时点与滑点分列，供容量曲线与验收判据使用。",
+      "usage": [
+        "python tools/execution_ladder.py --selfcheck",
+        "python tools/execution_ladder.py --spec <resolved-spec.json> --json"
+      ],
+      "callers": [
+        "tests/test_execution_ladder.py",
+        "施工图 P0 L5 阶梯 harness"
+      ]
+    },
+    {
+      "path": "tools/live_order_reconcile.py",
+      "category": "L8 前向对账",
+      "purpose": "L8 订单文件与三方对账骨架：只读冻结的前向记录派生 live/orders/{date}.csv，支持模型/实际/R4 三方股数对账，不改冻结脚本与前向记录七列。",
+      "usage": [
+        "python tools/live_order_reconcile.py --mode selfcheck",
+        "python tools/live_order_reconcile.py --mode signal --date 2026-12-10 --capital 1000000",
+        "python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>"
+      ],
+      "callers": [
+        "tests/test_live_order_reconcile.py",
+        "施工图 P2 L8 对账骨架"
+      ]
+    },
+    {
+      "path": "tools/l9_attribution.py",
+      "category": "L9 归因",
+      "purpose": "L9 收益归因 verdict：从只读前向记录拆 etf_base 股/债/金贡献与 dividend 择时贡献；数据未回填时输出 not_executed 不编造数字。",
+      "usage": [
+        "python tools/l9_attribution.py --selfcheck",
+        "python tools/l9_attribution.py --json",
+        "python tools/l9_attribution.py --apply"
+      ],
+      "callers": [
+        "tests/test_l9_attribution.py",
+        "施工图 L9 归因层"
+      ]
     }
   ],
   "legacy_groups": [

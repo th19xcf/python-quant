@@ -48,3 +48,28 @@ def test_generic_and_l3_dsr_use_different_zero_baselines():
     assert abs(generic - v1) > 1e-6, '两种 DSR 口径不应给出相同结果'
     # 口径差异必须写在正式函数文档里，避免后续再混用。
     assert 'sqrt(V)' in (deflated_sharpe_ratio.__doc__ or '')
+
+
+# --- 施工图 P1：PBO/CSCV 过拟合概率（S=16）---
+def test_pbo_cscv_selfcheck_random_and_dominant():
+    """纯随机候选 PBO≈0.5；注入稳定优势后 PBO 显著低于阈值。"""
+    from src.backtest.performance.benchmark_eval import pbo_cscv_selfcheck
+
+    rows = pbo_cscv_selfcheck()
+    assert len(rows) == 2
+    assert all(r['pass'] for r in rows), rows
+    assert 0.35 <= rows[0]['got'] <= 0.65  # 随机 ≈0.5
+    assert rows[1]['got'] < 0.35            # 有优势 ≪0.5
+
+
+def test_pbo_cscv_invalid_inputs_return_nan():
+    """候选不足 2 条、块数非偶、样本不足时返回 nan 而不是伪精度。"""
+    import numpy as np
+
+    from src.backtest.performance.benchmark_eval import pbo_cscv
+
+    assert np.isnan(pbo_cscv([[0.01, 0.02, -0.01]], n_blocks=2))
+    assert np.isnan(pbo_cscv(np.zeros((3, 24)), n_blocks=5))
+    assert np.isnan(pbo_cscv(np.zeros((3, 3)), n_blocks=8))
+
+

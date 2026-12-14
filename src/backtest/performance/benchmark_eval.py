@@ -201,3 +201,95 @@ def excess_deflated_sharpe(strategy_returns: Iterable[float],
     mask = np.isfinite(y) & np.isfinite(b)
     return deflated_sharpe_ratio(y[mask] - b[mask], n_trials=n_trials,
                                  periods_per_year=periods_per_year)
+
+
+def pbo_cscv(returns_matrix: Iterable[Iterable[float]], *,
+             n_blocks: int = 16,
+             performance: str = 'sharpe') -> float:
+    """PBO（回测过拟合概率），用 CSCV 组合对称交叉验证估计。
+
+    口径（Bailey & López de Prado 2014）：把 M 条候选策略的同期收益排成
+    ``M × T`` 矩阵，切成 S 个等长连续块（S 必须为偶数，默认 16）；遍历
+    ``C(S, S/2)`` 种把块分成两半的方式，每一半轮换作 IS / OOS。每个分割
+    在 IS 上按 ``performance`` 选第一名，看它在 OOS 的排名分位。PBO =
+    OOS 排名落在后 50%（即选中策略在样本外跑输中位数）的分割占比。
+
+    - 纯随机候选：PBO 应接近 0.5（选出来的第一名在样本外没有优势）。
+    - 注入真实优势：PBO 应明显低于 0.5。
+
+    参数
+    ----
+    returns_matrix : M×T，每行一条候选策略的收益序列（须等长、同期对齐）。
+    n_blocks : 偶数块数，默认 16；块数越多分割越多（C(S,S/2)），更稳但更慢。
+    performance : ``'sharpe'``（默认，按均值/标准差）或 ``'mean'``。
+
+    返回
+    ----
+    float: PBO ∈ [0, 1]；候选不足 2 条或块数不足时返回 ``nan``。
+    """
+    import itertools
+
+    mat = np.asarray([list(r) for r in returns_matrix], dtype=float)
+    if mat.ndim != 2:
+        return float('nan')
+    m, t = mat.shape
+    if m < 2 or t < 2 or n_blocks < 2 or n_blocks % 2 != 0 or t < n_blocks:
+        return float('nan')
+    mat = mat[:, :n_blocks * (t // n_blocks)]  # 丢弃尾部不足一块的观测
+    if mat.shape[1] < n_blocks:
+        return float('nan')
+    blocks = np.array_split(mat, n_blocks, axis=1)
+
+    def _perf(block: np.ndarray) -> np.ndarray:
+        if performance == 'mean':
+            return np.nanmean(block, axis=1)
+        sd = np.nanstd(block, axis=1, ddof=1)
+        mean = np.nanmean(block, axis=1)
+        return np.divide(mean, sd, out=np.zeros_like(mean), where=sd > 0)
+
+    half = n_blocks // 2
+    underperform = 0
+    total = 0
+    for is_idx in itertools.combinations(range(n_blocks), half):
+        is_idx = list(is_idx)
+        oos_idx = [i for i in range(n_blocks) if i not in is_idx]
+        is_perf = _perf(np.concatenate([blocks[i] for i in is_idx], axis=1))
+        oos_perf = _perf(np.concatenate([blocks[i] for i in oos_idx], axis=1))
+        if not (np.all(np.isfinite(is_perf)) and np.all(np.isfinite(oos_perf))):
+            continue
+        # 两条对称分割（IS/OOS 互换）各计一次，排名口径为 0=最差、m-1=最好
+        for a_perf, b_perf in ((is_perf, oos_perf), (oos_perf, is_perf)):
+            best = int(np.argmax(a_perf))
+            rank = int(np.sum(b_perf < b_perf[best]))  # 0..m-1
+            if rank < m / 2:  # 落在后 50% → 过拟合命中
+                underperform += 1
+            total += 1
+    return float('nan') if total == 0 else underperform / total
+
+
+def pbo_cscv_selfcheck(seed: int = 20261214, *, n_blocks: int = 16,
+                       n_paths: int = 100, tolerance: float = 0.15) -> list[dict]:
+    """PBO 自检：纯随机集合应 ≈0.5，注入真实优势应明显 <0.5。
+
+    注意 CSCV 的单集合 PBO 有 Monte Carlo 波动（同一分布不同种子可差
+    0.1~0.2），所以自检固定种子 + S=16，并以「随机 ≈0.5、注入 <0.35」
+    为判据；这不代表任意单次 PBO=0.3 都算过拟合，判据只对集合生效。
+
+    返回逐项结果字典（含 expected / got / pass），供回归测试与人工复核共用。
+    """
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, 0.01, size=(n_paths, n_blocks * 12))
+    pbo_noise = pbo_cscv(noise, n_blocks=n_blocks)
+    # 注入：第一条策略每期 +0.4% 稳定优势，其余为噪声
+    with_signal = noise.copy()
+    with_signal[0] += 0.004
+    pbo_signal = pbo_cscv(with_signal, n_blocks=n_blocks)
+
+    return [
+        {'case': f'random_paths={n_paths},S={n_blocks}',
+         'expected': '≈0.5', 'got': round(pbo_noise, 4),
+         'pass': abs(pbo_noise - 0.5) <= tolerance},
+        {'case': f'one_dominant_path,S={n_blocks}',
+         'expected': '<0.35', 'got': round(pbo_signal, 4),
+         'pass': pbo_signal < 0.35},
+    ]

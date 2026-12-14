@@ -1,0 +1,9 @@
+{
+  "schema": "l9-attribution-verdict-v1",
+  "state": "not_executed",
+  "reason": "前向记录无已回填实际收益行（2026-12 起记录、次月回填），归因不出数；本 verdict 仅登记口径，不编造数字。",
+  "acceptance": {
+    "tolerance_pp": 2.0,
+    "evaluated": false
+  }
+}

@@ -1,0 +1,84 @@
+"""L5 执行阶梯口径与衰减分解的回归用例（施工图 P0）。"""
+
+import pytest
+
+from tools.execution_ladder import (
+    RUNGS,
+    build_ladder_config,
+    decompose_ladder,
+    ladder_execution_config,
+    selfcheck,
+    verify_acceptance,
+)
+
+_COST = {'commission_rate': 0.0003, 'min_commission': 5.0,
+         'slippage_bps': 16.5, 'impact_coef': 0.5,
+         'stamp_tax_basis': 'historical'}
+
+
+def _spec():
+    return {'cost': _COST, '_resolved': {'cost': _COST}}
+
+
+def test_selfcheck_all_pass():
+    rows = selfcheck()
+    assert len(rows) == 5
+    assert all(r['pass'] for r in rows), rows
+
+
+def test_ladder_cost_is_monotone_and_r1_r2_identical():
+    ladder = build_ladder_config(_spec())
+    assert set(ladder) == set(RUNGS)
+    # §9.4②: R1→R2 成本配置必须一致（只有时点变）
+    assert ladder['R1']['cost'] == ladder['R2']['cost']
+    assert ladder['R1']['execution']['timing'] == 'close'
+    assert ladder['R2']['execution']['timing'] == 't1_open'
+    # 滑点只在 R3 起、冲击只在 R4
+    assert ladder['R2']['cost']['slippage_bps'] == 0.0
+    assert ladder['R3']['cost']['slippage_bps'] == 16.5
+    assert ladder['R3']['cost']['impact_coef'] == 0.0
+    assert ladder['R4']['cost']['impact_coef'] == 0.5
+
+
+def test_invalid_rung_rejected():
+    from tools.execution_ladder import ladder_cost_overrides
+
+    with pytest.raises(ValueError):
+        ladder_cost_overrides('R5')
+    with pytest.raises(ValueError):
+        ladder_execution_config('R-1')
+
+
+def test_decompose_ladder_flags_unexplained_gap():
+    metrics = {
+        'R0': {'annual': 0.10, 'cost_bps': 0.0},
+        'R1': {'annual': 0.095, 'cost_bps': 5.0},
+        'R2': {'annual': 0.093, 'cost_bps': 5.0},
+        'R3': {'annual': 0.085, 'cost_bps': 12.0},
+        'R4': {'annual': 0.075, 'cost_bps': 20.0},
+    }
+    dec = decompose_ladder(metrics)
+    assert len(dec['rows']) == 4
+    assert dec['max_unexplained_pp'] >= 0
+    assert isinstance(dec['pass'], bool)
+
+    # 注入一个巨大未解释跳变，必须判负
+    bad = dict(metrics)
+    bad['R4'] = {'annual': -0.50, 'cost_bps': 20.0}
+    assert decompose_ladder(bad)['pass'] is False
+
+
+def test_verify_acceptance_six_checks():
+    metrics = {
+        'R0': {'annual': 0.10, 'cost_bps': 0.0},
+        'R1': {'annual': 0.095, 'cost_bps': 5.0},
+        'R2': {'annual': 0.093, 'cost_bps': 5.0},
+        'R3': {'annual': 0.085, 'cost_bps': 12.0},
+        'R4': {'annual': 0.075, 'cost_bps': 20.0,
+               'blocked_order_ratio': 0.01, 'impact_share_of_gross': 0.20},
+    }
+    rows = verify_acceptance(metrics)
+    assert len(rows) == 6
+    assert rows[0]['pass'] is True   # 衰减 25% ≤70%
+    assert rows[1]['pass'] is True   # 失败率 1% <5%
+    assert rows[3]['pass'] is False  # 20bp 与 16.5bp 差 3.5bp > 3bp 容差

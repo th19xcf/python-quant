@@ -1,0 +1,60 @@
+"""L8 订单派生与三方对账的回归用例（施工图 P2）。"""
+
+import pytest
+
+from tools.live_order_reconcile import (
+    derive_orders,
+    load_signals,
+    reconcile,
+    selfcheck,
+)
+
+
+def test_selfcheck_all_pass():
+    assert all(r['pass'] for r in selfcheck())
+
+
+def test_derive_orders_rounds_down_and_zero_weight():
+    signals = [
+        {'date': '2026-12-10', 'ts_code': '510300.SH', 'weight': '0.333333', 'sleeve': 'etf_base'},
+        {'date': '2026-12-10', 'ts_code': '510880.SH', 'weight': '0.000000', 'sleeve': 'dividend'},
+    ]
+    orders = derive_orders(signals, capital=1_000_000,
+                           price_of=lambda c, d: 4.0 if c.endswith('300.SH') else 3.0)
+    # 1,000,000 × 0.333333 / 4 = 83,333.25 → 向下取整到 100 倍数 = 83,300
+    assert orders[0]['target_shares'] == 83300
+    assert orders[1]['target_shares'] == 0
+    assert orders[0]['target_weight'] == '0.333333'
+
+
+def test_reconcile_share_mismatch_rejected():
+    orders = [
+        {'date': '2026-12-10', 'ts_code': '510300.SH', 'sleeve': 'etf_base',
+         'target_weight': '1.0', 'model_price': '4.0', 'target_shares': 1000},
+    ]
+    key = ('2026-12-10', '510300.SH')
+    ok = reconcile(orders, {key: 1000}, {key: 1000})
+    assert ok['pass'] and ok['match_rate'] == 1.0
+
+    bad = reconcile(orders, {key: 900}, {key: 1000})
+    assert not bad['pass'] and bad['match_rate'] == 0.0
+    assert bad['rows'][0]['share_diff'] == -100
+
+    missing = reconcile(orders, {}, {})
+    assert not missing['pass']  # 缺失对账侧也判失败，不静默当通过
+
+
+def test_load_signals_read_only(tmp_path):
+    import csv
+
+    p = tmp_path / 'records.csv'
+    with p.open('w', encoding='utf-8', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=['date', 'ts_code', 'weight', 'sleeve'])
+        w.writeheader()
+        w.writerow({'date': '2026-12-10', 'ts_code': '510300.SH',
+                    'weight': '0.333333', 'sleeve': 'etf_base'})
+        w.writerow({'date': '2026-11-10', 'ts_code': '510300.SH',
+                    'weight': '0.333333', 'sleeve': 'etf_base'})
+    rows = load_signals(p, on_date='2026-12-10')
+    assert len(rows) == 1
+    assert rows[0]['ts_code'] == '510300.SH'
