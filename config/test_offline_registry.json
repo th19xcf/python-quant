@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-13",
+  "updated": "2026-12-14",
   "doc": ".github/workflows/ci.yml offline-full job",
   "marker": "requires_data",
   "method": "在无 data/local_store 的独立 git worktree（detached HEAD 5f9a2ab）跑全量 pytest 得离线基线；失败按「缺真实列存 / 既有非数据型失败」两分类，逐 nodeid 记入 requires_data 与 known_failures",
@@ -221,6 +221,7 @@
     "tests/test_l3_diagnostics.py",
     "tests/test_l3_diagnostics_chain.py",
     "tests/test_l3_ep_panel.py",
+    "tests/test_l3_evidence_selfcheck.py",
     "tests/test_l3_execution.py",
     "tests/test_l3_factor_panel.py",
     "tests/test_l3_frozen_sample.py",

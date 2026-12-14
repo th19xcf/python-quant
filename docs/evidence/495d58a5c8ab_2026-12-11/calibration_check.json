@@ -1,0 +1,113 @@
+{
+  "schema": "l3-calibration-check-v1",
+  "generated_at": "2026-12-14T12:28:27+00:00",
+  "evidence_dir": "docs/evidence/495d58a5c8ab_2026-12-11",
+  "lineage_id": "495d58a5c8ab",
+  "family_id": "l3-formal-cs-turnover20-v1",
+  "judge_seq": "1",
+  "state": "ELIMINATED",
+  "all_pass": true,
+  "failed": [],
+  "checks": [
+    {
+      "case": "spec_hash",
+      "pass": true,
+      "recomputed": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "prereg": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "evidence": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "verdict": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "lineage_prefix": true
+    },
+    {
+      "case": "dsr_recompute",
+      "pass": true,
+      "recomputed": 0.2764384244734174,
+      "evidence": 0.2764384244734174,
+      "run_summary": 0.2764384244734174,
+      "verdict": 0.276438424473
+    },
+    {
+      "case": "empirical_p",
+      "pass": true,
+      "p_empirical": 1.0,
+      "B": 5000,
+      "B_final": 5000,
+      "p_first": 1.0,
+      "expanded": false,
+      "p_expand_blocked": false,
+      "method": "cross_section_permutation",
+      "implied_rank": 5001
+    },
+    {
+      "case": "state_gate",
+      "pass": true,
+      "expected": "ELIMINATED",
+      "evidence": "ELIMINATED",
+      "run_summary": "ELIMINATED",
+      "verdict": "ELIMINATED",
+      "verdict_word": "eliminate",
+      "veto": "V1"
+    },
+    {
+      "case": "equity_drawdown",
+      "pass": true,
+      "rows": 4095,
+      "reported_rows": 4095,
+      "cum": -0.6258820752,
+      "reported_cum": -0.6258820752120684,
+      "annual": -0.058446601399465226,
+      "reported_annual": -0.058446601401325626,
+      "mdd": -0.7441805628798577,
+      "reported_mdd": -0.7441805628948084
+    },
+    {
+      "case": "calibration_gate",
+      "pass": true,
+      "rows": [
+        {
+          "case": "K=210,N=4,ann=0.66",
+          "expected": 0.95,
+          "got": 0.950965,
+          "diff": 0.000965,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=4,ann=0.51",
+          "expected": 0.85,
+          "got": 0.850276,
+          "diff": 0.000276,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=10,ann=0.79",
+          "expected": 0.95,
+          "got": 0.950685,
+          "diff": 0.000685,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=20,ann=0.87",
+          "expected": 0.95,
+          "got": 0.949979,
+          "diff": 2.1e-05,
+          "pass": true
+        },
+        {
+          "case": "N=1,K=90,ann=0.60",
+          "expected": 0.947587,
+          "got": 0.947587,
+          "diff": 0.0,
+          "pass": true
+        }
+      ],
+      "tolerance": 0.005
+    },
+    {
+      "case": "crosscheck_status",
+      "pass": true,
+      "status": "not_run",
+      "note": "L3 契约可选字段，not_run 属预期（对拍属 L6 工具验收）"
+    }
+  ],
+  "note": "逐案证据自洽性复核；不修改已冻结的 evidence.json/verdict.md/run_summary.json/preregistration.json。"
+}

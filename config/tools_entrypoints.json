@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-13",
+  "updated": "2026-12-14",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -359,6 +359,20 @@
       "callers": [
         "tests/test_l3_vs_backtest_equivalence.py",
         "人工交叉验证"
+      ]
+    },
+    {
+      "path": "tools/l3_evidence_selfcheck.py",
+      "category": "L3 单信号检验",
+      "purpose": "L3 判决证据自洽性逐案核验（只读核验 + 落 calibration_check.json）：从落盘证据独立复算 spec_hash 派生、DSR、经验 p、判决门槛、净值/回撤与校准门禁四行+N=1 零基准；不改已冻结产物。",
+      "usage": [
+        "python tools/l3_evidence_selfcheck.py --check",
+        "python tools/l3_evidence_selfcheck.py --dir docs/evidence/<dir> --apply",
+        "python tools/l3_evidence_selfcheck.py --apply"
+      ],
+      "callers": [
+        "人工逐案证据复核",
+        "tests/test_l3_evidence_selfcheck.py"
       ]
     },
     {
