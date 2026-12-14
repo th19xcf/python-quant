@@ -9,10 +9,15 @@
 - DSR 用 ``benchmark_eval.excess_deflated_sharpe``（RD-5 唯一统计源），
   N 取真实试验数；PBO 用 ``pbo_cscv``（S=16）。
 
+判据只引用 RD-11 冻结口径（``tools/l3_contract.py`` 的 ``PASS_DSR`` /
+``P_EMPIRICAL_MAX`` / ``K_MIN`` / ``K_SEG_MIN``），本工具不再自带
+0.95 / 0.2 阈值，也不把 PBO 当通过门槛（仅诊断）。L6 单独不能给出 pass，
+经验 p / K / K_seg 由 L3 verdict 提供；``n_trials`` 必须显式传入。
+
 用法::
 
-    python tools/l6_robustness.py --json
-    python tools/l6_robustness.py --out <verdict.json>
+    python tools/l6_robustness.py --n-trials <N> --json
+    python tools/l6_robustness.py --n-trials <N> --out <verdict.json>
     python tools/l6_robustness.py --selfcheck
 """
 from __future__ import annotations
@@ -79,14 +84,23 @@ def _bench_monthly(code: str, months: list[str]) -> list[float]:
 
 def build_report(
     ladder: dict[str, Any] | None = None,
-    n_trials: int = 1,
+    *,
+    n_trials: int,
 ) -> dict[str, Any]:
-    """在真实五档净值与基准上算 DSR/PBO，输出 L6 verdict。"""
+    """在真实五档净值与基准上算 DSR/PBO，输出 L6 verdict。
+
+    ``n_trials`` 无默认值：必须由调用方显式给出 L6 候选数 ``N_L6``，
+    避免默认 1 让 L6 被误当成可替代 L3 的独立判据（RD-11）。
+    """
     from src.backtest.performance.benchmark_eval import (
         excess_deflated_sharpe,
         pbo_cscv,
     )
+    from tools import l3_contract as contract
     from tools.execution_ladder import run_ladder
+
+    if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
+        raise ValueError(f'n_trials 必须是 >=1 的整数，实际 {n_trials!r}')
 
     ladder = ladder or run_ladder()
     # 用 run_engine 结果重跑一次以拿 equity_curve（run_ladder 只回指标），
@@ -141,8 +155,11 @@ def build_report(
     else:
         pbo = None
         pbo_state = 'insufficient'
+    dsr_ok = bool(math.isfinite(dsr) and dsr >= contract.PASS_DSR)
+    # L6 不产出经验 p / K / K_seg：这三项标未评估，不能以 L6 单独判 pass。
+    not_evaluated = ('p_empirical', 'K', 'K_seg')
     return {
-        'schema': 'l6-robustness-verdict-v1',
+        'schema': 'l6-robustness-verdict-v2',
         'state': 'executed',
         'codes': codes, 'period': period,
         'n_trials': n_trials, 'periods_per_year': PERIODS_PER_YEAR,
@@ -150,16 +167,31 @@ def build_report(
         'excess_dsr': round(float(dsr), 6) if math.isfinite(dsr) else None,
         'pbo': round(float(pbo), 6) if pbo is not None else None,
         'pbo_state': pbo_state,
-        'acceptance': {
-            'excess_dsr': {'threshold': 0.95,
-                           'pass': bool(math.isfinite(dsr) and dsr >= 0.95)},
-            'pbo': {'threshold': 0.2,
-                    'pass': bool(pbo is not None and pbo <= 0.2),
-                    'evaluated': pbo is not None},
+        'criteria': {
+            'source': 'RD-11',
+            'pass_dsr': contract.PASS_DSR,
+            'p_empirical_max': contract.P_EMPIRICAL_MAX,
+            'k_min': contract.K_MIN,
+            'k_seg_min': contract.K_SEG_MIN,
         },
-        'note': 'DSR 用实盘对照列 510300.SH 买入持有；PBO 的候选集合为 L5 五档'
-                '（同一策略的成本变体），不是独立策略族，仅作成本过拟合诊断；'
-                '统计函数来自 benchmark_eval（RD-5），主判据为超额 DSR（RD-1）。',
+        'acceptance': {
+            'excess_dsr': {'threshold': contract.PASS_DSR, 'pass': dsr_ok,
+                           'evaluated': True},
+            'p_empirical': {'threshold': contract.P_EMPIRICAL_MAX,
+                            'pass': None, 'evaluated': False},
+            'K': {'threshold': contract.K_MIN, 'pass': None,
+                  'evaluated': False},
+            'K_seg': {'threshold': contract.K_SEG_MIN, 'pass': None,
+                      'evaluated': False},
+            'pbo': {'threshold': None, 'pass': None, 'evaluated': pbo is not None,
+                    'role': 'diagnostic'},
+        },
+        'pass': False,
+        'not_evaluated': list(not_evaluated),
+        'note': '判据引用 RD-11 冻结口径（DSR>=0.85 + p<=0.05 + K>=30 + '
+                '三段 K_seg>=30）；L6 只算超额 DSR 与 PBO，经验 p/K/K_seg 由 L3 '
+                'verdict 提供，故本报告不能单独判 pass。PBO 的候选集合为 L5 五档'
+                '（同一策略的成本变体），仅作成本过拟合诊断，不设通过阈值。',
     }
 
 
@@ -195,7 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--selfcheck', action='store_true')
     ap.add_argument('--out', type=Path, help='verdict JSON 落盘路径')
-    ap.add_argument('--n-trials', type=int, default=1)
+    ap.add_argument('--n-trials', type=int, default=None,
+                    help='L6 候选数 N_L6，出 verdict 时必须显式给出（不再默认 1）')
     args = ap.parse_args(argv)
 
     if args.selfcheck:
@@ -206,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
               '\n'.join(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}" for r in rows))
         return 0 if ok else 1
 
+    if args.n_trials is None:
+        ap.error('出 verdict 必须显式给 --n-trials（不再默认 1）')
     report = build_report(n_trials=args.n_trials)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

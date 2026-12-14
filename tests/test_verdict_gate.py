@@ -11,7 +11,20 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from tools import finalize_commit as fc
 from tools import verdict_gate as vg
+
+LINEAGE_OK = (
+    'lineage_id=' + 'a' * 12 + ' parent_lineage_id=none family_id=fam1 '
+    'judge_seq=1 verdict=pass DSR=0.86 n_trials=1 data_end=2026-06-30 '
+    'unfreeze=none v3=no_control\n'
+    'evidence: ' + json.dumps({
+        'K': 90, 'T_eff': 180, 'h': 2, 'K_seg': [30, 30, 30], 'B': 500,
+        'batch_key': 'b', 'p_empirical': 0.01, 'M_batch': 1, 'v3_n': 0,
+        'veto': 'none', 'diag_missing': 0, 'nw_lag': 6}) + '\n'
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +59,7 @@ def test_check_verdict_conclusion_three_way():
 
 def test_build_verdict_missing_value_fails_gate():
     text = vg.build_verdict(run_id='x', obj='o', local_state='未开始',
-                            decision='未执行')
+                            decision='未执行', n_trials=1)
     assert 'excess_dsr=MISSING' in text
     assert not vg.check_verdict(text)['all_pass']
 
@@ -78,3 +91,43 @@ def test_verdict_template_has_primary_metric():
             ).read_text(encoding='utf-8')
     assert 'excess_dsr' in text
     assert 'RD-1' in text
+    assert 'RD-11' in text
+
+
+def test_lineage_schema_is_single_source():
+    report = vg.check_verdict(LINEAGE_OK)
+    assert report['schema'] == 'l3-lineage'
+    assert report['all_pass']
+    assert report['excess_dsr'] == 0.86
+    # 委派 l3_lineage_check：DSR<0.85 的 pass 必须被 RD-11 判据拒绝。
+    assert not vg.check_verdict(LINEAGE_OK.replace('DSR=0.86', 'DSR=0.80'))[
+        'all_pass']
+    # 缺 evidence 行同样拒绝，而不是落回回测模板。
+    broken = LINEAGE_OK.split('\n', 1)[0] + '\n'
+    assert not vg.check_verdict(broken)['all_pass']
+
+
+def test_check_repo_scans_lineage_dir(tmp_path: Path):
+    good = tmp_path / 'a'
+    good.mkdir()
+    (good / 'verdict.md').write_text(LINEAGE_OK, encoding='utf-8')
+    reports = vg.check_repo(tmp_path)
+    assert len(reports) == 1 and reports[0]['all_pass']
+    (good / 'verdict.md').write_text(
+        LINEAGE_OK.replace('DSR=0.86', 'DSR=0.70'), encoding='utf-8')
+    assert not vg.check_repo(tmp_path)[0]['all_pass']
+
+
+def test_finalize_commit_gate_rejects_bad_verdict(tmp_path: Path, monkeypatch):
+    (tmp_path / 'verdict.md').write_text('bad verdict\n', encoding='utf-8')
+    monkeypatch.setattr(fc, 'ROOT', tmp_path)
+    change = fc.Change('M', 'verdict.md')
+    with pytest.raises(fc.FinalizeError):
+        fc.check_selected_verdicts([change])
+
+
+def test_finalize_commit_gate_accepts_lineage_verdict(tmp_path: Path,
+                                                     monkeypatch):
+    (tmp_path / 'verdict.md').write_text(LINEAGE_OK, encoding='utf-8')
+    monkeypatch.setattr(fc, 'ROOT', tmp_path)
+    fc.check_selected_verdicts([fc.Change('A', 'verdict.md')])

@@ -605,6 +605,8 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('backup', '不可重建资产备份', True),
     # 门禁校验备份 manifest，必须在备份之后。
     ('gate', '每日数据门禁', True),
+    # verdict 统一门禁：schema 与 RD-11 判据，只读 docs/evidence，非致命。
+    ('verdict_gate', 'verdict 统一门禁（schema + RD-11，非致命）', False),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
     # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
@@ -4277,6 +4279,17 @@ def _step_gate(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _step_verdict_gate(plan: _Plan) -> tuple[bool, str]:
+    """verdict 统一门禁：L3 lineage schema（历史白名单除外）+ RD-11 pass 判据。
+
+    只读 ``docs/evidence/**/verdict.md``，不写数据；研究侧产物异常不阻断数据
+    入库，故设为非致命，失败走 warning 通道，由 CI 与 finalize 强制。
+    """
+    code = _run_module([sys.executable, str(ROOT / 'tools' / 'verdict_gate.py'),
+                        '--check-repo'], 'verdict 统一门禁')
+    return code == 0, f'rc={code}'
+
+
 def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
     """账本缺口门禁（非致命告警步）：当日 commit 数 − 台账 done 行数 ≠ 0 即报错。
 
@@ -5190,6 +5203,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),
+        'verdict_gate': lambda: _step_verdict_gate(plan),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
         'backup_consistency': lambda: _step_backup_consistency(plan),

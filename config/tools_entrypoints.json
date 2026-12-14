@@ -465,28 +465,31 @@
     {
       "path": "tools/verdict_gate.py",
       "category": "CI 门禁与质量",
-      "purpose": "verdict.md 必填项门禁与草稿生成器：校验 run_id/对象/本地现状/本轮判定/关键数字/结论六项，其中主判据 excess_dsr 必须为有限值（RD-1）；缺值标 MISSING 且不计算 DSR（RD-5 统计唯一源），不编造数字。独立只读，不接入 finalize_commit 提交流程。",
+      "purpose": "verdict.md 统一门禁与草稿生成器：按首行分派 L3 lineage schema（委派 l3_lineage_check，唯一 schema）与回测结论模板（六项必填 + 有限 excess_dsr）。判据阈值只引用 l3_contract 的 RD-11 冻结口径（DSR>=0.85 + 四项条件），不另设阈值、不计算 DSR（RD-5 统计唯一源）。",
       "usage": [
         "python tools/verdict_gate.py --check <verdict.md> --json",
+        "python tools/verdict_gate.py --check-repo",
         "python tools/verdict_gate.py --generate --run-id <id> --obj <对象> --excess-dsr <值> --n-trials <N>",
         "python tools/verdict_gate.py --selfcheck"
       ],
       "callers": [
-        "verdict 落盘前门禁",
+        "tools/finalize_commit.py 提交前校验选中的 verdict.md",
+        "tools/daily_update.py::STEP_PLAN verdict_gate 步骤",
+        ".github/workflows/ci.yml Verdict gate step",
         "tests/test_verdict_gate.py"
       ]
     },
     {
       "path": "tools/l6_robustness.py",
       "category": "回测与评估",
-      "purpose": "L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）；候选集合为 L5 五档成本变体，仅作成本过拟合诊断；未达标如实判 false 不调数字。",
+      "purpose": "L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）。判据只引用 RD-11 冻结口径（DSR>=0.85 + p<=0.05 + K>=30 + K_seg>=30），不再自带 0.95/0.2；PBO 仅诊断，n_trials 必须显式传入（不再默认 1）。",
       "usage": [
-        "python tools/l6_robustness.py --out <verdict.json>",
+        "python tools/l6_robustness.py --n-trials <N> --out <verdict.json>",
         "python tools/l6_robustness.py --selfcheck"
       ],
       "callers": [
         "tests/test_l6_robustness.py",
-        "施工图 L6 验收"
+        ".github/workflows/ci.yml Verdict gate step（--selfcheck）"
       ]
     }
   ],
