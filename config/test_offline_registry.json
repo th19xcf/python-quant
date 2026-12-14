@@ -476,15 +476,6 @@
     "tests/test_execution_ladder_run.py::test_capacity_curve_monotonic": {
       "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
     },
-    "tests/test_execution_ladder_run.py::test_real_cost_for_zero_and_ladder_impact": {
-      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
-    },
-    "tests/test_l6_robustness.py::test_selfcheck_all_pass": {
-      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
-    },
-    "tests/test_l6_robustness.py::test_monthly_returns_uses_month_end": {
-      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
-    },
     "tests/test_l6_robustness.py::test_benchmark_monthly_finite_after_first": {
       "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
     },

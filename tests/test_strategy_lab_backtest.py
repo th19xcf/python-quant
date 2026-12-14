@@ -5,12 +5,16 @@ from __future__ import annotations
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
+
+from src.backtest.runner import SpecError
 from src.quant.strategy_lab.backtest import (
     _current_snapshot,
     _freshness,
     _passes,
     _targets_from_markers,
     _targets_from_path,
+    _validated_engine_spec,
     select_members,
 )
 
@@ -200,3 +204,36 @@ def test_factor_panel_end_reads_official_factor_panel(tmp_path, monkeypatch):
 
     monkeypatch.setattr(panels_module, 'FACTOR_PANEL', tmp_path / 'missing.parquet')
     assert _factor_panel_end() is None
+
+
+_PERIOD = {'warmup_start': '2023-12-01', 'start': '2024-01-02', 'end': '2024-03-29'}
+
+
+def _engine_rule(**overrides):
+    rule = {
+        'period': {'start': '2024-01-02', 'end': '2024-03-29'},
+        'portfolio': {'initial_capital': 1e8, 'lot_size': 100, 'cash_buffer': 0.01,
+                      'pooled_cash': False, 'cash_annual_rate': 0.0},
+        'cost': {'slippage_bps': 5.75, 'stamp_tax_basis': 'historical',
+                 'commission_rate': 0.00025, 'min_commission': 5.0,
+                 'impact_coef': 0.0},
+    }
+    rule.update(overrides)
+    return rule
+
+
+def test_validated_engine_spec_goes_through_validate_spec():
+    """引擎参数必须经 validate_spec，产出完整 spec 而非手拼 _resolved。"""
+    spec = _validated_engine_spec(_engine_rule(), _PERIOD)
+    assert spec['spec_version'] == 'backtest_spec/v1'
+    assert spec['_resolved']['portfolio']['initial_capital'] == 1e8
+    # 只有完整 spec 才会补齐的段：手拼 _resolved 时不存在
+    assert spec['_resolved']['dividend_tax']['mode']
+
+
+def test_validated_engine_spec_rejects_invalid_cost():
+    rule = _engine_rule(cost={'slippage_bps': -1.0, 'stamp_tax_basis': 'historical',
+                              'commission_rate': 0.00025, 'min_commission': 5.0,
+                              'impact_coef': 0.0})
+    with pytest.raises(SpecError):
+        _validated_engine_spec(rule, _PERIOD)

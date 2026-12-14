@@ -37,6 +37,42 @@ ROOT = Path(__file__).resolve().parents[3]
 INDEX_QUOTES = ROOT / 'data/local_store/quotes/index'
 
 
+def _runtime_period(rule: Dict[str, Any]) -> Dict[str, str]:
+    """规则区间 → 含预热的完整 period（供 spec 校验与取数复用）。"""
+    start = rule['period']['start']
+    return {
+        'warmup_start': (date.fromisoformat(start) - timedelta(days=WARMUP_DAYS)).isoformat(),
+        'start': start,
+        'end': rule['period']['end'],
+    }
+
+
+def _validated_engine_spec(rule: Dict[str, Any], period: Dict[str, str]) -> Dict[str, Any]:
+    """把规则派生的引擎参数组装成完整 spec，统一走 ``validate_spec``。
+
+    此前三处直接手拼 ``{'_resolved': {...}}`` 绕过结构校验，成本/组合字段
+    出现负数、未知键或非法印花税口径会一路带进引擎。这里按 ``backtest_spec/v1``
+    的完整结构组装后校验，运行期仍只消费其 ``_resolved``。
+    """
+    from src.backtest.runner import SPEC_VERSION, validate_spec
+
+    cost = dict(rule.get('cost') or {})
+    return validate_spec({
+        'spec_version': SPEC_VERSION,
+        'name': 'strategy_lab_runtime',
+        'description': 'strategy_lab 运行期引擎参数（由已校验规则派生）',
+        'period': {'warmup_start': period['warmup_start'],
+                   'start': period['start'], 'end': period['end']},
+        'universe': {'mode': 'all_market'},
+        'factor': None,
+        'exclusions': [],
+        'rebalance': {'frequency': 'monthly'},
+        'portfolio': dict(rule['portfolio']),
+        'cost': cost,
+        'experimental': cost.get('stamp_tax_basis') == 'fixed_0.0%',
+    })
+
+
 # ---------------------------------------------------------------------------
 # 选股
 # ---------------------------------------------------------------------------
@@ -537,7 +573,7 @@ def _buy_and_hold(rule: Dict[str, Any], data: Dict[str, Any], dividends: Any,
     if len(days) < 2:
         return {'metrics': {}, 'curve': []}
     schedules = {code: {days[0]: {'action': 'buy', 'fraction': 1.0}}}
-    spec = {'_resolved': {'portfolio': rule['portfolio'], 'cost': rule['cost']}}
+    spec = _validated_engine_spec(rule, _runtime_period(rule))
     result, _, _ = pipeline.run_engine(data, schedules, spec, dividends, st_status)
     curve, trades = _period_series(result, rule)
     metrics = _core_metrics(curve, trades, rule, load_benchmark_close(rule['benchmark']))
@@ -658,12 +694,7 @@ def _period_effective(rule: Dict[str, Any], metrics: Dict[str, Any],
 
 
 def _run_stock_select(rule: Dict[str, Any], t0: float) -> Dict[str, Any]:
-    period = {
-        'start': rule['period']['start'],
-        'end': rule['period']['end'],
-        'warmup_start': (date.fromisoformat(rule['period']['start'])
-                         - timedelta(days=WARMUP_DAYS)).isoformat(),
-    }
+    period = _runtime_period(rule)
     data = compute.load_universe(period, rule['universe'], adjustment='qfq')
     data, violations = compute.drop_contract_violations(data)
     if not data:
@@ -692,7 +723,7 @@ def _run_stock_select(rule: Dict[str, Any], t0: float) -> Dict[str, Any]:
     # 统一前复权口径（见 switch_timing._normalize）：行情已是前复权价，分红与送转
     # 已内含在价格里，再记一遍除权事件等于重复计入，故四类规则一律不传分红账本。
     dividends = None
-    engine_spec = {'_resolved': {'portfolio': rule['portfolio'], 'cost': rule['cost']}}
+    engine_spec = _validated_engine_spec(rule, period)
     result, used, engine_seconds = pipeline.run_engine(
         data, schedules, engine_spec, dividends, st_status)
 
@@ -753,7 +784,7 @@ def _run_scheduled(rule: Dict[str, Any], t0: float) -> Dict[str, Any]:
     # 统一前复权口径：行情只有前复权价（见 switch_timing._normalize），撮合与盯市
     # 都在前复权价空间；分红/送转已内含在价格里，不再单独记账除权事件。
     dividends = None
-    engine_spec = {'_resolved': {'portfolio': rule['portfolio'], 'cost': rule['cost']}}
+    engine_spec = _validated_engine_spec(rule, _runtime_period(rule))
     engine_data = plan.data
     result, used, engine_seconds = pipeline.run_engine(
         engine_data, plan.schedules, engine_spec, dividends, st_status)

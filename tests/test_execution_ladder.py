@@ -84,3 +84,19 @@ def test_verify_acceptance_six_checks():
     assert rows[0]['pass'] is True   # 衰减 25% ≤70%
     assert rows[1]['pass'] is True   # 失败率 1% <5%
     assert rows[3]['pass'] is False  # 20bp 与 16.5bp 差 3.5bp > 3bp 容差
+
+
+def test_verify_acceptance_compares_r3_round_trip_not_r4():
+    """往返成本判据取 R3 单边 cost_bps×2，R4 冲击不参与该口径。"""
+    metrics = {
+        'R0': {'annual': 0.10, 'cost_bps': 0.0},
+        'R1': {'annual': 0.099, 'cost_bps': 2.0},
+        'R2': {'annual': 0.098, 'cost_bps': 2.0},
+        'R3': {'annual': 0.095, 'cost_bps': 8.25},
+        'R4': {'annual': 0.085, 'cost_bps': 40.0,
+               'blocked_order_ratio': 0.01, 'impact_share_of_gross': 0.20},
+    }
+    rows = verify_acceptance(metrics)
+    cost = next(r for r in rows if 'R3（实盘口径）' in r['case'])
+    assert cost['got'] == 16.5
+    assert cost['pass'] is True

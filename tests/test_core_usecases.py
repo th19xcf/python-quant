@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import importlib
-from datetime import date
+from datetime import date, timedelta
 
 import polars as pl
 import pytest
@@ -51,6 +51,7 @@ def test_coerce_date_accepts_date_and_iso_string_and_rejects_bad():
 
 def test_resolve_universe_filters_index_and_fund(monkeypatch):
     monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', lambda as_of, codes: list(codes))
     codes, basic = screen_mod._resolve_universe(_FakeDataManager(), top_n=2, stock_codes=None)
     assert codes == ['000001.SZ', '600000.SH']
     assert basic.height == 4
@@ -117,3 +118,109 @@ def test_tradability_single_source_is_risk_layer():
 
     assert hasattr(impl, 'TradabilityFilter')
     assert importlib.util.find_spec('src.core.tradability') is None
+
+
+class _NamedBasicManager:
+    def get_stock_basic(self) -> pl.DataFrame:
+        return pl.DataFrame({
+            'ts_code': ['000001.SZ', '000002.SZ', '000004.SZ', '600000.SH'],
+            'name': ['平安银行', '*ST某某', '某某退', '浦发银行'],
+            'industry': ['银行'] * 4,
+        })
+
+
+def test_resolve_universe_drops_st_and_delisting_names(monkeypatch):
+    monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', lambda as_of, codes: list(codes))
+    codes, _ = screen_mod._resolve_universe(
+        _NamedBasicManager(), top_n=1, stock_codes=None, as_of=date(2024, 1, 2))
+    assert codes == ['000001.SZ', '600000.SH']
+
+
+def test_resolve_universe_returns_empty_when_hard_filter_empties_pool(monkeypatch):
+    monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', lambda as_of, codes: [])
+    codes, _ = screen_mod._resolve_universe(
+        _FakeDataManager(), top_n=2, stock_codes=None, as_of=date(2024, 1, 2))
+    assert codes == []
+
+
+def test_resolve_universe_falls_back_when_hard_filter_unavailable(monkeypatch):
+    monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+
+    def _boom(as_of, codes):
+        raise RuntimeError('local store unavailable')
+
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', _boom)
+    codes, _ = screen_mod._resolve_universe(
+        _FakeDataManager(), top_n=2, stock_codes=None, as_of=date(2024, 1, 2))
+    assert codes == ['000001.SZ', '600000.SH']
+
+
+def _panel(close: float, amount: float, rows: int = 20) -> pl.DataFrame:
+    return pl.DataFrame({
+        'date': [date(2024, 1, 1) + timedelta(days=i) for i in range(rows)],
+        'close': [close] * rows,
+        'amount': [amount] * rows,
+    })
+
+
+def _volume_panel(close: float, volume: float, rows: int = 20) -> pl.DataFrame:
+    return pl.DataFrame({
+        'date': [date(2024, 1, 1) + timedelta(days=i) for i in range(rows)],
+        'close': [close] * rows,
+        'volume': [volume] * rows,
+    })
+
+
+def test_passes_panel_constraints_price_amount_and_volume_fallback():
+    assert screen_mod._passes_panel_constraints(_panel(10.0, 2e7))
+    assert not screen_mod._passes_panel_constraints(_panel(1.0, 2e7))
+    assert not screen_mod._passes_panel_constraints(_panel(10.0, 1e6))
+    # 缺 amount 时按 volume（手）× close × 100 折算成交额
+    assert screen_mod._passes_panel_constraints(_volume_panel(10.0, 2e4))
+    assert not screen_mod._passes_panel_constraints(_volume_panel(10.0, 1e2))
+
+
+class _PanelManager:
+    def __init__(self, frames):
+        self._frames = frames
+        self.config = None
+        self.db_manager = None
+
+    def get_stock_basic(self) -> pl.DataFrame:
+        return pl.DataFrame({
+            'ts_code': list(self._frames),
+            'name': ['甲', '乙', '丙'],
+            'industry': ['银行'] * 3,
+        })
+
+    def get_stock_batch(self, codes, start, end, frequency='1d', adjustment_type='hfq'):
+        return {code: self._frames[code] for code in codes if code in self._frames}
+
+
+def test_fetch_panel_applies_price_and_liquidity_constraints(monkeypatch):
+    monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', lambda as_of, codes: list(codes))
+    frames = {
+        '600000.SH': _panel(10.0, 2e7),
+        '600001.SH': _panel(1.0, 2e7),
+        '600002.SH': _panel(10.0, 1e6),
+    }
+    out = screen_mod._fetch_panel(top_n=3, period='12个月', as_of=date(2024, 6, 30),
+                                  data_manager=_PanelManager(frames))
+    assert out is not None
+    assert out['stock_code'].unique().to_list() == ['600000.SH']
+
+
+def test_fetch_panel_returns_none_when_all_filtered(monkeypatch):
+    monkeypatch.setattr(screen_mod, 'load_entity_index', lambda *a, **k: _FakeEntityIndex())
+    monkeypatch.setattr(screen_mod, '_hard_filter_universe', lambda as_of, codes: list(codes))
+    frames = {
+        '600000.SH': _panel(1.0, 2e7),
+        '600001.SH': _panel(10.0, 1e6),
+        '600002.SH': _panel(10.0, 1e6),
+    }
+    out = screen_mod._fetch_panel(top_n=3, period='12个月', as_of=date(2024, 6, 30),
+                                  data_manager=_PanelManager(frames))
+    assert out is None
