@@ -564,6 +564,24 @@ def _write_dividend(root: Path, rows: list[dict]) -> None:
     pl.DataFrame(rows).write_parquet(target / 'stock_dividend.parquet')
 
 
+def test_dividend_events_group_by_code_keeps_effective_share_div(tmp_path) -> None:
+    """列裁剪必须保留分组键 ts_code（bbb540a0 回归），送转取有效比例。"""
+    root = tmp_path / 'store'
+    _write_dividend(root, [
+        {'ts_code': '600000.SH', 'ex_date': date(2024, 6, 1), 'cash_div': 0.2,
+         'share_div': 0.5, 'share_div_fix': None, 'share_div_effective': 0.3,
+         'rights_issue_ratio': 0.0, 'rights_issue_price': None},
+    ])
+    engine = object.__new__(EligibilityEngine)
+    engine.root = root
+    events = engine._dividend_events()
+    assert list(events) == ['600000.SH']
+    frame = events['600000.SH']
+    assert frame['share_div'][0] == 0.3
+    assert 'share_div_effective' not in frame.columns
+    assert 'ts_code' not in frame.columns
+
+
 def test_same_day_complementary_rows_are_not_duplicate(tmp_path) -> None:
     """同日「配股」与「送股」来自两个源各记一半，属互补行，不是重复键。"""
     root = tmp_path / 'store'

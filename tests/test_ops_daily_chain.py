@@ -69,9 +69,12 @@ class FakeRunner:
                 return key
         raise AssertionError(f'未识别的命令：{cmd}')
 
-    def __call__(self, cmd, cwd=None, check=False):
+    def __call__(self, cmd, cwd=None, check=False, stdout=None, stderr=None):
         self.calls.append(list(cmd))
-        rc = self.codes.get(self._key(cmd), 0)
+        key = self._key(cmd)
+        rc = self.codes.get(key, 0)
+        if stdout is not None:
+            stdout.write(f'fake-output {key} rc={rc}\n')
         return type('Completed', (), {'returncode': rc})()
 
 
@@ -334,6 +337,25 @@ def test_daily_other_nonzero_still_failed(tmp_path):
     assert status['gate'] == 'skipped'
     assert any('失败：daily(rc=4)' in line
                for line in oc.summarize(plan, results, log_path))
+
+
+def test_each_command_logs_and_failure_is_aggregated(tmp_path):
+    """每条命令留 [cmd]/[cmd-end]（命令、rc、耗时），失败步骤追加 [error] 聚合。"""
+    plan = oc.build_plan(date(2026, 11, 24))  # 周二
+    runner = FakeRunner({'backup': 8})
+    log_path = tmp_path / 'ops_chain_20261124.log'
+
+    rc, _ = oc.run_plan(plan, log_path=log_path, runner=runner)
+
+    assert rc == 1
+    text = log_path.read_text(encoding='utf-8')
+    assert '[cmd] 07 backup (1/2) $ ' in text
+    assert '[cmd-end] 07 backup (1/2) rc=8' in text
+    assert '[cmd] 07 backup (2/2)' not in text  # 首条非零即止，rc 语义不变
+    assert '[error] 07 backup 第 1/2 条命令失败 rc=8' in text
+    side = tmp_path / 'ops_chain_20261124_backup.log'
+    assert 'fake-output backup rc=8' in side.read_text(encoding='utf-8')
+    assert side.name in text
 
 
 def test_dry_run_prints_without_executing(capsys, monkeypatch):

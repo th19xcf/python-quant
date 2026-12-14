@@ -42,7 +42,10 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 留痕
 ----
 ``work/logs/ops_chain_YYYYMMDD.log``：首行记录档位（full / maintenance），每步
-开始/结束/耗时/退出码各一行。
+开始/结束/耗时/退出码各一行；每条子命令各记 ``[cmd]`` / ``[cmd-end]`` 两行
+（命令、退出码、耗时），子进程 stdout/stderr 落
+``work/logs/ops_chain_YYYYMMDD_<step>.log``，步骤失败时再追加一行 ``[error]``
+聚合（失败命令序号、rc、输出尾部），使 ``rc=1`` 可直接定位，不必事后对账反推。
 
 用法::
     python tools/ops_daily_chain.py --dry-run
@@ -331,6 +334,42 @@ def _append_log(log_path: Path, line: str) -> None:
         sys.stderr.write(f'[chain] 日志写入失败（{log_path}）：{exc}\n')
 
 
+def step_output_log(log_path: Path, step_key: str) -> Path:
+    """单步子进程输出文件（与链日志同目录，按步骤分开）。"""
+    return log_path.with_name(f'{log_path.stem}_{step_key}.log')
+
+
+def _tail_lines(path: Path, limit: int = 3, width: int = 240) -> str:
+    """取输出文件末尾若干非空行（用于 ``[error]`` 聚合，读失败返回空串）。"""
+    try:
+        lines = [line.strip() for line in
+                 path.read_text(encoding='utf-8', errors='replace').splitlines()
+                 if line.strip()]
+    except OSError:
+        return ''
+    return ' | '.join(line[:width] for line in lines[-limit:])
+
+
+def _run_one(log_path: Path, label: str, index: int, total: int,
+             cmd: tuple[str, ...], out_path: Path, run) -> tuple[int, float]:
+    """执行单条命令：命令与耗时写链日志，子进程输出追加到 ``out_path``。"""
+    _append_log(log_path, f'[cmd] {label} ({index}/{total}) $ {" ".join(cmd)}')
+    started = time.perf_counter()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with out_path.open('a', encoding='utf-8', errors='replace') as sink:
+            completed = run(list(cmd), cwd=str(ROOT), check=False,
+                            stdout=sink, stderr=subprocess.STDOUT)
+        rc = completed.returncode
+    except TypeError:
+        # 测试注入的 runner 不接受输出重定向：退化为只取退出码。
+        rc = run(list(cmd), cwd=str(ROOT), check=False).returncode
+    elapsed = time.perf_counter() - started
+    _append_log(log_path, f'[cmd-end] {label} ({index}/{total}) rc={rc} '
+                          f'elapsed={elapsed:.1f}s out={out_path.name}')
+    return rc, elapsed
+
+
 def run_plan(plan: Plan, *, log_path: Path | None = None,
              runner=None, state_path: Path | None = None
              ) -> tuple[int, list[StepResult]]:
@@ -356,10 +395,19 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
                         f'[catch-up] {label} {step.title}（正常窗口已过，本次补跑）')
         _append_log(log_path, f'[start] {label} {step.title}')
         started = time.perf_counter()
+        out_path = step_output_log(log_path, step.key)
+        try:
+            out_path.write_text(f'{_stamp()} [run] {label} {step.title}\n',
+                                encoding='utf-8')
+        except OSError as exc:
+            sys.stderr.write(f'[chain] 输出日志初始化失败（{out_path}）：{exc}\n')
         rc = 0
-        for cmd in step.commands:
-            rc = run(list(cmd), cwd=str(ROOT), check=False).returncode
+        failed_at = 0
+        for cmd_index, cmd in enumerate(step.commands, 1):
+            rc, _elapsed = _run_one(log_path, label, cmd_index,
+                                    len(step.commands), cmd, out_path, run)
             if rc != 0:
+                failed_at = cmd_index
                 break
         elapsed = time.perf_counter() - started
         status = 'ok' if rc == 0 else 'failed'
@@ -371,6 +419,12 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
             note = '另一实例持锁，日更已在运行'
         results.append(StepResult(step, status, rc, elapsed, note))
         _append_log(log_path, f'[end] {label} rc={rc} elapsed={elapsed:.1f}s')
+        if rc != 0:
+            _append_log(
+                log_path,
+                f'[error] {label} 第 {failed_at}/{len(step.commands)} 条命令失败 '
+                f'rc={rc} out={out_path.name} 尾部：'
+                f'{_tail_lines(out_path) or "（无输出）"}')
         if rc != 0 and step.critical:
             data_ready = False
             if status == 'skipped':

@@ -1168,7 +1168,7 @@ class EligibilityEngine(EligibilitySummaryMixin):
         div = pl.read_parquet(path).filter(pl.col('ex_date').is_not_null())
         keep = [
             c for c in (
-                'ex_date', 'cash_div', 'share_div', 'share_div_fix',
+                'ts_code', 'ex_date', 'cash_div', 'share_div', 'share_div_fix',
                 'share_div_effective', 'rights_issue_ratio',
                 'rights_issue_price', 'no_ex_rights')
             if c in div.columns
@@ -1185,7 +1185,7 @@ class EligibilityEngine(EligibilitySummaryMixin):
             div = div.drop([c for c in ('share_div_fix', 'share_div_effective')
                             if c in div.columns])
         return {
-            str(g['ts_code'][0]): g
+            str(g['ts_code'][0]): g.drop('ts_code')
             for g in div.partition_by('ts_code', maintain_order=True)
         }
 
