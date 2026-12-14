@@ -1284,6 +1284,15 @@ def record_ledger(
         anomaly = f'overspend(calls={calls},budget={budget})'
         print(f'warning：调用数 {calls} 超预算 {budget} 的 120%，账本记 overspend',
               file=sys.stderr)
+    # P1 验收：本次提交若含 verdict.md，记账时经 verdict_gate 校验必填项与
+    # RD-1 主判据 excess_dsr，未通过则拒绝写入账本（不回滚已完成的提交）。
+    verdict_arg = None
+    changed = _git_stdout(['show', '--pretty=format:', '--name-only', head]) or ''
+    for rel in changed.splitlines():
+        rel = rel.strip()
+        if rel and Path(rel).name == 'verdict.md':
+            verdict_arg = ROOT / rel
+            break
     try:
         state = append_finalize_row(
             DEFAULT_LEDGER,
@@ -1295,6 +1304,7 @@ def record_ledger(
             duration_reason=metrics['duration_reason'],
             budget_calls=budget,
             anomaly=anomaly,
+            verdict=verdict_arg,
         )
     except (OSError, RuntimeError, csv.Error) as exc:  # 账本异常不回滚已完成的提交与备份
         print(f'记账失败：{exc}', file=sys.stderr)

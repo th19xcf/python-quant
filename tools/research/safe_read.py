@@ -10,7 +10,14 @@
 
 命令行（命中退出码 1）::
 
-    python tools/research/safe_read.py --scan
+    python tools/research/safe_read.py --scan           # 全仓扫 + 冻结白名单只减不增
+    python tools/research/safe_read.py --entrypoints    # 只扫回测入口（P1 验收机检）
+
+口径说明：评估文档 §二「阶段 0 工程基线」已否决「全仓禁直接 read_parquet」
+（实测直读 701 处 / 206 文件，改造成本不抵收益），替代方案为静态 lint +
+白名单只减不增 + 研究入口 ``safe_read()`` 封装。因此实施计划 P1「回测入口
+改为经 safe_read() 取数」按已定版口径验收为「回测入口直接读禁读路径 = 0」，
+由 ``--entrypoints`` 机检，不改动数据层统一入口 ``read_parquet_frame``。
 """
 from __future__ import annotations
 
@@ -26,6 +33,17 @@ FORBIDDEN_FILE = RESEARCH_ROOT / 'FORBIDDEN.txt'
 SCAN_ROOTS = ('src', 'tools', 'scripts')
 READ_FUNCS = frozenset({'read_parquet', 'read_ipc', 'read_feather', 'ParquetFile'})
 SKIP_PARTS = frozenset({'__pycache__'})
+
+#: 回测入口集合：实施计划 P1 验收「回测入口直接读黑名单路径的调用 = 0」的扫描范围。
+#: 只列真正驱动回测/取数的入口，不含历史研究脚本（那些由 --scan 的冻结白名单管）。
+BACKTEST_ENTRYPOINTS = (
+    'tools/run_backtest_spec.py',
+    'tools/execution_ladder.py',
+    'tools/l6_robustness.py',
+    'src/backtest/runner/compute.py',
+    'src/backtest/runner/pipeline.py',
+    'src/quant/strategy_lab/backtest.py',
+)
 
 
 class ForbiddenReadError(RuntimeError):
@@ -144,12 +162,34 @@ def scan_repository(roots=SCAN_ROOTS, *, patterns=None) -> list[tuple[str, int, 
     return violations
 
 
+def scan_entrypoints(paths=BACKTEST_ENTRYPOINTS) -> list[tuple[str, int, list[str]]]:
+    """只扫回测入口的读调用，返回 ``(相对路径, 行号, 命中片段)``。
+
+    这是实施计划 P1 验收「回测入口直接读黑名单路径的调用 = 0」的机检入口。
+    不改动 ``read_parquet_frame`` 等数据层统一入口（评估文档 §二 已否决全仓改造）。
+    """
+    violations = []
+    for rel in paths:
+        path = REPO_ROOT / rel
+        if not path.is_file():
+            raise FileNotFoundError(f'回测入口不存在：{rel}')
+        violations.extend(
+            scan_source(path.read_text(encoding='utf-8-sig'), rel)
+        )
+    return violations
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='扫描 read_parquet 参数中的禁读路径字面量')
     parser.add_argument('--scan', action='store_true', help='扫描 src/tools/scripts')
-    parser.parse_args(argv)
-    violations = scan_repository()
+    parser.add_argument('--entrypoints', action='store_true',
+                        help='只扫回测入口（P1 验收机检）')
+    args = parser.parse_args(argv)
+    entry_only = args.entrypoints
+    violations = scan_entrypoints() if entry_only else scan_repository()
     print(f'禁读清单 {len(FORBIDDEN_PATTERNS)} 条：{", ".join(FORBIDDEN_PATTERNS)}')
+    if entry_only:
+        print(f'回测入口 {len(BACKTEST_ENTRYPOINTS)} 个：{", ".join(BACKTEST_ENTRYPOINTS)}')
     if not violations:
         print('扫描结果：0 命中')
         return 0

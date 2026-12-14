@@ -36,8 +36,11 @@ PRIMARY_METRIC = 'excess_dsr'
 
 
 def _has(text: str, label: str) -> bool:
-    """字段出现即算（宽松匹配 `- 字段：` 或 `字段:` 两种写法）。"""
-    return re.search(rf'^\s*[-*]?\s*{re.escape(label)}\s*[：:]', text, re.M) is not None
+    """字段出现即算（宽松匹配 `- 字段：` / `字段:` / `- 字段（说明）：`）。"""
+    return re.search(
+        rf'^\s*[-*]?\s*{re.escape(label)}\s*(?:[（(][^）)]*[）)])?\s*[：:]',
+        text, re.M,
+    ) is not None
 
 
 def _metric_value(text: str, name: str) -> float | None:
@@ -62,7 +65,7 @@ def check_verdict(text: str) -> dict[str, Any]:
                    'pass': dsr is not None,
                    'got': dsr})
     # 结论只接受三选一（与模板一致）。
-    cm = re.search(r'^\s*[-*]?\s*结论\s*[：:]\s*(.+)$', text, re.M)
+    cm = re.search(r'^\s*[-*]?\s*结论\s*(?:[（(][^）)]*[）)])?\s*[：:]\s*(.+)$', text, re.M)
     conclusion = (cm.group(1).strip() if cm else '')
     verdict_ok = any(k in conclusion for k in ('通过', '不通过', '有条件通过'))
     checks.append({'case': '结论为三选一', 'pass': verdict_ok, 'got': conclusion})

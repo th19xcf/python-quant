@@ -421,12 +421,14 @@
     {
       "path": "tools/execution_ladder.py",
       "category": "L5 执行阶梯",
-      "purpose": "L5 执行阶梯：五档配置/衰减分解/验收判据 + 真实接引擎跑 etf_base 五档（复用 run_engine，不另写引擎）与容量曲线。",
+      "purpose": "L5 执行阶梯：五档配置/衰减分解/验收判据 + 真实接引擎跑 P0 三类对象（etf_base / dividend / combined，--object）与容量曲线；复用 run_engine，不另写引擎。",
       "usage": [
         "python tools/execution_ladder.py --selfcheck",
         "python tools/execution_ladder.py --spec <resolved-spec.json> --json",
         "python tools/execution_ladder.py --run --out <ladder.csv> --verdict-out <verdict.json>",
-        "python tools/execution_ladder.py --capacity --out <capacity.csv>"
+        "python tools/execution_ladder.py --capacity --out <capacity.csv>",
+        "python tools/execution_ladder.py --run --object dividend --out <dividend_ladder.csv>",
+        "python tools/execution_ladder.py --run --object combined --out <combined_ladder.csv>"
       ],
       "callers": [
         "tests/test_execution_ladder.py",
@@ -487,6 +489,45 @@
       "callers": [
         "tests/test_l6_robustness.py",
         "施工图 L6 验收"
+      ]
+    },
+    {
+      "path": "tools/research/safe_read.py",
+      "category": "CI 门禁与质量",
+      "purpose": "研究/回测入口取数守卫：FORBIDDEN.txt 6 条禁读片段、safe_read() 显式 allow、静态 lint（scan_source/scan_repository）；--entrypoints 为实施计划 P1「回测入口直接读禁读路径=0」的机检（评估文档 §二 否决全仓禁直读后的替代方案）。",
+      "usage": [
+        "python tools/research/safe_read.py --scan",
+        "python tools/research/safe_read.py --entrypoints"
+      ],
+      "callers": [
+        "tests/test_research_read_guard.py",
+        "施工图 P1 验收"
+      ]
+    },
+    {
+      "path": "tools/etf_basis_check.py",
+      "category": "回测与评估",
+      "purpose": "L0 ETF 复权/分红核对（dividend_coverage + hfq 阶跃 + 除息事件）+ P1 run_id 四要素抽查（确定性抽 10/24，校验 code_head/data_version_sha256/spec_sha256/period 与产物存在）。只读落 verdict，不补数不联网。",
+      "usage": [
+        "python tools/etf_basis_check.py --out <verdict.json>",
+        "python tools/etf_basis_check.py --selfcheck"
+      ],
+      "callers": [
+        "tests/test_etf_basis_check.py",
+        "施工图 L0 / P1 验收"
+      ]
+    },
+    {
+      "path": "tools/l6_walk_forward.py",
+      "category": "回测与评估",
+      "purpose": "L6 滚动 walk-forward 诊断（train 36/test 6/step 6 月）：分年度超额、超额最大回撤、月度胜率；train 只定义滚动起点不用于选参，state=diagnostic_only、used_for_decision=false，不产出 pass/fail，统计检验仍归 benchmark_eval（RD-5）。",
+      "usage": [
+        "python tools/l6_walk_forward.py --out <verdict.json>",
+        "python tools/l6_walk_forward.py --selfcheck"
+      ],
+      "callers": [
+        "tests/test_l6_walk_forward.py",
+        "施工图 L6 诊断"
       ]
     }
   ],

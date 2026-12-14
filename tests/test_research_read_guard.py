@@ -93,3 +93,16 @@ def test_no_new_direct_forbidden_reads():
         '以下白名单命中已被消除，请同步从 FROZEN_WHITELIST 移除（只减不增）：\n'
         + '\n'.join(f'  {path} -> {token}' for path, token in sorted(stale))
     )
+
+
+def test_backtest_entrypoints_have_no_forbidden_reads():
+    """P1 验收机检：回测入口直接读禁读路径必须为 0 命中。
+
+    口径依据：评估文档 §二否决「全仓禁直接 read_parquet」，替代方案为
+    静态 lint + 白名单只减不增 + 研究入口 safe_read() 封装；故只扫回测入口。
+    """
+    from tools.research.safe_read import BACKTEST_ENTRYPOINTS, scan_entrypoints
+
+    assert 'tools/run_backtest_spec.py' in BACKTEST_ENTRYPOINTS
+    assert 'src/quant/strategy_lab/backtest.py' in BACKTEST_ENTRYPOINTS
+    assert scan_entrypoints() == []

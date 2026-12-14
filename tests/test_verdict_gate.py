@@ -78,3 +78,49 @@ def test_verdict_template_has_primary_metric():
             ).read_text(encoding='utf-8')
     assert 'excess_dsr' in text
     assert 'RD-1' in text
+
+
+def test_template_filled_with_valid_values_passes_gate():
+    """模板补齐六项必填后能与 verdict_gate 对齐（含结论带说明的写法）。"""
+    text = (ROOT / 'src' / 'backtest' / 'runner' / 'verdict_template.md'
+            ).read_text(encoding='utf-8')
+    filled = (text
+              .replace('- run_id：', '- run_id：demo_run')
+              .replace('- 对象：', '- 对象：etf_base')
+              .replace('- 本地现状：', '- 本地现状：已跑通')
+              .replace('- 本轮判定：', '- 本轮判定：通过')
+              .replace('excess_dsr=<值>', 'excess_dsr=0.97')
+              .replace('- 结论（三选一）：**通过 / 不通过 / 有条件通过**',
+                       '- 结论（三选一）：通过'))
+    assert vg.check_verdict(filled)['all_pass']
+
+
+def test_append_finalize_row_blocks_verdict_without_excess_dsr(tmp_path: Path):
+    """P1 验收：缺 excess_dsr 的 verdict，写入账本时被拒绝且不落行。"""
+    from tools.task_ledger import append_finalize_row
+    ledger = tmp_path / 'ledger.csv'
+    bad = _write(tmp_path / 'verdict.md', '- run_id: x\n- 结论: 通过\n')
+    try:
+        append_finalize_row(ledger, commit='abcdef1234567890', verdict=bad)
+    except RuntimeError as exc:
+        assert '拒绝写入账本' in str(exc)
+    else:
+        raise AssertionError('缺 excess_dsr 的 verdict 应被拒绝')
+    assert not ledger.is_file()
+
+
+def test_append_finalize_row_passes_valid_verdict(tmp_path: Path):
+    """合法 verdict 可入账，note 留 verdict_gate=pass 供复核。"""
+    import csv as _csv
+
+    from tools.task_ledger import append_finalize_row
+    ledger = tmp_path / 'ledger.csv'
+    good = _write(
+        tmp_path / 'verdict.md',
+        '- run_id: x\n- 对象: o\n- 本地现状: 已完成\n- 本轮判定: 通过\n'
+        '- 关键数字: excess_dsr=1.2\n- 结论: 通过\n')
+    state = append_finalize_row(ledger, commit='abcdef1234567890', verdict=good)
+    assert state != 'duplicate'
+    rows = list(_csv.DictReader(ledger.open(encoding='utf-8-sig', newline='')))
+    assert len(rows) == 1
+    assert 'verdict_gate=pass(excess_dsr=1.2)' in rows[0]['note']

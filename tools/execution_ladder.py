@@ -28,6 +28,8 @@ R4          加冲击成本与容量约束                                cost=f
     python tools/execution_ladder.py --spec <resolved-spec.json> --json      # 输出五档配置
     python tools/execution_ladder.py --selfcheck                             # 口径自检
     python tools/execution_ladder.py --run --out <ladder.csv>                 # 真实跑五档（etf_base）
+    python tools/execution_ladder.py --run --object dividend --out <ladder.csv>
+    python tools/execution_ladder.py --capacity --out <capacity.csv>
 """
 
 from __future__ import annotations
@@ -222,6 +224,22 @@ BASE_COST = {
     'commission_rate': 0.00015, 'min_commission': 5.0,
     'slippage_bps': 6.75, 'impact_coef': 0.0,
     'stamp_tax_basis': 'fixed_0.0%',  # ETF 免印花税
+}
+
+#: P0 动作「先对 etf_base 跑，再对 dividend 跑，最后跑合并组合」的对象口径。
+#: dividend sleeve 已按 5073115c 淘汰并权重归零；combined 是结构对照，不是实盘权重。
+OBJECTS: dict[str, tuple[str, ...]] = {
+    'etf_base': ETF_BASE,
+    'dividend': ('510880.SH',),
+    'combined': ETF_BASE + ('510880.SH',),
+}
+OBJECT_NOTES = {
+    'etf_base': '实盘 ETF 底仓三只等权，月末收盘决策、T+1 开盘再平衡（README）。',
+    'dividend': '红利 sleeve 单标的执行诊断；该 sleeve 已按 5073115c 淘汰、'
+                '权重归零，前向自 2026-12 起不再持有，本结果不构成策略结论。',
+    'combined': 'ETF 底仓 + 红利 sleeve 四只等权结构对照；实盘冻结配置下 '
+                'dividend 权重=0，合并组合实际退化为 etf_base；此处仅验证'
+                '执行器对不同 codes 的通用性，不作策略结论。',
 }
 
 
@@ -442,6 +460,14 @@ def selfcheck() -> list[dict[str, Any]]:
                           and real['R3']['slippage_bps'] > 0
                           and real['R3']['impact_coef'] == 0
                           and real['R4']['impact_coef'] == 0)})
+    rows.append({'case': 'P0 三对象齐全且都有口径说明',
+                 'pass': (set(OBJECTS) == {'etf_base', 'dividend', 'combined'}
+                          and all(OBJECTS[k] for k in OBJECTS)
+                          and set(OBJECT_NOTES) == set(OBJECTS))})
+    rows.append({'case': 'dividend 淘汰与权重归零口径已标注',
+                 'pass': ('淘汰' in OBJECT_NOTES['dividend']
+                          and '权重归零' in OBJECT_NOTES['dividend']
+                          and '不作策略结论' in OBJECT_NOTES['combined'])})
     return rows
 
 
@@ -450,8 +476,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--spec', help='已解析 spec JSON；不传只输出口径')
     ap.add_argument('--json', action='store_true', help='输出 JSON')
     ap.add_argument('--selfcheck', action='store_true', help='运行口径自检')
-    ap.add_argument('--run', action='store_true', help='真实跑 etf_base 五档')
+    ap.add_argument('--run', action='store_true', help='真实跑五档')
     ap.add_argument('--capacity', action='store_true', help='真实跑容量曲线（逐资金档 R4）')
+    ap.add_argument('--object', choices=sorted(OBJECTS), default='etf_base',
+                    help='P0 三类对象：etf_base / dividend / combined')
     ap.add_argument('--out', type=Path, help='--run/--capacity 的 CSV 落盘路径')
     ap.add_argument('--verdict-out', type=Path, help='--run/--capacity 的 verdict JSON 路径')
     args = ap.parse_args(argv)
@@ -467,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.capacity:
-        cap = run_capacity()
+        cap = run_capacity(codes=OBJECTS[args.object])
         if args.out:
             import csv
 
@@ -487,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if cap['pass'] else 1
 
     if args.run:
-        payload = run_ladder()
+        payload = run_ladder(codes=OBJECTS[args.object])
         if args.out:
             write_ladder_csv(payload, args.out)
         checks = verify_acceptance(payload['metrics'])
@@ -495,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
         verdict = {
             'schema': 'l5-execution-ladder-verdict-v1',
             'state': 'executed',
+            'object': args.object,
+            'object_note': OBJECT_NOTES[args.object],
             'codes': payload['codes'], 'period': payload['period'],
             'capital': payload['capital'],
             'metrics': {r: {k: m.get(k) for k in

@@ -84,3 +84,16 @@ def test_verify_acceptance_six_checks():
     assert rows[0]['pass'] is True   # 衰减 25% ≤70%
     assert rows[1]['pass'] is True   # 失败率 1% <5%
     assert rows[3]['pass'] is False  # 20bp 与 16.5bp 差 3.5bp > 3bp 容差
+
+
+def test_p0_three_objects_defined_with_notes():
+    """P0 动作要求先 etf_base、再 dividend、最后合并组合；三者都须有口径说明。"""
+    from tools import execution_ladder as el
+
+    assert set(el.OBJECTS) == {'etf_base', 'dividend', 'combined'}
+    assert el.OBJECTS['etf_base'] == el.ETF_BASE
+    assert el.OBJECTS['dividend'] == ('510880.SH',)
+    assert el.OBJECTS['combined'] == el.ETF_BASE + ('510880.SH',)
+    assert set(el.OBJECT_NOTES) == set(el.OBJECTS)
+    assert '淘汰' in el.OBJECT_NOTES['dividend']
+    assert '不作策略结论' in el.OBJECT_NOTES['combined']

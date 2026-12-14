@@ -609,6 +609,31 @@ def cmd_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _verdict_gate_note(verdict: Path | str | None) -> str:
+    """校验收口涉及的 verdict.md，返回记账 note 片段；不通过抛 RuntimeError。
+
+    独立成函数以控制 ``append_finalize_row`` 的圈复杂度；门禁逻辑本身只读，
+    不计算 DSR（RD-5），缺 ``excess_dsr`` 一律拒绝入账（实施计划 P1 / RD-1）。
+    """
+    if verdict is None:
+        return ''
+    from tools.verdict_gate import check_verdict
+
+    vp = Path(verdict)
+    try:
+        text = vp.read_text(encoding='utf-8-sig')
+    except OSError as exc:
+        raise RuntimeError(f'verdict 门禁无法读取 {vp}：{exc}') from None
+    result = check_verdict(text)
+    if not result['all_pass']:
+        failed = [c['case'] for c in result['checks'] if not c['pass']]
+        raise RuntimeError(
+            f'verdict 门禁拒绝写入账本：{vp} 未通过（{"; ".join(failed)}）；'
+            '缺 excess_dsr 的 verdict 不得入账（实施计划 P1 / RD-1）'
+        )
+    return f'; verdict_gate=pass(excess_dsr={result["excess_dsr"]})'
+
+
 def append_finalize_row(
     ledger: Path,
     *,
@@ -622,6 +647,7 @@ def append_finalize_row(
     budget_calls: int | str | None = None,
     anomaly: str = '',
     when: str | None = None,
+    verdict: Path | str | None = None,
 ) -> str:
     """收口自动记账：追加一行 done；同一提交已记过则返回 ``duplicate`` 不重复写。
 
@@ -636,8 +662,14 @@ def append_finalize_row(
     ``title`` 重复 ``session_id``（缺省为 ``commit_<短哈希>``）。``budget_calls``
     显式入参优先，否则沿用同标识（同 session_id + title，再按 title 回退）派单行；
     都取不到时写 ``unknown``（未计量）并在 note 标 ``budget=unmeasured``，仍写
-    done 行、不阻断收口。``title`` 若仍是裸 commit 哈希则拒绝写入，抛
+    done 行、不阻断收口。    ``title`` 若仍是裸 commit 哈希则拒绝写入，抛
     ``RuntimeError``（收口侧按「账本异常不阻断提交」处理）。
+
+    ``verdict``：本次收口涉及的 verdict.md 路径；提供时由
+    ``tools/verdict_gate.py::check_verdict`` 校验六项必填与 RD-1 主判据
+    ``excess_dsr``（有限值）。不通过则拒绝写入账本（实施计划 P1 验收）；
+    通过时在 note 留 ``verdict_gate=pass`` 便于复核。未提供则不校验，
+    保持既有收口流程不变。
     """
     short = commit[:7]
     marker = f'commit {short}'
@@ -647,6 +679,7 @@ def append_finalize_row(
         raise RuntimeError(str(exc)) from None
     if any(marker in str(row.get('note') or '') for row in rows):
         return 'duplicate'
+    verdict_note = _verdict_gate_note(verdict)
     ident = (task_id or '').strip()
     if not ident:
         ident = f'commit_{short}'
@@ -679,6 +712,7 @@ def append_finalize_row(
         note = f'{note}; budget=unmeasured'
         print(f'警告：预算取不到，账本 {ident} 的 budget_calls 记 {UNKNOWN}（未计量）',
               file=sys.stderr)
+    note += verdict_note
     row = {
         'dispatched_at': when or _now(),
         'session_id': ident,

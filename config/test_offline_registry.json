@@ -151,6 +151,7 @@
     "tests/test_engine_equivalence.py",
     "tests/test_engine_sanity_baselines.py",
     "tests/test_env_settings.py",
+    "tests/test_etf_basis_check.py",
     "tests/test_etf_timing_state.py",
     "tests/test_event_bus.py",
     "tests/test_events_proxy.py",
@@ -237,6 +238,7 @@
     "tests/test_l3_vs_backtest_equivalence.py",
     "tests/test_l3_windows.py",
     "tests/test_l6_robustness.py",
+    "tests/test_l6_walk_forward.py",
     "tests/test_l9_attribution.py",
     "tests/test_latest_snapshot_unified.py",
     "tests/test_learning_walk_forward.py",
@@ -490,6 +492,12 @@
     },
     "tests/test_l6_robustness.py::test_real_report_has_dsr_and_pbo": {
       "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
+    },
+    "tests/test_etf_basis_check.py::test_check_etf_basis_and_run_ids_pass": {
+      "reason": "实跑需 data/local_store/factors 两张 parquet 与 backtest_runs/index.json、各 run 的 spec/metrics 产物"
+    },
+    "tests/test_l6_walk_forward.py::test_real_report_has_diagnostic_shape": {
+      "reason": "真实诊断需 fund parquet 行情与回测引擎复算 R4 净值（约 4s）"
     }
   },
   "known_failures": {},

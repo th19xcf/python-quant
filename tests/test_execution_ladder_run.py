@@ -80,3 +80,15 @@ def test_real_cost_for_zero_and_ladder_impact():
     assert '_ladder_impact' not in r0
     r3 = el.real_cost_for('R3')
     assert r3['slippage_bps'] > 0 and r3['impact_coef'] == 0
+
+
+def test_dividend_object_runs_five_rungs():
+    """P0 动作第二对象：dividend sleeve 单标的也能真实跑出五档。"""
+    payload = el.run_ladder(
+        codes=el.OBJECTS['dividend'],
+        period={'start': '2023-01-03', 'end': '2023-12-29',
+                'warmup_start': '2022-06-01'})
+    assert payload['codes'] == ['510880.SH']
+    assert set(payload['metrics']) == set(el.RUNGS)
+    for rung in el.RUNGS:
+        assert payload['metrics'][rung]['trades'] > 0
