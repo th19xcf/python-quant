@@ -77,7 +77,7 @@ def test_verify_acceptance_six_checks():
         'R2': {'annual': 0.093, 'cost_bps': 5.0},
         'R3': {'annual': 0.085, 'cost_bps': 12.0},
         'R4': {'annual': 0.075, 'cost_bps': 20.0,
-               'blocked_order_ratio': 0.01, 'impact_share_of_gross': 0.20},
+               'blocked_order_ratio': 0.01, 'cost_share_of_gross': 0.20},
     }
     rows = verify_acceptance(metrics)
     assert len(rows) == 6

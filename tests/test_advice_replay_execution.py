@@ -67,18 +67,21 @@ def test_buy_and_sell_execution(tmp_path):
         0.05 * 1_000_000.0 / expected_entry / 100) * 100)
     expected_commission = max(
         costs.min_commission, expected_shares * expected_entry * costs.commission_rate)
+    buy_notional = expected_shares * expected_entry
+    expected_transfer = buy_notional * costs.transfer_fee_rate
     assert position.entry_price == pytest.approx(expected_entry)
     assert position.entry_ref_price == pytest.approx(10.0)
     assert position.shares == expected_shares
-    assert position.buy_cost == pytest.approx(expected_commission)
+    assert position.buy_cost == pytest.approx(expected_commission + expected_transfer)
     assert tier.cash == pytest.approx(
-        1_000_000.0 - expected_shares * expected_entry - expected_commission)
+        1_000_000.0 - buy_notional - expected_commission - expected_transfer)
     assert tier.buy_count == 1
 
     tier._mark(DATES[1], {CODE: buy_day})
-    # 当日盈亏 = 持仓浮盈 - 建仓佣金（净值从初始资金起算）
+    # 当日盈亏 = 持仓浮盈 - 建仓佣金 - 过户费（净值从初始资金起算）
     assert tier.daily[-1]['pnl'] == pytest.approx(
-        expected_shares * (10.25 - expected_entry) - expected_commission,
+        expected_shares * (10.25 - expected_entry)
+        - expected_commission - expected_transfer,
         abs=0.01)
     assert tier.position_daily[-1]['cum_return_pct'] == pytest.approx(
         (10.25 / expected_entry - 1.0) * 100.0)
@@ -92,9 +95,10 @@ def test_buy_and_sell_execution(tmp_path):
     assert trade.shares == expected_shares
     notional = expected_shares * expected_exit
     sell_cost = (max(costs.min_commission, notional * costs.commission_rate)
-                 + notional * costs.stamp_duty_rate)
+                 + notional * costs.stamp_duty_rate
+                 + notional * costs.transfer_fee_rate)
     assert trade.sell_cost == pytest.approx(sell_cost)
-    basis = expected_shares * expected_entry + expected_commission
+    basis = expected_shares * expected_entry + expected_commission + expected_transfer
     assert trade.net_return_pct == pytest.approx(
         ((notional - sell_cost) / basis - 1.0) * 100.0)
     assert tier.sell_count == 1

@@ -371,11 +371,12 @@ class _ReplayTier:
         notional = position.shares * price
         commission = self.config.costs.commission(notional)
         stamp = notional * self.config.costs.stamp_duty_rate
-        self.cash += notional - commission - stamp
-        self.total_cost += commission + stamp
+        transfer = notional * self.config.costs.transfer_fee_rate
+        self.cash += notional - commission - stamp - transfer
+        self.total_cost += commission + stamp + transfer
         self.sold += notional
         self.sell_count += 1
-        sell_cost = commission + stamp
+        sell_cost = commission + stamp + transfer
         basis = position.shares * position.entry_price + position.buy_cost
         proceeds = notional - sell_cost
         self.closed.append(ClosedTrade(
@@ -418,15 +419,17 @@ class _ReplayTier:
             return
         notional = shares * price
         commission = self.config.costs.commission(notional)
-        if notional + commission > self.cash:
+        transfer = notional * self.config.costs.transfer_fee_rate
+        if notional + commission + transfer > self.cash:
             shares = int(math.floor(
-                (self.cash - commission) / price / lot) * lot)
+                (self.cash - commission - transfer) / price / lot) * lot)
             if shares <= 0:
                 return
             notional = shares * price
             commission = self.config.costs.commission(notional)
-        self.cash -= notional + commission
-        self.total_cost += commission
+            transfer = notional * self.config.costs.transfer_fee_rate
+        self.cash -= notional + commission + transfer
+        self.total_cost += commission + transfer
         self.bought += notional
         self.buy_count += 1
         ref_price = self._finite((signal_row or {}).get('raw_close'))
@@ -435,7 +438,7 @@ class _ReplayTier:
             entry_date=trade_date, entry_price=price, last_price=price,
             smoothed=float(row.get('score_percentile') or 0.5), confirm=0,
             entry_ref_price=ref_price if ref_price is not None else price,
-            buy_cost=commission,
+            buy_cost=commission + transfer,
             industry=getattr(allocation, 'industry', ''))
 
     def _mark(self, day: date, rows: dict[str, dict]) -> None:

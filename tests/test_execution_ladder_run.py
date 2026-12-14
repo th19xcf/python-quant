@@ -67,9 +67,18 @@ def test_capacity_curve_monotonic():
     cap = el.run_capacity(capitals=(1e6, 1e8, 5e8),
                           period={'start': '2023-01-03', 'end': '2024-12-31',
                                   'warmup_start': '2022-06-01'})
-    shares = [r['impact_share_of_gross'] for r in cap['rows']]
+    shares = [r['cost_share_of_gross'] for r in cap['rows']]
     assert shares[0] <= shares[1] <= shares[2], shares
     assert cap['rows'][0]['cost_bps'] <= cap['rows'][-1]['cost_bps']
+
+
+def test_base_cost_uses_unified_16_5bp_split():
+    """BASE_COST 必须来自统一来源：佣金 2.5bp + 滑点 5.75bp，往返 16.5bp。"""
+    round_trip = (el.BASE_COST['commission_rate'] * 1e4
+                  + el.BASE_COST['slippage_bps']) * 2
+    assert round_trip == pytest.approx(16.5)
+    assert el.BASE_COST['commission_rate'] == pytest.approx(0.00025)
+    assert el.BASE_COST['slippage_bps'] == pytest.approx(5.75)
 
 
 def test_real_cost_for_zero_and_ladder_impact():

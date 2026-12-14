@@ -44,6 +44,11 @@ if str(ROOT) not in sys.path:
 
 RUNGS = ('R0', 'R1', 'R2', 'R3', 'R4')
 
+from src.backtest.costs.cost_model import (  # noqa: E402
+    RESEARCH_COMMISSION_BPS,
+    RESEARCH_SLIPPAGE_BPS,
+)
+
 # 每档的语义标签与相对上一档的新增项（用于 ladder.csv / 差异分解）
 RUNG_ADDED = {
     'R0': '基线：收盘成交、零成本',
@@ -194,8 +199,8 @@ def verify_acceptance(metrics: dict[str, dict[str, float]], *,
                    'pass': (r3_round_trip is not None
                             and abs(r3_round_trip - plan_round_trip_bps) <= tolerance_bps)})
 
-    share = metrics['R4'].get('impact_share_of_gross')
-    checks.append({'case': '计划规模下冲击占毛收益 ≤30%',
+    share = metrics['R4'].get('cost_share_of_gross')
+    checks.append({'case': '计划规模下总成本占毛收益 ≤30%',
                    'got': share, 'pass': share is not None and share <= 0.30})
 
     # 同一 spec 两次运行的 ladder.csv 哈希一致性由调用方比对，这里只标注要求
@@ -213,14 +218,15 @@ def verify_acceptance(metrics: dict[str, dict[str, float]], *,
 ETF_BASE = ('510300.SH', '511010.SH', '518880.SH')
 DEFAULT_PERIOD = {'start': '2021-01-04', 'end': '2026-11-13',
                   'warmup_start': '2020-08-01'}
-# 实盘口径（docs/实盘配置_2026-11-22.md §57）：往返 16.5bp =
-# 滑点 6.75bp×2（13.5bp）+ 佣金 1.5bp×2（3bp）；ETF 免印花税与过户费，
+# 实盘口径（docs/实盘配置_2026-11-22.md 第 66 行）：往返 16.5bp =
+# 佣金 2.5bp×2（5bp）+ 滑点 5.75bp×2（11.5bp）；ETF 免印花税与过户费，
 # 冲击已含在滑点内，impact_coef=0 不另叠加。
-# 注意：SpecCostModel 的 slippage_bps 是单边滑点，故取 6.75；
-# commission_rate 是单边佣金率，取 0.00015（1.5bp）。
+# 分项来自 cost_model.py 的统一成本口径，禁止在此重写拆法。
+# 注意：SpecCostModel 的 slippage_bps 是单边滑点，故取 5.75；
+# commission_rate 是单边佣金率，取 0.00025（2.5bp）。
 BASE_COST = {
-    'commission_rate': 0.00015, 'min_commission': 5.0,
-    'slippage_bps': 6.75, 'impact_coef': 0.0,
+    'commission_rate': RESEARCH_COMMISSION_BPS / 1e4, 'min_commission': 5.0,
+    'slippage_bps': RESEARCH_SLIPPAGE_BPS, 'impact_coef': 0.0,
     'stamp_tax_basis': 'fixed_0.0%',  # ETF 免印花税
 }
 
@@ -297,9 +303,6 @@ def run_ladder(
         blocked = len(result.get('blocked_orders') or [])
         trades_n = max(len(result.get('trades') or []), 1)
         m['blocked_order_ratio'] = round(blocked / trades_n, 6)
-        m['impact_share_of_gross'] = (
-            round((m.get('cost_total') or 0.0) / (m.get('gross_pnl') or 1.0), 6)
-            if rung == 'R4' else 0.0)
         metrics[rung] = m
         run_meta[rung] = {'cost': cost, 'engine_seconds': round(secs, 2),
                           'used': used, 'rebalance_days': len(days)}
@@ -349,15 +352,15 @@ def run_capacity(
         }}
         result, _, secs = pipeline.run_engine(data, schedules, spec, None, None)
         m = pipeline.performance_metrics(result, spec, [len(v) for v in schedules.values()])
-        share = ((m.get('cost_total') or 0.0) / (m.get('gross_pnl') or 1.0))
+        share = m.get('cost_share_of_gross')
         rows.append({
             'capital': cap, 'annual': m.get('annual'),
             'max_drawdown': m.get('max_drawdown'),
             'cost_bps': m.get('cost_bps'),
-            'impact_share_of_gross': round(share, 6),
+            'cost_share_of_gross': share,
             'engine_seconds': round(secs, 2),
         })
-    plan_share = next((r['impact_share_of_gross'] for r in rows
+    plan_share = next((r['cost_share_of_gross'] for r in rows
                        if abs(r['capital'] - 1e8) < 1), None)
     return {
         'schema': 'l5-capacity-curve-v1',
@@ -366,7 +369,8 @@ def run_capacity(
         'plan_scale_share': plan_share,
         'pass': plan_share is not None and plan_share <= 0.30,
         'note': '冲击为显式建模附加项（实盘口径 impact_coef=0，含在滑点内）；'
-                '参与率随 capital 上升，判据取计划规模 1 亿元处冲击占比。',
+                '参与率随 capital 上升，判据取计划规模 1 亿元处'
+                '总成本占毛收益（cost_share_of_gross）。',
     }
 
 
@@ -378,7 +382,7 @@ def write_ladder_csv(payload: dict[str, Any], out: Path) -> None:
     # 哈希必不相同）；它保留在 verdict.json 的 meta 里供性能观察。
     cols = ['rung', 'added', 'annual', 'max_drawdown', 'cost_bps',
             'cost_total', 'turnover_two_way', 'trades',
-            'blocked_order_ratio', 'impact_share_of_gross',
+            'blocked_order_ratio', 'cost_share_of_gross',
             'rebalances']
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open('w', encoding='utf-8', newline='') as f:
@@ -393,7 +397,7 @@ def write_ladder_csv(payload: dict[str, Any], out: Path) -> None:
                 'turnover_two_way': m.get('turnover_two_way'),
                 'trades': m.get('trades'),
                 'blocked_order_ratio': m.get('blocked_order_ratio'),
-                'impact_share_of_gross': m.get('impact_share_of_gross'),
+                'cost_share_of_gross': m.get('cost_share_of_gross'),
                 'rebalances': m.get('rebalances'),
             })
 
@@ -474,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             with args.out.open('w', encoding='utf-8', newline='') as f:
                 w = csv.DictWriter(f, fieldnames=['capital', 'annual', 'max_drawdown',
-                                                  'cost_bps', 'impact_share_of_gross'])
+                                                  'cost_bps', 'cost_share_of_gross'])
                 w.writeheader()
                 for r in cap['rows']:
                     w.writerow({k: r[k] for k in w.fieldnames})
@@ -499,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
             'capital': payload['capital'],
             'metrics': {r: {k: m.get(k) for k in
                             ('annual', 'max_drawdown', 'cost_bps', 'trades',
-                             'blocked_order_ratio', 'impact_share_of_gross')}
+                             'blocked_order_ratio', 'cost_share_of_gross')}
                         for r, m in payload['metrics'].items()},
             'decomposition': dec,
             'acceptance': checks,

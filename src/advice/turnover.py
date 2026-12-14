@@ -66,6 +66,7 @@ def update_holding(prev_percentile: float, percentile: float,
     confirm = int(sell_confirm) + 1 if raw_sell else 0
     edge = expected_edge(smoothed, tier)
     min_hold = config.effective_min_hold(tier)
+    # 统一成本口径（A 股往返 21.7bp），与 TradingCosts/回测工具同一来源。
     cost = config.costs.round_trip_rate * config.turnover.cost_threshold_multiple
 
     if days_held < min_hold:
@@ -104,7 +105,7 @@ def update_holding(prev_percentile: float, percentile: float,
 
 def entry_allowed(percentile: float, tier: TierConfig,
                   config: AdviceConfig) -> tuple[bool, str]:
-    """买入成本门槛：预期收益必须覆盖一次完整进出的成本。"""
+    """买入成本门槛：预期收益必须覆盖一次完整进出的成本（A 股 21.7bp）。"""
     project = expected_edge(percentile, tier)
     threshold = (config.costs.round_trip_rate
                  * config.turnover.min_entry_edge_multiple)

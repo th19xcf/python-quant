@@ -15,7 +15,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from src.backtest.costs.cost_model import COST_DEFAULTS
+from src.backtest.costs.cost_model import (
+    COST_DEFAULTS,
+    RESEARCH_COMMISSION_BPS,
+    RESEARCH_SLIPPAGE_BPS,
+    STAMP_TAX_BPS,
+    TRANSFER_FEE_BPS,
+)
 from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.quant.learning.config import MIN_HISTORY_ROWS
 from src.risk.tradability import TradabilityConfig
@@ -37,28 +43,34 @@ class FactorSpec:
 
 @dataclass(frozen=True)
 class TradingCosts:
-    """交易成本：双边佣金 + 卖出印花税 + 双边冲击成本。
+    """交易成本：双边佣金 + 卖出印花税 + 双边过户费 + 双边滑点（含冲击）。
 
-    默认值直接引用回测成本单一真源 ``COST_DEFAULTS``，避免推荐、因子评估
-    与回测三套口径漂移。语义映射：``impact_rate`` ↔ 回测 ``slippage``，
-    ``stamp_duty_rate`` ↔ 回测 ``stamp_tax_rate``（均按一次完整往返计算）。
+    分项唯一来源是 ``src.backtest.costs.cost_model`` 的统一口径常量：
+    ETF 往返 16.5bp、A 股往返 21.7bp。推荐池为 A 股，故 ``round_trip_rate``
+    默认返回 A 股口径；ETF 工具用 ``etf_round_trip_rate``。
+    ``impact_rate`` 沿用回测侧 ``slippage`` 语义（双边，已含冲击）。
     """
 
-    commission_rate: float = COST_DEFAULTS['commission_rate']
-    stamp_duty_rate: float = COST_DEFAULTS['stamp_tax_rate']
-    impact_rate: float = COST_DEFAULTS['slippage']
+    commission_rate: float = RESEARCH_COMMISSION_BPS / 1e4
+    stamp_duty_rate: float = STAMP_TAX_BPS / 1e4
+    impact_rate: float = RESEARCH_SLIPPAGE_BPS / 1e4
+    transfer_fee_rate: float = TRANSFER_FEE_BPS / 1e4
     min_commission: float = COST_DEFAULTS['min_commission']
 
     @property
+    def etf_round_trip_rate(self) -> float:
+        """ETF 一次买入+卖出的综合费率（免印花税与过户费，16.5bp）。"""
+        return 2 * self.commission_rate + 2 * self.impact_rate
+
+    @property
     def round_trip_rate(self) -> float:
-        """一次买入+卖出（一进一出）的综合费率。"""
-        return (2 * self.commission_rate
-                + self.stamp_duty_rate
-                + 2 * self.impact_rate)
+        """A 股一次买入+卖出的综合费率（含印花税与过户费，21.7bp）。"""
+        return (self.etf_round_trip_rate + self.stamp_duty_rate
+                + 2 * self.transfer_fee_rate)
 
     def one_side_rate(self, side: str) -> float:
-        """单边费率：买入含佣金+冲击，卖出再叠加印花税。"""
-        rate = self.commission_rate + self.impact_rate
+        """单边费率：买入含佣金+过户费+滑点，卖出再叠加印花税。"""
+        rate = self.commission_rate + self.impact_rate + self.transfer_fee_rate
         if side == 'sell':
             rate += self.stamp_duty_rate
         return rate

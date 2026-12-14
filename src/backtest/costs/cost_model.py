@@ -46,27 +46,78 @@ TRANSFER_FEE_RATE_SH_LEGACY = 0.0006
 TRANSFER_FEE_CUT_DATE = date(2022, 4, 29)
 TRANSFER_FEE_RATE_UNIFIED_2022 = 0.00001
 
-#: 研究口径默认往返成本（ETF 口径，含冲击）：16.5bp。
-#: 2026-11-23 核对后的实际拆法（``SpecCostModel(DEFAULT_COST)``，零参与率）：
-#: ETF = 佣金 2.5bp×2 + 滑点 5.75bp×2 = 16.5bp（免印花税、免过户费）；
-#: A 股 = 上项 + 过户费 + 卖出印花税 5bp（2023-08-28 起 0.05%），
-#:       其中过户费 2022-04-29 起 0.1bp/边（往返 21.7bp），此前 0.2bp/边（21.9bp）。
-#: 冲击已含在 5.75bp/边 的滑点里（``impact_coef`` 默认 0），不再叠加。
-#: 旧注释里的「佣金5 + 冲击6.5 + 印花税5」拆法已作废。
-#: 计算顺序（单边）：佣金 → 过户费 → 滑点（已含冲击）→ 卖出印花税；
-#: 可选冲击项 ``impact_coef×sqrt(参与率)`` 仅在显式传 ``impact_coef>0`` 时追加，
-#: 默认 ``impact_coef=0``，不与滑点重复计入。
-RESEARCH_ROUND_TRIP_BPS: float = 16.5
+# ----------------------------------------------------------------------
+# 统一成本口径（分项唯一真源，2026-12-14 P0）
+# ----------------------------------------------------------------------
+# 依据 ``docs/实盘配置_2026-11-22.md`` 第 66 行与 2026-11-23 核对结论：
+#   ETF  往返 16.5bp = 佣金 2.5bp×2 + 滑点 5.75bp×2
+#        （ETF 免印花税、免过户费；滑点已含冲击，``impact_coef`` 默认 0）
+#   A 股 往返 21.7bp = ETF 16.5bp + 卖出印花税 5bp + 过户费 0.1bp×2
+#        （过户费按 2022-04-29 起 0.001%/边）
+# 推荐侧 ``TradingCosts``、换手门槛以及工具回测（``tools/execution_ladder``、
+# ``tools/advice_stateful_backtest``、``tools/tune_advice``）一律从这里取数，
+# 禁止在别处再写一套拆法。19bp（旧 TradingCosts）与 72.4bp（旧文档基线）
+# 只作历史对照，不参与判决，见 ``docs/成本口径统一决策记录_2026-12-14.md``。
+RESEARCH_COMMISSION_BPS: float = 2.5
+RESEARCH_SLIPPAGE_BPS: float = 5.75
+STAMP_TAX_BPS: float = 5.0
+TRANSFER_FEE_BPS: float = 0.1
+
+#: ETF（免印花税/过户费）往返 16.5bp。
+ETF_ROUND_TRIP_BPS: float = (2.0 * RESEARCH_COMMISSION_BPS
+                             + 2.0 * RESEARCH_SLIPPAGE_BPS)
+#: A 股往返 21.7bp（叠加卖出印花税 5bp 与过户费 0.1bp/边）。
+ASHARE_ROUND_TRIP_BPS: float = (ETF_ROUND_TRIP_BPS + STAMP_TAX_BPS
+                                + 2.0 * TRANSFER_FEE_BPS)
+#: 兼容旧名：研究口径默认指 ETF 往返 16.5bp。
+RESEARCH_ROUND_TRIP_BPS: float = ETF_ROUND_TRIP_BPS
+
+COST_ASSETS = ('etf', 'ashare')
+
+
+def round_trip_bps(asset: str = 'ashare') -> float:
+    """统一成本口径的往返 bp：``etf``=16.5、``ashare``=21.7。
+
+    推荐池为 A 股，故默认 ``ashare``；ETF 工具显式传 ``etf``。
+    """
+    key = (asset or 'ashare').strip().lower()
+    if key in ('etf', 'fund'):
+        return ETF_ROUND_TRIP_BPS
+    if key in ('ashare', 'a', 'stock'):
+        return ASHARE_ROUND_TRIP_BPS
+    raise ValueError(f'未知成本品种 {asset!r}，可选：{COST_ASSETS}')
+
+
+def round_trip_rate(asset: str = 'ashare') -> float:
+    """统一成本口径的往返费率（小数），供脚本与配置统一引用。"""
+    return round_trip_bps(asset) / 1e4
+
+
+def cost_breakdown(asset: str = 'ashare') -> Dict[str, float]:
+    """统一成本口径的分项（bp）：佣金/边、滑点/边、印花税、过户费/边、往返。"""
+    is_etf = (asset or 'ashare').strip().lower() in ('etf', 'fund')
+    commission = RESEARCH_COMMISSION_BPS
+    slippage = RESEARCH_SLIPPAGE_BPS
+    stamp = 0.0 if is_etf else STAMP_TAX_BPS
+    transfer = 0.0 if is_etf else TRANSFER_FEE_BPS
+    return {
+        'commission_bps': commission,
+        'slippage_bps': slippage,
+        'stamp_tax_bps': stamp,
+        'transfer_fee_bps': transfer,
+        'round_trip_bps': round_trip_bps(asset),
+    }
 
 
 def research_round_trip_rate() -> float:
-    """研究口径往返费率（小数），供脚本与配置统一引用。"""
-    return RESEARCH_ROUND_TRIP_BPS / 1e4
+    """研究口径往返费率（小数，ETF 16.5bp），保留旧入口。"""
+    return round_trip_rate('etf')
 
 
-#: 成本单一真源：回测内核、推荐配置（src.advice.config）与因子评估
-#: （src.advice.factor_eval，直接使用 CostModel）都从这里取值。
-#: 语义映射：推荐侧的 ``impact_rate`` 对应回测侧的 ``slippage``（均为双边）。
+#: 回测内核的券商费率默认值（真实佣金 5bp + 分档滑点）。这是「引擎按真实
+#: 券商费率撮合」的口径，与研究/推荐统一口径（上方 2.5bp 佣金 + 5.75bp 滑点）
+#: 分工不同：引擎要覆盖最低佣金与分档，统一口径只用于推荐侧与工具回测。
+#: 两者都只在本文件定义一次，调用方不得再硬编码拆法。
 COST_DEFAULTS: Dict[str, float] = {
     'commission_rate': 0.0005,       # 佣金费率（双边，按成交额买卖各扣一次）
     'min_commission': 5.0,           # 单笔最低佣金（元）

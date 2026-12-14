@@ -26,12 +26,11 @@ N 由 ``--hold-days`` 指定（默认 60），同时决定基线到期日、等�
 产物写入 ``reports/advice/stateful/<起止日>/`` 下的 ``nav.csv`` / ``trades.csv`` /
 ``summary.json`` / ``report.md``，不改任何既有文件、不写 ``data/``。
 
-已知口径处理（本轮已修正）：``src/advice/config.py::TradingCosts`` 由
-``COST_DEFAULTS`` 推导出的往返费率只有 0.19%，而文档冻结常数是 0.724%
-（差额来自市值分档滑点与过户费未进 ``COST_DEFAULTS['slippage']``）。
-脚本**按文档冻结常数构造** ``TradingCosts``（见 :func:`_documented_costs`），
-把差额归入冲击成本项，并在启动时断言往返费率精确等于 0.724%，
-状态机与基线因此始终在同一成本下比较。
+已知口径处理（2026-12-14 P0 已统一）：成本直接取
+``src.backtest.costs.cost_model`` 的统一分项口径——A 股往返 21.7bp
+（佣金 2.5bp×2 + 滑点 5.75bp×2 + 卖出印花税 5bp + 过户费 0.1bp×2）。
+旧的文档冻结常数 72.4%（0.724）降为**历史对照**，只在报告中列出差额，
+不参与任何判决；旧的 19bp 推导口径同时作废。
 """
 
 from __future__ import annotations
@@ -61,9 +60,9 @@ from src.advice.config import (  # noqa: E402
     TradingCosts,
     default_config,
 )
-from src.advice.exclusion_layer import ExclusionLayer  # noqa: E402
 from src.advice.data import LoadReport, LocalPanelLoader, panel_trading_dates  # noqa: E402
 from src.advice.eligibility import check_eligibility  # noqa: E402
+from src.advice.exclusion_layer import ExclusionLayer  # noqa: E402
 from src.advice.factor_panel import compute_factor_panel  # noqa: E402
 from src.advice.scoring import attach_score  # noqa: E402
 from src.advice.soft_filters import apply_soft_filter  # noqa: E402
@@ -75,7 +74,10 @@ from src.advice.turnover import (  # noqa: E402
     update_holding,
 )
 from src.advice.universe import list_backtest_stock_codes  # noqa: E402
-from src.backtest.costs.cost_model import COST_DEFAULTS  # noqa: E402
+from src.backtest.costs.cost_model import (  # noqa: E402
+    ASHARE_ROUND_TRIP_BPS,
+    COST_DEFAULTS,
+)
 from src.data.local_store.store import LocalQuoteStore, resolve_store_root  # noqa: E402
 from src.data.trading_calendar import get_calendar  # noqa: E402
 from src.data.universe_filter import filter_backtest_universe  # noqa: E402
@@ -84,13 +86,9 @@ from src.utils.config import get_config  # noqa: E402
 
 #: 基线固定持有交易日数的默认值（文档 §2.2）；实际值由 ``--hold-days`` 指定
 DEFAULT_HOLD_DAYS = 60
-#: 文档冻结的往返成本常数（与 tools/tune_advice.py 的 PROTOCOL 同一数）
-DOC_ROUND_TRIP_COST = 0.00724
-#: 0.724% 的分项（往返）：佣金 5bp×2 + 印花税 5bp（卖出）+ 过户费 0.2bp×2，
-#: 其余全部归入冲击成本，保证两口径共用同一次完整往返
-DOC_COMMISSION_RATE = 0.0005
-DOC_STAMP_DUTY_RATE = 0.0005
-DOC_TRANSFER_RATE = 0.00002
+#: 历史对照：旧文档冻结的 0.724%/往返。2026-12-14 起不参与判决，
+#: 只在报告中与统一口径（A 股 21.7bp）并列差额，供历史结论对照。
+HISTORICAL_DOC_ROUND_TRIP_COST = 0.00724
 #: 成交侧跌停/停牌的最大重试次数
 MAX_SELL_RETRIES = 3
 #: 状态机与基线共用的面板列（撮合与可交易性判定只需要这些）
@@ -154,13 +152,16 @@ def _commission(notional: float, costs: TradingCosts) -> float:
 
 
 def _buy_cost(notional: float, costs: TradingCosts) -> float:
-    """买入侧成本：佣金 + 冲击。"""
-    return _commission(notional, costs) + abs(notional) * costs.impact_rate
+    """买入侧成本：佣金 + 过户费 + 滑点（已含冲击）。"""
+    return (_commission(notional, costs)
+            + abs(notional) * costs.transfer_fee_rate
+            + abs(notional) * costs.impact_rate)
 
 
 def _sell_cost(notional: float, costs: TradingCosts) -> float:
-    """卖出侧成本：佣金 + 冲击 + 印花税。"""
+    """卖出侧成本：佣金 + 过户费 + 滑点（已含冲击）+ 印花税。"""
     return (_commission(notional, costs)
+            + abs(notional) * costs.transfer_fee_rate
             + abs(notional) * costs.impact_rate
             + abs(notional) * costs.stamp_duty_rate)
 
@@ -168,27 +169,22 @@ def _sell_cost(notional: float, costs: TradingCosts) -> float:
 def _round_trip_rate(costs: TradingCosts) -> float:
     """按分项费率复算一次完整往返费率（用于自证与 TradingCosts 对齐）。"""
     return (2.0 * costs.commission_rate + costs.stamp_duty_rate
+            + 2.0 * costs.transfer_fee_rate
             + 2.0 * costs.impact_rate)
 
 
-def _documented_costs() -> TradingCosts:
-    """按文档冻结的 0.724%/往返构造 ``TradingCosts``。
+def _unified_costs() -> TradingCosts:
+    """按统一成本口径构造 ``TradingCosts``（A 股往返 21.7bp）。
 
-    ``COST_DEFAULTS`` 只覆盖佣金 5bp×2 + 印花税 5bp + 滑点 2bp×2 = 0.19%，
-    缺少过户费与市值分档滑点。这里把差额全部归入冲击成本项，
-    并断言往返费率精确等于 0.724%：偏离即失败，不静默降级。
+    分项来自 ``cost_model.py`` 的唯一来源；启动时断言往返费率精确等于
+    ``ASHARE_ROUND_TRIP_BPS``，偏离即失败，不静默降级。
     """
-    impact = (DOC_ROUND_TRIP_COST
-              - 2.0 * (DOC_COMMISSION_RATE + DOC_TRANSFER_RATE)
-              - DOC_STAMP_DUTY_RATE) / 2.0
-    costs = TradingCosts(
-        commission_rate=DOC_COMMISSION_RATE + DOC_TRANSFER_RATE,
-        stamp_duty_rate=DOC_STAMP_DUTY_RATE,
-        impact_rate=impact)
+    costs = TradingCosts()
     actual = _round_trip_rate(costs)
-    if abs(actual - DOC_ROUND_TRIP_COST) > 1e-12:
+    target = ASHARE_ROUND_TRIP_BPS / 1e4
+    if abs(actual - target) > 1e-12:
         raise SystemExit(
-            f'往返成本构造失败：{actual:.8f} != {DOC_ROUND_TRIP_COST:.8f}')
+            f'往返成本构造失败：{actual:.8f} != {target:.8f}')
     return costs
 
 
@@ -1864,8 +1860,9 @@ def _cost_by_size(stats: dict[str, Any], costs: TradingCosts) -> dict[str, Any]:
             'round_trip_impact_bps': 2.0 * costs.impact_rate * 1e4,
             'notional_per_trade': size,
         }
-    out['scaling'] = ('线性缩放：impact_rate 恒定（按文档 0.724% 往返反解出的 '
-                      '28.5bp/边），总冲击成本 = 成交边数 × 单笔规模 × impact_rate；'
+    out['scaling'] = ('线性缩放：impact_rate 恒定（统一口径滑点 '
+                      f'{costs.impact_rate * 1e4:g}bp/边，已含冲击），'
+                      '总冲击成本 = 成交边数 × 单笔规模 × impact_rate；'
                       '真实市场冲击随规模非线性上升，本表只用于同口径横向比较')
     return out
 
@@ -2244,7 +2241,7 @@ def _build_report(summary: dict[str, Any]) -> str:
         f"（{_pct(summary['cost_impact_pct'])}）",
         f"- `cost_per_trade_bps` = {summary['cost_per_trade_bps']:.2f} bps"
         '（分母为买入成交额；因期末仍有未平仓持仓、卖出侧成本尚未发生，'
-        '该值低于理论往返 19bp，属正常口径差）',
+        '该值低于理论往返 21.7bp，属正常口径差）',
         f"- `cost_by_size`：100k / 500k / 2000k 三档冲击成本分别 "
         f"{summary['cost_by_size']['100k']['impact_cost_total']:,.0f} / "
         f"{summary['cost_by_size']['500k']['impact_cost_total']:,.0f} / "
@@ -2369,19 +2366,21 @@ def _build_report(summary: dict[str, Any]) -> str:
         f"{summary['rule_block_turnover_cap']['amount']:,.0f} 元，"
         '是「看得到但吃不到」的部分，不能算作可实现收益。',
         '',
-        '## 6. 成本常数（文档冻结 0.724%，启动断言）',
+        '## 6. 成本常数（统一口径 A 股 21.7bp，启动断言）',
         '',
         f"- `TradingCosts` 往返费率实算 = "
-        f"{summary['cost_round_trip_rate']:.6f}（分项：佣金+过户费 "
-        f"{summary['cost_breakdown']['commission_rate']:.4%}×2 + 印花税 "
-        f"{summary['cost_breakdown']['stamp_duty_rate']:.4%} + 冲击 "
+        f"{summary['cost_round_trip_rate']:.6f}（分项：佣金 "
+        f"{summary['cost_breakdown']['commission_rate']:.4%}×2 + 过户费 "
+        f"{summary['cost_breakdown']['transfer_fee_rate']:.4%}×2 + 印花税 "
+        f"{summary['cost_breakdown']['stamp_duty_rate']:.4%} + 滑点 "
         f"{summary['cost_breakdown']['impact_rate']:.4%}×2）；",
-        f"- 文档冻结常数 = {summary['cost_round_trip_target']:.6f}，"
-        f"两者差额 = {summary['cost_round_trip_gap']:+.6f}"
-        '（按文档常数构造并断言，差额必须为 0；`COST_DEFAULTS` 只覆盖 0.19%，'
-        '缺过户费与市值分档滑点，故不再直接使用其默认值）；',
+        f"- 历史对照常数（旧文档 0.724）= "
+        f"{summary['cost_round_trip_historical']:.6f}，"
+        f"与统一口径差额 = {summary['cost_round_trip_gap']:+.6f}"
+        '（仅作历史对照，不参与判决；分项来自 '
+        '`src.backtest.costs.cost_model` 唯一来源）；',
         '- 本次两口径（状态机与基线）使用完全相同的分项费率，'
-        '绝对净值可与按 0.724% 扣费的其它产物并列比较。',
+        '不再引用 72.4bp 旧常数做扣费。',
         '',
         '## 7. 前视声明',
         '',
@@ -2613,22 +2612,21 @@ def main(argv: list[str] | None = None) -> int:
     store_root = resolve_store_root(app_config)
     config = default_config(exclusion=_exclusion_config(args))
     tier = config.tier(args.tier)
-    costs = _documented_costs()
+    costs = _unified_costs()
     rules = ExecutionRules()
 
     round_trip_actual = costs.round_trip_rate
     round_trip_recomputed = _round_trip_rate(costs)
-    gap = round_trip_actual - DOC_ROUND_TRIP_COST
+    gap = round_trip_actual - HISTORICAL_DOC_ROUND_TRIP_COST
     print('=' * 78)
     print('状态机口径回测（尺子 B：可执行性）')
     print(f'  档位 {tier.key} | 初始权益 {args.equity:,.0f} | '
           f'结束 {args.end} | 分片 {args.chunk_by} | 信号 {args.signal_mode}')
     print(f'  往返费率 TradingCosts={round_trip_actual:.6f}，'
           f'分项复算={round_trip_recomputed:.6f}，'
-          f'文档常数={DOC_ROUND_TRIP_COST:.6f}，差额={gap:+.6f}')
-    if abs(gap) > 1e-6:
-        print('  [警告] 往返费率与文档冻结常数不一致：本次按分项实际扣费，'
-              '差额如实写入 summary.json 与 report.md，未调平')
+          f'历史对照常数={HISTORICAL_DOC_ROUND_TRIP_COST:.6f}，差额={gap:+.6f}')
+    print('  [说明] 历史对照常数仅用于对照旧结论，不参与判决；'
+          '本次按统一分项实际扣费。')
     print('=' * 78, flush=True)
 
     if args.chunk_by == 'none':
@@ -2850,7 +2848,7 @@ def _emit_products(*, args: argparse.Namespace, config: Any, tier: Any,
     hold_days = int(getattr(args, 'hold_days', DEFAULT_HOLD_DAYS))
     round_trip_actual = costs.round_trip_rate
     round_trip_recomputed = _round_trip_rate(costs)
-    gap = round_trip_actual - DOC_ROUND_TRIP_COST
+    gap = round_trip_actual - HISTORICAL_DOC_ROUND_TRIP_COST
     requested_days = len(window_dates) if args.chunk_by != 'none' else args.days
     nav_stateful = [float(row['nav_stateful']) for row in stateful['nav_rows']]
     baseline_rows = baseline['nav_rows']
@@ -2993,15 +2991,17 @@ def _emit_products(*, args: argparse.Namespace, config: Any, tier: Any,
         },
         'cost_round_trip_rate': round_trip_actual,
         'cost_round_trip_recomputed': round_trip_recomputed,
-        'cost_round_trip_target': DOC_ROUND_TRIP_COST,
+        'cost_round_trip_target': ASHARE_ROUND_TRIP_BPS / 1e4,
+        'cost_round_trip_historical': HISTORICAL_DOC_ROUND_TRIP_COST,
         'cost_round_trip_gap': gap,
         'cost_breakdown': {
             'commission_rate': costs.commission_rate,
             'stamp_duty_rate': costs.stamp_duty_rate,
             'impact_rate': costs.impact_rate,
-            'transfer_rate_in_commission': DOC_TRANSFER_RATE,
-            'source': ('按文档冻结常数 0.724%/往返构造：'
-                       '佣金 5bp×2 + 过户费 0.2bp×2 + 印花税 5bp + 冲击成本 28.7bp×2'),
+            'transfer_fee_rate': costs.transfer_fee_rate,
+            'source': ('统一成本口径（A 股 21.7bp/往返）：'
+                       '佣金 2.5bp×2 + 滑点 5.75bp×2（含冲击）'
+                       ' + 卖出印花税 5bp + 过户费 0.1bp×2'),
             'min_commission': COST_DEFAULTS['min_commission'],
         },
         'signal_to_fill_rate': stateful_stats['buy_filled'] / total_intents,

@@ -33,12 +33,12 @@ if str(ROOT) not in sys.path:
 from src.backtest.costs.cost_model import COST_DEFAULTS, CostModel  # noqa: E402
 from src.backtest.strategies.base_strategy import BaseStrategy  # noqa: E402
 from src.backtest.strategies.ma_strategy import MAStrategy  # noqa: E402
-from src.usecases import run_backtest  # noqa: E402
 from src.risk import (  # noqa: E402
     NoSuspendedTrade,
     PriceLimitTradable,
     RiskEngine,
 )
+from src.usecases import run_backtest  # noqa: E402
 
 PRICE_COLS = ('open', 'high', 'low', 'close')
 STORE = ROOT / 'data/local_store/quotes/stock'
@@ -208,18 +208,21 @@ def run_adv_capacity() -> None:
 
 
 def run_advice_cost() -> None:
-    # 改前口径快照：仅用于「改前 vs 改后」对照展示，不参与任何计算，
-    # 也不得被当作现行真源（现行真源是 COST_DEFAULTS）。
-    before = {'commission': 0.0003, 'stamp_tax': 0.001, 'impact': 0.001}
+    # 改前口径快照：仅用于「改前 vs 改后」对照展示，不参与任何计算。
+    # 改后取统一成本口径（A 股 21.7bp），与推荐侧 TradingCosts 同一来源。
+    from src.advice.config import TradingCosts
+
+    before = {'commission': 0.0005, 'stamp_tax': 0.0005, 'impact': 0.0002}
     old = 2 * before['commission'] + before['stamp_tax'] + 2 * before['impact']
-    new = (2 * COST_DEFAULTS['commission_rate'] + COST_DEFAULTS['stamp_tax_rate']
-           + 2 * COST_DEFAULTS['slippage'])
+    costs = TradingCosts()
+    new = costs.round_trip_rate
     print('\n### 推荐侧成本口径统一（往返成本率）\n')
-    print(f'- 改前：佣金 2×{before["commission"]:.2%} + 印花税 {before["stamp_tax"]:.2%}'
-          f' + 冲击 2×{before["impact"]:.2%} = {old:.2%}')
-    print(f'- 改后：佣金 2×{COST_DEFAULTS["commission_rate"]:.2%}'
-          f' + 印花税 {COST_DEFAULTS["stamp_tax_rate"]:.2%}'
-          f' + 冲击 2×{COST_DEFAULTS["slippage"]:.2%} = {new:.2%}')
+    print(f'- 改前（19bp 旧口径）：佣金 2×{before["commission"]:.2%} + 印花税 '
+          f'{before["stamp_tax"]:.2%} + 冲击 2×{before["impact"]:.2%} = {old:.2%}')
+    print(f'- 改后（统一口径 A 股 21.7bp）：佣金 2×{costs.commission_rate:.2%}'
+          f' + 印花税 {costs.stamp_duty_rate:.2%}'
+          f' + 过户费 2×{costs.transfer_fee_rate:.2%}'
+          f' + 滑点 2×{costs.impact_rate:.2%} = {new:.2%}')
     print(f'- 每完成一次买入+卖出，净收益口径相差 {(old - new) * 100:.2f} 个百分点；'
           f'10 万元仓位约差 {(old - new) * 100_000:.0f} 元。')
 
