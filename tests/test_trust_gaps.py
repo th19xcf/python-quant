@@ -20,13 +20,19 @@ from src.advice.config import PortfolioConstraints, TradingCosts
 from src.advice.factor_eval import SimConfig
 from src.advice.portfolio import Candidate, allocate
 from src.backtest.costs.cost_model import (
+    ASHARE_ROUND_TRIP_BPS,
     COST_DEFAULTS,
+    ETF_ROUND_TRIP_BPS,
+    RESEARCH_COMMISSION_BPS,
+    RESEARCH_SLIPPAGE_BPS,
+    STAMP_TAX_BPS,
+    TRANSFER_FEE_BPS,
     TRANSFER_FEE_RATE_UNIFIED,
     CostModel,
+    round_trip_bps,
 )
 from src.backtest.engine.holdout import holdout_bounds, split_frame_with_purge
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.usecases import run_backtest
 from src.risk import (
     DEFAULT_RISK_LIMITS,
     MaxAdvParticipation,
@@ -35,6 +41,7 @@ from src.risk import (
     default_risk_engine,
     single_asset_risk_engine,
 )
+from src.usecases import run_backtest
 
 # ---------------------------------------------------------------------------
 # 1. purge / embargo
@@ -203,16 +210,21 @@ def test_cost_model_defaults_match_single_source():
     assert sell == pytest.approx(100.0)
 
 
-def test_advice_trading_costs_reference_backtest_defaults():
+def test_advice_trading_costs_reference_unified_source():
+    """统一成本口径：ETF 16.5bp / A 股 21.7bp，分项来自唯一来源。"""
     costs = TradingCosts()
-    assert costs.commission_rate == COST_DEFAULTS['commission_rate']
-    assert costs.stamp_duty_rate == COST_DEFAULTS['stamp_tax_rate']
-    assert costs.impact_rate == COST_DEFAULTS['slippage']
-    assert costs.min_commission == COST_DEFAULTS['min_commission']
-    assert costs.round_trip_rate == pytest.approx(
-        2 * COST_DEFAULTS['commission_rate']
-        + COST_DEFAULTS['stamp_tax_rate']
-        + 2 * COST_DEFAULTS['slippage'])
+    assert costs.commission_rate == pytest.approx(RESEARCH_COMMISSION_BPS / 1e4)
+    assert costs.stamp_duty_rate == pytest.approx(STAMP_TAX_BPS / 1e4)
+    assert costs.impact_rate == pytest.approx(RESEARCH_SLIPPAGE_BPS / 1e4)
+    assert costs.transfer_fee_rate == pytest.approx(TRANSFER_FEE_BPS / 1e4)
+    assert costs.etf_round_trip_rate == pytest.approx(ETF_ROUND_TRIP_BPS / 1e4)
+    assert costs.round_trip_rate == pytest.approx(ASHARE_ROUND_TRIP_BPS / 1e4)
+    assert ETF_ROUND_TRIP_BPS == pytest.approx(16.5)
+    assert ASHARE_ROUND_TRIP_BPS == pytest.approx(21.7)
+    assert round_trip_bps('etf') == pytest.approx(16.5)
+    assert round_trip_bps('ashare') == pytest.approx(21.7)
+    # 旧的 19bp 拆法（佣金 5×2 + 印花税 5 + 滑点 2×2）不得再出现。
+    assert costs.round_trip_rate != pytest.approx(0.0019)
 
 
 def test_factor_eval_cost_model_matches_single_source():

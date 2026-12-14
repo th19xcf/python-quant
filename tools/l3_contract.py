@@ -57,11 +57,16 @@ SEGMENT_SPLITS = [
     '2016-01-01~2020-12-31',
     '2021-01-01~data_end',
 ]
+#: RD-11 冻结判据（唯一阈值来源，L3 与 L6 共用；L6 不再设独立 DSR/PBO 门槛）。
+PASS_DSR = 0.85
+ELIMINATE_DSR = 0.80
+P_EMPIRICAL_MAX = 0.05
+K_MIN = 30
+K_SEG_MIN = 30
 EXIT_RULES = {
-    'pass_dsr': 0.85,
-    'eliminate_dsr': 0.80,
-    'p_empirical_max': 0.05,
-    'l6_dsr': 0.95,
+    'pass_dsr': PASS_DSR,
+    'eliminate_dsr': ELIMINATE_DSR,
+    'p_empirical_max': P_EMPIRICAL_MAX,
     'rejudge_limit': 1,
 }
 SPEC_REQUIRED = {

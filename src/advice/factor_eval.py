@@ -33,6 +33,7 @@ from src.advice.extended_factors import (
     FACTOR_LIB_CANDIDATES,
 )
 from src.advice.fundamental_factors import FUNDAMENTAL_CANDIDATES
+from src.alpha.cross_section.preprocess import standardize, winsorize_mad
 from src.backtest.costs.cost_model import CostModel
 from src.quant.factor_lib.registry import get_spec
 from src.quant.learning.config import MIN_HISTORY_ROWS, WalkForwardConfig
@@ -595,27 +596,37 @@ def walk_forward(frame: pl.DataFrame, factors: list[str], config: EvalConfig,
 
 def build_composite(frame: pl.DataFrame, weights: dict[str, float],
                     min_history: int = 60) -> pl.DataFrame:
-    """按日截面 winsorize(1/99)+z-score 加权，缺失按可用权重归一。
+    """按日截面 winsorize(MAD 3σ)+z-score 加权，缺失按可用权重归一。
+
+    兼容壳：预处理内核已统一到 ``src/alpha/cross_section/preprocess.py``
+    （``winsorize_mad`` + ``standardize``），本函数只保留「取列 -> 加权 ->
+    产出 ``__z_{name}`` / ``__score`` / ``__short_history``」这段编排。
+
+    .. deprecated::
+        请改用 ``src.alpha.cross_section.preprocess.run_pipeline``（或单独调用
+        ``winsorize_mad`` + ``standardize``）后再自行加权；本壳仅为既有研究脚本
+        的列名兼容保留，等 ``tools/eval_*``、``tools/p0_benchmark_audit.py`` 等
+        调用点替换完成后删除，见 ``docs/因子预处理口径统一_2026-12-14.md``。
+
+    与旧内联实现的差异：去极值由 1%/99% 分位截断改为 ``med ± 3×1.4826×MAD``，
+    且不再做 ±3 截断，故数值会变、排序基本不变（差异清单同见上述文档）。
 
     缺失策略：不填 0、不填均值；该票在该因子上缺值时，把它的权重从分母去掉，
     用剩余因子权重归一（分母为 0 才返回 null）。
     """
     out = frame
     cols = [name for name in weights if name in out.columns]
-    exprs = []
-    for name in cols:
-        lo = pl.col(name).quantile(0.01, interpolation='linear').over('date')
-        hi = pl.col(name).quantile(0.99, interpolation='linear').over('date')
-        clipped = pl.col(name).clip(lo, hi)
-        mean = clipped.mean().over('date')
-        std = clipped.std().over('date')
-        exprs.append(
-            pl.when(std.is_not_null() & (std > 1e-9))
-            .then((clipped - mean) / std)
-            .otherwise(None)
-            .clip(-3.0, 3.0)
-            .alias(f'__z_{name}'))
-    out = out.with_columns(exprs)
+    if cols:
+        out, _ = winsorize_mad(out, cols, by='date', min_obs=2,
+                               suffix='__win', collect_diagnostics=False)
+        out, _ = standardize(out, [f'{name}__win' for name in cols], by='date',
+                             method='zscore', min_obs=2, suffix='__z',
+                             collect_diagnostics=False)
+        out = out.with_columns([
+            pl.col(f'{name}__win__z').alias(f'__z_{name}') for name in cols
+        ])
+        out = out.drop([f'{name}__win' for name in cols]
+                       + [f'{name}__win__z' for name in cols])
 
     weighted = pl.lit(0.0)
     available = pl.lit(0.0)

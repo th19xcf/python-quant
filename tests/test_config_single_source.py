@@ -90,12 +90,12 @@ def test_eval_daily_advice_help_uses_cost_defaults(capsys) -> None:
     assert str(COST_DEFAULTS['slippage']) in out
 
 
-def test_trust_benchmark_cost_text_uses_cost_defaults(capsys) -> None:
-    """5.6：信任基准里「改后」往返成本必须等于按 COST_DEFAULTS 现算的值。"""
+def test_trust_benchmark_cost_text_uses_unified_rate(capsys) -> None:
+    """5.6：信任基准里「改后」往返成本必须等于统一成本口径现算的值。"""
+    from src.advice.config import TradingCosts
+
     module = importlib.import_module('tools.backtest_trust_benchmark')
     module.run_advice_cost()
     out = capsys.readouterr().out
-    new_round_trip = (2 * COST_DEFAULTS['commission_rate']
-                      + COST_DEFAULTS['stamp_tax_rate']
-                      + 2 * COST_DEFAULTS['slippage'])
+    new_round_trip = TradingCosts().round_trip_rate
     assert f'= {new_round_trip:.2%}' in out

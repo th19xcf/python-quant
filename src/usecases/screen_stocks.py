@@ -31,6 +31,15 @@ _PERIOD_MONTHS = {
     '12个月': 12,
 }
 
+# 默认股票池候选倍数：先多取候选，经硬约束剔除后再评分，避免过滤后不足 top_n
+_CANDIDATE_MULTIPLIER = 6
+# 硬约束（与 src/data/universe_filter.py 选股口径一致）：
+# 最低股价 = 成本约束（低价股一个最小报价单位 0.01 元占比过高，佣金/滑点吞噬收益）；
+# 20 日均成交额 = 流动性约束。
+_MIN_PRICE = 1.5
+_MIN_AMOUNT = 1.0e7
+_AMOUNT_WINDOW = 20
+
 
 def _months_before(anchor: date, months: int) -> date:
     """按自然月回溯，月末日期自动夹取到目标月最后一天（如 3-31 → 2-28）。"""
@@ -116,12 +125,37 @@ def _latest_trade_date(db: Any, config: Any = None) -> date:
     return date.today()
 
 
+def _is_risk_warning_name(name: Any) -> bool:
+    """简称含 ST/*ST 或「退」→ 风险警示 / 退市整理，选股池直接剔除。"""
+    text = str(name or '').upper().replace(' ', '')
+    return 'ST' in text or '退' in text
+
+
+def _hard_filter_universe(as_of: date, codes: List[str]) -> List[str]:
+    """选池硬约束：剔除规则 / ST / 停牌 / 次新 / 流动性 / 低价，复用现有唯一实现。
+
+    规则本体不在这里复制，统一委托 ``filter_selection_universe``；本地列存
+    不可用（离线、缺表）时降级为「只保留已通过简称过滤的候选」并告警，保证
+    旧入口仍可运行，也不把异常伪装成空池。
+    """
+    from src.data.universe_filter import filter_selection_universe
+
+    result = filter_selection_universe(as_of, codes)
+    dropped = {rule: len(hit) for rule, hit in result.dropped.items() if hit}
+    logger.info(f"选股硬约束：{len(codes)} → {len(result.kept)}"
+                + (f"，剔除 {dropped}" if dropped else "，无剔除"))
+    return list(result.kept)
+
+
 def _resolve_universe(data_manager: Any, top_n: int,
-                      stock_codes: List[str] | None) -> tuple[List[str], pl.DataFrame]:
+                      stock_codes: List[str] | None,
+                      as_of: date | None = None) -> tuple[List[str], pl.DataFrame]:
     """确定选股股票池并返回 (代码列表, stock_basic 面板)。
 
-    默认口径：``stock_basic`` 中排除指数与基金后的全部代码，按 ``ts_code`` 升序
-    取前 ``top_n * 3`` 只。升序保证同一数据快照下结果可复现，不再依赖表物理行序。
+    默认口径：``stock_basic`` 中排除指数/基金/旧码/ST/退市整理后，按 ``ts_code``
+    升序取前 ``top_n * 6`` 只候选，再经 ``filter_selection_universe`` 的
+    选股硬约束（退市、ST、停牌、次新、低价、流动性）剔除，保留前
+    ``top_n * 3`` 只交给评分；硬约束后为空则返回空池（由调用方返回空结果）。
     显式传入 ``stock_codes`` 时按传入顺序去重后使用，不做截断。
     """
     stock_basic = data_manager.get_stock_basic()
@@ -136,12 +170,51 @@ def _resolve_universe(data_manager: Any, top_n: int,
 
     from src.utils.code_converter import is_fund_code, is_index_code
 
+    records = stock_basic.to_dicts()
     codes = [
-        str(code) for code in stock_basic['ts_code'].to_list()
-        if code and not is_index_code(str(code)) and not is_fund_code(str(code))
-        and not entity_index.is_superseded(str(code))
+        str(row['ts_code']) for row in records
+        if row.get('ts_code')
+        and not is_index_code(str(row['ts_code']))
+        and not is_fund_code(str(row['ts_code']))
+        and not entity_index.is_superseded(str(row['ts_code']))
+        and not _is_risk_warning_name(row.get('name'))
     ]
-    return sorted(set(codes))[:top_n * 3], stock_basic
+    candidates = sorted(set(codes))[:top_n * _CANDIDATE_MULTIPLIER]
+    anchor = as_of or date.today()
+    try:
+        kept = _hard_filter_universe(anchor, candidates)
+    # 兜底理由：本地列存缺失时旧入口仍需可用；候选已做简称过滤，降级不静默
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"选股硬约束不可用，仅按简称过滤使用候选池: {exc}")
+        kept = candidates
+    if not kept:
+        logger.warning(f"选股硬约束后股票池为空（候选 {len(candidates)} 只，as_of={anchor}）")
+        return [], stock_basic
+    return kept[:top_n * 3], stock_basic
+
+
+def _passes_panel_constraints(frame: pl.DataFrame) -> bool:
+    """行情面板级硬约束：最新收盘价 ≥ 1.5 元、20 日均成交额 ≥ 1000 万元。
+
+    与选池过滤重复校验一次是有意为之：选池侧依赖本地列存，取数侧约束只依赖
+    本次面板本身，离线/降级时仍能挡住仙股与流动性不足标的。
+    """
+    ordered = frame.sort('date')
+    closes = ordered['close'].drop_nulls()
+    if closes.is_empty() or float(closes[-1]) < _MIN_PRICE:
+        return False
+    window = ordered.tail(_AMOUNT_WINDOW)
+    if 'amount' in window.columns:
+        values = window['amount'].drop_nulls().to_list()
+    elif {'volume', 'close'} <= set(window.columns):
+        # volume 单位为手（1 手 = 100 股），与 amount（元）口径换算
+        values = (window['volume'] * window['close'] * 100).drop_nulls().to_list()
+    else:
+        logger.warning("行情面板缺 amount/volume 列，流动性约束跳过")
+        return True
+    if not values:
+        return True
+    return sum(float(value) for value in values) / len(values) >= _MIN_AMOUNT
 
 
 def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
@@ -167,9 +240,9 @@ def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
     start_date, end_date = _period_range(period, anchor)
     start_date_str, end_date_str = start_date.isoformat(), end_date.isoformat()
 
-    codes, stock_basic = _resolve_universe(data_manager, top_n, stock_codes)
+    codes, stock_basic = _resolve_universe(data_manager, top_n, stock_codes, as_of=anchor)
     if not codes:
-        logger.warning("screen_stocks: 股票池为空（stock_basic 无可用股票）")
+        logger.warning("screen_stocks: 股票池为空（硬约束后无可用股票）")
         return None
     logger.info(f"选股股票池 {len(codes)} 只（period={period}, as_of={anchor}）")
 
@@ -186,8 +259,12 @@ def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
             meta[row['ts_code']] = (row.get('name'), row.get('industry'))
 
     stocks_data_list = []
+    dropped_by_panel = 0
     for code, df in frames.items():
         if df is None or df.is_empty() or len(df) < 20:
+            continue
+        if not _passes_panel_constraints(df):
+            dropped_by_panel += 1
             continue
         name, ind = meta.get(code, (None, None))
         stocks_data_list.append(df.with_columns([
@@ -196,7 +273,11 @@ def _fetch_panel(top_n: int, period: str, as_of: date | None = None, *,
             pl.lit(ind or '未知').alias('industry'),
         ]))
 
+    if dropped_by_panel:
+        logger.info(f"行情面板硬约束剔除 {dropped_by_panel} 只"
+                    f"（最新价 < {_MIN_PRICE} 元或 20 日均成交额 < {_MIN_AMOUNT:.0f} 元）")
     if not stocks_data_list:
+        logger.warning("screen_stocks: 硬约束后无可用行情面板（空池保护）")
         return None
     return pl.concat(stocks_data_list)
 
@@ -226,7 +307,8 @@ def screen_stocks(
         today:       分析截止日（默认取数据库最新交易日）；仅自动取数时生效，
                      显式传入可让选股区间可复现。
         data_manager: 数据管理器实例（自动取数时必填，用于批量取数与元数据查询）。
-        stock_codes: 显式股票池；None 时用 stock_basic 按 ts_code 升序前 top_n*3 只。
+        stock_codes: 显式股票池；None 时用 stock_basic 升序候选经选股硬约束
+                     （ST/退市/停牌/次新/低价/流动性）后的前 top_n*3 只。
 
     Returns:
         List[Dict] —— 每只股票含 score / risk / industry 等（不提供收益预测）。

@@ -267,8 +267,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-12-07 新增 exchange_holiday_probe（交易所年度休市公告探测，周频非致命，
     # 追加在 calendar_coverage 之后）；2026-12-08 新增 extended_contracts
     # （外部依赖数据契约只读巡检，非致命）与 industry_pit_monthly
-    # （申万行业 PIT 月频重建，非致命），共 57 步。
-    assert len(keys) == 57
+    # （申万行业 PIT 月频重建，非致命）；2026-12-14 新增 verdict_gate
+    # （verdict 统一 schema + RD-11 判据，非致命），共 58 步。
+    assert len(keys) == 58
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('dataset_admission') < keys.index('extended_contracts')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['extended_contracts']
@@ -277,9 +278,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
-    assert keys[-8:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
-                         'ledger_gate', 'todo_scan', 'calendar_coverage',
-                         'exchange_holiday_probe']
+    assert keys[-9:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
+                         'verdict_gate', 'ledger_gate', 'todo_scan',
+                         'calendar_coverage', 'exchange_holiday_probe']
     # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
@@ -288,6 +289,7 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['backup_consistency']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['todo_scan']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['calendar_coverage']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['verdict_gate']
     assert keys.index('build') < keys.index('fund_quote') < keys.index('factor')
     assert keys.index('factor') < keys.index('factor_cover') < keys.index('dividend_monthly')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['factor_cover']

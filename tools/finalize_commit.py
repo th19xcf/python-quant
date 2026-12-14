@@ -269,6 +269,29 @@ def select_changes(changes: list[Change], selectors: list[str]) -> list[Change]:
     ]
 
 
+def check_selected_verdicts(chosen: list[Change]) -> None:
+    """提交前校验本次选中的 ``verdict.md``：统一 schema + RD-11 判据。
+
+    只读、不改文件；不通过即抛 ``FinalizeError``，阻止把无效 verdict 入库。
+    """
+    from tools import verdict_gate
+
+    failures: list[str] = []
+    for change in chosen:
+        if Path(change.path).name != 'verdict.md' or change.status == 'D':
+            continue
+        path = ROOT / change.path
+        if not path.is_file():
+            continue
+        report = verdict_gate.check_file(path)
+        if not report['all_pass']:
+            detail = '；'.join(item['case'] for item in report['checks']
+                               if not item['pass'])
+            failures.append(f'{change.path}：{detail}')
+    if failures:
+        raise FinalizeError('verdict 门禁不通过：' + '｜'.join(failures))
+
+
 def _family(path: str) -> str:
     """文件所属族：命中 FAMILY_ORDER 的取该名，否则取首层目录，根目录文件单列。"""
     for family in FAMILY_ORDER:
@@ -1652,6 +1675,7 @@ def finalize_apply(
     quiet = bool(getattr(args, 'oneline', False))
     push = not bool(getattr(args, 'no_push', False))
     emit = (lambda *a, **k: None) if quiet else print
+    check_selected_verdicts(chosen)
     head = commit_paths(
         expected, message, allow_unstaged=bool(getattr(args, 'allow_unstaged', False))
     )

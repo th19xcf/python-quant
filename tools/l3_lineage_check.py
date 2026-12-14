@@ -195,7 +195,7 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
     return payload
 
 
-def _parse_contract_verdict(path: Path, first: str, second: str) -> Verdict:
+def _parse_contract_verdict(path: Path | None, first: str, second: str) -> Verdict:
     """解析 18 字段 schema，并把 evidence 映射为既有 Verdict 结构。"""
     fields = contract.parse_verdict_line(first)
     payload = contract.parse_evidence_line(second)
@@ -204,10 +204,11 @@ def _parse_contract_verdict(path: Path, first: str, second: str) -> Verdict:
     for key in EVIDENCE_KEYS:
         if key not in payload:
             raise contract.ContractError(
-                f'{path}: 18 字段 evidence 缺兼容键 {key}')
+                f'{path or "<text>"}: 18 字段 evidence 缺兼容键 {key}')
         compat[key] = payload[key]
     compat['sample_limited'] = bool(payload.get('sample_limited', False))
-    _parse_evidence('evidence: ' + json.dumps(compat, ensure_ascii=False), path)
+    _parse_evidence('evidence: ' + json.dumps(compat, ensure_ascii=False),
+                    path or Path('<text>'))
     dsr = None if fields['DSR'] == contract.NA else float(fields['DSR'])
     v3 = payload.get('v3')
     if v3 is None:
@@ -241,23 +242,30 @@ def parse_verdict(path: Path) -> Verdict | None:
             second = handle.readline().strip()
     except OSError as exc:
         raise ValueError(f'{path}: 读取失败：{exc}') from exc
+    return parse_verdict_text(first, second, path)
+
+
+def parse_verdict_text(first: str, second: str,
+                       path: Path | None = None) -> Verdict:
+    """按 L3 verdict 唯一 schema 解析首行与 evidence 行（文本入口）。"""
+    label = path or '<text>'
     if first.startswith(contract.VERDICT_PREFIX):
         return _parse_contract_verdict(path, first, second)
     if not first.startswith(SCHEMA_PREFIX):
-        raise ValueError(f'{path}: 首行不是 lineage schema：{first!r}')
+        raise ValueError(f'{label}: 首行不是 lineage schema：{first!r}')
     match = _PATTERN.match(first)
     if match is None:
-        raise ValueError(f'{path}: 首行 schema 不合法：{first!r}')
+        raise ValueError(f'{label}: 首行 schema 不合法：{first!r}')
     dsr = float(match['dsr'])
     if not 0.0 <= dsr <= 1.0:
-        raise ValueError(f'{path}: DSR 必须在 [0,1]')
+        raise ValueError(f'{label}: DSR 必须在 [0,1]')
     n_trials = int(match['n_trials'])
     if n_trials < 1:
-        raise ValueError(f'{path}: n_trials 必须 >=1')
+        raise ValueError(f'{label}: n_trials 必须 >=1')
     try:
         date.fromisoformat(match['data_end'])
     except ValueError as exc:
-        raise ValueError(f'{path}: data_end 不是合法日期') from exc
+        raise ValueError(f'{label}: data_end 不是合法日期') from exc
     return Verdict(
         path=path,
         lineage_id=match['lineage'],
@@ -270,7 +278,7 @@ def parse_verdict(path: Path) -> Verdict | None:
         data_end=match['data_end'],
         unfreeze=match['unfreeze'],
         v3=match['v3'],
-        evidence=_parse_evidence(second, path),
+        evidence=_parse_evidence(second, path or Path('<text>')),
     )
 
 
@@ -409,30 +417,41 @@ def _validate_pass(record: Verdict, accepted_signals: list[dict],
     if p_value == contract.NA:
         errors.append(f'{record.lineage_id}: pass 不得 p=NA（p 未产出）')
         return
-    if (record.dsr < 0.85 or p_value > 0.05
+    if (record.dsr < contract.PASS_DSR or p_value > contract.P_EMPIRICAL_MAX
             or evidence['veto'] != 'none' or evidence['diag_missing'] != 0):
-        errors.append(f'{record.lineage_id}: pass 不满足 DSR>=0.85 / p<=0.05 / '
-                      f'veto=none / diag_missing=0')
-    if evidence['K'] < 30:
-        errors.append(f'{record.lineage_id}: pass 要求 K>=30，实际 K={evidence["K"]}')
+        errors.append(
+            f'{record.lineage_id}: pass 不满足 DSR>={contract.PASS_DSR} / '
+            f'p<={contract.P_EMPIRICAL_MAX} / veto=none / diag_missing=0')
+    if evidence['K'] < contract.K_MIN:
+        errors.append(f'{record.lineage_id}: pass 要求 K>={contract.K_MIN}，'
+                      f'实际 K={evidence["K"]}')
     if _short_segment(evidence):
-        errors.append(f'{record.lineage_id}: pass 要求三段 K_seg 均 >=30，'
-                      f'实际 {evidence["K_seg"]}')
+        errors.append(f'{record.lineage_id}: pass 要求三段 K_seg 均 '
+                      f'>={contract.K_SEG_MIN}，实际 {evidence["K_seg"]}')
+
+
+def pass_criteria_errors(record: Verdict) -> list[str]:
+    """RD-11 pass 判据（DSR/p/K/K_seg + veto/diag）逐项错误，供统一门禁复用。"""
+    errors: list[str] = []
+    if record.verdict == 'pass':
+        _validate_pass(record, [], errors)
+    return errors
 
 
 def _validate_eliminate(record: Verdict, errors: list[str]) -> None:
     if record.dsr is None:
         return
     evidence = record.evidence
-    executable = evidence['K'] >= 30 and not _short_segment(evidence)
+    executable = evidence['K'] >= contract.K_MIN and not _short_segment(evidence)
     if not executable or evidence['veto'] != 'none':
         return
     if evidence['p_empirical'] == contract.NA:
         return  # p 未产出不构成「与 p<=0.05 矛盾」
-    if record.dsr >= 0.85 and evidence['p_empirical'] <= 0.05:
+    if (record.dsr >= contract.PASS_DSR
+            and evidence['p_empirical'] <= contract.P_EMPIRICAL_MAX):
         errors.append(f'{record.lineage_id}: eliminate 与 DSR/p 证据矛盾')
     elif record.judge_seq == 1 and (
-            0.80 <= record.dsr < 0.85 or record.dsr >= 0.85):
+            contract.ELIMINATE_DSR <= record.dsr):
         errors.append(f'{record.lineage_id}: judge_seq=1 在该区间应挂起而非淘汰')
 
 
@@ -442,14 +461,15 @@ def _validate_suspend(record: Verdict, errors: list[str]) -> None:
         errors.append(f'{record.lineage_id}: suspend 必须写非 none 的 unfreeze')
     if record.judge_seq == 2:
         errors.append(f'{record.lineage_id}: judge_seq=2 不得再判 suspend')
-    short = evidence['K'] < 30 or _short_segment(evidence)
+    short = evidence['K'] < contract.K_MIN or _short_segment(evidence)
     if short and record.unfreeze != 'extend_K30_judge2':
         errors.append(f'{record.lineage_id}: K/K_seg<30 的挂起必须 extend_K30_judge2')
     if not short and record.unfreeze == 'extend_K30_judge2':
         errors.append(f'{record.lineage_id}: extend_K30_judge2 但 K>=30 且 K_seg>=30')
     if not short and evidence['veto'] == 'none' and (
-            record.dsr is not None and record.dsr < 0.80):
-        errors.append(f'{record.lineage_id}: DSR<0.80 应淘汰而非挂起')
+            record.dsr is not None and record.dsr < contract.ELIMINATE_DSR):
+        errors.append(
+            f'{record.lineage_id}: DSR<{contract.ELIMINATE_DSR} 应淘汰而非挂起')
 
 
 def _validate_ledger(record: Verdict, events: list[dict],
@@ -1004,7 +1024,8 @@ def _run_verdict(args, records: list[Verdict], errors: list[str],
                   '由 S7 状态机接管')
             return 2
         candidates.append(candidate)
-    paths = {candidate.path.resolve() for candidate in candidates}
+    paths = {candidate.path.resolve() for candidate in candidates
+             if candidate.path is not None}
     existing = [r for r in records
                 if r.path is None or r.path.resolve() not in paths]
     pendings: list[dict] = []

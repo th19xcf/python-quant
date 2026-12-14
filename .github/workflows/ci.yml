@@ -35,6 +35,8 @@ jobs:
             tools/l3_diagnostics_chain.py tools/l3_ledger.py \
             tools/l3_pipeline.py tools/l3_scale_bench.py \
             tools/l3_vs_backtest_equivalence.py \
+            tools/verdict_gate.py tools/l6_robustness.py \
+            tools/l3_lineage_check.py \
             tools/exchange_holiday_probe.py \
             tools/backup_consistency_check.py \
             tools/related_tests.py \
@@ -62,6 +64,13 @@ jobs:
         # 新增 tools/*.py 若未在同一提交登记 config/tools_entrypoints.json 即失败：
         # 测试以 git ls-files 的已跟踪脚本为准，与检出树一致；漏登记无法靠事后发现。
         run: pytest tests/test_tools_entrypoints.py::test_registry_covers_all_tracked_scripts -q
+      - name: Verdict gate (unified schema + RD-11 criteria)
+        # 单一 verdict 判定入口：L3 lineage schema 委派 l3_lineage_check，
+        # 阈值只引用 l3_contract（RD-11）。L6 判据同为引用口径，不再自带 0.95/0.2。
+        run: |
+          python tools/verdict_gate.py --selfcheck
+          python tools/verdict_gate.py --check-repo
+          python tools/l6_robustness.py --selfcheck
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
       - name: External source probe offline tests
@@ -99,6 +108,8 @@ jobs:
             tests/test_code_migration.py tests/test_quote_quarantine.py \
             tests/test_stale_status.py tests/test_panel_inputs_offline.py \
             tests/test_st_status_service_offline.py \
+            tests/test_verdict_gate.py tests/test_l3_lineage_check.py \
+            tests/test_l6_robustness.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov=src/usecases \
             --cov=src/data/services --cov=src/data/quality --cov-branch \

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 
 import polars as pl
 
+from src.alpha.cross_section.preprocess import standardize, winsorize_mad
+
 LABEL_COL = 'fwd_ret'
 DATE_IDX_COL = '__date_idx'
 
@@ -60,10 +62,25 @@ def attach_forward_labels(panel: pl.DataFrame, horizon: int,
 
 def normalize_features(panel: pl.DataFrame, factor_cols: Sequence[str],
                        suffix: str = '__z') -> pl.DataFrame:
-    """截面去极值 + 百分位排序 + 标准化。
+    """截面去极值 + 正态化排序（MAD 管线，委托 ``preprocess``）。
+
+    兼容壳：实现已统一到 ``src/alpha/cross_section/preprocess.py``
+    （``winsorize_mad`` + ``standardize(method='rank_gauss')``），本函数只做
+    列名映射。
+
+    .. deprecated::
+        请直接调用
+        ``preprocess.winsorize_mad`` + ``preprocess.standardize(..., method='rank_gauss')``；
+        本壳仅为 ``src/quant/learning/walk_forward.py`` 的既有列名（``{factor}__z``）
+        兼容保留，调用点替换完成后删除，见 ``docs/因子预处理口径统一_2026-12-14.md``。
 
     每一步都只用同一交易日的数据，因此可以在整个面板上一次性预计算，
     不会把未来信息带入训练窗。输出列名为 ``{factor}{suffix}``。
+
+    数值差异（相对旧内联实现）：去极值由 1%/99% 分位截断改为
+    ``med ± 3×1.4826×MAD``；排序由 ``(rank-1)/(n-1)`` 的百分位 z-score 改为
+    ``ndtri((rank-0.5)/n)`` 的正态分位。两者都是秩单调变换，Rank IC / 分层
+    结论不变，但线性模型的特征分布会变。
 
     缺失保持 null：因子原值为空的行不参与标准化，输出同样为 null。当日有效
     样本不足 2 个（``std`` 不可计算）或截面毫无离散度（所有值相同、``std == 0``）
@@ -72,26 +89,16 @@ def normalize_features(panel: pl.DataFrame, factor_cols: Sequence[str],
     """
     if not factor_cols:
         return panel
-    exprs: list[pl.Expr] = []
-    for col in factor_cols:
-        low = pl.col(col).quantile(0.01, interpolation='linear').over('date')
-        high = pl.col(col).quantile(0.99, interpolation='linear').over('date')
-        clipped = pl.col(col).clip(low, high)
-        rank = clipped.rank('average').over('date')
-        count = clipped.count().over('date')
-        pct = pl.when(count > 1).then((rank - 1) / (count - 1)).otherwise(0.5)
-        mean = pct.mean().over('date')
-        std = pct.std().over('date')
-        z = (pl.when(std.is_null() | (std == 0.0))
-             .then(pl.lit(None, dtype=pl.Float64))
-             .otherwise((pct - mean) / std))
-        exprs.append(
-            pl.when(pl.col(col).is_null())
-            .then(pl.lit(None, dtype=pl.Float64))
-            .otherwise(z)
-            .cast(pl.Float64)
-            .alias(f'{col}{suffix}'))
-    return panel.with_columns(exprs)
+    columns = list(factor_cols)
+    out, _ = winsorize_mad(panel, columns, by='date', min_obs=2,
+                           suffix='__win', collect_diagnostics=False)
+    out, _ = standardize(out, [f'{col}__win' for col in columns], by='date',
+                         method='rank_gauss', min_obs=2, suffix='__rank',
+                         collect_diagnostics=False)
+    out = out.with_columns([
+        pl.col(f'{col}__win__rank').alias(f'{col}{suffix}') for col in columns])
+    return out.drop([f'{col}__win' for col in columns]
+                    + [f'{col}__win__rank' for col in columns])
 
 
 def valid_label_filter(panel: pl.DataFrame) -> pl.DataFrame:

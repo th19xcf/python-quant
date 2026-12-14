@@ -16,7 +16,9 @@
 口径全部是模块常量 ``PROTOCOL``，命令行无法覆盖持有期以外的任何一项；
 每次运行都会把完整口径打印到 stdout 并写进结果文件。
 
-成本口径：**0.724%/期往返**（佣金 5bp×2 + 印花税 + 过户费 + 市值分档滑点），
+成本口径：**统一成本口径 A 股 21.7bp/往返**（佣金 2.5bp×2 + 滑点 5.75bp×2
+含冲击 + 卖出印花税 5bp + 过户费 0.1bp×2），取自
+``src.backtest.costs.cost_model`` 唯一来源；旧的 72.4bp 只作历史对照。
 与 ``docs/退市股回池对比实证_2026-11-11.md`` 同一常数，按每期一次性扣除，
 不使用 ``CostModel`` 的逐笔费率——逐笔会随标的市值/日期变化，无法在参数之间
 保持同一常数，破坏可比性。
@@ -58,6 +60,7 @@ from src.advice.data import panel_trading_dates  # noqa: E402
 from src.advice.factor_panel import compute_factor_panel  # noqa: E402
 from src.advice.scoring import attach_score  # noqa: E402
 from src.advice.soft_filters import apply_soft_filter  # noqa: E402
+from src.backtest.costs.cost_model import round_trip_rate  # noqa: E402
 from src.quant.factor_lib.data import PanelRequest, load_panel  # noqa: E402
 from src.risk.execution_rules import ExecutionRules  # noqa: E402
 
@@ -73,9 +76,10 @@ PROTOCOL: dict[str, Any] = {
     'is_end': '2021-12-31',
     'hold_main': 20,
     'hold_controls': [5, 60],
-    'cost_round_trip': 0.00724,
-    'cost_breakdown': ('佣金 5bp×2 + 印花税 5bp(卖出) + 过户费 0.2bp×2 + 市值分档滑点；'
-                       '满仓全额往返 0.724%，按本期实际换手比例摊销'),
+    'cost_round_trip': round_trip_rate('ashare'),
+    'cost_breakdown': ('统一成本口径 A 股 21.7bp/往返：佣金 2.5bp×2 + '
+                       '滑点 5.75bp×2（含冲击）+ 卖出印花税 5bp + 过户费 0.1bp×2；'
+                       '按本期实际换手比例摊销（旧 72.4bp 仅作历史对照）'),
     'top_k': 15,
     'min_history_rows': 250,
     'universe': 800,
@@ -447,7 +451,7 @@ def run_periods(scored: pl.DataFrame, dates: list[date], hold: int,
                 min_price: float) -> dict[str, Any]:
     """非重叠逐期模拟：T 收盘打分 → T+1 开盘买入 → T+1+hold 开盘卖出。
 
-    返回逐期净收益（已扣 0.724% 往返）、逐日净值与汇总指标。
+    返回逐期净收益（已扣统一口径 A 股 21.7bp 往返）、逐日净值与汇总指标。
     """
     cost = float(PROTOCOL['cost_round_trip'])
     rules = ExecutionRules()
@@ -514,7 +518,7 @@ def run_periods(scored: pl.DataFrame, dates: list[date], hold: int,
                               else np.nan) for code in picks}
         gross_period = _portfolio_gross(picks, base_open, exit_prices, top_k)
 
-        # 成本按本期实际换手摊销：满仓全额换手 = 0.724%，半仓换手 = 0.362%
+        # 成本按本期实际换手摊销：满仓全额换手 = 21.7bp，半仓换手 = 10.85bp
         period_fraction = (filled_prev + len(picks)) / (2.0 * top_k)
         net_period = (1.0 + gross_period) * (1.0 - cost * period_fraction) - 1.0
         period_equity = equity * (1.0 + net_period)
