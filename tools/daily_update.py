@@ -441,9 +441,12 @@ STEP_PERIODIC_OUTPUTS: dict[str, tuple[str, ...]] = {
         'meta/multi_asset/etf_fee.manifest.json',
     ),
     # ``stock_shares_weekly`` 日更只跑 ``fill_free_float_shares.py --fetch``：分页缓存
-    # 落仓库根 ``_staging/fill_free_float_shares_<日期>/``，不写 store；落库是手动
-    # ``--apply``（写 meta/factors/stock_shares.parquet + manifest + meta.json），
-    # 不在日更链路内，故本步没有需要登记的 store 写件。
+    # 落仓库根 ``_staging/fill_free_float_shares_<日期>/``，不写 parquet；落库是手动
+    # ``--apply``，不在日更链路内。但本步成功后写一份采集心跳 sidecar，供新鲜度
+    # event_refresh 判活（内容末日稀疏、不能与行情末日比），必须登记避免误判预期外改动。
+    'stock_shares_weekly': (
+        'meta/factors/stock_shares.manifest.json',
+    ),
     # pull_index_weight fetch/build/validate + extended_builders membership --commit：
     # 权重表 + 目录 manifest + 成分进出区间表 + 覆盖声明
     'index_weight_monthly': (
@@ -4318,8 +4321,12 @@ def _step_backup_consistency(plan: _Plan) -> tuple[bool, str]:
     不改日更退出码，命中差异时由 ``_run_steps`` 记入 ``failed_noncritical``，
     再沿收尾体检的 warning 通道汇总（与 ``ledger_gate`` 同一通道）。
     """
+    # 日更这步只查 git 跟踪范围（--no-mirror）：镜像目录 data/local_store 每天写近万
+    # 文件，而真正的镜像同步在 ops_chain 07 backup 之后，跑在同步前只会看到「落后」
+    # 假告警且耗时 200s+。带镜像的全量对账挪到镜像同步后执行（见 ops_daily_chain）。
     proc = subprocess.run(
-        [sys.executable, str(ROOT / 'tools' / 'backup_consistency_check.py'), '--json'],
+        [sys.executable, str(ROOT / 'tools' / 'backup_consistency_check.py'),
+         '--json', '--no-mirror'],
         cwd=str(ROOT), capture_output=True, text=True,
         encoding='utf-8', errors='replace')
     if proc.returncode == 0:
@@ -4779,6 +4786,63 @@ def _period_gate(plan: _Plan, key: str, cadence: str) -> tuple[bool, str]:
     return False, period
 
 
+#: 股本采集心跳 sidecar：稀疏事件表的 effective_date 末日不随行情前进，新鲜度改按
+#: 「采集流程有没有跑过」判活；路径与 config/dataset_freshness_contract.json 的
+#: stock_shares.freshness_manifest 一致，写 built_at 取 max(parquet mtime, built_at)。
+SHARES_HEARTBEAT_REL = 'meta/factors/stock_shares.manifest.json'
+
+
+def _write_shares_heartbeat(plan: _Plan, detail: str) -> None:
+    """股本周更步成功后刷新采集心跳（非致命；失败只记日志不阻断日更）。
+
+    skip（本 ISO 周已跑过 / 非交易日）时**不刷新**：心跳应停在上次真实采集日，
+    否则「每天都跳过的假心跳」会掩盖采集流程停摆。唯一例外是心跳文件尚不存在
+    （首次落地 / 新环境引导）：此时补写一次，避免体检报 freshness_manifest_missing；
+    文件一旦存在，后续 skip 一律不再写入。
+    """
+    path = plan.root / SHARES_HEARTBEAT_REL
+    skipped = detail.startswith(SKIP_TAG)
+    if skipped and path.is_file():
+        return
+    payload = {
+        'dataset': 'stock_shares',
+        'built_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+        'producer': 'tools/daily_update.py::_step_stock_shares_weekly',
+        'kind': 'freshness_heartbeat',
+        'bootstrap': skipped,
+        'note': '采集流程心跳；新鲜度按 max(parquet mtime, built_at) 判活，'
+                '表达「股本采集流程有没有跑过」而非「稀疏事件的 effective_date 有没有前进」'
+                + ('；本条为首次落地引导（周步本轮 skip），下次真实采集会覆盖'
+                   if skipped else ''),
+    }
+    try:
+        write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2), path)
+    except OSError as exc:  # pragma: no cover - 权限/磁盘满等，非致命
+        logger.warning('[daily] 股本采集心跳写入失败（不影响日更）：{}', exc)
+    else:
+        # 写入成功即登记为预期改动：skip 分支不走 _register_periodic_outputs，
+        # 不在这里补登记，bootstrap 写出的心跳会被收尾判成「预期外改动」致命失败。
+        expected = getattr(plan, 'expected', None)
+        if expected is not None:
+            expected.add(SHARES_HEARTBEAT_REL)
+
+
+def _step_stock_shares_weekly(plan: _Plan) -> tuple[bool, str]:
+    """股本周更：跑 --fetch（抓分页缓存，不落 parquet）后刷新采集心跳。
+
+    落库（--apply 写 meta/factors/stock_shares.parquet）仍是手动操作、不在日更链路；
+    本步只负责证明采集流程本周跑过，供 dataset_health 的 event_refresh 判活。
+    """
+    ok, detail = _step_periodic_run(
+        plan, 'stock_shares_weekly', '股本变动（周更）',
+        [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
+                           / 'fill_free_float_shares.py'), '--fetch']],
+        'weekly')
+    if ok:
+        _write_shares_heartbeat(plan, detail)
+    return ok, detail
+
+
 def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[str]],
                        cadence: str, timeout: float = 7200) -> tuple[bool, str]:
     """按周/月门控串行执行若干命令（非致命）。"""
@@ -5080,11 +5144,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
             [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
                                / 'fetch_etf_fee.py'), '--stage', 'apply']],
             'monthly', timeout=3 * 3600),
-        'stock_shares_weekly': lambda: _step_periodic_run(
-            plan, 'stock_shares_weekly', '股本变动（周更）',
-            [[sys.executable, str(Path(__file__).resolve().parents[1] / 'tools'
-                               / 'fill_free_float_shares.py'), '--fetch']],
-            'weekly'),
+        'stock_shares_weekly': lambda: _step_stock_shares_weekly(plan),
         'industry_pit_monthly': lambda: _step_industry_pit(plan, args),
         'index_weight_monthly': lambda: _step_periodic_run(
             plan, 'index_weight_monthly', '指数成分权重（月更）',

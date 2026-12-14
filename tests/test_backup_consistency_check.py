@@ -152,3 +152,33 @@ def test_step_ordering_backs_up_after_health(key: str) -> None:
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup')
     assert keys.index('backup') < keys.index('gate')
+
+
+def test_daily_step_uses_no_mirror_scope(monkeypatch, tmp_path: Path) -> None:
+    """P1：日更对账步只查 git 范围（--no-mirror），避免同步前镜像假告警与 200s+ 耗时。"""
+    seen: dict[str, object] = {}
+
+    def fake_run(argv, *_args, **_kwargs):
+        seen['argv'] = argv
+        return types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+
+    monkeypatch.setattr(du.subprocess, 'run', fake_run)
+    du._step_backup_consistency(types.SimpleNamespace(root=tmp_path))
+
+    argv = seen['argv']
+    assert '--no-mirror' in argv
+    assert '--json' in argv
+
+
+def test_ops_backup_step_reconciles_after_mirror() -> None:
+    """P1：全量对账挂在镜像同步之后，命令顺序为 mirror → sync → 对账。"""
+    from tools import ops_daily_chain as oc
+
+    step = oc._backup_step()
+    cmds = [' '.join(c) for c in step.commands]
+    assert len(cmds) == 3
+    assert 'mirror_backup.py' in cmds[0]
+    assert 'sync_work_backup.py' in cmds[1]
+    assert 'backup_consistency_check.py' in cmds[2]
+    assert '--json' in cmds[2]
+    assert '--no-mirror' not in cmds[2]

@@ -57,6 +57,7 @@ class FakeRunner:
             ('source_drift_probe.py', 'drift'),
             ('mirror_backup.py', 'backup'),
             ('sync_work_backup.py', 'backup'),
+            ('backup_consistency_check.py', 'backup'),
             ('settle.py', 'paper'),
             ('scan.py', 'paper'),
             ('refresh_dividend_monthly.py', 'dividend'),
@@ -349,10 +350,10 @@ def test_each_command_logs_and_failure_is_aggregated(tmp_path):
 
     assert rc == 1
     text = log_path.read_text(encoding='utf-8')
-    assert '[cmd] 07 backup (1/2) $ ' in text
-    assert '[cmd-end] 07 backup (1/2) rc=8' in text
-    assert '[cmd] 07 backup (2/2)' not in text  # 首条非零即止，rc 语义不变
-    assert '[error] 07 backup 第 1/2 条命令失败 rc=8' in text
+    assert '[cmd] 07 backup (1/3) $ ' in text
+    assert '[cmd-end] 07 backup (1/3) rc=8' in text
+    assert '[cmd] 07 backup (2/3)' not in text  # 首条非零即止，rc 语义不变
+    assert '[error] 07 backup 第 1/3 条命令失败 rc=8' in text
     side = tmp_path / 'ops_chain_20261124_backup.log'
     assert 'fake-output backup rc=8' in side.read_text(encoding='utf-8')
     assert side.name in text

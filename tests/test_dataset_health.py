@@ -297,3 +297,100 @@ def test_ledger_lag_skipped_for_standalone_write(tmp_path):
     result = check_dataset(contract, tmp_path, date(2026, 12, 12), ledger)
     assert [f for f in result['findings'] if f['kind'] == 'ledger_lag']
 
+
+
+# --- 2026-12-14 P0：股本稀疏事件表按采集心跳判活，不再拿内容末日硬卡 ---
+_SHARES_ROW = {
+    'ts_code': '600000.SH', 'effective_date': date(2026, 11, 27),
+    'total_share': 1000, 'float_share': 900, 'free_float_share': 500,
+    'change_reason': '夹具', 'source': 'fixture',
+    'fetched_at': datetime(2026, 11, 28, 13, 13),
+    'free_float_share_filled': None, 'free_float_source': None,
+}
+
+
+def _write_stock_shares(root: Path, *, mtime: date) -> None:
+    """最小股本表：内容末日固定 11-27，mtime 停在该日（无变动就不落盘）。"""
+    contract = contract_for_key('stock_shares')
+    target = root / 'meta' / 'factors'
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / 'stock_shares.parquet'
+    # 显式 schema：可空整数字段若为 None，polars 会推断成 Null 而非 Int64，
+    # 触发 schema 不符（与被测的新鲜度判活无关）。
+    frame = pl.DataFrame([_SHARES_ROW], schema={
+        'ts_code': pl.String, 'effective_date': pl.Date,
+        'total_share': pl.Int64, 'float_share': pl.Int64,
+        'free_float_share': pl.Int64, 'change_reason': pl.String,
+        'source': pl.String, 'fetched_at': pl.Datetime('us'),
+        'free_float_share_filled': pl.Int64, 'free_float_source': pl.String,
+    })
+    _cast(frame, contract).write_parquet(path)
+    stamp = datetime.combine(mtime, time(13, 13)).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+def _shares_ledger() -> dict:
+    return {'datasets': {'stock_shares': {'last_write': {
+        'max_date': '2026-11-27', 'write_mode': 'scheduled'}}}}
+
+
+def _write_shares_heartbeat(root: Path, built_at: str | None) -> None:
+    path = root / 'meta' / 'factors' / 'stock_shares.manifest.json'
+    if built_at is None:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(json.dumps({'built_at': built_at, 'dataset': 'stock_shares'}),
+                    encoding='utf-8')
+
+
+def test_stock_shares_freshness_uses_heartbeat_not_content_date(tmp_path):
+    """内容末日停在 11-27（落后 17 天），但采集心跳 12-13 刚跑 → 不判 stale。
+
+    这是 P0 的核心回归：旧的 content_ref 口径会在 lag>30（约 12-27）触发 critical
+    阻断日更；改按采集流程判活后，只要心跳新鲜就不误报。
+    """
+    _write_stock_shares(tmp_path, mtime=date(2026, 11, 27))
+    _write_shares_heartbeat(tmp_path, '2026-12-13T09:00:00+08:00')
+
+    result = check_dataset(contract_for_key('stock_shares'), tmp_path,
+                           date(2026, 12, 14), _shares_ledger())
+
+    assert not [f for f in result['findings'] if f['kind'] == 'stale']
+    assert result['status'] == 'ok'
+    assert result['freshness_basis'] == 'manifest.built_at'
+    assert result['lag_days'] == 1
+    assert result['file_refresh_date'] == '2026-11-27'
+
+
+def test_stock_shares_stale_when_heartbeat_old(tmp_path):
+    """采集心跳也停在旧日 → 判停摆照旧（并取较晚者不等于放宽口径）。
+
+    同时验证 21 天上限：16 天（12-14）不报、23 天（12-21）报，避免「并取 manifest」
+    被误解成无限放宽。
+    """
+    _write_stock_shares(tmp_path, mtime=date(2026, 11, 27))
+    _write_shares_heartbeat(tmp_path, '2026-11-28T13:13:00+08:00')
+
+    fresh = check_dataset(contract_for_key('stock_shares'), tmp_path,
+                          date(2026, 12, 14), _shares_ledger())
+    assert not [f for f in fresh['findings'] if f['kind'] == 'stale']
+
+    result = check_dataset(contract_for_key('stock_shares'), tmp_path,
+                           date(2026, 12, 21), _shares_ledger())
+
+    stale = [f for f in result['findings'] if f['kind'] == 'stale']
+    assert stale and result['status'] == 'error'
+    assert '滞后 23 自然日' in stale[0]['detail']
+
+
+def test_stock_shares_missing_heartbeat_warns_and_falls_back(tmp_path):
+    """声明心跳却读不到：显式告警并退回 mtime 判活，不静默当成新鲜。"""
+    _write_stock_shares(tmp_path, mtime=date(2026, 11, 27))
+    _write_shares_heartbeat(tmp_path, None)
+
+    result = check_dataset(contract_for_key('stock_shares'), tmp_path,
+                           date(2026, 12, 14), _shares_ledger())
+
+    kinds = {f['kind'] for f in result['findings']}
+    assert 'freshness_manifest_missing' in kinds
+    assert result['freshness_basis'] == 'file_mtime'

@@ -2069,3 +2069,54 @@ def test_print_run_summary_prints_top5(capsys, tmp_path: Path) -> None:
     assert '耗时 Top 5' in out
     assert '本地行情构建 8.0s（80.0%）' in out
 
+
+
+# --- 2026-12-14 P0：股本周更步采集心跳的三态语义 ---
+def _heartbeat_payload(path: Path) -> dict:
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def test_shares_heartbeat_bootstrap_when_missing_on_skip(tmp_path: Path) -> None:
+    """skip 且心跳文件不存在：首次落地引导，补写一次（bootstrap=True）。
+
+    写入路径必须登记进 plan.expected——skip 分支不走 _register_periodic_outputs，
+    不补登记会被收尾判成「预期外改动」致命失败。
+    """
+    plan = types.SimpleNamespace(root=tmp_path, expected=set())
+    du._write_shares_heartbeat(plan, du.SKIP_TAG + '本周已执行')
+
+    path = tmp_path / du.SHARES_HEARTBEAT_REL
+    assert path.is_file()
+    payload = _heartbeat_payload(path)
+    assert payload['bootstrap'] is True
+    assert payload['dataset'] == 'stock_shares'
+    assert du.SHARES_HEARTBEAT_REL in plan.expected
+
+
+def test_shares_heartbeat_not_refreshed_on_skip_when_exists(tmp_path: Path) -> None:
+    """skip 且心跳已存在：绝不刷新，保留上次真实采集日（防止假心跳掩盖停摆）。"""
+    plan = types.SimpleNamespace(root=tmp_path)
+    path = tmp_path / du.SHARES_HEARTBEAT_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'built_at': '2026-11-28T13:13:00+08:00',
+                                'bootstrap': False}), encoding='utf-8')
+
+    du._write_shares_heartbeat(plan, du.SKIP_TAG + '本周已执行')
+
+    assert _heartbeat_payload(path)['built_at'] == '2026-11-28T13:13:00+08:00'
+
+
+def test_shares_heartbeat_refreshed_on_real_run(tmp_path: Path) -> None:
+    """真实执行（非 skip）：刷新 built_at，bootstrap=False。"""
+    plan = types.SimpleNamespace(root=tmp_path)
+    path = tmp_path / du.SHARES_HEARTBEAT_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'built_at': '2026-11-28T13:13:00+08:00'}),
+                    encoding='utf-8')
+
+    du._write_shares_heartbeat(plan, '本周期已重建（2026-W52）')
+
+    payload = _heartbeat_payload(path)
+    assert payload['bootstrap'] is False
+    assert payload['built_at'].startswith('20')  # 已刷新为运行当日
+    assert payload['built_at'] != '2026-11-28T13:13:00+08:00'

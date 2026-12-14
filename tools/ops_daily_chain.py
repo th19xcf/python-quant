@@ -26,7 +26,8 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - 门禁/保鲜：``tools/daily_data_gate.py``（已含 freshness 巡检）；
 - 源端漂移：``tools/source_drift_probe.py``；
 - L3 lineage：``tools/l3_lineage_check.py --check``（只读门禁）；
-- 备份对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py``；
+- 备份同步与全量对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py`` +
+  ``tools/backup_consistency_check.py --json``（先同步、后逐文件对账）；
 - 拐点纸面：``work/纸面验证_2日_2026-11-22/settle.py`` + ``scan.py --append``；
 - 月首交易日：``tools/refresh_dividend_monthly.py --apply --allow-standalone
   --standalone-reason ...``（链上独立运行，写入按设计记入 standalone ledger）、
@@ -221,9 +222,17 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
 
 
 def _backup_step() -> Step:
-    """交易日链尾的备份对账兜底（休市日由维护档首组执行）。"""
-    return Step('backup', '备份仓对账兜底',
-                ((PY, 'tools/mirror_backup.py'), (PY, 'tools/sync_work_backup.py')))
+    """交易日链尾的备份同步 + 全量对账兜底（休市日由维护档首组执行）。
+
+    命令顺序有语义：先 ``mirror_backup`` / ``sync_work_backup`` 完成镜像同步，
+    再跑带镜像的全量对账（``backup_consistency_check.py --json`` 不加 ``--no-mirror``），
+    这样 ``data/local_store`` / ``reports`` / ``_backup/snapshots`` 的逐文件对账看到的
+    是「同步之后」的状态。日更里的同名步只查 git 范围（--no-mirror），两者不重复。
+    """
+    return Step('backup', '备份仓同步与全量对账兜底',
+                ((PY, 'tools/mirror_backup.py'),
+                 (PY, 'tools/sync_work_backup.py'),
+                 (PY, 'tools/backup_consistency_check.py', '--json')))
 
 
 def _maintenance_step(day: date) -> Step:
