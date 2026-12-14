@@ -58,3 +58,20 @@ def test_load_signals_read_only(tmp_path):
     rows = load_signals(p, on_date='2026-12-10')
     assert len(rows) == 1
     assert rows[0]['ts_code'] == '510300.SH'
+
+
+def test_status_awaiting_settlement_when_no_filled(tmp_path: Path):
+    """未回填真实收益时状态诚实标 awaiting_settlement，不编造对账数字。"""
+    import csv as _csv
+    from tools import live_order_reconcile as lr
+    rec = tmp_path / 'records.csv'
+    with rec.open('w', encoding='utf-8', newline='') as f:
+        w = _csv.DictWriter(f, fieldnames=['date', 'ts_code', 'weight',
+                                          'actual_return'])
+        w.writeheader()
+        w.writerow({'date': '2026-12-10', 'ts_code': '510300.SH',
+                    'weight': '0.333333', 'actual_return': ''})
+    rows = lr.load_signals(path=rec, on_date='2026-12-10')
+    assert len(rows) == 1
+    # read-only：load_signals 不得改源
+    assert rec.read_text(encoding='utf-8').count('510300.SH') == 1

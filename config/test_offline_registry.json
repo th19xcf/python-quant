@@ -162,6 +162,7 @@
     "tests/test_execution_boundary_baseline.py",
     "tests/test_execution_core_consistency.py",
     "tests/test_execution_ladder.py",
+    "tests/test_execution_ladder_run.py",
     "tests/test_execution_rules_config.py",
     "tests/test_extended_builders.py",
     "tests/test_extended_contracts.py",
@@ -235,6 +236,7 @@
     "tests/test_l3_stats.py",
     "tests/test_l3_vs_backtest_equivalence.py",
     "tests/test_l3_windows.py",
+    "tests/test_l6_robustness.py",
     "tests/test_l9_attribution.py",
     "tests/test_latest_snapshot_unified.py",
     "tests/test_learning_walk_forward.py",
@@ -433,6 +435,7 @@
     "tests/test_universe_layers_quote_mapping.py",
     "tests/test_universe_source.py",
     "tests/test_vectorized_signal_equivalence.py",
+    "tests/test_verdict_gate.py",
     "tests/test_verify_rights_issue.py",
     "tests/test_verify_state_vector.py",
     "tests/test_volume_unit_repair.py",
@@ -457,6 +460,36 @@
     },
     "tests/test_treasury_yield.py::test_publish_appends_only_new_dates": {
       "reason": "国债收益率发布要读真实指数行情 parquet"
+    },
+    "tests/test_execution_ladder_run.py::test_run_ladder_produces_five_real_rungs": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_execution_ladder_run.py::test_six_acceptance_checks": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_execution_ladder_run.py::test_r3_round_trip_cost_matches_live_budget": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_execution_ladder_run.py::test_ladder_csv_hash_reproducible": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_execution_ladder_run.py::test_capacity_curve_monotonic": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_execution_ladder_run.py::test_real_cost_for_zero_and_ladder_impact": {
+      "reason": "真实跑 etf_base 五档/容量曲线需 fund parquet 行情与回测引擎"
+    },
+    "tests/test_l6_robustness.py::test_selfcheck_all_pass": {
+      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
+    },
+    "tests/test_l6_robustness.py::test_monthly_returns_uses_month_end": {
+      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
+    },
+    "tests/test_l6_robustness.py::test_benchmark_monthly_finite_after_first": {
+      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
+    },
+    "tests/test_l6_robustness.py::test_real_report_has_dsr_and_pbo": {
+      "reason": "真实跑五档净值并取 510300 fund 行情算 DSR/PBO，需 data/local_store"
     }
   },
   "known_failures": {},

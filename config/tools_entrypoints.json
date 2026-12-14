@@ -421,10 +421,12 @@
     {
       "path": "tools/execution_ladder.py",
       "category": "L5 执行阶梯",
-      "purpose": "L5 执行阶梯 R0-R4 的成本/时点/约束逐档配置生成与衰减分解（不另写引擎）；落实施工图评估 §9.4② 的时点与滑点分列，供容量曲线与验收判据使用。",
+      "purpose": "L5 执行阶梯：五档配置/衰减分解/验收判据 + 真实接引擎跑 etf_base 五档（复用 run_engine，不另写引擎）与容量曲线。",
       "usage": [
         "python tools/execution_ladder.py --selfcheck",
-        "python tools/execution_ladder.py --spec <resolved-spec.json> --json"
+        "python tools/execution_ladder.py --spec <resolved-spec.json> --json",
+        "python tools/execution_ladder.py --run --out <ladder.csv> --verdict-out <verdict.json>",
+        "python tools/execution_ladder.py --capacity --out <capacity.csv>"
       ],
       "callers": [
         "tests/test_execution_ladder.py",
@@ -438,7 +440,8 @@
       "usage": [
         "python tools/live_order_reconcile.py --mode selfcheck",
         "python tools/live_order_reconcile.py --mode signal --date 2026-12-10 --capital 1000000",
-        "python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>"
+        "python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>",
+        "python tools/live_order_reconcile.py --status --date 2026-12-10"
       ],
       "callers": [
         "tests/test_live_order_reconcile.py",
@@ -457,6 +460,33 @@
       "callers": [
         "tests/test_l9_attribution.py",
         "施工图 L9 归因层"
+      ]
+    },
+    {
+      "path": "tools/verdict_gate.py",
+      "category": "CI 门禁与质量",
+      "purpose": "verdict.md 必填项门禁与草稿生成器：校验 run_id/对象/本地现状/本轮判定/关键数字/结论六项，其中主判据 excess_dsr 必须为有限值（RD-1）；缺值标 MISSING 且不计算 DSR（RD-5 统计唯一源），不编造数字。独立只读，不接入 finalize_commit 提交流程。",
+      "usage": [
+        "python tools/verdict_gate.py --check <verdict.md> --json",
+        "python tools/verdict_gate.py --generate --run-id <id> --obj <对象> --excess-dsr <值> --n-trials <N>",
+        "python tools/verdict_gate.py --selfcheck"
+      ],
+      "callers": [
+        "verdict 落盘前门禁",
+        "tests/test_verdict_gate.py"
+      ]
+    },
+    {
+      "path": "tools/l6_robustness.py",
+      "category": "回测与评估",
+      "purpose": "L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）；候选集合为 L5 五档成本变体，仅作成本过拟合诊断；未达标如实判 false 不调数字。",
+      "usage": [
+        "python tools/l6_robustness.py --out <verdict.json>",
+        "python tools/l6_robustness.py --selfcheck"
+      ],
+      "callers": [
+        "tests/test_l6_robustness.py",
+        "施工图 L6 验收"
       ]
     }
   ],

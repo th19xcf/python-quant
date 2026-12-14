@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""L6 稳健性判据：在真实净值上算超额 DSR 与 PBO/CSCV（施工图 v2 L6）。
+
+数据源不编造：
+- 候选集合 = L5 执行器的 R0–R4 五档净值（同一策略的成本变体，天然构成
+  CSCV 所需的 M 条同期候选序列），由 ``execution_ladder.run_ladder`` 现跑；
+- 基准 = 510300.SH 买入持有（实盘配置的对照列，spec_live_config §基准），
+  从 fund parquet 前复权收盘取同期月频收益；
+- DSR 用 ``benchmark_eval.excess_deflated_sharpe``（RD-5 唯一统计源），
+  N 取真实试验数；PBO 用 ``pbo_cscv``（S=16）。
+
+用法::
+
+    python tools/l6_robustness.py --json
+    python tools/l6_robustness.py --out <verdict.json>
+    python tools/l6_robustness.py --selfcheck
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+BENCH_CODE = '510300.SH'  # 实盘配置的对照基准（仅作对照列，不参与决策）
+PERIODS_PER_YEAR = 12  # 月频调仓口径（RD-1）
+
+
+def _monthly_returns(equity: list[dict[str, Any]]) -> tuple[list[str], list[float]]:
+    """日频净值 → 月末收益序列（按自然月最后一个净值点）。"""
+    by_month: dict[str, float] = {}
+    for row in equity:
+        d = row['date']
+        key = d.isoformat()[:7] if hasattr(d, 'isoformat') else str(d)[:7]
+        by_month[key] = float(row['equity'])  # 同月后者覆盖 → 月末值
+    months = sorted(by_month)
+    rets = [(by_month[m] / by_month[months[i - 1]]) - 1.0
+            for i, m in enumerate(months) if i > 0]
+    return months[1:], rets
+
+
+def _bench_monthly(code: str, months: list[str]) -> list[float]:
+    """从 fund parquet 取基准前复权收盘，按策略月份对齐算月频收益。"""
+    import polars as pl
+
+    paths = sorted((ROOT / 'data' / 'local_store' / 'quotes' / 'fund'
+                    ).glob(f'**/{code}.parquet'))
+    if not paths:
+        raise RuntimeError(f'基准行情缺失：{code}')
+    df = pl.read_parquet(paths[0])
+    df = df.with_columns(pl.col('date').cast(pl.Date, strict=False))
+    factor = next((c for c in ('qfq_factor', 'hfq_factor') if c in df.columns), None)
+    if factor:
+        df = df.with_columns(
+            (pl.col(c) * pl.col(factor).cast(pl.Float64, strict=False).fill_null(1.0))
+            .alias(c) for c in ('close',))
+    close = {d.isoformat(): float(c) for d, c in
+             zip(df['date'].to_list(), df['close'].to_list(), strict=True)}
+    out: list[float] = []
+    prev: float | None = None
+    for m in months:
+        # 取该月最后一个有行情的交易日
+        days = sorted(d for d in close if d.startswith(m))
+        if not days:
+            out.append(float('nan'))
+            continue
+        cur = close[days[-1]]
+        out.append((cur / prev - 1.0) if prev else float('nan'))
+        prev = cur
+    return out
+
+
+def build_report(
+    ladder: dict[str, Any] | None = None,
+    n_trials: int = 1,
+) -> dict[str, Any]:
+    """在真实五档净值与基准上算 DSR/PBO，输出 L6 verdict。"""
+    from src.backtest.performance.benchmark_eval import (
+        excess_deflated_sharpe,
+        pbo_cscv,
+    )
+    from tools.execution_ladder import run_ladder
+
+    ladder = ladder or run_ladder()
+    # 用 run_engine 结果重跑一次以拿 equity_curve（run_ladder 只回指标），
+    # 这里用一个精简复算：逐档重跑并收集净值，不落盘、不改产物。
+    from datetime import date as _date
+
+    from src.backtest.runner import compute, pipeline
+    from src.quant.strategy_lab.switch_timing import load_legs
+
+    period = ladder['period']
+    codes = ladder['codes']
+    data = load_legs(codes, _date.fromisoformat(period['start']),
+                     _date.fromisoformat(period['end']))
+    _, month_ends, prev_day = compute.build_calendar(data)
+    days = compute.rebalance_days(month_ends, 'monthly',
+                                  _date.fromisoformat(period['start']))
+    schedules = pipeline.build_schedules(dict.fromkeys(days, codes), prev_day, 0.01)
+    from tools.execution_ladder import BASE_COST, real_cost_for
+    matrices: list[list[float]] = []
+    r4_rets: list[float] = []
+    months: list[str] = []
+    for rung in ('R0', 'R1', 'R2', 'R3', 'R4'):
+        cost = real_cost_for(rung, BASE_COST)
+        if rung == 'R4':
+            cost['impact_coef'] = 0.005
+        spec = {'_resolved': {
+            'portfolio': {'initial_capital': 1e8, 'lot_size': 100,
+                          'pooled_cash': True, 'cash_buffer': 0.01,
+                          'cash_annual_rate': 0.015},
+            'cost': cost, 'period': period,
+            'dividend_tax': {'enabled': False},
+        }}
+        result, _, _ = pipeline.run_engine(data, schedules, spec, None, None)
+        m, rets = _monthly_returns(result.get('equity_curve') or [])
+        months = m
+        matrices.append(rets)
+        if rung == 'R4':
+            r4_rets = rets
+
+    bench = _bench_monthly(BENCH_CODE, months)
+    aligned = [(s, b) for s, b in zip(r4_rets, bench, strict=False)
+               if math.isfinite(s) and math.isfinite(b)]
+    strat = [s for s, _ in aligned]
+    base = [b for _, b in aligned]
+    dsr = excess_deflated_sharpe(strat, base, n_trials=n_trials,
+                                 periods_per_year=PERIODS_PER_YEAR)
+    # PBO 需要等长 M×T 矩阵；五档等长，直接转置校验。
+    lengths = {len(r) for r in matrices}
+    if len(lengths) == 1 and min(lengths) >= 32:
+        pbo = pbo_cscv(matrices, n_blocks=16)
+        pbo_state = 'executed'
+    else:
+        pbo = None
+        pbo_state = 'insufficient'
+    return {
+        'schema': 'l6-robustness-verdict-v1',
+        'state': 'executed',
+        'codes': codes, 'period': period,
+        'n_trials': n_trials, 'periods_per_year': PERIODS_PER_YEAR,
+        'benchmark': BENCH_CODE, 'aligned_months': len(aligned),
+        'excess_dsr': round(float(dsr), 6) if math.isfinite(dsr) else None,
+        'pbo': round(float(pbo), 6) if pbo is not None else None,
+        'pbo_state': pbo_state,
+        'acceptance': {
+            'excess_dsr': {'threshold': 0.95,
+                           'pass': bool(math.isfinite(dsr) and dsr >= 0.95)},
+            'pbo': {'threshold': 0.2,
+                    'pass': bool(pbo is not None and pbo <= 0.2),
+                    'evaluated': pbo is not None},
+        },
+        'note': 'DSR 用实盘对照列 510300.SH 买入持有；PBO 的候选集合为 L5 五档'
+                '（同一策略的成本变体），不是独立策略族，仅作成本过拟合诊断；'
+                '统计函数来自 benchmark_eval（RD-5），主判据为超额 DSR（RD-1）。',
+    }
+
+
+def selfcheck() -> list[dict[str, Any]]:
+    import math as _m
+
+    from src.backtest.performance.benchmark_eval import (
+        excess_deflated_sharpe,
+        pbo_cscv,
+    )
+
+    cases = {'R0': [0.01, 0.02, -0.01, 0.015] * 8,
+             'R1': [0.009, 0.019, -0.011, 0.014] * 8}
+    return [
+        {'case': '月度收益按月末聚合',
+         'pass': len(_monthly_returns([
+             {'date': date(2023, 1, 2), 'equity': 100.0},
+             {'date': date(2023, 1, 31), 'equity': 110.0},
+             {'date': date(2023, 2, 28), 'equity': 121.0}])[1]) == 1},
+        {'case': '有限 DSR 判据',
+         'pass': _m.isfinite(excess_deflated_sharpe([0.01, 0.02, 0.015, 0.01],
+                                                    [0.0, 0.0, 0.0, 0.0],
+                                                    n_trials=1))},
+        {'case': 'PBO 合成自检（两策略等长）',
+         'pass': 0 <= pbo_cscv([cases['R0'], cases['R1']], n_blocks=16) <= 1},
+        {'case': '缺基准对齐不出 DSR',
+         'pass': _m.isnan(excess_deflated_sharpe([], [], n_trials=1))},
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description='L6 稳健性判据（真实净值 DSR/PBO）')
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('--selfcheck', action='store_true')
+    ap.add_argument('--out', type=Path, help='verdict JSON 落盘路径')
+    ap.add_argument('--n-trials', type=int, default=1)
+    args = ap.parse_args(argv)
+
+    if args.selfcheck:
+        rows = selfcheck()
+        ok = all(r['pass'] for r in rows)
+        print(json.dumps({'all_pass': ok, 'checks': rows}, ensure_ascii=False, indent=2)
+              if args.json else
+              '\n'.join(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}" for r in rows))
+        return 0 if ok else 1
+
+    report = build_report(n_trials=args.n_trials)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n',
+                            encoding='utf-8')
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

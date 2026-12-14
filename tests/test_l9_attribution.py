@@ -41,3 +41,13 @@ def test_dividend_v2_timing_not_inferred():
     d = attribute_dividend(rows)
     assert d['status'] == 'disabled_v2_only'
     assert d['timing_contribution'] is None  # 不可从加权收益反推择时贡献
+
+
+def test_not_executed_verdict_has_readiness():
+    """未回填时 verdict 带 readiness 说明回填时点，不编造归因。"""
+    from tools import l9_attribution as l9
+    v = l9.build_verdict([])
+    assert v['state'] == 'not_executed'
+    assert v['readiness']['filled_rows'] == 0
+    assert '2027-01' in v['readiness']['earliest_eval']
+    assert v['acceptance']['evaluated'] is False

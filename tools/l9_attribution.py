@@ -90,6 +90,14 @@ def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             'state': 'not_executed',
             'reason': '前向记录无已回填实际收益行（2026-12 起记录、次月回填），'
                       '归因不出数；本 verdict 仅登记口径，不编造数字。',
+            'readiness': {
+                'filled_rows': 0,
+                'required_for_execution': 'records.csv 的 actual_return 列出现非空值'
+                                         '（README: 次月末回填）',
+                'earliest_eval': '2027-01 月末（2026-12 信号的次月回填后）',
+                'mechanism': '回填后本工具自动从 not_executed 切到 partial 并出归因，'
+                             '无需改代码；v2 红利 sleeve 权重 0，择时贡献恒为 0。',
+            },
             'acceptance': {'tolerance_pp': TOLERANCE_PP, 'evaluated': False},
         }
     base = attribute_base(rows)

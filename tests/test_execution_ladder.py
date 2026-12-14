@@ -22,7 +22,9 @@ def _spec():
 
 def test_selfcheck_all_pass():
     rows = selfcheck()
-    assert len(rows) == 5
+    cases = {r['case'] for r in rows}
+    assert {'五档齐全', 'R0 零成本', 'R1→R2 仅时点变化、成本配置不变',
+            'R2→R3 仅新增滑点与约束', 'R3→R4 仅新增冲击'} <= cases
     assert all(r['pass'] for r in rows), rows
 
 

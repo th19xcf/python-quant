@@ -27,6 +27,7 @@ R4          加冲击成本与容量约束                                cost=f
 
     python tools/execution_ladder.py --spec <resolved-spec.json> --json      # 输出五档配置
     python tools/execution_ladder.py --selfcheck                             # 口径自检
+    python tools/execution_ladder.py --run --out <ladder.csv>                 # 真实跑五档（etf_base）
 """
 
 from __future__ import annotations
@@ -142,9 +143,11 @@ def decompose_ladder(metrics: dict[str, dict[str, float]], *,
     for prev, curr in zip(RUNGS, RUNGS[1:], strict=False):
         d_annual = (metrics[curr]['annual'] - metrics[prev]['annual']) * 100.0
         d_cost = metrics[curr].get('cost_bps', 0.0) - metrics[prev].get('cost_bps', 0.0)
-        # 成本以 bp 计（往返），年化换手按 12 次/年近似；此处只做口径校验，
-        # 真实年化须由引擎逐笔成交给出（见 verify_acceptance 的严格判据）。
-        explained = -d_cost * 12.0 / 100.0
+        # cost_bps 是「每次成交额的费率」(bp)，年化拖累 = 费率 × 年双边换手次数。
+        # 换手取引擎实测 turnover_two_way（不能用 12 次/年硬编码：低频 ETF 等权
+        # 年换手不足 1，硬编码会把可解释成本压到接近 0，制造假「未解释差」）。
+        turn = metrics[curr].get('turnover_two_way') or metrics[prev].get('turnover_two_way') or 0.0
+        explained = -d_cost * turn / 100.0
         unexplained = d_annual - explained
         rows.append({
             'from': prev, 'to': curr,
@@ -180,11 +183,16 @@ def verify_acceptance(metrics: dict[str, dict[str, float]], *,
     checks.append({'case': '相邻档未解释差异 <2pp',
                    'got': dec['max_unexplained_pp'], 'pass': dec['pass']})
 
-    r4_bps = metrics['R4'].get('cost_bps')
-    checks.append({'case': f'R4 往返成本与 {plan_round_trip_bps}bp 相差 ≤{tolerance_bps}bp',
-                   'got': r4_bps,
-                   'pass': (r4_bps is not None
-                            and abs(r4_bps - plan_round_trip_bps) <= tolerance_bps)})
+    # 实盘执行口径是 R3（费率+滑点+约束，冲击已含在滑点内）；R4 的冲击是
+    # 容量分析显式建模的附加项，不应与实盘 16.5bp 预算直接比。
+    # 口径换算：engine 的 cost_bps = 总成本 / 双边总成交额；实盘 16.5bp 是
+    # 「一次买入+一次卖出合计占单次金额」。故往返 bp = cost_bps × 2。
+    r3_bps = metrics['R3'].get('cost_bps')
+    r3_round_trip = r3_bps * 2 if r3_bps is not None else None
+    checks.append({'case': f'R3（实盘口径）往返成本与 {plan_round_trip_bps}bp 相差 ≤{tolerance_bps}bp',
+                   'got': r3_round_trip, 'raw_cost_bps': r3_bps,
+                   'pass': (r3_round_trip is not None
+                            and abs(r3_round_trip - plan_round_trip_bps) <= tolerance_bps)})
 
     share = metrics['R4'].get('impact_share_of_gross')
     checks.append({'case': '计划规模下冲击占毛收益 ≤30%',
@@ -194,6 +202,200 @@ def verify_acceptance(metrics: dict[str, dict[str, float]], *,
     checks.append({'case': '同 spec 两次 ladder.csv 哈希一致',
                    'got': 'caller-managed', 'pass': None})
     return checks
+
+
+# ---------------------------------------------------------------------------
+# 真实执行器：复用既有引擎跑 etf_base 五档，不另写引擎（D1）。
+# 数据来自 switch_timing.load_legs（fund 前复权，引擎 input_contract 兼容），
+# schedules 用 pipeline.build_schedules 月末三等权，撮合/成本全走 run_engine。
+# ---------------------------------------------------------------------------
+
+ETF_BASE = ('510300.SH', '511010.SH', '518880.SH')
+DEFAULT_PERIOD = {'start': '2021-01-04', 'end': '2026-11-13',
+                  'warmup_start': '2020-08-01'}
+# 实盘口径（docs/实盘配置_2026-11-22.md §57）：往返 16.5bp =
+# 滑点 6.75bp×2（13.5bp）+ 佣金 1.5bp×2（3bp）；ETF 免印花税与过户费，
+# 冲击已含在滑点内，impact_coef=0 不另叠加。
+# 注意：SpecCostModel 的 slippage_bps 是单边滑点，故取 6.75；
+# commission_rate 是单边佣金率，取 0.00015（1.5bp）。
+BASE_COST = {
+    'commission_rate': 0.00015, 'min_commission': 5.0,
+    'slippage_bps': 6.75, 'impact_coef': 0.0,
+    'stamp_tax_basis': 'fixed_0.0%',  # ETF 免印花税
+}
+
+
+def real_cost_for(rung: str, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """把档位开关翻成引擎可直接消费的真实 cost dict（零/费/滑/冲击）。"""
+    if rung not in RUNGS:
+        raise ValueError(f'未知档位: {rung}')
+    sw = _COST_SWITCHES[rung]
+    b = dict(base or BASE_COST)
+    b.pop('_ladder_impact', None)  # 阶梯专用键，不下传引擎 cost
+    cost = dict(b)
+    cost['commission_rate'] = 0.0 if not sw['fee'] else b['commission_rate']
+    cost['min_commission'] = 0.0 if not sw['fee'] else b.get('min_commission', 5.0)
+    cost['stamp_tax_basis'] = 'fixed_0.0%' if not sw['fee'] else b['stamp_tax_basis']
+    cost['slippage_bps'] = 0.0 if not sw['slip'] else b['slippage_bps']
+    cost['impact_coef'] = 0.0 if not sw['impact'] else b['impact_coef']
+    return cost
+
+
+def run_ladder(
+    codes: tuple[str, ...] = ETF_BASE,
+    period: dict[str, str] | None = None,
+    base_cost: dict[str, Any] | None = None,
+    capital: float = 1e8,
+) -> dict[str, Any]:
+    """真实跑五档，返回 ``{rung: metrics}`` 与运行元数据。
+
+    复用 ``switch_timing.load_legs`` 取 ETF 前复权行情，``compute.build_calendar``
+    与 ``pipeline.build_schedules`` 构造月末三等权调度，逐档替换 cost 后调
+    ``pipeline.run_engine``；指标取 ``pipeline.performance_metrics``（对外唯一口径）。
+    """
+    import os
+    os.environ.setdefault('LOGURU_LEVEL', 'ERROR')
+    from datetime import date
+
+    from src.backtest.runner import compute, pipeline
+    from src.quant.strategy_lab.switch_timing import load_legs
+
+    period = dict(period or DEFAULT_PERIOD)
+    start = date.fromisoformat(period['start'])
+    end = date.fromisoformat(period['end'])
+    data = load_legs(list(codes), start, end)
+    _, month_ends, prev_day = compute.build_calendar(data)
+    days = compute.rebalance_days(
+        month_ends, 'monthly', date.fromisoformat(period['start']))
+    if not days:
+        raise RuntimeError('调仓日为空：检查区间与 ETF 行情覆盖')
+    schedules = pipeline.build_schedules({d: list(codes) for d in days},
+                                         prev_day, 0.01)
+
+    metrics: dict[str, dict[str, float]] = {}
+    run_meta: dict[str, Any] = {}
+    # R4 的冲击是容量分析显式建模项：实盘口径 impact_coef=0（含在滑点内），
+    # 阶梯实验用一个小的显式系数让「加冲击」这一档可观测，默认 0.005。
+    impact_for_r4 = float((base_cost or BASE_COST).get('_ladder_impact', 0.005))
+    for rung in RUNGS:
+        cost = real_cost_for(rung, base_cost)
+        if rung == 'R4':
+            cost['impact_coef'] = impact_for_r4
+        spec = {'_resolved': {
+            'portfolio': {
+                'initial_capital': capital, 'lot_size': 100,
+                'pooled_cash': True, 'cash_buffer': 0.01,
+                'cash_annual_rate': 0.015,
+            },
+            'cost': cost,
+            'period': period,
+            'dividend_tax': {'enabled': False},
+        }}
+        result, used, secs = pipeline.run_engine(data, schedules, spec, None, None)
+        path_sizes = [len(v) for v in schedules.values()]
+        m = pipeline.performance_metrics(result, spec, path_sizes)
+        blocked = len(result.get('blocked_orders') or [])
+        trades_n = max(len(result.get('trades') or []), 1)
+        m['blocked_order_ratio'] = round(blocked / trades_n, 6)
+        m['impact_share_of_gross'] = (
+            round((m.get('cost_total') or 0.0) / (m.get('gross_pnl') or 1.0), 6)
+            if rung == 'R4' else 0.0)
+        metrics[rung] = m
+        run_meta[rung] = {'cost': cost, 'engine_seconds': round(secs, 2),
+                          'used': used, 'rebalance_days': len(days)}
+    return {'metrics': metrics, 'meta': run_meta,
+            'codes': list(codes), 'period': period, 'capital': capital}
+
+
+def run_capacity(
+    capitals: tuple[float, ...] = (1e6, 1e7, 5e7, 1e8, 5e8),
+    codes: tuple[str, ...] = ETF_BASE,
+    period: dict[str, str] | None = None,
+    base_cost: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """容量曲线：逐资金档跑 R4，记录年化与冲击占毛收益比。
+
+    复用与 ``run_ladder`` 相同的数据/schedules，只改 initial_capital：参与率
+    （成交额 / adv20）随资金规模上升，冲击成本按 ``impact_coef × sqrt(参与率)``
+    增长。实盘口径 impact 含在滑点内，此处用阶梯显式冲击系数（默认 0.005）
+    让容量效应可观测；判据取「计划规模下冲击占毛收益 ≤30%」。
+    """
+    import os
+    os.environ.setdefault('LOGURU_LEVEL', 'ERROR')
+    from datetime import date
+
+    from src.backtest.runner import compute, pipeline
+    from src.quant.strategy_lab.switch_timing import load_legs
+
+    period = dict(period or DEFAULT_PERIOD)
+    data = load_legs(list(codes), date.fromisoformat(period['start']),
+                     date.fromisoformat(period['end']))
+    _, month_ends, prev_day = compute.build_calendar(data)
+    days = compute.rebalance_days(month_ends, 'monthly',
+                                  date.fromisoformat(period['start']))
+    schedules = pipeline.build_schedules({d: list(codes) for d in days},
+                                         prev_day, 0.01)
+    impact = float((base_cost or BASE_COST).get('_ladder_impact', 0.005))
+    rows: list[dict[str, Any]] = []
+    for cap in capitals:
+        cost = real_cost_for('R4', base_cost)
+        cost['impact_coef'] = impact
+        spec = {'_resolved': {
+            'portfolio': {'initial_capital': cap, 'lot_size': 100,
+                          'pooled_cash': True, 'cash_buffer': 0.01,
+                          'cash_annual_rate': 0.015},
+            'cost': cost, 'period': period,
+            'dividend_tax': {'enabled': False},
+        }}
+        result, _, secs = pipeline.run_engine(data, schedules, spec, None, None)
+        m = pipeline.performance_metrics(result, spec, [len(v) for v in schedules.values()])
+        share = ((m.get('cost_total') or 0.0) / (m.get('gross_pnl') or 1.0))
+        rows.append({
+            'capital': cap, 'annual': m.get('annual'),
+            'max_drawdown': m.get('max_drawdown'),
+            'cost_bps': m.get('cost_bps'),
+            'impact_share_of_gross': round(share, 6),
+            'engine_seconds': round(secs, 2),
+        })
+    plan_share = next((r['impact_share_of_gross'] for r in rows
+                       if abs(r['capital'] - 1e8) < 1), None)
+    return {
+        'schema': 'l5-capacity-curve-v1',
+        'codes': list(codes), 'period': period, 'impact_coef': impact,
+        'rows': rows,
+        'plan_scale_share': plan_share,
+        'pass': plan_share is not None and plan_share <= 0.30,
+        'note': '冲击为显式建模附加项（实盘口径 impact_coef=0，含在滑点内）；'
+                '参与率随 capital 上升，判据取计划规模 1 亿元处冲击占比。',
+    }
+
+
+def write_ladder_csv(payload: dict[str, Any], out: Path) -> None:
+    """把五档指标写成 ladder.csv（列固定，便于逐档分解与哈希比对）。"""
+    import csv
+
+    # engine_seconds 是非确定性耗时元数据，不进可复现 csv（否则同 spec 两次
+    # 哈希必不相同）；它保留在 verdict.json 的 meta 里供性能观察。
+    cols = ['rung', 'added', 'annual', 'max_drawdown', 'cost_bps',
+            'cost_total', 'turnover_two_way', 'trades',
+            'blocked_order_ratio', 'impact_share_of_gross',
+            'rebalances']
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open('w', encoding='utf-8', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        for rung in RUNGS:
+            m = payload['metrics'][rung]
+            w.writerow({
+                'rung': rung, 'added': RUNG_ADDED[rung],
+                'annual': m.get('annual'), 'max_drawdown': m.get('max_drawdown'),
+                'cost_bps': m.get('cost_bps'), 'cost_total': m.get('cost_total'),
+                'turnover_two_way': m.get('turnover_two_way'),
+                'trades': m.get('trades'),
+                'blocked_order_ratio': m.get('blocked_order_ratio'),
+                'impact_share_of_gross': m.get('impact_share_of_gross'),
+                'rebalances': m.get('rebalances'),
+            })
 
 
 def selfcheck() -> list[dict[str, Any]]:
@@ -223,6 +425,23 @@ def selfcheck() -> list[dict[str, Any]]:
     rows.append({'case': 'R3→R4 仅新增冲击',
                  'pass': (ladder['R3']['cost']['impact_coef'] == 0.0
                           and ladder['R4']['cost']['impact_coef'] == 0.5)})
+    # 真实执行成本映射：R0 全零 / R1 费率 / R2 同 R1 / R3 加滑点 / R4 加冲击。
+    real = {r: real_cost_for(r) for r in RUNGS}
+    rows.append({'case': '真实映射 R0 全零',
+                 'pass': (real['R0']['commission_rate'] == 0.0
+                          and real['R0']['slippage_bps'] == 0.0
+                          and real['R0']['impact_coef'] == 0.0
+                          and real['R0']['stamp_tax_basis'] == 'fixed_0.0%')})
+    rows.append({'case': '真实映射 R1/R2 成本一致（差异只在时点，见执行配置）',
+                 'pass': real['R1'] == real['R2']})
+    # 实盘 BASE_COST 的 impact_coef=0（冲击含在滑点内）；阶梯的 R4 冲击是
+    # run_ladder 里通过 _ladder_impact 单独注入，不体现在 real_cost_for 映射。
+    rows.append({'case': '真实映射逐级单调',
+                 'pass': (real['R1']['commission_rate'] > 0
+                          and real['R2']['slippage_bps'] == 0
+                          and real['R3']['slippage_bps'] > 0
+                          and real['R3']['impact_coef'] == 0
+                          and real['R4']['impact_coef'] == 0)})
     return rows
 
 
@@ -231,6 +450,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--spec', help='已解析 spec JSON；不传只输出口径')
     ap.add_argument('--json', action='store_true', help='输出 JSON')
     ap.add_argument('--selfcheck', action='store_true', help='运行口径自检')
+    ap.add_argument('--run', action='store_true', help='真实跑 etf_base 五档')
+    ap.add_argument('--capacity', action='store_true', help='真实跑容量曲线（逐资金档 R4）')
+    ap.add_argument('--out', type=Path, help='--run/--capacity 的 CSV 落盘路径')
+    ap.add_argument('--verdict-out', type=Path, help='--run/--capacity 的 verdict JSON 路径')
     args = ap.parse_args(argv)
 
     if args.selfcheck:
@@ -243,8 +466,56 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}")
         return 0 if ok else 1
 
+    if args.capacity:
+        cap = run_capacity()
+        if args.out:
+            import csv
+
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            with args.out.open('w', encoding='utf-8', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=['capital', 'annual', 'max_drawdown',
+                                                  'cost_bps', 'impact_share_of_gross'])
+                w.writeheader()
+                for r in cap['rows']:
+                    w.writerow({k: r[k] for k in w.fieldnames})
+        if args.verdict_out:
+            args.verdict_out.parent.mkdir(parents=True, exist_ok=True)
+            args.verdict_out.write_text(
+                json.dumps(cap, ensure_ascii=False, indent=2) + '\n',
+                encoding='utf-8')
+        print(json.dumps(cap, ensure_ascii=False, indent=2))
+        return 0 if cap['pass'] else 1
+
+    if args.run:
+        payload = run_ladder()
+        if args.out:
+            write_ladder_csv(payload, args.out)
+        checks = verify_acceptance(payload['metrics'])
+        dec = decompose_ladder(payload['metrics'])
+        verdict = {
+            'schema': 'l5-execution-ladder-verdict-v1',
+            'state': 'executed',
+            'codes': payload['codes'], 'period': payload['period'],
+            'capital': payload['capital'],
+            'metrics': {r: {k: m.get(k) for k in
+                            ('annual', 'max_drawdown', 'cost_bps', 'trades',
+                             'blocked_order_ratio', 'impact_share_of_gross')}
+                        for r, m in payload['metrics'].items()},
+            'decomposition': dec,
+            'acceptance': checks,
+            'all_pass': all(c['pass'] is not False for c in checks),
+            'note': '同 spec 两次哈希一致性由调用方比对 ladder.csv 验证。',
+        }
+        if args.verdict_out:
+            args.verdict_out.parent.mkdir(parents=True, exist_ok=True)
+            args.verdict_out.write_text(
+                json.dumps(verdict, ensure_ascii=False, indent=2) + '\n',
+                encoding='utf-8')
+        print(json.dumps(verdict, ensure_ascii=False, indent=2))
+        return 0 if verdict['all_pass'] else 1
+
     if not args.spec:
-        ap.error('需 --spec 或 --selfcheck')
+        ap.error('需 --spec 或 --selfcheck 或 --run')
 
     spec = json.loads(Path(args.spec).read_text(encoding='utf-8'))
     ladder = build_ladder_config(spec)

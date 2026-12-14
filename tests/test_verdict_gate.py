@@ -1,0 +1,80 @@
+"""verdict.md 门禁与生成器回归用例（施工图 P1 闭合项）。
+
+覆盖：完整 verdict 通过、缺/非有限 excess_dsr 拒绝、结论三选一、
+生成器缺值标 MISSING 且不过门禁、CLI 退出码语义、以及 verdict 模板
+已含主判据字段。
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from tools import verdict_gate as vg
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+def test_selfcheck_all_pass():
+    rows = vg.selfcheck()
+    assert all(r['pass'] for r in rows), rows
+
+
+def test_check_verdict_requires_excess_dsr():
+    ok = ('- run_id: x\n- 对象: o\n- 本地现状: 已完成\n- 本轮判定: 通过\n'
+          '- 关键数字: annual=0.05；excess_dsr=1.2（N=1）\n- 结论: 通过\n')
+    assert vg.check_verdict(ok)['all_pass']
+    assert vg.check_verdict(ok)['excess_dsr'] == 1.2
+    no = ok.replace('excess_dsr=1.2（N=1）', 'dsr=1.2')
+    assert not vg.check_verdict(no)['all_pass']
+    nan = ok.replace('excess_dsr=1.2', 'excess_dsr=nan')
+    assert not vg.check_verdict(nan)['all_pass']
+
+
+def test_check_verdict_conclusion_three_way():
+    base = ('- run_id: x\n- 对象: o\n- 本地现状: 已完成\n- 本轮判定: 通过\n'
+            '- 关键数字: excess_dsr=1.2\n- 结论: {}\n')
+    assert vg.check_verdict(base.format('有条件通过'))['all_pass']
+    assert not vg.check_verdict(base.format('待复核'))['all_pass']
+
+
+def test_build_verdict_missing_value_fails_gate():
+    text = vg.build_verdict(run_id='x', obj='o', local_state='未开始',
+                            decision='未执行')
+    assert 'excess_dsr=MISSING' in text
+    assert not vg.check_verdict(text)['all_pass']
+
+
+def test_build_verdict_with_value_passes_gate():
+    text = vg.build_verdict(run_id='x', obj='o', local_state='已完成',
+                            decision='通过', excess_dsr=1.5, n_trials=3,
+                            conclusion='通过')
+    assert vg.check_verdict(text)['all_pass']
+
+
+def test_cli_check_exit_codes(tmp_path: Path):
+    good = _write(tmp_path / 'good.md',
+                  '- run_id: x\n- 对象: o\n- 本地现状: 已完成\n- 本轮判定: 通过\n'
+                  '- 关键数字: excess_dsr=1.2\n- 结论: 通过\n')
+    bad = _write(tmp_path / 'bad.md', '- run_id: x\n- 结论: 通过\n')
+    py = ROOT / '.venv' / 'Scripts' / 'python.exe'
+    exe = str(py) if py.is_file() else sys.executable
+    gate = ROOT / 'tools' / 'verdict_gate.py'
+    rc_ok = subprocess.run([exe, str(gate), '--check', str(good), '--json'],
+                           capture_output=True, text=True).returncode
+    rc_bad = subprocess.run([exe, str(gate), '--check', str(bad), '--json'],
+                            capture_output=True, text=True).returncode
+    assert rc_ok == 0 and rc_bad == 1
+
+
+def test_verdict_template_has_primary_metric():
+    text = (ROOT / 'src' / 'backtest' / 'runner' / 'verdict_template.md'
+            ).read_text(encoding='utf-8')
+    assert 'excess_dsr' in text
+    assert 'RD-1' in text

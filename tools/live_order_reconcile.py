@@ -12,7 +12,8 @@ R4 回测值（execution_ladder 的 R4 口径，或外部导入）。
 
     python tools/live_order_reconcile.py --mode signal --date 2026-12-10 --capital 1000000
     python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>
-    python tools/live_order_reconcile.py --selfcheck
+    python tools/live_order_reconcile.py --mode selfcheck
+    python tools/live_order_reconcile.py --status --date 2026-12-10
 """
 
 from __future__ import annotations
@@ -164,12 +165,38 @@ def selfcheck() -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description='L8 订单与三方对账骨架')
     ap.add_argument('--mode', choices=['signal', 'settle', 'selfcheck'], default='selfcheck')
+    ap.add_argument('--status', action='store_true',
+                    help='输出对账就绪状态（不编造未回填数据）')
     ap.add_argument('--date', help='决策日 YYYY-MM-DD')
     ap.add_argument('--capital', type=float, default=1_000_000.0)
     ap.add_argument('--actual', help='实际成交 csv（列：date,ts_code,shares）')
     ap.add_argument('--r4', help='R4 回测 csv（列：date,ts_code,shares）')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
+
+    if args.status:
+        signals = load_signals(on_date=args.date) if args.date else load_signals()
+        import csv as _csv
+        filled = 0
+        if RECORD.is_file():
+            with RECORD.open(encoding='utf-8', newline='') as f:
+                filled = sum(1 for r in _csv.DictReader(f) if r.get('actual_return'))
+        order_file = (ORDERS / f'{args.date}.csv') if args.date else None
+        report = {
+            'schema': 'l8-reconcile-status-v1',
+            'state': 'awaiting_settlement' if filled == 0 else 'ready',
+            'date': args.date,
+            'signals': len(signals),
+            'filled_actual_rows': filled,
+            'order_file': str(order_file) if order_file and order_file.is_file() else None,
+            'backfill_policy': 'README: 次月末回填 actual_return/benchmark_return/diff；'
+                               '只允许回填收益列，不得改 date/ts_code/weight/sleeve。',
+            'settle_requires': ['--actual <实际成交csv: date,ts_code,shares>',
+                                '--r4 <R4回测csv: date,ts_code,shares>'],
+            'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字。',
+        }
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
 
     if args.mode == 'selfcheck':
         rows = selfcheck()
