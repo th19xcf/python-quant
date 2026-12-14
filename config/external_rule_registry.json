@@ -189,9 +189,9 @@
       "source_url": "https://www.csindex.com.cn/#/about/newsDetail?id=3006344",
       "published_at": "2026-12-04",
       "effective_date": null,
-      "effective_date_note": "公告未给出明确生效日；待人工阅读原文后补登（本次只登记候选，不下判决结论）。",
+      "effective_date_note": "公告原文未载明生效日，不臆造；effective_date 保持 null，待源端补充。",
       "change_type": "编制方案修订",
-      "summary": "中证指数修订中证车联网主题指数等 2 条指数编制方案；影响表与判据待人工裁定。",
+      "summary": "中证指数修订中证车联网主题指数等 2 条主题指数编制方案。",
       "affected_tables": [],
       "affected_criteria": [],
       "affected_code": [],
@@ -200,8 +200,8 @@
       ],
       "evidence_refs": [],
       "registered_at": "2026-12-14",
-      "status": "monitoring",
-      "impact_note": "日更 09 external_rule 探测出的 open 候选，按 DG-42 登记留痕；是否影响 index_weight_monthly 等表待人工裁定，本次不改判据、不下结论。"
+      "status": "verified_no_change",
+      "impact_note": "裁定不影响（verified_no_change）：公告修订「中证车联网主题指数等 2 条」主题指数编制方案，本库未收录该等指数。核实依据：① index_weight_monthly 实际 index_code 仅 000016.SH/000300.SH/000688.SH/000852.SH/000905.SH/399006.SZ 六条宽基/板块指数（data/local_store/meta/index_members/index_weight_monthly.parquet，377,727 行，无主题指数）；② tools/rebuild_index_constituents.py 的 INDICES 仅 000300/000905/000852，SECTION_TO_INDEX 的 A50/A100/A500 映射为 None 且未采集；③ 全仓除登记表外无「车联网」命中。affected_tables=[] 表示核查后确认无影响，非未核查。"
     },
     {
       "change_id": "EXT-2026-12-11-SSE-REALESTATE-BOND",
@@ -210,9 +210,9 @@
       "source_url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/bond/review/c/c_20261211_10840546.shtml",
       "published_at": "2026-12-11",
       "effective_date": null,
-      "effective_date_note": "通知未给出明确生效日；待人工阅读原文后补登（本次只登记候选，不下判决结论）。",
+      "effective_date_note": "通知原文未载明生效日，不臆造；effective_date 保持 null，待源端补充。",
       "change_type": "债券发行规则",
-      "summary": "上交所发布房地产企业发行公司债券有关事项的通知；与本库行情 / 财务表的关联待人工裁定。",
+      "summary": "上交所发布房地产企业发行公司债券有关事项的通知，属一级发行端规则。",
       "affected_tables": [],
       "affected_criteria": [],
       "affected_code": [],
@@ -221,8 +221,8 @@
       ],
       "evidence_refs": [],
       "registered_at": "2026-12-14",
-      "status": "monitoring",
-      "impact_note": "日更 09 external_rule 探测出的 open 候选，按 DG-42 登记留痕；是否影响本库表 / 判据待人工裁定，本次不下结论。"
+      "status": "verified_no_change",
+      "impact_note": "裁定不影响（verified_no_change）：属一级发行端规则（房企发债审核），库内无个券发行 / 存量表；现有 cn_bond_index / cn_credit_yield_curve / cn_treasury_yield_curve 仅间接传导（信用债供给变化影响后续利差），无表级 / 列级口径变更。affected_tables=[] 表示核查后确认无影响，非未核查。"
     }
   ]
 }
