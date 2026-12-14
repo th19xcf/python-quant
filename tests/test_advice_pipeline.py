@@ -101,9 +101,17 @@ def test_limit_up_candidate_kept_and_marked(tmp_path, monkeypatch):
     # 当前口径动量类因子 direction=-1（动量越低分越高）。合成数据里涨停标的
     # 若走默认上涨趋势会排到最差分位、进不了候选池；改成"下跌趋势 + 最后一日
     # 涨停"，让它成为最低动量 → 最高分位，才能真正验证"涨停仍保留 + 标注"。
-    write_stock(root, codes[-1],
-                business_dates(date(2026, 6, 30), 320),
-                base=8.0, trend=-0.02, limit_up_last=True)
+    # 2026-12-14 预处理统一为 MAD 3σ 去极值后，单一因子的极端值不再被放大到
+    # ±3σ 之外（旧 1/99 分位 + z 截断在 20 只测试池里等于不截断），只靠目标股
+    # 一个因子已压不住其余标的。因此把对照组改写成温和上行（动量高、direction=-1
+    # 得分低），目标股下跌斜率由 -0.02 加深到 -0.025，二者共同保证它落在
+    # buy_percentile 之上（-0.03 会更极端，反而触发 AVOID，不是本用例要验的场景）；
+    # 断言与档位阈值不动，依据见 docs/因子预处理口径统一_2026-12-14.md。
+    dates = business_dates(date(2026, 6, 30), 320)
+    for index, code in enumerate(codes[:-1]):
+        write_stock(root, code, dates, base=10.0 + index * 0.3, trend=0.012)
+    write_stock(root, codes[-1], dates,
+                base=8.0, trend=-0.025, limit_up_last=True)
     engine = AdviceEngine(config=default_config('legacy'), store_root=root)
     result = engine.generate(as_of=date(2026, 6, 30), equity=2_000_000,
                              tiers=['short'], codes=codes,

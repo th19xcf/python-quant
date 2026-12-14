@@ -1,29 +1,38 @@
 #!/usr/bin/env python3
 
-"""横截面打分、截面百分位与 top3 因子归因。"""
+"""横截面打分、截面百分位与 top3 因子归因。
+
+因子预处理只在 ``src/alpha/cross_section/preprocess.py`` 实现一份：生产打分
+调用其中的 ``winsorize_mad``（``med ± 3×1.4826×MAD``）与 ``standardize``
+（按交易日 z-score）两步，不再自带 1%/99% 分位截断的内联副本。研究侧同一
+函数族再追加 ``neutralize_industry_mv``；推荐链路没有 ``ind_code``/``ln_mv``
+暴露列，且中性化属研究口径，故生产打分只走前两步（见
+``docs/因子预处理口径统一_2026-12-14.md``）。
+"""
 
 from __future__ import annotations
 
 import polars as pl
 
 from src.advice.config import TierConfig
-from src.alpha.cross_section.cross_sectional import winsorize
+from src.alpha.cross_section.preprocess import (
+    DEFAULT_MAD_K,
+    DEFAULT_STANDARDIZE,
+    standardize,
+    winsorize_mad,
+)
 
 WINSOR_SUFFIX = '__win'
+STD_SUFFIX = '__z'
 MIN_STD = 1e-9
+#: 打分侧单期非空样本下限：旧实现只要求 std 可算（>=2），沿用该下限以不改
+#: 「哪些票能打分」；preprocess 默认 30 是研究侧统计门槛，不适用于推荐链路。
+SCORING_MIN_OBS = 2
 
 
-def _z_expr(column: str) -> pl.Expr:
-    """按交易日标准化的稳健 z 值（去极值后截断到 ±3）。
-
-    缺失保持 null，不填 0：填 0 会把「没有数据」变成截面里的极端值
-    （例如波动率缺失填 0 后成为最低波动，direction=-1 反而拿到最高分）。
-    """
-    mean = pl.col(column).mean().over('date')
-    std = pl.col(column).std().over('date')
-    z = pl.when(std.is_not_null() & (std > MIN_STD)).then(
-        (pl.col(column) - mean) / std).otherwise(None)
-    return z.clip(lower_bound=-3.0, upper_bound=3.0)
+def _std_columns(tier: TierConfig) -> list[str]:
+    """标准化后的列名（``{column}__win__z``）。"""
+    return [f'{spec.column}{WINSOR_SUFFIX}{STD_SUFFIX}' for spec in tier.factors]
 
 
 def _winsor_columns(tier: TierConfig) -> list[str]:
@@ -35,8 +44,11 @@ def attach_score(frame: pl.DataFrame, tier: TierConfig, *,
                  min_coverage: float = 0.0) -> pl.DataFrame:
     """给因子面板追加 ``score`` 与 ``score_percentile``。
 
-    流程：按交易日去极值（1%/99%）→ 标准化 → 按档位权重/方向加权求和
+    流程：按交易日去极值（MAD 3σ）→ 标准化（z-score）→ 按档位权重/方向加权求和
     → 截面百分位（0~1，越高越看多）。不修改入参 DataFrame。
+
+    去极值与标准化均由 ``src.alpha.cross_section.preprocess`` 提供，本函数只
+    负责「取列 + 加权 + 百分位」，不再保留任何分位截断的内联实现。
 
     缺失一律走 reweight：
     - 缺失不填 0、不填均值；该票在该因子的权重从分母剔除，用剩余因子归一；
@@ -64,11 +76,18 @@ def attach_score(frame: pl.DataFrame, tier: TierConfig, *,
         for column in columns
     ])
 
-    scored = winsorize(working, columns, by='date', suffix=WINSOR_SUFFIX)
+    scored, _ = winsorize_mad(working, columns, by='date', k=DEFAULT_MAD_K,
+                              min_obs=SCORING_MIN_OBS, suffix=WINSOR_SUFFIX,
+                              collect_diagnostics=False)
+    scored, _ = standardize(
+        scored, [f'{column}{WINSOR_SUFFIX}' for column in columns], by='date',
+        method=DEFAULT_STANDARDIZE, min_obs=SCORING_MIN_OBS,
+        suffix=STD_SUFFIX, collect_diagnostics=False)
+    z_columns = _std_columns(tier)
     score_expr: pl.Expr = pl.lit(0.0)
     available_expr: pl.Expr = pl.lit(0.0)
-    for spec in tier.factors:
-        z = _z_expr(f'{spec.column}{WINSOR_SUFFIX}')
+    for spec, z_column in zip(tier.factors, z_columns, strict=True):
+        z = pl.col(z_column)
         contribution = pl.when(z.is_not_null()).then(
             spec.weight * spec.direction * z).otherwise(0.0)
         score_expr = score_expr + contribution

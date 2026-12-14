@@ -170,6 +170,7 @@
     "tests/test_factor_audit.py",
     "tests/test_factor_lib.py",
     "tests/test_factor_panel_truncation.py",
+    "tests/test_factor_preprocess_single_impl.py",
     "tests/test_factor_registry_direction.py",
     "tests/test_factors_manifest_wiring.py",
     "tests/test_fetch_announcements.py",
