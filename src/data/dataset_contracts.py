@@ -1402,7 +1402,12 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
         SemanticRule(
             key='factor_panel', label='因子面板（语义）',
             pattern='factors/factor_panel.parquet', date_column='signal_date',
-            units={}, max_null_ratio={'signal_date': 0.0, 'ts_code': 0.0},
+            units={'ts_code': '代码', 'signal_date': '日期',
+                   'ep': '小数', 'bp': '小数', 'dy': '小数',
+                   'b_ocf_ttm': '小数', 'roe_ttm': '小数', 'accruals': '小数',
+                   'gross_margin': '%', 'ep_ind_pct': '分位（0–100）',
+                   'equity_basis': '枚举', 'industry_l1': '枚举'},
+            max_null_ratio={'signal_date': 0.0, 'ts_code': 0.0},
             update_frequency='daily', pit_usable=True,
             primary_key=('ts_code', 'signal_date'), table_key='factor_panel',
         ),

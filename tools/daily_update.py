@@ -581,8 +581,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
-    # 2026-11-30：入库准入检查（DP-04 / DP-38），默认只报告、缺项不阻断当日门禁。
-    ('dataset_admission', '数据入库准入检查（非致命，只报告）', False),
+    # 2026-11-30：入库准入检查（DP-04 / DP-38）。2026-12-14 观察期收口（TODO-0008）
+    # 切 strict：缺项即非零退出，阻断当日门禁。
+    ('dataset_admission', '数据入库准入检查（strict，缺项阻断门禁）', True),
     # 2026-12-08：外部依赖数据契约（停复牌 / 行业 PIT / 指数成分区间）此前只在
     # 手工 CLI 里可查，日更不感知；接成非致命步后缺失/partial 每日可见。
     ('extended_contracts', '外部依赖契约巡检（非致命，缺项只告警）', False),
@@ -2269,16 +2270,17 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
 
 
 def _run_dataset_admission(root: Path) -> tuple[bool, str]:
-    """数据入库准入检查（非致命）：默认 report 模式，缺项只记录、不改退出码。"""
-    cmd = [sys.executable, _tool('check_dataset_admission.py'), '--root', str(root)]
+    """数据入库准入检查（致命）：strict 模式，缺项即非零退出、阻断日更门禁。"""
+    cmd = [sys.executable, _tool('check_dataset_admission.py'), '--root', str(root),
+           '--strict']
     try:
         proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=600)
-    except Exception as exc:  # noqa: BLE001 - 准入检查失败不能反噬日更
-        return False, f'准入检查跳过（{type(exc).__name__}）'
+    except Exception as exc:  # noqa: BLE001 - 检查异常同样阻断，由门禁暴露
+        return False, f'准入检查异常（{type(exc).__name__}）'
     lines = [line for line in (proc.stdout or '').strip().splitlines() if line]
     summary = lines[0] if lines else '无输出'
-    return proc.returncode in (0, 1), f'{summary}（rc={proc.returncode}）'
+    return proc.returncode == 0, f'{summary}（rc={proc.returncode}）'
 
 
 def _run_extended_contracts(root: Path) -> tuple[bool, str]:

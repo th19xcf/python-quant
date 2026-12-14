@@ -260,7 +260,7 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # margin（两融明细，T+1）；2026-11-25 新增 suspension（停复牌日表），共 33 步
     # 2026-11-29 起陆续接入周/月频步骤，2026-11-30 新增 data_snapshot
     # （docs 机读快照，每交易日一次）与 dataset_admission（入库准入检查，
-    # DP-04/DP-38，非致命），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
+    # DP-04/DP-38，非致命；2026-12-14 切 strict 升致命、缺项阻断门禁），2026-12-05 新增 ledger_gate（账本缺口门禁，非致命）
     # 与 factor_cover（因子覆盖清单对齐，非致命）；2026-12-06 新增 todo_scan
     # （跨文档待办增量扫描，非致命）与 calendar_coverage（交易日历剩余覆盖告警，
     # 非致命）；2026-12-06 新增 backup_consistency（两仓一致性对账，非致命）；
@@ -300,6 +300,34 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['b_topn_picks']
     assert all(critical for key, _, critical in du.STEP_PLAN
                if key in {'fund_quote', 'factor'})
+
+
+def test_dataset_admission_strict_and_critical(monkeypatch):
+    # 2026-12-14 TODO-0008 收口：准入步切 strict 并升级致命，缺项即阻断日更门禁。
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['dataset_admission']
+
+    class _Proc:
+        def __init__(self, returncode):
+            self.returncode = returncode
+            self.stdout = '[准入] 49 数据集 | 通过 49 / 缺项 0 | 模式 strict | 根 x'
+            self.stderr = ''
+
+    captured = {}
+
+    def _fake_run(cmd, *args, **kwargs):
+        captured['cmd'] = cmd
+        return _Proc(0)
+
+    monkeypatch.setattr(du.subprocess, 'run', _fake_run)
+    ok, summary = du._run_dataset_admission(Path('data/local_store'))
+    assert ok
+    assert captured['cmd'][-1] == '--strict'
+    assert any('check_dataset_admission.py' in part for part in captured['cmd'])
+    assert 'strict' in summary
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda cmd, *a, **k: _Proc(1))
+    ok, summary = du._run_dataset_admission(Path('data/local_store'))
+    assert not ok and 'rc=1' in summary
 
 
 def test_step_ledger_gate_reports_gap_without_failing_run(monkeypatch):

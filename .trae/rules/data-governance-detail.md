@@ -169,7 +169,7 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | DP-35 | D8 | 外部规则变更 | 四源新发布 / 修订条目 100% 登记；登记含规则名、生效日、影响表（契约键）、影响判据；未登记候选 = 0 | `tools/external_rule_monitor.py --check --strict`（离线校验）+ `--probe --strict`（串行探测，基线 `meta/registry/external_rule_watch.json`）+ `config/external_rule_registry.json` | error | 每周 + 变更时 |
 | DP-36 | D9 | 判据自检 | 对齐先做存在性过滤；幅度按事件公式复算误差 ≤ 1e-12；判据带反例自测 | DG-36 + `tests/test_semantic_contracts.py` | error | 写判据时 |
 | DP-37 | D9 | 相邻检查口径不重叠 | A5（涨跌停价 vs 收盘）与 `limit-check`（涨跌停价自身契约）分工不串味、结论一致 | `l0-health` 各项 `criteria` 字段（定期人工比对**待建**） | info | 每季度 |
-| DP-38 | D10 | 入库准入三条件 | 语义已声明 + 已登记维度检查 + 至少一条不变量，缺一即 error | `tools/check_dataset_admission.py` | error | 上线时 |
+| DP-38 | D10 | 入库准入三条件 | 语义已声明 + 已登记维度检查 + 至少一条不变量，缺一即 error | `tools/check_dataset_admission.py`（日更 strict，2026-12-14 起） | error | 上线时 / 每交易日 |
 
 统计：38 项，已落地 37 项，待建 1 项（DP-37 定期比对）。
 
@@ -209,7 +209,7 @@ description: 数据治理 DG-1~DG-42 判定、三层归属、候选隔离、原�
 | ③ 至少一条不变量覆盖 | 主键唯一（DP-02）或空值率（DP-07）或该表专项判据，首次全量跑出违规 = 0 | `l0-health` A13 / A14 在该 key 上为 pass，或专项判据报告附证据 |
 
 - 判定命令（当前可执行，2026-11-30 实测可用）：`python -c "from src.data.dataset_contracts import semantic_inventory; print(semantic_inventory())"` 检条件①；`python -m src.data.quality l0-health --root data/local_store` 检条件③。
-- 三条件的自动化判定已落地：`python tools/check_dataset_admission.py --root data/local_store`（默认只报告；`--strict` 缺项即非零退出），日更非致命步骤 `dataset_admission` 在 `freshness` 之后运行。
+- 三条件的自动化判定已落地：`python tools/check_dataset_admission.py --root data/local_store`（2026-12-14 起日更带 `--strict` 运行，缺项即非零退出并阻断门禁；手工单独跑不带 `--strict` 仍只报告），日更致命步骤 `dataset_admission` 在 `freshness` 之后运行。
 - 违反后果：`write_dataset()` 前置于上线流程；已发现缺项必须当轮补齐，不得以「后续迭代」为由放行。
 
 ### DG-41 当前覆盖率（2026-11-30 契约 / 体检口径）

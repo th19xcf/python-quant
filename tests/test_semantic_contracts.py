@@ -54,6 +54,12 @@ def test_semantic_fields_merged_into_dataset_contract():
     assert contract_for_key('fund_dividend').units['cash_amount'] == '元/份'
     assert contract_for_key('cn_bond_index').units['value'] == '指数点'
     assert contract_for_key('futures_contracts').units['multiplier'] == '合约乘数'
+    # factor_panel：比值按小数、gross_margin 百分数、ep_ind_pct 0–100 分位
+    # （2026-12-14 补 D2 units 登记，收口见 docs/ops/todo_ledger.csv TODO-0008）
+    factor_units = contract_for_key('factor_panel').units
+    assert factor_units['ep'] == '小数'
+    assert factor_units['gross_margin'] == '%'
+    assert factor_units['ep_ind_pct'] == '分位（0–100）'
     # 期货价格随品种采用不同报价单位：逐品种映射落在 config/futures_quote_units.json，
     # 列级 unit 只声明「随品种」并指向该文件
     for key, columns in (
