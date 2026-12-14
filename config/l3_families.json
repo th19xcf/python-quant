@@ -45,6 +45,50 @@
       "judge_seq": 1,
       "verdict": "eliminate",
       "n_trials": 1
+    },
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-cs-turnover20-v1",
+      "lineage_id": "495d58a5c8ab",
+      "n_seq": 1,
+      "spec_hash": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "batch_key": "l3-formal-turnover20-20261212",
+      "at": "2026-12-14",
+      "source": "docs/evidence/495d58a5c8ab_2026-12-11/preregistration.json"
+    },
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-cs-ep-v1",
+      "lineage_id": "4eee68f6a610",
+      "n_seq": 1,
+      "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "batch_key": "l3-formal-ep-20261212",
+      "at": "2026-12-14",
+      "source": "docs/evidence/4eee68f6a610_2026-12-11/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-cs-turnover20-v1",
+      "lineage_id": "495d58a5c8ab",
+      "n_seq": 1,
+      "spec_hash": "495d58a5c8abeb49137ddde870669c19d2bd3d41f4716983c390f735b2ccc9ed",
+      "batch_key": "l3-formal-turnover20-20261212",
+      "at": "2026-12-14",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 1
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-cs-ep-v1",
+      "lineage_id": "4eee68f6a610",
+      "n_seq": 1,
+      "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "batch_key": "l3-formal-ep-20261212",
+      "at": "2026-12-14",
+      "judge_seq": 1,
+      "verdict": "pass",
+      "n_trials": 1
     }
   ]
 }

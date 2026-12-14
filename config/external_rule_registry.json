@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D8 外部规则变更监控（DP-35）：上交所/深交所/北交所交易规则、中证指数编制方案",
-  "updated_at": "2026-11-30",
+  "updated_at": "2026-12-14",
   "monitor": {
     "tool": "tools/external_rule_monitor.py",
     "watch_rel": "meta/registry/external_rule_watch.json",
@@ -181,6 +181,48 @@
       "registered_at": "2026-11-30",
       "status": "monitoring",
       "impact_note": "权重上限影响指数成分权重口径；下次 index_weight_monthly 重建时按新方案复核。"
+    },
+    {
+      "change_id": "EXT-2026-12-04-CSI-INDEX-METHODOLOGY",
+      "source": "CSI",
+      "rule_title": "关于修订中证车联网主题指数等2条指数编制方案的公告",
+      "source_url": "https://www.csindex.com.cn/#/about/newsDetail?id=3006344",
+      "published_at": "2026-12-04",
+      "effective_date": null,
+      "effective_date_note": "公告未给出明确生效日；待人工阅读原文后补登（本次只登记候选，不下判决结论）。",
+      "change_type": "编制方案修订",
+      "summary": "中证指数修订中证车联网主题指数等 2 条指数编制方案；影响表与判据待人工裁定。",
+      "affected_tables": [],
+      "affected_criteria": [],
+      "affected_code": [],
+      "evidence_urls": [
+        "https://www.csindex.com.cn/#/about/newsDetail?id=3006344"
+      ],
+      "evidence_refs": [],
+      "registered_at": "2026-12-14",
+      "status": "monitoring",
+      "impact_note": "日更 09 external_rule 探测出的 open 候选，按 DG-42 登记留痕；是否影响 index_weight_monthly 等表待人工裁定，本次不改判据、不下结论。"
+    },
+    {
+      "change_id": "EXT-2026-12-11-SSE-REALESTATE-BOND",
+      "source": "SSE",
+      "rule_title": "关于房地产企业发行公司债券有关事项的通知",
+      "source_url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/bond/review/c/c_20261211_10840546.shtml",
+      "published_at": "2026-12-11",
+      "effective_date": null,
+      "effective_date_note": "通知未给出明确生效日；待人工阅读原文后补登（本次只登记候选，不下判决结论）。",
+      "change_type": "债券发行规则",
+      "summary": "上交所发布房地产企业发行公司债券有关事项的通知；与本库行情 / 财务表的关联待人工裁定。",
+      "affected_tables": [],
+      "affected_criteria": [],
+      "affected_code": [],
+      "evidence_urls": [
+        "https://www.sse.com.cn/lawandrules/sselawsrules2025/bond/review/c/c_20261211_10840546.shtml"
+      ],
+      "evidence_refs": [],
+      "registered_at": "2026-12-14",
+      "status": "monitoring",
+      "impact_note": "日更 09 external_rule 探测出的 open 候选，按 DG-42 登记留痕；是否影响本库表 / 判据待人工裁定，本次不下结论。"
     }
   ]
 }
