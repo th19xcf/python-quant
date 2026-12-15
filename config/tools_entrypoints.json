@@ -484,9 +484,9 @@
     {
       "path": "tools/l6_robustness.py",
       "category": "回测与评估",
-      "purpose": "L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）。判据只引用 RD-11 冻结口径（DSR>=0.85 + p<=0.05 + K>=30 + K_seg>=30），不再自带 0.95/0.2；PBO 仅诊断，n_trials 必须显式传入（不再默认 1）。",
+      "purpose": "L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）。判据只引用 RD-11 冻结口径（DSR>=0.85 + p<=0.05 + K>=30 + K_seg>=30），不再自带 0.95/0.2；PBO 仅诊断；n_trials 必须显式传入且与族表 N_family 对账。",
       "usage": [
-        "python tools/l6_robustness.py --n-trials <N> --out <verdict.json>",
+        "python tools/l6_robustness.py --n-trials <N> --family-id <family> --out <verdict.json>",
         "python tools/l6_robustness.py --selfcheck"
       ],
       "callers": [

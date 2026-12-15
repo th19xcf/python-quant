@@ -59,6 +59,9 @@ class BaseBacktestEngine:
     input_contract: FrameContract = BAR_CONTRACT
     price_basis: str = 'auto'
     blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS
+    #: 撮合约束档：'full'（默认，涨跌停/停牌拦截开启）/ 'none'（仅执行阶梯
+    #: R0–R2 的对照口径，关闭拦截；见 NoConstraintExecutionRules）
+    execution_constraints: str = 'full'
 
     def __init__(self) -> None:
         """初始化通用组件（不含数据）。子类应先调用此方法，再处理数据。"""
@@ -91,6 +94,8 @@ class BaseBacktestEngine:
         self.price_basis: str = 'auto'
         #: 跌停/停牌卖不出时保留卖单 intent 的最大重试天数（3b）
         self.blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS
+        #: 撮合约束档，透传到 EventBacktestRunner（默认 full，行为不变）
+        self.execution_constraints: str = 'full'
         self.rejected_orders: List[Dict[str, Any]] = []   # 风控拒单日志
         self.expired_orders: List[Dict[str, Any]] = []    # 挂单作废日志
         self.overwritten_orders: List[Dict[str, Any]] = []  # 被新信号覆盖的挂单

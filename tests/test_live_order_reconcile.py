@@ -1,5 +1,7 @@
 """L8 订单派生与三方对账的回归用例（施工图 P2）。"""
 
+from pathlib import Path
+
 import pytest
 
 from tools.live_order_reconcile import (
@@ -63,6 +65,7 @@ def test_load_signals_read_only(tmp_path):
 def test_status_awaiting_settlement_when_no_filled(tmp_path: Path):
     """未回填真实收益时状态诚实标 awaiting_settlement，不编造对账数字。"""
     import csv as _csv
+
     from tools import live_order_reconcile as lr
     rec = tmp_path / 'records.csv'
     with rec.open('w', encoding='utf-8', newline='') as f:

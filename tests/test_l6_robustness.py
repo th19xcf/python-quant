@@ -12,6 +12,23 @@ import pytest
 
 from tools import l6_robustness as l6
 
+FAMILY = 'l3-formal-ts-510050-v1'
+
+
+def _family_file(tmp_path):
+    import json
+
+    path = tmp_path / 'l3_families.json'
+    path.write_text(json.dumps({'events': [
+        {'event': 'preregister', 'family_id': 'fam-a',
+         'lineage_id': 'a' * 12, 'n_seq': 1, 'spec_hash': 'x' * 64,
+         'batch_key': 'b1', 'at': '2026-12-15'},
+        {'event': 'preregister', 'family_id': 'fam-a',
+         'lineage_id': 'b' * 12, 'n_seq': 2, 'spec_hash': 'y' * 64,
+         'batch_key': 'b1', 'at': '2026-12-15'},
+    ]}, ensure_ascii=False), encoding='utf-8')
+    return path
+
 
 def test_selfcheck_all_pass():
     rows = l6.selfcheck()
@@ -37,8 +54,10 @@ def test_benchmark_monthly_finite_after_first():
 
 
 def test_real_report_has_dsr_and_pbo():
-    report = l6.build_report(n_trials=1)
+    report = l6.build_report(n_trials=1, family_id=FAMILY)
     assert report['state'] == 'executed'
+    assert report['family_id'] == FAMILY
+    assert report['n_trials_source'] == 'family_table'
     assert report['aligned_months'] >= 24
     assert report['excess_dsr'] is not None  # 真实出数，不是 not_executed
     assert report['pbo'] is not None
@@ -58,7 +77,21 @@ def test_n_trials_must_be_explicit():
     with pytest.raises(TypeError):
         l6.build_report()  # type: ignore[call-arg]
     with pytest.raises(ValueError):
-        l6.build_report(n_trials=0)
+        l6.build_report(n_trials=0, family_id=FAMILY)
+
+
+def test_family_n_trials_uses_family_scoped_max_seq(tmp_path):
+    path = _family_file(tmp_path)
+    assert l6.family_n_trials('fam-a', path) == 2
+    with pytest.raises(ValueError, match='未在族表'):
+        l6.family_n_trials('fam-missing', path)
+
+
+def test_n_trials_must_reconcile_with_family_table(tmp_path):
+    """族表 N_family=2 时自报 n_trials=1 必须拒绝（修复前会照常出报告）。"""
+    path = _family_file(tmp_path)
+    with pytest.raises(ValueError, match='不一致'):
+        l6.build_report(n_trials=1, family_id='fam-a', families_path=path)
 
 
 def test_cli_requires_n_trials_for_verdict(capsys):
@@ -66,6 +99,13 @@ def test_cli_requires_n_trials_for_verdict(capsys):
         l6.main(['--json'])
     assert exc.value.code == 2
     assert '--n-trials' in capsys.readouterr().err
+
+
+def test_cli_requires_family_id_for_verdict(capsys):
+    with pytest.raises(SystemExit) as exc:
+        l6.main(['--n-trials', '1', '--json'])
+    assert exc.value.code == 2
+    assert '--family-id' in capsys.readouterr().err
 
 
 def test_cli_selfcheck_does_not_require_n_trials():

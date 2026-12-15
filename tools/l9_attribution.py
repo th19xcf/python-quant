@@ -82,6 +82,20 @@ def attribute_dividend(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _weighted_total(rows: list[dict[str, Any]]) -> float:
+    """独立总收益：Σ(记录权重 × 实际收益)，不复用归因分项求和。
+
+    验收「各项之和与总收益相差 < 2pp」的总收益必须独立于分项口径；若用
+    ``etf_base.sum + dividend`` 充当 total，gap 就退化成恒 0 的自指比较。
+    """
+    total = 0.0
+    for r in rows:
+        if r.get('actual_return') in (None, ''):
+            continue
+        total += float(r.get('weight') or 0.0) * float(r['actual_return'])
+    return total
+
+
 def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     rows = load_filled() if rows is None else rows
     if not rows:
@@ -102,14 +116,15 @@ def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         }
     base = attribute_base(rows)
     div = attribute_dividend(rows)
-    total = base['sum'] + (div['full_hold_return'] or 0.0)
-    base_sum = base['sum']
-    gap = abs(total - base_sum)
+    attributed = base['sum'] + (div['full_hold_return'] or 0.0)
+    total = _weighted_total(rows)
+    gap = abs(total - attributed)
     return {
         'schema': 'l9-attribution-verdict-v1',
         'state': 'partial',
         'etf_base': base,
         'dividend': div,
+        'attributed_sum': round(attributed, 6),
         'total': round(total, 6),
         'reconciliation_gap_pp': round(gap * 100, 4),
         'acceptance': {
