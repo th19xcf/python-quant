@@ -667,18 +667,25 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         ctx["panel"] = kind
         ctx["factor"] = bool(kind)
         prov = provider
-        if kind in (factor_panel.PANEL_TURNOVER, factor_panel.PANEL_EP):
+        if kind in (factor_panel.PANEL_TURNOVER, factor_panel.PANEL_EP,
+                    factor_panel.PANEL_EP_NEUTRAL):
             # 横截面口径含已退市标的（契约第六节），取数不过滤退市；
             # 候选池内无法评估的标的（无行情行/无股本）登记到 universe_skipped。
             base = provider or frozen_sample.make_provider(include_delisted=True)
-            prov = (_ep_provider(base) if kind == factor_panel.PANEL_EP
+            prov = (_ep_provider(base)
+                    if kind in (factor_panel.PANEL_EP, factor_panel.PANEL_EP_NEUTRAL)
                     else _factor_provider(base))
+        elif kind == factor_panel.PANEL_V_IVOL_60:
+            # 低波/彩票族同样走含已退市标的的横截面池；无需额外注入字段，
+            # 市场收益在面板层按交易日连接（tools/l3_ivol_panel.py）。
+            prov = provider or frozen_sample.make_provider(include_delisted=True)
         ctx["provider"] = prov
         ctx["frozen"] = frozen_sample.build_frozen_sample(
             spec, data_end, start=start, provider=prov,
             require_full_coverage=not kind,
             allow_empty_codes=bool(kind),
-            allow_null_fields=kind == factor_panel.PANEL_EP)
+            allow_null_fields=kind in (factor_panel.PANEL_EP,
+                                       factor_panel.PANEL_EP_NEUTRAL))
         (out_dir / "frozen.json").write_text(
             json.dumps(ctx["frozen"], ensure_ascii=False, sort_keys=True,
                        indent=2) + "\n", encoding="utf-8")

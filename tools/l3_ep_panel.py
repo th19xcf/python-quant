@@ -26,6 +26,13 @@
 
 显式失败（``EpPanelError``）：income 缺必需列、行情缺 ``date`` 列、字段类型
 无法转为日期。不得静默补空或用近似因子顶替。
+
+中性化版 ``ep_neutral``（``docs/L3预注册_EP中性化_2026-12-15.md``）：在 ``ep``
+之上按交易日截面做「行业哑变量 + ``log(total_mv)``」OLS 取残差，口径唯一来源
+``config/l3_formula_registry.json`` 的 ``neutralize(divide(ttm_cumulative(x2),x3),by=[x1,log(x3)])``。
+行业取 ``meta/industry_pit/industry_pit_sw.parquet`` 的 ``industry_l1``，按
+``in_date``/``out_date`` 区间 as-of 取值；``ep`` 主口径（``neutralize=none``）
+一行不动，两条线各自 ``spec_hash`` 与 ``root_lineage_id``。
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ import functools
 from pathlib import Path
 from typing import Any, Mapping
 
+import numpy as np
 import polars as pl
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +53,15 @@ MV_FIELD = 'total_mv'
 EP_FIELD = 'ep'
 INCOME_COLUMNS = ('ts_code', 'end_date', 'ann_date', INCOME_FIELD)
 VALUATION_COLUMNS = ('ts_code', 'trade_date', MV_FIELD)
+
+#: 中性化版专用字段与行业区间表（``industry_pit_sw``）。
+INDUSTRY_FIELD = 'industry'
+EP_NEUTRAL_FIELD = 'ep_neutral'
+LOG_MV_FIELD = 'log_mv'
+INDUSTRY_COLUMNS = ('ts_code', INDUSTRY_FIELD, 'in_date', 'out_date')
+INDUSTRY_RELATIVE_PATH = ('meta', 'industry_pit', 'industry_pit_sw.parquet')
+#: 截面有效股票数下限，与 EP 契约第四节「<100 该日不生成信号」同口径。
+MIN_CROSS_SECTION = 100
 
 
 class EpPanelError(ValueError):
@@ -270,9 +287,145 @@ def attach_ep(frames: Mapping[str, Any]) -> dict[str, pl.DataFrame]:
     return {code: add_ep(frame, code) for code, frame in frames.items()}
 
 
+@functools.lru_cache(maxsize=2)
+def _load_industry_cached(store_root: str) -> pl.DataFrame:
+    path = Path(store_root).joinpath(*INDUSTRY_RELATIVE_PATH)
+    if not path.exists():
+        raise EpPanelError(f'{path}: 行业 PIT 区间表缺失')
+    frame = pl.read_parquet(
+        path, columns=['ts_code', 'industry_l1', 'in_date', 'out_date'])
+    if frame.height == 0:
+        raise EpPanelError(f'{path}: 行业 PIT 区间表为空')
+    frame = frame.with_columns([
+        _as_date(frame, 'in_date'), _as_date(frame, 'out_date'),
+        pl.col('industry_l1').cast(pl.Utf8).alias(INDUSTRY_FIELD),
+    ])
+    return frame.select(list(INDUSTRY_COLUMNS))
+
+
+def load_industry(store_root: Any = None) -> pl.DataFrame:
+    """读取申万行业 PIT 区间表 ``(ts_code, industry, in_date, out_date)``。"""
+    return _load_industry_cached(str(_paths(store_root)))
+
+
+def _industry_table(industry: Any) -> pl.DataFrame:
+    if industry is None:
+        return load_industry()
+    if not isinstance(industry, pl.DataFrame):
+        raise EpPanelError('industry 必须是 polars.DataFrame')
+    missing = [name for name in INDUSTRY_COLUMNS if name not in industry.columns]
+    if missing:
+        raise EpPanelError(f'industry 缺列：{missing}')
+    frame = industry
+    for column in ('in_date', 'out_date'):
+        if frame.schema[column] != pl.Date:
+            frame = frame.with_columns(_as_date(frame, column))
+    return frame.with_columns(
+        pl.col(INDUSTRY_FIELD).cast(pl.Utf8)).select(list(INDUSTRY_COLUMNS))
+
+
+def _industry_asof(industry: Any) -> pl.DataFrame:
+    return _industry_table(industry).sort(['ts_code', 'in_date'])
+
+
+def _design_residual(ep: np.ndarray, log_mv: np.ndarray,
+                     industry: list[str]) -> np.ndarray:
+    """截面 OLS：``ep ~ 1 + log_mv + 行业哑变量``，返回残差。"""
+    levels = sorted(set(industry))
+    columns = [np.ones(ep.size), log_mv]
+    codes = np.asarray(industry)
+    for level in levels[1:]:
+        columns.append((codes == level).astype(float))
+    design = np.column_stack(columns)
+    beta, *_ = np.linalg.lstsq(design, ep, rcond=None)
+    return ep - design @ beta
+
+
+def _neutralize_values(merged: pl.DataFrame,
+                       min_cross_section: int) -> pl.Series:
+    values = np.full(merged.height, np.nan, dtype=float)
+    valid = merged.with_row_index('_i').filter(
+        pl.col(EP_FIELD).is_not_null()
+        & pl.col(LOG_MV_FIELD).is_not_null()
+        & pl.col(INDUSTRY_FIELD).is_not_null())
+    for part in valid.partition_by('date', as_dict=True).values():
+        if part.height < min_cross_section:
+            continue
+        rows = part['_i'].to_numpy()
+        ep = part[EP_FIELD].to_numpy().astype(float)
+        log_mv = part[LOG_MV_FIELD].to_numpy().astype(float)
+        finite = np.isfinite(ep) & np.isfinite(log_mv)
+        if finite.sum() < min_cross_section:
+            continue
+        residual = _design_residual(
+            ep[finite], log_mv[finite],
+            part[INDUSTRY_FIELD].to_numpy()[finite].tolist())
+        values[rows[finite]] = residual
+    return pl.Series(EP_NEUTRAL_FIELD, values, dtype=pl.Float64).fill_nan(None)
+
+
+def neutralize_ep(frames: Mapping[str, Any], *, industry: Any = None,
+                  min_cross_section: int = MIN_CROSS_SECTION,
+                  ) -> dict[str, pl.DataFrame]:
+    """按交易日截面把 ``ep`` 做「行业 + 市值」中性化，追加 ``ep_neutral``。
+
+    ``frames`` 须已含 ``ep``（``attach_ep`` 之后）。口径：
+
+    * 行业取 ``industry_l1`` 的 PIT 区间（``in_date <= t <= out_date``）；
+    * 市值取 ``log(total_mv)``，``total_mv <= 0`` 记空；
+    * 每个交易日独立做 ``ep ~ 1 + log(total_mv) + 行业哑变量`` 的 OLS，取残差；
+    * 当日有效股票数 < ``min_cross_section`` 或行业缺失的行记空，不补值、不降级；
+    * 只加一列、不改行、不动 ``ep`` 与其它列。
+    """
+    if not isinstance(frames, Mapping):
+        raise EpPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    if not isinstance(min_cross_section, int) or min_cross_section < 2:
+        raise EpPanelError('min_cross_section 必须是 >=2 的整数')
+    out: dict[str, pl.DataFrame] = dict(frames)
+    stacked: list[pl.DataFrame] = []
+    for code, frame in frames.items():
+        if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+            continue
+        missing = [name for name in ('date', EP_FIELD, MV_FIELD)
+                   if name not in frame.columns]
+        if missing:
+            raise EpPanelError(f'{code}: 中性化输入缺列 {missing}（须先 attach_ep）')
+        stacked.append(frame.select([
+            pl.lit(code).alias('ts_code'), pl.col('date'), pl.col(EP_FIELD),
+            pl.col(MV_FIELD)]).with_row_index('_row'))
+    if not stacked:
+        return out
+    merged = pl.concat(stacked).sort(['ts_code', 'date'])
+    merged = merged.join_asof(
+        _industry_asof(industry), left_on='date', right_on='in_date',
+        by='ts_code', strategy='backward', check_sortedness=False)
+    merged = merged.with_columns([
+        pl.when(pl.col('out_date') >= pl.col('date'))
+        .then(pl.col(INDUSTRY_FIELD)).otherwise(None).alias(INDUSTRY_FIELD),
+        pl.when(pl.col(MV_FIELD) > 0).then(pl.col(MV_FIELD).log())
+        .otherwise(None).alias(LOG_MV_FIELD),
+    ])
+    merged = merged.with_columns(_neutralize_values(merged, min_cross_section))
+    for code, frame in frames.items():
+        if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+            continue
+        part = merged.filter(pl.col('ts_code') == code).sort('_row')
+        if part.height != frame.height:
+            raise EpPanelError(
+                f'{code}: 中性化行数 {part.height} 与原行情 {frame.height} 不一致')
+        out[code] = frame.with_columns(
+            part[EP_NEUTRAL_FIELD].alias(EP_NEUTRAL_FIELD))
+    return out
+
+
 __all__ = [
     'EP_FIELD',
+    'EP_NEUTRAL_FIELD',
     'INCOME_FIELD',
+    'INDUSTRY_COLUMNS',
+    'INDUSTRY_FIELD',
+    'LOG_MV_FIELD',
+    'MIN_CROSS_SECTION',
     'MV_FIELD',
     'TTM_FIELD',
     'EpPanelError',
@@ -280,6 +433,8 @@ __all__ = [
     'attach_ep',
     'attach_inputs',
     'load_income',
+    'load_industry',
     'load_valuation',
+    'neutralize_ep',
     'ttm_view',
 ]

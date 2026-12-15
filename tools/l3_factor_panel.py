@@ -162,9 +162,13 @@ def needs_factor(spec: Mapping[str, Any]) -> bool:
 
 PANEL_TURNOVER = 'turnover_20'
 PANEL_EP = 'ep'
+PANEL_EP_NEUTRAL = 'ep_neutral'
 PANEL_MOMENTUM_20 = 'momentum_20'
 PANEL_BUY_HOLD = 'buy_hold'
+PANEL_V_IVOL_60 = 'v_ivol_60'
 EP_INPUT_FIELDS = frozenset({'parent_net_profit', 'total_mv'})
+EP_NEUTRAL_INPUT_FIELDS = EP_INPUT_FIELDS | {'industry'}
+IVOL_INPUT_FIELDS = frozenset({'close', 'mkt_ret'})
 
 MOMENTUM_WINDOW = 20
 MOMENTUM_FIELD = 'momentum_20'
@@ -205,18 +209,32 @@ PANEL_ATTACHERS = {
 PANEL_FIELDS = {
     PANEL_TURNOVER: FACTOR_FIELD,
     PANEL_EP: 'ep',
+    PANEL_EP_NEUTRAL: 'ep_neutral',
     PANEL_MOMENTUM_20: MOMENTUM_FIELD,
     PANEL_BUY_HOLD: BUY_HOLD_FIELD,
+    PANEL_V_IVOL_60: 'v_ivol_60',
 }
 
 
 def attach_panel(frames: Mapping[str, Any], kind: str) -> dict[str, pl.DataFrame]:
-    """按面板类型批量追加因子列（EP 面板在 ``tools/l3_ep_panel.py``，不在此处）。"""
+    """按面板类型批量追加因子列。
+
+    ``ep`` / ``ep_neutral`` 在 ``tools/l3_ep_panel.py``（中性化需整截面一起算），
+    ``v_ivol_60`` 在 ``tools/l3_ivol_panel.py``（需市场收益），其余在此处按票计算。
+    """
+    if not isinstance(frames, Mapping):
+        raise FactorPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    if kind == PANEL_EP_NEUTRAL:
+        from tools import l3_ep_panel as ep_panel
+
+        return ep_panel.neutralize_ep(ep_panel.attach_ep(frames))
+    if kind == PANEL_V_IVOL_60:
+        from tools import l3_ivol_panel as ivol_panel
+
+        return ivol_panel.attach_v_ivol_60(frames)
     attacher = PANEL_ATTACHERS.get(kind)
     if attacher is None:
         raise FactorPanelError(f'未登记的面板类型：{kind}')
-    if not isinstance(frames, Mapping):
-        raise FactorPanelError('frames 必须是 {ts_code: DataFrame} 映射')
     return {code: attacher(frame, code) for code, frame in frames.items()}
 
 
@@ -238,22 +256,30 @@ def panel_kind(spec: Mapping[str, Any]) -> str | None:
     fields = set(signal.get('input_fields') or [])
     if {'volume', SHARE_COLUMN} <= fields:
         return PANEL_TURNOVER
+    if EP_NEUTRAL_INPUT_FIELDS <= fields:
+        return PANEL_EP_NEUTRAL
     if EP_INPUT_FIELDS <= fields:
         return PANEL_EP
+    if IVOL_INPUT_FIELDS <= fields:
+        return PANEL_V_IVOL_60
     return None
 
 
 __all__ = [
     'BUY_HOLD_FIELD',
     'EP_INPUT_FIELDS',
+    'EP_NEUTRAL_INPUT_FIELDS',
     'FACTOR_FIELD',
+    'IVOL_INPUT_FIELDS',
     'MIN_PERIODS',
     'MOMENTUM_FIELD',
     'MOMENTUM_WINDOW',
     'PANEL_BUY_HOLD',
     'PANEL_EP',
+    'PANEL_EP_NEUTRAL',
     'PANEL_MOMENTUM_20',
     'PANEL_TURNOVER',
+    'PANEL_V_IVOL_60',
     'WINDOW',
     'FactorPanelError',
     'add_buy_hold',

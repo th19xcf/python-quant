@@ -53,15 +53,18 @@ def _spec(formula_id: str, *, with_id: bool = True) -> dict:
     }
 
 
-def test_registry_lists_four_signals_with_recomputable_digests():
+def test_registry_lists_six_signals_with_recomputable_digests():
     payload = registry.load_registry()
     table = registry.entries(payload)
     assert set(table) == {('turnover_20', 1), ('ep', 1),
-                          ('buy_hold', 1), ('momentum_20', 1)}
+                          ('buy_hold', 1), ('momentum_20', 1),
+                          ('ep_neutral', 1), ('v_ivol_60', 1)}
     for entry in table.values():
         assert registry.formula_digest(entry['canonical']) == entry['formula_digest']
     assert table[('turnover_20', 1)]['status'] == 'economic'
     assert table[('ep', 1)]['status'] == 'economic'
+    assert table[('ep_neutral', 1)]['status'] == 'economic'
+    assert table[('v_ivol_60', 1)]['status'] == 'economic'
     assert table[('buy_hold', 1)]['status'] == 'engineering_benchmark'
     assert table[('momentum_20', 1)]['status'] == 'engineering_benchmark'
 
@@ -73,8 +76,9 @@ def test_existing_economic_digests_match_contracts():
         '270e41a006db0fdb98e4ee7b084e5d89fae810eee26f1c5db9794f89bda3ff32')
 
 
-@pytest.mark.parametrize('formula_id', ['turnover_20', 'ep',
-                                        'buy_hold', 'momentum_20'])
+@pytest.mark.parametrize('formula_id', ['turnover_20', 'ep', 'buy_hold',
+                                        'momentum_20', 'ep_neutral',
+                                        'v_ivol_60'])
 def test_two_entry_points_share_digest_and_spec_hash(formula_id):
     with_id = registry.resolve(_transform(formula_id, with_id=True))
     digest_only = registry.resolve(_transform(formula_id, with_id=False))
@@ -123,9 +127,10 @@ def test_resolve_rejects_unknown_and_conflicting_entries():
         registry.resolve(missing_both)
 
 
-def test_panel_for_maps_all_four_signals():
+def test_panel_for_maps_all_six_signals():
     expected = {'turnover_20': 'turnover_20', 'ep': 'ep',
-                'buy_hold': 'buy_hold', 'momentum_20': 'momentum_20'}
+                'buy_hold': 'buy_hold', 'momentum_20': 'momentum_20',
+                'ep_neutral': 'ep_neutral', 'v_ivol_60': 'v_ivol_60'}
     for formula_id, panel in expected.items():
         assert registry.panel_for(_transform(formula_id)) == panel
     assert registry.panel_for({'formula_digest': 'b' * 64}) is None
