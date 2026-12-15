@@ -25,6 +25,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from tools.l3_formula_registry import FormulaRegistryError
+from tools.l3_formula_registry import resolve as resolve_formula
 from tools.l3_shadow_guard import (
     SHADOW_PREFIX,
     SHADOW_ROOT,
@@ -630,7 +632,26 @@ def canonical_json(value: Any) -> str:
 
 
 def canonical_spec_hash(spec: dict) -> str:
-    return hashlib.sha256(canonical_json(spec).encode('utf-8')).hexdigest()
+    """§6.1：公式两种登记入口先归一到同一摘要，再计算 ``spec_hash``。
+
+    ``formula_id``+``formula_version`` 只是入口；入哈希前替换为登记表解析出的
+    ``formula_digest``，并移除这两个入口键，保证两入口得到同一 ``spec_hash``。
+    """
+    body = spec
+    signal = spec.get('signal_definition') if isinstance(spec, dict) else None
+    transform = signal.get('transform_params') if isinstance(signal, dict) else None
+    if (isinstance(signal, dict) and isinstance(transform, dict)
+            and 'formula_id' in transform):
+        try:
+            entry = resolve_formula(transform)
+        except FormulaRegistryError as exc:
+            raise ContractError(f'spec: 公式登记解析失败：{exc}') from exc
+        normalized = {key: value for key, value in transform.items()
+                      if key not in ('formula_id', 'formula_version')}
+        normalized['formula_digest'] = entry['formula_digest']
+        body = {**spec, 'signal_definition': {**signal,
+                                              'transform_params': normalized}}
+    return hashlib.sha256(canonical_json(body).encode('utf-8')).hexdigest()
 
 
 def build_preregistration(spec: dict, family_id: str,
@@ -668,6 +689,12 @@ def validate_preregistration(payload: dict[str, Any]) -> dict[str, Any]:
         raise ContractError(
             f'preregistration: spec_hash 声明 {payload["spec_hash"]} '
             f'与重算 {computed} 不一致')
+    transform = (spec.get('signal_definition') or {}).get('transform_params')
+    if isinstance(transform, dict) and 'formula_id' in transform:
+        try:
+            resolve_formula(transform)
+        except FormulaRegistryError as exc:
+            raise ContractError(f'preregistration: 公式登记解析失败：{exc}') from exc
     return {**payload, 'spec_hash': computed}
 
 

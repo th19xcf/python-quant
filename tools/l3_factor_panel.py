@@ -26,6 +26,8 @@ from typing import Any, Mapping
 
 import polars as pl
 
+from tools import l3_formula_registry as formula_registry
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_STORE_ROOT = ROOT / 'data' / 'local_store'
 SHARE_COLUMN = 'float_share'
@@ -101,7 +103,7 @@ def attach_float_share(frames: Mapping[str, Any],
         if nulls:
             problems.append(
                 f'{code}: as-of 后仍有 {nulls} 行无股本'
-                f'（首行 {merged["date"].min()}）')
+                f'（首行 {str(merged["date"].min())}）')
             continue
         out[code] = merged.drop('_l3_row')
     if problems:
@@ -160,14 +162,79 @@ def needs_factor(spec: Mapping[str, Any]) -> bool:
 
 PANEL_TURNOVER = 'turnover_20'
 PANEL_EP = 'ep'
+PANEL_MOMENTUM_20 = 'momentum_20'
+PANEL_BUY_HOLD = 'buy_hold'
 EP_INPUT_FIELDS = frozenset({'parent_net_profit', 'total_mv'})
+
+MOMENTUM_WINDOW = 20
+MOMENTUM_FIELD = 'momentum_20'
+BUY_HOLD_FIELD = 'buy_hold'
+
+
+def add_momentum_20(frame: pl.DataFrame, code: str = '?') -> pl.DataFrame:
+    """按冻结公式追加 ``momentum_20 = close_t / close_{t-20} - 1``。
+
+    前 20 行因缺前值置空；不补值、不回填。工程验证与基准口径，
+    不作为经济信号发布（见 ``docs/L3工程验证信号与公式登记_2026-12-15.md``）。
+    """
+    if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+        raise FactorPanelError(f'{code}: 行情必须是非空 DataFrame')
+    missing = [name for name in ('date', 'close') if name not in frame.columns]
+    if missing:
+        raise FactorPanelError(f'{code}: 行情缺动量输入列 {missing}')
+    if not frame['date'].is_sorted():
+        raise FactorPanelError(f'{code}: 行情日期未按升序，无法按行滚动')
+    factor = (
+        pl.col('close') / pl.col('close').shift(MOMENTUM_WINDOW) - 1.0
+    ).alias(MOMENTUM_FIELD)
+    return frame.with_columns(factor)
+
+
+def add_buy_hold(frame: pl.DataFrame, code: str = '?') -> pl.DataFrame:
+    """追加``买入持有``基准列：恒为 1，不依赖任何行情字段。"""
+    if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+        raise FactorPanelError(f'{code}: 行情必须是非空 DataFrame')
+    return frame.with_columns(pl.lit(1.0).alias(BUY_HOLD_FIELD))
+
+
+PANEL_ATTACHERS = {
+    PANEL_TURNOVER: add_turnover_20,
+    PANEL_MOMENTUM_20: add_momentum_20,
+    PANEL_BUY_HOLD: add_buy_hold,
+}
+PANEL_FIELDS = {
+    PANEL_TURNOVER: FACTOR_FIELD,
+    PANEL_EP: 'ep',
+    PANEL_MOMENTUM_20: MOMENTUM_FIELD,
+    PANEL_BUY_HOLD: BUY_HOLD_FIELD,
+}
+
+
+def attach_panel(frames: Mapping[str, Any], kind: str) -> dict[str, pl.DataFrame]:
+    """按面板类型批量追加因子列（EP 面板在 ``tools/l3_ep_panel.py``，不在此处）。"""
+    attacher = PANEL_ATTACHERS.get(kind)
+    if attacher is None:
+        raise FactorPanelError(f'未登记的面板类型：{kind}')
+    if not isinstance(frames, Mapping):
+        raise FactorPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    return {code: attacher(frame, code) for code, frame in frames.items()}
+
+
+def panel_field(kind: str) -> str | None:
+    """面板类型对应的因子列名。"""
+    return PANEL_FIELDS.get(kind)
 
 
 def panel_kind(spec: Mapping[str, Any]) -> str | None:
-    """按 spec 的 ``input_fields`` 判定面板类型；未登记的组合返回 ``None``。"""
+    """判定面板类型：先按公式登记表身份，再按 ``input_fields`` 兜底。"""
     signal = spec.get('signal_definition')
     if not isinstance(signal, Mapping):
         return None
+    transform = signal.get('transform_params')
+    if isinstance(transform, Mapping):
+        kind = formula_registry.panel_for(transform)
+        if kind in PANEL_FIELDS:
+            return kind
     fields = set(signal.get('input_fields') or [])
     if {'volume', SHARE_COLUMN} <= fields:
         return PANEL_TURNOVER
@@ -177,18 +244,27 @@ def panel_kind(spec: Mapping[str, Any]) -> str | None:
 
 
 __all__ = [
+    'BUY_HOLD_FIELD',
     'EP_INPUT_FIELDS',
     'FACTOR_FIELD',
     'MIN_PERIODS',
+    'MOMENTUM_FIELD',
+    'MOMENTUM_WINDOW',
+    'PANEL_BUY_HOLD',
     'PANEL_EP',
+    'PANEL_MOMENTUM_20',
     'PANEL_TURNOVER',
     'WINDOW',
     'FactorPanelError',
+    'add_buy_hold',
+    'add_momentum_20',
     'add_turnover_20',
     'attach_factor',
     'attach_float_share',
+    'attach_panel',
     'attach_turnover_20',
     'load_float_share',
     'needs_factor',
+    'panel_field',
     'panel_kind',
 ]
