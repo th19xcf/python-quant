@@ -250,8 +250,8 @@ def pbo_cscv(returns_matrix: Iterable[Iterable[float]], *,
     half = n_blocks // 2
     underperform = 0
     total = 0
-    for is_idx in itertools.combinations(range(n_blocks), half):
-        is_idx = list(is_idx)
+    for is_combo in itertools.combinations(range(n_blocks), half):
+        is_idx = list(is_combo)
         oos_idx = [i for i in range(n_blocks) if i not in is_idx]
         is_perf = _perf(np.concatenate([blocks[i] for i in is_idx], axis=1))
         oos_perf = _perf(np.concatenate([blocks[i] for i in oos_idx], axis=1))
