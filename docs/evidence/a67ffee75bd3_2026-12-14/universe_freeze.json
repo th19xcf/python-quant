@@ -1,0 +1,19 @@
+{
+  "pool_codes": 5498,
+  "excluded_rows": 777,
+  "excluded_intervals": 777,
+  "excluded_codes": 719,
+  "by_reason": {
+    "AMOUNT_VOLUME_DIVERGENCE": 43,
+    "EX_DATE_MISSING": 632,
+    "QFQ_DEGRADED": 102
+  },
+  "adj_factor_missing": 0,
+  "qfq_degraded": 102,
+  "exdate_unresolved": 650,
+  "universe_codes_sha256": "aa4ab03ee6c47464bde07a9cbc793d5353fb4da848f425592c5ebea5edba6dd1",
+  "excluded_sha256": "8fba97be25ab0bc52838c8c33a7cf54ee018f4b3b565db21206b4b17cafaa4bc",
+  "data_end": "2026-12-14",
+  "sample_start": "2010-01-01",
+  "note": "池规则与 EP 相同，按 data_end=2026-12-14 展开；与 EP 的 5497 只差 301661.SZ（2026-12-08 上市，上市不足 60 个交易日，不进入任何历史窗口截面）。"
+}

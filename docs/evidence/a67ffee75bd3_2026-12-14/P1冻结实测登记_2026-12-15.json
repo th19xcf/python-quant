@@ -1,0 +1,18 @@
+{
+  "data_end": "2026-12-14",
+  "industry_pit_sw": {
+    "rows": 12942,
+    "in_date_min": "1990-01-01",
+    "out_date_max": "9999-12-31",
+    "industry_l1_nulls": 0,
+    "coverage_start_le_2010_01_01": true
+  },
+  "universe": {
+    "pool_codes": 5498,
+    "universe_codes_sha256": "aa4ab03ee6c47464bde07a9cbc793d5353fb4da848f425592c5ebea5edba6dd1",
+    "excluded_rows": 777,
+    "excluded_codes": 719
+  },
+  "spec_hash_preview": "a67ffee75bd33a348b8dff3bf28d7dc56b62c066477fed14e298d211f7bd4c0b",
+  "lineage_id_preview": "a67ffee75bd3"
+}

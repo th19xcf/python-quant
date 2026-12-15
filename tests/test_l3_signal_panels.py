@@ -210,6 +210,21 @@ def test_ep_neutral_requires_ep_column():
                          min_cross_section=2)
 
 
+def test_attach_industry_is_pit_asof_and_keeps_missing_as_null():
+    days = _days(3)
+    frames = {'600000.SH': pl.DataFrame({
+        'date': days, 'close': [1.0, 2.0, 3.0]})}
+    history = pl.DataFrame({
+        'ts_code': ['600000.SH'],
+        'industry': ['A'],
+        'in_date': [date(2020, 1, 1)],
+        'out_date': [days[0]],
+    })
+    out = ep.attach_industry(frames, industry=history)
+    assert out['600000.SH']['industry'].to_list() == ['A', None, None]
+    assert out['600000.SH']['close'].to_list() == [1.0, 2.0, 3.0]
+
+
 # ---------------------------------------------------------------------------
 # v_ivol_60：CAPM 残差波动（低波/彩票族），与既有研究候选逐值对拍
 # ---------------------------------------------------------------------------

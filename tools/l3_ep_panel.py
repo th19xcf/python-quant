@@ -423,6 +423,40 @@ def neutralize_ep(frames: Mapping[str, Any], *, industry: Any = None,
     return out
 
 
+def attach_industry(frames: Mapping[str, Any], *,
+                    industry: Any = None) -> dict[str, pl.DataFrame]:
+    """按 PIT 区间把 ``industry`` 列注入逐票行情（只加列、不改行）。
+
+    ep_neutral 的 ``input_fields`` 含 ``industry``，P1 冻结样本需先见到该列；
+    取值与 ``neutralize_ep`` 完全同口径：``in_date <= t <= out_date`` 区间
+    as-of，区间外记空，不插值、不顶替。
+    """
+    if not isinstance(frames, Mapping):
+        raise EpPanelError('frames 必须是 {ts_code: DataFrame} 映射')
+    table = _industry_asof(industry)
+    out: dict[str, pl.DataFrame] = {}
+    for code, frame in frames.items():
+        if not isinstance(frame, pl.DataFrame) or frame.height == 0:
+            out[code] = frame
+            continue
+        if 'date' not in frame.columns:
+            raise EpPanelError(f'{code}: 行情缺 date 列')
+        base = frame.drop(INDUSTRY_FIELD) if INDUSTRY_FIELD in frame.columns else frame
+        base = base.with_columns(_as_date(base, 'date').alias('date'))
+        base = base.with_row_index('_ord').with_columns(
+            pl.lit(code).alias('ts_code'))
+        joined = base.join_asof(
+            table, left_on='date', right_on='in_date', by='ts_code',
+            strategy='backward', check_sortedness=False)
+        joined = joined.with_columns(
+            pl.when(pl.col('out_date') >= pl.col('date'))
+            .then(pl.col(INDUSTRY_FIELD))
+            .otherwise(None).alias(INDUSTRY_FIELD))
+        out[code] = joined.sort('_ord').drop(
+            ['_ord', 'ts_code', 'in_date', 'out_date'])
+    return out
+
+
 __all__ = [
     'EP_FIELD',
     'EP_NEUTRAL_FIELD',
@@ -436,6 +470,7 @@ __all__ = [
     'EpPanelError',
     'add_ep',
     'attach_ep',
+    'attach_industry',
     'attach_inputs',
     'load_income',
     'load_industry',

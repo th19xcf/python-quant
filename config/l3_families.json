@@ -89,6 +89,28 @@
       "judge_seq": 1,
       "verdict": "pass",
       "n_trials": 1
+    },
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-cs-ep-neutral-v1",
+      "lineage_id": "a67ffee75bd3",
+      "n_seq": 1,
+      "spec_hash": "a67ffee75bd33a348b8dff3bf28d7dc56b62c066477fed14e298d211f7bd4c0b",
+      "batch_key": "l3-formal-ep-neutral-20261215",
+      "at": "2026-12-15",
+      "source": "docs/evidence/a67ffee75bd3_2026-12-14/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-cs-ep-neutral-v1",
+      "lineage_id": "a67ffee75bd3",
+      "n_seq": 1,
+      "spec_hash": "a67ffee75bd33a348b8dff3bf28d7dc56b62c066477fed14e298d211f7bd4c0b",
+      "batch_key": "l3-formal-ep-neutral-20261215",
+      "at": "2026-12-15",
+      "judge_seq": 1,
+      "verdict": "pass",
+      "n_trials": 1
     }
   ]
 }

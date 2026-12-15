@@ -592,13 +592,21 @@ def _factor_provider(base: Callable[..., Any]) -> Callable[..., Any]:
     return provider
 
 
-def _ep_provider(base: Callable[..., Any]) -> Callable[..., Any]:
-    """在取数出口注入财务 PIT 输入列（归母净利累计/TTM/总市值）。"""
+def _ep_provider(base: Callable[..., Any],
+                 *, with_industry: bool = False) -> Callable[..., Any]:
+    """在取数出口注入财务 PIT 输入列（归母净利累计/TTM/总市值）。
+
+    ``with_industry=True``（ep_neutral）同时按 PIT 行业区间注入 ``industry``，
+    使 P1 冻结样本能登记并校验该输入字段；中性化仍在 P2 按整截面执行。
+    """
     def provider(codes, start, end, frequency, adjustment, as_of):
         result = base(codes, start, end, frequency, adjustment, as_of)
         frames, degradation = frozen_sample._split_provider_result(result)
-        return ep_panel.attach_inputs(
-            frames, start=start, codes=codes), degradation
+        frames = ep_panel.attach_inputs(
+            frames, start=start, codes=codes)
+        if with_industry:
+            frames = ep_panel.attach_industry(frames)
+        return frames, degradation
 
     return provider
 
@@ -672,7 +680,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
             # 横截面口径含已退市标的（契约第六节），取数不过滤退市；
             # 候选池内无法评估的标的（无行情行/无股本）登记到 universe_skipped。
             base = provider or frozen_sample.make_provider(include_delisted=True)
-            prov = (_ep_provider(base)
+            prov = (_ep_provider(
+                        base,
+                        with_industry=(kind == factor_panel.PANEL_EP_NEUTRAL))
                     if kind in (factor_panel.PANEL_EP, factor_panel.PANEL_EP_NEUTRAL)
                     else _factor_provider(base))
         elif kind == factor_panel.PANEL_V_IVOL_60:
