@@ -16,8 +16,8 @@
 
 用法::
 
-    python tools/l6_robustness.py --n-trials <N> --json
-    python tools/l6_robustness.py --n-trials <N> --out <verdict.json>
+    python tools/l6_robustness.py --n-trials <N> --family-id <family> --json
+    python tools/l6_robustness.py --n-trials <N> --family-id <family> --out <verdict.json>
     python tools/l6_robustness.py --selfcheck
 """
 from __future__ import annotations
@@ -36,6 +36,20 @@ if str(ROOT) not in sys.path:
 
 BENCH_CODE = '510300.SH'  # 实盘配置的对照基准（仅作对照列，不参与决策）
 PERIODS_PER_YEAR = 12  # 月频调仓口径（RD-1）
+DEFAULT_FAMILIES = ROOT / 'config' / 'l3_families.json'
+
+
+def family_n_trials(family_id: str, path: Path = DEFAULT_FAMILIES) -> int:
+    """按族表取 ``N_family``：本族事件序列的最大 ``n_seq``（跨族不合并）。"""
+    from tools.l3_lineage_check import _max_n_seq, load_families
+
+    if not isinstance(family_id, str) or not family_id:
+        raise ValueError('family_id 必填：--n-trials 必须与族表对账')
+    events = load_families(path)
+    n = _max_n_seq(events, family_id)
+    if n < 1:
+        raise ValueError(f'family {family_id} 未在族表 {path} 登记 preregister/verdict 事件')
+    return n
 
 
 def _monthly_returns(equity: list[dict[str, Any]]) -> tuple[list[str], list[float]]:
@@ -86,11 +100,14 @@ def build_report(
     ladder: dict[str, Any] | None = None,
     *,
     n_trials: int,
+    family_id: str,
+    families_path: Path = DEFAULT_FAMILIES,
 ) -> dict[str, Any]:
     """在真实五档净值与基准上算 DSR/PBO，输出 L6 verdict。
 
     ``n_trials`` 无默认值：必须由调用方显式给出 L6 候选数 ``N_L6``，
-    避免默认 1 让 L6 被误当成可替代 L3 的独立判据（RD-11）。
+    并与族表（``config/l3_families.json``）中 ``family_id`` 的 ``N_family``
+    对账；两者不一致直接拒绝，避免自报 N 放大 DSR（RD-11）。
     """
     from src.backtest.performance.benchmark_eval import (
         excess_deflated_sharpe,
@@ -101,6 +118,11 @@ def build_report(
 
     if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
         raise ValueError(f'n_trials 必须是 >=1 的整数，实际 {n_trials!r}')
+    expected = family_n_trials(family_id, families_path)
+    if n_trials != expected:
+        raise ValueError(
+            f'n_trials={n_trials} 与族表 {family_id} 的 N_family={expected} 不一致；'
+            'n_trials 必须按族表重算，不得自报')
 
     ladder = ladder or run_ladder()
     # 用 run_engine 结果重跑一次以拿 equity_curve（run_ladder 只回指标），
@@ -163,6 +185,7 @@ def build_report(
         'state': 'executed',
         'codes': codes, 'period': period,
         'n_trials': n_trials, 'periods_per_year': PERIODS_PER_YEAR,
+        'family_id': family_id, 'n_trials_source': 'family_table',
         'benchmark': BENCH_CODE, 'aligned_months': len(aligned),
         'excess_dsr': round(float(dsr), 6) if math.isfinite(dsr) else None,
         'pbo': round(float(pbo), 6) if pbo is not None else None,
@@ -228,7 +251,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--selfcheck', action='store_true')
     ap.add_argument('--out', type=Path, help='verdict JSON 落盘路径')
     ap.add_argument('--n-trials', type=int, default=None,
-                    help='L6 候选数 N_L6，出 verdict 时必须显式给出（不再默认 1）')
+                    help='L6 候选数 N_L6，出 verdict 时必须显式给出且与族表一致')
+    ap.add_argument('--family-id',
+                    help='L3 族表 family_id；--n-trials 必须等于该族 N_family')
+    ap.add_argument('--families', type=Path, default=DEFAULT_FAMILIES,
+                    help='L3 族表路径（默认 config/l3_families.json）')
     args = ap.parse_args(argv)
 
     if args.selfcheck:
@@ -241,7 +268,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.n_trials is None:
         ap.error('出 verdict 必须显式给 --n-trials（不再默认 1）')
-    report = build_report(n_trials=args.n_trials)
+    if not args.family_id:
+        ap.error('出 verdict 必须显式给 --family-id（--n-trials 与族表对账）')
+    report = build_report(n_trials=args.n_trials, family_id=args.family_id,
+                          families_path=args.families)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n',
