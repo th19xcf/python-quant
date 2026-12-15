@@ -172,6 +172,24 @@ def decompose_ladder(metrics: dict[str, dict[str, float]], *,
     }
 
 
+def blocked_order_ratio(n_trades: int, n_blocked: int) -> float:
+    """成交失败率 = 被阻塞单 / (成交单 + 被阻塞单)。
+
+    被阻塞单不会出现在 ``trades`` 里，分母必须把它们补回来；旧口径
+    ``blocked / trades`` 会在成交少、阻塞多时低估失败率。
+    """
+    denom = int(n_trades) + int(n_blocked)
+    return round(int(n_blocked) / denom, 6) if denom > 0 else 0.0
+
+
+def summarize_checks(checks: list[dict[str, Any]]) -> dict[str, Any]:
+    """汇总验收项：``pass=None`` 是未评估，不得当作通过。"""
+    failed = [c['case'] for c in checks if c['pass'] is False]
+    unverified = [c['case'] for c in checks if c['pass'] is None]
+    return {'all_pass': not failed and not unverified,
+            'failed': failed, 'unverified': unverified}
+
+
 def verify_acceptance(metrics: dict[str, dict[str, float]], *,
                       plan_round_trip_bps: float = 16.5,
                       tolerance_bps: float = 3.0) -> list[dict[str, Any]]:
@@ -319,8 +337,8 @@ def run_ladder(
         path_sizes = [len(v) for v in schedules.values()]
         m = pipeline.performance_metrics(result, spec, path_sizes)
         blocked = len(result.get('blocked_orders') or [])
-        trades_n = max(len(result.get('trades') or []), 1)
-        m['blocked_order_ratio'] = round(blocked / trades_n, 6)
+        trades_n = len(result.get('trades') or [])
+        m['blocked_order_ratio'] = blocked_order_ratio(trades_n, blocked)
         metrics[rung] = m
         run_meta[rung] = {'cost': cost, 'engine_seconds': round(secs, 2),
                           'used': used, 'rebalance_days': len(days)}
@@ -524,6 +542,7 @@ def main(argv: list[str] | None = None) -> int:
             write_ladder_csv(payload, args.out)
         checks = verify_acceptance(payload['metrics'])
         dec = decompose_ladder(payload['metrics'])
+        summary = summarize_checks(checks)
         verdict = {
             'schema': 'l5-execution-ladder-verdict-v1',
             'state': 'executed',
@@ -537,8 +556,11 @@ def main(argv: list[str] | None = None) -> int:
                         for r, m in payload['metrics'].items()},
             'decomposition': dec,
             'acceptance': checks,
-            'all_pass': all(c['pass'] is not False for c in checks),
-            'note': '同 spec 两次哈希一致性由调用方比对 ladder.csv 验证。',
+            'all_pass': summary['all_pass'],
+            'failed_checks': summary['failed'],
+            'unverified_checks': summary['unverified'],
+            'note': '同 spec 两次哈希一致性由调用方比对 ladder.csv 验证；'
+                    '未验证项计入 unverified_checks，不当作通过。',
         }
         if args.verdict_out:
             args.verdict_out.parent.mkdir(parents=True, exist_ok=True)

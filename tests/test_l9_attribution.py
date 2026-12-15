@@ -31,6 +31,24 @@ def test_base_split_and_tolerance():
     assert set(b['contributions']) == {'equity', 'bond', 'gold'}
     assert abs(b['sum'] - 0.333333 * 0.045) < 1e-4
     assert b['rows'] == 3
+    v = build_verdict(rows)
+    assert v['reconciliation_gap_pp'] == 0.0
+    assert v['acceptance']['pass'] is True
+
+
+def test_gap_uses_independent_total_not_self_reference():
+    """归因分项之外还有 5pp 未解释收益时，gap 必须报 5pp 而不是恒 0。"""
+    rows = [
+        {'ts_code': '510300.SH', 'sleeve': 'etf_base', 'weight': '0.333333', 'actual_return': '0.03'},
+        {'ts_code': '511010.SH', 'sleeve': 'etf_base', 'weight': '0.333333', 'actual_return': '0.005'},
+        {'ts_code': '518880.SH', 'sleeve': 'etf_base', 'weight': '0.333333', 'actual_return': '0.01'},
+        {'ts_code': '999999.SH', 'sleeve': 'other', 'weight': '0.5', 'actual_return': '0.10'},
+    ]
+    v = build_verdict(rows)
+    # 独立总收益 = 分项和 + 0.5 × 0.10；差额 5pp 必须判不通过。
+    assert v['reconciliation_gap_pp'] == 5.0
+    assert v['acceptance']['pass'] is False
+    assert v['total'] > v['attributed_sum']
 
 
 def test_dividend_v2_timing_not_inferred():

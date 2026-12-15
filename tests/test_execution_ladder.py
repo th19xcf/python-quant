@@ -4,10 +4,12 @@ import pytest
 
 from tools.execution_ladder import (
     RUNGS,
+    blocked_order_ratio,
     build_ladder_config,
     decompose_ladder,
     ladder_execution_config,
     selfcheck,
+    summarize_checks,
     verify_acceptance,
 )
 
@@ -113,3 +115,23 @@ def test_verify_acceptance_compares_r3_round_trip_not_r4():
     cost = next(r for r in rows if 'R3（实盘口径）' in r['case'])
     assert cost['got'] == 16.5
     assert cost['pass'] is True
+
+
+def test_blocked_order_ratio_counts_blocked_in_denominator():
+    """失败率分母 = 成交单 + 被阻塞单；旧口径 blocked/trades 会低估。"""
+    assert blocked_order_ratio(9, 1) == 0.1
+    assert blocked_order_ratio(9, 1) != round(1 / 9, 6)
+    assert blocked_order_ratio(1, 1) == 0.5
+    assert blocked_order_ratio(0, 0) == 0.0
+
+
+def test_summarize_checks_does_not_treat_none_as_pass():
+    """pass=None 是未评估，不得计入 all_pass（修复前 `is not False` 会放行）。"""
+    pending = [{'case': '五项已评估', 'pass': True},
+               {'case': '哈希一致性', 'pass': None}]
+    summary = summarize_checks(pending)
+    assert summary['all_pass'] is False
+    assert summary['unverified'] == ['哈希一致性']
+    assert summarize_checks([{'case': '全通过', 'pass': True}])['all_pass'] is True
+    assert summarize_checks([{'case': '有失败', 'pass': False},
+                             {'case': '已通过', 'pass': True}])['all_pass'] is False
