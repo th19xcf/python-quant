@@ -277,3 +277,45 @@ def test_note_is_annotation_only(tmp_path):
     assert after["state_change"] == before["state_change"]
     with pytest.raises(ledger.LedgerError):
         ledger.note(path, trial_id="ffffffffffff", payload=note)
+
+
+def test_review_transition_keeps_seq_without_new_steps(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    ledger.record_step(path, trial_id=LINEAGE, event="executed", payload={})
+    ledger.record_step(path, trial_id=LINEAGE, event="statistics",
+                       payload={"DSR": 0.88})
+    ledger.record_step(path, trial_id=LINEAGE, event="diagnostics",
+                       payload={"veto": "none"})
+    ledger.settle(path, trial_id=LINEAGE, state="STATISTICAL_PASS",
+                  reason="classification")
+
+    moved = ledger.transition(path, trial_id=LINEAGE, state="PENDING_REVIEW",
+                              reason="review_submitted",
+                              at="2026-12-15T00:00:00Z")
+    trial = moved["trial"]
+    assert moved["status"] == "settled"
+    assert trial["state"] == "PENDING_REVIEW"
+    assert trial["judge_seq"] == 1 and trial["rerun_index"] == 1
+    assert [(item["from"], item["to"]) for item in trial["state_change"]] == [
+        (None, "STATISTICAL_PASS"), ("STATISTICAL_PASS", "PENDING_REVIEW")]
+    assert ledger.transition(path, trial_id=LINEAGE, state="PENDING_REVIEW",
+                             reason="review_submitted")["status"] == "duplicate"
+
+    approved = ledger.transition(path, trial_id=LINEAGE, state="PASS",
+                                 reason="review_approved")
+    assert approved["trial"]["state"] == "PASS"
+    assert approved["trial"]["judge_seq"] == 1
+    with pytest.raises(ledger.LedgerError):
+        ledger.transition(path, trial_id=LINEAGE, state="SUSPENDED",
+                          reason="not_review_state")
+
+
+def test_review_transition_rejects_eliminated_trial(tmp_path):
+    path = _path(tmp_path)
+    _register(path)
+    ledger.record_step(path, trial_id=LINEAGE, event="executed", payload={})
+    ledger.settle(path, trial_id=LINEAGE, state="ELIMINATED", reason="veto")
+    with pytest.raises(ledger.LedgerError, match="不在复核阶段"):
+        ledger.transition(path, trial_id=LINEAGE, state="PENDING_REVIEW",
+                          reason="review_submitted")

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "registry_version": "L3-FORMULA-REG-v1",
+  "canonicalizer_version": "L3-FORMULA-CANON-v1",
+  "digest_algorithm": "sha256",
+  "description": "L3 公式登记表（标准 §6.1）：formula_id + formula_version 与 formula_digest 两种入口解析为同一不可变摘要。status=economic 的条目是经济信号（可进入判决）；status=engineering_benchmark 的条目仅作工程验证与基准，不冒充经济信号、不产生判决。新增条目只追加，禁止改写既有条目的 canonical 与 digest。",
+  "formulas": [
+    {
+      "formula_id": "turnover_20",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "turnover_20",
+      "input_fields": [
+        "amount",
+        "close",
+        "float_share",
+        "volume"
+      ],
+      "lookback": 20,
+      "canonical": "rolling_mean(((x4*100)/x3),window=20,min_periods=20)",
+      "formula_digest": "09cdff039eeed86a283191e276de10781fde1b05c8b8333912283bb77e89b29d"
+    },
+    {
+      "formula_id": "ep",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "ep",
+      "input_fields": [
+        "parent_net_profit",
+        "total_mv"
+      ],
+      "lookback": 1,
+      "canonical": "divide(ttm_cumulative(x1),x2)",
+      "formula_digest": "270e41a006db0fdb98e4ee7b084e5d89fae810eee26f1c5db9794f89bda3ff32"
+    },
+    {
+      "formula_id": "buy_hold",
+      "formula_version": 1,
+      "status": "engineering_benchmark",
+      "panel": "buy_hold",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 1,
+      "canonical": "constant(1)",
+      "formula_digest": "0d9a9a96193382e3c1b81356f263ae8185d8f8b8e3f0917ea4eae6a431c144ff"
+    },
+    {
+      "formula_id": "momentum_20",
+      "formula_version": 1,
+      "status": "engineering_benchmark",
+      "panel": "momentum_20",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 20,
+      "canonical": "divide(x1,shift(x1,20))-1",
+      "formula_digest": "788d03ce741fef75003d2db435180a34d8d0bdf06909e0b0c658f3ed5439693f"
+    },
+    {
+      "formula_id": "ep_neutral",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "ep_neutral",
+      "input_fields": [
+        "industry",
+        "parent_net_profit",
+        "total_mv"
+      ],
+      "lookback": 1,
+      "canonical": "neutralize(divide(ttm_cumulative(x2),x3),by=[x1,log(x3)])",
+      "formula_digest": "719fc0f7a973e0745c7b632168d3e593ee8ae955bb27dd3ee78f2175bc8f130f"
+    },
+    {
+      "formula_id": "v_ivol_60",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_ivol_60",
+      "input_fields": [
+        "close",
+        "mkt_ret"
+      ],
+      "lookback": 60,
+      "canonical": "rolling_std(subtract(returns(x1),multiply(beta(x1,x2,window=60,min_periods=40),x2)),window=60,min_periods=40)",
+      "formula_digest": "5dd9e62321777ea7967e0e8e1ce9b80cc746fb61de20bcff57174888a4e31127"
+    }
+  ]
+}

@@ -51,6 +51,7 @@ if str(ROOT) not in sys.path:
 from tools import l3_contract as contract  # noqa: E402
 from tools.l3_diagnostics_chain import ledger_plan as s6_ledger_plan  # noqa: E402
 from tools.l3_judge_model import (  # noqa: E402
+    ALLOWED_TRANSITIONS,
     JUDGE_STATES,
     LineageJudge,
     Reject,
@@ -589,6 +590,8 @@ def note(path=LEDGER_PATH, *, trial_id: str, payload: dict | None = None,
 
 #: S6 ``ledger_plan`` 覆盖的否决/数据不足三状态；其余六状态由统计判决输入。
 S6_PLAN_STATES = frozenset({"ELIMINATED", "DATA_INSUFFICIENT", "RETURNED"})
+#: 复核阶段状态：其间迁移不新开执行轮次，不需要新增步骤事件。
+REVIEW_STATES = ("STATISTICAL_PASS", "PENDING_REVIEW")
 
 
 def _transition_plan(state: str) -> dict:
@@ -642,9 +645,11 @@ def settle(path=LEDGER_PATH, *, trial_id: str, state: str | None = None,
             if not new_steps:
                 if last["state"] == state:
                     return {"status": "duplicate", "trial": trial}
-                raise LedgerConflict(
-                    f"trial {trial_id} 已落 {last['state']}，"
-                    "新一轮需先记录步骤事件")
+                if not (last["state"] in REVIEW_STATES
+                        and (last["state"], state) in ALLOWED_TRANSITIONS):
+                    raise LedgerConflict(
+                        f"trial {trial_id} 已落 {last['state']}，"
+                        "新一轮需先记录步骤事件")
 
         attempt = len(settled_indexes) + 1
         before = trial["state"]
@@ -751,6 +756,21 @@ def reopen(path=LEDGER_PATH, *, parent_trial_id: str,
                 "parent": parent_trial_id}
 
     return _transaction(path, mutate)
+
+
+def transition(path=LEDGER_PATH, *, trial_id: str, state: str, reason: str,
+               at: str | None = None) -> dict:
+    """复核阶段状态迁移（如 ``STATISTICAL_PASS``→``PENDING_REVIEW``）。
+
+    复核不是第二次统计检验：不新增 executed/statistics/diagnostics 步骤，
+    不新增 ``judge_seq``，不改变 ``rerun_index``。
+    """
+    trial = status(path, trial_id)
+    current = trial["state"]
+    if current not in REVIEW_STATES:
+        raise LedgerError(
+            f"trial {trial_id} 当前 {current}，不在复核阶段，不能走 transition")
+    return settle(path, trial_id=trial_id, state=state, reason=reason, at=at)
 
 
 def _read_input(path) -> dict:
