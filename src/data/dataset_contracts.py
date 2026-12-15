@@ -24,7 +24,7 @@ r"""数据集契约注册表 + 受控写入入口（最小可用版）。
 扩展位：新增数据集只需在 :data:`CONTRACTS` 追加一条 :class:`DatasetContract`，
 无需改体检脚本。
 
-数据集张数口径：数据集按本注册表 :data:`CONTRACTS` 计（当前 49 张）；
+数据集张数口径：数据集按本注册表 :data:`CONTRACTS` 计（当前 53 张）；
 ``code_suffix``（号段-后缀一致性）是体检中的只读检查项，不是数据集契约，不计入。
 """
 
@@ -1187,6 +1187,83 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         strict=True,
         note='由名称历史与公告还原的 ST 区间证据',
     ),
+
+    # ---- 第六批：外部可补数据（Tushare 实测，2026-12-15）----
+    DatasetContract(
+        key='etf_share_daily',
+        label='ETF 份额日表',
+        category='多资产',
+        pattern='meta/multi_asset/etf_share_daily.parquet',
+        date_column='trade_date',
+        columns=('ts_code', 'trade_date', 'fd_share', 'fund_type', 'market', 'source',),
+        dtypes={'ts_code': 'String', 'trade_date': 'Date', 'fd_share': 'Float64',
+                'fund_type': 'String', 'market': 'String', 'source': 'String'},
+        partition='single',
+        non_nullable=('ts_code', 'trade_date', 'fd_share',),
+        max_lag_days=LAG_TIERS['daily'],
+        strict=True,
+        note=('一行 = ETF × 交易日；fd_share 为 tushare fund_share 当日份额（份），'
+              'fund_type/market 为源端枚举；按 trade_date 判日更新鲜度。'),
+    ),
+    DatasetContract(
+        key='index_valuation_daily',
+        label='指数官方日估值',
+        category='估值',
+        pattern='meta/index_valuation/index_valuation_daily.parquet',
+        date_column='trade_date',
+        columns=('index_code', 'trade_date', 'pe', 'pe_ttm', 'pb', 'source',),
+        dtypes={'index_code': 'String', 'trade_date': 'Date', 'pe': 'Float64',
+                'pe_ttm': 'Float64', 'pb': 'Float64', 'source': 'String'},
+        partition='single',
+        non_nullable=('index_code', 'trade_date',),
+        max_lag_days=LAG_TIERS['daily'],
+        strict=True,
+        note=('一行 = 宽基指数 × 交易日；tushare index_dailybasic 官方口径，'
+              '与 index_valuation（红利调和重建、月频）不是同一口径，严禁混用；'
+              '只收官方有值的宽基，000015.SH 等源端 0 行的指数不落表。'),
+    ),
+    DatasetContract(
+        key='stock_moneyflow_daily',
+        label='个股资金流日表',
+        category='资金流',
+        pattern='meta/moneyflow/stock_moneyflow_daily.parquet',
+        date_column='trade_date',
+        columns=('ts_code', 'trade_date', 'net_mf_amount', 'net_mf_vol',
+                 'buy_sm_amount', 'sell_sm_amount', 'buy_md_amount', 'sell_md_amount',
+                 'buy_lg_amount', 'sell_lg_amount', 'buy_elg_amount', 'sell_elg_amount',
+                 'source',),
+        dtypes={'ts_code': 'String', 'trade_date': 'Date', 'net_mf_amount': 'Float64',
+                'net_mf_vol': 'Float64', 'buy_sm_amount': 'Float64', 'sell_sm_amount': 'Float64',
+                'buy_md_amount': 'Float64', 'sell_md_amount': 'Float64', 'buy_lg_amount': 'Float64',
+                'sell_lg_amount': 'Float64', 'buy_elg_amount': 'Float64', 'sell_elg_amount': 'Float64',
+                'source': 'String'},
+        partition='single',
+        non_nullable=('ts_code', 'trade_date',),
+        max_lag_days=LAG_TIERS['daily'],
+        strict=True,
+        note=('一行 = 个股 × 交易日；tushare 经典 moneyflow 口径（大/中/小/超大单净额，'
+              '2010 起），与 moneyflow_dc（东财口径，无权限）不可混算，'
+              'source 固定标注 classic 以区分口径。'),
+    ),
+    DatasetContract(
+        key='northbound_daily',
+        label='北向资金日表',
+        category='资金流',
+        pattern='meta/northbound/northbound_daily.parquet',
+        date_column='trade_date',
+        columns=('trade_date', 'ggt_ss', 'ggt_sz', 'hgt', 'sgt',
+                 'north_money', 'south_money', 'source',),
+        dtypes={'trade_date': 'Date', 'ggt_ss': 'Float64', 'ggt_sz': 'Float64',
+                'hgt': 'Float64', 'sgt': 'Float64', 'north_money': 'Float64',
+                'south_money': 'Float64', 'source': 'String'},
+        partition='single',
+        non_nullable=('trade_date',),
+        max_lag_days=LAG_TIERS['daily'],
+        strict=True,
+        note=('一行 = 交易日；tushare moneyflow_hsgt 沪股通/深股通/南北向资金，'
+              '单位万元；2024-08 起交易所调整北向实时披露，旧口径段须按 source 标注，'
+              '不与本地派生口径混用。'),
+    ),
 )
 
 _BY_KEY: dict[str, DatasetContract] = {c.key: c for c in CONTRACTS}
@@ -1586,6 +1663,32 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
           'ann_date': 0.22, 'flag': 1.0},
          ('ts_code', 'start_date', 'name', 'end_date', 'source'),
          True, 'NULL', ()),
+        # 第六批：外部可补数据（Tushare 实测，2026-12-15）
+        ('etf_share_daily',
+         {'trade_date': '日期', 'fd_share': '份', 'fund_type': '枚举',
+          'market': '枚举', 'source': '枚举'},
+         {'ts_code': 0.0, 'trade_date': 0.0, 'fd_share': 0.02},
+         ('ts_code', 'trade_date'), True, None, ()),
+        ('index_valuation_daily',
+         {'trade_date': '日期', 'pe': '倍', 'pe_ttm': '倍', 'pb': '倍',
+          'source': '枚举'},
+         {'index_code': 0.0, 'trade_date': 0.0, 'pe': 0.15, 'pe_ttm': 0.15,
+          'pb': 0.05},
+         ('index_code', 'trade_date'), True, None, ()),
+        ('stock_moneyflow_daily',
+         {'trade_date': '日期', 'net_mf_amount': '万元', 'net_mf_vol': '手',
+          **dict.fromkeys(('buy_sm_amount', 'sell_sm_amount', 'buy_md_amount',
+                           'sell_md_amount', 'buy_lg_amount', 'sell_lg_amount',
+                           'buy_elg_amount', 'sell_elg_amount'), '万元'),
+          'source': '枚举'},
+         {'ts_code': 0.0, 'trade_date': 0.0},
+         ('ts_code', 'trade_date'), True, None, ()),
+        ('northbound_daily',
+         {'trade_date': '日期', **dict.fromkeys(
+             ('ggt_ss', 'ggt_sz', 'hgt', 'sgt', 'north_money', 'south_money'),
+             '万元'), 'source': '枚举'},
+         {'trade_date': 0.0},
+         ('trade_date',), True, None, ()),
     )
     out = []
     for key, units, nulls, pk, pit, sentinel, unknown in specs:

@@ -9,10 +9,10 @@
     "tests",
     "scripts"
   ],
-  "total": 329,
+  "total": 334,
   "by_rule": {
     "E722": 0,
-    "BLE001": 329
+    "BLE001": 334
   },
   "by_file": {
     "src/advice/exclusion_layer.py": 1,
@@ -66,7 +66,7 @@
     "src/data/st_price_infer.py": 1,
     "src/data/tdx_handler.py": 1,
     "src/database/db_manager.py": 2,
-    "src/main.py": 3,
+    "src/main.py": 4,
     "src/plugin/plugin_base.py": 2,
     "src/plugin/plugin_manager.py": 2,
     "src/quant/analysis/analysis_cache.py": 2,
@@ -96,14 +96,16 @@
     "src/ui/workbench/tab.py": 1,
     "src/usecases/indicator_service.py": 1,
     "src/usecases/run_backtest.py": 2,
-    "src/usecases/screen_stocks.py": 1,
+    "src/usecases/screen_stocks.py": 2,
     "src/utils/config.py": 1,
     "src/utils/exception_handler.py": 3,
     "src/utils/memory_manager.py": 8,
     "src/utils/memory_optimizer.py": 3,
+    "tests/test_git_hook_ledger.py": 1,
     "tests/test_stress_windows.py": 2,
     "tools/_oneshot/backfill_financials_history_sina.py": 1,
     "tools/_oneshot/backfill_reference_history.py": 2,
+    "tools/_oneshot/collect_external_gaps_20261215.py": 2,
     "tools/_oneshot/fix_name_history_end_dates.py": 1,
     "tools/alpha_authenticity_check.py": 1,
     "tools/b_topn_picks.py": 1,
@@ -903,6 +905,12 @@
       "anchor": "_launch_gui"
     },
     {
+      "file": "src/main.py",
+      "line": 698,
+      "rule": "BLE001",
+      "anchor": "_launch_gui"
+    },
+    {
       "file": "src/plugin/plugin_base.py",
       "line": 347,
       "rule": "BLE001",
@@ -1329,6 +1337,12 @@
       "anchor": "_latest_trade_date"
     },
     {
+      "file": "src/usecases/screen_stocks.py",
+      "line": 187,
+      "rule": "BLE001",
+      "anchor": "_resolve_universe"
+    },
+    {
       "file": "src/utils/config.py",
       "line": 346,
       "rule": "BLE001",
@@ -1419,6 +1433,12 @@
       "anchor": "MemoryOptimizer._date_cast_expr"
     },
     {
+      "file": "tests/test_git_hook_ledger.py",
+      "line": 202,
+      "rule": "BLE001",
+      "anchor": "append"
+    },
+    {
       "file": "tests/test_stress_windows.py",
       "line": 98,
       "rule": "BLE001",
@@ -1447,6 +1467,18 @@
       "line": 147,
       "rule": "BLE001",
       "anchor": "collect_suspension"
+    },
+    {
+      "file": "tools/_oneshot/collect_external_gaps_20261215.py",
+      "line": 94,
+      "rule": "BLE001",
+      "anchor": "_retry"
+    },
+    {
+      "file": "tools/_oneshot/collect_external_gaps_20261215.py",
+      "line": 321,
+      "rule": "BLE001",
+      "anchor": "collect_stock_moneyflow"
     },
     {
       "file": "tools/_oneshot/fix_name_history_end_dates.py",

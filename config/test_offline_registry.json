@@ -448,7 +448,8 @@
     "tests/test_verify_state_vector.py",
     "tests/test_volume_unit_repair.py",
     "tests/test_workbench_shell.py",
-    "tests/test_zero_cost_spec.py"
+    "tests/test_zero_cost_spec.py",
+    "tests/test_external_gaps_backfill_20261215.py"
   ],
   "requires_data": {
     "tests/test_daily_update_guards.py::test_main_dry_run_resume_from_prints_skipped_steps": {

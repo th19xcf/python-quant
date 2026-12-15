@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "scope": "D7 历史一致性覆盖矩阵（49 张契约表）：数据集按契约注册表 CONTRACTS 计共 49 张，code_suffix（号段-后缀一致性）是只读检查项（伪项），不计入；逐表登记专项判据或不适用的理由",
-  "updated_at": "2026-12-08",
+  "scope": "D7 历史一致性覆盖矩阵（53 张契约表）：数据集按契约注册表 CONTRACTS 计共 53 张，code_suffix（号段-后缀一致性）是只读检查项（伪项），不计入；逐表登记专项判据或不适用的理由",
+  "updated_at": "2026-12-15",
   "baseline_covered": 8,
   "baseline_note": "基线 8 表按矩阵原文『复权 / 财务 / 估值 / 分红专项』拆解：quotes_stock、financials_income、financials_balance、financials_cashflow、valuation_daily、index_valuation、stock_dividend、fund_dividend。",
   "coverage": {
-    "total": 49,
+    "total": 53,
     "covered": 23,
-    "not_applicable": 26
+    "not_applicable": 30
   },
   "checkers": [
     {
       "tool": "tools/d7_history_check.py",
       "command": "python tools/d7_history_check.py --check --run --strict",
-      "policy": "登记表须 49 表全覆盖且无重复；--strict 下 error/warning 级判据出现违规即非零退出，info 级只报告"
+      "policy": "登记表须 53 表全覆盖且无重复；--strict 下 error/warning 级判据出现违规即非零退出，info 级只报告"
     }
   ],
   "entries": [
@@ -26,7 +26,10 @@
       "location": "l0_health A4 + tests/test_quality_qfq_chain.py",
       "check": null,
       "reason": "",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_quality_qfq_chain.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_quality_qfq_chain.py"
+      ]
     },
     {
       "table": "financials_income",
@@ -37,7 +40,10 @@
       "location": "l0_health A6 + tools/d7_history_check.py:financials_pit",
       "check": "financials_pit",
       "reason": "",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_fundamental_pit_consistency.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_fundamental_pit_consistency.py"
+      ]
     },
     {
       "table": "financials_balance",
@@ -48,7 +54,10 @@
       "location": "tools/d7_history_check.py:financials_pit",
       "check": "financials_pit",
       "reason": "",
-      "evidence": ["tests/test_fundamental_pit_consistency.py", "docs/数据资产主文档.md"]
+      "evidence": [
+        "tests/test_fundamental_pit_consistency.py",
+        "docs/数据资产主文档.md"
+      ]
     },
     {
       "table": "financials_cashflow",
@@ -59,7 +68,10 @@
       "location": "tools/d7_history_check.py:financials_pit",
       "check": "financials_pit",
       "reason": "",
-      "evidence": ["tests/test_fundamental_pit_consistency.py", "docs/数据资产主文档.md"]
+      "evidence": [
+        "tests/test_fundamental_pit_consistency.py",
+        "docs/数据资产主文档.md"
+      ]
     },
     {
       "table": "valuation_daily",
@@ -70,7 +82,11 @@
       "location": "l0_health A6/A13 + tools/d7_history_check.py:valuation_segments",
       "check": "valuation_segments",
       "reason": "",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_pre2018_valuation_backfill.py", "docs/数据资产主文档.md"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_pre2018_valuation_backfill.py",
+        "docs/数据资产主文档.md"
+      ]
     },
     {
       "table": "index_valuation",
@@ -81,7 +97,10 @@
       "location": "tools/d7_history_check.py:index_valuation",
       "check": "index_valuation",
       "reason": "",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_treasury_yield.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_treasury_yield.py"
+      ]
     },
     {
       "table": "stock_dividend",
@@ -92,7 +111,11 @@
       "location": "l0_health A11 + tests/test_stock_dividend_asof.py",
       "check": null,
       "reason": "",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_stock_dividend_asof.py", "tests/test_stock_dividend_merge.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_stock_dividend_asof.py",
+        "tests/test_stock_dividend_merge.py"
+      ]
     },
     {
       "table": "fund_dividend",
@@ -103,7 +126,10 @@
       "location": "tests/test_fund_factors.py + tools/d7_history_check.py:fund_events",
       "check": "fund_events",
       "reason": "",
-      "evidence": ["tests/test_fund_factors.py", "docs/基金分红复权报告_2026-11-04.md"]
+      "evidence": [
+        "tests/test_fund_factors.py",
+        "docs/基金分红复权报告_2026-11-04.md"
+      ]
     },
     {
       "table": "fund_adj_factor",
@@ -114,7 +140,10 @@
       "location": "tools/d7_history_check.py:fund_factor + tests/test_fund_factors.py",
       "check": "fund_factor",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_fund_factors.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_fund_factors.py"
+      ]
     },
     {
       "table": "fund_share_change",
@@ -125,7 +154,10 @@
       "location": "tools/d7_history_check.py:fund_events + tests/test_fund_factors.py",
       "check": "fund_events",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_fund_factors.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_fund_factors.py"
+      ]
     },
     {
       "table": "futures_continuous",
@@ -136,7 +168,10 @@
       "location": "tools/d7_history_check.py:futures_roll",
       "check": "futures_roll",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "src/data/dataset_contracts.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "futures_contracts",
@@ -147,7 +182,10 @@
       "location": "tools/d7_history_check.py:futures_contracts",
       "check": "futures_contracts",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "config/futures_quote_units.json"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "config/futures_quote_units.json"
+      ]
     },
     {
       "table": "futures_roll_events",
@@ -158,7 +196,10 @@
       "location": "tools/d7_history_check.py:futures_roll",
       "check": "futures_roll",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "src/data/dataset_contracts.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "limit_daily",
@@ -169,7 +210,11 @@
       "location": "tools/d7_history_check.py:limit_segments",
       "check": "limit_segments",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "src/core/market_rules.py", "tests/test_st_limit_relax_2026.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "src/core/market_rules.py",
+        "tests/test_st_limit_relax_2026.py"
+      ]
     },
     {
       "table": "limit_reconcile_daily",
@@ -180,7 +225,10 @@
       "location": "",
       "check": null,
       "reason": "逐日对拍诊断表，不是研究数据；自身无复权/分红/财务重述口径，涨跌停口径一致性由 limit_daily 的 limit_segments 判据覆盖。",
-      "evidence": ["src/data/dataset_contracts.py", "tools/d7_history_check.py:check_limit_segments"]
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "tools/d7_history_check.py:check_limit_segments"
+      ]
     },
     {
       "table": "index_weight_monthly",
@@ -191,7 +239,10 @@
       "location": "tools/d7_history_check.py:index_weight_cap",
       "check": "index_weight_cap",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "config/external_rule_registry.json"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "config/external_rule_registry.json"
+      ]
     },
     {
       "table": "st_intervals",
@@ -202,7 +253,10 @@
       "location": "tools/d7_history_check.py:interval_history",
       "check": "interval_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_open_ended_intervals.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_open_ended_intervals.py"
+      ]
     },
     {
       "table": "st_supplement_intervals",
@@ -213,7 +267,10 @@
       "location": "tools/d7_history_check.py:interval_history",
       "check": "interval_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_open_ended_intervals.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_open_ended_intervals.py"
+      ]
     },
     {
       "table": "st_namechange_intervals_tushare",
@@ -224,7 +281,10 @@
       "location": "tools/d7_history_check.py:interval_history",
       "check": "interval_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_st_name_history.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_st_name_history.py"
+      ]
     },
     {
       "table": "st_coverage",
@@ -235,7 +295,10 @@
       "location": "tools/d7_history_check.py:coverage_history",
       "check": "coverage_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_st_coverage_replay.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_st_coverage_replay.py"
+      ]
     },
     {
       "table": "st_supplement_coverage",
@@ -246,7 +309,10 @@
       "location": "tools/d7_history_check.py:coverage_history",
       "check": "coverage_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_st_coverage_replay.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_st_coverage_replay.py"
+      ]
     },
     {
       "table": "stock_shares",
@@ -257,7 +323,10 @@
       "location": "tools/d7_history_check.py:share_history",
       "check": "share_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_stock_shares.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_stock_shares.py"
+      ]
     },
     {
       "table": "name_history",
@@ -269,7 +338,10 @@
       "check": "name_history",
       "reason": "本轮新增判据；已发现 11 组同一代码名称区间重叠，按 info 级登记待核，不做存量修复。",
       "known_violations": 11,
-      "evidence": ["tools/d7_history_check.py", "tests/test_st_name_history.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_st_name_history.py"
+      ]
     },
     {
       "table": "suspension_daily",
@@ -280,7 +352,10 @@
       "location": "tools/d7_history_check.py:suspension_history",
       "check": "suspension_history",
       "reason": "",
-      "evidence": ["tools/d7_history_check.py", "tests/test_suspension_union.py"]
+      "evidence": [
+        "tools/d7_history_check.py",
+        "tests/test_suspension_union.py"
+      ]
     },
     {
       "table": "quotes_fund",
@@ -291,7 +366,10 @@
       "location": "",
       "check": null,
       "reason": "行情内嵌 qfq/hfq_factor 是读侧加速副本；权威基金复权判据落在 fund_adj_factor（本矩阵已覆盖）与 fund_dividend/fund_share_change，不在此表重复判定。",
-      "evidence": ["docs/数据资产主文档.md", "src/data/local_store/fund_factors.py"]
+      "evidence": [
+        "docs/数据资产主文档.md",
+        "src/data/local_store/fund_factors.py"
+      ]
     },
     {
       "table": "quotes_index",
@@ -302,7 +380,10 @@
       "location": "",
       "check": null,
       "reason": "指数点位不做复权/分红/财务重述；编制方案变更由 DP-32 登记表（MC-2026-10-26）与 index_weight_monthly 判据覆盖。",
-      "evidence": ["config/methodology_change_registry.json", "config/d7_coverage.json"]
+      "evidence": [
+        "config/methodology_change_registry.json",
+        "config/d7_coverage.json"
+      ]
     },
     {
       "table": "st_daily",
@@ -313,7 +394,10 @@
       "location": "",
       "check": null,
       "reason": "日截面 ST 状态由 st_intervals 派生，历史区间判据在本矩阵 st_intervals 覆盖；日频完整性由 D5/A12 覆盖。",
-      "evidence": ["src/data/quality/l0_health.py", "config/d7_coverage.json"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "config/d7_coverage.json"
+      ]
     },
     {
       "table": "st_daily_intervals",
@@ -324,7 +408,10 @@
       "location": "",
       "check": null,
       "reason": "派生日频区间表；主键/重复由 D1/A14 与 TODO-0002 开区间闭合处理，不在 D7 重复判定。",
-      "evidence": ["docs/ops/todo_ledger.csv", ".trae/rules/data-governance-detail.md"]
+      "evidence": [
+        "docs/ops/todo_ledger.csv",
+        ".trae/rules/data-governance-detail.md"
+      ]
     },
     {
       "table": "margin_detail",
@@ -335,7 +422,9 @@
       "location": "",
       "check": null,
       "reason": "两融余额为时点观测，无复权/分红/财务重述口径；历史完整性由 D5 A12 覆盖。",
-      "evidence": ["src/data/quality/l0_health.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py"
+      ]
     },
     {
       "table": "macro_market_margin",
@@ -346,7 +435,9 @@
       "location": "",
       "check": null,
       "reason": "两融汇总为时点观测，无复权/重述口径；历史完整性由 D5 覆盖。",
-      "evidence": ["src/data/quality/l0_health.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py"
+      ]
     },
     {
       "table": "implied_suspension",
@@ -357,7 +448,10 @@
       "location": "",
       "check": null,
       "reason": "停牌推理辅助表；与 suspension_daily 的并集口径见主文档 §5.7，D7 不重复判定单表。",
-      "evidence": ["docs/数据资产主文档.md", "tests/test_build_implied_suspension.py"]
+      "evidence": [
+        "docs/数据资产主文档.md",
+        "tests/test_build_implied_suspension.py"
+      ]
     },
     {
       "table": "state_vector_daily",
@@ -368,7 +462,10 @@
       "location": "",
       "check": null,
       "reason": "派生状态表；底层估值/行情口径由本矩阵估值与行情判据覆盖，自身带 quality_flags。",
-      "evidence": ["src/data/quality/l0_health.py", "docs/数据资产主文档.md"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "docs/数据资产主文档.md"
+      ]
     },
     {
       "table": "factor_panel",
@@ -379,7 +476,10 @@
       "location": "",
       "check": null,
       "reason": "因子面板由行情与估值派生（与 valuation_daily 行数同源同刷）；复权/估值口径由 quotes_stock 与 valuation_daily 判据覆盖，自身不重复判定。",
-      "evidence": ["src/data/dataset_contracts.py", "docs/数据资产主文档.md"]
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "docs/数据资产主文档.md"
+      ]
     },
     {
       "table": "session_ledger",
@@ -390,7 +490,10 @@
       "location": "",
       "check": null,
       "reason": "交易日历账本；历史一致性由 D4 A2 覆盖，无复权/重述。",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_session_ledger.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_session_ledger.py"
+      ]
     },
     {
       "table": "trading_calendar",
@@ -401,7 +504,10 @@
       "location": "",
       "check": null,
       "reason": "交易日历；D4 A2 跨源交叉覆盖，无复权/重述。",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_trading_calendar.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_trading_calendar.py"
+      ]
     },
     {
       "table": "events",
@@ -412,7 +518,10 @@
       "location": "",
       "check": null,
       "reason": "公告事件流水；事件日一致性由 A11 使用，自身无复权/财务重述口径。",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_data_events.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_data_events.py"
+      ]
     },
     {
       "table": "new_share",
@@ -423,7 +532,9 @@
       "location": "",
       "check": null,
       "reason": "静态发行信息；D2 语义契约覆盖，无跨年口径。",
-      "evidence": ["src/data/dataset_contracts.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "fund_corporate_actions",
@@ -434,7 +545,10 @@
       "location": "",
       "check": null,
       "reason": "本地派生事件表，判据为 fund_adj_factor 跳变；2026-12-08 起 scope 为全库基金名录（含 ETF），D5 freshness 由 content_ref（quotes_fund）覆盖；无跨年口径。",
-      "evidence": ["src/data/quality/freshness.py", "config/d7_coverage.json"]
+      "evidence": [
+        "src/data/quality/freshness.py",
+        "config/d7_coverage.json"
+      ]
     },
     {
       "table": "universe_exclusions",
@@ -445,7 +559,10 @@
       "location": "",
       "check": null,
       "reason": "剔除登记表；D1/D6 覆盖，无复权/重述。",
-      "evidence": ["src/data/dataset_contracts.py", "src/data/quality/l0_health.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "src/data/quality/l0_health.py"
+      ]
     },
     {
       "table": "etf_pool",
@@ -456,7 +573,9 @@
       "location": "",
       "check": null,
       "reason": "静态池元数据（自身已带 coverage/factor/ca 统计）；D5 覆盖，无复权/重述。",
-      "evidence": ["src/data/dataset_contracts.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "stock_basic",
@@ -467,7 +586,10 @@
       "location": "",
       "check": null,
       "reason": "静态参考表；D2/D5 覆盖，无跨年口径。",
-      "evidence": ["src/data/dataset_contracts.py", "tests/test_stock_basic_guards.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "tests/test_stock_basic_guards.py"
+      ]
     },
     {
       "table": "cn_bond_index",
@@ -478,7 +600,9 @@
       "location": "",
       "check": null,
       "reason": "宏观债券指数序列；无复权/财务重述，D5 覆盖。",
-      "evidence": ["src/data/quality/freshness.py"]
+      "evidence": [
+        "src/data/quality/freshness.py"
+      ]
     },
     {
       "table": "cn_credit_yield_curve",
@@ -489,7 +613,9 @@
       "location": "",
       "check": null,
       "reason": "宏观信用利差曲线；无复权/财务重述，D5 覆盖。",
-      "evidence": ["src/data/quality/freshness.py"]
+      "evidence": [
+        "src/data/quality/freshness.py"
+      ]
     },
     {
       "table": "cn_treasury_yield_curve",
@@ -500,7 +626,9 @@
       "location": "",
       "check": null,
       "reason": "宏观国债收益率曲线；无复权/财务重述，D5 覆盖。",
-      "evidence": ["src/data/quality/freshness.py"]
+      "evidence": [
+        "src/data/quality/freshness.py"
+      ]
     },
     {
       "table": "cn_treasury_yield_10y",
@@ -511,7 +639,10 @@
       "location": "",
       "check": null,
       "reason": "10 年期国债收益率序列；无复权/财务重述，D5 覆盖。",
-      "evidence": ["src/data/quality/freshness.py", "tests/test_treasury_yield.py"]
+      "evidence": [
+        "src/data/quality/freshness.py",
+        "tests/test_treasury_yield.py"
+      ]
     },
     {
       "table": "breadth_ma_daily",
@@ -522,7 +653,10 @@
       "location": "",
       "check": null,
       "reason": "派生市场宽度；D5 覆盖，无复权/重述。",
-      "evidence": ["src/data/quality/l0_health.py", "tests/test_market_breadth.py"]
+      "evidence": [
+        "src/data/quality/l0_health.py",
+        "tests/test_market_breadth.py"
+      ]
     },
     {
       "table": "etf_fee",
@@ -533,7 +667,9 @@
       "location": "",
       "check": null,
       "reason": "费率表自带历史分段字段；D2/D6 覆盖，非时间序列复权/重述口径。",
-      "evidence": ["src/data/dataset_contracts.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "fund_basic",
@@ -544,7 +680,9 @@
       "location": "",
       "check": null,
       "reason": "静态基金参考表；D2/D5 覆盖。",
-      "evidence": ["src/data/dataset_contracts.py"]
+      "evidence": [
+        "src/data/dataset_contracts.py"
+      ]
     },
     {
       "table": "quotes_futures",
@@ -555,7 +693,66 @@
       "location": "",
       "check": null,
       "reason": "逐合约原始行情；上市/退市边界由 futures_contracts 与 D5 覆盖，复权/移仓口径由 futures_continuous 覆盖。",
-      "evidence": ["src/data/dataset_contracts.py", "config/d7_coverage.json"]
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "config/d7_coverage.json"
+      ]
+    },
+    {
+      "table": "etf_share_daily",
+      "status": "not_applicable",
+      "family": "派生/参考",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "2026-12-15 首次外部补采（tushare fund_share）；无历史版本链可比，D2/D5 与表级契约覆盖。",
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "docs/数据缺口可补性评估_Tushare实测_2026-12-15.md"
+      ]
+    },
+    {
+      "table": "index_valuation_daily",
+      "status": "not_applicable",
+      "family": "估值",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "2026-12-15 首次外部补采（tushare index_dailybasic 官方宽基口径）；与 index_valuation 重建口径不可混，不做历史一致性判定。",
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "docs/数据缺口可补性评估_Tushare实测_2026-12-15.md"
+      ]
+    },
+    {
+      "table": "stock_moneyflow_daily",
+      "status": "not_applicable",
+      "family": "派生/参考",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "2026-12-15 首次外部补采（tushare 经典 moneyflow）；DC 口径无权限，不做跨口径历史一致性判定。",
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "docs/数据缺口可补性评估_Tushare实测_2026-12-15.md"
+      ]
+    },
+    {
+      "table": "northbound_daily",
+      "status": "not_applicable",
+      "family": "派生/参考",
+      "severity": "info",
+      "criteria": "",
+      "location": "",
+      "check": null,
+      "reason": "2026-12-15 首次外部补采（tushare moneyflow_hsgt）；2024-08 披露口径有分段，不做跨段历史一致性判定。",
+      "evidence": [
+        "src/data/dataset_contracts.py",
+        "docs/数据缺口可补性评估_Tushare实测_2026-12-15.md"
+      ]
     }
   ]
 }

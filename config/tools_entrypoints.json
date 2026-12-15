@@ -781,10 +781,12 @@
     {
       "category": "一次性迁移与内部工具",
       "replacement": null,
-      "count": 3,
+      "count": 5,
       "scripts": [
         "tools/app_main.py",
         "tools/generate_config_docs.py",
+        "tools/l3_formula_registry.py",
+        "tools/l3_ivol_panel.py",
         "tools/rebuild_index_constituents.py"
       ]
     }
