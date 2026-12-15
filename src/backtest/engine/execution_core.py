@@ -119,7 +119,11 @@ from src.backtest.engine.signal_assembler import SignalAssembler
 from src.backtest.engine.st_status_resolver import StStatusResolver
 from src.backtest.engine.universe_preprocessor import UniversePreprocessor
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
-from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
+from src.core.market_rules import (
+    ST_UNKNOWN_POLICY_DROP,
+    ST_UNKNOWN_POLICY_KEEP,
+    NoConstraintExecutionRules,
+)
 from src.risk import RiskEngine
 from src.risk.execution_rules import ExecutionRules, finite_float
 
@@ -138,7 +142,7 @@ class EventBacktestRunner:
                  input_contract: FrameContract = BAR_CONTRACT,
                  price_basis: str = 'auto',
                  blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
-                 limit_table: bool = False):
+                 limit_table: bool = False, constraints: str = 'full'):
         """
         Args:
             risk_engine: 风控规则集。None 时按 ``on_missing_risk`` 处置：
@@ -153,10 +157,16 @@ class EventBacktestRunner:
                 重试天数（3b），0 退回「当日作废」旧语义。
             limit_table: 是否改读 ``meta/limit/daily`` 新表（生产 pipeline
                 由引擎层传入；默认 False 保持裸引擎 A 侧自算、不读盘）。
+            constraints: 'full'（默认，涨跌停/停牌拦截开启）或 'none'
+                （仅执行阶梯 R0–R2 对照用：关闭拦截，见
+                ``NoConstraintExecutionRules``）。
         """
         if blocked_sell_ttl_days < 0:
             raise ValueError(
                 f'blocked_sell_ttl_days 必须 ≥ 0，实际 {blocked_sell_ttl_days}')
+        if constraints not in ('full', 'none'):
+            raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
+        self.constraints = constraints
         self.cost_model = cost_model
         self.costs = ExecutionCostCalculator(cost_model)
         self.performance_analyzer = performance_analyzer
@@ -446,7 +456,10 @@ class EventBacktestRunner:
         # 生产 pipeline 打开 limit_table 后默认读 meta/limit/daily；表缺失行
         # 由 LimitTableRules 回退 A 侧自算。裸引擎保持 A 侧，避免单测读盘。
         rules: ExecutionRules
-        if getattr(self, 'limit_table', False):
+        if self.constraints == 'none':
+            # 执行阶梯 R0–R2：涨跌停/停牌拦截尚未开启（对照实验专用）
+            rules = NoConstraintExecutionRules(lot_size=lot_size)
+        elif getattr(self, 'limit_table', False):
             rules = LimitTableRules(lot_size=lot_size)
         else:
             rules = ExecutionRules(lot_size=lot_size)

@@ -251,7 +251,8 @@ def _assert_industry_rules_ready(risk_engine: Any, industry_map: Dict[str, str],
 def run_engine(data: Dict[str, pl.DataFrame],
                schedules: Dict[str, Dict[date, Any]],
                spec: Dict[str, Any], dividends: Any, st_status: Any,
-               industry_map: Dict[str, str] | None = None
+               industry_map: Dict[str, str] | None = None,
+               constraints: str = 'full'
                ) -> Tuple[Dict[str, Any], int, float]:
     used = {code: data[code] for code in schedules if code in data}
     strategies: Dict[str, BaseStrategy] = {
@@ -266,16 +267,28 @@ def run_engine(data: Dict[str, pl.DataFrame],
     engine = PortfolioBacktestEngine(used)
     engine.input_contract = BAR_CONTRACT
     engine.price_basis = 'auto'
-    # 涨跌停/可成交性默认由撮合侧 LimitTableRules 取新表；风控闸门只保留
-    # 停牌校验，避免 A 侧 PriceLimitTradable 再按旧口径否决新表放行的订单。
-    # QUANT_LIMIT_INPUT=self 时恢复旧的 A 侧双规则。
-    if limit_table_enabled():
-        engine.limit_table = True
-        engine.risk_engine = RiskEngine([NoSuspendedTrade()])
-    else:
+    lot_size = portfolio['lot_size']
+    if constraints == 'none':
+        # 执行阶梯 R0–R2：撮合约束尚未开启（相当于「理想成交」档）。
+        # 这是对照实验专用口径，默认 'full' 与会话外调用行为完全不变。
+        engine.execution_constraints = 'none'
         engine.limit_table = False
-        engine.risk_engine = RiskEngine([PriceLimitTradable(), NoSuspendedTrade()])
-    engine.risk_gate_policy = 'adv_gate'
+        engine.risk_engine = None
+        engine.risk_gate_policy = 'off'
+        lot_size = 1
+    elif constraints == 'full':
+        # 涨跌停/可成交性默认由撮合侧 LimitTableRules 取新表；风控闸门只保留
+        # 停牌校验，避免 A 侧 PriceLimitTradable 再按旧口径否决新表放行的订单。
+        # QUANT_LIMIT_INPUT=self 时恢复旧的 A 侧双规则。
+        if limit_table_enabled():
+            engine.limit_table = True
+            engine.risk_engine = RiskEngine([NoSuspendedTrade()])
+        else:
+            engine.limit_table = False
+            engine.risk_engine = RiskEngine([PriceLimitTradable(), NoSuspendedTrade()])
+        engine.risk_gate_policy = 'adv_gate'
+    else:
+        raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
     engine.set_strategies(strategies)
     engine.set_cost_model(SpecCostModel(spec['_resolved']['cost']))
     resolved_industry = dict(industry_map or {})
@@ -283,7 +296,7 @@ def run_engine(data: Dict[str, pl.DataFrame],
     t0 = time.perf_counter()
     result = engine.run_backtest(
         initial_capital=portfolio['initial_capital'],
-        lot_size=portfolio['lot_size'],
+        lot_size=lot_size,
         industry_map=resolved_industry,
         st_status=st_status,
         dividends=dividends,

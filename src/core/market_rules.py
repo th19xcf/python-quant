@@ -756,3 +756,16 @@ class ExecutionRules:
             return False
         return self._limit_breached(side, price=close_number,
                                     prev_close=prev_close, limit=limit)
+
+
+class NoConstraintExecutionRules(ExecutionRules):
+    """无约束撮合规则：关闭涨跌停 / 停牌拦截，只保留成交价有效性校验。
+
+    仅供执行阶梯 R0–R2（施工图 L5 的 ``constraints=none``）与同类对照实验
+    使用：这几档要隔离「成交时点 / 成本」对收益的影响，涨跌停与停牌拦截
+    必须尚未开启。生产回测与对外结论一律使用 ``ExecutionRules`` 或
+    ``LimitTableRules``，不得引用本类；订单簿仍会拒绝价格缺失的订单。
+    """
+
+    def block_reason(self, side: str, **kwargs: Any) -> str | None:
+        return None
