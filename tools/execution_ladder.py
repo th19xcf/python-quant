@@ -23,6 +23,11 @@ R4          加冲击成本与容量约束                                cost=f
 只含「冲击」，每一档都能落到具体成本项，避免原模板把时点与滑点混在一档
 导致「未解释差异 <2pp」无法验证。
 
+``run_ladder`` 会真正消费本表的 ``timing`` / ``constraints``：收盘档把
+``open`` 换成 ``close`` 并把信号前移一个交易日，无约束档关闭涨跌停/停牌
+拦截与整手取整（``pipeline.run_engine(constraints=...)``）。两档配置若未
+被消费，R1 与 R2 会退化成逐字相同的 spec。
+
 用法::
 
     python tools/execution_ladder.py --spec <resolved-spec.json> --json      # 输出五档配置
@@ -265,17 +270,58 @@ def real_cost_for(rung: str, base: dict[str, Any] | None = None) -> dict[str, An
     return cost
 
 
+def _close_fill_view(data: dict[str, Any]) -> dict[str, Any]:
+    """把开盘价列替换为同 bar 收盘价，供「收盘成交」档使用。
+
+    引擎在信号次一 bar 的开盘撮合，替换后同一路径即按该 bar 收盘价成交；
+    只改 ``open`` / ``raw_open``（成对替换），不碰 close/high/low/volume，
+    盯市与停牌口径不变。返回新 DataFrame，原面板不被改写。
+    """
+    import polars as pl
+
+    out: dict[str, Any] = {}
+    for code, df in data.items():
+        exprs = [pl.col(src).alias(dst) for dst, src in
+                 (('open', 'close'), ('raw_open', 'raw_close'))
+                 if dst in df.columns and src in df.columns]
+        out[code] = df.with_columns(exprs) if exprs else df
+    return out
+
+
+def _shift_signals(schedules: dict[str, dict[Any, Any]],
+                   prev_day: dict[Any, Any]) -> dict[str, dict[Any, Any]]:
+    """把信号日整体前移一个交易日（配合 ``_close_fill_view``）。
+
+    引擎「信号次日撮合」；前移后，原卖腿日与原买腿日的成交分别落在卖腿日、
+    调仓日收盘，持有期（调仓日集合）与 T+1 开盘档完全一致。首个交易日元
+    前一日时该条信号被丢弃（实际数据中调仓日均远离首日）。
+    """
+    shifted: dict[str, dict[Any, Any]] = {}
+    for code, sig in schedules.items():
+        shifted[code] = {prev_day[day]: item for day, item in sig.items()
+                         if day in prev_day}
+    return shifted
+
+
 def run_ladder(
     codes: tuple[str, ...] = ETF_BASE,
     period: dict[str, str] | None = None,
     base_cost: dict[str, Any] | None = None,
     capital: float = 1e8,
+    data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """真实跑五档，返回 ``{rung: metrics}`` 与运行元数据。
 
-    复用 ``switch_timing.load_legs`` 取 ETF 前复权行情，``compute.build_calendar``
-    与 ``pipeline.build_schedules`` 构造月末三等权调度，逐档替换 cost 后调
+    复用 ``switch_timing.load_legs`` 取 ETF 前复权行情（也可由 ``data`` 直接
+    注入合成/测试面板），``compute.build_calendar`` 与
+    ``pipeline.build_schedules`` 构造月末三等权调度，逐档按
+    ``ladder_execution_config`` 真正切换成交时点与撮合约束后调
     ``pipeline.run_engine``；指标取 ``pipeline.performance_metrics``（对外唯一口径）。
+
+    成交时点的实现（不新建第二套引擎）：引擎在信号次一 bar 的开盘撮合，
+    因此「收盘成交」档把 ``open``/``raw_open`` 替换为 ``close``/``raw_close``
+    并把信号日整体前移一个交易日，使成交落在原定调仓日收盘；「T+1 开盘」
+    档保持原信号与原始开盘价。持有期（调仓日集合）两档完全一致。
     """
     import os
     os.environ.setdefault('LOGURU_LEVEL', 'ERROR')
@@ -287,7 +333,8 @@ def run_ladder(
     period = dict(period or DEFAULT_PERIOD)
     start = date.fromisoformat(period['start'])
     end = date.fromisoformat(period['end'])
-    data = load_legs(list(codes), start, end)
+    if data is None:
+        data = load_legs(list(codes), start, end)
     _, month_ends, prev_day = compute.build_calendar(data)
     days = compute.rebalance_days(
         month_ends, 'monthly', date.fromisoformat(period['start']))
@@ -295,6 +342,8 @@ def run_ladder(
         raise RuntimeError('调仓日为空：检查区间与 ETF 行情覆盖')
     schedules = pipeline.build_schedules({d: list(codes) for d in days},
                                          prev_day, 0.01)
+    close_data = _close_fill_view(data)
+    close_schedules = _shift_signals(schedules, prev_day)
 
     metrics: dict[str, dict[str, float]] = {}
     run_meta: dict[str, Any] = {}
@@ -302,6 +351,7 @@ def run_ladder(
     # 阶梯实验用一个小的显式系数让「加冲击」这一档可观测，默认 0.005。
     impact_for_r4 = float((base_cost or BASE_COST).get('_ladder_impact', 0.005))
     for rung in RUNGS:
+        cfg = ladder_execution_config(rung)
         cost = real_cost_for(rung, base_cost)
         if rung == 'R4':
             cost['impact_coef'] = impact_for_r4
@@ -315,15 +365,33 @@ def run_ladder(
             'period': period,
             'dividend_tax': {'enabled': False},
         }}
-        result, used, secs = pipeline.run_engine(data, schedules, spec, None, None)
+        close_fill = cfg['timing'] == 'close'
+        result, used, secs = pipeline.run_engine(
+            close_data if close_fill else data,
+            close_schedules if close_fill else schedules,
+            spec, None, None, constraints=cfg['constraints'])
         path_sizes = [len(v) for v in schedules.values()]
         m = pipeline.performance_metrics(result, spec, path_sizes)
         blocked = len(result.get('blocked_orders') or [])
+        expired_items = result.get('expired_orders') or []
+        expired = len(expired_items)
+        # 涨跌停/停牌拦截导致的作废（与 zero_order 等正常空单分开统计）
+        not_tradable = sum(1 for e in expired_items
+                           if e.get('reason') == 'not_tradable')
         trades_n = max(len(result.get('trades') or []), 1)
         m['blocked_order_ratio'] = round(blocked / trades_n, 6)
         metrics[rung] = m
-        run_meta[rung] = {'cost': cost, 'engine_seconds': round(secs, 2),
-                          'used': used, 'rebalance_days': len(days)}
+        lot_size = 100 if cfg['constraints'] == 'full' else 1
+        shares = [int(t.get('shares') or 0) for t in (result.get('trades') or [])]
+        run_meta[rung] = {
+            'cost': cost, 'engine_seconds': round(secs, 2),
+            'used': used, 'rebalance_days': len(days),
+            'timing': cfg['timing'], 'constraints': cfg['constraints'],
+            'lot_size': lot_size, 'blocked_orders': blocked,
+            'expired_orders': expired, 'expired_not_tradable': not_tradable,
+            # 整手偏离笔数：R3 起必须为 0（lot_size=100 取整），R0–R2 为 lot_size=1
+            'lot_violations': sum(1 for s in shares if s % 100),
+        }
     return {'metrics': metrics, 'meta': run_meta,
             'codes': list(codes), 'period': period, 'capital': capital}
 
@@ -447,6 +515,11 @@ def selfcheck() -> list[dict[str, Any]]:
     rows.append({'case': 'R3→R4 仅新增冲击',
                  'pass': (ladder['R3']['cost']['impact_coef'] == 0.0
                           and ladder['R4']['cost']['impact_coef'] == 0.5)})
+    rows.append({'case': 'R0–R2 无撮合约束、R3 起全约束',
+                 'pass': (all(ladder[r]['execution']['constraints'] == 'none'
+                              for r in ('R0', 'R1', 'R2'))
+                          and all(ladder[r]['execution']['constraints'] == 'full'
+                                  for r in ('R3', 'R4')))})
     # 真实执行成本映射：R0 全零 / R1 费率 / R2 同 R1 / R3 加滑点 / R4 加冲击。
     real = {r: real_cost_for(r) for r in RUNGS}
     rows.append({'case': '真实映射 R0 全零',

@@ -164,6 +164,7 @@
     "tests/test_execution_core_consistency.py",
     "tests/test_execution_ladder.py",
     "tests/test_execution_ladder_run.py",
+    "tests/test_execution_ladder_wiring.py",
     "tests/test_execution_rules_config.py",
     "tests/test_extended_builders.py",
     "tests/test_extended_contracts.py",

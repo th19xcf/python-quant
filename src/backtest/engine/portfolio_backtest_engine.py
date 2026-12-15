@@ -174,6 +174,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
             price_basis=self.price_basis,
             blocked_sell_ttl_days=self.blocked_sell_ttl_days,
             limit_table=self.limit_table,
+            constraints=self.execution_constraints,
         )
         result = runner.run(
             universe=prepared_data,
