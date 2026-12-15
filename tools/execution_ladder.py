@@ -43,7 +43,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -367,7 +367,7 @@ def run_ladder(
     run_meta: dict[str, Any] = {}
     # R4 的冲击是容量分析显式建模项：实盘口径 impact_coef=0（含在滑点内），
     # 阶梯实验用一个小的显式系数让「加冲击」这一档可观测，默认 0.005。
-    impact_for_r4 = float((base_cost or BASE_COST).get('_ladder_impact', 0.005))
+    impact_for_r4 = float(cast(float, (base_cost or BASE_COST).get('_ladder_impact', 0.005)))
     for rung in RUNGS:
         cfg = ladder_execution_config(rung)
         cost = real_cost_for(rung, base_cost)
@@ -442,7 +442,7 @@ def run_capacity(
                                   date.fromisoformat(period['start']))
     schedules = pipeline.build_schedules({d: list(codes) for d in days},
                                          prev_day, 0.01)
-    impact = float((base_cost or BASE_COST).get('_ladder_impact', 0.005))
+    impact = float(cast(float, (base_cost or BASE_COST).get('_ladder_impact', 0.005)))
     rows: list[dict[str, Any]] = []
     for cap in capitals:
         cost = real_cost_for('R4', base_cost)

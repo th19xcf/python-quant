@@ -5,12 +5,12 @@
 
 ## 一、口径
 
-- **正式入口**：以下 29 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 37 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（29 个）
+## 二、正式入口（37 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -43,6 +43,14 @@
 | 27 | `tools/related_tests.py` | CI 门禁与质量 | 按 git 改动（含未跟踪）映射到相关测试并执行：tests 自身、src 模块的精确 import / 父包前缀 / 文件名兜底；映射不到时保守跑整个 `tests/`，不替代提交前全量。 | 人工日常迭代；收尾脚本按文件列表调用 |
 | 28 | `tools/source_probe.py` | 体检与校验 | 外部数据源探活与空返回归因（只读）：按 `config/external_sources.json` 做端点自检，把空结果归为源端确实没有 / 限流 / 需登录 / 端点错 / 未接线 / 网络失败，命中即存 URL、标题、日期、关键字段与 sha256 到 `probe_evidence`。 | 人工排查「取不到」时先探活归因；CI 离线单测 |
 | 29 | `tools/token_weekly_review.py` | 报告与展示 | token 消耗四步闭环周复核（只读 token_log）：度量、四类归因、与上一轮报告比较判定稿 / 回滚，输出中文周报与同名 JSON。 | 每周 token 复核（rules/token-loop.md） |
+| 30 | `tools/l3_evidence_selfcheck.py` | L3 单信号检验 | L3 判决证据自洽性逐案核验（只读核验 + 落 calibration_check.json）：从落盘证据独立复算 spec_hash 派生、DSR、经验 p、判决门槛、净值/回撤与校准门禁四行+N=1 零基准；不改已冻结产物。 | 人工逐案证据复核；tests/test_l3_evidence_selfcheck.py |
+| 31 | `tools/execution_ladder.py` | L5 执行阶梯 | L5 执行阶梯：五档配置/衰减分解/验收判据 + 真实接引擎跑 P0 三类对象（etf_base / dividend / combined，--object）与容量曲线；复用 run_engine，不另写引擎。 | tests/test_execution_ladder.py；施工图 P0 L5 阶梯 harness |
+| 32 | `tools/live_order_reconcile.py` | L8 前向对账 | L8 订单文件与三方对账骨架：只读冻结的前向记录派生 live/orders/{date}.csv，支持模型/实际/R4 三方股数对账，不改冻结脚本与前向记录七列。 | tests/test_live_order_reconcile.py；施工图 P2 L8 对账骨架 |
+| 33 | `tools/l9_attribution.py` | L9 归因 | L9 收益归因 verdict：从只读前向记录拆 etf_base 股/债/金贡献与 dividend 择时贡献；数据未回填时输出 not_executed 不编造数字。 | tests/test_l9_attribution.py；施工图 L9 归因层 |
+| 34 | `tools/verdict_gate.py` | CI 门禁与质量 | verdict.md 统一门禁与草稿生成器：按首行分派 L3 lineage schema（委派 l3_lineage_check，唯一 schema）与回测结论模板；阈值只引用 l3_contract 的 RD-11 冻结口径，不另设阈值、不计算 DSR。 | tools/finalize_commit.py；tools/daily_update.py verdict_gate 步骤；ci.yml Verdict gate step |
+| 35 | `tools/l6_robustness.py` | 回测与评估 | L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）；判据只引用 RD-11 冻结口径，PBO 仅诊断，n_trials 必须显式传入。 | tests/test_l6_robustness.py；ci.yml Verdict gate step（--selfcheck） |
+| 36 | `tools/etf_basis_check.py` | 回测与评估 | L0 ETF 复权/分红核对（dividend_coverage + hfq 阶跃 + 除息事件）+ P1 run_id 四要素抽查；只读落 verdict，不补数不联网。 | tests/test_etf_basis_check.py；施工图 L0 / P1 验收 |
+| 37 | `tools/l6_walk_forward.py` | 回测与评估 | L6 滚动 walk-forward 诊断（train 36/test 6/step 6 月）：分年度超额、超额最大回撤、月度胜率；state=diagnostic_only、used_for_decision=false，统计检验仍归 benchmark_eval（RD-5）。 | tests/test_l6_walk_forward.py；施工图 L6 诊断 |
 
 常用命令：
 

@@ -345,6 +345,14 @@ files = [
     "tools/related_tests.py",
     "tools/source_probe.py",
     "tools/token_weekly_review.py",
+    "tools/l3_evidence_selfcheck.py",
+    "tools/execution_ladder.py",
+    "tools/live_order_reconcile.py",
+    "tools/l9_attribution.py",
+    "tools/verdict_gate.py",
+    "tools/l6_robustness.py",
+    "tools/etf_basis_check.py",
+    "tools/l6_walk_forward.py",
 ]
 follow_imports = "silent"
 

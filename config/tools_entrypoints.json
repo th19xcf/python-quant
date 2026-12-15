@@ -495,19 +495,6 @@
       ]
     },
     {
-      "path": "tools/research/safe_read.py",
-      "category": "CI 门禁与质量",
-      "purpose": "研究/回测入口取数守卫：FORBIDDEN.txt 6 条禁读片段、safe_read() 显式 allow、静态 lint（scan_source/scan_repository）；--entrypoints 为实施计划 P1「回测入口直接读禁读路径=0」的机检（评估文档 §二 否决全仓禁直读后的替代方案）。",
-      "usage": [
-        "python tools/research/safe_read.py --scan",
-        "python tools/research/safe_read.py --entrypoints"
-      ],
-      "callers": [
-        "tests/test_research_read_guard.py",
-        "施工图 P1 验收"
-      ]
-    },
-    {
       "path": "tools/etf_basis_check.py",
       "category": "回测与评估",
       "purpose": "L0 ETF 复权/分红核对（dividend_coverage + hfq 阶跃 + 除息事件）+ P1 run_id 四要素抽查（确定性抽 10/24，校验 code_head/data_version_sha256/spec_sha256/period 与产物存在）。只读落 verdict，不补数不联网。",

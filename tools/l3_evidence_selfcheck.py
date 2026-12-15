@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
 
     dirs = ([Path(p) if Path(p).is_absolute() else ROOT / p for p in args.dir]
             if args.dir else [ROOT / 'docs' / 'evidence' / d for d in FORMAL_DIRS])
-    reports: list[dict[str, Any]] = []
+    reports: list[tuple[Path, dict[str, Any]]] = []
     bad = 0
     for d in dirs:
         if not d.is_dir():

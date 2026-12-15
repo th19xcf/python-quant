@@ -131,20 +131,20 @@ def scan_source(source: str, rel_path: str, *, patterns=None) -> list[tuple[str,
         return text
 
     violations = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+    for walk_node in ast.walk(tree):
+        if not isinstance(walk_node, ast.Call):
             continue
-        func = node.func
+        func = walk_node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', '')
         if name not in READ_FUNCS:
             continue
         text = ''.join(
-            [_literal_text(arg, resolve) for arg in node.args]
-            + [_literal_text(kw.value, resolve) for kw in node.keywords]
+            [_literal_text(arg, resolve) for arg in walk_node.args]
+            + [_literal_text(kw.value, resolve) for kw in walk_node.keywords]
         )
         hits = forbidden_hits(text, patterns=patterns)
         if hits:
-            violations.append((rel_path, node.lineno, hits))
+            violations.append((rel_path, walk_node.lineno, hits))
     return violations
 
 
