@@ -166,7 +166,7 @@ CRITICAL_DIRS: tuple[str, ...] = (
     'research/events/data/backfill',
     'research/events/data/backfill_supplement',
     # 2026-12-12 L2 备份审计补齐：行情、涨跌停与交易日历此前完全未收录
-    # （审计 work/备份完整性审计_2026-12-12.md §3.2）。
+    # （审计 docs/evidence/备份完整性审计_2026-12-12.md §3.2）。
     'data/local_store/quotes',
     'data/local_store/meta/limit',
     'data/local_store/meta/trading_calendar',

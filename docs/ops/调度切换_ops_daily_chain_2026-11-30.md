@@ -7,7 +7,7 @@
 
 - 实际年表 **18 条 = 10 Active + 8 Paused**（非 12 条），以用户提供的 ID 为准。
 - 处置：**1 条改造为链入口**（`741fc494`）、**8 条并入链后停用**、**1 条保留**（`efdc66c1`）、**8 条 Paused 维持不动**。
-- 仓库内**不存在 quant 相关 Windows 计划任务**：`schtasks` 全量枚举无非 Microsoft 项，见 `work/数据时效与日更覆盖核查_2026-11-29.md:48`。本次切换对象是 Trae 定时任务，不是 Windows 任务。
+- 仓库内**不存在 quant 相关 Windows 计划任务**：`schtasks` 全量枚举无非 Microsoft 项，见 `docs/evidence/数据时效与日更覆盖核查_2026-11-29.md:48`。本次切换对象是 Trae 定时任务，不是 Windows 任务。
 
 ## 1 Active 10 条逐条对照
 
@@ -70,7 +70,7 @@
   - 月 1 日：`work/ops_switch_20261130/dryrun_after_20261201_monthstart.txt`（含 dividend、oos）
   - 周六：`work/ops_switch_20261130/dryrun_after_20261205_sat.txt`（weekly + backup）
   - 周日：`work/ops_switch_20261130/dryrun_after_20261206_sun.txt`（仅 backup）
-- Windows 计划任务核查：`schtasks` 无非 Microsoft 项；另见 `work/数据时效与日更覆盖核查_2026-11-29.md:48`。
+- Windows 计划任务核查：`schtasks` 无非 Microsoft 项；另见 `docs/evidence/数据时效与日更覆盖核查_2026-11-29.md:48`。
 
 ## 7 本轮代码变更
 

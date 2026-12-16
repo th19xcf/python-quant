@@ -201,7 +201,7 @@ class MarginFilterConfig:
     """融资余额 5 日增速分位剔除（选股侧可选闸门，默认关闭）。
 
     仅作用于新建仓候选：剔除当日横截面「融资余额 N 日增速」排名最高的
-    ``exclude_top_pct`` 部分。依据 ``work/个股两融买点_2026-11-22/结论.md``
+    ``exclude_top_pct`` 部分。依据 ``docs/evidence/个股两融买点_2026-11-22/结论.md``
     ——该高增速档在 5/20 日均显著跑输且跨市值稳健，是本轮唯一的反向效应。
 
     ``enabled=False`` 时完全不读两融数据，选股行为与未接入本过滤器逐位一致。
@@ -231,7 +231,7 @@ class MarginFilterConfig:
 class Rev5ExcludeConfig:
     """近 N 日复权收益最高分位剔除（排除层规则一，默认关闭）。
 
-    口径沿用 ``work/REV5与异常换手_2026-11-22/factor_definition.md``：
+    口径沿用 ``docs/evidence/REV5与异常换手_2026-11-22/factor_definition.md``：
     ``REV5[t] = -(close_hfq[t]/close_hfq[t-window] - 1)``，Q1（最低 REV5，
     即近 5 日涨幅最大）为被剔除组；等价地按近 5 日复权收益排名剔除最高
     ``exclude_top_pct``。只用当日及以前数据，停牌导致的窗口缺口置空。

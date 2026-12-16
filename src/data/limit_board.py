@@ -286,7 +286,7 @@ _RELEASE_ERROR_LIMIT_UP_KEYS = [
 #: 与 ``SUSPECTED_LIMIT_UP_UNRESOLVED`` / ``RELEASE_ERROR_LIMIT_UP_UNRESOLVED``
 #: （只禁买）对称，本名单只禁卖；``limit_basis`` 与置空的涨跌停价保持原值，
 #: 不臆造参考价。构成：触界 19 行（13 行一字 + 4 行收在最高 + 2 行收在最低）
-#: + 临界 2 行，来自 ``work/涨跌停21行可卖判定核查_2026-12-12.md`` 的逐行定性。
+#: + 临界 2 行，来自 ``docs/evidence/涨跌停21行可卖判定核查_2026-12-12.md`` 的逐行定性。
 #: 同属 resume_reference_reset / g_share_unresolved 的其余行当日收盘在本地
 #: 幅度带内（未触界），不因本名单改动，避免误禁合法卖出。
 MISSING_REFERENCE_LIMIT_UNSELLABLE = frozenset({
