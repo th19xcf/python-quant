@@ -44,7 +44,10 @@
 9. token 记账门禁（提交前，默认开启）：本次会话主题在当日 token 流水里必须有行；
    ``--calls`` / ``--token-row`` 的调用数与流水行相差 >20% 即拒提交；调用数 >40
    时 ``work/progress.md`` 必须含该主题。逃生口 ``--skip-token-gate`` + 理由
-   （或 ``QUANT_SKIP_TOKEN_GATE=<理由>``），跳过时写 ``work/logs/token_gate_skip.log``。
+   （或 ``QUANT_SKIP_TOKEN_GATE=<理由>``）且必须带责任人 ``--token-gate-owner``
+   （或 ``QUANT_TOKEN_GATE_OWNER``），责任人缺失即拒提交；跳过时写
+   ``work/logs/token_gate_skip.log``（第 4 列为责任人，``unassigned`` 即未签收，
+   次日复核自动升级待派）。
 
 幂等：重复执行同一条命令时，若 ``--paths`` 已无改动且 HEAD 的提交信息与
 ``--message`` 一致，直接打印「无改动」并返回 0，不产生空提交、不重复推送。
@@ -142,6 +145,10 @@ TOKEN_GATE_PROGRESS_CALLS = 40
 TOKEN_GATE_TOLERANCE = 0.20
 #: token 记账门禁逃生口环境变量；值即留痕理由，未设置 = 校验开启（默认）。
 TOKEN_GATE_SKIP_ENV = 'QUANT_SKIP_TOKEN_GATE'  # noqa: S105 - 环境变量名，非密钥
+#: 逃生口责任人环境变量；``--token-gate-owner`` 缺省时取它，两者都空即拒提交。
+TOKEN_GATE_OWNER_ENV = 'QUANT_TOKEN_GATE_OWNER'  # noqa: S105 - 环境变量名，非密钥
+#: 视同「未填责任人」的占位值：显式写成这些一律拒提交。
+TOKEN_GATE_OWNER_PLACEHOLDERS = frozenset({'unassigned', 'unknown', 'none', '-'})
 #: 调用数 >40 时必须先存在的进度记录文件。
 PROGRESS_FILE = ROOT / 'work' / 'progress.md'
 #: 逃生口留痕日志（跳过门禁时必须写一行）。
@@ -1658,11 +1665,35 @@ def check_token_gate(args: argparse.Namespace, message: str, *,
     return TokenGate(skipped=False, note='')
 
 
+def _gate_owner(args: argparse.Namespace) -> str:
+    """逃生口责任人：``--token-gate-owner`` 优先，其次 ``QUANT_TOKEN_GATE_OWNER``。
+
+    占位值（``unassigned`` / ``unknown`` / ``none`` / ``-``）视为未填；空串即
+    「没有责任人」，由调用方拒提交。
+    """
+    owner = ((getattr(args, 'token_gate_owner', '') or '').strip()
+             or (os.environ.get(TOKEN_GATE_OWNER_ENV) or '').strip())
+    return '' if owner.lower() in TOKEN_GATE_OWNER_PLACEHOLDERS else owner
+
+
+def _require_gate_owner(args: argparse.Namespace) -> str:
+    """逃生口责任人必填：缺失或占位值即拒提交（第 4 列为空的留痕无法销账）。"""
+    owner = _gate_owner(args)
+    if not owner:
+        raise FinalizeError(
+            '--skip-token-gate 必须同时给出责任人：加 --token-gate-owner '
+            f'<责任人/会话号>（或设置 {TOKEN_GATE_OWNER_ENV}=<责任人>）。'
+            '无责任人的留痕无法销账、次日只会升级成待派单，因此拒绝写入。')
+    return owner
+
+
 def _log_token_gate_skip(gate: TokenGate, topic: str, owner: str = '') -> None:
     """逃生口留痕：写一行到 ``work/logs/token_gate_skip.log``，写失败不阻断。
 
-    第 4 列为责任人：缺省写 ``unassigned``，复核侧据此把该行判为未销账
-    并在次日升级为待派单条目（``token_cost_report.py --reminder``）。
+    第 4 列为责任人，CLI 入口已强校验为必填（见 :func:`_gate_owner`）；
+    ``unassigned`` 兜底只留给直接调用本函数的历史/测试路径。写成 ``unassigned``
+    或历史缺列的行由 ``token_cost_report.py --reminder`` 判为未销账，
+    次日自动升级为待派单条目。
     """
     try:
         TOKEN_GATE_SKIP_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -1803,7 +1834,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--skip-token-gate-reason', default='',
                         help='跳过 token 记账门禁的理由（逃生口留痕用）')
     parser.add_argument('--token-gate-owner', default='',
-                        help='逃生口责任人（写入留痕第 4 列；缺省 unassigned，次日升级待派单）')
+                        help='逃生口责任人（必填；缺省取 QUANT_TOKEN_GATE_OWNER，'
+                             '两者都空即拒提交；写入留痕第 4 列）')
     args = parser.parse_args(argv)
 
     lock = None
@@ -1838,10 +1870,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         gate = check_token_gate(args, message)
         if gate.skipped:
-            _log_token_gate_skip(gate, _gate_topic(args, message),
-                                 getattr(args, 'token_gate_owner', ''))
-            print(f'token 门禁：已跳过（{gate.note}）｜留痕 {TOKEN_GATE_SKIP_LOG}',
-                  file=sys.stderr)
+            owner = _require_gate_owner(args)
+            _log_token_gate_skip(gate, _gate_topic(args, message), owner)
+            print(f'token 门禁：已跳过（{gate.note}）｜责任人 {owner}｜'
+                  f'留痕 {TOKEN_GATE_SKIP_LOG}', file=sys.stderr)
         try:
             lock = acquire('finalize_commit')
         except BackupBusy as exc:

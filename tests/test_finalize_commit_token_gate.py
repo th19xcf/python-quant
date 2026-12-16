@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tools import finalize_commit as fc
+from tools import token_cost_report as tcr
 from tools import token_log_append as token_log
 
 TOPIC = 'feat(tools): 收口加 token 记账门禁'
@@ -213,3 +214,92 @@ def test_skip_env_value_is_reason(tmp_path, monkeypatch):
 
     assert gate.skipped is True
     assert gate.note == '紧急热修'
+
+
+# ---------------------------------------------------------------------------
+# 逃生口责任人制度（2026-12-17 自查 #7）：留痕第 4 列必填，空责任人即「未签收」，
+# 次日复核由 token_cost_report --reminder 自动升级为待派单条目。
+# ---------------------------------------------------------------------------
+
+
+def test_gate_owner_required_and_placeholder_rejected(monkeypatch):
+    """责任人取 --token-gate-owner 优先、环境变量兜底；占位值一律判未填。"""
+    monkeypatch.delenv(fc.TOKEN_GATE_OWNER_ENV, raising=False)
+    assert fc._gate_owner(_args()) == ''
+    assert fc._gate_owner(_args(token_gate_owner='unassigned')) == ''  # noqa: S106
+    assert fc._gate_owner(_args(token_gate_owner='session-abc')) == 'session-abc'  # noqa: S106
+
+    monkeypatch.setenv(fc.TOKEN_GATE_OWNER_ENV, 'owner-from-env')
+    assert fc._gate_owner(_args()) == 'owner-from-env'
+    assert fc._gate_owner(_args(token_gate_owner='session-abc')) == 'session-abc'  # noqa: S106
+
+
+def test_require_gate_owner_raises_when_missing(monkeypatch):
+    """跳过门禁但没给责任人 → 拒提交，报错信息给两种补法。"""
+    monkeypatch.delenv(fc.TOKEN_GATE_OWNER_ENV, raising=False)
+
+    with pytest.raises(fc.FinalizeError) as excinfo:
+        fc._require_gate_owner(_args(skip_token_gate=True,
+                                     skip_token_gate_reason='链路验证'))  # noqa: S106
+
+    text = str(excinfo.value)
+    assert '--token-gate-owner' in text and fc.TOKEN_GATE_OWNER_ENV in text
+    owner = fc._require_gate_owner(_args(token_gate_owner='session-abc'))  # noqa: S106
+    assert owner == 'session-abc'
+
+
+def test_skip_log_writes_owner_as_fourth_column(tmp_path, monkeypatch):
+    """带责任人跳过时，留痕第 4 列即责任人（复核侧据此销账）。"""
+    log = tmp_path / 'token_gate_skip.log'
+    monkeypatch.setattr(fc, 'TOKEN_GATE_SKIP_LOG', log)
+
+    fc._log_token_gate_skip(fc.TokenGate(skipped=True, note='紧急热修'), TOPIC,
+                            'session-abc')
+
+    parts = log.read_text(encoding='utf-8').strip().split('\t')
+    assert parts[1] == TOPIC
+    assert parts[2] == '紧急热修'
+    assert parts[3] == 'session-abc'
+
+
+def test_empty_owner_marks_skip_unsigned(tmp_path):
+    """第 4 列 unassigned / 历史缺列 → 责任人空，即「未签收」。"""
+    log = tmp_path / 'skip.log'
+    log.write_text('2026-12-16T10:00:00\t主题A\t理由A\tunassigned\n'
+                   '2026-12-16T10:01:00\t主题B\t理由B\t张三\n'
+                   '2026-12-16T10:02:00\t主题C\t理由C\n', encoding='utf-8')
+
+    owners = {row['topic']: row['owner'] for row in tcr.read_gate_skips(log)}
+
+    assert owners == {'主题A': '', '主题B': '张三', '主题C': ''}
+
+
+def test_unsigned_skip_escalates_to_todo_ledger(tmp_path):
+    """无责任人且已过当日 → 自动在待办台账追加一条「待派」，不覆盖历史行。"""
+    todo = tmp_path / 'todo_ledger.csv'
+    open_skips = {
+        '2026-12-16|主题A': {'date': '2026-12-16', 'topic': '主题A', 'owner': '',
+                            'escalated': False, 'todo_id': ''},
+    }
+
+    escalated = tcr._escalate_open_skips(open_skips, '2026-12-17', todo)
+
+    assert len(escalated) == 1
+    rows = list(csv.DictReader(todo.open(encoding='utf-8-sig', newline='')))
+    assert rows and '逃生口未销账且无责任人' in rows[0]['title']
+    assert rows[0]['owner_session'] == ''
+    assert open_skips['2026-12-16|主题A']['escalated'] is True
+
+
+def test_reminder_lists_unsigned_skip_as_need_dispatch():
+    """日报名单把空责任人单列为「无责任人 / 需派单」。"""
+    report = {'rows': 0, 'verdict': 'ok', 'structural_overruns': []}
+    open_skips = {
+        '2026-12-16|主题A': {'date': '2026-12-16', 'topic': '主题A', 'owner': '',
+                            'escalated': False, 'todo_id': ''},
+    }
+
+    text = '\n'.join(tcr._reminder_lines(report, [], [], [], open_skips, []))
+
+    assert '无责任人' in text
+    assert '需派单' in text

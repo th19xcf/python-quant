@@ -10,8 +10,9 @@
    「回滚上一处改动」，并尝试从 CSV 的规则类记录定位回滚目标；
 4. 输出：`docs/evidence/<YYYYMMDD>/token闭环周报_<日期>.md` + 同名 `.json`（下轮对比用）。
 
-数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本，7 列中文表头
-`日期/会话主题/类型/工具调用数/耗时分钟/是否超支/归因类别`，字段顺序固定），可用 `--log` 覆盖。
+数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本，16 列英文表头
+`date,task_id,topic,task_class,source,model,tool_calls,duration_min,input_tokens,output_tokens,total_tokens,overrun,attribution,missing_reason,project,legacy_kind`，
+字段以账本实际表头为准、`tools/token_cost_report.py` 的 `COLUMNS` 为唯一真源），可用 `--log` 覆盖。
 本仓 `logs/token_log.csv` 为历史草稿，只保留文件、不再作为数据源。
 本脚本只读流水，不回写。
 
