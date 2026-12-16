@@ -1,0 +1,9 @@
+code,cninfo_name_list,tushare_cache,stock_basic,status,evidence
+000022,yes,none,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+000748,yes,D,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+300060,no,none,no,caliber_excluded_not_in_any_name_list,work/等外部三项收口_2026-12-16/evidence.json#events
+600005,yes,D,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+600832,yes,D,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+601299,yes,D,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+601313,yes,none,no,caliber_excluded_delisted_old_code,work/等外部三项收口_2026-12-16/evidence.json#events
+001235,yes,none,no,name_list_missed_confirmed_cninfo,work/等外部三项收口_2026-12-16/evidence.json#events
