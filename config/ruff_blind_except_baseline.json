@@ -9,10 +9,10 @@
     "tests",
     "scripts"
   ],
-  "total": 334,
+  "total": 340,
   "by_rule": {
     "E722": 0,
-    "BLE001": 334
+    "BLE001": 340
   },
   "by_file": {
     "src/advice/exclusion_layer.py": 1,
@@ -106,7 +106,10 @@
     "tools/_oneshot/backfill_financials_history_sina.py": 1,
     "tools/_oneshot/backfill_reference_history.py": 2,
     "tools/_oneshot/collect_external_gaps_20261215.py": 2,
+    "tools/_oneshot/external_gaps_closure_20261216.py": 4,
+    "tools/_oneshot/external_gaps_closure_retest_20261216.py": 1,
     "tools/_oneshot/fix_name_history_end_dates.py": 1,
+    "tools/_oneshot/portfolio_rule_random_baseline_20261122.py": 1,
     "tools/alpha_authenticity_check.py": 1,
     "tools/b_topn_picks.py": 1,
     "tools/backfill_delisted_quotes.py": 1,
@@ -1481,10 +1484,40 @@
       "anchor": "collect_stock_moneyflow"
     },
     {
+      "file": "tools/_oneshot/external_gaps_closure_20261216.py",
+      "line": 45,
+      "rule": "BLE001"
+    },
+    {
+      "file": "tools/_oneshot/external_gaps_closure_20261216.py",
+      "line": 111,
+      "rule": "BLE001"
+    },
+    {
+      "file": "tools/_oneshot/external_gaps_closure_20261216.py",
+      "line": 253,
+      "rule": "BLE001"
+    },
+    {
+      "file": "tools/_oneshot/external_gaps_closure_20261216.py",
+      "line": 263,
+      "rule": "BLE001"
+    },
+    {
+      "file": "tools/_oneshot/external_gaps_closure_retest_20261216.py",
+      "line": 26,
+      "rule": "BLE001"
+    },
+    {
       "file": "tools/_oneshot/fix_name_history_end_dates.py",
       "line": 173,
       "rule": "BLE001",
       "anchor": "list_unresolved"
+    },
+    {
+      "file": "tools/_oneshot/portfolio_rule_random_baseline_20261122.py",
+      "line": 107,
+      "rule": "BLE001"
     },
     {
       "file": "tools/alpha_authenticity_check.py",
@@ -2176,5 +2209,7 @@
       "rule": "BLE001",
       "anchor": "_verify_code"
     }
-  ]
+  ],
+  "amended_at": "2026-12-16",
+  "amend_reason": "work/ 下 3 个一次性归档脚本按用途迁入 tools/_oneshot/（git mv 保历史），其存量盲捕获随之进入扫描面，按「存量冻结」登记基线；未改代码语义。"
 }
