@@ -209,7 +209,6 @@ def test_status_bar_falls_back_to_daily_when_intraday_unavailable():
     quotes = {
         '000001.SH': {'close': 3400.0, 'pct_chg': 1.23, 'date': '2026-12-15'},
         '399001.SZ': {'close': 10500.0, 'pct_chg': -0.56, 'date': '2026-12-15'},
-        '399006.SZ': {'close': 2100.0, 'pct_chg': 0.0, 'date': '2026-12-15'},
     }
     stub = _layout_stub(SimpleNamespace(
         get_intraday_quote=lambda code: None,
@@ -220,12 +219,12 @@ def test_status_bar_falls_back_to_daily_when_intraday_unavailable():
     stub._refresh_market_info()
 
     text = stub.market_info_label.text()
-    assert text.count('(12-15 收盘)') == 3, text
+    assert text.count('(12-15 收盘)') == 2, text
     assert '盘中' not in text
 
 
 def test_status_bar_clears_text_when_all_sources_fail():
-    """三个指数实时与日线全部失败时清空旧文本，不残留上一次的实时/收盘。"""
+    """显示指数实时与日线全部失败时清空旧文本，不残留上一次的实时/收盘。"""
 
     def _raise(code: str):
         raise RuntimeError('boom')

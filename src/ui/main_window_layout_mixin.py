@@ -44,10 +44,12 @@ class MainWindowLayoutMixin:
     """主窗口骨架布局：导航栏、中央标签页、右侧信息栏与状态栏。"""
 
     # 状态栏展示的指数：(ts_code, 显示名)
+    # 只保留被生产链路消费的代码：000001.SH 是交易日历与体检主源，399001.SZ 是
+    # 分层/会话台账的日历第二源；399006.SZ 无基准、策略、回测消费者，已从状态栏移除
+    # （数据侧采集与体检清单不变，判定依据见 work/状态栏指数取舍_2026-12-16.md）
     STATUS_BAR_INDEX_CODES = (
         ('000001.SH', '上证指数'),
         ('399001.SZ', '深证成指'),
-        ('399006.SZ', '创业板指'),
     )
     # 状态栏指数刷新间隔：日更在收盘后写回本地日线，5 分钟内即可显示新值
     STATUS_BAR_REFRESH_MS = 300_000
@@ -565,7 +567,7 @@ class MainWindowLayoutMixin:
                     continue
             if quote is None:
                 continue
-            # 三个指数各自按自身涨跌幅取色：涨红、跌绿、平（0.00%）灰
+            # 每个指数各自按自身涨跌幅取色：涨红、跌绿、平（0.00%）灰
             pct = float(quote['pct_chg'])
             if pct > 0:
                 color = UPDOWN_COLOR_UP
@@ -589,9 +591,9 @@ class MainWindowLayoutMixin:
                 "括号内为本机采样时刻（非交易所时间戳）；"
                 "其余时段或非交易日为本地日线收盘口径。")
         else:
-            # 三个指数实时与日线全部取不到：清空旧文本，禁止残留上一次的「实时」
+            # 显示指数实时与日线全部取不到：清空旧文本，禁止残留上一次的「实时」
             label.setText("指数行情：取数失败（离线）")
-            label.setToolTip("三个指数的实时快照与本地日线均不可读，请检查本地数据与网络")
+            label.setToolTip("显示指数的实时快照与本地日线均不可读，请检查本地数据与网络")
 
         # 刷新节奏跟随交易时段：盘中 15 秒，非交易时段回到日线间隔（不外呼）
         timer = getattr(self, '_market_info_timer', None)
