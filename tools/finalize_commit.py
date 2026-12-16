@@ -1653,13 +1653,18 @@ def check_token_gate(args: argparse.Namespace, message: str, *,
     return TokenGate(skipped=False, note='')
 
 
-def _log_token_gate_skip(gate: TokenGate, topic: str) -> None:
-    """逃生口留痕：写一行到 ``work/logs/token_gate_skip.log``，写失败不阻断。"""
+def _log_token_gate_skip(gate: TokenGate, topic: str, owner: str = '') -> None:
+    """逃生口留痕：写一行到 ``work/logs/token_gate_skip.log``，写失败不阻断。
+
+    第 4 列为责任人：缺省写 ``unassigned``，复核侧据此把该行判为未销账
+    并在次日升级为待派单条目（``token_cost_report.py --reminder``）。
+    """
     try:
         TOKEN_GATE_SKIP_LOG.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().isoformat(timespec='seconds')
         with TOKEN_GATE_SKIP_LOG.open('a', encoding='utf-8') as handle:
-            handle.write(f'{stamp}\t{topic}\t{gate.note}\n')
+            handle.write(f'{stamp}\t{topic}\t{gate.note}\t'
+                         f'{owner.strip() or "unassigned"}\n')
     except OSError as exc:
         print(f'token 门禁逃生口留痕写入失败：{exc}', file=sys.stderr)
 
@@ -1792,6 +1797,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='跳过 token 记账门禁（须同时给理由，留痕到 work/logs/token_gate_skip.log）')
     parser.add_argument('--skip-token-gate-reason', default='',
                         help='跳过 token 记账门禁的理由（逃生口留痕用）')
+    parser.add_argument('--token-gate-owner', default='',
+                        help='逃生口责任人（写入留痕第 4 列；缺省 unassigned，次日升级待派单）')
     args = parser.parse_args(argv)
 
     lock = None
@@ -1826,7 +1833,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         gate = check_token_gate(args, message)
         if gate.skipped:
-            _log_token_gate_skip(gate, _gate_topic(args, message))
+            _log_token_gate_skip(gate, _gate_topic(args, message),
+                                 getattr(args, 'token_gate_owner', ''))
             print(f'token 门禁：已跳过（{gate.note}）｜留痕 {TOKEN_GATE_SKIP_LOG}',
                   file=sys.stderr)
         try:

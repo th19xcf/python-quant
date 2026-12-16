@@ -47,6 +47,9 @@ def _run(tmp_path: Path, *extra: str) -> int:
         '--log', str(tmp_path / 'token_log.csv'),
         '--state', str(tmp_path / 'state.json'),
         '--ledger', str(tmp_path / 'task_ledger.csv'),  # 默认不存在 → 行覆盖不判定
+        '--gate-skip-log', str(tmp_path / 'gate_skip.log'),
+        '--todo-ledger', str(tmp_path / 'todo_ledger.csv'),
+        '--budget-config', str(tmp_path / 'budgets.json'),
         *extra,
     ])
 
@@ -195,7 +198,7 @@ def test_reminder_trigger_and_silence(tmp_path, capsys):
     assert _run(tmp_path, '--reminder') == 0
     first = capsys.readouterr().out
     assert first.startswith('[token-cost]')
-    assert '缺失' in first
+    assert '新增红灯' in first
     assert (tmp_path / 'state.json').is_file()
 
     assert _run(tmp_path, '--reminder') == 0

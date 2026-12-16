@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "note": "按 task_class 的默认调用预算；连续 2 轮复核超支下调一档（档位 BUDGET_LADDER），budget_exempt=true 的类不动；task_ledger.py add --task-class 读取本文件",
+  "classes": {
+    "research": {"budget": 40, "budget_exempt": false},
+    "data": {"budget": 45, "budget_exempt": false},
+    "engineering": {"budget": 35, "budget_exempt": false},
+    "verification": {"budget": 35, "budget_exempt": false},
+    "rules": {"budget": 20, "budget_exempt": false},
+    "docs": {"budget": 35, "budget_exempt": false},
+    "ops": {"budget": 35, "budget_exempt": false},
+    "query": {"budget": 10, "budget_exempt": false}
+  }
+}

@@ -35,6 +35,13 @@
 阈值红灯：单日度量缺失率 >20%（并冻结趋势判定）、流水行覆盖 <95%、未归类超支 ≥2、
 单任务调用数 >72（触发复盘提示）。
 
+``--reminder``（定时入口）除原阈值窗口外，只要出现**新增红灯**或**新增超支单**当次
+就输出（红灯项、超支单数、涉及类型与日期），无新增时静默；同一 ``task_class`` 连续
+2 轮复核超支即把该类默认预算下调一档（写回 ``config/token_class_budgets.json``，派单时
+由 ``task_ledger.py add --task-class`` 读取写入台账 ``budget_calls``）；当日
+``token_gate_skip`` 行保持未销账，缺责任人时次日复核自动在 ``docs/ops/todo_ledger.csv``
+追加一条「待派」并输出「需派单」。
+
 用法::
 
     python tools/token_cost_report.py
@@ -56,6 +63,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
+try:  # 以模块导入（tests）与以脚本运行（python tools/xxx.py）两种入口都要能读同源实现
+    from tools import todo_ledger, token_budget
+except ImportError:  # pragma: no cover - 脚本直跑时的 sys.path[0] 是 tools/
+    import todo_ledger  # type: ignore[no-redef]
+    import token_budget  # type: ignore[no-redef]
 # 默认读唯一账本 g:/data/资产中心/work/token_log.csv（dispatch-template §A⑫/§A⑲）；
 # 本仓 logs/token_log.csv 仅为历史草稿，不再作为默认数据源；可用 --log 显式覆盖。
 DEFAULT_LOG = Path('g:/data/资产中心/work/token_log.csv')
@@ -158,6 +170,14 @@ INSUFFICIENT_LABEL = '不足，不判定'
 #: token 计量修复生效日：此前落库的行与 ``source=legacy`` 视为「历史不可补」，
 #: 此后仍未采集到 token 的行单独计「新单未采集」，两者不混成一个缺失数。
 METERING_SINCE = '2026-12-10'
+#: 连续几次复核超支才把该类默认预算下调一档。
+DOWNGRADE_STREAK = 2
+#: 门禁逃生口留痕（``finalize_commit`` 写，tab 分隔：时间 / 主题 / 理由 / 责任人）。
+DEFAULT_GATE_SKIP_LOG = ROOT / 'work' / 'logs' / 'token_gate_skip.log'
+#: 「需派单」条目落点：与 ``todo_ledger`` 同一本台账，不另开清单。
+DEFAULT_TODO_LEDGER = ROOT / 'docs' / 'ops' / 'todo_ledger.csv'
+#: 各类默认预算配置：复核下调写回这里，派单由 ``task_ledger.py`` 读取。
+DEFAULT_BUDGET_CONFIG = token_budget.DEFAULT_CONFIG
 
 
 @dataclass
@@ -703,13 +723,194 @@ def _emit_report(text: str, out: str) -> None:
     print(f'已写入：{out_path}')
 
 
+def _save_state(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
+                    encoding='utf-8')
+
+
+def read_gate_skips(path: Path) -> list[dict[str, str]]:
+    """读门禁逃生口留痕：``时间 \\t 主题 \\t 理由 [\\t 责任人]``；缺列的行跳过。"""
+    if not path.is_file():
+        return []
+    rows: list[dict[str, str]] = []
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        parts = line.split('\t')
+        if len(parts) < 3 or not parts[0].strip():
+            continue
+        stamp = parts[0].strip()
+        owner = parts[3].strip() if len(parts) > 3 else ''
+        if owner.lower() in {'unassigned', 'unknown', '-', 'none'}:
+            owner = ''
+        rows.append({
+            'key': f'{stamp[:10]}|{parts[1].strip()}',
+            'date': stamp[:10],
+            'topic': parts[1].strip(),
+            'reason': parts[2].strip(),
+            'owner': owner,
+        })
+    return rows
+
+
+def _update_class_streak(previous: Any, overrun_classes: set[str]) -> dict[str, int]:
+    """连续复核计数：本轮超支的类 +1，其余清零（只留 >0 的）。"""
+    streak: dict[str, int] = {}
+    if isinstance(previous, dict):
+        for name, value in previous.items():
+            try:
+                streak[str(name)] = int(value)
+            except (TypeError, ValueError):
+                continue
+    for name in TASK_CLASSES:
+        streak[name] = streak.get(name, 0) + 1 if name in overrun_classes else 0
+    return {name: value for name, value in sorted(streak.items()) if value > 0}
+
+
+def _reminder_lines(report: dict[str, Any], red_flags: list[str],
+                    new_red: list[str], new_overruns: list[dict[str, Any]],
+                    open_skips: dict[str, dict[str, Any]],
+                    applied: list[dict[str, Any]]) -> list[str]:
+    """新增红灯 / 新增超支 / 未销账逃生口 / 调档：逐项可见，不折叠成一行。"""
+    today = date.today().isoformat()
+    classes = '、'.join(sorted({item['task_class'] for item in new_overruns})) or '无'
+    days = '、'.join(sorted({item['date'] for item in new_overruns})) or '无'
+    lines = [
+        f"[token-cost] {date.today().isoformat()} 复核 | {report['rows']} 单 | "
+        f"新增红灯 {len(new_red)} 项 / 当前红灯 {len(red_flags)} 项 | "
+        f"新增超支 {len(new_overruns)} 单（类型 {classes}；日期 {days}）| "
+        f"判定 {report['verdict']}",
+    ]
+    for text in new_red[:5]:
+        lines.append(f'- 红灯：{text}')
+    if len(new_red) > 5:
+        lines.append(f'- 红灯：另 {len(new_red) - 5} 项见报告')
+    for item in new_overruns[:5]:
+        detail = '、'.join(item.get('flags') or []) or '人工标超支'
+        lines.append(f"  · 超支 {item['date']} | {item['task_id']} | "
+                     f"{item['task_class']} | {detail}")
+    if len(new_overruns) > 5:
+        lines.append(f'  · 超支另 {len(new_overruns) - 5} 单见报告')
+    for item in list(open_skips.values())[:8]:
+        owner = item.get('owner') or '无责任人'
+        tag = f'，已升级 {item["todo_id"]}' if item.get('escalated') else ''
+        need = '，需派单' if (not item.get('owner')
+                            and item.get('date', '') < today) else ''
+        lines.append(f"- 未销账逃生口：{item['date']} {item['topic'][:60]}"
+                     f"（{owner}{need}{tag}）")
+    if len(open_skips) > 8:
+        lines.append(f'- 未销账逃生口：另 {len(open_skips) - 8} 条见待派台账')
+    for item in applied:
+        lines.append(f"- 调档：{item['task_class']} 连续 {DOWNGRADE_STREAK} 轮超支 → "
+                     f"预算 {item['from']}→{item['to']}；依据：{item['basis']}")
+    return lines
+
+
+def _escalate_open_skips(open_skips: dict[str, dict[str, Any]], today: str,
+                         todo_path: Path) -> list[str]:
+    """无责任人且已过当日的逃生口 → 在待派台账追加一条「待派」，返回编号。"""
+    escalated: list[str] = []
+    for item in open_skips.values():
+        if item.get('owner') or item.get('escalated') or item['date'] >= today:
+            continue
+        todo_id = todo_ledger.append_pending(
+            todo_path,
+            source=f"token_cost_report --reminder（{item['date']} 逃生口）",
+            title=f"token 门禁逃生口未销账且无责任人：{item['topic'][:60]}",
+            note='gate_skip 次日仍未补责任人，自动升级；需派单补 token 流水并补责任人字段')
+        item['escalated'] = True
+        item['todo_id'] = todo_id
+        escalated.append(todo_id)
+    return escalated
+
+
+def _apply_budget_downgrades(overruns: list[dict[str, Any]],
+                             streak: dict[str, int],
+                             budgets: dict[str, dict[str, Any]],
+                             config: Path) -> list[dict[str, Any]]:
+    """同一类连续 ``DOWNGRADE_STREAK`` 轮超支 → 下调一档并写回配置。"""
+    by_class: dict[str, list[float]] = {}
+    for item in overruns:
+        if item['rule_hit'] and item['calls'] is not None:
+            by_class.setdefault(item['task_class'], []).append(float(item['calls']))
+    applied: list[dict[str, Any]] = []
+    for name, values in sorted(by_class.items()):
+        entry = budgets.get(name) or {}
+        if entry.get('budget_exempt') or streak.get(name, 0) < DOWNGRADE_STREAK:
+            continue
+        plan = token_budget.plan_downgrade(name, values, int(entry.get('budget', 30)))
+        if plan is None:
+            continue
+        token_budget.persist(config, name, plan['to'])
+        applied.append(plan)
+    return applied
+
+
 def _run_reminder(args: argparse.Namespace, report: dict[str, Any]) -> int:
+    """定时复核入口：新增红灯 / 新增超支即时输出，静默也推进连超计数与待派升级。"""
     state_path = Path(args.state)
     state = _read_state(state_path)
     due, _ = _reminder_due(state, report['rows'], args.round_size)
-    if args.force_reminder or due:
-        print(_one_line(report))
-        _write_state(state_path, report['rows'])
+    today = date.today().isoformat()
+
+    open_skips: dict[str, dict[str, Any]] = {}
+    for key, item in (state.get('gate_skip_open') or {}).items():
+        if isinstance(item, dict):
+            open_skips[str(key)] = dict(item)
+    skip_rows = read_gate_skips(Path(args.gate_skip_log))
+    red_flags = list(report['red_flags'])
+    for skip in skip_rows:
+        entry = open_skips.get(skip['key'], {})
+        entry.update({'date': skip['date'], 'topic': skip['topic'],
+                      'owner': skip['owner'],
+                      'escalated': bool(entry.get('escalated')),
+                      'todo_id': entry.get('todo_id', '')})
+        open_skips[skip['key']] = entry
+    for item in open_skips.values():
+        owner = item.get('owner') or '无责任人'
+        red_flags.append(f"token 门禁逃生口未销账：{item['topic']}"
+                         f"（{item['date']}，{owner}）")
+
+    escalated = _escalate_open_skips(open_skips, today, Path(args.todo_ledger))
+    for key in args.close_gate_skip or []:
+        open_skips.pop(str(key).strip(), None)
+
+    seen_red = {str(text) for text in (state.get('seen_red_flags') or [])}
+    new_red = [text for text in red_flags if text not in seen_red]
+    overruns = [item for item in report['overruns']
+                if item['rule_hit'] or item['recorded']]
+    overrun_keys = [f"{item['date']}|{item['task_id']}" for item in overruns]
+    seen_overruns = {str(key) for key in (state.get('seen_overruns') or [])}
+    new_overruns = [item for item, key in zip(overruns, overrun_keys, strict=True)
+                    if key not in seen_overruns]
+
+    by_class = {item['task_class'] for item in overruns if item['rule_hit']}
+    streak = _update_class_streak(state.get('class_streak'), by_class)
+    applied = _apply_budget_downgrades(
+        overruns, streak, token_budget.load(Path(args.budget_config)),
+        Path(args.budget_config))
+
+    emitted = bool(args.force_reminder or due or new_red or new_overruns
+                   or applied or open_skips or escalated)
+    if emitted:
+        print('\n'.join(_reminder_lines(report, red_flags, new_red, new_overruns,
+                                        open_skips, applied)))
+    payload: dict[str, Any] = {
+        'seen_red_flags': sorted(set(red_flags)),
+        'seen_overruns': sorted(set(overrun_keys)),
+        'class_streak': streak,
+        'gate_skip_open': open_skips,
+    }
+    if emitted:
+        payload['last_run'] = today
+        payload['last_row_count'] = report['rows']
+    else:
+        payload['last_run'] = state.get('last_run', today)
+        payload['last_row_count'] = state.get('last_row_count', report['rows'])
+    _save_state(state_path, payload)
     return 0
 
 
@@ -1011,42 +1212,6 @@ def writeback(path: Path, tasks: list[Task], *, apply: bool) -> dict[str, Any]:
     return {'changed': changed, 'applied': applied, 'details': details[:20]}
 
 
-def _one_line(report: dict[str, Any]) -> str:
-    rounds = report['rounds']
-    if rounds['verdict'] in {'连降', '反弹', '混合'}:
-        round_text = (f"近两轮{rounds['verdict']}"
-                      f"（调用{rounds.get('calls_change_pct', '?')}%，"
-                      f"耗时{rounds.get('duration_change_pct', '?')}%）")
-    else:
-        round_text = f"近两轮{rounds['verdict']}"
-    projects = ' '.join(f'{name}:{count}' for name, count in report['projects'].items())
-    coverage = report.get('coverage')
-    coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
-    token_measured = report.get('token_measured', 0)
-    token_historical = report.get('missing_tokens_historical', 0)
-    token_new = report.get('missing_tokens_new', report['missing_tokens'])
-    return (f"[token-cost] {date.today().isoformat()} 复核 | "
-            f"{report['rows']} 单（{len(report['task_classes'])} 类 / "
-            f"{len(report['models'])} 模型）| "
-            f"项目 {projects or '无'} | "
-            f"超支 {report['overrun_total']} 单（未归类 {len(report['unclassified'])}）| "
-            f"度量覆盖 调用 {report['calls_measured']}/{report['rows']}"
-            f"（{report['calls_coverage']:.1%}）/ 耗时 "
-            f"{report['duration_measured']}/{report['rows']}"
-            f"（{report['duration_coverage']:.1%}）/ 两项齐全 "
-            f"{report['measurable_rows']}/{report['rows']}"
-            f"（{report['measurable_coverage']:.1%}），"
-            f"未度量两项皆缺 {report['unmeasured_rows']} 单，"
-            f"缺失任一项 {report['missing_rows']} 单"
-            f"（{report['missing_rate']:.1%}，不摊入均值）| "
-            f"token 已计量 {token_measured} / 未计量 {report['missing_tokens']} 单"
-            f"（历史不可补 {token_historical} / 新单未采集 {token_new}）| "
-            f"行覆盖 {coverage_text} | 红灯 {len(report['red_flags'])} | "
-            f"复盘提示 {len(report['review_hints'])} | "
-            f"{round_text} | 异常 {len(report['anomalies'])} 个 | "
-            f"判定 {report['verdict']}")
-
-
 def _fmt(value: Any, digits: int = 1) -> str:
     if value is None:
         return '?'
@@ -1272,13 +1437,6 @@ def _read_state(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def _write_state(path: Path, total: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {'last_run': date.today().isoformat(), 'last_row_count': total}
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
-                    encoding='utf-8')
-
-
 def _reminder_due(state: dict[str, Any], total: int, round_size: int) -> tuple[bool, int]:
     """触发条件：无状态、新增 ≥ round_size 单、距上次 ≥7 天、流水被重写。"""
     if not state:
@@ -1308,6 +1466,14 @@ def main(argv: list[str] | None = None) -> int:
                         help='忽略触发条件，强制输出一行摘要')
     parser.add_argument('--state', default=str(DEFAULT_STATE),
                         help='提醒状态文件路径')
+    parser.add_argument('--gate-skip-log', default=str(DEFAULT_GATE_SKIP_LOG),
+                        help='门禁逃生口留痕，用于「未销账」判定')
+    parser.add_argument('--todo-ledger', default=str(DEFAULT_TODO_LEDGER),
+                        help='待派单台账（与 todo_ledger 同源），用于无责任人升级')
+    parser.add_argument('--budget-config', default=str(DEFAULT_BUDGET_CONFIG),
+                        help='各类默认预算配置；复核下调时写回')
+    parser.add_argument('--close-gate-skip', action='append', default=[],
+                        help='手工销账一条逃生口，键为 <日期>|<主题>，可重复')
     parser.add_argument('--ledger', default=str(DEFAULT_LEDGER),
                         help='任务台账 CSV，用于算流水行覆盖；缺省 logs/task_ledger.csv')
     parser.add_argument('--since', default='', help='统计窗口起日 YYYY-MM-DD（含）')

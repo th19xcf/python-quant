@@ -63,6 +63,10 @@ else:  # pragma: no cover
     import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
+try:  # 模块导入（tests）与脚本直跑（python tools/task_ledger.py）两种入口同源
+    from tools import token_budget
+except ImportError:  # pragma: no cover - 脚本直跑时 sys.path[0] 是 tools/
+    import token_budget  # type: ignore[no-redef]
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 FIELDS = [
     'dispatched_at', 'session_id', 'title', 'phase',
@@ -384,6 +388,15 @@ def cmd_add(args: argparse.Namespace) -> int:
     budget_arg = args.budget_calls
     if budget_arg is None and args.phase == 'done':
         budget_arg = _prior_budget(rows, args.session_id, args.title)
+    if budget_arg is None and args.phase == 'dispatch' and args.task_class:
+        # 唯一消费路径：复核下调后的类默认预算由这里写进台账 budget_calls。
+        default = token_budget.class_budget(args.task_class,
+                                            Path(args.budget_config))
+        if default is not None:
+            budget_arg = default
+            print(f'预算取 {args.task_class} 类默认 {default}'
+                  f'（{args.budget_config}）；已按下调后的类预算派单',
+                  file=sys.stderr)
     try:
         budget_text = _validate_write(
             args.title, budget_arg, allow_unmeasured=args.phase == 'done')
@@ -877,6 +890,10 @@ def main(argv: list[str] | None = None) -> int:
                      help='同一任务累计轮次；缺省取该任务既有行数 +1')
     add.add_argument('--tool-calls', type=int)
     add.add_argument('--budget-calls', type=int, help='派单预算调用数，用于超支率统计')
+    add.add_argument('--task-class', default='',
+                     help='8 类任务类名；未给 --budget-calls 时取该类默认预算')
+    add.add_argument('--budget-config', default=str(token_budget.DEFAULT_CONFIG),
+                     help='各类默认预算配置（复核下调后写回同一文件）')
     add.add_argument('--duration-min', type=float)
     add.add_argument('--note', default='')
     add.add_argument('--dispatched-at', default='',

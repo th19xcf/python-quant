@@ -226,6 +226,32 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def append_pending(path: Path | str, *, source: str, title: str,
+                   note: str = '', severity: str = '中') -> str:
+    """自动升级入口：追加一条「待派」条目并返回编号（不覆盖历史行）。
+
+    供 ``token_cost_report --reminder`` 把「gate_skip 无责任人」的未销账项升级为
+    待派单条目；与 ``add`` 写同一本台账、同一套字段，不另开清单。
+    """
+    path = Path(path)
+    _, rows = _read(path)
+    row = {
+        'id': _next_id(rows),
+        'found_date': _today(),
+        'source': str(source).strip(),
+        'title': str(title).strip(),
+        'severity': _validate_severity(severity),
+        'status': BLOCKING_STATUS,
+        'owner_session': '',
+        'close_evidence': '',
+        'updated_at': _today(),
+        'note': str(note).strip(),
+    }
+    rows.append(row)
+    _write(path, rows)
+    return row['id']
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     title = args.title.strip()
     source = args.source.strip()
