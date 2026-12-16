@@ -1,0 +1,768 @@
+{
+ "dim_total": 1945,
+ "dim_by_class": [
+  {
+   "cls": "amount_too_small",
+   "len": 1493
+  },
+  {
+   "cls": "amount_zero",
+   "len": 317
+  },
+  {
+   "cls": "amount_too_big",
+   "len": 135
+  }
+ ],
+ "dim_0613": 24,
+ "dim_pre2000": 1920,
+ "dim_other": 1,
+ "dim_stocks": [
+  {
+   "ts_code": "600602.SH",
+   "len": 489
+  },
+  {
+   "ts_code": "600654.SH",
+   "len": 353
+  },
+  {
+   "ts_code": "600656.SH",
+   "len": 327
+  },
+  {
+   "ts_code": "600651.SH",
+   "len": 160
+  },
+  {
+   "ts_code": "600652.SH",
+   "len": 85
+  },
+  {
+   "ts_code": "600601.SH",
+   "len": 41
+  },
+  {
+   "ts_code": "600653.SH",
+   "len": 31
+  },
+  {
+   "ts_code": "600604.SH",
+   "len": 19
+  },
+  {
+   "ts_code": "600606.SH",
+   "len": 13
+  },
+  {
+   "ts_code": "600608.SH",
+   "len": 13
+  },
+  {
+   "ts_code": "600605.SH",
+   "len": 10
+  },
+  {
+   "ts_code": "600688.SH",
+   "len": 6
+  },
+  {
+   "ts_code": "000004.SZ",
+   "len": 6
+  },
+  {
+   "ts_code": "600618.SH",
+   "len": 6
+  },
+  {
+   "ts_code": "600623.SH",
+   "len": 6
+  }
+ ],
+ "dim_stock_n": 280,
+ "dim_rel_buckets": [
+  {
+   "b": -6.0,
+   "len": 10
+  },
+  {
+   "b": -5.0,
+   "len": 3
+  },
+  {
+   "b": -4.0,
+   "len": 6
+  },
+  {
+   "b": -3.0,
+   "len": 6
+  },
+  {
+   "b": -2.5,
+   "len": 2
+  },
+  {
+   "b": -2.0,
+   "len": 1200
+  },
+  {
+   "b": -1.5,
+   "len": 266
+  }
+ ],
+ "dim_year": [
+  {
+   "year": 1990,
+   "len": 34
+  },
+  {
+   "year": 1991,
+   "len": 1015
+  },
+  {
+   "year": 1992,
+   "len": 511
+  },
+  {
+   "year": 1993,
+   "len": 101
+  },
+  {
+   "year": 1994,
+   "len": 10
+  },
+  {
+   "year": 1995,
+   "len": 249
+  },
+  {
+   "year": 2006,
+   "len": 24
+  },
+  {
+   "year": 2007,
+   "len": 1
+  }
+ ],
+ "dim_samples": [
+  {
+   "ts_code": "000001.SZ",
+   "date": "1995-11-17",
+   "close": 7.17,
+   "volume": 46.0,
+   "amount": 3340000.0,
+   "ratio": 10126.735795282275,
+   "rel": 101.26753137009699
+  },
+  {
+   "ts_code": "000002.SZ",
+   "date": "1991-11-15",
+   "close": 14.8,
+   "volume": 222.0,
+   "amount": 17348000.0,
+   "ratio": 5280.009739469198,
+   "rel": 52.734496326866065
+  },
+  {
+   "ts_code": "000002.SZ",
+   "date": "1991-11-18",
+   "close": 12.0,
+   "volume": 155.0,
+   "amount": 9807000.0,
+   "ratio": 5272.580645161291,
+   "rel": 52.660297685987864
+  },
+  {
+   "ts_code": "000003.SZ",
+   "date": "1993-04-09",
+   "close": 46.5,
+   "volume": 5376.0,
+   "amount": 76000.0,
+   "ratio": 0.3040194572452637,
+   "rel": 0.0030300260642584405
+  },
+  {
+   "ts_code": "000003.SZ",
+   "date": "1993-08-03",
+   "close": 18.9,
+   "volume": 23757.0,
+   "amount": 1671000.0,
+   "ratio": 3.7215430573177763,
+   "rel": 0.03709095649702394
+  },
+  {
+   "ts_code": "000009.SZ",
+   "date": "1993-08-02",
+   "close": 16.2,
+   "volume": 26090.0,
+   "amount": 319000.0,
+   "ratio": 0.7547473370905081,
+   "rel": 0.007544024899407428
+  },
+  {
+   "ts_code": "000505.SZ",
+   "date": "1993-07-29",
+   "close": 17.6,
+   "volume": 12934.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0
+  },
+  {
+   "ts_code": "000505.SZ",
+   "date": "1993-08-02",
+   "close": 17.55,
+   "volume": 15269.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0
+  },
+  {
+   "ts_code": "000505.SZ",
+   "date": "1993-08-04",
+   "close": 18.2,
+   "volume": 14148.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0
+  }
+ ],
+ "raw_600601.SH": [
+  {
+   "date": "1990-12-19",
+   "close": 185.3,
+   "volume": 50.0,
+   "amount": 37000.0,
+   "ratio": 3.9935240151106313,
+   "rel": 0.039946606755670286,
+   "cls": "amount_too_small"
+  },
+  {
+   "date": "1990-12-20",
+   "close": 194.6,
+   "volume": 21.0,
+   "amount": 16000.0,
+   "ratio": 3.915235158811726,
+   "rel": 0.03916349536230186,
+   "cls": "amount_too_small"
+  },
+  {
+   "date": "1990-12-21",
+   "close": 204.3,
+   "volume": 8.0,
+   "amount": 6000.0,
+   "ratio": 3.6710719530102787,
+   "rel": 0.036721168352510734,
+   "cls": "amount_too_small"
+  },
+  {
+   "date": "1990-12-24",
+   "close": 214.5,
+   "volume": 1.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0,
+   "cls": "amount_zero"
+  },
+  {
+   "date": "1990-12-26",
+   "close": 236.5,
+   "volume": 2.0,
+   "amount": 1000.0,
+   "ratio": 2.1141649048625792,
+   "rel": 0.021147666509987156,
+   "cls": "amount_too_small"
+  },
+  {
+   "date": "1990-12-28",
+   "close": 238.9,
+   "volume": 5.0,
+   "amount": 4000.0,
+   "ratio": 3.3486814566764336,
+   "rel": 0.03349634578224839,
+   "cls": "amount_too_small"
+  }
+ ],
+ "raw_600600.SH": [
+  {
+   "date": "1993-12-23",
+   "close": 8.09,
+   "volume": 10235.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0,
+   "cls": "amount_zero"
+  },
+  {
+   "date": "1995-06-14",
+   "close": 3.94,
+   "volume": 2693.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0,
+   "cls": "amount_zero"
+  }
+ ],
+ "raw_000613.SZ": [
+  {
+   "date": "2007-06-05",
+   "close": 3.07,
+   "volume": 2.0,
+   "amount": 0.0,
+   "ratio": 0.0,
+   "rel": 0.0,
+   "cls": "amount_zero"
+  }
+ ],
+ "raw_000415.SZ": [
+  {
+   "date": "2006-07-13",
+   "close": 2.91,
+   "volume": 53365.01,
+   "amount": 152699.0,
+   "ratio": 0.9833012897685586,
+   "rel": 0.009833886739853612,
+   "cls": "amount_too_small"
+  }
+ ],
+ "vwap_gap_q": [
+  0.963,
+  0.9939,
+  0.9999,
+  1.0062,
+  1.0397
+ ],
+ "shares_ctx": [
+  {
+   "ts_code": "301558.SZ",
+   "cols": [
+    "ts_code",
+    "effective_date",
+    "total_share",
+    "float_share",
+    "free_float_share",
+    "change_reason",
+    "source",
+    "fetched_at",
+    "free_float_share_filled",
+    "free_float_source"
+   ],
+   "rows": [
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2014-05-30",
+     "total_share": 11764723,
+     "float_share": 5288241,
+     "free_float_share": null,
+     "change_reason": "新三板上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2015-12-31",
+     "total_share": 668591223,
+     "float_share": 55951041,
+     "free_float_share": null,
+     "change_reason": "增发A股上市,其他变动原因",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2017-04-11",
+     "total_share": 668591223,
+     "float_share": 62427523,
+     "free_float_share": null,
+     "change_reason": "首发限售股份上市,高管股份变动",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2017-06-07",
+     "total_share": 668591223,
+     "float_share": 279740593,
+     "free_float_share": null,
+     "change_reason": "网下配售股份上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2017-12-15",
+     "total_share": 670391223,
+     "float_share": 280190593,
+     "free_float_share": null,
+     "change_reason": "增发A股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2018-05-11",
+     "total_share": 670391223,
+     "float_share": 446790863,
+     "free_float_share": null,
+     "change_reason": "网下配售股份上市,高管股份变动",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2021-06-30",
+     "total_share": 670391223,
+     "float_share": null,
+     "free_float_share": null,
+     "change_reason": "上市前股本",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    },
+    {
+     "ts_code": "301558.SZ",
+     "effective_date": "2023-09-19",
+     "total_share": 788851223,
+     "float_share": 111231855,
+     "free_float_share": null,
+     "change_reason": "首发A股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:18:45.168869",
+     "free_float_share_filled": null,
+     "free_float_source": "excluded"
+    }
+   ]
+  },
+  {
+   "ts_code": "600602.SH",
+   "cols": [
+    "ts_code",
+    "effective_date",
+    "total_share",
+    "float_share",
+    "free_float_share",
+    "change_reason",
+    "source",
+    "fetched_at",
+    "free_float_share_filled",
+    "free_float_source"
+   ],
+   "rows": [
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1990-12-19",
+     "total_share": 2000000,
+     "float_share": 510900,
+     "free_float_share": 510900,
+     "change_reason": "首发A股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 510900,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1992-02-21",
+     "total_share": 3000000,
+     "float_share": 510900,
+     "free_float_share": 510900,
+     "change_reason": "首发B股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 510900,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1992-12-01",
+     "total_share": 300000000,
+     "float_share": 51090000,
+     "free_float_share": 51090000,
+     "change_reason": "拆细",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 51090000,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1993-03-29",
+     "total_share": 365763000,
+     "float_share": 91962000,
+     "free_float_share": 91962000,
+     "change_reason": "送股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 91962000,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1994-05-09",
+     "total_share": 402339300,
+     "float_share": 101158200,
+     "free_float_share": 101158200,
+     "change_reason": "送股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 101158200,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1995-05-29",
+     "total_share": 482807100,
+     "float_share": 121389800,
+     "free_float_share": 121389800,
+     "change_reason": "送股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 121389800,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1996-06-03",
+     "total_share": 531087800,
+     "float_share": 133528800,
+     "free_float_share": 133528800,
+     "change_reason": "送股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 133528800,
+     "free_float_source": "raw"
+    },
+    {
+     "ts_code": "600602.SH",
+     "effective_date": "1998-07-07",
+     "total_share": 637305451,
+     "float_share": 160234589,
+     "free_float_share": 160234589,
+     "change_reason": "送股上市,转增股上市",
+     "source": "eastmoney:stock_zh_a_gbjg_em",
+     "fetched_at": "2026-11-28 09:19:28.497288",
+     "free_float_share_filled": 160234589,
+     "free_float_source": "raw"
+    }
+   ]
+  }
+ ],
+ "ev_missing": 440,
+ "ev_bj": 249,
+ "ev_b_sz": 35,
+ "ev_b_sh": 23,
+ "ev_old3": 107,
+ "ev_rest_n": 26,
+ "ev_rest": [
+  "000022.SZ",
+  "000748.SZ",
+  "001235.SZ",
+  "002710.SZ",
+  "002720.SZ",
+  "300060.SZ",
+  "300361.SZ",
+  "300728.SZ",
+  "600005.SH",
+  "600832.SH",
+  "601299.SH",
+  "601313.SH",
+  "603302.SH",
+  "603361.SH",
+  "688688.SH",
+  "A14326.SH",
+  "A15222.SH",
+  "A19410.SH",
+  "A19464.SH",
+  "A20548.SZ",
+  "A20754.SZ",
+  "A22363.SH",
+  "A22466.SZ",
+  "A23273.SZ",
+  "A25041.SH",
+  "A26081.SZ"
+ ],
+ "ev_old3_sample": [
+  "400080",
+  "400081",
+  "400082",
+  "400086",
+  "400087",
+  "400088",
+  "400093",
+  "400099",
+  "400101",
+  "400102"
+ ],
+ "ev_bj_in_basic": 348,
+ "ev_rows_by_class": {
+  "BJ": 2288,
+  "B_SZ": 175,
+  "B_SH": 88,
+  "OLD3": 728,
+  "REST": 116
+ },
+ "ann_bad_n": 21,
+ "ann_rows": [
+  {
+   "ts_code": "920008.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2017-04-21",
+   "a_b": "2017-04-21",
+   "a_c": "2018-03-30"
+  },
+  {
+   "ts_code": "920010.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2018-04-26",
+   "a_b": "2018-04-26",
+   "a_c": "2017-04-24"
+  },
+  {
+   "ts_code": "920037.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2017-08-07",
+   "a_b": "2017-08-07",
+   "a_c": "2017-02-28"
+  },
+  {
+   "ts_code": "920066.BJ",
+   "end_date": "2020-12-31",
+   "a_i": "2022-04-13",
+   "a_b": "2022-04-13",
+   "a_c": "2022-06-10"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2022-12-31",
+   "a_i": "2024-09-30",
+   "a_b": "2023-04-30",
+   "a_c": "2024-09-30"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2023-12-31",
+   "a_i": "2024-09-30",
+   "a_b": "2024-04-30",
+   "a_c": "2024-09-30"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2024-03-31",
+   "a_i": "2024-09-30",
+   "a_b": "2024-04-30",
+   "a_c": "2024-09-30"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2024-12-31",
+   "a_i": "2025-04-28",
+   "a_b": "2025-04-30",
+   "a_c": "2025-04-28"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2025-06-30",
+   "a_i": "2025-08-28",
+   "a_b": "2025-08-31",
+   "a_c": "2025-08-28"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2025-09-30",
+   "a_i": "2025-11-25",
+   "a_b": "2025-10-31",
+   "a_c": "2025-11-25"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2025-12-31",
+   "a_i": "2026-03-12",
+   "a_b": "2026-04-30",
+   "a_c": "2026-03-12"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2026-03-31",
+   "a_i": "2026-06-09",
+   "a_b": "2026-04-30",
+   "a_c": "2026-06-09"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2026-06-30",
+   "a_i": "2026-08-21",
+   "a_b": "2026-08-31",
+   "a_c": "2026-08-21"
+  },
+  {
+   "ts_code": "920067.BJ",
+   "end_date": "2026-09-30",
+   "a_i": "2026-10-28",
+   "a_b": "2026-10-31",
+   "a_c": "2026-10-28"
+  },
+  {
+   "ts_code": "920080.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2017-04-27",
+   "a_b": "2017-04-27",
+   "a_c": "2018-04-26"
+  },
+  {
+   "ts_code": "920092.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2018-04-11",
+   "a_b": "2018-04-11",
+   "a_c": "2017-04-10"
+  },
+  {
+   "ts_code": "920436.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2018-05-30",
+   "a_b": "2018-05-30",
+   "a_c": "2017-04-18"
+  },
+  {
+   "ts_code": "920438.BJ",
+   "end_date": "2016-12-31",
+   "a_i": "2017-04-25",
+   "a_b": "2017-04-25",
+   "a_c": "2018-04-26"
+  },
+  {
+   "ts_code": "920729.BJ",
+   "end_date": "2018-09-30",
+   "a_i": "2019-10-21",
+   "a_b": "2019-10-21",
+   "a_c": "2018-10-26"
+  },
+  {
+   "ts_code": "920765.BJ",
+   "end_date": "2017-06-30",
+   "a_i": "2018-01-05",
+   "a_b": "2018-01-05",
+   "a_c": "2017-08-28"
+  },
+  {
+   "ts_code": "920974.BJ",
+   "end_date": "2022-12-31",
+   "a_i": "2023-01-31",
+   "a_b": "2023-01-31",
+   "a_c": "2023-04-26"
+  }
+ ],
+ "ann_total_2010": 267938
+}

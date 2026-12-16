@@ -5,7 +5,7 @@
 
 用法::
 
-    python tools/error_oriented_audit.py --report work/数据错误审计_2026-12-16.md
+    python tools/error_oriented_audit.py --report docs/evidence/20261216/数据错误审计_2026-12-16.md
 
 类别与判据见 ``CATEGORIES``；已有 R1–R8 自洽规则与号段检查的命中统一标「已登记」。
 """

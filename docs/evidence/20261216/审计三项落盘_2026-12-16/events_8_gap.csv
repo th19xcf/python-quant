@@ -1,0 +1,9 @@
+ts_code,in_stock_basic,in_quotes,financial_tables,event_rows,event_min,event_max,judgement,fixable
+000022.SZ,false,false,"",19,2015-05-22,2018-11-20,名录源未收录该代码（吸收合并后退市 A 股，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+000748.SZ,false,false,"",27,2010-01-30,2016-12-26,名录源未收录该代码（吸收合并后退市 A 股，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+300060.SZ,false,false,"",6,2023-07-15,2026-01-31,名录源未收录该代码（旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+600005.SH,false,false,"",16,2012-04-24,2017-01-25,名录源未收录该代码（吸收合并退市，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+600832.SH,false,false,"",5,2012-03-29,2015-03-26,名录源未收录该代码（吸收合并退市，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+601299.SH,false,false,"",5,2011-07-08,2015-03-30,名录源未收录该代码（吸收合并退市，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+601313.SH,false,false,"",17,2015-03-25,2018-01-30,名录源未收录该代码（重组更名换码，旧代码无行情无财报）,否：本地无权威 name/list_date/delist_date，不得编造名录行
+001235.SZ,false,false,"income,balance,cashflow",2,2019-02-28,2022-04-26,名录源漏采：001234/001236 均在册，财报连续至 2026，行情随之缺,否：本地无权威 name/list_date/delist_date，不得编造名录行

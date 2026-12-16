@@ -1,0 +1,453 @@
+{
+ "ct": [
+  {
+   "y": 1990,
+   "amount_too_small": 30,
+   "amount_zero": 4,
+   "amount_too_big": 0
+  },
+  {
+   "y": 1991,
+   "amount_too_small": 980,
+   "amount_zero": 28,
+   "amount_too_big": 7
+  },
+  {
+   "y": 1992,
+   "amount_too_small": 451,
+   "amount_zero": 50,
+   "amount_too_big": 10
+  },
+  {
+   "y": 1993,
+   "amount_too_small": 5,
+   "amount_zero": 95,
+   "amount_too_big": 1
+  },
+  {
+   "y": 1994,
+   "amount_too_small": 3,
+   "amount_zero": 3,
+   "amount_too_big": 4
+  },
+  {
+   "y": 1995,
+   "amount_too_small": 0,
+   "amount_zero": 136,
+   "amount_too_big": 113
+  },
+  {
+   "y": 2006,
+   "amount_too_small": 24,
+   "amount_zero": 0,
+   "amount_too_big": 0
+  },
+  {
+   "y": 2007,
+   "amount_too_small": 0,
+   "amount_zero": 1,
+   "amount_too_big": 0
+  }
+ ],
+ "d0613": [
+  {
+   "ts_code": "000049.SZ",
+   "close": 6.44,
+   "vol": 23832.52,
+   "amt": 1546.0,
+   "vol_med_nb": 11574.835,
+   "amt_med_nb": 8055298.5,
+   "vol_ratio": 2.059,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000415.SZ",
+   "close": 2.91,
+   "vol": 53365.01,
+   "amt": 152699.0,
+   "vol_med_nb": 38925.94,
+   "amt_med_nb": 12037519.5,
+   "vol_ratio": 1.371,
+   "amt_ratio": 0.013
+  },
+  {
+   "ts_code": "000417.SZ",
+   "close": 3.98,
+   "vol": 56764.46,
+   "amt": 20.0,
+   "vol_med_nb": 34856.59,
+   "amt_med_nb": 14750140.0,
+   "vol_ratio": 1.629,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000514.SZ",
+   "close": 5.78,
+   "vol": 121971.51,
+   "amt": 67.0,
+   "vol_med_nb": 18941.705,
+   "amt_med_nb": 9700440.5,
+   "vol_ratio": 6.439,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000528.SZ",
+   "close": 7.98,
+   "vol": 237143.5,
+   "amt": 173.0,
+   "vol_med_nb": 128742.88500000001,
+   "amt_med_nb": 105422748.0,
+   "vol_ratio": 1.842,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000534.SZ",
+   "close": 5.38,
+   "vol": 27575.79,
+   "amt": 14.0,
+   "vol_med_nb": 20800.989999999998,
+   "amt_med_nb": 9894609.5,
+   "vol_ratio": 1.326,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000657.SZ",
+   "close": 16.85,
+   "vol": 27685.66,
+   "amt": 41273.0,
+   "vol_med_nb": 21000.58,
+   "amt_med_nb": 33570686.0,
+   "vol_ratio": 1.318,
+   "amt_ratio": 0.001
+  },
+  {
+   "ts_code": "000727.SZ",
+   "close": 3.65,
+   "vol": 103756.01,
+   "amt": 38.0,
+   "vol_med_nb": 48068.7,
+   "amt_med_nb": 18805297.0,
+   "vol_ratio": 2.158,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000788.SZ",
+   "close": 3.18,
+   "vol": 25596.27,
+   "amt": 76638.0,
+   "vol_med_nb": 15938.27,
+   "amt_med_nb": 5249030.0,
+   "vol_ratio": 1.606,
+   "amt_ratio": 0.015
+  },
+  {
+   "ts_code": "000833.SZ",
+   "close": 8.7,
+   "vol": 71698.76,
+   "amt": 64.0,
+   "vol_med_nb": 40339.31,
+   "amt_med_nb": 36214892.0,
+   "vol_ratio": 1.777,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "000909.SZ",
+   "close": 4.43,
+   "vol": 44964.15,
+   "amt": 19.0,
+   "vol_med_nb": 23453.115,
+   "amt_med_nb": 10935189.5,
+   "vol_ratio": 1.917,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "002002.SZ",
+   "close": 5.78,
+   "vol": 29796.77,
+   "amt": 1743.0,
+   "vol_med_nb": 13797.54,
+   "amt_med_nb": 8277816.25,
+   "vol_ratio": 2.16,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "002051.SZ",
+   "close": 16.49,
+   "vol": 96781.15,
+   "amt": 156405.0,
+   "vol_med_nb": 41798.479999999996,
+   "amt_med_nb": 70455070.0,
+   "vol_ratio": 2.315,
+   "amt_ratio": 0.002
+  },
+  {
+   "ts_code": "600081.SH",
+   "close": 3.54,
+   "vol": 23817.86,
+   "amt": 7.0,
+   "vol_med_nb": 15961.305,
+   "amt_med_nb": 6002473.5,
+   "vol_ratio": 1.492,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600088.SH",
+   "close": 12.83,
+   "vol": 69788.21,
+   "amt": 9102.0,
+   "vol_med_nb": 36797.87,
+   "amt_med_nb": 53102436.0,
+   "vol_ratio": 1.897,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600093.SH",
+   "close": 2.21,
+   "vol": 40818.07,
+   "amt": 917.0,
+   "vol_med_nb": 34155.275,
+   "amt_med_nb": 7855060.5,
+   "vol_ratio": 1.195,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600345.SH",
+   "close": 9.05,
+   "vol": 35475.89,
+   "amt": 337.0,
+   "vol_med_nb": 12023.224999999999,
+   "amt_med_nb": 8968238.5,
+   "vol_ratio": 2.951,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600522.SH",
+   "close": 3.92,
+   "vol": 67084.06,
+   "amt": 26669.0,
+   "vol_med_nb": 41484.965,
+   "amt_med_nb": 17293209.0,
+   "vol_ratio": 1.617,
+   "amt_ratio": 0.002
+  },
+  {
+   "ts_code": "600592.SH",
+   "close": 11.37,
+   "vol": 35992.66,
+   "amt": 41.0,
+   "vol_med_nb": 13564.555,
+   "amt_med_nb": 16210403.0,
+   "vol_ratio": 2.653,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600594.SH",
+   "close": 10.56,
+   "vol": 15870.66,
+   "amt": 152.0,
+   "vol_med_nb": 9759.84,
+   "amt_med_nb": 11252813.5,
+   "vol_ratio": 1.626,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600618.SH",
+   "close": 5.12,
+   "vol": 30708.57,
+   "amt": 159.0,
+   "vol_med_nb": 12747.01,
+   "amt_med_nb": 6729964.5,
+   "vol_ratio": 2.409,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600765.SH",
+   "close": 6.57,
+   "vol": 17393.5,
+   "amt": 1163.0,
+   "vol_med_nb": 16099.099999999999,
+   "amt_med_nb": 10885917.0,
+   "vol_ratio": 1.08,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600815.SH",
+   "close": 4.83,
+   "vol": 365736.75,
+   "amt": 187.0,
+   "vol_med_nb": 141364.55,
+   "amt_med_nb": 66169682.0,
+   "vol_ratio": 2.587,
+   "amt_ratio": 0.0
+  },
+  {
+   "ts_code": "600892.SH",
+   "close": 6.84,
+   "vol": 3147.0,
+   "amt": 216.0,
+   "vol_med_nb": 1838.235,
+   "amt_med_nb": 1324056.5,
+   "vol_ratio": 1.712,
+   "amt_ratio": 0.0
+  }
+ ],
+ "y1995": [
+  {
+   "cls": "amount_too_big",
+   "len": 113
+  },
+  {
+   "cls": "amount_zero",
+   "len": 136
+  }
+ ],
+ "zero_by_year": [
+  {
+   "year": 1990,
+   "len": 4
+  },
+  {
+   "year": 1991,
+   "len": 28
+  },
+  {
+   "year": 1992,
+   "len": 50
+  },
+  {
+   "year": 1993,
+   "len": 95
+  },
+  {
+   "year": 1994,
+   "len": 3
+  },
+  {
+   "year": 1995,
+   "len": 136
+  },
+  {
+   "year": 2007,
+   "len": 1
+  }
+ ],
+ "y1995_stocks": [
+  {
+   "ts_code": "600804.SH",
+   "len": 5
+  },
+  {
+   "ts_code": "600683.SH",
+   "len": 4
+  },
+  {
+   "ts_code": "600688.SH",
+   "len": 3
+  },
+  {
+   "ts_code": "000520.SZ",
+   "len": 1
+  },
+  {
+   "ts_code": "600623.SH",
+   "len": 1
+  }
+ ],
+ "fin_dir": [
+  "ann_date_map.parquet",
+  "balance.parquet",
+  "cashflow.parquet",
+  "income.parquet",
+  "manifest.json",
+  "valuation_daily.parquet",
+  "valuation_pre2018_patch.parquet"
+ ],
+ "ev_bj_report_period": [],
+ "rest_fin": [
+  {
+   "ts_code": "001235.SZ",
+   "n": 30,
+   "first": "2013-12-31",
+   "last": "2026-06-30",
+   "last_ann": "2026-08-05"
+  },
+  {
+   "ts_code": "002710.SZ",
+   "n": 5,
+   "first": "2009-12-31",
+   "last": "2013-09-30",
+   "last_ann": "2014-01-06"
+  },
+  {
+   "ts_code": "002720.SZ",
+   "n": 12,
+   "first": "2009-12-31",
+   "last": "2017-06-30",
+   "last_ann": "2017-08-23"
+  },
+  {
+   "ts_code": "300361.SZ",
+   "n": 7,
+   "first": "2009-12-31",
+   "last": "2013-09-30",
+   "last_ann": "2014-01-02"
+  },
+  {
+   "ts_code": "300728.SZ",
+   "n": 9,
+   "first": "2012-12-31",
+   "last": "2017-09-30",
+   "last_ann": "2017-11-06"
+  },
+  {
+   "ts_code": "603302.SH",
+   "n": 9,
+   "first": "2011-12-31",
+   "last": "2017-09-30",
+   "last_ann": "2017-12-04"
+  },
+  {
+   "ts_code": "603361.SH",
+   "n": 20,
+   "first": "2013-12-31",
+   "last": "2023-06-30",
+   "last_ann": "2023-09-21"
+  },
+  {
+   "ts_code": "688688.SH",
+   "n": 7,
+   "first": "2017-12-31",
+   "last": "2020-09-30",
+   "last_ann": "2020-10-22"
+  }
+ ],
+ "rest_in_quotes": [],
+ "sb_status": [
+  {
+   "status": "L",
+   "len": 5585
+  },
+  {
+   "status": "D",
+   "len": 340
+  }
+ ],
+ "sb_delist_sample": [
+  {
+   "ts_code": "000003.SZ",
+   "delist_date": "2002-06-14",
+   "status": "D"
+  },
+  {
+   "ts_code": "000004.SZ",
+   "delist_date": "2026-07-13",
+   "status": "D"
+  },
+  {
+   "ts_code": "000005.SZ",
+   "delist_date": "2024-03-05",
+   "status": "D"
+  }
+ ],
+ "sb_has_600005": 0
+}
