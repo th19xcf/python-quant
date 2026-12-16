@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import types
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,22 @@ from tools import backup_consistency_check as bcc
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
+
+
+def _mirror(src: Path, dst: Path, rel: str) -> None:
+    """按 ``copy2`` 镜像（保留 mtime，与真实备份同步一致）。"""
+    (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src / rel, dst / rel)
+
+
+def _day_with_shard(shard: int, *, match: bool) -> date:
+    """找一个天序分片等于（或不等于）``shard`` 的日期。"""
+    base = date(2026, 1, 1)
+    for offset in range(2 * bcc.SHARD_COUNT):
+        candidate = base + timedelta(days=offset)
+        if (candidate.toordinal() % bcc.SHARD_COUNT == shard) is match:
+            return candidate
+    raise AssertionError(f'找不到 match={match} 的日期')
 
 
 def test_compare_passes_when_identical(tmp_path: Path) -> None:
@@ -170,15 +189,135 @@ def test_daily_step_uses_no_mirror_scope(monkeypatch, tmp_path: Path) -> None:
     assert '--json' in argv
 
 
-def test_ops_backup_step_reconciles_after_mirror() -> None:
-    """P1：全量对账挂在镜像同步之后，命令顺序为 mirror → sync → 对账。"""
+def test_ops_backup_step_merges_mirror_and_verify() -> None:
+    """P1：链尾备份改为「sync_work → 单次遍历补齐+校验」，不再 mirror 后再全量哈希一遍。"""
     from tools import ops_daily_chain as oc
 
     step = oc._backup_step()
     cmds = [' '.join(c) for c in step.commands]
-    assert len(cmds) == 3
-    assert 'mirror_backup.py' in cmds[0]
-    assert 'sync_work_backup.py' in cmds[1]
-    assert 'backup_consistency_check.py' in cmds[2]
-    assert '--json' in cmds[2]
-    assert '--no-mirror' not in cmds[2]
+    assert len(cmds) == 2
+    assert 'sync_work_backup.py' in cmds[0]
+    assert 'backup_consistency_check.py' in cmds[1]
+    assert '--sync' in cmds[1]
+    assert '--json' in cmds[1]
+    assert '--no-mirror' not in cmds[1]
+    assert 'mirror_backup.py' not in ' '.join(cmds)
+
+
+def test_sync_and_verify_fills_missing_in_one_pass(tmp_path: Path) -> None:
+    """一次遍历补齐：镜像范围内缺失即 copy2，范围外只报 missing、绝不写入。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'tools' / 'a.py', 'x = 1\n')
+    _write(src / 'config' / 'c.json', '{}\n')
+    dst.mkdir()
+
+    report = bcc.sync_and_verify(src, dst, ['tools/a.py', 'config/c.json'])
+
+    assert (dst / 'tools' / 'a.py').read_text(encoding='utf-8') == 'x = 1\n'
+    assert report.checked == 2
+    assert report.missing == ['config/c.json']
+    assert report.behind == []
+    assert not report.ok
+
+
+def test_sync_and_verify_rewrites_behind_and_keeps_outside_readonly(tmp_path: Path) -> None:
+    """镜像范围内落后即补写并复算；范围外落后仍按 behind 报错、备份侧不被改写。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'r.md', 'new\n')
+    _write(dst / 'reports' / 'r.md', 'old\n')
+    _write(src / 'config' / 'c.json', '{"v": 2}\n')
+    _write(dst / 'config' / 'c.json', '{"v": 1}\n')
+
+    report = bcc.sync_and_verify(src, dst, ['reports/r.md', 'config/c.json'])
+
+    assert (dst / 'reports' / 'r.md').read_text(encoding='utf-8') == 'new\n'
+    assert (dst / 'config' / 'c.json').read_text(encoding='utf-8') == '{"v": 1}\n'
+    assert report.behind == ['config/c.json']
+    assert not report.ok
+
+
+def test_manifest_skips_hash_when_size_and_mtime_match(tmp_path: Path, monkeypatch) -> None:
+    """① size 与 mtime 两侧都与记录一致 → 跳过哈希（一次 sha256 都不算）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'tools/a.py'
+    _write(src / rel, 'print(1)\n')
+    _mirror(src, dst, rel)
+    manifest_path = tmp_path / 'manifest.json'
+    day = _day_with_shard(bcc.shard_index(rel), match=False)
+
+    first = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path), day=day)
+    assert (first.hashed, first.skipped) == (1, 0)
+
+    calls: list[Path] = []
+    real = bcc.sha256
+    monkeypatch.setattr(bcc, 'sha256', lambda path: calls.append(path) or real(path))
+    second = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path), day=day)
+
+    assert (second.hashed, second.skipped) == (0, 1)
+    assert second.ok and calls == []
+
+
+def test_preserved_mtime_rewrite_detected_on_shard_day(tmp_path: Path) -> None:
+    """② 同尺寸且 mtime 被保留的静默改写：当日看不出，滚动分片命中日必须发现。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'reports/silent.txt'
+    _write(src / rel, 'aaaa\n')
+    _mirror(src, dst, rel)
+    manifest_path = tmp_path / 'manifest.json'
+    shard = bcc.shard_index(rel)
+    off_day = _day_with_shard(shard, match=False)
+
+    assert bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
+                      day=off_day).ok
+    target = dst / rel
+    stat = target.stat()
+    target.write_text('bbbb\n', encoding='utf-8')          # 同尺寸改写
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # 篡改后保留 mtime
+
+    miss = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
+                      day=off_day)
+    assert miss.ok and miss.skipped == 1
+
+    hit = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
+                     day=_day_with_shard(shard, match=True))
+    assert hit.behind == [rel] and hit.hashed == 1 and hit.shard_checked == 1
+
+
+def test_coverage_shortfall_degrades_to_full_hash(tmp_path: Path, monkeypatch) -> None:
+    """③ 当日实算数低于覆盖率下限 → 自动降级全量，并写明原因。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rels = [f'docs/f{index}.md' for index in range(bcc.SHARD_COUNT)]
+    for rel in rels:
+        _write(src / rel, f'{rel}\n')
+        _mirror(src, dst, rel)
+    manifest_path = tmp_path / 'manifest.json'
+    assert bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path),
+                      force_full=True).hashed == len(rels)
+
+    # 模拟「分片划分失准」：全部文件落在分片 3，而当天分片是 4 → 一个都不在分片内。
+    monkeypatch.setattr(bcc, 'shard_index', lambda *_a, **_k: 3)
+    day = _day_with_shard(4, match=True)
+
+    report = bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path), day=day)
+
+    assert report.degraded is True
+    assert report.hashed == len(rels) and report.shard_total == 0
+    assert '覆盖率下限' in report.degrade_reason
+
+
+def test_full_hash_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -> None:
+    """④ ``--full-hash`` 强制全量：清单命中也不跳过，行为同旧版。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'tools/a.py'
+    _write(src / rel, 'print(1)\n')
+    _mirror(src, dst, rel)
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [rel])
+    argv = ['--src', str(src), '--dst', str(dst), '--manifest', str(tmp_path / 'm.json'),
+            '--json', '--no-mirror']
+
+    assert bcc.main(argv) == 0
+    capsys.readouterr()
+    assert bcc.main(argv + ['--full-hash']) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['hashed'] == 1 and payload['skipped'] == 0
+    assert payload['degraded'] is False
