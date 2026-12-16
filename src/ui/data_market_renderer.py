@@ -9,6 +9,11 @@ from PySide6.QtWidgets import QAbstractItemView, QTableWidgetItem
 from src.ui.table_sizing import apply_estimated_column_widths
 from src.utils.logger import logger
 
+#: A 股统一涨跌配色（涨红 / 跌绿 / 平灰）：行情表格与状态栏指数共用这一组，勿另造一套
+UPDOWN_COLOR_UP = '#ff0000'
+UPDOWN_COLOR_DOWN = '#00ff00'
+UPDOWN_COLOR_FLAT = '#cccccc'
+
 
 class MarketTableRenderer:
     """把行情数据渲染到主窗口行情表格。"""
@@ -30,7 +35,7 @@ class MarketTableRenderer:
     @staticmethod
     def _price_color(text_value, base_value):
         """
-        统一涨跌配色：涨红(255,0,0)、跌绿(0,255,0)、平灰(204,204,204)。
+        统一涨跌配色：涨红、跌绿、平灰（色值见 ``UPDOWN_COLOR_*``）。
 
         base_value 为 None 时按文本符号判断（涨跌幅列，如 +0.00 仍判红）；
         否则与 base_value（昨收价）比较（价格列）。
@@ -38,17 +43,17 @@ class MarketTableRenderer:
         text = str(text_value)
         if base_value is None:
             if text.startswith("+") or (text.replace(".", "").isdigit() and float(text) > 0):
-                return QColor(255, 0, 0)
+                return QColor(UPDOWN_COLOR_UP)
             if text.startswith("-"):
-                return QColor(0, 255, 0)
-            return QColor(204, 204, 204)
+                return QColor(UPDOWN_COLOR_DOWN)
+            return QColor(UPDOWN_COLOR_FLAT)
 
         number = float(text) if text != "-" else 0.0
         if number > base_value:
-            return QColor(255, 0, 0)
+            return QColor(UPDOWN_COLOR_UP)
         if number < base_value:
-            return QColor(0, 255, 0)
-        return QColor(204, 204, 204)
+            return QColor(UPDOWN_COLOR_DOWN)
+        return QColor(UPDOWN_COLOR_FLAT)
 
     def _build_market_cell(self, col, value, data_row):
         """构造行情单元格：数字列右对齐，并按涨跌设置前景色。"""
