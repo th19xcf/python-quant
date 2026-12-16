@@ -8,7 +8,7 @@
    归不进去的单单独列出，并提示「基线可能有问题，应先修基线」；
 3. 对比：与上一轮报告 JSON 比较单均调用数——连降两轮判「定稿」，反弹判
    「回滚上一处改动」，并尝试从 CSV 的规则类记录定位回滚目标；
-4. 输出：`work/token闭环周报_<日期>.md` + 同名 `.json`（下轮对比用）。
+4. 输出：`docs/evidence/<YYYYMMDD>/token闭环周报_<日期>.md` + 同名 `.json`（下轮对比用）。
 
 数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本，7 列中文表头
 `日期/会话主题/类型/工具调用数/耗时分钟/是否超支/归因类别`，字段顺序固定），可用 `--log` 覆盖。
@@ -35,7 +35,7 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOG = Path('g:/data/资产中心/work/token_log.csv')
-DEFAULT_OUT_DIR = ROOT / 'work'
+DEFAULT_OUT_DIR = ROOT / 'docs' / 'evidence'
 REPORT_PREFIX = 'token闭环周报'
 
 ATTRIBUTIONS = ('重复摸底', '上下文重建', '回报灌水', '无效重试')
@@ -509,7 +509,8 @@ def _load_json(path: Path) -> dict[str, Any] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='token 消耗闭环周复核（只读，双窗口）')
     parser.add_argument('--log', default=str(DEFAULT_LOG), help='token 流水 CSV')
-    parser.add_argument('--out-dir', default=str(DEFAULT_OUT_DIR), help='报告输出目录')
+    parser.add_argument('--out-dir', default='',
+                        help='报告输出目录（缺省 docs/evidence/<YYYYMMDD>/）')
     parser.add_argument('--date', default=date.today().isoformat(), help='报告日期')
     parser.add_argument('--previous', default='', help='上一轮报告 JSON；缺省自动发现')
     parser.add_argument('--window-orders', type=int, default=10,
@@ -522,7 +523,8 @@ def main(argv: list[str] | None = None) -> int:
     if error:
         print(f'无数据：{error}', file=sys.stderr)
         return 1
-    out_dir = Path(args.out_dir)
+    out_dir = (Path(args.out_dir) if args.out_dir
+               else DEFAULT_OUT_DIR / args.date.replace('-', ''))
     out_dir.mkdir(parents=True, exist_ok=True)
     previous_path = (Path(args.previous) if args.previous
                      else previous_report(out_dir, args.date))
