@@ -62,6 +62,7 @@ def test_rejects_when_daily_row_missing(tmp_path):
     """情形一：当日无该会话主题流水行 → 拒提交并打印补录命令与 CSV 行模板。"""
     log = tmp_path / 'token_log.csv'
     progress = tmp_path / 'progress.md'
+    _write_log(log, [])  # 空账本（仅表头）：验证"缺流水行"而非"账本不存在"
 
     with pytest.raises(fc.FinalizeError) as excinfo:
         fc.check_token_gate(_args(calls=12), MESSAGE,
@@ -169,6 +170,36 @@ def test_skip_requires_reason_and_returns_note(tmp_path):
     )
     assert gate.skipped is True
     assert gate.note == '链路验证'
+
+
+def test_default_gate_reads_unique_ledger():
+    """门禁默认读唯一账本 g:/data/资产中心/work/token_log.csv（只读）；写入路径不变。"""
+    assert fc.TOKEN_GATE_LOG == Path('g:/data/资产中心/work/token_log.csv')
+    assert fc.TOKEN_LOG == fc.ROOT / 'logs' / 'token_log.csv'
+
+
+def test_passes_when_ledger_readable_and_hit(tmp_path):
+    """账本可读且命中当日同主题流水行 → 放行。"""
+    log = tmp_path / 'token_log.csv'
+    _write_log(log, [_row(TOPIC, '12')])
+
+    gate = fc.check_token_gate(_args(calls=12), MESSAGE, token_log_path=log,
+                               progress_path=tmp_path / 'progress.md')
+
+    assert gate.skipped is False
+
+
+def test_rejects_when_ledger_unreadable(tmp_path):
+    """账本不可读 → fail-closed 拒绝提交，报错信息带账本路径。"""
+    missing = tmp_path / 'missing' / 'token_log.csv'
+
+    with pytest.raises(fc.FinalizeError) as excinfo:
+        fc.check_token_gate(_args(), MESSAGE, token_log_path=missing,
+                            progress_path=tmp_path / 'progress.md')
+
+    text = str(excinfo.value)
+    assert '账本不存在' in text
+    assert str(missing) in text
 
 
 def test_skip_env_value_is_reason(tmp_path, monkeypatch):

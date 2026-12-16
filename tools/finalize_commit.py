@@ -132,6 +132,9 @@ BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
+#: token 门禁的只读账本：唯一账本 g:/data/资产中心/work/token_log.csv（dispatch-template §A⑫/§A⑲）；
+#: 门禁只读、不写，写入仍归 TOKEN_LOG；账本不可读即 fail-closed 拒绝提交。
+TOKEN_GATE_LOG = Path('g:/data/资产中心/work/token_log.csv')
 #: token 记账门禁：传入调用数 > 该值时必须先有 ``work/progress.md`` 且含本主题记录。
 TOKEN_GATE_PROGRESS_CALLS = 40
 #: token 记账门禁：声明调用数与流水行允许的最大相对偏差，超过即拒提交。
@@ -1473,7 +1476,9 @@ def _gate_number(value: object) -> float | None:
 
 
 def _gate_read_rows(path: Path) -> list[dict[str, str]]:
-    """读 token 流水；表头无法识别等错误转成带路径的可操作报错。"""
+    """读 token 流水账本；账本不可读直接拒绝（fail-closed），报错带路径。"""
+    if not path.is_file():
+        raise FinalizeError(f'token 流水账本不存在（{path}）：门禁 fail-closed，拒绝提交。')
     try:
         return token_log._read_existing(path)
     except (ValueError, OSError) as exc:
@@ -1640,7 +1645,7 @@ def check_token_gate(args: argparse.Namespace, message: str, *,
         return TokenGate(skipped=True, note=note)
 
     day, topic, calls, minutes = _gate_declared(args, message)
-    log_path = token_log_path or TOKEN_LOG
+    log_path = token_log_path or TOKEN_GATE_LOG
     _gate_require_row(log_path, day, topic, calls, minutes, message)
     matches = _gate_matching_rows(_gate_read_rows(log_path), day, topic)
     _gate_check_calls(matches, day, topic, calls)
