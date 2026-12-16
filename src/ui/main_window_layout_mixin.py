@@ -5,6 +5,7 @@
 """
 
 import contextlib
+from datetime import date, datetime
 from typing import Any, cast
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -28,6 +29,11 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.advice.tokens import TOKENS, palette_for
+from src.ui.data_market_renderer import (
+    UPDOWN_COLOR_DOWN,
+    UPDOWN_COLOR_FLAT,
+    UPDOWN_COLOR_UP,
+)
 from src.ui.tabbed_page_container import TabbedPageContainer
 from src.ui.table_sizing import FIXED_ROW_HEIGHT, SEQ_COLUMN_WIDTH
 from src.ui.theme_manager import SidebarItemDelegate, is_dark_palette, sidebar_qss
@@ -45,6 +51,14 @@ class MainWindowLayoutMixin:
     )
     # 状态栏指数刷新间隔：日更在收盘后写回本地日线，5 分钟内即可显示新值
     STATUS_BAR_REFRESH_MS = 300_000
+    # 盘中实时快照刷新间隔：交易时段 15 秒一次；非交易时段回落日线间隔，不请求外网
+    STATUS_BAR_INTRADAY_REFRESH_MS = 15_000
+    # 状态栏时钟刷新间隔：按秒显示真实本地时间
+    STATUS_BAR_CLOCK_REFRESH_MS = 1_000
+    # 状态栏连接状态刷新间隔：与时钟解耦，避免每秒读盘
+    STATUS_BAR_CONNECTION_REFRESH_MS = 60_000
+    # 连接判活阈值：最新日线日期距今超过该自然日数即判数据异常（覆盖周末与长假）
+    STATUS_BAR_STALE_DAYS = 10
 
     # 由宿主 MainWindow（QMainWindow + 其余 mixin）提供；仅供类型检查，不在此创建
     create_indicator_menu: Any
@@ -473,6 +487,8 @@ class MainWindowLayoutMixin:
 
         # 添加状态栏信息：数值取自本地日线最新收盘，不再写死
         self.market_info_label = QLabel("指数行情加载中…")
+        # 富文本只为给数值与涨跌幅上色，指数名与日期保持中性色
+        self.market_info_label.setTextFormat(Qt.RichText)
         status_bar.addWidget(self.market_info_label)
         self._refresh_market_info()
         self._market_info_timer = QTimer(self)
@@ -484,17 +500,27 @@ class MainWindowLayoutMixin:
         separator1 = QLabel(" | ")
         status_bar.addWidget(separator1)
 
-        # 添加时间信息
-        self.time_label = QLabel("16:45:00")
+        # 添加时间信息：真实当前时间，每秒刷新
+        self.time_label = QLabel("")
         status_bar.addWidget(self.time_label)
+        self._refresh_clock()
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setInterval(self.STATUS_BAR_CLOCK_REFRESH_MS)
+        self._clock_timer.timeout.connect(self._refresh_clock)
+        self._clock_timer.start()
 
         # 添加分隔符（使用QLabel作为分隔符）
         separator2 = QLabel(" | ")
         status_bar.addWidget(separator2)
 
-        # 添加连接状态
-        self.connection_label = QLabel("已连接")
+        # 添加连接状态：按本地指数日线可读性与新鲜度判定，不写死
+        self.connection_label = QLabel("检测中…")
         status_bar.addWidget(self.connection_label)
+        self._refresh_connection_status()
+        self._connection_timer = QTimer(self)
+        self._connection_timer.setInterval(self.STATUS_BAR_CONNECTION_REFRESH_MS)
+        self._connection_timer.timeout.connect(self._refresh_connection_status)
+        self._connection_timer.start()
 
         # 添加分隔符（使用QLabel作为分隔符）
         separator3 = QLabel(" | ")
@@ -510,23 +536,118 @@ class MainWindowLayoutMixin:
         status_bar.addWidget(self.progress_bar)
 
     def _refresh_market_info(self) -> None:
-        """按本地日线最新收盘刷新状态栏指数，并标出数据日期。"""
+        """盘中取实时快照、其余时段读日线收盘；全部取数失败时显示离线状态。
+
+        「盘中」标注只有在 ``IndexService.session_status()`` 判定「交易日历命中
+        当日为交易日 + 连续竞价时段」时才成立，本机时钟不再单独充当实时凭据；
+        其余情况一律按日线（上一交易日收盘）口径标出 bar 日期。
+        """
         index_service = getattr(self, 'index_service', None)
         label = getattr(self, 'market_info_label', None)
         if index_service is None or label is None:
             return
 
+        get_intraday = getattr(index_service, 'get_intraday_quote', None)
         parts: list[str] = []
         for ts_code, name in self.STATUS_BAR_INDEX_CODES:
-            try:
-                quote = index_service.get_latest_quote(ts_code)
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.warning(f"状态栏读取 {ts_code} 最新行情失败: {exc}")
-                continue
+            quote = None
+            if callable(get_intraday):
+                try:
+                    quote = get_intraday(ts_code)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.warning(f"状态栏读取 {ts_code} 实时行情失败: {exc}")
+                    quote = None
+            if quote is None:
+                try:
+                    quote = index_service.get_latest_quote(ts_code)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.warning(f"状态栏读取 {ts_code} 最新行情失败: {exc}")
+                    continue
             if quote is None:
                 continue
+            # 三个指数各自按自身涨跌幅取色：涨红、跌绿、平（0.00%）灰
+            pct = float(quote['pct_chg'])
+            if pct > 0:
+                color = UPDOWN_COLOR_UP
+            elif pct < 0:
+                color = UPDOWN_COLOR_DOWN
+            else:
+                color = UPDOWN_COLOR_FLAT
+            if quote.get('is_intraday') and quote.get('session_basis'):
+                # 快照不含交易所时间戳：标注采样时刻，并以日历判定的时段作为凭据
+                stamp = f"{quote['time'][:5]} 盘中"
+            else:
+                stamp = f"{quote['date'][5:]} 收盘"
             parts.append(
-                f"{name}: {quote['close']:.2f} {quote['pct_chg']:+.2f}% ({quote['date'][5:]})")
+                f"{name}: <span style='color:{color}'>{quote['close']:.2f} "
+                f"{pct:+.2f}%</span> ({stamp})")
 
         if parts:
             label.setText(" | ".join(parts))
+            label.setToolTip(
+                "「盘中」依据：项目交易日历判定当日为交易日且在连续竞价时段内，"
+                "括号内为本机采样时刻（非交易所时间戳）；"
+                "其余时段或非交易日为本地日线收盘口径。")
+        else:
+            # 三个指数实时与日线全部取不到：清空旧文本，禁止残留上一次的「实时」
+            label.setText("指数行情：取数失败（离线）")
+            label.setToolTip("三个指数的实时快照与本地日线均不可读，请检查本地数据与网络")
+
+        # 刷新节奏跟随交易时段：盘中 15 秒，非交易时段回到日线间隔（不外呼）
+        timer = getattr(self, '_market_info_timer', None)
+        if timer is not None:
+            is_trading = getattr(index_service, 'is_trading_session', None)
+            trading = bool(is_trading()) if callable(is_trading) else False
+            interval = (self.STATUS_BAR_INTRADAY_REFRESH_MS if trading
+                        else self.STATUS_BAR_REFRESH_MS)
+            if timer.interval() != interval:
+                timer.setInterval(interval)
+
+    def _refresh_clock(self) -> None:
+        """状态栏时间显示真实本地时间（秒级刷新）。"""
+        label = getattr(self, 'time_label', None)
+        if label is not None:
+            label.setText(datetime.now().strftime("%H:%M:%S"))
+
+    def _refresh_connection_status(self) -> None:
+        """按本地指数日线判活刷新连接状态。
+
+        判据：能读到上证指数最新日线且日期距今不超过 ``STATUS_BAR_STALE_DAYS``
+        自然日（覆盖周末与长假）→「已连接」；读不到 →「未连接」；能读但过旧或
+        日期无法解析 →「数据异常」并带上最新日期。异常按日志告警不抛到 UI。
+        """
+        label = getattr(self, 'connection_label', None)
+        if label is None:
+            return
+        index_service = getattr(self, 'index_service', None)
+        if index_service is None:
+            label.setText("未连接")
+            label.setToolTip("未读到本地指数日线")
+            return
+
+        try:
+            quote = index_service.get_latest_quote(self.STATUS_BAR_INDEX_CODES[0][0])
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning(f"状态栏连接判活读取本地行情失败: {exc}")
+            label.setText("数据异常")
+            label.setToolTip("读取本地指数日线出错或日期无法解析")
+            return
+        if quote is None:
+            label.setText("未连接")
+            label.setToolTip("未读到本地指数日线")
+            return
+
+        try:
+            latest = datetime.strptime(quote['date'], '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            label.setText("数据异常")
+            label.setToolTip("读取本地指数日线出错或日期无法解析")
+            return
+
+        if (date.today() - latest).days > self.STATUS_BAR_STALE_DAYS:
+            label.setText(f"数据异常（最新 {quote['date']}）")
+            label.setToolTip(f"本地日线最新日期 {quote['date']}，超过 "
+                             f"{self.STATUS_BAR_STALE_DAYS} 天未更新")
+        else:
+            label.setText("已连接")
+            label.setToolTip(f"本地日线最新日期 {quote['date']}")

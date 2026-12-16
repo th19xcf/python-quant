@@ -297,3 +297,96 @@ def test_analysis_tabs_tables_show_grid_and_columns(qapp, tmp_path):
         window.hide()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_status_bar_clock_and_connection_are_live(qapp, tmp_path):
+    """状态栏时间取真实时钟；空数据目录下连接状态不得恒显「已连接」。"""
+    from datetime import datetime
+
+    from src.ui.main_window import MainWindow
+
+    config = SimpleNamespace(data=SimpleNamespace(tdx_data_path=str(tmp_path)))
+    window = MainWindow(config, SimpleNamespace(db_manager=None))
+    try:
+        text = window.time_label.text()
+        assert len(text) == 8 and text.count(':') == 2, text
+        hh, mm, ss = (int(part) for part in text.split(':'))
+        now = datetime.now()
+        shown = hh * 3600 + mm * 60 + ss
+        current = now.hour * 3600 + now.minute * 60 + now.second
+        diff = abs(shown - current)
+        assert min(diff, 86400 - diff) <= 5, text
+        assert window.connection_label.text() == '未连接', window.connection_label.text()
+    finally:
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_connection_status_follows_quote_freshness(qapp):
+    """连接状态随本地日线新鲜度变化：新鲜=已连接、无数据=未连接、过旧=数据异常。"""
+    from datetime import date, timedelta
+
+    from PySide6.QtWidgets import QLabel
+
+    from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
+
+    class _Stub(MainWindowLayoutMixin):
+        pass
+
+    stub = _Stub()
+    stub.connection_label = QLabel()
+    try:
+        stub.index_service = SimpleNamespace(
+            get_latest_quote=lambda code: {'date': date.today().isoformat()})
+        stub._refresh_connection_status()
+        assert stub.connection_label.text() == '已连接'
+
+        stub.index_service = SimpleNamespace(get_latest_quote=lambda code: None)
+        stub._refresh_connection_status()
+        assert stub.connection_label.text() == '未连接'
+
+        old = (date.today() - timedelta(days=30)).isoformat()
+        stub.index_service = SimpleNamespace(
+            get_latest_quote=lambda code: {'date': old})
+        stub._refresh_connection_status()
+        assert stub.connection_label.text().startswith('数据异常')
+    finally:
+        stub.connection_label.deleteLater()
+        qapp.processEvents()
+
+
+def test_status_bar_index_colors_follow_pct_change(qapp):
+    """状态栏三个指数各自按涨跌幅取色：涨红 #ff0000、跌绿 #00ff00、平灰 #cccccc。"""
+    from PySide6.QtWidgets import QLabel
+
+    from src.ui.data_market_renderer import (
+        UPDOWN_COLOR_DOWN,
+        UPDOWN_COLOR_FLAT,
+        UPDOWN_COLOR_UP,
+    )
+    from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
+
+    class _Stub(MainWindowLayoutMixin):
+        pass
+
+    quotes = {
+        '000001.SH': {'close': 3400.0, 'pct_chg': 1.23, 'date': '2026-12-16'},
+        '399001.SZ': {'close': 10500.0, 'pct_chg': -0.56, 'date': '2026-12-16'},
+        '399006.SZ': {'close': 2100.0, 'pct_chg': 0.0, 'date': '2026-12-16'},
+    }
+    stub = _Stub()
+    stub.market_info_label = QLabel()
+    try:
+        stub.index_service = SimpleNamespace(get_latest_quote=quotes.__getitem__)
+        stub._refresh_market_info()
+        text = stub.market_info_label.text()
+        # 指数名保持中性色：名称紧跟冒号后即开 span；日线口径在 span 之外并标「收盘」
+        assert f'上证指数: <span style=\'color:{UPDOWN_COLOR_UP}\'>3400.00 +1.23%</span> (12-16 收盘)' in text, text
+        assert f'深证成指: <span style=\'color:{UPDOWN_COLOR_DOWN}\'>10500.00 -0.56%</span> (12-16 收盘)' in text, text
+        assert f'创业板指: <span style=\'color:{UPDOWN_COLOR_FLAT}\'>2100.00 +0.00%</span> (12-16 收盘)' in text, text
+        assert (UPDOWN_COLOR_UP, UPDOWN_COLOR_DOWN, UPDOWN_COLOR_FLAT) == (
+            '#ff0000', '#00ff00', '#cccccc')
+    finally:
+        stub.market_info_label.deleteLater()
+        qapp.processEvents()
