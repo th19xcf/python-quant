@@ -92,6 +92,8 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
     'breadth_ma': ('breadth_ma_daily',),
     'state_vector': ('state_vector_daily',),
     'pool': ('etf_pool',),
+    # ETF 份额日更：refresh_etf_share_daily.py 走 write_dataset('etf_share_daily')。
+    'etf_share': ('etf_share_daily',),
     # 2026-11-29 新接线的周/月频步骤：注册进白名单，否则 run token 缺项会判越界写入。
     'index_valuation': ('index_valuation',),
     # 重扫同时产出停牌推断表与停牌日表（build_implied_suspension.py 两处 write_dataset）。
@@ -128,6 +130,7 @@ STEP_SCRIPTS: dict[str, tuple[str, ...]] = {
     'st_daily': ('build_st_daily.py',),
     'limit_daily': ('build_limit_board.py',),
     'pool': ('build_multi_asset_etf_pool.py',),
+    'etf_share': ('refresh_etf_share_daily.py',),
     'backup': ('backup_critical_assets.py',),
     'gate': ('daily_data_gate.py',),
     'breadth_ma': ('build_breadth_ma.py',),
@@ -162,6 +165,7 @@ WRITER_REGISTRY: dict[str, dict[str, Any]] = {
     'derive_free_float_fill.py': {'step': None, 'depends': 'basic', 'idem': '整列重写自由流通派生列', 'trigger': '按需'},
     'derive_total_dividend.py': {'step': None, 'depends': 'dividend', 'idem': '整列重写分红派现总额派生列', 'trigger': '按需'},
     'fetch_etf_fee.py': {'step': None, 'depends': 'pool', 'idem': '整表覆盖 ETF 费率分段', 'trigger': '按需'},
+    'refresh_etf_share_daily.py': {'step': 'etf_share', 'depends': 'pool', 'idem': '按 (ts_code, trade_date) 只追加本地末日之后的新交易日，既有行不覆盖', 'trigger': '日更（--allow-remote）'},
     'fetch_margin_detail.py': {'step': 'margin', 'depends': 'build', 'idem': '按 (ts_code, date) upsert margin_detail', 'trigger': '日更（--allow-remote）'},
     'fill_free_float_shares.py': {'step': None, 'depends': 'basic', 'idem': '按 ts_code 覆盖自由流通股本', 'trigger': '按需'},
     'fill_internal_gaps.py': {'step': 'fill', 'depends': 'fill', 'idem': '按本地为空的交易日补 TDX 历史缺口', 'trigger': '按需'},

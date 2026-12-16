@@ -187,6 +187,7 @@
     "tests/test_finance_page.py",
     "tests/test_finance_service.py",
     "tests/test_financials_collector.py",
+    "tests/test_financials_pre_listing.py",
     "tests/test_financials_store.py",
     "tests/test_fixed_benchmark.py",
     "tests/test_free_float_fill.py",

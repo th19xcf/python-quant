@@ -272,6 +272,14 @@ SIDE_OUTPUTS = (
     # 尾缺口登记表：申万行业指数等源端发布晚于日更时登记 / 次日重试 / 补齐销号。
     # 属运维状态文件，不是研究数据集，不计入 manifest 逐件对账。
     'meta/registry/tail_gap_pending.json',
+    # 版本台账两件：pool 步（build_multi_asset_etf_pool → stamp_derived →
+    # ensure_current）会在 manifest 步之前改写它们，而 version 步（第 24 步）
+    # 之后还会再写一次；两件都不进任何 manifest 的逐件登记（JSON 台账，非数据表），
+    # 但必须算作本轮预期写件，否则 manifest 步按 mtime 判「预期外改动」致命失败
+    # （2026-12-15 实测差异 2 件 → exit=1）。比对口径与派生写入时序一致：
+    # 派生方在链路中随时可写这两件，故在本轮开工标记之后一律视为预期写件。
+    'meta/data_version.json',
+    'meta/derived_versions.json',
 )
 #: 构建收尾会整目录重写的台账（内容随行情变动，逐件白名单不现实）。
 SIDE_PREFIXES = ('meta/anomalies/', 'factors/rebuild/',
@@ -363,6 +371,12 @@ AUX_POOL_OUTPUTS = (
 )
 #: 候选池默认重建周期（自然日）
 DEFAULT_POOL_REFRESH_DAYS = 7
+#: ETF 份额日更会写的件：正式表 + 数据集侧车。侧车由写入方按磁盘实测回填
+#: （rows / bytes / sha256 / date_range），manifest 步按侧车逐件对账。
+AUX_ETF_SHARE_OUTPUTS = (
+    'meta/multi_asset/etf_share_daily.parquet',
+    'meta/multi_asset/etf_share_daily.manifest.json',
+)
 #: 月度分红全量的到期天数与硬超时（2026-11-24）：基金逐只取证 1,696 只 × 3~5 秒，
 #: 实测 89~91 分钟（11-20 / 11-23），原 1800s 超时每天必然截断。改为距上次完成
 #: ≥ 该天数才跑，超时放宽到 3 小时；未完成的断点（state.json status≠done）不受到期限制，下轮续跑。
@@ -552,6 +566,10 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # meta/limit/daily/limit_daily_*.parquet 的 trade_date 到 2026-11-27。
     ('limit_daily', '涨跌停逐日增量（依赖 ST 逐日当日结果）', False),
     ('pool', '候选池周更', False),
+    # 2026-12-16：ETF 份额表（862,988 行 / 795 只 / 2010-08-05 起）此前只做过一次性
+    # 回补、未接日更。按交易日增量：只补本地末日之后的新交易日，既有行不改不覆盖；
+    # 需 --allow-remote（tushare fund_share），未放行时跳过并保留原表。
+    ('etf_share', 'ETF 份额日更（tushare fund_share，需 --allow-remote）', False),
     # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日；
     # 只读本地行情派生，放在所有行情/因子写入之后、manifest 之前，非致命。
     ('suspension', '停复牌日表（交易日历 − 实际 bar 日，全量重算）', False),
@@ -3221,6 +3239,7 @@ def _build_plan(args: argparse.Namespace) -> _Plan:
     expected.update(AUX_VALUATION_OUTPUTS)
     expected.update(AUX_DIVIDEND_OUTPUTS)
     expected.update(AUX_CODE_TABLE_OUTPUTS)
+    expected.update(AUX_ETF_SHARE_OUTPUTS)
     expected |= _aux_expected(root, args.basic_refresh_days, args.pool_refresh_days)
     if codes:
         # --codes 模式下 build 会无条件重写这些标的，属显式声明的写目标。
@@ -5100,6 +5119,32 @@ def _step_macro(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     return True, f'末日 {str(frame["date"].max())[:10]} | {frame.height:,} 行 | 已发布'
 
 
+def _step_etf_share(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """ETF 份额日更：按交易日补本地末日之后的新行（需 --allow-remote）。
+
+    只追加、不改既有行；写盘走 ``write_dataset``（契约 + ledger + 目录 manifest 补丁），
+    同一次写入回填数据集侧车 ``etf_share_daily.manifest.json``，供 manifest 步逐件对账。
+    未放行联网时跳过（保留原表），源端当日未发布时按 0 新增正常返回。
+    """
+    if not args.allow_remote:
+        return _skip('本轮跳过（本轮 argv 无 --allow-remote）')
+    plan.expected.update(AUX_ETF_SHARE_OUTPUTS)
+    tool = _tool('refresh_etf_share_daily.py')
+    code = _run_module([sys.executable, tool, '--store-root', str(plan.root),
+                        '--end', plan.latest.isoformat()], 'ETF 份额日更', timeout=900)
+    if code != 0:
+        return False, f'rc={code}'
+    import polars as pl  # noqa: PLC0415
+
+    from src.data.dataset_contracts import contract_for_key  # noqa: PLC0415
+
+    contract = contract_for_key('etf_share_daily')
+    frame = pl.read_parquet(plan.root / contract.pattern,
+                            columns=[contract.date_column])
+    return True, (f'末日 {str(frame[contract.date_column].max())[:10]} | '
+                  f'{frame.height:,} 行 | rc={code}')
+
+
 def _step_list(plan: _Plan, args: argparse.Namespace,
                state: dict[str, Any]) -> list[tuple[str, str, bool,
                                                     Callable[[], tuple[bool, str]]]]:
@@ -5133,6 +5178,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'st_daily': lambda: _step_st_daily(plan, args, state),
         'limit_daily': lambda: _step_limit_daily(plan, args, state),
         'pool': lambda: _step_pool(plan, args),
+        'etf_share': lambda: _step_etf_share(plan, args),
         'suspension': lambda: _step_suspension(plan),
         'implied_suspension': lambda: _step_implied_suspension(plan),
         'universe_layers': lambda: _step_universe_layers(plan),
