@@ -10,6 +10,7 @@
 import contextlib
 import time
 from collections.abc import Iterator
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,7 +25,8 @@ class IndexService:
     """指数元数据与最新行情查询服务。"""
 
     def __init__(self, tdx_data_path: str | None, db_manager: Any = None,
-                 cache_ttl_seconds: int = 300) -> None:
+                 cache_ttl_seconds: int = 300,
+                 intraday_ttl_seconds: int = 10) -> None:
         self._tdx_data_path = Path(tdx_data_path) if tdx_data_path else None
         self._db_manager = db_manager
         self._cache_ttl_seconds = cache_ttl_seconds
@@ -34,6 +36,12 @@ class IndexService:
         self._normalized_ts_code_map: dict[str, str] = {}
         self._local_basic_loaded = False
         self._local_basic_cache: Any = None
+        # 盘中实时快照：短 TTL 缓存 + 失败冷却，避免 UI 高频刷新放大外网请求
+        self._intraday_ttl_seconds = intraday_ttl_seconds
+        self._intraday_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._intraday_cooldown_until = 0.0
+        self._intraday_warned = False
+        self._intraday_session: Any = None
 
     def _local_basic(self) -> Any:
         """本地 ``meta/index_basic.parquet`` 快照；缺失时返回 None。"""
@@ -339,6 +347,118 @@ class IndexService:
                 self._file_name_map.get(file_name, symbol)))
 
         return quotes
+
+    # ------------------------------------------------------------------
+    # 盘中实时行情（新浪 hq.sinajs.cn 指数快照，单连接串行）
+    # ------------------------------------------------------------------
+
+    # A 股连续竞价时段
+    _INTRADAY_SESSIONS = (
+        (dt_time(9, 30), dt_time(11, 30)),
+        (dt_time(13, 0), dt_time(15, 0)),
+    )
+    _INTRADAY_URL = 'https://hq.sinajs.cn/list={codes}'
+    _INTRADAY_HEADERS = {
+        'Referer': 'https://finance.sina.com.cn',
+        'User-Agent': 'Mozilla/5.0',
+    }
+    # 失败后冷却秒数：冷却期内不再外呼，直接让调用方回退日线
+    _INTRADAY_COOLDOWN_SECONDS = 60
+
+    @classmethod
+    def is_trading_session(cls, now: datetime | None = None) -> bool:
+        """当前是否处于 A 股连续竞价时段（周一至周五；节假日由快照有效性兜底）。"""
+        moment = now or datetime.now()
+        if moment.weekday() >= 5:
+            return False
+        clock = moment.time()
+        return any(start <= clock <= end for start, end in cls._INTRADAY_SESSIONS)
+
+    @staticmethod
+    def _sina_code(ts_code: str) -> str:
+        """``000001.SH`` -> ``sh000001``。"""
+        code, _, market = ts_code.partition('.')
+        return f'{market.lower()}{code}' if market else code
+
+    def get_intraday_quote(self, ts_code: str) -> dict[str, Any] | None:
+        """取盘中指数快照，返回结构与 ``get_latest_quote()`` 一致。
+
+        附加三个键便于消费方区分来源：``source``（``intraday``）、
+        ``is_intraday``（True）、``time``（本机取价时刻 ``HH:MM:SS``）。
+        注意：新浪指数快照不含交易所时间戳，``time`` 是采样时刻，不是行情
+        生成时刻；``date`` 取本机当日（仅在交易时段内请求，快照必为当日）。
+        非交易时段、代码非法、请求失败或处于失败冷却期一律返回 None。
+        """
+        if not is_index_code(ts_code) or not self.is_trading_session():
+            return None
+
+        now_ts = time.time()
+        cached = self._intraday_cache.get(ts_code)
+        if cached is not None and now_ts - cached[0] <= self._intraday_ttl_seconds:
+            return dict(cached[1])
+        if now_ts < self._intraday_cooldown_until:
+            return None
+
+        try:
+            import requests  # noqa: PLC0415
+
+            if self._intraday_session is None:
+                self._intraday_session = requests.Session()
+            resp = self._intraday_session.get(
+                self._INTRADAY_URL.format(codes=self._sina_code(ts_code)),
+                headers=self._INTRADAY_HEADERS, timeout=(3, 5))
+            if resp.status_code != 200:
+                raise RuntimeError(f'HTTP {resp.status_code}')
+            text = resp.content.decode('gbk', errors='replace')
+        # 兜底理由：实时通道是增强项，任何失败都静默降级到日线，不阻断状态栏
+        except Exception as exc:  # noqa: BLE001
+            self._intraday_cooldown_until = now_ts + self._INTRADAY_COOLDOWN_SECONDS
+            if not self._intraday_warned:
+                self._intraday_warned = True
+                logger.warning(
+                    f"指数实时快照不可用，降级读日线收盘（{self._INTRADAY_COOLDOWN_SECONDS}s "
+                    f"内不再重试）: {exc}")
+            return None
+
+        try:
+            body = text.split('="', 1)[1].rstrip('";\r\n')
+            parts = body.split(',')
+            if len(parts) < 10:
+                raise ValueError(f'快照字段数不足: {len(parts)}')
+            open_ = float(parts[1])
+            preclose = float(parts[2])
+            close = float(parts[3])
+            high = float(parts[4])
+            low = float(parts[5])
+            volume = float(parts[8] or 0)
+            amount = float(parts[9] or 0)
+        except (IndexError, TypeError, ValueError) as exc:
+            self._intraday_cooldown_until = now_ts + self._INTRADAY_COOLDOWN_SECONDS
+            logger.warning(f"指数实时快照解析失败，降级读日线收盘: {exc}")
+            return None
+
+        change = close - preclose
+        quote: dict[str, Any] = {
+            'date': datetime.now().strftime('%Y-%m-%d'),
+            'ts_code': ts_code,
+            'name': parts[0] or ts_code.split('.')[0],
+            'open': open_,
+            'high': high,
+            'low': low,
+            'close': close,
+            'preclose': preclose,
+            'volume': volume,
+            'amount': amount,
+            'change': change,
+            'pct_chg': (change / preclose * 100) if preclose else 0.0,
+            'amplitude': ((high - low) / preclose * 100) if preclose else 0.0,
+            'source': 'intraday',
+            'is_intraday': True,
+            'time': datetime.now().strftime('%H:%M:%S'),
+        }
+        self._intraday_cooldown_until = 0.0
+        self._intraday_cache[ts_code] = (now_ts, dict(quote))
+        return quote
 
     def get_latest_quote(self, ts_code: str) -> dict[str, Any] | None:
         """读取单个指数的最新日线快照；代码非法或文件缺失返回 None。"""
