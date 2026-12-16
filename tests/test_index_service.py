@@ -1,9 +1,12 @@
 """IndexService 单元测试。"""
 
 import struct
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
+from src.data.services import index_service as index_service_module
 from src.data.services.index_service import IndexService
 
 _REAL_LOCAL_BASIC = IndexService._local_basic
@@ -102,3 +105,142 @@ def test_local_basic_snapshot_preferred(monkeypatch, tmp_path):
 
     assert service.resolve_ts_code('沪深300') == '000300.SH'
     assert service._query_category_file_names('宽基指数') == {'sh000300'}
+
+
+# ----------------------------------------------------------------------
+# 盘中实时：实时凭据 / 节假日 / 回退日线 / 全失败清空
+# ----------------------------------------------------------------------
+
+_SINA_BODY = (
+    'var hq_str_sh000001="上证指数,3100.000,3000.000,3150.000,3160.000,3090.000,'
+    '0,0,123456,7890123,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,'
+    '2026-12-16,10:23:45,00";\n'
+)
+
+
+class _FakeResponse:
+    status_code = 200
+
+    def __init__(self, body: str) -> None:
+        self.content = body.encode('gbk')
+
+
+class _FakeSession:
+    def __init__(self, body: str = _SINA_BODY) -> None:
+        self._body = body
+        self.calls = 0
+
+    def get(self, url, headers=None, timeout=None):  # noqa: ANN001
+        self.calls += 1
+        return _FakeResponse(self._body)
+
+
+class _FakeLabel:
+    def __init__(self, text: str = '') -> None:
+        self._text = text
+        self.tooltip = ''
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._text = text
+
+    def text(self) -> str:
+        return self._text
+
+    def setToolTip(self, text: str) -> None:  # noqa: N802
+        self.tooltip = text
+
+
+def _layout_stub(index_service, text: str = ''):
+    """构造只挂状态栏依赖的 Mixin 子类实例，不建窗口、不碰 Qt。"""
+    from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
+
+    class _Stub(MainWindowLayoutMixin):
+        pass
+
+    stub = _Stub()
+    stub.index_service = index_service
+    stub.market_info_label = _FakeLabel(text)
+    return stub
+
+
+def test_intraday_quote_uses_calendar_session_as_realtime_basis(monkeypatch):
+    """盘中：日历判定当日为交易日且在竞价时段，快照带 session_basis 才算实时。"""
+    fake = _FakeSession()
+    monkeypatch.setattr(index_service_module, '_shared_http_session', lambda: fake)
+    monkeypatch.setattr(
+        IndexService, '_day_is_trading',
+        staticmethod(lambda day: (True, '交易日历命中（正式日历）')))
+    service = IndexService(None, db_manager=None)
+    moment = datetime(2026, 12, 16, 10, 23, 45)
+
+    quote = service.get_intraday_quote('000001.SH', now=moment)
+
+    assert quote is not None
+    assert fake.calls == 1
+    assert quote['source'] == 'intraday' and quote['is_intraday'] is True
+    assert quote['date'] == '2026-12-16'
+    assert quote['time'] == '10:23:45'
+    assert quote['time_basis'] == 'local_sample_clock'
+    assert '连续竞价时段' in quote['session_basis']
+    assert quote['close'] == 3150.0
+    # 同一时刻再取走短 TTL 缓存，不重复外呼
+    assert service.get_intraday_quote('000001.SH', now=moment)['close'] == 3150.0
+    assert fake.calls == 1
+
+
+def test_holiday_never_marked_intraday(monkeypatch):
+    """法定节假日（工作日）即使落在竞价时段，也不得请求快照、不得标实时。"""
+    fake = _FakeSession()
+    monkeypatch.setattr(index_service_module, '_shared_http_session', lambda: fake)
+    monkeypatch.setattr(
+        IndexService, '_day_is_trading',
+        staticmethod(lambda day: (False, '法定节假日休市')))
+    service = IndexService(None, db_manager=None)
+    moment = datetime(2026, 10, 1, 10, 0, 0)
+
+    assert service.is_trading_session(now=moment) is False
+    assert '法定节假日休市' in service.session_status(moment)[1]
+    assert service.get_intraday_quote('000001.SH', now=moment) is None
+    assert fake.calls == 0
+
+
+def test_status_bar_falls_back_to_daily_when_intraday_unavailable():
+    """实时取不到时回退本地日线，文本标「收盘」而不是「盘中」。"""
+    quotes = {
+        '000001.SH': {'close': 3400.0, 'pct_chg': 1.23, 'date': '2026-12-15'},
+        '399001.SZ': {'close': 10500.0, 'pct_chg': -0.56, 'date': '2026-12-15'},
+        '399006.SZ': {'close': 2100.0, 'pct_chg': 0.0, 'date': '2026-12-15'},
+    }
+    stub = _layout_stub(SimpleNamespace(
+        get_intraday_quote=lambda code: None,
+        get_latest_quote=quotes.__getitem__,
+        is_trading_session=lambda: False,
+    ))
+
+    stub._refresh_market_info()
+
+    text = stub.market_info_label.text()
+    assert text.count('(12-15 收盘)') == 3, text
+    assert '盘中' not in text
+
+
+def test_status_bar_clears_text_when_all_sources_fail():
+    """三个指数实时与日线全部失败时清空旧文本，不残留上一次的实时/收盘。"""
+
+    def _raise(code: str):
+        raise RuntimeError('boom')
+
+    stub = _layout_stub(
+        SimpleNamespace(
+            get_intraday_quote=_raise,
+            get_latest_quote=lambda code: None,
+            is_trading_session=lambda: False,
+        ),
+        text='上证指数: 3400.00 +1.23% (10:23 盘中)',
+    )
+
+    stub._refresh_market_info()
+
+    assert stub.market_info_label.text() == '指数行情：取数失败（离线）'
+    assert '盘中' not in stub.market_info_label.text()
+    assert '均不可读' in stub.market_info_label.tooltip

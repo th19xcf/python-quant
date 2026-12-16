@@ -7,10 +7,13 @@
 枚举指数最新行情。UI 层只负责展示格式化，不再直接执行 SQL。
 """
 
+import atexit
 import contextlib
+import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime, time as dt_time
+from datetime import date, datetime
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,6 +22,24 @@ from loguru import logger
 from src.data.tdx_day_parser import read_latest_quote
 from src.utils.code_converter import is_index_code, to_index_ts_code, to_tdx_file_stem
 from src.utils.exceptions import DataException
+
+# 进程内复用的 HTTP 会话：避免每次采样新建连接池（Session 泄漏），
+# 由 atexit 在进程退出时统一关闭。
+_SHARED_HTTP_SESSION: Any = None
+_SHARED_HTTP_SESSION_LOCK = threading.Lock()
+
+
+def _shared_http_session() -> Any:
+    """返回进程内唯一的 ``requests.Session``（首次调用时创建并注册退出关闭）。"""
+    global _SHARED_HTTP_SESSION
+    with _SHARED_HTTP_SESSION_LOCK:
+        if _SHARED_HTTP_SESSION is None:
+            import requests  # noqa: PLC0415
+
+            session = requests.Session()
+            atexit.register(session.close)
+            _SHARED_HTTP_SESSION = session
+        return _SHARED_HTTP_SESSION
 
 
 class IndexService:
@@ -41,7 +62,9 @@ class IndexService:
         self._intraday_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._intraday_cooldown_until = 0.0
         self._intraday_warned = False
-        self._intraday_session: Any = None
+        # 当日是否交易日的判定缓存：(交易日, 依据)。日历判定含法定节假日与临时休市，
+        # 每次刷新都查会重复读盘并在未覆盖区间刷告警，按日缓存即可。
+        self._session_day_cache: tuple[date, tuple[bool, str]] | None = None
 
     def _local_basic(self) -> Any:
         """本地 ``meta/index_basic.parquet`` 快照；缺失时返回 None。"""
@@ -365,14 +388,48 @@ class IndexService:
     # 失败后冷却秒数：冷却期内不再外呼，直接让调用方回退日线
     _INTRADAY_COOLDOWN_SECONDS = 60
 
-    @classmethod
-    def is_trading_session(cls, now: datetime | None = None) -> bool:
-        """当前是否处于 A 股连续竞价时段（周一至周五；节假日由快照有效性兜底）。"""
+    @staticmethod
+    def _day_is_trading(day: date) -> tuple[bool, str]:
+        """按项目交易日历判定 ``day`` 是否交易日，返回 ``(是否交易日, 依据)``。
+
+        唯一入口是 ``trading_calendar.trading_status``（周末 → 法定节假日 →
+        交易日历），本模块不再自写周末判断，避免节假日把上一交易日快照
+        冒充成当日实时。
+        """
+        try:
+            from src.data.trading_calendar import trading_status  # noqa: PLC0415
+
+            return trading_status(day)
+        # 兜底理由：日历不可读时只允许降级为「非实时」，不得反向假定开市
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f'交易日历不可用，按非交易时段处理: {exc}')
+            return False, f'交易日历不可用（{type(exc).__name__}）'
+
+    def session_status(self, now: datetime | None = None) -> tuple[bool, str]:
+        """返回 ``(能否采信实时, 判定依据)``。
+
+        只有「交易日历判定当日为交易日」且「当前时刻落在连续竞价时段」
+        同时成立才为 True，依据串直接取自日历，供 UI 自证来源；
+        交易日历不可用时按非交易时段处理，回退日线口径。
+        """
         moment = now or datetime.now()
-        if moment.weekday() >= 5:
-            return False
+        day = moment.date()
+        cached = self._session_day_cache
+        if cached is None or cached[0] != day:
+            cached = (day, self._day_is_trading(day))
+            self._session_day_cache = cached
+        is_trading_day, day_basis = cached[1]
+        if not is_trading_day:
+            return False, day_basis
         clock = moment.time()
-        return any(start <= clock <= end for start, end in cls._INTRADAY_SESSIONS)
+        for start, end in self._INTRADAY_SESSIONS:
+            if start <= clock <= end:
+                return True, f'{day_basis}，连续竞价时段'
+        return False, f'{day_basis}，非连续竞价时段'
+
+    def is_trading_session(self, now: datetime | None = None) -> bool:
+        """当前是否处于可采信实时的连续竞价时段（依据见 ``session_status``）。"""
+        return self.session_status(now)[0]
 
     @staticmethod
     def _sina_code(ts_code: str) -> str:
@@ -380,16 +437,22 @@ class IndexService:
         code, _, market = ts_code.partition('.')
         return f'{market.lower()}{code}' if market else code
 
-    def get_intraday_quote(self, ts_code: str) -> dict[str, Any] | None:
+    def get_intraday_quote(self, ts_code: str,
+                           now: datetime | None = None) -> dict[str, Any] | None:
         """取盘中指数快照，返回结构与 ``get_latest_quote()`` 一致。
 
         附加三个键便于消费方区分来源：``source``（``intraday``）、
-        ``is_intraday``（True）、``time``（本机取价时刻 ``HH:MM:SS``）。
-        注意：新浪指数快照不含交易所时间戳，``time`` 是采样时刻，不是行情
-        生成时刻；``date`` 取本机当日（仅在交易时段内请求，快照必为当日）。
-        非交易时段、代码非法、请求失败或处于失败冷却期一律返回 None。
+        ``is_intraday``（True）、``time``（采样时刻 ``HH:MM:SS``）。
+        「实时」的凭据是 ``session_status()`` 的判定结果（交易日历命中当日为
+        交易日 + 落在连续竞价时段），不是本机时钟；传入 ``now`` 只用于判定与
+        采样时刻记录。新浪指数快照不含交易所时间戳，``date`` 取经日历确认的
+        当日。非交易日、非竞价时段、代码非法、请求失败或处于失败冷却期一律
+        返回 None，由调用方回退本地日线（上一交易日收盘口径）。
         """
-        if not is_index_code(ts_code) or not self.is_trading_session():
+        if not is_index_code(ts_code):
+            return None
+        session_open, session_basis = self.session_status(now)
+        if not session_open:
             return None
 
         now_ts = time.time()
@@ -400,11 +463,7 @@ class IndexService:
             return None
 
         try:
-            import requests  # noqa: PLC0415
-
-            if self._intraday_session is None:
-                self._intraday_session = requests.Session()
-            resp = self._intraday_session.get(
+            resp = _shared_http_session().get(
                 self._INTRADAY_URL.format(codes=self._sina_code(ts_code)),
                 headers=self._INTRADAY_HEADERS, timeout=(3, 5))
             if resp.status_code != 200:
@@ -438,8 +497,9 @@ class IndexService:
             return None
 
         change = close - preclose
+        sampled_at = now or datetime.now()
         quote: dict[str, Any] = {
-            'date': datetime.now().strftime('%Y-%m-%d'),
+            'date': sampled_at.strftime('%Y-%m-%d'),
             'ts_code': ts_code,
             'name': parts[0] or ts_code.split('.')[0],
             'open': open_,
@@ -454,7 +514,10 @@ class IndexService:
             'amplitude': ((high - low) / preclose * 100) if preclose else 0.0,
             'source': 'intraday',
             'is_intraday': True,
-            'time': datetime.now().strftime('%H:%M:%S'),
+            'time': sampled_at.strftime('%H:%M:%S'),
+            # 实时凭据与时钟口径显式落库，UI 只在 session_basis 存在时才标「盘中」
+            'session_basis': session_basis,
+            'time_basis': 'local_sample_clock',
         }
         self._intraday_cooldown_until = 0.0
         self._intraday_cache[ts_code] = (now_ts, dict(quote))
