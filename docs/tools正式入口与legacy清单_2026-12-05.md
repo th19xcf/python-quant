@@ -5,12 +5,12 @@
 
 ## 一、口径
 
-- **正式入口**：以下 37 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 39 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（37 个）
+## 二、正式入口（39 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -51,6 +51,8 @@
 | 35 | `tools/l6_robustness.py` | 回测与评估 | L6 稳健性判据：在真实五档净值与 510300 买入持有基准上算超额 DSR（RD-5 唯一统计源）与 PBO/CSCV（S=16）；判据只引用 RD-11 冻结口径，PBO 仅诊断，n_trials 必须显式传入。 | tests/test_l6_robustness.py；ci.yml Verdict gate step（--selfcheck） |
 | 36 | `tools/etf_basis_check.py` | 回测与评估 | L0 ETF 复权/分红核对（dividend_coverage + hfq 阶跃 + 除息事件）+ P1 run_id 四要素抽查；只读落 verdict，不补数不联网。 | tests/test_etf_basis_check.py；施工图 L0 / P1 验收 |
 | 37 | `tools/l6_walk_forward.py` | 回测与评估 | L6 滚动 walk-forward 诊断（train 36/test 6/step 6 月）：分年度超额、超额最大回撤、月度胜率；state=diagnostic_only、used_for_decision=false，统计检验仍归 benchmark_eval（RD-5）。 | tests/test_l6_walk_forward.py；施工图 L6 诊断 |
+| 38 | `tools/error_oriented_audit.py` | 体检与校验 | 错误导向数据审计（只读）：十类检测回答多出来的行 / 错位的值 / 错的分母，输出汇总报告与逐类命中明细 CSV。 | 人工审计；docs/evidence/20261216 数据错误审计 |
+| 39 | `tools/refresh_etf_share_daily.py` | 日更与数据管线 | `etf_share_daily` 增量维护（tushare `fund_share`）：只追加本地末日之后新行，受控写入并同步数据集 manifest。 | 人工补跑；docs/evidence/20261216 |
 
 常用命令：
 

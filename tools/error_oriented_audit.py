@@ -25,8 +25,10 @@ import polars as pl
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / 'data' / 'local_store'
 SAMPLE_LIMIT = 20
-DEFAULT_REPORT = ROOT / 'work' / '数据错误审计_2026-12-16.md'
-DEFAULT_OUT = ROOT / 'work' / '数据错误审计_2026-12-16'
+DEFAULT_REPORT = (ROOT / 'docs' / 'evidence' / f'{date.today():%Y%m%d}'
+                  / f'数据错误审计_{date.today().isoformat()}.md')
+DEFAULT_OUT = (ROOT / 'docs' / 'evidence' / f'{date.today():%Y%m%d}'
+               / f'数据错误审计_{date.today().isoformat()}')
 
 #: 已登记项的来源（命中时按此标注，不当作新发现）
 KNOWN = {
@@ -153,7 +155,7 @@ def _count(lf: pl.LazyFrame) -> int:
 def _head(lf: pl.LazyFrame, keys: list[str]) -> list[dict[str, Any]]:
     try:
         return lf.select(keys).head(SAMPLE_LIMIT).collect().to_dicts()
-    except Exception:  # noqa: BLE001 - 缺列时只退回空样例
+    except pl.exceptions.PolarsError:  # 缺列 / 类型不符时只退回空样例
         return []
 
 

@@ -85,7 +85,7 @@ def scan_day(day: str):
         try:
             df = pl.read_parquet(f, columns=['date', 'open', 'high', 'low', 'close',
                                              'pct_chg', 'hfq_factor']).sort('date')
-        except Exception:
+        except (OSError, pl.exceptions.PolarsError):
             continue
         dd = df['date'].to_numpy().astype('datetime64[D]')
         m = dd <= T

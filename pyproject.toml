@@ -343,6 +343,8 @@ files = [
     "tools/exchange_holiday_probe.py",
     "tools/backup_consistency_check.py",
     "tools/related_tests.py",
+    "tools/error_oriented_audit.py",
+    "tools/refresh_etf_share_daily.py",
     "tools/source_probe.py",
     "tools/token_weekly_review.py",
     "tools/l3_evidence_selfcheck.py",

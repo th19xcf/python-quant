@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-16",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -518,6 +518,32 @@
       "callers": [
         "tests/test_l6_walk_forward.py",
         "施工图 L6 诊断"
+      ]
+    },
+    {
+      "path": "tools/error_oriented_audit.py",
+      "category": "体检与校验",
+      "purpose": "错误导向数据审计（只读）：十类检测回答多出来的行 / 错位的值 / 错的分母，输出汇总报告与逐类命中明细 CSV。",
+      "usage": [
+        "python tools/error_oriented_audit.py --help",
+        "python tools/error_oriented_audit.py --report docs/evidence/20261216/数据错误审计_2026-12-16.md"
+      ],
+      "callers": [
+        "人工审计",
+        "docs/evidence/20261216 数据错误审计"
+      ]
+    },
+    {
+      "path": "tools/refresh_etf_share_daily.py",
+      "category": "日更与数据管线",
+      "purpose": "etf_share_daily 增量维护（tushare fund_share）：只追加本地末日之后的新行，受控写入并同步数据集 manifest。",
+      "usage": [
+        "python tools/refresh_etf_share_daily.py --help",
+        "python tools/refresh_etf_share_daily.py --end <YYYY-MM-DD> --dry-run"
+      ],
+      "callers": [
+        "人工补跑",
+        "docs/evidence/20261216"
       ]
     }
   ],
