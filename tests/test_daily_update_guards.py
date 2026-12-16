@@ -268,8 +268,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 追加在 calendar_coverage 之后）；2026-12-08 新增 extended_contracts
     # （外部依赖数据契约只读巡检，非致命）与 industry_pit_monthly
     # （申万行业 PIT 月频重建，非致命）；2026-12-14 新增 verdict_gate
-    # （verdict 统一 schema + RD-11 判据，非致命），共 58 步。
-    assert len(keys) == 58
+    # （verdict 统一 schema + RD-11 判据，非致命）；2026-12-16 新增 etf_share
+    # （ETF 份额日更，需 --allow-remote，未放行跳过，非致命），共 59 步。
+    assert len(keys) == 59
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('dataset_admission') < keys.index('extended_contracts')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['extended_contracts']
