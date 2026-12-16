@@ -378,6 +378,21 @@ def resolve_session_id(raw: str | None) -> str:
         '或先设环境变量：$env:TRAE_CHAT_SESSION_ID = "<会话id>"')
 
 
+def _budget_reason(args: argparse.Namespace, note: str) -> str:
+    """按单覆盖预算低于类基线时把理由记进 note；未写理由记 missing 并告警。"""
+    reason = str(getattr(args, 'budget_reason', '') or '').strip()
+    if args.budget_calls is not None and args.task_class:
+        baseline = token_budget.class_baseline(args.task_class, Path(args.budget_config))
+        if baseline is not None and args.budget_calls < baseline and not reason:
+            reason = 'missing'
+            print(f'警告：{args.task_class} 覆盖预算 {args.budget_calls} 低于类基线 '
+                  f'{baseline}，须用 --budget-reason 写明理由；本行记 '
+                  'budget_reason:missing，超支只判 structural', file=sys.stderr)
+    if not reason:
+        return note
+    return f'{note}; budget_reason:{reason}' if note else f'budget_reason:{reason}'
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     """追加一行 dispatch / done；默认只打印，``--apply`` 才写。"""
     args.session_id = resolve_session_id(args.session_id)
@@ -422,6 +437,8 @@ def cmd_add(args: argparse.Namespace) -> int:
             note = f'{note}; budget=unmeasured' if note else 'budget=unmeasured'
             print('提示：预算取不到，budget_calls 记 unknown（未计量），本次仍写 done 行。',
                   file=sys.stderr)
+
+    note = _budget_reason(args, note)
 
     if args.rounds is None:
         rounds = str(len(same) + 1)
@@ -890,6 +907,9 @@ def main(argv: list[str] | None = None) -> int:
                      help='同一任务累计轮次；缺省取该任务既有行数 +1')
     add.add_argument('--tool-calls', type=int)
     add.add_argument('--budget-calls', type=int, help='派单预算调用数，用于超支率统计')
+    add.add_argument('--budget-reason', default='',
+                     help='按单覆盖预算的理由；低于类基线时必须写，记入 note 的 '
+                          'budget_reason:<理由>')
     add.add_argument('--task-class', default='',
                      help='8 类任务类名；未给 --budget-calls 时取该类默认预算')
     add.add_argument('--budget-config', default=str(token_budget.DEFAULT_CONFIG),
