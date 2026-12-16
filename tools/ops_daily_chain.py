@@ -28,7 +28,7 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - L3 lineage：``tools/l3_lineage_check.py --check``（只读门禁）；
 - 备份同步与全量对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py`` +
   ``tools/backup_consistency_check.py --json``（先同步、后逐文件对账）；
-- 拐点纸面：``work/纸面验证_2日_2026-11-22/settle.py`` + ``scan.py --append``；
+- 拐点纸面：``tools/paper_forward_2d/settle.py`` + ``scan.py --append``；
 - 月首交易日：``tools/refresh_dividend_monthly.py --apply --allow-standalone
   --standalone-reason ...``（链上独立运行，写入按设计记入 standalone ledger）、
   ``tools/oos_forward_monthly.py --mode auto``；
@@ -73,7 +73,7 @@ if str(ROOT) not in sys.path:
 LOG_DIR = ROOT / 'work' / 'logs'
 PY = sys.executable
 WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
-PAPER_DIR = 'work/纸面验证_2日_2026-11-22'
+PAPER_DIR = 'tools/paper_forward_2d'
 #: 周期步骤 → 周期键；standalone 补跑回填时据此判断本期成员是否都已成功。
 STEP_PERIOD = {'dividend': 'monthly', 'oos': 'monthly', 'a5_reconcile': 'quarterly'}
 

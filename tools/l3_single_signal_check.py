@@ -22,7 +22,7 @@ from scipy.stats import rankdata, spearmanr
 ROOT = Path(__file__).resolve().parents[1]
 VAL_CSV = ROOT / 'work' / '宽基beta_2026-11-21' / 'official_valuation_monthly.csv'
 ETF_PARQUET = ROOT / 'data' / 'local_store' / 'quotes' / 'fund' / 'sh' / '510880.SH.parquet'
-PAPER_CSV = ROOT / 'work' / '纸面验证_2日_2026-11-22' / 'forward' / 'signals.csv'
+PAPER_CSV = ROOT / 'tools' / 'paper_forward_2d' / 'forward' / 'signals.csv'
 OUT_DIR = ROOT / 'docs' / 'evidence' / 'L3_单信号检验_20261130'
 
 SEED = 20261130

@@ -14,7 +14,7 @@
     "etf": "510880.SH",
     "etf_parquet": "data\\local_store\\quotes\\fund\\sh\\510880.SH.parquet",
     "etf_sha256": "50d2a0aefe07870ba27c8c132ade4ca539b9b8c77042533005f45e2730142363",
-    "paper_csv": "work\\纸面验证_2日_2026-11-22\\forward\\signals.csv",
+    "paper_csv": "tools\\paper_forward_2d\\forward\\signals.csv",
     "paper_sha256": "8230baeea8247197ff320ef520cf1560326df6435c57ec9fa780755b431cab32"
   },
   "object_A_pb_timing": {
@@ -151,7 +151,7 @@
   },
   "object_B_paper_2d": {
     "applicable": true,
-    "source": "work\\纸面验证_2日_2026-11-22\\forward\\signals.csv",
+    "source": "tools\\paper_forward_2d\\forward\\signals.csv",
     "as_of": "2026-11-30",
     "window_note": "持有期 2 个交易日 ≤20，不触发 RD-6 的独立窗口 ≥30 强制门槛；独立窗口数仅报告。",
     "paper_metrics": {
