@@ -1,0 +1,246 @@
+{
+ "registration": {
+  "list_symbols": 5925,
+  "list_date_null": 0,
+  "income_symbols": 5931,
+  "income_symbols_no_list_date": 10,
+  "post_listing_rows": 290741,
+  "symbols_with_post_row": 5904,
+  "symbols_with_first_ann": 5904,
+  "skipped_ann_before_list": 0,
+  "skipped_examples": [],
+  "skipped_no_post_row": 21,
+  "skipped_total": 31
+ },
+ "window": {
+  "symbols": 5904,
+  "lag_days_median": 101.0,
+  "lag_days_p90": 229.0,
+  "lag_days_p99": 702.0,
+  "lag_days_max": 6350,
+  "lag_days_min": 10,
+  "symbols_lag_gt_365": 420,
+  "lag_gt_365_examples": [
+   "300799.SZ",
+   "002062.SZ",
+   "600507.SH",
+   "600109.SH",
+   "600479.SH",
+   "600011.SH",
+   "600251.SH",
+   "600593.SH",
+   "600976.SH",
+   "600316.SH"
+  ]
+ },
+ "mask_effect": {
+  "window_rows": 541327,
+  "window_rows_any_value": 294758,
+  "per_column_cells": {
+   "roe_ttm": 153914,
+   "b_ocf_ttm": 154295,
+   "accruals": 272216,
+   "gross_margin": 286072
+  },
+  "total_cells": 866497,
+  "total_grid_cells": 72667684,
+  "pct_of_grid": 1.1924,
+  "symbols": 4192
+ },
+ "buckets": {
+  "0-30": {
+   "rows": 119811,
+   "cells": {
+    "roe_ttm": 43993,
+    "b_ocf_ttm": 42977,
+    "accruals": 73991,
+    "gross_margin": 75304
+   }
+  },
+  "31-90": {
+   "rows": 181129,
+   "cells": {
+    "roe_ttm": 69874,
+    "b_ocf_ttm": 69025,
+    "accruals": 111469,
+    "gross_margin": 114019
+   }
+  },
+  "91-365": {
+   "rows": 165342,
+   "cells": {
+    "roe_ttm": 34658,
+    "b_ocf_ttm": 35218,
+    "accruals": 74659,
+    "gross_margin": 81618
+   }
+  },
+  ">365": {
+   "rows": 75045,
+   "cells": {
+    "roe_ttm": 5389,
+    "b_ocf_ttm": 7075,
+    "accruals": 12097,
+    "gross_margin": 15131
+   }
+  }
+ },
+ "top20": [
+  {
+   "ts_code": "300156.SZ",
+   "cells": 1132,
+   "gross_margin": 1132,
+   "roe_ttm": null,
+   "b_ocf_ttm": null,
+   "accruals": null,
+   "list_date": "2011-01-07",
+   "first_ann": "2016-04-30",
+   "window_days": 1940
+  },
+  {
+   "ts_code": "601069.SH",
+   "cells": 1118,
+   "gross_margin": 306,
+   "roe_ttm": 253,
+   "b_ocf_ttm": 253,
+   "accruals": 306,
+   "list_date": "2015-01-22",
+   "first_ann": "2016-04-26",
+   "window_days": 460
+  },
+  {
+   "ts_code": "603023.SH",
+   "cells": 1036,
+   "gross_margin": 259,
+   "roe_ttm": 207,
+   "b_ocf_ttm": 259,
+   "accruals": 311,
+   "list_date": "2015-05-27",
+   "first_ann": "2016-08-30",
+   "window_days": 461
+  },
+  {
+   "ts_code": "002090.SZ",
+   "cells": 977,
+   "gross_margin": 304,
+   "roe_ttm": 217,
+   "b_ocf_ttm": 152,
+   "accruals": 304,
+   "list_date": "2006-12-08",
+   "first_ann": "2008-03-18",
+   "window_days": 466
+  },
+  {
+   "ts_code": "600517.SH",
+   "cells": 949,
+   "gross_margin": 295,
+   "roe_ttm": 119,
+   "b_ocf_ttm": 240,
+   "accruals": 295,
+   "list_date": "2003-10-10",
+   "first_ann": "2005-04-23",
+   "window_days": 561
+  }
+ ],
+ "coverage": {
+  "roe_ttm": {
+   "non_null_before": 16032451,
+   "non_null_after": 15878537,
+   "coverage_before_pct": 88.2508,
+   "coverage_after_pct": 87.4036,
+   "coverage_drop_pp": 0.8472
+  },
+  "b_ocf_ttm": {
+   "non_null_before": 15951578,
+   "non_null_after": 15797283,
+   "coverage_before_pct": 87.8056,
+   "coverage_after_pct": 86.9563,
+   "coverage_drop_pp": 0.8493
+  },
+  "accruals": {
+   "non_null_before": 16415612,
+   "non_null_after": 16143396,
+   "coverage_before_pct": 90.3599,
+   "coverage_after_pct": 88.8615,
+   "coverage_drop_pp": 1.4984
+  },
+  "gross_margin": {
+   "non_null_before": 16429320,
+   "non_null_after": 16143248,
+   "coverage_before_pct": 90.4354,
+   "coverage_after_pct": 88.8607,
+   "coverage_drop_pp": 1.5747
+  }
+ },
+ "vs_official": {
+  "join_rows": 18155757,
+  "diff_rows_any": 2579775,
+  "per_column_cells": {
+   "roe_ttm": 2158647,
+   "b_ocf_ttm": 1776619,
+   "accruals": 1920795,
+   "gross_margin": 1477937
+  },
+  "per_column_pct_of_grid": {
+   "roe_ttm": 11.8896,
+   "b_ocf_ttm": 9.7854,
+   "accruals": 10.5795,
+   "gross_margin": 8.1403
+  },
+  "total_cells": 7333998,
+  "total_pct_of_grid": 10.0987
+ },
+ "drift_unfiltered_vs_official": {
+  "join_rows": 18155757,
+  "diff_rows_any": 2330329,
+  "per_column_cells": {
+   "roe_ttm": 2017284,
+   "b_ocf_ttm": 1631065,
+   "accruals": 1687601,
+   "gross_margin": 1217414
+  },
+  "per_column_pct_of_grid": {
+   "roe_ttm": 11.111,
+   "b_ocf_ttm": 8.9837,
+   "accruals": 9.2951,
+   "gross_margin": 6.7054
+  },
+  "total_cells": 6553364,
+  "total_pct_of_grid": 9.0238
+ },
+ "filter_vs_unfiltered": {
+  "join_rows": 18166921,
+  "diff_rows_any": 1854170,
+  "per_column_cells": {
+   "roe_ttm": 1456336,
+   "b_ocf_ttm": 1284782,
+   "accruals": 689972,
+   "gross_margin": 663821
+  },
+  "per_column_pct_of_grid": {
+   "roe_ttm": 8.0164,
+   "b_ocf_ttm": 7.0721,
+   "accruals": 3.798,
+   "gross_margin": 3.654
+  },
+  "total_cells": 4094911,
+  "total_pct_of_grid": 5.6351
+ },
+ "l3_window": {
+  "check_dates": 390,
+  "window_starts": 195,
+  "rows_at_check_dates": 1374992,
+  "mask_rows_at_check_dates": 28385,
+  "check_dates_hit": 389,
+  "mask_cells_at_check_dates": {
+   "roe_ttm": 13812,
+   "b_ocf_ttm": 13642,
+   "accruals": 21311,
+   "gross_margin": 21785
+  },
+  "mask_cells_total": 70550,
+  "symbols": 4181,
+  "date_min": "2010-01-04",
+  "date_max": "2026-11-16"
+ }
+}
