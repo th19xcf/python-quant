@@ -26,8 +26,10 @@ r"""每日收盘链：把分散的定时任务按固定顺序串成一条（先�
 - 门禁/保鲜：``tools/daily_data_gate.py``（已含 freshness 巡检）；
 - 源端漂移：``tools/source_drift_probe.py``；
 - L3 lineage：``tools/l3_lineage_check.py --check``（只读门禁）；
-- 备份同步与全量对账：``tools/mirror_backup.py`` + ``tools/sync_work_backup.py`` +
-  ``tools/backup_consistency_check.py --json``（先同步、后逐文件对账）；
+- 备份同步与全量对账：``tools/sync_work_backup.py`` +
+  ``tools/backup_consistency_check.py --json --sync``（单次遍历完成补齐与逐文件校验）；
+  日更内 ``gate`` 步已产出 ``artifacts/data_gate/gate_YYYYMMDD.json`` 时，02 gate 直接
+  复用该产物，缺失/日期不符/schema 不符才回退执行 ``tools/daily_data_gate.py``；
 - 拐点纸面：``tools/paper_forward_2d/settle.py`` + ``scan.py --append``；
 - 月首交易日：``tools/refresh_dividend_monthly.py --apply --allow-standalone
   --standalone-reason ...``（链上独立运行，写入按设计记入 standalone ledger）、
@@ -58,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -76,6 +79,12 @@ WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日'
 PAPER_DIR = 'tools/paper_forward_2d'
 #: 周期步骤 → 周期键；standalone 补跑回填时据此判断本期成员是否都已成功。
 STEP_PERIOD = {'dividend': 'monthly', 'oos': 'monthly', 'a5_reconcile': 'quarterly'}
+#: 日更内 ``gate`` 步写出的当日门禁报告目录（链上 02 gate 优先复用，避免同一 gate 跑两遍）。
+GATE_ARTIFACT_DIR = ROOT / 'artifacts' / 'data_gate'
+#: 单步命令默认超时（秒）：取值足够大，只兜住卡死，不误杀公告抓取/全量重建这类正常长步。
+DEFAULT_STEP_TIMEOUT_SEC = 7200.0
+#: 覆盖默认超时的环境变量（秒）。
+TIMEOUT_ENV = 'QUANT_OPS_CHAIN_STEP_TIMEOUT'
 
 
 @dataclass(frozen=True)
@@ -91,6 +100,9 @@ class Step:
     period: str | None = None
     #: True 表示正常窗口已过、本次为补跑，用于日志与汇总标记。
     catch_up: bool = False
+    #: True 表示优先复用日更产出的 ``artifacts/data_gate/gate_YYYYMMDD.json``；
+    #: 产物缺失、日期不符或 schema 不符时回退执行本步命令（fail-closed）。
+    gate_artifact: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,7 +218,7 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
              critical=True),
         Step('gate', '门禁/保鲜结果复查',
              ((PY, 'tools/daily_data_gate.py'),),
-             needs_data=True),
+             needs_data=True, gate_artifact=True),
         Step('todo', '待办闭环门禁（待派 = 0）',
              ((PY, 'tools/todo_ledger.py', 'gate'),)),
         Step('l3_lineage', 'L3 lineage 机械校验（只读）',
@@ -224,15 +236,26 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
 def _backup_step() -> Step:
     """交易日链尾的备份同步 + 全量对账兜底（休市日由维护档首组执行）。
 
-    命令顺序有语义：先 ``mirror_backup`` / ``sync_work_backup`` 完成镜像同步，
-    再跑带镜像的全量对账（``backup_consistency_check.py --json`` 不加 ``--no-mirror``），
-    这样 ``data/local_store`` / ``reports`` / ``_backup/snapshots`` 的逐文件对账看到的
-    是「同步之后」的状态。日更里的同名步只查 git 范围（--no-mirror），两者不重复。
+    命令顺序有语义：先 ``sync_work_backup`` 补齐 ``work/`` 范围，再跑
+    ``backup_consistency_check.py --json --sync`` —— 后者把「镜像补齐」与「逐文件
+    SHA256 校验」合成一次遍历（源/备两侧每文件只读一次，缺失或落后当场补齐并复算），
+    不再「先 ``mirror_backup`` 全量哈希一遍、再由对账全量哈希一遍」。校验面不变：
+    git 范围 + ``mirror_backup.DEFAULT_SUBDIRS`` 全量枚举；差异仍按 missing/behind
+    非零退出。日更里的同名步只查 git 范围（--no-mirror），两者不重复。
     """
-    return Step('backup', '备份仓同步与全量对账兜底',
-                ((PY, 'tools/mirror_backup.py'),
-                 (PY, 'tools/sync_work_backup.py'),
-                 (PY, 'tools/backup_consistency_check.py', '--json')))
+    return Step('backup', '备份仓同步与全量对账兜底（单次遍历补齐+校验）',
+                ((PY, 'tools/sync_work_backup.py'),
+                 (PY, 'tools/backup_consistency_check.py', '--json', '--sync')))
+
+
+def _probe_step() -> Step:
+    """链尾只读探活（申万行业指数 / 两融）：每源 1 个请求，失败不改链结果。
+
+    只写 ``data/local_store/meta/external_source_probe.json`` 与自身步骤日志，
+    不动任何正式数据表；命令本身永远 rc=0，``degraded`` 仅以 ``[gate]`` 行留痕。
+    """
+    return Step('ext_probe', '外部源探活（申万行业指数 / 两融，只读）',
+                ((PY, 'tools/external_source_probe.py'),))
 
 
 def _maintenance_step(day: date) -> Step:
@@ -296,6 +319,8 @@ def build_plan(day: date, state: dict[str, str] | None = None) -> Plan:
         steps.extend(_daily_steps(day))
         gates.append('每日：备份仓对账兜底')
         steps.append(_backup_step())
+        gates.append('链尾：外部源探活（只读，不改链结果）')
+        steps.append(_probe_step())
     else:
         tier = 'maintenance'
         gates.append(f'休市日：维护档（{reason}）')
@@ -359,20 +384,75 @@ def _tail_lines(path: Path, limit: int = 3, width: int = 240) -> str:
     return ' | '.join(line[:width] for line in lines[-limit:])
 
 
+def gate_artifact_rc(day: date, out_dir: Path | None = None) -> tuple[int, str] | None:
+    """读日更当日的门禁产物，返回 ``(rc, 说明)``；不可复用返回 ``None``。
+
+    只有「文件存在 + JSON 可解析 + ``as_of`` 等于当日 + ``checks`` 非空且每条都有
+    ``passed`` + 顶层 ``passed`` 是布尔」全部满足才复用；任一不满足即返回 ``None``，
+    由调用方回退执行原 gate 命令（fail-closed，绝不因产物异常而跳过门禁）。
+    """
+    path = (out_dir or GATE_ARTIFACT_DIR) / f'gate_{day:%Y%m%d}.json'
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get('as_of') != day.isoformat():
+        return None
+    if not isinstance(payload.get('passed'), bool):
+        return None
+    checks = payload.get('checks')
+    if not isinstance(checks, dict) or not checks:
+        return None
+    if any(not isinstance(item, dict) or 'passed' not in item for item in checks.values()):
+        return None
+    bad = [name for name, item in checks.items() if not item['passed']]
+    if bad or not payload['passed']:
+        return 1, f'复用日更 gate 产物 {path.name}：未通过（{",".join(bad) or "passed=false"}）'
+    return 0, f'复用日更 gate 产物 {path.name}：全部检查通过'
+
+
+def _step_timeout_from_env(default: float = DEFAULT_STEP_TIMEOUT_SEC) -> float | None:
+    """环境变量给出的单步超时（秒）；非法值按默认，``<=0`` 表示不限。"""
+    raw = os.environ.get(TIMEOUT_ENV, '').strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else None
+
+
 def _run_one(log_path: Path, label: str, index: int, total: int,
-             cmd: tuple[str, ...], out_path: Path, run) -> tuple[int, float]:
-    """执行单条命令：命令与耗时写链日志，子进程输出追加到 ``out_path``。"""
+             cmd: tuple[str, ...], out_path: Path, run,
+             timeout: float | None = None) -> tuple[int, float]:
+    """执行单条命令：命令与耗时写链日志，子进程输出追加到 ``out_path``。
+
+    ``timeout`` 给出时给子进程加可配置超时；超时按 ``rc=124`` 结束本步并写明该步
+    日志路径（超时只是止损，不替代原有失败判定：没有任何超时结果被当成成功）。
+    """
     _append_log(log_path, f'[cmd] {label} ({index}/{total}) $ {" ".join(cmd)}')
     started = time.perf_counter()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    extra = {'timeout': timeout} if timeout else {}
     try:
         with out_path.open('a', encoding='utf-8', errors='replace') as sink:
             completed = run(list(cmd), cwd=str(ROOT), check=False,
-                            stdout=sink, stderr=subprocess.STDOUT)
+                            stdout=sink, stderr=subprocess.STDOUT, **extra)
         rc = completed.returncode
     except TypeError:
         # 测试注入的 runner 不接受输出重定向：退化为只取退出码。
         rc = run(list(cmd), cwd=str(ROOT), check=False).returncode
+    except subprocess.TimeoutExpired:
+        elapsed = time.perf_counter() - started
+        _append_log(log_path,
+                    f'[timeout] {label} ({index}/{total}) 超过 {timeout:.0f}s 已终止 '
+                    f'out={out_path.name}')
+        _append_log(log_path, f'[cmd-end] {label} ({index}/{total}) rc=124 '
+                              f'elapsed={elapsed:.1f}s out={out_path.name}')
+        return 124, elapsed
     elapsed = time.perf_counter() - started
     _append_log(log_path, f'[cmd-end] {label} ({index}/{total}) rc={rc} '
                           f'elapsed={elapsed:.1f}s out={out_path.name}')
@@ -380,12 +460,14 @@ def _run_one(log_path: Path, label: str, index: int, total: int,
 
 
 def run_plan(plan: Plan, *, log_path: Path | None = None,
-             runner=None, state_path: Path | None = None
+             runner=None, state_path: Path | None = None,
+             step_timeout: float | None = None
              ) -> tuple[int, list[StepResult]]:
     """顺序执行计划；返回 (退出码, 每步结果)。
 
     ``runner`` 仅供测试注入；``state_path`` 给出时，周期组全部成功才把当日写入
-    状态文件（供下次判断是否补跑），为 None 则只执行不记账。
+    状态文件（供下次判断是否补跑），为 None 则只执行不记账。``step_timeout`` 为单步
+    命令超时秒数（None 表示不限），超时按 ``rc=124`` 记失败。
     """
     run = runner or subprocess.run
     log_path = log_path or log_path_for(plan.day)
@@ -412,15 +494,23 @@ def run_plan(plan: Plan, *, log_path: Path | None = None,
             sys.stderr.write(f'[chain] 输出日志初始化失败（{out_path}）：{exc}\n')
         rc = 0
         failed_at = 0
-        for cmd_index, cmd in enumerate(step.commands, 1):
+        reused = gate_artifact_rc(plan.day) if step.gate_artifact else None
+        if reused is not None:
+            rc, reuse_detail = reused
+            _append_log(log_path, f'[reuse] {label} {reuse_detail}（未重复执行本步命令）')
+        commands = () if reused is not None else step.commands
+        for cmd_index, cmd in enumerate(commands, 1):
             rc, _elapsed = _run_one(log_path, label, cmd_index,
-                                    len(step.commands), cmd, out_path, run)
+                                    len(commands), cmd, out_path, run,
+                                    timeout=step_timeout)
             if rc != 0:
                 failed_at = cmd_index
                 break
         elapsed = time.perf_counter() - started
         status = 'ok' if rc == 0 else 'failed'
         note = '补跑' if step.catch_up else ''
+        if reused is not None:
+            note = f'复用日更 gate 产物（rc={rc}）'
         if rc == 3 and step.key in ('daily', 'maintenance'):
             # maintenance_entry 撞到活跃锁时的退出码：日更/维护档已在别的实例里跑，
             # 不是失败，也不应计入失败数；依赖步骤仍按「数据未就绪」跳过。
@@ -585,6 +675,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='用于门控判断的日期（YYYY-MM-DD，默认今天）')
     parser.add_argument('--dry-run', action='store_true',
                         help='只打印计划，不执行、不写日志')
+    parser.add_argument('--step-timeout', type=float, default=None,
+                        help=f'单步命令超时秒数（默认 {DEFAULT_STEP_TIMEOUT_SEC:.0f}，'
+                             f'可用环境变量 {TIMEOUT_ENV} 覆盖，0 表示不限）')
     args = parser.parse_args(argv)
     day = args.date or date.today()
     plan = build_plan(day, state=load_periodic_state())
@@ -592,8 +685,14 @@ def main(argv: list[str] | None = None) -> int:
         print_dry_run(plan)
         return 0
     log_path = log_path_for(day)
+    timeout = args.step_timeout
+    if timeout is None:
+        timeout = _step_timeout_from_env()
+    elif timeout <= 0:
+        timeout = None
     rc, results = run_plan(plan, log_path=log_path,
-                           state_path=periodic_state_path())
+                           state_path=periodic_state_path(),
+                           step_timeout=timeout)
     for line in summarize(plan, results, log_path):
         print(line)
     return rc

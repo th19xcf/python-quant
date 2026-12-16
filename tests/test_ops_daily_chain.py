@@ -9,6 +9,7 @@
 6. dry-run 只打印、不执行，并显示档位。
 """
 
+import json
 from datetime import date
 
 import pytest
@@ -38,6 +39,12 @@ def _fixed_calendar(monkeypatch):
         lambda day: (day in TRADING_DAYS, '测试日历'))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_gate_artifacts(tmp_path_factory, monkeypatch):
+    """门禁产物目录指向临时目录，避免复用真实 artifacts/data_gate 里的历史产物。"""
+    monkeypatch.setattr(oc, 'GATE_ARTIFACT_DIR', tmp_path_factory.mktemp('gate_artifacts'))
+
+
 class FakeRunner:
     """按命令所属步骤返回预设退出码，并记录实际调用。"""
 
@@ -58,6 +65,7 @@ class FakeRunner:
             ('mirror_backup.py', 'backup'),
             ('sync_work_backup.py', 'backup'),
             ('backup_consistency_check.py', 'backup'),
+            ('external_source_probe.py', 'ext_probe'),
             ('settle.py', 'paper'),
             ('scan.py', 'paper'),
             ('refresh_dividend_monthly.py', 'dividend'),
@@ -87,13 +95,71 @@ def _status(results: list[oc.StepResult]) -> dict[str, str]:
     return {item.step.key: item.status for item in results}
 
 
+def _gate_artifact(dir_path, day: date, *, passed: bool = True,
+                   as_of: str | None = None):
+    """写一份日更 gate 产物（结构与 tools/daily_data_gate.py 输出一致）。"""
+    payload = {
+        'generated_at': f'{day.isoformat()}T17:00:00',
+        'as_of': as_of or day.isoformat(),
+        'store_root': 'local_store',
+        'checks': {'freshness': {'passed': True}, 'backup': {'passed': True}},
+        'passed': passed,
+    }
+    path = dir_path / f'gate_{day:%Y%m%d}.json'
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    return path
+
+
+def test_gate_step_reuses_daily_artifact(tmp_path, monkeypatch):
+    """同日 gate 产物完整时 02 gate 直接复用，不再重复执行 daily_data_gate.py。"""
+    monkeypatch.setattr(oc, 'GATE_ARTIFACT_DIR', tmp_path)
+    day = date(2026, 12, 1)
+    _gate_artifact(tmp_path, day)
+
+    runner = FakeRunner()
+    rc, results = oc.run_plan(oc.build_plan(day, state=DONE_STATE),
+                              log_path=tmp_path / 'chain.log', runner=runner)
+
+    assert rc == 0
+    assert not any('daily_data_gate.py' in ' '.join(call) for call in runner.calls)
+    gate = next(item for item in results if item.step.key == 'gate')
+    assert gate.status == 'ok'
+    assert '复用' in gate.note
+
+
+def test_gate_step_falls_back_when_artifact_stale(tmp_path, monkeypatch):
+    """产物日期不符时回退执行原 gate 命令（fail-closed，不跳过门禁）。"""
+    monkeypatch.setattr(oc, 'GATE_ARTIFACT_DIR', tmp_path)
+    day = date(2026, 12, 1)
+    _gate_artifact(tmp_path, day, as_of='2026-11-30')
+
+    runner = FakeRunner()
+    oc.run_plan(oc.build_plan(day, state=DONE_STATE),
+                log_path=tmp_path / 'chain.log', runner=runner)
+
+    assert any('daily_data_gate.py' in ' '.join(call) for call in runner.calls)
+
+
+def test_gate_artifact_invalid_schema_is_not_reused(tmp_path):
+    """schema 不符（缺 checks / passed 非布尔）一律不复用。"""
+    day = date(2026, 12, 1)
+    path = tmp_path / f'gate_{day:%Y%m%d}.json'
+    path.write_text(json.dumps({'as_of': day.isoformat(), 'passed': True}),
+                    encoding='utf-8')
+    assert oc.gate_artifact_rc(day, tmp_path) is None
+
+    path.write_text(json.dumps({'as_of': day.isoformat(), 'passed': 'yes',
+                                'checks': {'a': {'passed': True}}}), encoding='utf-8')
+    assert oc.gate_artifact_rc(day, tmp_path) is None
+
+
 def test_plan_trading_day_runs_all_base_steps():
     plan = oc.build_plan(date(2026, 11, 24), state=DONE_STATE)  # 周二
     assert plan.tier == 'full'
     assert _keys(plan) == ['daily', 'gate', 'todo', 'l3_lineage', 'drift',
-                           'paper', 'backup']
+                           'paper', 'backup', 'ext_probe']
     assert plan.steps[0].critical
-    assert plan.steps[-1].key == 'backup'  # 交易日备份兜底排在最后
+    assert _keys(plan)[-2:] == ['backup', 'ext_probe']  # 备份兜底后接链尾只读探活
     assert any('交易日' in gate for gate in plan.gates)
 
 
@@ -124,7 +190,7 @@ def test_plan_month_open_appends_monthly_steps():
     assert plan.tier == 'full'
     assert _keys(plan) == [
         'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
-        'dividend', 'oos']
+        'ext_probe', 'dividend', 'oos']
     assert any(gate.startswith('月首交易日') for gate in plan.gates)
     dividend = next(step for step in plan.steps if step.key == 'dividend')
     # 链上独立运行没有调度令牌，必须走显式独立写入放行（会记 standalone ledger）。
@@ -145,7 +211,7 @@ def test_plan_monday_appends_token_review_and_external_rule():
     plan = oc.build_plan(date(2026, 11, 30), state=DONE_STATE)  # 周一
     assert _keys(plan) == [
         'daily', 'gate', 'todo', 'l3_lineage', 'drift', 'paper', 'backup',
-        'token', 'external_rule']
+        'ext_probe', 'token', 'external_rule']
     assert any(gate.startswith('周一') for gate in plan.gates)
     external = plan.steps[-1]
     assert len(external.commands) == 2
@@ -350,10 +416,10 @@ def test_each_command_logs_and_failure_is_aggregated(tmp_path):
 
     assert rc == 1
     text = log_path.read_text(encoding='utf-8')
-    assert '[cmd] 07 backup (1/3) $ ' in text
-    assert '[cmd-end] 07 backup (1/3) rc=8' in text
-    assert '[cmd] 07 backup (2/3)' not in text  # 首条非零即止，rc 语义不变
-    assert '[error] 07 backup 第 1/3 条命令失败 rc=8' in text
+    assert '[cmd] 07 backup (1/2) $ ' in text
+    assert '[cmd-end] 07 backup (1/2) rc=8' in text
+    assert '[cmd] 07 backup (2/2)' not in text  # 首条非零即止，rc 语义不变
+    assert '[error] 07 backup 第 1/2 条命令失败 rc=8' in text
     side = tmp_path / 'ops_chain_20261124_backup.log'
     assert 'fake-output backup rc=8' in side.read_text(encoding='utf-8')
     assert side.name in text
