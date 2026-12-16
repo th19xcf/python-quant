@@ -334,20 +334,47 @@ class IndexService:
             if quote is None:
                 continue
 
-            quotes.append({
-                'date': quote.date,
-                'ts_code': f"{symbol}.{market.upper()}",
-                'name': self._file_name_map.get(file_name, symbol),
-                'open': quote.open,
-                'high': quote.high,
-                'low': quote.low,
-                'close': quote.close,
-                'preclose': quote.preclose,
-                'volume': quote.volume,
-                'amount': quote.amount,
-                'change': quote.change,
-                'pct_chg': quote.pct_chg,
-                'amplitude': quote.amplitude,
-            })
+            quotes.append(self._quote_to_dict(
+                quote, f"{symbol}.{market.upper()}",
+                self._file_name_map.get(file_name, symbol)))
 
         return quotes
+
+    def get_latest_quote(self, ts_code: str) -> dict[str, Any] | None:
+        """读取单个指数的最新日线快照；代码非法或文件缺失返回 None。"""
+        if self._tdx_data_path is None or not is_index_code(ts_code):
+            return None
+        try:
+            file_stem = to_tdx_file_stem(ts_code)
+        except (TypeError, ValueError):
+            return None
+
+        file_path = self._tdx_data_path / file_stem[:2] / 'lday' / f'{file_stem}.day'
+        if not file_path.is_file():
+            return None
+        quote = read_latest_quote(file_path)
+        if quote is None:
+            return None
+
+        self._load_index_maps()
+        name = self._file_name_map.get(file_stem, ts_code.split('.')[0])
+        return self._quote_to_dict(quote, ts_code, name)
+
+    @staticmethod
+    def _quote_to_dict(quote: Any, ts_code: str, name: str) -> dict[str, Any]:
+        """把 ``QuoteSnapshot`` 转成 UI 消费的统一字典。"""
+        return {
+            'date': quote.date,
+            'ts_code': ts_code,
+            'name': name,
+            'open': quote.open,
+            'high': quote.high,
+            'low': quote.low,
+            'close': quote.close,
+            'preclose': quote.preclose,
+            'volume': quote.volume,
+            'amount': quote.amount,
+            'change': quote.change,
+            'pct_chg': quote.pct_chg,
+            'amplitude': quote.amplitude,
+        }

@@ -7,7 +7,7 @@
 import contextlib
 from typing import Any, cast
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -36,6 +36,15 @@ from src.utils.logger import logger
 
 class MainWindowLayoutMixin:
     """主窗口骨架布局：导航栏、中央标签页、右侧信息栏与状态栏。"""
+
+    # 状态栏展示的指数：(ts_code, 显示名)
+    STATUS_BAR_INDEX_CODES = (
+        ('000001.SH', '上证指数'),
+        ('399001.SZ', '深证成指'),
+        ('399006.SZ', '创业板指'),
+    )
+    # 状态栏指数刷新间隔：日更在收盘后写回本地日线，5 分钟内即可显示新值
+    STATUS_BAR_REFRESH_MS = 300_000
 
     # 由宿主 MainWindow（QMainWindow + 其余 mixin）提供；仅供类型检查，不在此创建
     create_indicator_menu: Any
@@ -462,9 +471,14 @@ class MainWindowLayoutMixin:
         status_bar = QStatusBar()
         self.setStatusBar(status_bar)
 
-        # 添加状态栏信息
-        self.market_info_label = QLabel("上证指数: 3864.18 -0.15% | 深证成指: 12087.13 +0.22% | 创业板指: 2911.00 -0.54%")
+        # 添加状态栏信息：数值取自本地日线最新收盘，不再写死
+        self.market_info_label = QLabel("指数行情加载中…")
         status_bar.addWidget(self.market_info_label)
+        self._refresh_market_info()
+        self._market_info_timer = QTimer(self)
+        self._market_info_timer.setInterval(self.STATUS_BAR_REFRESH_MS)
+        self._market_info_timer.timeout.connect(self._refresh_market_info)
+        self._market_info_timer.start()
 
         # 添加分隔符（使用QLabel作为分隔符）
         separator1 = QLabel(" | ")
@@ -494,3 +508,25 @@ class MainWindowLayoutMixin:
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(False)  # 初始隐藏
         status_bar.addWidget(self.progress_bar)
+
+    def _refresh_market_info(self) -> None:
+        """按本地日线最新收盘刷新状态栏指数，并标出数据日期。"""
+        index_service = getattr(self, 'index_service', None)
+        label = getattr(self, 'market_info_label', None)
+        if index_service is None or label is None:
+            return
+
+        parts: list[str] = []
+        for ts_code, name in self.STATUS_BAR_INDEX_CODES:
+            try:
+                quote = index_service.get_latest_quote(ts_code)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning(f"状态栏读取 {ts_code} 最新行情失败: {exc}")
+                continue
+            if quote is None:
+                continue
+            parts.append(
+                f"{name}: {quote['close']:.2f} {quote['pct_chg']:+.2f}% ({quote['date'][5:]})")
+
+        if parts:
+            label.setText(" | ".join(parts))
