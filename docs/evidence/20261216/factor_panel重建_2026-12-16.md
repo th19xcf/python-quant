@@ -3,8 +3,8 @@
 范围：正式 `data/local_store/factors/factor_panel.parquet` 的四列（`roe_ttm` / `b_ocf_ttm` /
 `accruals` / `gross_margin`）按当前三表（含今日 `ann_date` 修正与退市股补录）全量重算，
 并对「`list_date` <= `signal_date` < 首份上市后报告公告日」窗口做**仅 ≤365 天**的置空；
-行集合与其余列不变。依据：`work/factor_panel漂移诊断_2026-12-16.md`、
-`work/factor_panel前视影响量化_2026-12-16.md`、`work/factor_panel日期级屏蔽_2026-12-16.md`。
+行集合与其余列不变。依据：`docs/evidence/20261216/factor_panel漂移诊断_2026-12-16.md`、
+`work/factor_panel前视影响量化_2026-12-16.md`、`docs/evidence/20261216/factor_panel日期级屏蔽_2026-12-16.md`。
 
 ## 0. 结论摘要
 
