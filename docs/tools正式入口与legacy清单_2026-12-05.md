@@ -55,6 +55,7 @@
 | 39 | `tools/refresh_etf_share_daily.py` | 日更与数据管线 | `etf_share_daily` 增量维护（tushare `fund_share`）：只追加本地末日之后新行，受控写入并同步数据集 manifest。 | 人工补跑；docs/evidence/20261216 |
 | 40 | `tools/system_selfcheck.py` | 体检与校验 | 系统自查（只读）：扫描超支成簇 / 红灯未销账 / 返工关键词 / 口径矛盾四类信号，产出中文候选清单并按收益成本排序，不写账本与数据。 | 人工巡检；建议每周一 09:00；docs/evidence/20261217 |
 | 41 | `tools/build_data_map.py` | 体检与校验 | 数据地图 / 文件地图生成（只读数据）：按目录级 manifest 归属产出 docs/数据地图.md|.csv 与 docs/文件地图.md，内置 manifest 指纹与 --check 漂移校验。 | tools/daily_update.py datamap 步；人工巡检 |
+| 42 | `tools/token_budget.py` | 记账与账本 | 按 task_class 读默认调用预算（config/token_class_budgets.json），做超支二分（waste / structural）与档位下调计算，并提供 --replay 回放对账；派单默认预算与复核的唯一来源。 | tools/task_ledger.py add --task-class；tools/token_cost_report.py 预算下调；tests/test_token_budget.py |
 
 常用命令：
 
@@ -267,6 +268,7 @@ legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新�
 ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health_check.py \
   tools/task_ledger.py tools/todo_ledger.py tools/todo_scan.py tools/repair_quote_anomalies.py \
   tools/dispatch_cost_report.py tools/token_cost_report.py tools/token_log_append.py \
+  tools/token_budget.py \
   tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
   tools/ruff_blind_except_check.py \
   tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \

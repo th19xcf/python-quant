@@ -327,6 +327,7 @@ files = [
     "tools/dispatch_cost_report.py",
     "tools/token_cost_report.py",
     "tools/token_log_append.py",
+    "tools/token_budget.py",
     "tools/daily_advice.py",
     "tools/install_git_hooks.py",
     "tools/mypy_ratchet.py",
