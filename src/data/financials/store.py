@@ -562,6 +562,9 @@ def coverage(table: str, store_root: Path | str | None = None) -> dict[str, Any]
     全部走惰性聚合（行数 / 去重票数 / 空值数 / 时间跨度一次扫描出结果），
     不再 ``pl.read_parquet`` 整表进内存。估值表 1,800 万行实测内存增量
     2.2 GB → 数十 MB 级，输出与原实现逐值等价。
+
+    注意：本函数只做整表盘点，**不区分上市前财务行**；要按「当期已上市」
+    口径算覆盖率请用 :func:`coverage_by_period`。
     """
     path = table_path(table, store_root)
     if not path.exists():
@@ -601,3 +604,121 @@ def coverage(table: str, store_root: Path | str | None = None) -> dict[str, Any]
         result['start'] = str(stats['start'])
         result['end'] = str(stats['end'])
     return result
+
+
+# ---------------------------------------------------------------------------
+# 上市前财务行（pre-listing）：读取侧标记与剔除
+# ---------------------------------------------------------------------------
+#: 读取侧派生的「上市前财务行」标记列，**不落盘**（schema 不变）。
+#: 判定：``end_date < list_date``，或该代码不在 ``meta/stock_basic.parquet``
+#: （无法证明已上市，按上市前处理，与 :func:`coverage_by_period` 分母口径一致）。
+PRE_LISTING_COLUMN = 'pre_listing'
+
+#: 三表用于覆盖率的核验列（非空即视为该期有数据）。
+CORE_COLUMNS: dict[str, str] = {
+    'income': 'revenue',
+    'balance': 'total_assets',
+    'cashflow': 'net_cash_flow',
+}
+
+
+def stock_basic_path(store_root: Path | str | None = None) -> Path:
+    """``meta/stock_basic.parquet`` 的路径（上市/退市日期唯一来源）。"""
+    root = Path(store_root) if store_root is not None else DEFAULT_STORE_ROOT
+    return root / 'meta' / 'stock_basic.parquet'
+
+
+def read_list_dates(store_root: Path | str | None = None) -> pl.DataFrame:
+    """读 ``(ts_code, list_date, delist_date)``；文件不存在返回空帧。"""
+    schema = {'ts_code': pl.Utf8, 'list_date': pl.Date, 'delist_date': pl.Date}
+    path = stock_basic_path(store_root)
+    if not path.exists():
+        return pl.DataFrame(schema=schema)
+    frame = pl.read_parquet(path)
+    exprs = [
+        pl.col(name).cast(dtype, strict=False).alias(name)
+        if name in frame.columns else pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in schema.items()
+    ]
+    return frame.with_columns(exprs).select(list(schema))
+
+
+def attach_pre_listing(frame: pl.DataFrame,
+                       store_root: Path | str | None = None) -> pl.DataFrame:
+    """给三表帧追加布尔列 ``pre_listing``（读取时派生，不改落盘 schema）。
+
+    来源：财务三表按报告期批量采集，**采集端没有按 ``list_date`` 过滤**，
+    上市公司招股书里的上市前报告期（如 2011 年上市却含 2008 年报）会一并入库，
+    全库共 140,787 行。这些行在存储层保留（招股书已披露、买入后做 TTM 需要），
+    但按「当期已上市」统计或展示时必须剔除；消费侧用本函数显式标记，
+    用 :func:`filter_pre_listing` 剔除。
+
+    与 ``ann_date`` 的关系：所有 PIT 消费都按 ``ann_date`` 做 asof 合并，
+    上市前行的 ``ann_date`` 早于上市后的首份报告，因此只在「上市日 ~ 上市后
+    首份报告公告日」窗口内被选中，不构成前视；真正会算错的是把分母取成
+    ``stock_basic`` 全量（见 :func:`coverage_by_period`）。
+    """
+    if 'end_date' not in frame.columns:
+        raise ValueError(f'帧缺少 end_date 列，无法判定上市前财务行：{frame.columns}')
+    dates = read_list_dates(store_root).select('ts_code', 'list_date')
+    joined = frame.join(dates, on='ts_code', how='left')
+    flag = (pl.col('list_date').is_null()
+            | (pl.col('end_date') < pl.col('list_date')))
+    return joined.with_columns(flag.alias(PRE_LISTING_COLUMN)).drop('list_date')
+
+
+def filter_pre_listing(frame: pl.DataFrame,
+                       store_root: Path | str | None = None) -> pl.DataFrame:
+    """剔除上市前财务行（:func:`attach_pre_listing` 的过滤版，输出不含标记列）。"""
+    attached = attach_pre_listing(frame, store_root)
+    return attached.filter(~pl.col(PRE_LISTING_COLUMN)).drop(PRE_LISTING_COLUMN)
+
+
+def coverage_by_period(table: str,
+                       store_root: Path | str | None = None) -> pl.DataFrame:
+    """按报告期统计覆盖率：分母 = 该报告期末已上市股票数，分子剔除上市前行。
+
+    口径（2026-12-16 定）：
+    - 分母：``list_date <= period`` 且（``delist_date`` 为空或 ``>= period``）的
+      股票数，即「当期已上市」。旧口径用 ``stock_basic`` 全量 5,925 只当分母，
+      把尚未上市与 2010 年后新上市的股票算进缺口，导致 2010/2015 误报为
+      43%/70%；正确值为 90.7%/92.2%（三表一致）。
+    - 分子：该期实有行数减去上市前行（``end_date < list_date`` 或名录缺失）。
+    - ``core_null_rows`` 为核验列空值行数（剔除上市前行后统计，仅作字段质量参考）。
+
+    返回列：``period / listed_symbols / table_rows / pre_listing_rows /
+    listed_rows / core_null_rows / coverage_pct``。
+    """
+    if table not in CORE_COLUMNS:
+        raise ValueError(f'本月前视口径只覆盖三表，收到 {table!r}')
+    core = CORE_COLUMNS[table]
+    empty_schema = {
+        'period': pl.Date, 'listed_symbols': pl.UInt32, 'table_rows': pl.UInt32,
+        'pre_listing_rows': pl.UInt32, 'listed_rows': pl.UInt32,
+        'core_null_rows': pl.UInt32, 'coverage_pct': pl.Float64,
+    }
+    frame = read_table(table, store_root, columns=['ts_code', 'end_date', core])
+    dates = read_list_dates(store_root)
+    if frame.is_empty() or dates.is_empty():
+        return pl.DataFrame(schema=empty_schema)
+    attached = frame.join(dates, on='ts_code', how='left').with_columns(
+        (pl.col('list_date').is_null()
+         | (pl.col('end_date') < pl.col('list_date'))).alias(PRE_LISTING_COLUMN))
+    periods = attached.select(pl.col('end_date').unique().alias('period')).sort('period')
+    universe = dates.select('ts_code', 'list_date', 'delist_date').join(
+        periods, how='cross').filter(
+        (pl.col('list_date') <= pl.col('period'))
+        & (pl.col('delist_date').is_null()
+           | (pl.col('delist_date') >= pl.col('period')))).group_by('period').agg(
+        pl.len().alias('listed_symbols'))
+    stats = attached.group_by(pl.col('end_date').alias('period')).agg(
+        pl.len().alias('table_rows'),
+        pl.col(PRE_LISTING_COLUMN).sum().alias('pre_listing_rows'),
+        (pl.len() - pl.col(PRE_LISTING_COLUMN).sum()).alias('listed_rows'),
+        (pl.col(core).is_null() & ~pl.col(PRE_LISTING_COLUMN)).sum().alias('core_null_rows'),
+    )
+    return (stats.join(universe, on='period', how='left')
+            .with_columns((pl.col('listed_rows') / pl.col('listed_symbols') * 100)
+                          .round(1).alias('coverage_pct'))
+            .select(list(empty_schema)).sort('period'))
+
