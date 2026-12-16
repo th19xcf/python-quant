@@ -32,6 +32,10 @@ ENTRY_TEST = ROOT / 'tests' / 'test_tools_entrypoints.py'
 EVIDENCE = ROOT / 'docs' / 'evidence'
 REWORK_DIRS = (ROOT / 'work' / 'logs', EVIDENCE)
 REWORK_WORDS = ('回滚', '重跑', '返工', '参数试错', '等待锁', 'backup.lock', '回退')
+#: 返工语境词：同行须出现其一才计入返工信号。只出现在「复跑命令 / 回滚预案 / 用法
+#: 说明」里的关键词属正常记录，不算返工（2026-12-17 自查 #1/#2/#4 的误报来源）。
+REWORK_CONTEXT = ('返工', '重来', '失败', '被拒', '中止', '事故', '不一致',
+                  '差异', '错误', '报错', '回归', '阻断', '撤销')
 TEXT_SUFFIXES = {'.md', '.log', '.json', '.txt', '.csv'}
 MAX_SCAN_BYTES = 1024 * 1024
 CLAIM_WORDS = ('已收口', '已标识', '已实现', '已落地')
@@ -187,7 +191,11 @@ def scan_red_flags(today: date) -> dict[str, Any]:
 
 
 def scan_rework(files: list[Path]) -> dict[str, Any]:
-    """返工信号：按关键词统计命中文档数与首现日期。"""
+    """返工信号：按「返工语境」统计命中文档数与首现日期。
+
+    关键词与 ``REWORK_CONTEXT`` 之一同行才计数；仅作为复跑命令 / 回滚预案 / 用法
+    说明出现的词不计，避免把正常操作记录算成返工（每份误报按 15 次调用计收益）。
+    """
     hits: dict[str, list[tuple[str, date]]] = {}
     for path in files:
         try:
@@ -197,9 +205,11 @@ def scan_rework(files: list[Path]) -> dict[str, Any]:
         day = _file_day(path) or date.today()
         rel = path.relative_to(ROOT).as_posix()
         for word in REWORK_WORDS:
-            if word in text:
-                hits.setdefault(word, []).append((rel, day))
-    clusters = []
+            for line in text.splitlines():
+                if word in line and any(ctx in line for ctx in REWORK_CONTEXT):
+                    hits.setdefault(word, []).append((rel, day))
+                    break
+    clusters: list[dict[str, Any]] = []
     for word, items in hits.items():
         first = min(day for _, day in items)
         clusters.append({

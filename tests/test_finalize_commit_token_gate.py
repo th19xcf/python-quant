@@ -303,3 +303,12 @@ def test_reminder_lists_unsigned_skip_as_need_dispatch():
 
     assert '无责任人' in text
     assert '需派单' in text
+
+
+def test_declared_model_env_fallback(monkeypatch):
+    """模型名 --model 优先、环境变量兜底，减少「无会话模型缓存」缺失项。"""
+    monkeypatch.delenv(fc.MODEL_ENV, raising=False)
+    assert fc._declared_model(argparse.Namespace(model='')) == ''
+    assert fc._declared_model(argparse.Namespace(model='deepseek-v4')) == 'deepseek-v4'
+    monkeypatch.setenv(fc.MODEL_ENV, 'deepseek-v4-env')
+    assert fc._declared_model(argparse.Namespace(model='')) == 'deepseek-v4-env'

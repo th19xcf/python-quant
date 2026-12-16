@@ -177,6 +177,7 @@ description: token 效率规则（派单约束引用化、同主题只探一单�
   ```
 
 - **流水覆盖率（持续观察）**：量化项目单数应与 `logs/token_log.csv` 中 `项目标识=量化` 的行数基本一一对应。每 5 单复核运行 `python tools/token_cost_report.py`，用「项目分布」比对当日 commit / 会话单数；缺口 >0 即按上一条判不合格并补录，缺口归因与补齐情况写进复核结论一行摘要。
+- **缺失项的本地补齐（2026-12-17 自查 #3/#5/#6）**：收尾时显式传 `--model`（或设 `QUANT_SESSION_MODEL`）可消除「无会话模型缓存」；本机无逐会话 token 计量属运行环境缺口，按 R21 写 `unmeasured` 并在 `missing_reason` 注明，不回改历史行，也不按估算值补；调用数优先 `--tool-calls` / `QUANT_TOOL_CALLS`，再取会话事件缓存。
 - **派单模板句（可直接复制）**：
 
   ```text

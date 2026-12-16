@@ -149,6 +149,8 @@ TOKEN_GATE_SKIP_ENV = 'QUANT_SKIP_TOKEN_GATE'  # noqa: S105 - 环境变量名，
 TOKEN_GATE_OWNER_ENV = 'QUANT_TOKEN_GATE_OWNER'  # noqa: S105 - 环境变量名，非密钥
 #: 视同「未填责任人」的占位值：显式写成这些一律拒提交。
 TOKEN_GATE_OWNER_PLACEHOLDERS = frozenset({'unassigned', 'unknown', 'none', '-'})
+#: 会话模型名环境变量；``--model`` 缺省时取它，避免「无会话模型缓存」缺失项。
+MODEL_ENV = 'QUANT_SESSION_MODEL'
 #: 调用数 >40 时必须先存在的进度记录文件。
 PROGRESS_FILE = ROOT / 'work' / 'progress.md'
 #: 逃生口留痕日志（跳过门禁时必须写一行）。
@@ -1392,7 +1394,7 @@ def record_token_log(
     input_tokens = metrics['input_tokens']
     output_tokens = metrics['output_tokens']
     total_tokens = metrics['total_tokens']
-    model = (getattr(args, 'model', '') or '').strip()
+    model = _declared_model(args)
     if not model:
         cache_file = metrics.get('cache_file') or ''
         if cache_file:
@@ -1685,6 +1687,12 @@ def _require_gate_owner(args: argparse.Namespace) -> str:
             f'<责任人/会话号>（或设置 {TOKEN_GATE_OWNER_ENV}=<责任人>）。'
             '无责任人的留痕无法销账、次日只会升级成待派单，因此拒绝写入。')
     return owner
+
+
+def _declared_model(args: argparse.Namespace) -> str:
+    """模型名：``--model`` 优先，其次环境变量 ``QUANT_SESSION_MODEL``；空串即未声明。"""
+    return ((getattr(args, 'model', '') or '').strip()
+            or (os.environ.get(MODEL_ENV) or '').strip())
 
 
 def _log_token_gate_skip(gate: TokenGate, topic: str, owner: str = '') -> None:
