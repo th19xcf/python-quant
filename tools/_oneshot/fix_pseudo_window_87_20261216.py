@@ -201,7 +201,7 @@ def main() -> int:
             '窗口 >365 天被整只跳过；按「上市后最早公告日」复算滞后 <=365 天）在 '
             'list_date <= signal_date < 首份公告日 窗口内把 roe_ttm / b_ocf_ttm / accruals / '
             f'gross_margin 置空（{mask_rows} 行 / {sum(mask_cells.values())} 格）；'
-            '窗口外与其余标的未改。证据 work/伪异常87只补置空_2026-12-16.md；'
+            '窗口外与其余标的未改。证据 docs/evidence/20261216/伪异常87只补置空_2026-12-16.md；'
             f'备份 {bdir}。')
         tmp = mf_path.with_name(mf_path.name + '.pseudo_tmp')
         tmp.write_text(json.dumps(mf, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
