@@ -8,7 +8,10 @@
    ``scripts/`` 下 Python 注释里的 ``TODO`` / ``FIXME`` / ``# XXX``；
 2. 与台账和上次快照比对，只输出增量，状态快照写入 ``logs/todo_scan_state.json``。
 
-首次使用先建基线（之后只报基线之外的增量）::
+指纹只取行文本（去空白后 sha1 前 10 位），不含文件路径：文档整体搬迁换目录
+不产生新增，只有真正新增的待办行才报（同一句话在多份文件重复时按一条计）。
+
+首次使用先建基线（之后只报基线之外的增量；快照缺失或版本过旧时自动重建基线）::
 
     python tools/todo_scan.py --write-baseline
     python tools/todo_scan.py                 # 人读增量
@@ -31,6 +34,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEDGER = Path('docs/待办台账.md')
 DEFAULT_STATE = Path('logs/todo_scan_state.json')
+#: 快照版本：1 = 指纹含相对路径；2 = 指纹只含文本（搬迁不产生新增）。
+STATE_VERSION = 2
 
 DOC_KEYWORDS = re.compile(
     r'待处理|待核|仍待|暂缓|TODO|FIXME|未收口|待补|待确认|待复核|待决|待定|待证|待办|'
@@ -47,8 +52,8 @@ def _normalize(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def _fingerprint(rel: str, text: str) -> str:
-    return hashlib.sha1(f'{rel}|{_normalize(text)}'.encode()).hexdigest()[:10]
+def _fingerprint(text: str) -> str:
+    return hashlib.sha1(_normalize(text).encode()).hexdigest()[:10]
 
 
 def _iter_files(root: Path, patterns: tuple[str, ...]):
@@ -74,7 +79,7 @@ def _candidate(root: Path, path: Path, number: int, text: str, kind: str) -> dic
         'line': number,
         'text': _normalize(text)[:160],
         'kind': kind,
-        'fp': _fingerprint(rel, text),
+        'fp': _fingerprint(text),
     }
 
 
@@ -129,12 +134,13 @@ def parse_ledger(root: Path, ledger_path: Path) -> list[dict]:
 
 
 def _load_state(path: Path) -> dict:
+    """读快照；缺失或损坏按版本 0（未建基线）处理，交由 run 重建基线。"""
     if not path.is_file():
-        return {'version': 1, 'known': [], 'statuses': {}}
+        return {'version': 0, 'known': [], 'statuses': {}}
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return {'version': 1, 'known': [], 'statuses': {}}
+        return {'version': 0, 'known': [], 'statuses': {}}
     payload.setdefault('known', [])
     payload.setdefault('statuses', {})
     return payload
@@ -143,7 +149,7 @@ def _load_state(path: Path) -> dict:
 def _save_state(path: Path, known: set[str], statuses: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        'version': 1,
+        'version': STATE_VERSION,
         'updated_at': datetime.now().isoformat(timespec='seconds'),
         'known': sorted(known),
         'statuses': statuses,
@@ -213,8 +219,23 @@ def run(root: Path, ledger_path: Path, state_path: Path, *, write_baseline: bool
                          ensure_ascii=False) if as_json else message)
         return 0
 
+    migrated = int(state.get('version') or 0) != STATE_VERSION
+    if migrated:
+        # 旧快照的指纹含路径（或根本没有快照），与新口径不可比：一次性按当前
+        # 扫描面重建基线，本轮只报口径迁移，不把已存在的候选判成新增。
+        known = {item['fp'] for item in candidates}
+        statuses = {row['id']: row['status'] for row in ledger}
+        if not dry_run:
+            _save_state(state_path, known, statuses)
+        counts = {'new': 0, 'new_suspected_a': 0, 'status_changed': 0, 'disappeared': 0}
+        message = (f'[todo_scan] 指纹口径升级为文本级（不含路径），已按当前扫描面'
+                   f'重建基线 {len(known)} 条 / 台账 {len(statuses)} 条，本轮不报新增')
+        print(json.dumps({'migrated': True, 'baseline': len(known), 'counts': counts},
+                         ensure_ascii=False) if as_json else message)
+        return 0
+
     ledger_fps = {
-        _fingerprint(anchor['path'], _read_lines(root / anchor['path'])[anchor['line'] - 1])
+        _fingerprint(_read_lines(root / anchor['path'])[anchor['line'] - 1])
         for row in ledger for anchor in row['anchors'] if anchor['exists']
     }
     new = [item for item in candidates

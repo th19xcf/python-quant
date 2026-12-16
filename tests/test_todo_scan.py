@@ -5,7 +5,8 @@
 2. 新增文档行只报一次，命中疑似 A 关键词时返回 1；
 3. 台账状态变化单独报；
 4. 来源行消失报「已消失」；
-5. 代码 TODO 标记进入扫描面。
+5. 代码 TODO 标记进入扫描面；
+6. 文档整体搬迁（纯路径变化）不报新增，搬迁后内容新增仍报，旧版快照一次性重建基线。
 """
 
 import json
@@ -123,3 +124,59 @@ def test_ledger_anchors_with_chinese_path(tmp_path):
     )
     rows = ts.parse_ledger(tmp_path, ledger)
     assert len(rows) == 1 and rows[0]['present'] is True
+
+
+def test_pure_move_reports_no_new(tmp_path, capsys):
+    """同一份文档整体换目录（docs/a.md → docs/evidence/a.md）不算新增。"""
+    ledger, state = _seed(tmp_path, capsys)
+    old = tmp_path / 'docs' / 'a.md'
+    moved = tmp_path / 'docs' / 'evidence' / 'a.md'
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    moved.write_text(old.read_text(encoding='utf-8'), encoding='utf-8')
+    old.unlink()
+
+    assert _run(tmp_path, ledger, state) == 0
+    payload = _payload(capsys)
+    assert payload['counts']['new'] == 0
+    assert payload['counts']['new_suspected_a'] == 0
+
+
+def test_content_added_after_move_still_reported(tmp_path, capsys):
+    """搬家不报，但搬家后新增的待办行仍要照常报出。"""
+    ledger, state = _seed(tmp_path, capsys)
+    old = tmp_path / 'docs' / 'a.md'
+    moved = tmp_path / 'docs' / 'evidence' / 'a.md'
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    moved.write_text(old.read_text(encoding='utf-8'), encoding='utf-8')
+    old.unlink()
+    _run(tmp_path, ledger, state)
+    assert _payload(capsys)['counts']['new'] == 0
+
+    with moved.open('a', encoding='utf-8') as handle:
+        handle.write('TODO：搬家后新增缺口\n')
+
+    assert _run(tmp_path, ledger, state) == 1
+    payload = _payload(capsys)
+    assert payload['counts']['new'] == 1
+    assert payload['counts']['new_suspected_a'] == 1
+    assert payload['new'][0]['path'] == 'docs/evidence/a.md'
+
+
+def test_legacy_state_version_rebaselined_once(tmp_path, capsys):
+    """旧快照（指纹含路径）升级口径时只重建基线，不把已有候选判成新增。"""
+    ledger, state = _seed(tmp_path, capsys)
+    payload = json.loads(state.read_text(encoding='utf-8'))
+    payload['version'] = 1
+    payload['known'] = ['deadbeef00']
+    state.write_text(json.dumps(payload), encoding='utf-8')
+
+    assert _run(tmp_path, ledger, state) == 0
+    migrated = _payload(capsys)
+    assert migrated['migrated'] is True
+    assert migrated['counts']['new'] == 0
+    assert json.loads(state.read_text(encoding='utf-8'))['version'] == ts.STATE_VERSION
+
+    with (tmp_path / 'docs' / 'a.md').open('a', encoding='utf-8') as handle:
+        handle.write('TODO：迁移后新增缺口\n')
+    assert _run(tmp_path, ledger, state) == 1
+    assert _payload(capsys)['counts']['new'] == 1
