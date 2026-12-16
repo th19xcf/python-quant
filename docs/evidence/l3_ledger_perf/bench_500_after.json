@@ -1,0 +1,43 @@
+{
+  "version": "L3-SCALE-BENCH-v1",
+  "n": 500,
+  "elapsed_s": 439.539,
+  "avg_s_per_symbol": 0.8791,
+  "peak_rss_mb": 787.9,
+  "completed": 498,
+  "stopped": 2,
+  "failed": 0,
+  "failure_rate": 0.0,
+  "failure_codes": {},
+  "failure_samples": [],
+  "stop_samples": [
+    {
+      "family_id": "shadow:l3-scale-ts-000029.SZ",
+      "stage": "P2_windows",
+      "code": "DATA_INSUFFICIENT"
+    },
+    {
+      "family_id": "shadow:l3-scale-ts-000557.SZ",
+      "stage": "P2_windows",
+      "code": "DATA_INSUFFICIENT"
+    }
+  ],
+  "stage_seconds": {
+    "freeze": 22.662,
+    "load": 7.421,
+    "windows": 23.824,
+    "cross_section": 0.0,
+    "execution": 31.71,
+    "statistics": 327.296,
+    "diagnostics": 1.597
+  },
+  "stage_calls": {
+    "freeze": 500,
+    "load": 500,
+    "windows": 500,
+    "cross_section": 0,
+    "execution": 498,
+    "statistics": 498,
+    "diagnostics": 498
+  }
+}

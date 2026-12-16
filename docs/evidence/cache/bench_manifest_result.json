@@ -1,0 +1,24 @@
+{
+  "window": {
+    "cold": {
+      "files": 19253,
+      "walk_s": 5.67,
+      "facts_s": 91.73,
+      "digest_s": 28.91,
+      "save_s": 0.05,
+      "total_s": 126.36,
+      "sha256_computed": 19253,
+      "cache_hits": 19253
+    },
+    "hot": {
+      "files": 19253,
+      "walk_s": 6.72,
+      "facts_s": 23.88,
+      "digest_s": 31.71,
+      "save_s": 0.05,
+      "total_s": 62.36,
+      "sha256_computed": 0,
+      "cache_hits": 38506
+    }
+  }
+}

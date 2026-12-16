@@ -1,0 +1,17 @@
+prefix,board,source,registered
+000,深市主板,registry,true
+001,深市主板,registry,true
+002,深市主板,registry,true
+003,深市主板,registry,true
+300,创业板,registry,true
+301,创业板,registry,true
+302,创业板,registry,true
+600,沪市主板,registry,true
+601,沪市主板,registry,true
+603,沪市主板,registry,true
+605,沪市主板,registry,true
+688,科创板,registry,true
+689,科创板,registry,true
+832,北交所,registry,true
+833,北交所,registry,true
+920,北交所,registry,true

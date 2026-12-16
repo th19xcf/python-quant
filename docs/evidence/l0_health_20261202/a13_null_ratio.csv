@@ -1,0 +1,10 @@
+table,column,ratio,limit,severity
+limit_daily,limit_pct,0.004774,0.001,warning
+limit_daily,limit_up_price,0.005189,0.002,warning
+limit_daily,limit_down_price,0.005189,0.002,warning
+limit_daily,touch_up,0.005189,0.002,warning
+limit_daily,touch_down,0.005189,0.002,warning
+limit_daily,close_at_up,0.005189,0.002,warning
+limit_daily,close_at_down,0.005189,0.002,warning
+limit_daily,one_word_up,0.005189,0.002,warning
+limit_daily,one_word_down,0.005189,0.002,warning

@@ -47,7 +47,7 @@ ATO[t] = turn[t] / mean( turn[t-20 .. t-1] )
 - 流通股本唯一来源：`meta/factors/stock_shares.parquet`（按 `effective_date` 区间生效、下游前向填充；
   单位股）。换手率派生只在该日存在有效 `float_share` 时生成行。
 - 换手率**已做对拍**：同一批 285 只标的 `volume×100/float_share` 与表内 turn 的中位比值 = 1.000000、
-  对数相关中位 = 0.99992（证据 `work/换手量能买点_2026-11-21/turnover_scale_check.csv`）。
+  对数相关中位 = 0.99992（证据 `docs/evidence/换手量能买点_2026-11-21/turnover_scale_check.csv`）。
 - 缺失量：对齐到本研究的可交易样本后，`turn` 当日缺失 ≤0.12%/年，ATO 有效率（过去 20 日 ≥15 个观测）
   ≥99.87%/年；2018-2019 年市值/行业缺失约 5%，其余年份 <1.6%（见 `diagnostics.csv`）。
   股本表对上市前存在空值行，但个股存续期内没有成段缺失。

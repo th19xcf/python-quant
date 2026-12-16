@@ -1,0 +1,5 @@
+ts_code,name,beta_label,track_index,list_date,first_date,last_date,rows,missing_days,max_gap_days,zero_volume_days,zero_volume_dates,adv_20d_yi,gap_kind,in_full_window,in_common_window
+510300.SH,沪深300ETF华泰柏瑞,沪深300,000300.SH,2012-05-28,2012-05-28,2026-11-20,3520,0,0,0,"",78.7,none,true,true
+510500.SH,中证500ETF南方,中证500,000905.SH,2013-03-15,2013-03-15,2026-11-20,3324,1,1,1,2015-04-13,41.57,source_absent,true,true
+512100.SH,中证1000ETF南方,中证1000,000852.SH,2016-11-04,2016-11-04,2026-11-20,2440,0,0,1,2022-09-02,48.4,none,false,true
+510880.SH,红利ETF华泰柏瑞,红利(上证红利),000015.SH,2007-01-18,2007-01-18,2026-11-20,4821,0,0,0,"",4.88,none,true,true

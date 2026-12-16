@@ -12,13 +12,13 @@
 
 | 项 | 检查 | 结论 | 违规行数 | 白名单/例外 | 证据 |
 |---|---|---|---|---|---|
-| A1 | 覆盖 | violations | 532 | 停牌行（suspension_daily.is_suspended=true ∪ implied_suspension）；停牌表 method=derived_from_quote_gap，confidence=low 的缺口为已知低置信来源 | `work/l0_health_20261127/a1_coverage_gaps.csv`<br>`work/l0_health_20261127/a1_universe_diff.csv`<br>`data/local_store/meta/suspension/coverage.json` |
-| A2 | 交易日历 | violations | 30 | 指数上市前的窗口按指数自身首末日裁剪；session_ledger 标记为 weekend_session_1991 等特别交易日的差异计为已解释 | `work/l0_health_20261127/a2_calendar_diff.csv`<br>`work/l0_health_20261127/a2_calendar_diff_days.csv`<br>`data/local_store/meta/trading_calendar/session_ledger.parquet` |
-| A3 | 价格合法 | pass | 0 | 无 | `work/l0_health_20261127/a3_price_violations.csv` |
-| A4 | 复权一致性 | violations | 2641 | 收益分配表 ex_date 为空的行不参与因子；事件晚于因子末端的标的单列为待重建，不计价链违规 | `work/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555.json`<br>`work/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_codes.csv`<br>`work/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_gaps.csv`<br>`work/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_sample.csv` |
-| A5 | 涨跌停 | violations | 1676 | limit_pct 为空（新股首日等按发行价定价的例外）、suspended=true、涨跌停价为空的行 | `work/l0_health_20261127/a5_limit_violations.csv`<br>`data/local_store/meta/limit/manifest.json` |
-| A6 | 财务 PIT | degraded | - | 无 | `work/l0_health_20261127/a6_pit_sample.csv`<br>`data/local_store/meta/financials/ann_date_map.parquet`<br>`data/local_store/meta/financials/manifest.json` |
-| A7 | 退市股 | pass | 0 | 退市日前长期停牌：末行早于退市日 30 天以上（PT/*ST 类），不视为行情缺失 | `work/l0_health_20261127/a7_delist_match.csv` |
+| A1 | 覆盖 | violations | 532 | 停牌行（suspension_daily.is_suspended=true ∪ implied_suspension）；停牌表 method=derived_from_quote_gap，confidence=low 的缺口为已知低置信来源 | `docs/evidence/l0_health_20261127/a1_coverage_gaps.csv`<br>`docs/evidence/l0_health_20261127/a1_universe_diff.csv`<br>`data/local_store/meta/suspension/coverage.json` |
+| A2 | 交易日历 | violations | 30 | 指数上市前的窗口按指数自身首末日裁剪；session_ledger 标记为 weekend_session_1991 等特别交易日的差异计为已解释 | `docs/evidence/l0_health_20261127/a2_calendar_diff.csv`<br>`docs/evidence/l0_health_20261127/a2_calendar_diff_days.csv`<br>`data/local_store/meta/trading_calendar/session_ledger.parquet` |
+| A3 | 价格合法 | pass | 0 | 无 | `docs/evidence/l0_health_20261127/a3_price_violations.csv` |
+| A4 | 复权一致性 | violations | 2641 | 收益分配表 ex_date 为空的行不参与因子；事件晚于因子末端的标的单列为待重建，不计价链违规 | `docs/evidence/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555.json`<br>`docs/evidence/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_codes.csv`<br>`docs/evidence/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_gaps.csv`<br>`docs/evidence/l0_health_20261127/a4_factor/factor_audit_20261130_140751_886555_sample.csv` |
+| A5 | 涨跌停 | violations | 1676 | limit_pct 为空（新股首日等按发行价定价的例外）、suspended=true、涨跌停价为空的行 | `docs/evidence/l0_health_20261127/a5_limit_violations.csv`<br>`data/local_store/meta/limit/manifest.json` |
+| A6 | 财务 PIT | degraded | - | 无 | `docs/evidence/l0_health_20261127/a6_pit_sample.csv`<br>`data/local_store/meta/financials/ann_date_map.parquet`<br>`data/local_store/meta/financials/manifest.json` |
+| A7 | 退市股 | pass | 0 | 退市日前长期停牌：末行早于退市日 30 天以上（PT/*ST 类），不视为行情缺失 | `docs/evidence/l0_health_20261127/a7_delist_match.csv` |
 | A8 | ST/停牌 | pass | 0 | st_status_history 的 19 个 as_of 快照日仅作锚点；停牌 confidence=low 的派生行只用于「该日无成交」的宽松判断 | `data/local_store/meta/st/coverage.json`<br>`data/local_store/meta/suspension/coverage.json` |
 | A9 | 时间字段 | degraded | 0 | 事件表按 ann_date/publish_time 的自然日比较；快照表只作当日截面 | `data/local_store/meta/events/manifest.json`<br>`data/local_store/meta/st/st_intervals.parquet`<br>`data/local_store/meta/st_status/manifest.json` |
 

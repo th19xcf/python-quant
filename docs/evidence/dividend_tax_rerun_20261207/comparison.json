@@ -1,0 +1,120 @@
+{
+  "v3_monthly_cost0": {
+    "flat0": {
+      "final_equity": 5337897604.95,
+      "annual": 0.102672,
+      "max_drawdown": -0.601373,
+      "turnover_two_way": 2.0705,
+      "cost_total": 4372834.01,
+      "trades": 604849,
+      "avg_equity": 2624826696.81,
+      "years": 16.86
+    },
+    "holding": {
+      "final_equity": 5278674165.88,
+      "annual": 0.101942,
+      "max_drawdown": -0.601949,
+      "turnover_two_way": 2.0697,
+      "cost_total": 4359051.49,
+      "trades": 604658,
+      "avg_equity": 2607796993.79,
+      "years": 16.86
+    },
+    "delta_final_equity": 59223439.07,
+    "delta_final_pct": 0.0110949,
+    "annual_bp_change": -7.3,
+    "max_dd_pp_change": -0.0576,
+    "turnover_change": -0.0008,
+    "cost_delta": -13782.52,
+    "trades_delta": -191,
+    "dividend_tax_total": 30311908.74,
+    "decomp": {
+      "direct_dividend_tax": 30311908.74,
+      "other_compounding_feedback": 28911530.33,
+      "other_share_pct": 0.488177
+    },
+    "exposure": {
+      "held_codes": 0,
+      "captured_cash_events": 35464,
+      "universe_cash_events": 0,
+      "capture_ratio": null,
+      "tier_shares": {
+        "short": 239260100,
+        "mid": 1655274313,
+        "long": 1431448782
+      },
+      "tier_gross": {
+        "short": 33389233.41,
+        "mid": 236340620.61,
+        "long": 208645178.45
+      },
+      "tier_share_pct": {
+        "short": 0.071937,
+        "mid": 0.49768,
+        "long": 0.430384
+      },
+      "dividend_gross_total": 478375032.47
+    },
+    "annual_dividend_yield": 0.01088,
+    "tax_drag_pp_per_year": 0.065806
+  },
+  "lowvol_q1_monthly": {
+    "flat0": {
+      "final_equity": 2855666767.51,
+      "annual": 0.063402,
+      "max_drawdown": -0.603302,
+      "turnover_two_way": 4.8516,
+      "cost_total": 673056748.69,
+      "trades": 171859,
+      "avg_equity": 1793497237.76,
+      "years": 16.86
+    },
+    "holding": {
+      "final_equity": 2785603607.04,
+      "annual": 0.061836,
+      "max_drawdown": -0.604767,
+      "turnover_two_way": 4.846,
+      "cost_total": 660944196.41,
+      "trades": 171862,
+      "avg_equity": 1770442304.63,
+      "years": 16.86
+    },
+    "delta_final_equity": 70063160.47,
+    "delta_final_pct": 0.02453478,
+    "annual_bp_change": -15.66,
+    "max_dd_pp_change": -0.1465,
+    "turnover_change": -0.0056,
+    "cost_delta": -12112552.28,
+    "trades_delta": 3,
+    "dividend_tax_total": 47479039.99,
+    "decomp": {
+      "direct_dividend_tax": 47479039.99,
+      "other_compounding_feedback": 22584120.48,
+      "other_share_pct": 0.322339
+    },
+    "exposure": {
+      "held_codes": 0,
+      "captured_cash_events": 11036,
+      "universe_cash_events": 0,
+      "capture_ratio": null,
+      "tier_shares": {
+        "mid": 1951300147,
+        "short": 560400900,
+        "long": 651129438
+      },
+      "tier_gross": {
+        "mid": 303967853.88,
+        "short": 85411272.99,
+        "long": 100234743.26
+      },
+      "tier_share_pct": {
+        "mid": 0.616947,
+        "short": 0.177183,
+        "long": 0.205869
+      },
+      "dividend_gross_total": 489613870.13
+    },
+    "annual_dividend_yield": 0.016403,
+    "tax_drag_pp_per_year": 0.145521
+  }
+}

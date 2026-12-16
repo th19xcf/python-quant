@@ -1,0 +1,108 @@
+kind,ts_code,trade_date,detail
+event_after_snapshot_tail,000333.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,000655.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_without_jump,000822.SZ,2001-11-14,分红事件映射到该交易日但 hfq 未跳变
+event_after_snapshot_tail,001309.SZ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,002390.SZ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,002517.SZ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,002653.SZ,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,002966.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,300241.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,300358.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,300723.SZ,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,300770.SZ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+qfq_chain_mismatch,300799.SZ,2024-07-26,max_rel=3.364e-01 rows_over_tol=397
+factor_without_source,300799.SZ,2020-08-06,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2020-12-18,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2020-12-21,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-04,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-05,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-21,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-22,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-27,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-28,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-01-29,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-01,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-02,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-19,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-22,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-25,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-02-26,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-03-01,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-03-02,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-03-03,hfq 跳变但分红快照无对应除权事件
+factor_without_source,300799.SZ,2021-03-08,hfq 跳变但分红快照无对应除权事件
+event_after_snapshot_tail,301056.SZ,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,301076.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,301080.SZ,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,301173.SZ,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,301181.SZ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,301688.SZ,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600057.SH,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_without_jump,600101.SH,2001-08-09,分红事件映射到该交易日但 hfq 未跳变
+event_after_snapshot_tail,600380.SH,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600382.SH,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600483.SH,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600663.SH,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600710.SH,2026-12-04,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600801.SH,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,600838.SH,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,601091.SH,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,601123.SH,2026-12-04,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,601816.SH,2026-12-03,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,603187.SH,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,603270.SH,2026-12-04,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,603638.SH,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,688077.SH,2026-12-02,除权事件晚于该标的因子快照最后一行，因子未更新
+qfq_chain_mismatch,688086.SH,2023-06-30,max_rel=9.901e-03 rows_over_tol=344
+factor_without_source,688086.SH,2020-07-10,hfq 跳变但分红快照无对应除权事件
+factor_without_source,688086.SH,2021-07-23,hfq 跳变但分红快照无对应除权事件
+qfq_chain_mismatch,688555.SH,2023-06-30,max_rel=7.937e-03 rows_over_tol=233
+factor_without_source,688555.SH,2021-06-09,hfq 跳变但分红快照无对应除权事件
+event_after_snapshot_tail,688629.SH,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,688818.SH,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+qfq_chain_mismatch,833874.BJ,2021-11-05,max_rel=5.384e-01 rows_over_tol=677
+factor_without_source,833874.BJ,2016-09-14,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2017-02-10,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2017-02-14,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2017-05-23,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2018-05-16,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2018-05-17,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2018-05-25,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2018-12-19,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2018-12-21,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-01-14,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-01-16,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-01-17,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-01-30,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-02-13,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-02-15,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-02-26,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-03-05,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-04-15,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-04-16,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833874.BJ,2019-04-17,hfq 跳变但分红快照无对应除权事件
+qfq_chain_mismatch,833994.BJ,2021-11-03,max_rel=4.493e-01 rows_over_tol=738
+factor_without_source,833994.BJ,2021-05-25,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-06-09,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-06-10,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-06-15,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-06-16,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-07-12,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-07-13,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-07-14,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-07-15,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-07-16,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-08-17,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-08-18,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-08-19,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-08-25,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-08-27,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-09-06,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-09-07,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-09-08,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-09-09,hfq 跳变但分红快照无对应除权事件
+factor_without_source,833994.BJ,2021-09-10,hfq 跳变但分红快照无对应除权事件
+event_after_snapshot_tail,920002.BJ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,920229.BJ,2026-11-30,除权事件晚于该标的因子快照最后一行，因子未更新
+event_after_snapshot_tail,920269.BJ,2026-12-01,除权事件晚于该标的因子快照最后一行，因子未更新

@@ -1,0 +1,738 @@
+{
+  "generated_at": "2026-12-03T00:05:35",
+  "elapsed_s": 81.967,
+  "tolerances": {
+    "exact_rel": 1e-06,
+    "naive_rel": 1e-09,
+    "qfq_chain_rel": 1e-06
+  },
+  "coverage": {
+    "factor_rows": 18407642,
+    "factor_codes": 5922,
+    "factor_start": "1990-12-19",
+    "factor_end": "2026-12-02",
+    "quote_stock_codes": 5922,
+    "quote_index_codes": 1366,
+    "quote_fund_codes": 2649,
+    "factor_code_count_not_in_stock": 0,
+    "stock_count_without_factor": 0,
+    "factor_codes_not_in_stock_sample": [],
+    "stock_without_factor_sample": []
+  },
+  "recompute": {
+    "codes_checked": 5922,
+    "codes_same_algorithm": 5917,
+    "codes_diff": 5,
+    "codes_with_tail_gap": 1,
+    "tail_gap_rows": 6,
+    "max_rel": {
+      "qfq_factor": 0.5383621087618872,
+      "hfq_factor": 0.5383621087618872
+    },
+    "diff_codes": [
+      {
+        "ts_code": "833874.BJ",
+        "rows": 792,
+        "date_mismatch": 0,
+        "max_rel_qfq": 0.5383621087618872,
+        "max_rel_hfq": 0.5383621087618872,
+        "same_algorithm": false
+      },
+      {
+        "ts_code": "833994.BJ",
+        "rows": 847,
+        "date_mismatch": 0,
+        "max_rel_qfq": 0.44930888264772295,
+        "max_rel_hfq": 0.449308882647723,
+        "same_algorithm": false
+      },
+      {
+        "ts_code": "300799.SZ",
+        "rows": 1101,
+        "date_mismatch": 0,
+        "max_rel_qfq": 0.3364299933642999,
+        "max_rel_hfq": 0.33642999336429996,
+        "same_algorithm": false
+      },
+      {
+        "ts_code": "688086.SH",
+        "rows": 781,
+        "date_mismatch": 0,
+        "max_rel_qfq": 0.00990099009900991,
+        "max_rel_hfq": 0.00990099009900991,
+        "same_algorithm": false
+      },
+      {
+        "ts_code": "688555.SH",
+        "rows": 699,
+        "date_mismatch": 0,
+        "max_rel_qfq": 0.007936507936507908,
+        "max_rel_hfq": 0.007936507936507943,
+        "same_algorithm": false
+      }
+    ]
+  },
+  "sample": {
+    "size": 60,
+    "codes": [
+      {
+        "ts_code": "000400.SZ",
+        "rows": 6905,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 30,
+        "max_rel_qfq": 3.6664648419049494e-16,
+        "max_rel_hfq": 1.6659088560544633e-16
+      },
+      {
+        "ts_code": "000419.SZ",
+        "rows": 7299,
+        "first_year": 1996,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 23,
+        "max_rel_qfq": 3.5176183512413716e-16,
+        "max_rel_hfq": 5.002809668222982e-16
+      },
+      {
+        "ts_code": "000504.SZ",
+        "rows": 7646,
+        "first_year": 1992,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 5,
+        "max_rel_qfq": 1.796517774188387e-16,
+        "max_rel_hfq": 1.6715695127404517e-16
+      },
+      {
+        "ts_code": "000509.SZ",
+        "rows": 7591,
+        "first_year": 1993,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 7,
+        "max_rel_qfq": 1.8497427383609324e-16,
+        "max_rel_hfq": 2.1438450982454996e-16
+      },
+      {
+        "ts_code": "000538.SZ",
+        "rows": 7762,
+        "first_year": 1993,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 34,
+        "max_rel_qfq": 7.072494304116089e-16,
+        "max_rel_hfq": 3.252158835751511e-16
+      },
+      {
+        "ts_code": "000568.SZ",
+        "rows": 7787,
+        "first_year": 1994,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 38,
+        "max_rel_qfq": 6.866033437731862e-16,
+        "max_rel_hfq": 3.985990019908257e-16
+      },
+      {
+        "ts_code": "000608.SZ",
+        "rows": 6996,
+        "first_year": 1996,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 10,
+        "max_rel_qfq": 2.9343494988278697e-16,
+        "max_rel_hfq": 4.1476563284215223e-16
+      },
+      {
+        "ts_code": "000681.SZ",
+        "rows": 5910,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 18,
+        "max_rel_qfq": 2.260546407061488e-16,
+        "max_rel_hfq": 2.296780119386326e-16
+      },
+      {
+        "ts_code": "000829.SZ",
+        "rows": 6578,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 15,
+        "max_rel_qfq": 3.183595741585184e-16,
+        "max_rel_hfq": 2.0258865329703972e-16
+      },
+      {
+        "ts_code": "000863.SZ",
+        "rows": 5603,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 11,
+        "max_rel_qfq": 2.0173288936466962e-16,
+        "max_rel_hfq": 1.6573664291054969e-16
+      },
+      {
+        "ts_code": "000965.SZ",
+        "rows": 6269,
+        "first_year": 2000,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 15,
+        "max_rel_qfq": 2.597694041263959e-16,
+        "max_rel_hfq": 1.7658479091878423e-16
+      },
+      {
+        "ts_code": "002134.SZ",
+        "rows": 4602,
+        "first_year": 2007,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 1,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "002328.SZ",
+        "rows": 4034,
+        "first_year": 2009,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 21,
+        "max_rel_qfq": 3.7457238077285847e-16,
+        "max_rel_hfq": 3.037831824962201e-16
+      },
+      {
+        "ts_code": "002343.SZ",
+        "rows": 3898,
+        "first_year": 2010,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 1.777437967384177e-16,
+        "max_rel_hfq": 3.9120887171958997e-16
+      },
+      {
+        "ts_code": "002413.SZ",
+        "rows": 3755,
+        "first_year": 2010,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 1.8273307398192863e-16,
+        "max_rel_hfq": 1.4556166528953013e-16
+      },
+      {
+        "ts_code": "002687.SZ",
+        "rows": 3490,
+        "first_year": 2012,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 12,
+        "max_rel_qfq": 4.038295940382171e-16,
+        "max_rel_hfq": 3.4350354199225097e-16
+      },
+      {
+        "ts_code": "002815.SZ",
+        "rows": 2465,
+        "first_year": 2016,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 10,
+        "max_rel_qfq": 1.2670846442313395e-16,
+        "max_rel_hfq": 2.1597011590005718e-16
+      },
+      {
+        "ts_code": "002861.SZ",
+        "rows": 2340,
+        "first_year": 2017,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 1.5892994963903918e-16
+      },
+      {
+        "ts_code": "003017.SZ",
+        "rows": 1482,
+        "first_year": 2020,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 9,
+        "max_rel_qfq": 2.120163126655087e-16,
+        "max_rel_hfq": 1.4607799780421286e-16
+      },
+      {
+        "ts_code": "300218.SZ",
+        "rows": 3759,
+        "first_year": 2011,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 14,
+        "max_rel_qfq": 2.576792084406666e-16,
+        "max_rel_hfq": 2.1645326913809437e-16
+      },
+      {
+        "ts_code": "300220.SZ",
+        "rows": 3551,
+        "first_year": 2011,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 8,
+        "max_rel_qfq": 1.3336817600026783e-16,
+        "max_rel_hfq": 2.0442820862250877e-16
+      },
+      {
+        "ts_code": "300450.SZ",
+        "rows": 2658,
+        "first_year": 2015,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 12,
+        "max_rel_qfq": 2.8889861579565982e-16,
+        "max_rel_hfq": 3.573494917751002e-16
+      },
+      {
+        "ts_code": "300481.SZ",
+        "rows": 2756,
+        "first_year": 2015,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 15,
+        "max_rel_qfq": 4.0422656717496647e-16,
+        "max_rel_hfq": 1.3409112885766082e-16
+      },
+      {
+        "ts_code": "300608.SZ",
+        "rows": 2383,
+        "first_year": 2017,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 8,
+        "max_rel_qfq": 2.1268482959906904e-16,
+        "max_rel_hfq": 2.3203456541429995e-16
+      },
+      {
+        "ts_code": "300745.SZ",
+        "rows": 2071,
+        "first_year": 2018,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 3,
+        "max_rel_qfq": 1.116217116226654e-16,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "300792.SZ",
+        "rows": 1739,
+        "first_year": 2019,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 3.1113027267018095e-16,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "301429.SZ",
+        "rows": 880,
+        "first_year": 2023,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 1.1504934649969638e-16,
+        "max_rel_hfq": 2.1209830721501768e-16
+      },
+      {
+        "ts_code": "301628.SZ",
+        "rows": 508,
+        "first_year": 2024,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 2,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "600064.SH",
+        "rows": 7099,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 28,
+        "max_rel_qfq": 4.839790229651206e-16,
+        "max_rel_hfq": 2.871078109108904e-16
+      },
+      {
+        "ts_code": "600080.SH",
+        "rows": 7042,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 13,
+        "max_rel_qfq": 3.335702973650211e-16,
+        "max_rel_hfq": 1.5406155822435183e-16
+      },
+      {
+        "ts_code": "600085.SH",
+        "rows": 7097,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 33,
+        "max_rel_qfq": 4.441867005257242e-16,
+        "max_rel_hfq": 3.626667057820235e-16
+      },
+      {
+        "ts_code": "600132.SH",
+        "rows": 6912,
+        "first_year": 1997,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 32,
+        "max_rel_qfq": 6.450697267943903e-16,
+        "max_rel_hfq": 2.1941661204452167e-16
+      },
+      {
+        "ts_code": "600143.SH",
+        "rows": 5313,
+        "first_year": 2004,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 24,
+        "max_rel_qfq": 4.992228554199163e-16,
+        "max_rel_hfq": 2.142516829439876e-16
+      },
+      {
+        "ts_code": "600155.SH",
+        "rows": 6211,
+        "first_year": 1998,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 8,
+        "max_rel_qfq": 3.7048025426170726e-16,
+        "max_rel_hfq": 2.1543385530926143e-16
+      },
+      {
+        "ts_code": "600168.SH",
+        "rows": 6663,
+        "first_year": 1998,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 28,
+        "max_rel_qfq": 4.564297999826995e-16,
+        "max_rel_hfq": 2.8855253573055616e-16
+      },
+      {
+        "ts_code": "600601.SH",
+        "rows": 8642,
+        "first_year": 1990,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 27,
+        "max_rel_qfq": 4.051383109908826e-16,
+        "max_rel_hfq": 4.906989489240134e-16
+      },
+      {
+        "ts_code": "600602.SH",
+        "rows": 8414,
+        "first_year": 1990,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 25,
+        "max_rel_qfq": 6.41292188554511e-16,
+        "max_rel_hfq": 2.0522474901471933e-16
+      },
+      {
+        "ts_code": "600633.SH",
+        "rows": 7069,
+        "first_year": 1993,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 25,
+        "max_rel_qfq": 4.524918766655499e-16,
+        "max_rel_hfq": 3.4273476181922786e-16
+      },
+      {
+        "ts_code": "600652.SH",
+        "rows": 7340,
+        "first_year": 1990,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 17,
+        "max_rel_qfq": 2.8252679859314133e-16,
+        "max_rel_hfq": 1.6261659992241998e-16
+      },
+      {
+        "ts_code": "600656.SH",
+        "rows": 5395,
+        "first_year": 1990,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 0,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "600663.SH",
+        "rows": 7945,
+        "first_year": 1993,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 37,
+        "max_rel_qfq": 5.700864995833593e-16,
+        "max_rel_hfq": 1.717584371612437e-16
+      },
+      {
+        "ts_code": "600681.SH",
+        "rows": 6889,
+        "first_year": 1993,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 23,
+        "max_rel_qfq": 4.0855341386731045e-16,
+        "max_rel_hfq": 2.903861747272492e-16
+      },
+      {
+        "ts_code": "600740.SH",
+        "rows": 7128,
+        "first_year": 1996,
+        "has_share_div": true,
+        "has_rights_issue": true,
+        "event_rows": 19,
+        "max_rel_qfq": 4.69065690325995e-16,
+        "max_rel_hfq": 2.3017335697757814e-16
+      },
+      {
+        "ts_code": "600958.SH",
+        "rows": 2823,
+        "first_year": 2015,
+        "has_share_div": false,
+        "has_rights_issue": true,
+        "event_rows": 17,
+        "max_rel_qfq": 3.89660168059314e-16,
+        "max_rel_hfq": 5.391893188294764e-16
+      },
+      {
+        "ts_code": "600993.SH",
+        "rows": 5447,
+        "first_year": 2004,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 22,
+        "max_rel_qfq": 5.21953790173797e-16,
+        "max_rel_hfq": 3.5566883241904116e-16
+      },
+      {
+        "ts_code": "601558.SH",
+        "rows": 2269,
+        "first_year": 2011,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 3,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "603180.SH",
+        "rows": 2322,
+        "first_year": 2017,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 10,
+        "max_rel_qfq": 3.9127181457343945e-16,
+        "max_rel_hfq": 2.158110023411348e-16
+      },
+      {
+        "ts_code": "603392.SH",
+        "rows": 1599,
+        "first_year": 2020,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 4,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "603918.SH",
+        "rows": 2703,
+        "first_year": 2015,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 9,
+        "max_rel_qfq": 3.9335715857787727e-16,
+        "max_rel_hfq": 3.367669282509467e-16
+      },
+      {
+        "ts_code": "688077.SH",
+        "rows": 1544,
+        "first_year": 2020,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 8,
+        "max_rel_qfq": 1.6570222789141301e-16,
+        "max_rel_hfq": 1.5163615977627472e-16
+      },
+      {
+        "ts_code": "688239.SH",
+        "rows": 1313,
+        "first_year": 2021,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 5,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "688273.SH",
+        "rows": 1044,
+        "first_year": 2022,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 1.2460998463353067e-16,
+        "max_rel_hfq": 1.9783248798766932e-16
+      },
+      {
+        "ts_code": "688300.SH",
+        "rows": 1709,
+        "first_year": 2019,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 9,
+        "max_rel_qfq": 2.1399620972978405e-16,
+        "max_rel_hfq": 2.303957001788481e-16
+      },
+      {
+        "ts_code": "688392.SH",
+        "rows": 1012,
+        "first_year": 2022,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 7,
+        "max_rel_qfq": 1.120894770141667e-16,
+        "max_rel_hfq": 1.5579434586721175e-16
+      },
+      {
+        "ts_code": "688526.SH",
+        "rows": 1500,
+        "first_year": 2020,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 6,
+        "max_rel_qfq": 1.2522921750424588e-16,
+        "max_rel_hfq": 2.1840020484744196e-16
+      },
+      {
+        "ts_code": "688685.SH",
+        "rows": 1349,
+        "first_year": 2021,
+        "has_share_div": true,
+        "has_rights_issue": false,
+        "event_rows": 4,
+        "max_rel_qfq": 1.4726265556197821e-16,
+        "max_rel_hfq": 2.1894630811212385e-16
+      },
+      {
+        "ts_code": "688827.SH",
+        "rows": 17,
+        "first_year": 2026,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 0,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "688845.SH",
+        "rows": 1,
+        "first_year": 2026,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 0,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "920067.BJ",
+        "rows": 8,
+        "first_year": 2026,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 0,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      },
+      {
+        "ts_code": "920309.BJ",
+        "rows": 12,
+        "first_year": 2026,
+        "has_share_div": false,
+        "has_rights_issue": false,
+        "event_rows": 0,
+        "max_rel_qfq": 0.0,
+        "max_rel_hfq": 0.0
+      }
+    ],
+    "first_year_buckets": {
+      "<2000": 24,
+      "2000-2009": 5,
+      "2010-2019": 17,
+      ">=2020": 14
+    },
+    "max_rel_vs_snapshot": 7.072494304116089e-16,
+    "reversible_max_rel": 2.1930331350620377e-16,
+    "ratio_time_constant_violations": 0,
+    "invariant_note": "本实现中 hfq = qfq / 全历史因子乘积，故 hfq/qfq 逐票恒定，但不同标的之间不是同一常数；跨票常数关系不成立，已按逐票恒定校验"
+  },
+  "jumps": {
+    "codes_checked": 5922,
+    "jump_rows": 58718,
+    "matched_jump_rows": 58466,
+    "factor_without_source": 252,
+    "event_without_jump": 2,
+    "events_before_first_row": 1046,
+    "events_after_last_row": 38,
+    "invalid_events": 13
+  },
+  "qfq_chain": {
+    "rows_checked": 18407642,
+    "rows_over_tolerance": 2389,
+    "codes_over_tolerance": 5,
+    "max_relative_error": 0.5383621087618873,
+    "anchor_not_one_codes": 0,
+    "hfq_qfq_ratio_drift_codes": 0,
+    "tolerance": 1e-06,
+    "definition": "qfq_close=close×快照qfq_factor，再除以事件重算因子还原原始close；相对误差>1e-6 记为不一致。另校验末日因子归一为1、hfq/qfq 逐票恒定"
+  },
+  "dividends": {
+    "rows": 60274,
+    "codes": 5703,
+    "null_ex_date": 682,
+    "null_ex_date_affects_factor": false,
+    "null_ex_date_reason": "calculate_factors 先过滤 ex_date 为空的行，不参与任何事件"
+  },
+  "boundary": {
+    "index_codes_in_factor": 0,
+    "index_sample_in_factor": [],
+    "fund_codes_in_factor": 0,
+    "fund_sample_in_factor": [],
+    "fund_quote_rows": 3013183,
+    "fund_non_unit_factor_rows": 1400102,
+    "fund_null_factor_rows": 0,
+    "fund_read_behavior": "基金行情文件不写非 1 因子；DataFetcher._apply_adjustment 在因子列全为 1.0 时显式告警（复权降级），不会静默伪装成复权价"
+  },
+  "conclusions": [
+    "因子快照与个股列存完全一一对应，无漏算/越界标的。",
+    "5 只与重算存在差异（最大相对 qfq=5.384e-01 / hfq=5.384e-01），属两批口径，需按 diff_codes 逐只确认。",
+    "因子无来源 252 行，有事件无跳变 2 行，需结合分红快照补缺或修正。",
+    "38 条除权事件晚于对应标的因子快照末端，这些标的的因子未更新（见 gaps.csv 的 event_after_snapshot_tail），必须重建。",
+    "1 只标的的因子快照行数少于行情（合计 6 行），但仅当缺口内存在除权事件时才影响数值。",
+    "指数未写入任何复权因子，符合「指数不复权」契约。",
+    "基金未写入因子，取数时因子为 1.0 并会触发复权降级告警，不会静默返回伪复权价。",
+    "qfq 价链：2389 行超容差（5 只），最大相对误差 5.384e-01；末日因子未归一 0 只；hfq/qfq 漂移 0 只，见 gaps.csv。",
+    "分红快照 60274 行中 ex_date 为空 682 行，计算前已被过滤，不参与因子。"
+  ]
+}

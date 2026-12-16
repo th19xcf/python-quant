@@ -1,0 +1,993 @@
+{
+  "limit_daily": {
+    "rows": 16213718,
+    "pk": [
+      "trade_date",
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "prev_close": 2e-05,
+      "limit_pct": 0.0001,
+      "limit_up_price": 0.00052,
+      "limit_down_price": 0.00052,
+      "touch_up": 0.00052,
+      "touch_down": 0.00052,
+      "close_at_up": 0.00052,
+      "close_at_down": 0.00052,
+      "one_word_up": 0.00052,
+      "one_word_down": 0.00052
+    },
+    "num": {
+      "listing_days": {
+        "med": 2153.0,
+        "p01": 36.0,
+        "p99": 7424.0
+      },
+      "prev_close": {
+        "med": 11.46,
+        "p01": 2.02,
+        "p99": 128.11
+      },
+      "limit_pct": {
+        "med": 0.1,
+        "p01": 0.05,
+        "p99": 0.3
+      },
+      "limit_up_price": {
+        "med": 12.76,
+        "p01": 2.19,
+        "p99": 147.88
+      },
+      "limit_down_price": {
+        "med": 10.13,
+        "p01": 1.83,
+        "p99": 108.14
+      }
+    },
+    "date_nunique": 5319,
+    "date_span_days": 7997
+  },
+  "macro_market_margin": {
+    "rows": 8091,
+    "pk": [
+      "date",
+      "market"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "fin_buy": {
+        "med": 25141302430.0,
+        "p01": 32467445.0,
+        "p99": 161224835501.0
+      },
+      "fin_balance": {
+        "med": 536149988643.0,
+        "p01": 455374946.0,
+        "p99": 1419155431830.0
+      },
+      "sec_sell_qty": {
+        "med": 76538726.0,
+        "p01": 35000.0,
+        "p99": 1535238736.0
+      },
+      "sec_qty": {
+        "med": 501453341.0,
+        "p01": 239300.0,
+        "p99": 8190920190.0
+      },
+      "sec_balance": {
+        "med": 3450000000.0,
+        "p01": 5563896.0,
+        "p99": 96359375974.0
+      },
+      "total_balance": {
+        "med": 542173473687.0,
+        "p01": 462190960.0,
+        "p99": 1427325829536.0
+      }
+    },
+    "date_nunique": 4046,
+    "date_span_days": 6084
+  },
+  "st_coverage": {
+    "rows": 5931,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {},
+    "date_nunique": 2920,
+    "date_span_days": 13123
+  },
+  "st_supplement_intervals": {
+    "rows": 24,
+    "pk": [
+      "ts_code",
+      "start_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {},
+    "date_nunique": 23,
+    "date_span_days": 9858,
+    "end_null": 0,
+    "end_sentinel_9999": 0
+  },
+  "st_supplement_coverage": {
+    "rows": 2377,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {},
+    "date_nunique": 1827,
+    "date_span_days": 13123
+  },
+  "fund_dividend": {
+    "rows": 3925,
+    "pk": [
+      "ts_code",
+      "ex_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "cash_amount": {
+        "med": 0.0259,
+        "p01": 0.0016,
+        "p99": 1.5
+      }
+    },
+    "date_nunique": 1843,
+    "date_span_days": 8333
+  },
+  "events": {
+    "rows": 323976,
+    "pk": [
+      "event_id"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "report_period": 1.0
+    },
+    "num": {},
+    "date_nunique": 4709,
+    "date_span_days": 6171
+  },
+  "stock_shares": {
+    "rows": 168193,
+    "pk": [
+      "ts_code",
+      "effective_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "float_share": 0.03774,
+      "free_float_share": 0.10905,
+      "free_float_share_filled": 0.09956
+    },
+    "num": {
+      "total_share": {
+        "med": 411916500.0,
+        "p01": 38600000.0,
+        "p99": 12667009987.0
+      },
+      "float_share": {
+        "med": 293793652.0,
+        "p01": 11260454.0,
+        "p99": 9199712868.0
+      },
+      "free_float_share": {
+        "med": 217995845.5,
+        "p01": 17000000.0,
+        "p99": 5238273280.0
+      },
+      "free_float_share_filled": {
+        "med": 216955758.0,
+        "p01": 16900000.0,
+        "p99": 5218509571.0
+      }
+    },
+    "date_nunique": 8612,
+    "date_span_days": 17444
+  },
+  "suspension_daily": {
+    "rows": 997055,
+    "pk": [
+      "ts_code",
+      "trade_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "run_len": {
+        "med": 75.0,
+        "p01": 1.0,
+        "p99": 1891.0
+      },
+      "run_pos": {
+        "med": 29.0,
+        "p01": 1.0,
+        "p99": 1578.0
+      }
+    },
+    "date_nunique": 8299,
+    "date_span_days": 13124
+  },
+  "new_share": {
+    "rows": 3390,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "issue_date": 0.00118
+    },
+    "num": {
+      "price": {
+        "med": 16.14,
+        "p01": 3.07,
+        "p99": 125.88
+      }
+    },
+    "date_nunique": 1705,
+    "date_span_days": 4690
+  },
+  "name_history": {
+    "rows": 14286,
+    "pk": [
+      "ts_code",
+      "start_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "end_date": 0.41579,
+      "ann_date": 0.00049
+    },
+    "num": {},
+    "date_nunique": 5042,
+    "date_span_days": 13148,
+    "end_null": 5940,
+    "end_sentinel_9999": 0
+  },
+  "fund_corporate_actions": {
+    "rows": 299,
+    "pk": [
+      "ts_code",
+      "date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "prev_close": {
+        "med": 1.034,
+        "p01": 0.944,
+        "p99": 99.538
+      },
+      "close": {
+        "med": 0.997,
+        "p01": 0.943,
+        "p99": 94.105
+      },
+      "gap": {
+        "med": 0.03009871821791099,
+        "p01": -0.5838845609229916,
+        "p99": 0.05930037296326329
+      },
+      "adj_prev": {
+        "med": 1.242336,
+        "p01": 0.052516,
+        "p99": 2.382838
+      },
+      "adj_now": {
+        "med": 1.287452,
+        "p01": 0.106166,
+        "p99": 4.148829
+      }
+    },
+    "date_nunique": 122,
+    "date_span_days": 2009
+  },
+  "universe_exclusions": {
+    "rows": 2047,
+    "pk": [
+      "ts_code",
+      "asset_class",
+      "reason_code",
+      "detected_at"
+    ],
+    "pk_missing": [],
+    "dup_groups": 24,
+    "nulls": {
+      "last_trade_date": 0.12262
+    },
+    "num": {
+      "expected_rows": {
+        "med": 2568.0,
+        "p01": 1.0,
+        "p99": 8015.0
+      },
+      "actual_rows": {
+        "med": 1566.0,
+        "p01": 0.0,
+        "p99": 6700.0
+      },
+      "missing_rows": {
+        "med": 471.0,
+        "p01": 0.0,
+        "p99": 5494.0
+      }
+    },
+    "date_nunique": 1,
+    "date_span_days": 0
+  },
+  "etf_pool": {
+    "rows": 789,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "delist_date": 0.9493,
+      "ca_last_date": 1.0
+    },
+    "num": {
+      "rows": {
+        "med": 935.0,
+        "p01": 64.0,
+        "p99": 3634.0
+      },
+      "missing_days": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 9.0
+      },
+      "missing_runs_ge3": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 2.0
+      },
+      "max_gap_days": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 5.0
+      },
+      "zero_volume_days": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 378.0
+      },
+      "adv_20d": {
+        "med": 75841120.0,
+        "p01": 29132.0,
+        "p99": 7581137408.0
+      },
+      "adv_60d": {
+        "med": 70925688.0,
+        "p01": 31641.0,
+        "p99": 7664274432.0
+      },
+      "adv_120d": {
+        "med": 81114460.0,
+        "p01": 29950.7001953125,
+        "p99": 7080485632.0
+      },
+      "adv_all": {
+        "med": 43269104.0,
+        "p01": 45728.5,
+        "p99": 4674737664.0
+      },
+      "amount_unit_ratio": {
+        "med": 99.99877323734691,
+        "p01": 99.86159586133148,
+        "p99": 100.29232367868093
+      },
+      "factor_rows": {
+        "med": 935.0,
+        "p01": 64.0,
+        "p99": 3634.0
+      },
+      "factor_missing_days": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 9.0
+      },
+      "factor_missing_internal": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 9.0
+      },
+      "factor_tail_lag_days": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 0.0
+      },
+      "factor_change_count": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 20.0
+      },
+      "ca_event_count": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 0.0
+      },
+      "implied_event_count": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 20.0
+      },
+      "event_not_in_ca": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 19.0
+      },
+      "event_after_ca_end": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 17.0
+      },
+      "event_covered_divsplit": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 19.0
+      },
+      "event_unregistered_anywhere": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 0.0
+      },
+      "div_event_count": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 19.0
+      },
+      "split_event_count": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 2.0
+      },
+      "event_in_divsplit_not_ca": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 21.0
+      },
+      "fake_bar_hits": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 1.0
+      }
+    },
+    "date_nunique": 607,
+    "date_span_days": 7944
+  },
+  "stock_basic": {
+    "rows": 5921,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "delist_date": 0.94258,
+      "delist_reason": 0.94258,
+      "delist_date_basis": 0.94258
+    },
+    "num": {},
+    "date_nunique": 3048,
+    "date_span_days": 13123
+  },
+  "cn_bond_index": {
+    "rows": 18684,
+    "pk": [
+      "date",
+      "index_name"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "value": {
+        "med": 148.20695,
+        "p01": 99.9185,
+        "p99": 252.8214
+      }
+    },
+    "date_nunique": 6228,
+    "date_span_days": 9093
+  },
+  "cn_credit_yield_curve": {
+    "rows": 33015,
+    "pk": [
+      "date",
+      "tenor",
+      "curve"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "tenor_years": {
+        "med": 3.0,
+        "p01": 0.25,
+        "p99": 10.0
+      },
+      "ytm_pct": {
+        "med": 3.6427,
+        "p01": 1.4655,
+        "p99": 6.1422
+      }
+    },
+    "date_nunique": 4970,
+    "date_span_days": 7262
+  },
+  "cn_treasury_yield_curve": {
+    "rows": 41504,
+    "pk": [
+      "date",
+      "tenor",
+      "curve"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "tenor_years": {
+        "med": 4.0,
+        "p01": 0.25,
+        "p99": 30.0
+      },
+      "ytm_pct": {
+        "med": 2.8503,
+        "p01": 1.0192,
+        "p99": 4.6702
+      }
+    },
+    "date_nunique": 5188,
+    "date_span_days": 7576
+  },
+  "cn_treasury_yield_10y": {
+    "rows": 5476,
+    "pk": [
+      "date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "y10": {
+        "med": 3.245,
+        "p01": 1.6407,
+        "p99": 4.6127
+      }
+    },
+    "date_nunique": 5476,
+    "date_span_days": 7997
+  },
+  "futures_continuous": {
+    "rows": 25320,
+    "pk": [
+      "variety",
+      "trade_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "ret": 0.00039
+    },
+    "num": {
+      "close_raw": {
+        "med": 2573.3999999999996,
+        "p01": 93.452,
+        "p99": 11484.0
+      },
+      "settle_raw": {
+        "med": 2575.2,
+        "p01": 93.424,
+        "p99": 11448.0
+      },
+      "close_adj": {
+        "med": 2573.399999999997,
+        "p01": 93.45200000000015,
+        "p99": 11484.000000000113
+      },
+      "volume": {
+        "med": 44126.0,
+        "p01": 507.0,
+        "p99": 2059507.0
+      },
+      "oi": {
+        "med": 63727.0,
+        "p01": 3059.0,
+        "p99": 732636.0
+      },
+      "ret": {
+        "med": 0.0035035685380954695,
+        "p01": -0.04626174407833805,
+        "p99": 0.04461895413171524
+      }
+    },
+    "date_nunique": 4036,
+    "date_span_days": 6069
+  },
+  "futures_contracts": {
+    "rows": 1002,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "multiplier": 0.3014
+    },
+    "num": {
+      "multiplier": {
+        "med": 300.0,
+        "p01": 200.0,
+        "p99": 20000.0
+      }
+    },
+    "date_nunique": 505,
+    "date_span_days": 6065
+  },
+  "futures_roll_events": {
+    "rows": 506,
+    "pk": [
+      "variety",
+      "trade_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "from_close_prev_day": {
+        "med": 2217.3999999999996,
+        "p01": 93.15,
+        "p99": 11885.0
+      },
+      "to_close": {
+        "med": 2194.7,
+        "p01": 93.612,
+        "p99": 11907.0
+      },
+      "from_oi": {
+        "med": 38645.0,
+        "p01": 2521.0,
+        "p99": 387152.0
+      },
+      "to_oi": {
+        "med": 32361.5,
+        "p01": 2157.0,
+        "p99": 422048.0
+      },
+      "return_pct": {
+        "med": 0.864627641943222,
+        "p01": -6.167650688815507,
+        "p99": 6.849607765330723
+      },
+      "from_close_same_day": {
+        "med": 2205.3,
+        "p01": 93.014,
+        "p99": 11880.0
+      },
+      "roll_gap_pct": {
+        "med": 0.5592491417268031,
+        "p01": -5.4242282193799,
+        "p99": 3.8125861276986583
+      }
+    },
+    "date_nunique": 355,
+    "date_span_days": 6037
+  },
+  "breadth_ma_daily": {
+    "rows": 8665,
+    "pk": [
+      "date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "sample_size": {
+        "med": 1506.0,
+        "p01": 11.0,
+        "p99": 5489.0
+      },
+      "above_ma20": {
+        "med": 698.0,
+        "p01": 1.0,
+        "p99": 4382.0
+      },
+      "above_ma60": {
+        "med": 717.0,
+        "p01": 1.0,
+        "p99": 4361.0
+      },
+      "above_ma120": {
+        "med": 693.0,
+        "p01": 1.0,
+        "p99": 4487.0
+      },
+      "pct_above_ma20": {
+        "med": 47.217125,
+        "p01": 0.512821,
+        "p99": 100.0
+      },
+      "pct_above_ma60": {
+        "med": 45.714286,
+        "p01": 0.595238,
+        "p99": 99.823866
+      },
+      "pct_above_ma120": {
+        "med": 44.624167,
+        "p01": 0.410397,
+        "p99": 100.0
+      },
+      "new_high_250": {
+        "med": 18.0,
+        "p01": 0.0,
+        "p99": 462.0
+      },
+      "new_low_250": {
+        "med": 3.0,
+        "p01": 0.0,
+        "p99": 823.0
+      },
+      "sample_size_ma60": {
+        "med": 1506.0,
+        "p01": 11.0,
+        "p99": 5488.0
+      },
+      "sample_size_ma120": {
+        "med": 1493.0,
+        "p01": 9.0,
+        "p99": 5448.0
+      },
+      "sample_size_250": {
+        "med": 1438.0,
+        "p01": 0.0,
+        "p99": 5382.0
+      }
+    },
+    "date_nunique": 8665,
+    "date_span_days": 12919
+  },
+  "session_ledger": {
+    "rows": 74,
+    "pk": [
+      "date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "note": 0.95946
+    },
+    "num": {},
+    "date_nunique": 74,
+    "date_span_days": 13083
+  },
+  "index_valuation": {
+    "rows": 659,
+    "pk": [
+      "index_code",
+      "trade_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "pe": {
+        "med": 12.014142431344021,
+        "p01": 6.617979994516908,
+        "p99": 52.16944835100413
+      },
+      "pe_ttm": {
+        "med": 11.568004135754835,
+        "p01": 6.783373094603272,
+        "p99": 39.98819624672981
+      },
+      "pb": {
+        "med": 1.568209091505962,
+        "p01": 0.8252775189980242,
+        "p99": 5.722141497662132
+      },
+      "dividend_yield": {
+        "med": 3.325560890153933,
+        "p01": 0.598948238588266,
+        "p99": 6.951151401542047
+      },
+      "pe_cov": {
+        "med": 0.9833,
+        "p01": 0.8495,
+        "p99": 1.0
+      },
+      "n": {
+        "med": 100.0,
+        "p01": 48.0,
+        "p99": 300.0
+      }
+    },
+    "date_nunique": 259,
+    "date_span_days": 7854
+  },
+  "etf_fee": {
+    "rows": 518,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "delist_date": 0.93243,
+      "sales_service_fee_pct": 0.99807,
+      "sales_source": 0.99807,
+      "mgmt_diff_pct": 0.03089,
+      "custody_diff_pct": 0.03089,
+      "fee_history_segments": 0.05598,
+      "history_precision": 0.05598,
+      "missing_reason": 1.0
+    },
+    "num": {
+      "mgmt_fee_pct": {
+        "med": 0.5,
+        "p01": 0.15,
+        "p99": 0.5
+      },
+      "custody_fee_pct": {
+        "med": 0.1,
+        "p01": 0.05,
+        "p99": 0.1
+      },
+      "sales_service_fee_pct": {
+        "med": 0.25,
+        "p01": 0.25,
+        "p99": 0.25
+      },
+      "mgmt_diff_pct": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 0.0
+      },
+      "custody_diff_pct": {
+        "med": 0.0,
+        "p01": 0.0,
+        "p99": 0.0
+      },
+      "burden_current_pct": {
+        "med": 0.6,
+        "p01": 0.2,
+        "p99": 0.65
+      },
+      "burden_segmented_pct": {
+        "med": 0.6,
+        "p01": 0.2,
+        "p99": 0.7
+      }
+    },
+    "date_nunique": 400,
+    "date_span_days": null
+  },
+  "fund_share_change": {
+    "rows": 2738,
+    "pk": [
+      "ts_code",
+      "ex_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "share_ratio": {
+        "med": 1.0273,
+        "p01": 0.01,
+        "p99": 3.1801
+      }
+    },
+    "date_nunique": 664,
+    "date_span_days": 7944
+  },
+  "fund_adj_factor": {
+    "rows": 3006360,
+    "pk": [
+      "ts_code",
+      "trade_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {},
+    "num": {
+      "qfq_factor": {
+        "med": 1.0,
+        "p01": 0.1951471969358063,
+        "p99": 2.7925160569673277
+      },
+      "hfq_factor": {
+        "med": 1.0,
+        "p01": 0.1602,
+        "p99": 7.110274081520655
+      }
+    },
+    "date_nunique": 5501,
+    "date_span_days": 8285
+  },
+  "fund_basic": {
+    "rows": 2648,
+    "pk": [
+      "ts_code"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "name": 0.00038,
+      "fund_type": 0.00038,
+      "delist_date": 0.86367,
+      "status": 0.00227,
+      "created_at": 0.2685,
+      "tradable_reason": 0.9679,
+      "source": 0.31118
+    },
+    "num": {
+      "id": {
+        "med": 1324.5,
+        "p01": 27.0,
+        "p99": 2622.0
+      }
+    },
+    "date_nunique": 1468,
+    "date_span_days": 8284
+  },
+  "st_namechange_intervals_tushare": {
+    "rows": 2458,
+    "pk": [
+      "ts_code",
+      "start_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 0,
+    "nulls": {
+      "end_date": 0.12937
+    },
+    "num": {},
+    "date_nunique": 1068,
+    "date_span_days": 10417,
+    "end_null": 318,
+    "end_sentinel_9999": 0
+  },
+  "st_daily_intervals": {
+    "rows": 16679,
+    "pk": [
+      "ts_code",
+      "start_date"
+    ],
+    "pk_missing": [],
+    "dup_groups": 1930,
+    "nulls": {
+      "name": 0.14347,
+      "end_date": 0.37436,
+      "ann_date": 0.14389,
+      "flag": 0.68475
+    },
+    "num": {},
+    "date_nunique": 5183,
+    "date_span_days": 13148,
+    "end_null": 6244,
+    "end_sentinel_9999": 0
+  }
+}

@@ -24,7 +24,7 @@
 
 limit-check 豁免构成：长停复牌 607、股改复牌 570、除权 141、退市整理 104、前收来源不一致 23、ST 切换 20。
 
-> 基线 CSV `work/a5_reconcile/a5_reconcile_rows.csv` 生成于 14:08，A5=1,676；限价表于 14:23 重建后，302132.SZ 的 30 行已按创业板 20% 计算，当前 A5=1,646（1,676−30）。
+> 基线 CSV `docs/evidence/a5_reconcile/a5_reconcile_rows.csv` 生成于 14:08，A5=1,676；限价表于 14:23 重建后，302132.SZ 的 30 行已按创业板 20% 计算，当前 A5=1,646（1,676−30）。
 
 ## 三、1,676 行最终构成
 
@@ -80,7 +80,7 @@ limit-check 豁免构成：长停复牌 607、股改复牌 570、除权 141、�
 
 # 历史基线 1,676 行归因（保留原定性，只细分 unexplained）
 .venv/Scripts/python.exe tools/a5_limit_reconcile.py --mode attribute \
-  --root data/local_store --baseline-csv work/a5_reconcile/a5_reconcile_rows.csv \
+  --root data/local_store --baseline-csv docs/evidence/a5_reconcile/a5_reconcile_rows.csv \
   --output-dir work/a5_reconcile/baseline_20261130
 ```
 

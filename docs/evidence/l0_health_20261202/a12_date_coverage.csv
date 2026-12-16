@@ -1,0 +1,10 @@
+table,status,window,missing,unexplained,sample
+quotes_stock,ok,8839,0,0,""
+quotes_fund,ok,5517,31,0,""
+quotes_index,ok,8839,19,0,""
+quotes_futures,ok,4039,0,0,""
+st_daily,ok,5322,0,0,""
+margin_detail,ok,4049,0,0,""
+valuation_daily,ok,8839,0,0,""
+state_vector_daily,ok,8839,0,0,""
+trading_calendar,ok,0,0,0,""

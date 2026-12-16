@@ -43,7 +43,7 @@
 
 - 分级：日更（`daily`）为 critical，失败标红并跳过依赖步骤；门禁、待办、漂移、纸面、备份等非 critical 失败记录后继续。
 - 日更第 0 步「盘后日线下载 + 校验」：**2026-12-09 起代码默认跳过**——该步骤驱动本机 TdxW 客户端，实测两次 `failed_phase=launch`，无人值守成功率低；`tools/maintenance_entry.py` 的 `DAILY_STEPS` 无需任何额外参数即是新行为，人工补数时加 `--tdx-download` 显式开启（代码与重试/降级逻辑保留）。`--only` / `--codes` 本来就不跑第 0 步。默认跳过时自动做开跑前就绪预检：股票/指数末根滞后按 `source_lag` amber 跳过 `build`，不因跳过下载判整链失败。显式开启自动下载时的行为：失败自动重试 1 次（共 2 次，间隔 5s）；仍失败时写 `tdx_download_degraded` 事件（`action=continue_without_fresh_tdx`）并打印 WARNING，不静默退出。降级后 `build` 与基金行情刷新直接判失败且不写任何数据，其余步骤继续；`run_end` 记 `degraded`，本次退出码固定为 1。
-- 读取告警：`work/logs/ops_chain_YYYYMMDD.log` 与 `work/logs/daily_update.log` 中的 `tdx_download_retry` / `tdx_download_degraded` / `run_end.degraded`。
+- 读取告警：`work/logs/ops_chain_YYYYMMDD.log` 与 `work/logs/daily_update.log`（本地 work/ 下，未入库） 中的 `tdx_download_retry` / `tdx_download_degraded` / `run_end.degraded`。
 
 ## 4 切换顺序（先建后停，无窗口期空转）
 
@@ -64,12 +64,12 @@
 
 ## 6 证据
 
-- 切换前（改代码前，2026-11-30 周一）：`work/ops_switch_20261130/dryrun_before_20261130.txt`
+- 切换前（改代码前，2026-11-30 周一）：`work/ops_switch_20261130/dryrun_before_20261130.txt`（本地 work/ 下，未入库）
 - 切换后（改代码后）：
-  - 周一：`work/ops_switch_20261130/dryrun_after_20261130_mon.txt`（8 步）
-  - 月 1 日：`work/ops_switch_20261130/dryrun_after_20261201_monthstart.txt`（含 dividend、oos）
-  - 周六：`work/ops_switch_20261130/dryrun_after_20261205_sat.txt`（weekly + backup）
-  - 周日：`work/ops_switch_20261130/dryrun_after_20261206_sun.txt`（仅 backup）
+  - 周一：`work/ops_switch_20261130/dryrun_after_20261130_mon.txt`（本地 work/ 下，未入库）（8 步）
+  - 月 1 日：`work/ops_switch_20261130/dryrun_after_20261201_monthstart.txt`（本地 work/ 下，未入库）（含 dividend、oos）
+  - 周六：`work/ops_switch_20261130/dryrun_after_20261205_sat.txt`（本地 work/ 下，未入库）（weekly + backup）
+  - 周日：`work/ops_switch_20261130/dryrun_after_20261206_sun.txt`（本地 work/ 下，未入库）（仅 backup）
 - Windows 计划任务核查：`schtasks` 无非 Microsoft 项；另见 `docs/evidence/数据时效与日更覆盖核查_2026-11-29.md:48`。
 
 ## 7 本轮代码变更

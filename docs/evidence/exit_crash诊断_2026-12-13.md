@@ -8,14 +8,14 @@
 
 ## 1) 崩溃发生在哪个阶段
 
-证据（`work/pytest_offline_full_after.log`，193 行 / 15.8 KB）：
+证据（`work/pytest_offline_full_after.log`（本地 work/ 下，未入库），193 行 / 15.8 KB）：
 
 - 全文 grep `Windows fatal exception|Fatal Python error|0xC0000409|stack buffer` → **0 命中**，说明
   faulthandler 在退出阶段已被关闭（pytest 的 faulthandler 插件在 unconfigure 时 disable），进程被原生
   快速失败终止，来不及输出 traceback。
 - 日志末尾：warnings summary → `-- Docs:` → `short test summary info` → 3 条 `FAILED ...` → **文件以 CRLF
   直接结束**，没有 `=== N failed, M passed in Xs ===` 统计行。
-- **重要限定**：本次实测的成功运行（`work/_diag_ui_only.log`，exit=0）同样以 `-- Docs:` + 空行结束，
+- **重要限定**：本次实测的成功运行（`work/_diag_ui_only.log`（本地 work/ 下，未入库），exit=0）同样以 `-- Docs:` + 空行结束，
   末端也没有统计行（PowerShell 5 `*>` 重定向下该行未被捕获）。因此「缺统计行」只能定位到
   **`short_test_summary()` 之后到解释器退出之间的收尾窗口**，不能再细分为 `summary_stats()`。
 - 源码定位（`.venv/Lib/site-packages/_pytest/terminal.py:1030-1048`）：`pytest_terminal_summary` 的
@@ -153,9 +153,9 @@ for($i=0;$i -lt 5;$i++){
 
 ## 附：本次诊断用过的证据文件
 
-- `work/pytest_offline_full_after.log`（13:15 崩溃样本，193 行）
-- `work/pytest_offline_full_before.log`（12:22 崩溃样本，3 条失败用例清单）
-- `work/_diag_ui_only.log`（Qt 单文件成功样本，证明成功日志也缺统计行）
-- `work/_diag_full_fh.log`、`work/_diag_full_fh2.log`（两次无效复跑，停在 27%）
-- `work/_diag_qt_subset.log`（31 个 Qt 相关文件合跑，exit=0）
+- `work/pytest_offline_full_after.log`（本地 work/ 下，未入库）（13:15 崩溃样本，193 行）
+- `work/pytest_offline_full_before.log`（本地 work/ 下，未入库）（12:22 崩溃样本，3 条失败用例清单）
+- `work/_diag_ui_only.log`（本地 work/ 下，未入库）（Qt 单文件成功样本，证明成功日志也缺统计行）
+- `work/_diag_full_fh.log`（本地 work/ 下，未入库）、`work/_diag_full_fh2.log`（本地 work/ 下，未入库）（两次无效复跑，停在 27%）
+- `work/_diag_qt_subset.log`（本地 work/ 下，未入库）（31 个 Qt 相关文件合跑，exit=0）
 - 代码：`tools/task_ledger.py:218-254`、`src/usecases/run_backtest.py:127-144`、`tests/conftest.py:22-23,178-184`

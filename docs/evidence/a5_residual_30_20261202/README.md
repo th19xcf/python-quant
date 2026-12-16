@@ -33,7 +33,7 @@
 ## 复现
 
 ```powershell
-.venv\Scripts\python.exe work\a5_residual30_build.py     # 103−204 → 30，写 work/a5_residual30_raw.csv
+.venv\Scripts\python.exe work\a5_residual30_build.py     # 103−204 → 30，写 docs/evidence/a5_residual30_raw.csv
 .venv\Scripts\python.exe work\a5_residual30_diag.py      # 逐条除权/停牌/行情上下文
 .venv\Scripts\python.exe work\a5_residual30_check_limit.py  # 限价表 prev_close/limit_up 核对
 .venv\Scripts\python.exe work\a5_residual30_finalize.py  # 生成本目录清单

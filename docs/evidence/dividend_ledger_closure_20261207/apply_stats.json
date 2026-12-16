@@ -1,0 +1,102 @@
+{
+  "raw_rows": 471,
+  "new_rows": 453,
+  "new_codes": 79,
+  "dividend_rows_before": 60131,
+  "dividend_rows_after": 60584,
+  "dividend_codes_before": 5703,
+  "dividend_codes_after": 5782,
+  "schema_unchanged": true,
+  "rejected_rows": 18,
+  "rejected_sample": [
+    {
+      "ts_code": "601399.SH",
+      "ex_date": "2011-03-29",
+      "source": "akshare:stock_dividend_cninfo(巨潮 p_sysapi1139)",
+      "reason": "601399.SH 事件日 2011-03-29 早于本地行情起点 2020-06-08"
+    },
+    {
+      "ts_code": "920011.BJ",
+      "ex_date": "2024-11-26",
+      "source": "akshare:stock_dividend_cninfo(巨潮 p_sysapi1139)",
+      "reason": "920011.BJ 事件日 2024-11-26 早于本地行情起点 2026-04-08"
+    },
+    {
+      "ts_code": "920025.BJ",
+      "ex_date": "2023-05-17",
+      "source": "akshare:stock_dividend_cninfo(巨潮 p_sysapi1139)",
+      "reason": "920025.BJ 事件日 2023-05-17 早于本地行情起点 2026-09-23"
+    },
+    {
+      "ts_code": "920025.BJ",
+      "ex_date": "2023-10-24",
+      "source": "akshare:stock_dividend_cninfo(巨潮 p_sysapi1139)",
+      "reason": "920025.BJ 事件日 2023-10-24 早于本地行情起点 2026-09-23"
+    },
+    {
+      "ts_code": "920079.BJ",
+      "ex_date": "2024-12-26",
+      "source": "akshare:stock_dividend_cninfo(巨潮 p_sysapi1139)",
+      "reason": "920079.BJ 事件日 2024-12-26 早于本地行情起点 2026-07-22"
+    }
+  ],
+  "unit_check": {
+    "checked": 367,
+    "matched": 367,
+    "mismatch_n": 0
+  },
+  "ref_check": {
+    "checked": 0,
+    "matched": 0,
+    "mismatch_n": 0,
+    "mismatch_sample": [],
+    "no_ref_adjust_n": 438,
+    "missing_quote_n": 15
+  },
+  "factor_rebuild": {
+    "codes_added": 79,
+    "rows_added": 203071,
+    "codes_skipped": 5923,
+    "failed_codes": 0,
+    "factor_codes": 5923,
+    "factor_rows": 18418796,
+    "file_bytes": 13158535,
+    "elapsed_s": 5.82
+  },
+  "factor": {
+    "codes": 79,
+    "rows": 203071,
+    "changed_codes": 79,
+    "unchanged_codes": 0,
+    "qfq_min_min": 0.067249,
+    "qfq_min_p10": 0.223005,
+    "qfq_min_median": 0.488337,
+    "abs_diff_p50": 0.098482,
+    "abs_diff_p95": 0.72767,
+    "abs_diff_max": 0.932751,
+    "rel_diff_max": 0.932751,
+    "max_change_codes": [
+      {
+        "ts_code": "000979.SZ",
+        "qfq_min": 0.06724928218726124
+      },
+      {
+        "ts_code": "600087.SH",
+        "qfq_min": 0.07526052680885562
+      },
+      {
+        "ts_code": "000549.SZ",
+        "qfq_min": 0.09871327565076236
+      },
+      {
+        "ts_code": "000024.SZ",
+        "qfq_min": 0.2029659764617849
+      },
+      {
+        "ts_code": "600840.SH",
+        "qfq_min": 0.2050063674209148
+      }
+    ]
+  },
+  "snapshot": "E:\\code\\python\\quant\\_backup\\snapshots\\stock_dividend_ledger_closure_2026-12-07"
+}

@@ -1,7 +1,7 @@
 {
   "task": "核定两行除权日交易所参考价：600317.SH 2014-06-16、601258.SH 2019-12-30",
   "fetched_at": "2026-12-12 17:35:00",
-  "fetched_by": "work/exref_evidence_20261212/fetch_evidence.py + dl_pdfs.py（单连接串行，节流 2s）",
+  "fetched_by": "docs/evidence/exref_evidence_20261212/fetch_evidence.py + dl_pdfs.py（单连接串行，节流 2s）",
   "records": [
     {
       "ts_code": "600317.SH",

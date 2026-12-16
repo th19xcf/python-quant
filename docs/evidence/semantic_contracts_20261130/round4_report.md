@@ -1,6 +1,6 @@
 # 剩余表语义声明报告（2026-11-30 第 4 轮）
 
-实测来源：`work/semantic_round4/measure.json`（全表行数、日期范围、逐列空值率、数值中位数、主键重复数）。
+实测来源：`docs/evidence/semantic_round4/measure.json`（全表行数、日期范围、逐列空值率、数值中位数、主键重复数）。
 
 ## 覆盖结果
 

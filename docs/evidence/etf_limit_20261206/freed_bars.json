@@ -1,0 +1,873 @@
+{
+  "changed_codes": 78,
+  "totals": {
+    "buy_freed": 41,
+    "sell_freed": 3,
+    "up_open": 55,
+    "up_close": 129,
+    "up_high": 233,
+    "up_pct": 129,
+    "up_maxoc": 157,
+    "codes_with_effect": 65,
+    "codes_up_close": 65,
+    "codes_up_pct": 65,
+    "codes_up_maxoc": 65
+  },
+  "missing_codes": [],
+  "top_by_buy_freed": [
+    {
+      "code": "159821.SZ",
+      "buy_freed": 4,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 4,
+      "up_high": 12,
+      "up_pct": 4,
+      "up_maxoc": 6
+    },
+    {
+      "code": "159575.SZ",
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 3,
+      "up_high": 9,
+      "up_pct": 3,
+      "up_maxoc": 6
+    },
+    {
+      "code": "159270.SZ",
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 3,
+      "up_close": 1,
+      "up_high": 4,
+      "up_pct": 1,
+      "up_maxoc": 4
+    },
+    {
+      "code": "159371.SZ",
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 3,
+      "up_close": 2,
+      "up_high": 5,
+      "up_pct": 2,
+      "up_maxoc": 5
+    },
+    {
+      "code": "159603.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 5,
+      "up_high": 7,
+      "up_pct": 5,
+      "up_maxoc": 7
+    },
+    {
+      "code": "159563.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 9,
+      "up_pct": 3,
+      "up_maxoc": 4
+    },
+    {
+      "code": "159573.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 5,
+      "up_pct": 3,
+      "up_maxoc": 3
+    },
+    {
+      "code": "159675.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 6,
+      "up_pct": 3,
+      "up_maxoc": 4
+    },
+    {
+      "code": "159773.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 4,
+      "up_maxoc": 4
+    },
+    {
+      "code": "159836.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 3,
+      "up_maxoc": 5
+    },
+    {
+      "code": "159958.SZ",
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 5,
+      "up_high": 8,
+      "up_pct": 3,
+      "up_maxoc": 6
+    },
+    {
+      "code": "159964.SZ",
+      "buy_freed": 1,
+      "sell_freed": 1,
+      "up_open": 3,
+      "up_close": 5,
+      "up_high": 13,
+      "up_pct": 5,
+      "up_maxoc": 6
+    },
+    {
+      "code": "159571.SZ",
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 8,
+      "up_pct": 4,
+      "up_maxoc": 5
+    },
+    {
+      "code": "159956.SZ",
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 14,
+      "up_pct": 4,
+      "up_maxoc": 5
+    },
+    {
+      "code": "159991.SZ",
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 4,
+      "up_maxoc": 4
+    }
+  ],
+  "per_code": {
+    "158011.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158022.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158025.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "158031.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158040.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158041.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158049.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158050.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158052.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 2,
+      "up_high": 2,
+      "up_pct": 2,
+      "up_maxoc": 2
+    },
+    "158053.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158055.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158056.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158057.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158058.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 2,
+      "up_maxoc": 1
+    },
+    "158059.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158061.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158062.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 2,
+      "up_high": 2,
+      "up_pct": 2,
+      "up_maxoc": 2
+    },
+    "158063.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158067.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 3,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "158072.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "158078.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "158079.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "158081.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "158082.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "158088.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159009.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159012.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159022.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 2,
+      "up_high": 3,
+      "up_pct": 2,
+      "up_maxoc": 2
+    },
+    "159069.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159076.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159122.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159139.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159140.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159141.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 3,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159142.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159149.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159187.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159190.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159243.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 3,
+      "up_high": 5,
+      "up_pct": 3,
+      "up_maxoc": 4
+    },
+    "159247.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159261.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 4,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "159270.SZ": {
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 3,
+      "up_close": 1,
+      "up_high": 4,
+      "up_pct": 1,
+      "up_maxoc": 4
+    },
+    "159287.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 2,
+      "up_open": 0,
+      "up_close": 3,
+      "up_high": 3,
+      "up_pct": 3,
+      "up_maxoc": 3
+    },
+    "159288.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159289.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "159290.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159291.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159292.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159293.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 3,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "159298.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159367.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 3,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "159371.SZ": {
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 3,
+      "up_close": 2,
+      "up_high": 5,
+      "up_pct": 2,
+      "up_maxoc": 5
+    },
+    "159372.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 1,
+      "up_high": 2,
+      "up_pct": 1,
+      "up_maxoc": 2
+    },
+    "159373.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159375.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 1,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159377.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 0,
+      "up_high": 0,
+      "up_pct": 0,
+      "up_maxoc": 0
+    },
+    "159383.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 0,
+      "up_close": 1,
+      "up_high": 4,
+      "up_pct": 1,
+      "up_maxoc": 1
+    },
+    "159541.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 3,
+      "up_high": 4,
+      "up_pct": 4,
+      "up_maxoc": 3
+    },
+    "159563.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 9,
+      "up_pct": 3,
+      "up_maxoc": 4
+    },
+    "159571.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 8,
+      "up_pct": 4,
+      "up_maxoc": 5
+    },
+    "159572.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 3,
+      "up_high": 6,
+      "up_pct": 3,
+      "up_maxoc": 3
+    },
+    "159573.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 5,
+      "up_pct": 3,
+      "up_maxoc": 3
+    },
+    "159575.SZ": {
+      "buy_freed": 3,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 3,
+      "up_high": 9,
+      "up_pct": 3,
+      "up_maxoc": 6
+    },
+    "159603.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 5,
+      "up_high": 7,
+      "up_pct": 5,
+      "up_maxoc": 7
+    },
+    "159675.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 3,
+      "up_high": 6,
+      "up_pct": 3,
+      "up_maxoc": 4
+    },
+    "159676.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 4,
+      "up_high": 5,
+      "up_pct": 4,
+      "up_maxoc": 4
+    },
+    "159773.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 4,
+      "up_maxoc": 4
+    },
+    "159780.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 4,
+      "up_high": 5,
+      "up_pct": 4,
+      "up_maxoc": 4
+    },
+    "159781.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 3,
+      "up_high": 5,
+      "up_pct": 4,
+      "up_maxoc": 3
+    },
+    "159783.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 4,
+      "up_high": 5,
+      "up_pct": 4,
+      "up_maxoc": 4
+    },
+    "159810.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 3,
+      "up_high": 7,
+      "up_pct": 3,
+      "up_maxoc": 3
+    },
+    "159821.SZ": {
+      "buy_freed": 4,
+      "sell_freed": 0,
+      "up_open": 4,
+      "up_close": 4,
+      "up_high": 12,
+      "up_pct": 4,
+      "up_maxoc": 6
+    },
+    "159836.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 3,
+      "up_maxoc": 5
+    },
+    "159956.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 14,
+      "up_pct": 4,
+      "up_maxoc": 5
+    },
+    "159958.SZ": {
+      "buy_freed": 2,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 5,
+      "up_high": 8,
+      "up_pct": 3,
+      "up_maxoc": 6
+    },
+    "159964.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 1,
+      "up_open": 3,
+      "up_close": 5,
+      "up_high": 13,
+      "up_pct": 5,
+      "up_maxoc": 6
+    },
+    "159966.SZ": {
+      "buy_freed": 0,
+      "sell_freed": 0,
+      "up_open": 1,
+      "up_close": 2,
+      "up_high": 4,
+      "up_pct": 2,
+      "up_maxoc": 2
+    },
+    "159991.SZ": {
+      "buy_freed": 1,
+      "sell_freed": 0,
+      "up_open": 2,
+      "up_close": 4,
+      "up_high": 6,
+      "up_pct": 4,
+      "up_maxoc": 4
+    }
+  }
+}

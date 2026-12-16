@@ -1,0 +1,26 @@
+{
+ "income": {
+  "symbols_with_pre": 5826,
+  "symbols_pre_without_post_row": 88,
+  "risk_cells_after_ipo_before_first_post": 357573,
+  "risk_symbols": 5734,
+  "risk_window_min": "1990-06-30",
+  "risk_window_max": "2026-10-31"
+ },
+ "balance": {
+  "symbols_with_pre": 5708,
+  "symbols_pre_without_post_row": 25,
+  "risk_cells_after_ipo_before_first_post": 317846,
+  "risk_symbols": 5359,
+  "risk_window_min": "1990-06-30",
+  "risk_window_max": "2026-10-31"
+ },
+ "cashflow": {
+  "symbols_with_pre": 4892,
+  "symbols_pre_without_post_row": 26,
+  "risk_cells_after_ipo_before_first_post": 268595,
+  "risk_symbols": 4621,
+  "risk_window_min": "1998-08-24",
+  "risk_window_max": "2026-10-31"
+ }
+}
