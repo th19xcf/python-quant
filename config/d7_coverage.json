@@ -93,7 +93,7 @@
       "status": "baseline",
       "family": "估值",
       "severity": "warning",
-      "criteria": "pe_ttm/pb 非空率 ≥99%，非正值 = 0；3 条指数 2005-04-29 ~ 2026-10-30 连续",
+      "criteria": "pe_ttm/pb 非空率 ≥99%，非正值 = 0；000300.SH 自 2005-04-29、000905.SH 自 2007-01-31、000852.SH 自 2014-10-31 起月频连续",
       "location": "tools/d7_history_check.py:index_valuation",
       "check": "index_valuation",
       "reason": "",

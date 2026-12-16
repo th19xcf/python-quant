@@ -5,7 +5,8 @@
 
 口径与 ``tools/dividend_official_probe.py``（研究侧官方口径）一致：
 
-- 成分权重取 ``index_weight`` 月末 PIT 快照（000015.SH / 000922.CSI / 000300.SH）；
+- 成分权重取 ``index_weight`` 月末 PIT 快照（000015.SH / 000922.CSI / 000300.SH /
+  000905.SH / 000852.SH）；
 - 个股估值取 ``daily_basic`` 同一交易日的 ``pe`` / ``pe_ttm`` / ``pb`` / ``dv_ratio``；
 - 指数 PE/PB = 成分按权重加权的**调和均值**（整体法，仅纳入有限正值）；
 - 指数股息率 = 成分 ``dv_ratio`` 的权重算术均值（与官方口径一致，不是调和）。
@@ -25,6 +26,7 @@ token 只从环境变量 ``TS_TOKEN`` 读取；本地开发环境允许回落到
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -58,11 +60,15 @@ INDEXES: Dict[str, tuple[str, int]] = {
     '000015.SH': ('000015.SH', 2012),
     '000922.CSI': ('000922.CSI', 2008),
     '000300.SH': ('000300.SH', 2005),
+    # 中证 500 / 中证 1000：源端 index_weight 最早分别为 2007-01-31 / 2014-10-31。
+    '000905.SH': ('000905.SH', 2007),
+    '000852.SH': ('000852.SH', 2014),
 }
 SOURCE = 'tushare.index_weight+daily_basic'
 BATCH_SLEEP = 0.4          # <=150 次/分钟
 PE_BOUNDS = (0.1, 200.0)
 MAX_GAP_DAYS = 70          # 月末序列相邻两条的最大间隔（含春节/长假冗余）
+WEIGHT_ROW_LIMIT = 7000    # tushare index_weight 单次返回行上限，达到即视为截断
 
 COLUMNS = ['index_code', 'trade_date', 'pe', 'pe_ttm', 'pb', 'dividend_yield',
            'pe_cov', 'n', 'source']
@@ -118,7 +124,10 @@ def fetch_weights(pro: Any, code: str, start_year: int, end_year: int) -> pl.Dat
         path = _weight_cache(code, year)
         # 当年缓存必须重取：源端按月增量发布，年初缓存不含后续月份快照。
         # 历史年份保持缓存，避免每次全量重抓。
-        if path.is_file() and year != end_year:
+        # 源端单次返回 7000 行上限：中证 1000 每期 1000 条、按年取必被截断，
+        # 命中上限的缓存或返回值一律改逐月重取，避免只留后 7 个月快照。
+        cached_rows = pl.read_parquet(path).height if path.is_file() else 0
+        if path.is_file() and year != end_year and cached_rows < WEIGHT_ROW_LIMIT:
             frame = pl.read_parquet(path)
         else:
             raw = _retry(pro.index_weight, index_code=code,
@@ -137,10 +146,36 @@ def fetch_weights(pro: Any, code: str, start_year: int, end_year: int) -> pl.Dat
                          .select(['index_code', 'con_code',
                                   pl.col('trade_date').alias('trade_date'),
                                   pl.col('weight').cast(pl.Float64)]))
+                if frame.height >= WEIGHT_ROW_LIMIT:
+                    logger.warning('{} {} 按年取命中源端 {} 行上限，改逐月重取',
+                                   code, year, WEIGHT_ROW_LIMIT)
+                    frame = fetch_weights_monthly(pro, code, year)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # 权重抓取缓存（按代码/年），非正式表；正式表见 write_table。
                 write_parquet_atomic(frame, path)
         frames.append(frame)
+    if not frames:
+        return pl.DataFrame(schema={'index_code': pl.Utf8, 'con_code': pl.Utf8,
+                                    'trade_date': pl.Date, 'weight': pl.Float64})
+    return (pl.concat(frames)
+            .unique(subset=['index_code', 'con_code', 'trade_date'], keep='last')
+            .sort(['trade_date', 'con_code']))
+
+
+def fetch_weights_monthly(pro: Any, code: str, year: int) -> pl.DataFrame:
+    """逐月取权重快照，绕开源端 7000 行单次返回上限。"""
+    frames: List[pl.DataFrame] = []
+    for month in range(1, 13):
+        raw = _retry(pro.index_weight, index_code=code,
+                     start_date=f'{year}{month:02d}01',
+                     end_date=f'{year}{month:02d}{calendar.monthrange(year, month)[1]:02d}')
+        time.sleep(BATCH_SLEEP)
+        if raw is None or raw.shape[0] == 0:
+            continue
+        frames.append(pl.from_pandas(raw)
+                      .with_columns(pl.col('trade_date').str.strptime(pl.Date, '%Y%m%d'))
+                      .select(['index_code', 'con_code', 'trade_date',
+                               pl.col('weight').cast(pl.Float64)]))
     if not frames:
         return pl.DataFrame(schema={'index_code': pl.Utf8, 'con_code': pl.Utf8,
                                     'trade_date': pl.Date, 'weight': pl.Float64})
