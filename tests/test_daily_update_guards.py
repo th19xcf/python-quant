@@ -471,6 +471,64 @@ def test_industry_pit_step_builds_then_validates(tmp_path, monkeypatch):
     assert set(du.AUX_INDUSTRY_PIT_OUTPUTS) <= plan.expected
 
 
+def test_industry_pit_catch_up_when_coverage_lag_exceeds_contract(
+        tmp_path, monkeypatch):
+    """覆盖声明滞后超契约 max_lag_days 时改按周频补建（2026-12-16 实测 12 天）。
+
+    月频门控会让契约巡检长期判 partial；阈值不放宽，只把重建密度提上来。
+    """
+    cov = tmp_path / 'meta' / 'industry_pit' / 'industry_pit_sw_coverage.json'
+    cov.parent.mkdir(parents=True, exist_ok=True)
+    cov.write_text(json.dumps({'end': '2026-12-04'}), encoding='utf-8')
+    gates: list[tuple[str, str]] = []
+    marks: list[str] = []
+
+    def _gate(plan, key, cadence):
+        gates.append((key, cadence))
+        return False, '2026-W51'
+
+    monkeypatch.setattr(du, '_period_gate', _gate)
+    monkeypatch.setattr(du, '_weekly_mark',
+                        lambda plan, key, period: marks.append(key))
+    monkeypatch.setattr(du, '_run_module', lambda cmd, label, timeout=None: 0)
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 16),
+                                 expected=set())
+    args = types.SimpleNamespace(allow_remote=True,
+                                 allow_remote_industry_pit=True)
+
+    ok, detail = du._step_industry_pit(plan, args)
+
+    assert ok is True and '补建' in detail
+    assert gates == [('industry_pit_lag_catchup', 'weekly')]
+    assert marks == ['industry_pit_lag_catchup']
+
+
+def test_industry_pit_keeps_monthly_gate_when_lag_within_contract(
+        tmp_path, monkeypatch):
+    """滞后未超阈值时仍走月频门控，不额外增加联网重建次数。"""
+    cov = tmp_path / 'meta' / 'industry_pit' / 'industry_pit_sw_coverage.json'
+    cov.parent.mkdir(parents=True, exist_ok=True)
+    cov.write_text(json.dumps({'end': '2026-12-11'}), encoding='utf-8')
+    gates: list[tuple[str, str]] = []
+
+    def _gate(plan, key, cadence):
+        gates.append((key, cadence))
+        return True, '本周期已执行（2026-12）'
+
+    monkeypatch.setattr(du, '_period_gate', _gate)
+    monkeypatch.setattr(du, '_run_module',
+                        lambda *a, **k: pytest.fail('门控跳过时不应起子进程'))
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 16),
+                                 expected=set())
+    args = types.SimpleNamespace(allow_remote=True,
+                                 allow_remote_industry_pit=True)
+
+    ok, detail = du._step_industry_pit(plan, args)
+
+    assert ok is True and '本周期已执行' in detail
+    assert gates == [('industry_pit_monthly', 'monthly')]
+
+
 def test_industry_pit_rebuild_not_flagged_unexpected(tmp_path, monkeypatch):
     """第 35 步重建后 manifest 对账不得判「预期外改动」（2026-12-08 回归）。
 

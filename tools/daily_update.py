@@ -3307,18 +3307,51 @@ def _step_industry(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'as_of {plan.latest} | rc={code}'
 
 
+def _industry_pit_contract_max_lag() -> int | None:
+    """``extended_contracts`` 里 ``industry_pit`` 契约的 ``max_lag_days``。
+
+    阈值只有契约一处（G-070：不为消警放宽），本步只读它来决定补建节奏。
+    """
+    from src.data.quality.extended_contracts import CONTRACTS  # noqa: PLC0415
+
+    for spec in CONTRACTS:
+        if spec.key == 'industry_pit':
+            return int(spec.max_lag_days)
+    return None
+
+
+def _industry_pit_coverage_lag(plan: _Plan) -> int | None:
+    """覆盖声明 ``end`` 距 ``plan.latest`` 的自然日数；读不到时返回 None。"""
+    path = (plan.root / 'meta' / 'industry_pit'
+            / 'industry_pit_sw_coverage.json')
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        end = date.fromisoformat(str(payload.get('end'))[:10])
+    except (OSError, ValueError, TypeError):
+        return None
+    return (plan.latest - end).days
+
+
 def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """申万官方行业 PIT 区间表月频重建（联网，非致命）。
+    """申万官方行业 PIT 区间表重建（联网，非致命）。
 
     源端为申万分类变动表（按生效日），发布节奏不固定，故按月门控、单步串行；
     未开 ``--allow-remote-industry-pit`` 时跳过（与全局 ``--allow-remote`` 解耦，
     避免为了本步放行其它所有联网采集）。构建后跑离线 validate（不联网）确认区间
     完整性与抽样对拍。失败只告警，不改日更退出码；覆盖率由 extended_contracts
     契约巡检每轮持续报出（complete=false 与 end 滞后均可见）。
+
+    月频门控会把覆盖声明的 ``end`` 顶到契约 ``max_lag_days`` 之上（2026-12-16
+    实测滞后 12 天 > 10，源端 12-11 已有新变更事件而本地仍是 12-08 的旧表）：
+    滞后已超阈值时改按周频补建，阈值本身不动（G-070 不放宽，只加密度）。
     """
     if not args.allow_remote_industry_pit:
         return _skip('未允许联网（--allow-remote-industry-pit），跳过')
-    skip, period = _period_gate(plan, 'industry_pit_monthly', 'monthly')
+    max_lag = _industry_pit_contract_max_lag()
+    lag = _industry_pit_coverage_lag(plan)
+    catch_up = lag is not None and max_lag is not None and lag > max_lag
+    key = 'industry_pit_lag_catchup' if catch_up else 'industry_pit_monthly'
+    skip, period = _period_gate(plan, key, 'weekly' if catch_up else 'monthly')
     if skip:
         return _skip(period)
     # 本步重建的 3 件必须登记为预期写件：不登记会被 manifest 步判「预期外改动」
@@ -3335,7 +3368,9 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
         code = _run_module(cmd, '行业 PIT 区间表（月更）', timeout=1800)
         if code != 0:
             return False, f'rc={code}'
-    _weekly_mark(plan, 'industry_pit_monthly', period)
+    _weekly_mark(plan, key, period)
+    if catch_up:
+        return True, f'契约滞后 {lag} 天 > {max_lag}，已按周频补建（{period}）'
     return True, f'本周期已重建（{period}）'
 
 
