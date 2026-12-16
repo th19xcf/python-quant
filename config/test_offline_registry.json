@@ -187,6 +187,7 @@
     "tests/test_finalize_commit_ledger.py",
     "tests/test_finalize_commit_measure.py",
     "tests/test_finalize_commit_token_gate.py",
+    "tests/test_finalize_commit_token_ledger.py",
     "tests/test_finance_page.py",
     "tests/test_finance_service.py",
     "tests/test_financials_collector.py",

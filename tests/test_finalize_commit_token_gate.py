@@ -173,9 +173,10 @@ def test_skip_requires_reason_and_returns_note(tmp_path):
 
 
 def test_default_gate_reads_unique_ledger():
-    """门禁默认读唯一账本 g:/data/资产中心/work/token_log.csv（只读）；写入路径不变。"""
+    """门禁读取与收尾写入同一唯一账本 g:/data/资产中心/work/token_log.csv。"""
     assert fc.TOKEN_GATE_LOG == Path('g:/data/资产中心/work/token_log.csv')
-    assert fc.TOKEN_LOG == fc.ROOT / 'logs' / 'token_log.csv'
+    assert fc.TOKEN_LOG == fc.TOKEN_GATE_LOG
+    assert fc.TOKEN_LOG != fc.ROOT / 'logs' / 'token_log.csv'
 
 
 def test_passes_when_ledger_readable_and_hit(tmp_path):

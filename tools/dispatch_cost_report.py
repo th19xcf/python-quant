@@ -474,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
                         help='超预算百分比硬停线（R8），缺省 20')
     parser.add_argument('--limit', type=int, default=15)
     parser.add_argument('--token-log', default=str(DEFAULT_TOKEN_LOG),
-                        help='token 流水 CSV；缺省 logs/token_log.csv')
+                        help='token 流水 CSV；缺省唯一账本 g:/data/资产中心/work/token_log.csv')
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是 Markdown')
     parser.add_argument('--out', default='', help='写文件路径；缺省只打印到 stdout')
     args = parser.parse_args(argv)

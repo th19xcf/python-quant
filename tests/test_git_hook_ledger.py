@@ -337,11 +337,12 @@ def test_pre_commit_allows_explicit_direct_commit_and_logs(repo):
 
 
 def test_post_commit_token_fallback_for_direct_commit(repo):
-    install_git_hooks.install(repo)
+    token = repo / 'ledger' / 'token_log.csv'
+    install_git_hooks.install(repo, token_ledger=token)
     head = _commit(repo, message='feat(data): 直接提交也落流水')
 
-    token = repo / 'logs' / 'token_log.csv'
     assert token.is_file()
+    assert not (repo / 'logs' / 'token_log.csv').exists()
     import csv
 
     with token.open(encoding='utf-8-sig', newline='') as handle:
@@ -357,11 +358,12 @@ def test_post_commit_token_fallback_for_direct_commit(repo):
 
 def test_post_commit_skips_fallbacks_for_finalize_commit(repo):
     """finalize 提交由本进程用实测值写账本与流水，钩子不得先写 unknown 行。"""
-    install_git_hooks.install(repo)
+    token = repo / 'ledger' / 'token_log.csv'
+    install_git_hooks.install(repo, token_ledger=token)
     _commit(repo, message='feat(data): 收尾提交',
             env=_env(QUANT_FINALIZE_COMMIT='1'))
 
-    assert not (repo / 'logs' / 'token_log.csv').is_file()
+    assert not token.is_file()
     assert not (repo / 'logs' / 'task_ledger.csv').is_file()
 
 

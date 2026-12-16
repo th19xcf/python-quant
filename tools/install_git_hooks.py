@@ -41,6 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER_SCRIPT = Path(__file__).resolve().with_name('task_ledger.py')
 TOKEN_SCRIPT = Path(__file__).resolve().with_name('token_log_append.py')
+#: token 流水唯一账本（与 finalize_commit / token_cost_report 同源）：钩子兜底写账本，
+#: 本仓 logs/token_log.csv 只保留为历史草稿，不再被任何生产路径写入。
+TOKEN_LEDGER = Path('g:/data/资产中心/work/token_log.csv')
 MARKER = '# QUANT_TASK_LEDGER_HOOK'
 HOOK_NAME = 'post-commit'
 PRE_COMMIT_MARKER = '# QUANT_FINALIZE_GUARD_HOOK'
@@ -56,6 +59,7 @@ def render_hook(
     python_exe: str | Path | None = None,
     ledger_script: str | Path | None = None,
     token_script: str | Path | None = None,
+    token_ledger: str | Path | None = None,
 ) -> str:
     """生成 post-commit 钩子正文（LF 换行，末尾 ``exit 0`` 保证不阻断提交）。
 
@@ -67,6 +71,7 @@ def render_hook(
     python = Path(python_exe or sys.executable).as_posix()
     ledger = Path(ledger_script or LEDGER_SCRIPT).as_posix()
     token = Path(token_script or TOKEN_SCRIPT).as_posix()
+    token_log = Path(token_ledger or TOKEN_LEDGER).as_posix()
     return (
         '#!/bin/sh\n'
         f'{MARKER} v1 —— 由 tools/install_git_hooks.py 生成，请勿手改\n'
@@ -75,7 +80,7 @@ def render_hook(
         'if [ "${QUANT_FINALIZE_COMMIT:-0}" != "1" ]; then\n'
         f'    "{python}" "{ledger}" --ledger "$root/logs/task_ledger.csv" '
         'hook --repo "$root" >>"$root/logs/git_hook_ledger.log" 2>&1\n'
-        f'    "{python}" "{token}" --file "$root/logs/token_log.csv" '
+        f'    "{python}" "{token}" --file "{token_log}" '
         '--from-commit HEAD --repo "$root" --apply '
         '>>"$root/logs/git_hook_ledger.log" 2>&1\n'
         'fi\n'
@@ -167,11 +172,12 @@ def install(
     *,
     dry_run: bool = False,
     force: bool = False,
+    token_ledger: str | Path | None = None,
 ) -> tuple[str, Path]:
     """安装或幂等更新 post-commit 记账钩子；返回 (状态, 钩子路径)。"""
     repo_path = Path(repo).resolve()
     return _install_one(
-        repo_path, HOOK_NAME, render_hook(), MARKER,
+        repo_path, HOOK_NAME, render_hook(token_ledger=token_ledger), MARKER,
         dry_run=dry_run, force=force,
     )
 

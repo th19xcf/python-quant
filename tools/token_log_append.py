@@ -381,6 +381,25 @@ def dedup_file(path: Path, archive: Path | None, *, apply: bool,
     return result
 
 
+def verify_header(path: Path) -> None:
+    """写入前表头严格校验：与账本现有表头逐列比对（列名与顺序）。
+
+    文件不存在或表头为空视为空账本，允许按 :data:`FIELDS` 新建；已有表头与
+    ``FIELDS`` 不完全一致（缺列 / 多列 / 顺序不同 / 仍是旧中文表）即抛
+    ``ValueError`` 并带上路径，由调用方 fail-closed 阻断，不静默跳过。
+    """
+    if not path.is_file():
+        return
+    names, _ = _read_raw(path)
+    if not names:
+        return
+    if names != FIELDS:
+        raise ValueError(
+            f'账本表头与写入结构不一致（{path}）：现有 {len(names)} 列'
+            f'[{"、".join(names)}]，要求 {len(FIELDS)} 列[{"、".join(FIELDS)}]；'
+            '请先核对账本，不得静默改表')
+
+
 def append_row(path: Path, raw: dict[str, Any], *, apply: bool = True) -> dict[str, Any]:
     """追加或就地更新一行；返回 ``{'state', 'rows', 'row'}``。
 
