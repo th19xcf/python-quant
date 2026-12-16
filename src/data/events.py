@@ -150,6 +150,24 @@ def coverage_path(store_root: Path | str) -> Path:
     return Path(store_root) / 'meta' / 'events' / 'coverage.json'
 
 
+def excluded_codes_path(store_root: Path | str) -> Path:
+    """非正股排除表：IPO 申报稿存量与申购/配售幽灵码，单列 ``ts_code``。"""
+    return Path(store_root) / 'meta' / 'events' / 'excluded_codes.csv'
+
+
+def load_excluded_codes(store_root: Path | str) -> frozenset[str]:
+    """读取非正股排除表；缺失或不可读时返回空集（不阻断事件读取）。"""
+    path = excluded_codes_path(store_root)
+    if not path.is_file():
+        return frozenset()
+    try:
+        frame = pl.read_csv(path, columns=['ts_code'])
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        logger.warning(f'[events] 非正股排除表读取失败，按不过滤处理: {path}: {exc}')
+        return frozenset()
+    return frozenset(frame['ts_code'].fill_null('').to_list())
+
+
 def _to_ts_code(stock_code: Any) -> str | None:
     from src.utils.code_converter import parse_code  # noqa: PLC0415
 
@@ -405,8 +423,12 @@ def _assert_replace_conservation(
 
 
 def load_events(store_root: Path | str, *,
-                ann_date_lte: Any = None) -> pl.DataFrame:
-    """读取事件表；``ann_date_lte`` 为空时不过滤（默认行为不变）。
+                ann_date_lte: Any = None,
+                include_excluded: bool = False) -> pl.DataFrame:
+    """读取事件表；``ann_date_lte`` 为空时不做 PIT 过滤（默认行为不变）。
+
+    默认按 ``meta/events/excluded_codes.csv`` 剔除非正股代码（IPO 申报稿存量、
+    申购/配售幽灵码），避免被当作正股事件；``include_excluded=True`` 可取回。
 
     传入日期后只保留 ``ann_date <= ann_date_lte`` 的行，``ann_date`` 为空的行
     视为披露日未知，在该模式下剔除。
@@ -419,6 +441,10 @@ def load_events(store_root: Path | str, *,
     except (OSError, ValueError) as exc:
         logger.warning(f'[events] 事件表读取失败，按无数据处理: {path}: {exc}')
         return empty_events()
+    if not include_excluded:
+        excluded = load_excluded_codes(store_root)
+        if excluded:
+            frame = frame.filter(~pl.col('ts_code').is_in(sorted(excluded)))
     cutoff = as_date(ann_date_lte) if ann_date_lte is not None else None
     if cutoff is not None:
         frame = frame.filter(pl.col('ann_date').is_not_null()
