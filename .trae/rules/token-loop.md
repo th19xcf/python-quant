@@ -35,13 +35,13 @@
 .venv\Scripts\python.exe tools\token_weekly_review.py --date <YYYY-MM-DD>
 ```
 
-- 数据源默认 `logs/token_log.csv`（项目唯一主流水，英文表头），可用 `--log` 指定；
-- `g:/data/资产中心/work/token_log.csv` 是历史导出副本（合并前 17 单的留存），只读、不再写入，也不作为任何脚本的数据源；
+- 数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本，7 列中文表头，字段顺序固定），可用 `--log` 显式覆盖；
+- 本仓 `logs/token_log.csv` 为历史草稿（英文表头），只保留文件不删、不再作为账本引用；
 - 上一轮报告自动取 `work/` 下日期更早的最近一份 JSON，可用 `--previous` 指定；
 - 单测：`tests/test_token_weekly_review.py`（四类归因齐全 / 有无法归因单 / 连降两轮 / 反弹 / 缺表头或缺必需字段报错 / 窗口判定不串）、`tests/test_token_log_dedup.py`（重复行合并规则 / 归档备份生成）。
 
 ## 三、边界
 
-- **唯一主流水**：新增流水只能写 `logs/token_log.csv`；任何脚本、工具、手工补录都不得再写 `g:/data/资产中心/work/token_log.csv`（历史导出副本，只读保留）。
+- **唯一账本**：新增流水只写 `g:/data/资产中心/work/token_log.csv`；本仓 `logs/token_log.csv` 只保留文件、不再写入。
 - 本闭环只读流水，不回写 CSV、不改规则、不改数据；回写归因属 `token_cost_report.py --writeback` 的口径。
 - 度量与记账的通用规则（调用数 / 耗时记账、预算超支判定、周复核表）仍以 `token-efficiency.md` R22 为准，本文件只补四步闭环与判定条件。

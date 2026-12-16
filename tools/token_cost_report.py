@@ -56,9 +56,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
-# 默认只读本项目流水（与 logs/task_ledger.csv 同级，按 .gitignore 不入库）；
-# 跨项目汇总必须显式传 --log 指向另一张表，不做隐式合并。
-DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
+# 默认读唯一账本 g:/data/资产中心/work/token_log.csv（dispatch-template §A⑫/§A⑲）；
+# 本仓 logs/token_log.csv 仅为历史草稿，不再作为默认数据源；可用 --log 显式覆盖。
+DEFAULT_LOG = Path('g:/data/资产中心/work/token_log.csv')
 DEFAULT_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 

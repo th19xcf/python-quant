@@ -10,9 +10,9 @@
    「回滚上一处改动」，并尝试从 CSV 的规则类记录定位回滚目标；
 4. 输出：`work/token闭环周报_<日期>.md` + 同名 `.json`（下轮对比用）。
 
-数据源默认 `logs/token_log.csv`（项目唯一主流水，英文表头），也兼容中文旧表头
-（`日期/会话主题/类型/工具调用数/耗时分钟/是否超支/归因类别`）。
-`g:/data/资产中心/work/token_log.csv` 只是历史导出副本，不再作为数据源、也不再写入。
+数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本，7 列中文表头
+`日期/会话主题/类型/工具调用数/耗时分钟/是否超支/归因类别`，字段顺序固定），可用 `--log` 覆盖。
+本仓 `logs/token_log.csv` 为历史草稿，只保留文件、不再作为数据源。
 本脚本只读流水，不回写。
 
 用法::
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
+DEFAULT_LOG = Path('g:/data/资产中心/work/token_log.csv')
 DEFAULT_OUT_DIR = ROOT / 'work'
 REPORT_PREFIX = 'token闭环周报'
 
