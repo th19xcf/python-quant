@@ -152,7 +152,7 @@ LEGACY_KIND_MAP = {
 
 UNLABELED_PROJECT = '未标注'
 UNMEASURED = 'unmeasured'
-ATTRIBUTIONS = token_budget.WASTE_ATTRIBUTIONS
+ATTRIBUTIONS = ('重复摸底', '上下文重建', '回报灌水', '无效重试')
 UNKNOWN_VALUES = {'', '-', 'unknown', 'none', 'null', UNMEASURED}
 OVERRUN_FACTOR = 1.5
 REMINDER_DAYS = 7
@@ -774,17 +774,14 @@ def _reminder_lines(report: dict[str, Any], red_flags: list[str],
                     new_red: list[str], new_overruns: list[dict[str, Any]],
                     open_skips: dict[str, dict[str, Any]],
                     applied: list[dict[str, Any]]) -> list[str]:
-    """新增红灯 / 新增浪费超支 / 结构性问题 / 未销账逃生口 / 调档：逐项可见。"""
+    """新增红灯 / 新增超支 / 未销账逃生口 / 调档：逐项可见，不折叠成一行。"""
     today = date.today().isoformat()
     classes = '、'.join(sorted({item['task_class'] for item in new_overruns})) or '无'
     days = '、'.join(sorted({item['date'] for item in new_overruns})) or '无'
-    structural = report.get('structural_overruns') or []
     lines = [
         f"[token-cost] {date.today().isoformat()} 复核 | {report['rows']} 单 | "
         f"新增红灯 {len(new_red)} 项 / 当前红灯 {len(red_flags)} 项 | "
-        f"新增浪费超支 {len(new_overruns)} 单（类型 {classes}；日期 {days}）| "
-        f"structural {len(structural)} 单（不计红灯，基线待调整）| "
-        f"固定交接开销 {report.get('submit_overhead', 0)} 次/单 | "
+        f"新增超支 {len(new_overruns)} 单（类型 {classes}；日期 {days}）| "
         f"判定 {report['verdict']}",
     ]
     for text in new_red[:5]:
@@ -796,13 +793,7 @@ def _reminder_lines(report: dict[str, Any], red_flags: list[str],
         lines.append(f"  · 超支 {item['date']} | {item['task_id']} | "
                      f"{item['task_class']} | {detail}")
     if len(new_overruns) > 5:
-        lines.append(f'  · 浪费超支另 {len(new_overruns) - 5} 单见报告')
-    for item in structural[:5]:
-        lines.append(f"  · structural（不计红灯）{item['date']} | {item['task_id']} | "
-                     f"{item['task_class']} | 工作量 {item['work_calls']:g} > 预算 "
-                     f"{item['budget_calls_used']}（基线 {item['baseline_calls']}）")
-    if len(structural) > 5:
-        lines.append(f'  · structural 另 {len(structural) - 5} 单见报告（基线需调整）')
+        lines.append(f'  · 超支另 {len(new_overruns) - 5} 单见报告')
     for item in list(open_skips.values())[:8]:
         owner = item.get('owner') or '无责任人'
         tag = f'，已升级 {item["todo_id"]}' if item.get('escalated') else ''
@@ -840,19 +831,17 @@ def _apply_budget_downgrades(overruns: list[dict[str, Any]],
                              streak: dict[str, int],
                              budgets: dict[str, dict[str, Any]],
                              config: Path) -> list[dict[str, Any]]:
-    """同一类连续 ``DOWNGRADE_STREAK`` 轮 **waste** 超支 → 下调一档并写回配置。"""
+    """同一类连续 ``DOWNGRADE_STREAK`` 轮超支 → 下调一档并写回配置。"""
     by_class: dict[str, list[float]] = {}
     for item in overruns:
-        if item.get('overrun_kind') == 'waste' and item['work_calls'] is not None:
-            by_class.setdefault(item['task_class'], []).append(float(item['work_calls']))
+        if item['rule_hit'] and item['calls'] is not None:
+            by_class.setdefault(item['task_class'], []).append(float(item['calls']))
     applied: list[dict[str, Any]] = []
     for name, values in sorted(by_class.items()):
         entry = budgets.get(name) or {}
         if entry.get('budget_exempt') or streak.get(name, 0) < DOWNGRADE_STREAK:
             continue
-        plan = token_budget.plan_downgrade(
-            name, values, int(entry.get('budget', 30)),
-            token_budget.class_baseline(name))
+        plan = token_budget.plan_downgrade(name, values, int(entry.get('budget', 30)))
         if plan is None:
             continue
         token_budget.persist(config, name, plan['to'])
@@ -891,13 +880,14 @@ def _run_reminder(args: argparse.Namespace, report: dict[str, Any]) -> int:
 
     seen_red = {str(text) for text in (state.get('seen_red_flags') or [])}
     new_red = [text for text in red_flags if text not in seen_red]
-    overruns = list(report['waste_overruns'])
+    overruns = [item for item in report['overruns']
+                if item['rule_hit'] or item['recorded']]
     overrun_keys = [f"{item['date']}|{item['task_id']}" for item in overruns]
     seen_overruns = {str(key) for key in (state.get('seen_overruns') or [])}
     new_overruns = [item for item, key in zip(overruns, overrun_keys, strict=True)
                     if key not in seen_overruns]
 
-    by_class = {item['task_class'] for item in overruns}
+    by_class = {item['task_class'] for item in overruns if item['rule_hit']}
     streak = _update_class_streak(state.get('class_streak'), by_class)
     applied = _apply_budget_downgrades(
         overruns, streak, token_budget.load(Path(args.budget_config)),
@@ -1054,35 +1044,15 @@ def _next_window(daily: list[dict[str, Any]], coverage: dict[str, Any],
 
 def build_report(tasks: list[Task], source: Path, round_size: int,
                  z_threshold: float = Z_THRESHOLD,
-                 ledger_path: Path | None = None,
-                 budget_config: Path | None = None) -> dict[str, Any]:
+                 ledger_path: Path | None = None) -> dict[str, Any]:
     """组装结构化复核结果。"""
     evaluated = evaluate(tasks)
     overruns = [item for item in evaluated if item['rule_hit'] or item['recorded']]
-    # 超支二分：固定交接开销单列，只有 waste 计红灯；structural 只提示基线需调整。
-    budgets = token_budget.load(budget_config)
-    overhead = token_budget.submit_overhead(budget_config)
-    for item in evaluated:
-        entry = budgets.get(item['task_class']) or {}
-        budget = entry.get('budget')
-        verdict = token_budget.classify_overrun(
-            item['calls'], float(budget) if budget is not None else None,
-            task_class=item['task_class'],
-            baseline=token_budget.class_baseline(item['task_class'], budget_config),
-            attribution=item['attribution_recorded'], overhead=overhead)
-        item['overrun_kind'] = verdict['kind']
-        item['work_calls'] = verdict['work_calls']
-        item['submit_overhead'] = overhead
-        item['budget_calls_used'] = budget
-        item['baseline_calls'] = verdict['baseline']
-        item['waste_signals'] = verdict['waste_signals']
-        item['structural_reason'] = verdict['structural_reason']
-    waste_overruns = [item for item in evaluated if item['overrun_kind'] == 'waste']
-    structural_overruns = [item for item in evaluated
-                           if item['overrun_kind'] == 'structural']
     distribution = dict.fromkeys(ATTRIBUTIONS, 0)
     unclassified: list[dict[str, Any]] = []
-    for item in waste_overruns:
+    for item in evaluated:
+        if not item['rule_hit']:
+            continue
         if item['attribution'] in ATTRIBUTIONS:
             distribution[item['attribution']] += 1
         else:
@@ -1142,12 +1112,8 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         red_flags.append(
             f'token 新单未采集 {missing_tokens_new} 单'
             f'（{METERING_SINCE} 起）')
-    if waste_overruns:
-        red_flags.append(
-            f'预算浪费性超支 {len(waste_overruns)} 单（红灯只认 waste；'
-            f'structural {len(structural_overruns)} 单只提示基线需调整）')
     if len(unclassified) >= UNCLASSIFIED_RED:
-        red_flags.append(f'未归类浪费超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
+        red_flags.append(f'未归类超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
     if any(item['red'] for item in daily):
         rounds = {'round_size': round_size, 'rounds': rounds['rounds'],
                   'verdict': '冻结',
@@ -1166,13 +1132,6 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'daily_missing': daily,
         'overruns': overruns,
         'overrun_total': len(rule_overruns),
-        'waste_overruns': waste_overruns,
-        'structural_overruns': structural_overruns,
-        'submit_overhead': overhead,
-        'baseline_hints': [
-            f"{item['task_class']} 基线 {item['baseline_calls']} 或预算 "
-            f"{item['budget_calls_used']} 需调整（{item['date']} {item['task_id']}）"
-            for item in structural_overruns[:10]],
         'attribution': distribution,
         'unclassified': unclassified,
         'mismatch': mismatch,
@@ -1345,12 +1304,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         '## 阈值红灯',
         '',
         f'- 单日度量缺失率 >{DAILY_MISSING_RED:.0%}（并冻结趋势判定）｜'
-        f'流水行覆盖 <{COVERAGE_RED:.0%}｜预算 waste 超支 ≥1｜'
-        f'未归类浪费超支 ≥{UNCLASSIFIED_RED}｜'
+        f'流水行覆盖 <{COVERAGE_RED:.0%}｜未归类超支 ≥{UNCLASSIFIED_RED}｜'
         f'单任务 calls >{REVIEW_CALLS}（复盘提示）',
-        f'- 超支二分：工作量 = 调用 - 固定交接开销 {report.get("submit_overhead", 0)} 次；'
-        'budget≥baseline 且有浪费证据（四类归因 / 坑位编号）记 waste 计红灯；'
-        '无证据记 structural，只提示基线需调整，不计红灯',
     ]
     if report['red_flags']:
         lines += [f'- 本次命中：{item}' for item in report['red_flags']]
@@ -1378,26 +1333,23 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines += _daily_and_baseline_section(report)
     lines += [
         '',
-        '## 超支项（waste=红灯；structural=基线/预算待调整，不计红灯）',
+        '## 超支项',
         '',
-        '| 日期 | task_id | 会话 | task_class | model | 调用 | 固定开销 | 工作量 | 预算 | 基线 | 二分 | 耗时 | token | 规则命中 | 倍数 | 归因 | 来源 |',
-        '|---|---|---|---|---|---:|---:|---:|---:|---:|---|---:|---:|---|---:|---|---|',
+        '| 日期 | task_id | 会话 | task_class | model | 调用 | 耗时 | token | 规则命中 | 倍数 | 基线 | 归因 | 来源 |',
+        '|---|---|---|---|---|---:|---:|---:|---|---:|---|---|---|',
     ]
     if not report['overruns']:
-        lines.append('| 无 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |')
+        lines.append('| 无 | - | - | - | - | - | - | - | - | - | - | - | - |')
     for item in report['overruns']:
         flag = item['rule_hit']
         origin = '记录标超支' if item['recorded'] and not flag else '脚本判定'
         lines.append(
             f"| {item['date']} | {item['task_id']} | {item['topic']} | "
             f"{item['task_class']} | {item['model']} | "
-            f"{_fmt(item['calls'], 0)} | {item['submit_overhead']} | "
-            f"{_fmt(item['work_calls'], 0)} | {item['budget_calls_used']} | "
-            f"{item['baseline_calls']} | {item['overrun_kind']} | "
-            f"{_fmt(item['duration'], 1)} | "
+            f"{_fmt(item['calls'], 0)} | {_fmt(item['duration'], 1)} | "
             f"{_fmt(item['total_tokens'], 0)} | "
             f"{'是' if flag else '否'} | {item['ratio']:.2f} | "
-            f"{item['attribution']} | {origin} |")
+            f"{item['baseline_source']} | {item['attribution']} | {origin} |")
     lines += [
         '',
         '## 复盘提示（calls > 72）',
@@ -1593,8 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'窗口 {start}~{end} 内无流水记录', file=sys.stderr)
         return 0
     report = build_report(window, log_path, args.round_size, args.z_threshold,
-                          ledger_path=ledger_path,
-                          budget_config=Path(args.budget_config))
+                          ledger_path=ledger_path)
     report['window'] = {'since': start, 'until': end}
     if writeback_info is not None:
         report['writeback'] = writeback_info

@@ -611,6 +611,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 2026-11-30：数据资产报告的事实部分改为自动快照，按交易日刷新一次即可；
     # 只读 data/、只写 docs/，失败只记 warning、不改退出码。
     ('data_snapshot', '数据资产快照（docs 机读表，每交易日一次）', False),
+    # 2026-12-17：数据地图 / 文件地图刷新（只写 docs/，内容未变不重写）。让新会话
+    # 不必逐个打开 manifest 摸底；漂移由 `tools/build_data_map.py --check` 兜底。
+    ('datamap', '数据地图 / 文件地图刷新（docs，非致命）', False),
     ('version', '数据版本记录', False),
     # 两仓一致性对账：备份同步之后逐文件比 SHA256，落后/缺失只告警不改退出码；
     # 放在 dataset_health 之前，使告警并入同一份体检 warning 汇总。
@@ -2394,6 +2397,16 @@ def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
                 else f'{len(rows)} 张契约表 → {path.name}')
         return True, note + _mirror_snapshot_to_backup(path)
     except Exception as exc:  # noqa: BLE001 - 快照失败不能反噬日更
+        return False, f'{type(exc).__name__}: {exc}'
+
+
+def _step_datamap(plan: _Plan) -> tuple[bool, str]:
+    """数据地图 / 文件地图刷新（非致命）：只写 ``docs/``，内容未变不落盘。"""
+    try:
+        from tools.build_data_map import refresh
+        changed, covered, total = refresh(plan.root)
+        return True, f'覆盖 {covered}/{total}，写入 {changed} 个文件'
+    except Exception as exc:  # noqa: BLE001 - 地图刷新失败不能反噬日更
         return False, f'{type(exc).__name__}: {exc}'
 
 
@@ -5281,6 +5294,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'dataset_admission': lambda: _run_dataset_admission(plan.root),
         'extended_contracts': lambda: _run_extended_contracts(plan.root),
         'data_snapshot': lambda: _step_data_snapshot(plan),
+        'datamap': lambda: _step_datamap(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),

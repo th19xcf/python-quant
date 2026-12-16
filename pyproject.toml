@@ -317,6 +317,7 @@ files = [
     # 不纳入类型门禁，边界见 docs/tools正式入口与legacy清单_2026-12-05.md。
     # 新增正式入口必须同步此清单，tests/test_tools_entrypoints.py 会校验一致性。
     "tools/maintenance_entry.py",
+    "tools/build_data_map.py",
     "tools/daily_update.py",
     "tools/dataset_health_check.py",
     "tools/task_ledger.py",

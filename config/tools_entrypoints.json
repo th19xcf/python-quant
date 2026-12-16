@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-16",
+  "updated": "2026-12-17",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -558,6 +558,20 @@
       "callers": [
         "人工巡检（建议每周一 09:00）",
         "docs/evidence/20261217/系统自查_2026-12-17.md"
+      ]
+    },
+    {
+      "path": "tools/build_data_map.py",
+      "category": "体检与校验",
+      "purpose": "数据地图 / 文件地图生成（只读数据）：按目录级 manifest 归属产出 docs/数据地图.md|.csv 与 docs/文件地图.md，内置 manifest 指纹与 --check 漂移校验。",
+      "usage": [
+        "python tools/build_data_map.py --help",
+        "python tools/build_data_map.py --apply",
+        "python tools/build_data_map.py --check"
+      ],
+      "callers": [
+        "tools/daily_update.py datamap 步",
+        "人工巡检"
       ]
     }
   ],

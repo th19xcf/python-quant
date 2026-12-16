@@ -46,6 +46,7 @@ jobs:
             tools/source_probe.py \
             tools/token_weekly_review.py \
             tools/error_oriented_audit.py tools/refresh_etf_share_daily.py \
+            tools/build_data_map.py \
             tools/system_selfcheck.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行

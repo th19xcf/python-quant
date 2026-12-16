@@ -269,14 +269,16 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （外部依赖数据契约只读巡检，非致命）与 industry_pit_monthly
     # （申万行业 PIT 月频重建，非致命）；2026-12-14 新增 verdict_gate
     # （verdict 统一 schema + RD-11 判据，非致命）；2026-12-16 新增 etf_share
-    # （ETF 份额日更，需 --allow-remote，未放行跳过，非致命），共 59 步。
-    assert len(keys) == 59
+    # （ETF 份额日更，需 --allow-remote，未放行跳过，非致命），共 60 步
+    # （2026-12-17 新增 datamap：数据地图 / 文件地图刷新，只写 docs/，非致命）。
+    assert len(keys) == 60
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('dataset_admission') < keys.index('extended_contracts')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['extended_contracts']
     assert keys.index('industry_pit_monthly') < keys.index('index_weight_monthly')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['industry_pit_monthly']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['datamap']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
     assert keys[-9:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',

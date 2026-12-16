@@ -419,7 +419,6 @@
     "tests/test_tencent_minute.py",
     "tests/test_todo_ledger.py",
     "tests/test_todo_scan.py",
-    "tests/test_token_budget.py",
     "tests/test_token_closure.py",
     "tests/test_token_cost_report.py",
     "tests/test_token_log_append.py",

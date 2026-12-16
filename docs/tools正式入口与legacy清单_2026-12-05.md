@@ -54,6 +54,7 @@
 | 38 | `tools/error_oriented_audit.py` | 体检与校验 | 错误导向数据审计（只读）：十类检测回答多出来的行 / 错位的值 / 错的分母，输出汇总报告与逐类命中明细 CSV。 | 人工审计；docs/evidence/20261216 数据错误审计 |
 | 39 | `tools/refresh_etf_share_daily.py` | 日更与数据管线 | `etf_share_daily` 增量维护（tushare `fund_share`）：只追加本地末日之后新行，受控写入并同步数据集 manifest。 | 人工补跑；docs/evidence/20261216 |
 | 40 | `tools/system_selfcheck.py` | 体检与校验 | 系统自查（只读）：扫描超支成簇 / 红灯未销账 / 返工关键词 / 口径矛盾四类信号，产出中文候选清单并按收益成本排序，不写账本与数据。 | 人工巡检；建议每周一 09:00；docs/evidence/20261217 |
+| 41 | `tools/build_data_map.py` | 体检与校验 | 数据地图 / 文件地图生成（只读数据）：按目录级 manifest 归属产出 docs/数据地图.md|.csv 与 docs/文件地图.md，内置 manifest 指纹与 --check 漂移校验。 | tools/daily_update.py datamap 步；人工巡检 |
 
 常用命令：
 

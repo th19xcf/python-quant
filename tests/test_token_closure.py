@@ -69,11 +69,10 @@ def _run(tmp_path: Path, *extra: str) -> int:
 
 
 def _overrun_rows() -> list[list[str]]:
-    # 只有带浪费归因（四类之一）的超支才计 waste；工作量 = 调用 - 固定开销 6。
     return [
         _log_row(task_id='E1', tool_calls='10'),
         _log_row(task_id='E2', tool_calls='10'),
-        _log_row(task_id='E3', tool_calls='44', attribution='无效重试'),
+        _log_row(task_id='E3', tool_calls='18'),
     ]
 
 
@@ -109,9 +108,9 @@ def test_two_consecutive_overruns_downgrade_budget(tmp_path, capsys):
 
     assert _run(tmp_path) == 0
     second = capsys.readouterr().out
-    assert '调档' in second and '35→30' in second
-    assert '中位数 38' in second
-    assert json.loads(config.read_text(encoding='utf-8'))['classes']['engineering']['budget'] == 30
+    assert '调档' in second and '35→15' in second
+    assert '中位数 18' in second
+    assert json.loads(config.read_text(encoding='utf-8'))['classes']['engineering']['budget'] == 15
 
 
 def test_exempt_class_is_not_downgraded(tmp_path, capsys):
