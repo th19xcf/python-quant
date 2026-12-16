@@ -1,0 +1,212 @@
+{
+ "source": "work/退市股三表_新浪HTML_2026-12-16/hits.csv",
+ "tables": {
+  "income": {
+   "hits_good": 596,
+   "keys": 596,
+   "in_db": 596,
+   "missing_in_db": 0,
+   "value_checked": 596,
+   "value_mismatch": 0
+  },
+  "balance": {
+   "hits_good": 596,
+   "keys": 596,
+   "in_db": 596,
+   "missing_in_db": 0,
+   "value_checked": 596,
+   "value_mismatch": 0
+  },
+  "cashflow": {
+   "hits_good": 596,
+   "keys": 596,
+   "in_db": 596,
+   "missing_in_db": 0,
+   "value_checked": 596,
+   "value_mismatch": 0
+  }
+ },
+ "sample_count": 21,
+ "samples_first20": [
+  {
+   "table": "income",
+   "ts_code": "000005.SZ",
+   "period": "2010-12-31",
+   "field": "revenue",
+   "value_yuan": 137234200.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000005.SZ",
+   "period": "2015-12-31",
+   "field": "revenue",
+   "value_yuan": 84126000.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000005.SZ",
+   "period": "2020-12-31",
+   "field": "revenue",
+   "value_yuan": 398921100.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000018.SZ",
+   "period": "2010-12-31",
+   "field": "revenue",
+   "value_yuan": 9351100.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000018.SZ",
+   "period": "2015-12-31",
+   "field": "revenue",
+   "value_yuan": 4010359000.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000023.SZ",
+   "period": "2010-12-31",
+   "field": "revenue",
+   "value_yuan": 919614400.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "income",
+   "ts_code": "000023.SZ",
+   "period": "2015-12-31",
+   "field": "revenue",
+   "value_yuan": 1037804100.0,
+   "n_mapped": 4
+  },
+  {
+   "table": "balance",
+   "ts_code": "000005.SZ",
+   "period": "2010-12-31",
+   "field": "total_assets",
+   "value_yuan": 1295654800.0,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000005.SZ",
+   "period": "2015-12-31",
+   "field": "total_assets",
+   "value_yuan": 2194008800.0,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000005.SZ",
+   "period": "2020-12-31",
+   "field": "total_assets",
+   "value_yuan": 2452795300.0,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000018.SZ",
+   "period": "2010-12-31",
+   "field": "total_assets",
+   "value_yuan": 195732400.00000003,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000018.SZ",
+   "period": "2015-12-31",
+   "field": "total_assets",
+   "value_yuan": 4017462800.0000005,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000023.SZ",
+   "period": "2010-12-31",
+   "field": "total_assets",
+   "value_yuan": 938521300.0,
+   "n_mapped": 3
+  },
+  {
+   "table": "balance",
+   "ts_code": "000023.SZ",
+   "period": "2015-12-31",
+   "field": "total_assets",
+   "value_yuan": 1565865600.0,
+   "n_mapped": 3
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000005.SZ",
+   "period": "2010-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": -15997300.0,
+   "n_mapped": 2
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000005.SZ",
+   "period": "2015-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": 111997400.0,
+   "n_mapped": 2
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000005.SZ",
+   "period": "2020-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": 33005300.000000004,
+   "n_mapped": 2
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000018.SZ",
+   "period": "2010-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": -4319000.0,
+   "n_mapped": 2
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000018.SZ",
+   "period": "2015-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": 338985800.0,
+   "n_mapped": 2
+  },
+  {
+   "table": "cashflow",
+   "ts_code": "000023.SZ",
+   "period": "2010-12-31",
+   "field": "net_cash_flow",
+   "value_yuan": -1215200.0,
+   "n_mapped": 2
+  }
+ ],
+ "magnitude_yuan": {
+  "income": {
+   "n": 7202,
+   "p50": 249464467.69,
+   "p95": 3293308900.0,
+   "max": 158442099900.0
+  },
+  "balance": {
+   "n": 6936,
+   "p50": 1047922118.88,
+   "p95": 8038368361.37,
+   "max": 694073350699.9999
+  },
+  "cashflow": {
+   "n": 5776,
+   "p50": 39147233.94,
+   "p95": 532593300.0,
+   "max": 77553907600.0
+  }
+ }
+}
