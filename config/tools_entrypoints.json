@@ -551,7 +551,7 @@
     {
       "category": "日更与数据管线（采集 / 构建 / 补数 / 派生）",
       "replacement": "tools/daily_update.py",
-      "count": 63,
+      "count": 64,
       "scripts": [
         "tools/b_topn_picks.py",
         "tools/backfill_delisted_quotes.py",
@@ -591,6 +591,7 @@
         "tools/dividend_official_probe.py",
         "tools/dividend_timing_probe.py",
         "tools/external_rule_monitor.py",
+        "tools/external_source_probe.py",
         "tools/factor_panel.py",
         "tools/fetch_cn_bond_data.py",
         "tools/fetch_etf_fee.py",

@@ -73,7 +73,7 @@ def test_registry_covers_all_tracked_scripts():
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
     assert len(official) == 39
-    assert len(legacy) == 199
+    assert len(legacy) == 200
 
 
 def _mypy_files() -> list[str]:
