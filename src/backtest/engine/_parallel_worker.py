@@ -102,11 +102,18 @@ def _run(engine_cls: Any, strategy: Any, data: Any, cost_model: Any,
     # 撮合约束档随 context 透传（与主回测同口径）；未标注时保持引擎默认 'full'
     engine.execution_constraints = ctx.get(
         'execution_constraints', engine.execution_constraints)
+    # 涨跌停表开关是引擎属性，随 context 透传，避免子回测退回旧口径
+    engine.limit_table = ctx.get('limit_table', engine.limit_table)
     result = engine.run_backtest(
         initial_capital,
+        lot_size=ctx.get('lot_size', engine.lot_size),
         ts_code=ctx.get('ts_code', ''),
         industry=ctx.get('industry', ''),
         is_st=ctx.get('is_st'),
+        dividends=ctx.get('dividends', engine.dividends),
+        dividend_tax_rate=ctx.get('dividend_tax_rate', engine.dividend_tax_rate),
+        dividend_tax=ctx.get('dividend_tax', engine.dividend_tax),
+        rights_policy=ctx.get('rights_policy', engine.rights_policy),
     )
     result['params'] = params
     return result

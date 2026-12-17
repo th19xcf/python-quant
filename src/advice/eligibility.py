@@ -117,6 +117,10 @@ def check_eligibility(row: dict, tier: TierConfig, config: AdviceConfig,
     if limit_up_risk:
         notes.append(f'T日涨停（{limit_up_basis}）：次日可能买不进，'
                      f'能否成交由撮合层按 T+1 开盘价判定')
+    # fail-closed：只有明确 ``non_st`` 才按常规幅度判定；``unknown`` / None
+    # 按 ST 的 5% 档处理，否则主板 ST 股跌到 -5%（ST 跌停）会被当成未跌停放行，
+    # 卖出侧漏拦。
+    is_st = st_status != 'non_st'
     block = _RULES.block_reason(
         side,
         prev_close=_finite(row.get('raw_prev_close')),
@@ -126,7 +130,7 @@ def check_eligibility(row: dict, tier: TierConfig, config: AdviceConfig,
         close=raw_close,
         volume=volume,
         ts_code=str(row.get('ts_code', '')),
-        is_st=None,
+        is_st=is_st,
         trade_date=row.get('date'),
     )
     if block == 'limit_up' and side == 'buy':

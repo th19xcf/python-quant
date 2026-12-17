@@ -102,6 +102,7 @@ class BacktestEngine(BaseBacktestEngine):
         # 执行上下文供参数优化复用：子回测必须与主回测同口径
         self.industry = industry
         self.is_st = is_st
+        self.lot_size = lot_size
 
         # 指标预计算：根据策略参数一次性向量化算好，避免每根K线在策略里 O(n²) 循环
         self.pl_df = self._precompute_indicators(self.pl_df, self.strategy)
@@ -198,6 +199,14 @@ class BacktestEngine(BaseBacktestEngine):
             # 子回测必须与主回测同撮合约束档，否则 'none' 的主回测在优化/
             # 样本外子回测里会退回 'full'，两段结果不可比
             'execution_constraints': self.execution_constraints,
+            # 整手/分红/配股/涨跌停表同样必须透传：漏传会让子回测按
+            # lot_size=100、无分红、旧涨跌停口径运行，与主回测不可比
+            'lot_size': self.lot_size,
+            'dividends': self.dividends,
+            'dividend_tax_rate': self.dividend_tax_rate,
+            'dividend_tax': self.dividend_tax,
+            'rights_policy': self.rights_policy,
+            'limit_table': self.limit_table,
         }
         # 全样本网格保留为「参考 + 兼容」数据（历史调用方直接读它做对账），
         # 但 P0-2 起**绝不**用它选择最终参数：它含 OOS 段，用它选参即信息泄漏。
@@ -593,6 +602,8 @@ class BacktestEngine(BaseBacktestEngine):
         engine_copy.input_contract = self.input_contract
         engine_copy.price_basis = self.price_basis
         engine_copy.blocked_sell_ttl_days = self.blocked_sell_ttl_days
+        # 涨跌停表开关是引擎属性而非 run_backtest 参数，必须单独透传
+        engine_copy.limit_table = self.limit_table
 
         # 与进程池路径同口径：ts_code/行业/ST 必须透传，否则涨跌停档位退化
         ctx = context or {}
@@ -600,9 +611,14 @@ class BacktestEngine(BaseBacktestEngine):
             'execution_constraints', self.execution_constraints)
         result = engine_copy.run_backtest(
             initial_capital,
+            lot_size=ctx.get('lot_size', self.lot_size),
             ts_code=ctx.get('ts_code', ''),
             industry=ctx.get('industry', ''),
             is_st=ctx.get('is_st'),
+            dividends=ctx.get('dividends', self.dividends),
+            dividend_tax_rate=ctx.get('dividend_tax_rate', self.dividend_tax_rate),
+            dividend_tax=ctx.get('dividend_tax', self.dividend_tax),
+            rights_policy=ctx.get('rights_policy', self.rights_policy),
         )
         result['params'] = params
         return result

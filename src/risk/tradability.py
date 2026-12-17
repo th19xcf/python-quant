@@ -10,7 +10,8 @@
 过滤项与判定依据（各自独立开关）
 --------------------------------
 1. 停牌 —— ``meta/limit/daily/limit_daily_YYYYMM.parquet`` 的 ``suspended``；
-2. ST/*ST —— 同一张表的 ``st_status == 'st'``；
+2. ST/*ST —— 同一张表的 ``st_status``，**fail-closed**：只有明确 ``non_st``
+   才放行，``st`` / ``unknown`` / 缺失 / 空值一律按 ST 剔除（未知不等于非 ST）；
 3. 退市整理期 —— ``meta/name_history.parquet`` 的 ``name`` 含「退」，且
    ``start_date <= 交易日 <= end_date``（A 股整理期简称形如「XX退」/「退市XX」）；
 4. 上市不足 N 个交易日 —— 同一张涨跌停表的 ``listing_days < N``（N 默认 60）；
@@ -35,6 +36,17 @@ import polars as pl
 from loguru import logger
 
 DEFAULT_STORE = Path(__file__).resolve().parents[2] / 'data' / 'local_store'
+
+#: ``st_status`` 中唯一表示「明确非 ST」的取值；其余（st / unknown / 缺失）
+#: 一律按 ST 处理，避免 ST 状态未知的票被静默放行进建仓名单。
+ST_STATUS_NON_ST = 'non_st'
+
+
+def is_st_status_fail_closed(row: Mapping[str, Any]) -> bool:
+    """按 ``st_status`` 判 ST，未知状态按 ST 处理（fail-closed）。"""
+    status = row.get('st_status')
+    return str(status if status is not None else '').strip().lower() != ST_STATUS_NON_ST
+
 
 _ITEM_LABELS = {
     'suspend': '停牌',
@@ -245,7 +257,7 @@ class TradabilityFilter:
 
         table_items = (
             ('suspend', self.config.suspend, lambda r: bool(r.get('suspended'))),
-            ('st', self.config.st, lambda r: str(r.get('st_status')) == 'st'),
+            ('st', self.config.st, is_st_status_fail_closed),
             ('new_listing', self.config.new_listing,
              lambda r: (r.get('listing_days') is not None
                         and int(r['listing_days']) < self.config.new_listing_days)),

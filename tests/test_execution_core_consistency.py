@@ -9,6 +9,7 @@
 
 import inspect
 import time
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -243,6 +244,61 @@ def test_optimize_child_backtests_inherit_execution_constraints():
     result = engine._run_single_backtest(
         {}, 1_000_000.0, {'ts_code': '600000.SH'}, _limit_up_frame())
     assert [t['signal'] for t in result['trades']] == ['buy']
+
+
+def test_child_backtest_inherits_lot_size():
+    """整手单位必须与主回测同口径：子回测不得固定回落到 lot_size=100。"""
+    data = _make_df(opens=[10.0, 10.0, 10.0], closes=[10.0, 10.0, 10.0])
+
+    def build(**kwargs):
+        engine = BacktestEngine(data)
+        engine.set_strategy(_IndexSignalStrategy({0: 'buy'}))
+        engine.risk_gate_policy = 'off'
+        for key, value in kwargs.items():
+            setattr(engine, key, value)
+        return engine
+
+    main_engine = build()
+    main = main_engine.run_backtest(initial_capital=1_050.0, lot_size=1,
+                                    ts_code='600000.SH')
+    child = main_engine._run_single_backtest(
+        {}, 1_050.0, {'ts_code': '600000.SH'}, data)
+    default_child = build(lot_size=100)._run_single_backtest(
+        {}, 1_050.0, {'ts_code': '600000.SH'}, data)
+
+    assert child['trades'][0]['shares'] == main['trades'][0]['shares']
+    assert child['trades'][0]['shares'] != default_child['trades'][0]['shares']
+
+
+def test_child_backtest_forwards_action_inputs(monkeypatch):
+    """分红/分红税/配股/涨跌停表开关也必须透传到子回测。"""
+    data = _make_df(opens=[10.0, 10.0, 10.0], closes=[10.0, 10.0, 10.0])
+    engine = BacktestEngine(data)
+    engine.set_strategy(_IndexSignalStrategy({0: 'buy'}))
+    dividends = {'600000.SH': pl.DataFrame({'ex_date': [date(2023, 1, 4)]})}
+    engine.lot_size = 1
+    engine.dividends = dividends
+    engine.dividend_tax = 'policy-sentinel'
+    engine.rights_policy = 'abandon'
+    engine.limit_table = True
+
+    captured: dict = {}
+
+    def spy(self, initial_capital=1_000_000.0, lot_size=100, ts_code='', industry='',
+            is_st=None, dividends=None, dividend_tax_rate=None,
+            dividend_tax=None, rights_policy='partial', **params):
+        captured.update(lot_size=lot_size, dividends=dividends,
+                        dividend_tax_rate=dividend_tax_rate,
+                        dividend_tax=dividend_tax, rights_policy=rights_policy,
+                        limit_table=self.limit_table)
+        return {}
+
+    monkeypatch.setattr(BacktestEngine, 'run_backtest', spy)
+    engine._run_single_backtest({}, 1_000_000.0, {'ts_code': '600000.SH'}, data)
+    assert captured == {'lot_size': 1, 'dividends': dividends,
+                        'dividend_tax_rate': 0.0,
+                        'dividend_tax': 'policy-sentinel',
+                        'rights_policy': 'abandon', 'limit_table': True}
 
 
 def test_parallel_worker_passes_execution_constraints_from_context():
