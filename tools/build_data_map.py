@@ -745,15 +745,23 @@ def _check_map_integrity(problems: list[str], md_text: str,
                          recorded_rows: dict[str, dict[str, str]],
                          current_rows: dict[str, dict[str, str]]) -> None:
     """地图自身完整性：空地图 / 被截断的地图即使指纹自洽也判不通过。"""
-    covered, total = _recorded_coverage()
     if not _COVERAGE_RE.search(md_text):
         problems.append('docs/数据地图.md 缺少「覆盖度自检」行，疑似被截断')
-    elif covered <= 0 or total <= 0:
-        problems.append(
-            f'docs/数据地图.md 登记覆盖 {covered}/{total} 个 parquet（空地图）')
-    elif covered / total < COVERAGE_TARGET:
-        problems.append(
-            f'docs/数据地图.md 覆盖 {covered}/{total} 低于 {COVERAGE_TARGET:.0%}')
+    else:
+        try:
+            recorded_pair = _recorded_coverage()
+        except RuntimeError as exc:
+            recorded_pair = None
+            problems.append(str(exc))
+        if recorded_pair is None:
+            problems.append('docs/数据地图.md 覆盖登记行无法解析（空地图或文件不可读）')
+        elif recorded_pair[0] <= 0 or recorded_pair[1] <= 0:
+            problems.append(
+                f'docs/数据地图.md 登记覆盖 {recorded_pair[0]}/{recorded_pair[1]} 个 parquet（空地图）')
+        elif recorded_pair[0] / recorded_pair[1] < COVERAGE_TARGET:
+            problems.append(
+                f'docs/数据地图.md 覆盖 {recorded_pair[0]}/{recorded_pair[1]} '
+                f'低于 {COVERAGE_TARGET:.0%}')
     for section in ('## 一、主题索引', '## 二、列名反查', '## 三、逐表清单'):
         if section not in md_text:
             problems.append(f'docs/数据地图.md 缺章节：{section}')
@@ -841,15 +849,24 @@ def check(root: Path = ROOT, store_root: Path | None = None) -> int:
     return 0
 
 
-def _recorded_coverage() -> tuple[int, int]:
-    """已落盘地图头部登记的（已纳入, 磁盘总数）；解析不到返回 (0, 0)。"""
+def _recorded_coverage() -> tuple[int, int] | None:
+    """已落盘地图头部登记的（已纳入, 磁盘总数）。
+
+    文件不存在返回 ``None``（首跑，允许写出）；文件存在但头部覆盖行解析不到
+    （被截断 / 口径行改写）直接报错，不得让缩水闸门静默失效。
+    """
     if not DATA_MAP_MD.is_file():
-        return 0, 0
+        return None
     match = _COVERAGE_RE.search(DATA_MAP_MD.read_text(encoding='utf-8')[:2048])
     if not match:
-        return 0, 0
-    return (int(match.group(1).replace(',', '')),
-            int(match.group(2).replace(',', '')))
+        raise RuntimeError(
+            f'{DATA_MAP_MD} 存在但头部覆盖登记行无法解析，缩水闸门无法判定，拒绝写出地图')
+    recorded = (int(match.group(1).replace(',', '')),
+                int(match.group(2).replace(',', '')))
+    if recorded[0] <= 0:
+        raise RuntimeError(
+            f'{DATA_MAP_MD} 头部登记已纳入 {recorded[0]} 个 parquet（应为正数），拒绝写出地图')
+    return recorded
 
 
 def _guard_before_write(covered: int, total: int) -> None:
@@ -858,9 +875,12 @@ def _guard_before_write(covered: int, total: int) -> None:
         raise RuntimeError(
             f'扫描到 {covered} / 磁盘 {total} 个 parquet（疑似数据根不可读或传错），'
             '拒绝写出地图')
-    recorded, _recorded_total = _recorded_coverage()
+    recorded_pair = _recorded_coverage()
+    if recorded_pair is None:  # 首跑：无上一版可比
+        return
+    recorded, _recorded_total = recorded_pair
     floor = int(recorded * WRITE_FLOOR_RATIO)
-    if recorded and covered < floor:
+    if covered < floor:
         raise RuntimeError(
             f'覆盖 {covered} 个 parquet，低于上一版登记 {recorded} 的'
             f' {WRITE_FLOOR_RATIO:.0%}（{floor}），拒绝写出地图')

@@ -105,6 +105,20 @@ def test_interval_sentinel_not_overlap(tmp_path: Path):
     assert check_interval_history(tmp_path)['st_intervals']['status'] == 'pass'
 
 
+def test_zero_row_file_degraded_not_pass(tmp_path: Path):
+    """假绿 H4 回归：文件存在但 0 行不得判 pass（压测用例为改前 pass、改后 degraded）。"""
+    fin = tmp_path / 'meta' / 'financials'
+    fin.mkdir(parents=True)
+    for table in ('income', 'balance', 'cashflow'):
+        pl.DataFrame(schema={'ts_code': pl.Utf8, 'end_date': pl.Date,
+                             'ann_date': pl.Date,
+                             'fetched_at': pl.Datetime}
+                     ).write_parquet(fin / f'{table}.parquet')
+    result = check_financials_pit(tmp_path)
+    assert all(item['status'] == 'degraded' for item in result.values()), result
+    assert all(item['rows'] == 0 for item in result.values())
+
+
 @pytest.mark.skipif(not DATA_ROOT.is_dir(), reason='本地正式数据不存在')
 def test_real_data_smoke():
     assert all(i['status'] == 'pass' for i in check_financials_pit(DATA_ROOT).values())

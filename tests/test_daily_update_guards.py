@@ -324,6 +324,29 @@ def test_datamap_refresh_refuses_empty_or_shrunk_scan(tmp_path, monkeypatch):
     bdm._guard_before_write(11700, 11880)
 
 
+def test_datamap_shrink_guard_not_disabled_when_header_unparsable(tmp_path, monkeypatch):
+    # 假绿 H5：地图存在但头部口径行解析失败时，缩水闸门不得静默跳过。
+    from tools import build_data_map as bdm
+
+    md = tmp_path / '数据地图.md'
+    monkeypatch.setattr(bdm, 'DATA_MAP_MD', md)
+    assert bdm._recorded_coverage() is None  # 首跑：无地图，允许写出
+    bdm._guard_before_write(10, 10)
+
+    md.write_text('# 数据地图\n（头部覆盖口径行被改写）\n', encoding='utf-8')
+    with pytest.raises(RuntimeError):
+        bdm._recorded_coverage()
+    with pytest.raises(RuntimeError):
+        bdm._guard_before_write(10, 11880)
+
+    md.write_text('> 覆盖度自检：已纳入 11,777 / 磁盘 11,883 个 parquet\n',
+                  encoding='utf-8')
+    assert bdm._recorded_coverage() == (11777, 11883)
+    with pytest.raises(RuntimeError):
+        bdm._guard_before_write(100, 11883)
+    bdm._guard_before_write(11700, 11883)
+
+
 def test_dataset_admission_strict_and_critical(monkeypatch):
     # 2026-12-14 TODO-0008 收口：准入步切 strict 并升级致命，缺项即阻断日更门禁。
     assert {key: critical for key, _, critical in du.STEP_PLAN}['dataset_admission']

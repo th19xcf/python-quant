@@ -48,8 +48,14 @@ def _date_expr(column: str, dtype: pl.DataType) -> pl.Expr:
     )
 
 
-def _result(status: str, violations: int, detail: str) -> dict[str, Any]:
-    return {'status': status, 'violations': violations, 'detail': detail}
+def _result(status: str, violations: int, detail: str,
+            rows: int | None = None) -> dict[str, Any]:
+    """统一结果；rows==0（文件存在但空）不得判 pass，一律降为 degraded。"""
+    if rows == 0:
+        status = 'degraded'
+        detail = f'{detail}；文件存在但 0 行（预期非零），判 degraded'
+    return {'status': status, 'violations': violations, 'rows': rows,
+            'detail': detail}
 
 
 def _missing(path: Path) -> dict[str, Any]:
@@ -78,7 +84,7 @@ def check_financials_pit(root: Path) -> dict[str, dict[str, Any]]:
         out[key] = _result(
             'pass' if violations == 0 else 'violations', violations,
             f'{df.height} 行；ann_date 空 {null_ann}、早于报告期 {ann_lt_end}、'
-            f'晚于 fetched_at {ann_gt_fetch}、主键重复组 {dup}')
+            f'晚于 fetched_at {ann_gt_fetch}、主键重复组 {dup}', rows=df.height)
     return out
 
 
@@ -109,7 +115,8 @@ def check_valuation_segments(root: Path) -> dict[str, dict[str, Any]]:
     if parts:
         detail += '；越界 ' + ','.join(parts)
     return {'valuation_daily': _result(
-        'pass' if violations == 0 else 'violations', violations, detail)}
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=df.height)}
 
 
 def check_index_valuation(root: Path) -> dict[str, dict[str, Any]]:
@@ -125,7 +132,8 @@ def check_index_valuation(root: Path) -> dict[str, dict[str, Any]]:
     detail = (f'{df.height} 行 / {df["index_code"].n_unique()} 条指数；'
               f'pe_ttm 空值率 {null_pe:.4f}、pb 空值率 {null_pb:.4f}、非正值 {nonpos}')
     return {'index_valuation': _result(
-        'pass' if violations == 0 else 'violations', violations, detail)}
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=df.height)}
 
 
 def check_fund_events(root: Path) -> dict[str, dict[str, Any]]:
@@ -137,7 +145,7 @@ def check_fund_events(root: Path) -> dict[str, dict[str, Any]]:
         out['fund_dividend'] = _result(
             'pass' if violations == 0 else 'violations', violations,
             f'{df.height} 行；ex_date 空 {df["ex_date"].null_count()}、'
-            f'cash_amount 空 {df["cash_amount"].null_count()}')
+            f'cash_amount 空 {df["cash_amount"].null_count()}', rows=df.height)
     else:
         out['fund_dividend'] = _missing(fd)
     fs = root / 'factors' / 'fund_share_change.parquet'
@@ -147,7 +155,8 @@ def check_fund_events(root: Path) -> dict[str, dict[str, Any]]:
         out['fund_share_change'] = _result(
             'pass' if violations == 0 else 'violations', violations,
             f'{df.height} 行；ex_date 空 {df["ex_date"].null_count()}、'
-            f'share_ratio≤0 {df.filter(pl.col("share_ratio") <= 0).height}')
+            f'share_ratio≤0 {df.filter(pl.col("share_ratio") <= 0).height}',
+            rows=df.height)
     else:
         out['fund_share_change'] = _missing(fs)
     return out
@@ -166,7 +175,8 @@ def check_fund_factor(root: Path) -> dict[str, dict[str, Any]]:
     detail = (f'{df.height} 行 / {df["ts_code"].n_unique()} 只；空值 {nulls}、'
               f'非正 {nonpos}、末行 qfq≠1 {last}')
     return {'fund_adj_factor': _result(
-        'pass' if violations == 0 else 'violations', violations, detail)}
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=df.height)}
 
 
 def _interval_check(path: Path, key2: str, has_open: bool) -> dict[str, Any]:
@@ -192,7 +202,8 @@ def _interval_check(path: Path, key2: str, has_open: bool) -> dict[str, Any]:
     violations = bad_order + overlap
     sentinel = df.filter(pl.col('end_date') == SENTINEL).height
     detail = f'{df.height} 行；顺序错 {bad_order}、闭合区间重叠 {overlap}、哨兵 {sentinel}'
-    return _result('pass' if violations == 0 else 'violations', violations, detail)
+    return _result('pass' if violations == 0 else 'violations', violations,
+                   detail, rows=df.height)
 
 
 def check_interval_history(root: Path) -> dict[str, dict[str, Any]]:
@@ -220,7 +231,8 @@ def _coverage_check(path: Path) -> dict[str, Any]:
         pl.col('next_start').is_not_null() & (pl.col('next_start') < pl.col('coverage_end'))).height
     violations = bad_order + overlap
     return _result('pass' if violations == 0 else 'violations', violations,
-                   f'{df.height} 行；顺序错 {bad_order}、覆盖段重叠 {overlap}')
+                   f'{df.height} 行；顺序错 {bad_order}、覆盖段重叠 {overlap}',
+                   rows=df.height)
 
 
 def check_coverage_history(root: Path) -> dict[str, dict[str, Any]]:
@@ -247,7 +259,8 @@ def check_share_history(root: Path) -> dict[str, dict[str, Any]]:
     detail = (f'{df.height} 行；effective_date 空 {null_eff}、主键重复 {dup}、'
               f'非正股本 {nonpos}、日期倒序 {reversal}')
     return {'stock_shares': _result(
-        'pass' if violations == 0 else 'violations', violations, detail)}
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=df.height)}
 
 
 def check_name_history(root: Path) -> dict[str, dict[str, Any]]:
@@ -266,7 +279,8 @@ def check_name_history(root: Path) -> dict[str, dict[str, Any]]:
     violations = bad_order + ann_after + overlap
     return {'name_history': _result(
         'pass' if violations == 0 else 'violations', violations,
-        f'{df.height} 行；顺序错 {bad_order}、ann_date 晚于 start {ann_after}、区间重叠 {overlap}')}
+        f'{df.height} 行；顺序错 {bad_order}、ann_date 晚于 start {ann_after}、区间重叠 {overlap}',
+        rows=df.height)}
 
 
 def check_suspension_history(root: Path) -> dict[str, dict[str, Any]]:
@@ -285,7 +299,8 @@ def check_suspension_history(root: Path) -> dict[str, dict[str, Any]]:
     detail = (f'{df.height} 行 / {runs.height} 段；run_pos 越界 {bad_pos}、'
               f'run_len≠段长 {len_mismatch}、末日 run_pos≠run_len {pos_mismatch}')
     return {'suspension_daily': _result(
-        'pass' if violations == 0 else 'violations', violations, detail)}
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=df.height)}
 
 
 def check_futures_roll(root: Path) -> dict[str, dict[str, Any]]:
@@ -311,10 +326,13 @@ def check_futures_roll(root: Path) -> dict[str, dict[str, Any]]:
     violations = int(diff) + mismatch
     detail = (f'continuous {cont.height} 行 / roll {roll.height} 行；'
               f'is_roll 与事件计数差 {int(diff)}、ret 复算不符 {mismatch}')
+    roll_rows = min(cont.height, roll.height)
     out['futures_continuous'] = _result(
-        'pass' if violations == 0 else 'violations', violations, detail)
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=roll_rows)
     out['futures_roll_events'] = _result(
-        'pass' if violations == 0 else 'violations', violations, detail)
+        'pass' if violations == 0 else 'violations', violations, detail,
+        rows=roll_rows)
     return out
 
 
@@ -330,7 +348,8 @@ def check_futures_contracts(root: Path) -> dict[str, dict[str, Any]]:
     violations = bad + null_unit
     return {'futures_contracts': _result(
         'pass' if violations == 0 else 'violations', violations,
-        f'{df.height} 行；上市晚于退市 {bad}、quote_unit 空 {null_unit}')}
+        f'{df.height} 行；上市晚于退市 {bad}、quote_unit 空 {null_unit}',
+        rows=df.height)}
 
 
 def check_limit_segments(root: Path) -> dict[str, dict[str, Any]]:
@@ -353,7 +372,7 @@ def check_limit_segments(root: Path) -> dict[str, dict[str, Any]]:
     return {'limit_daily': _result(
         'pass' if violations == 0 else 'violations', violations,
         f'主板 ST：生效前 {before.height} 行（越界 {bad_before}）、'
-        f'生效后 {after.height} 行（越界 {bad_after}）')}
+        f'生效后 {after.height} 行（越界 {bad_after}）', rows=df.height)}
 
 
 def check_index_weight_cap(root: Path) -> dict[str, dict[str, Any]]:
@@ -370,7 +389,7 @@ def check_index_weight_cap(root: Path) -> dict[str, dict[str, Any]]:
     return {'index_weight_monthly': _result(
         'pass' if violations == 0 else 'violations', violations,
         f'{df.height} 行；2026-10-26 后 {after.height} 行、越 15% 上限 {over}、'
-        f'权重越 [0,100] {out_of_range}')}
+        f'权重越 [0,100] {out_of_range}', rows=df.height)}
 
 
 CHECKS: dict[str, Callable[[Path], dict[str, dict[str, Any]]]] = {

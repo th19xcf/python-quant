@@ -1781,11 +1781,19 @@ def validate_semantics_incremental(  # noqa: C901 - 历史契约校验分支，�
     path = files[0]
     schema = pl.read_parquet_schema(path)
     rows = int(pl.scan_parquet(path).select(pl.len()).collect().item())
+    if rows == 0:
+        # 增量分区存在但 0 行：结构性上不该为 0，判 error 而不是空值率 0（准入不得放行）
+        findings.append({'kind': 'empty', 'severity': 'error',
+                         'message': f'增量分区 {path.name} 存在但 0 行（预期非零），'
+                                    '不判空值率与量级'})
+        return {'key': key, 'files': [p.as_posix() for p in files], 'rows': 0,
+                'errors': sum(f['severity'] == 'error' for f in findings),
+                'warnings': 0, 'findings': findings}
 
     checked = [c for c in rule.max_null_ratio if c in schema]
     if checked:
         frame = pl.read_parquet(path, columns=checked)
-        total = frame.height or 1
+        total = frame.height
         for column, limit in rule.max_null_ratio.items():
             if column not in frame.columns:
                 findings.append({'kind': 'missing_column', 'column': column,

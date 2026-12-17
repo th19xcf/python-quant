@@ -16,6 +16,7 @@ from src.data.dataset_contracts import (
     validate_semantics_incremental,
 )
 from src.data.quality.l0_health import (
+    _check_a7,
     _check_a11,
     _check_a12,
     _check_a13,
@@ -199,6 +200,59 @@ def test_a12_date_coverage_gap(tmp_path: Path):
     assert 'quotes_stock' in detail
 
 
+def test_incremental_semantics_empty_partition_is_error(tmp_path: Path):
+    """假绿 H2 回归：增量分区存在但 0 行时不得判「无 finding / errors=0」。"""
+    target = tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame(schema={
+        'ts_code': pl.Utf8, 'trade_date': pl.Date, 'close': pl.Float64,
+        'pe': pl.Float64, 'pe_static': pl.Float64, 'pb': pl.Float64,
+        'ps': pl.Float64, 'dv_ratio': pl.Float64, 'total_mv': pl.Float64,
+        'circ_mv': pl.Float64,
+    }).write_parquet(target)
+    result = validate_semantics_incremental('valuation_daily', tmp_path)
+    assert result['rows'] == 0
+    assert result['errors'] == 1
+    assert [f['kind'] for f in result['findings']] == ['empty']
+
+
+def test_a7_empty_delist_list_is_unknown(tmp_path: Path):
+    """假绿 H1 回归：退市名单 0 只时不得判 pass（改前 rate=1.0 → pass）。"""
+    meta = tmp_path / 'meta'
+    meta.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['000001.SZ'], 'name': ['平安银行'],
+        'list_date': [date(1991, 4, 3)], 'delist_date': [None],
+        'status': ['L'],
+    }, schema_overrides={'list_date': pl.Date, 'delist_date': pl.Date}
+    ).write_parquet(meta / 'stock_basic.parquet')
+    quotes = tmp_path / 'quotes' / 'stock' / 'sz'
+    quotes.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['000001.SZ'], 'date': [date(2026, 1, 5)]}
+                 ).write_parquet(quotes / '000001.SZ.parquet')
+    item = _check_a7(tmp_path, tmp_path / 'work')
+    assert item.status == 'unknown'
+    assert item.violations is None
+
+
+def test_a7_delisted_with_quote_still_passes(tmp_path: Path):
+    """分母非 0 回归：退市股行情可匹配时仍判 pass，未被误伤。"""
+    meta = tmp_path / 'meta'
+    meta.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['600001.SH'], 'name': ['退市股'],
+        'list_date': [date(2000, 1, 4)], 'delist_date': [date(2020, 1, 10)],
+        'status': ['D'],
+    }).write_parquet(meta / 'stock_basic.parquet')
+    quotes = tmp_path / 'quotes' / 'stock' / 'sh'
+    quotes.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600001.SH'], 'date': [date(2020, 1, 10)]}
+                 ).write_parquet(quotes / '600001.SH.parquet')
+    item = _check_a7(tmp_path, tmp_path / 'work')
+    assert item.status == 'pass'
+    assert item.violations == 0
+
+
 def test_a13_null_ratio_violation(tmp_path: Path):
     target = tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet'
     target.parent.mkdir(parents=True)
@@ -216,6 +270,22 @@ def test_a13_null_ratio_violation(tmp_path: Path):
     }).write_parquet(target)
     item = _check_a13(tmp_path, tmp_path / 'work')
     assert item.violations == 1
+
+
+def test_a13_empty_table_is_violation(tmp_path: Path):
+    """假绿 H3 回归：表文件存在但 0 行时不得报「空值率达标」（改前 violations=0）。"""
+    target = tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame(schema={
+        'ts_code': pl.Utf8, 'trade_date': pl.Date, 'close': pl.Float64,
+        'pe': pl.Float64, 'pe_static': pl.Float64, 'pb': pl.Float64,
+        'ps': pl.Float64, 'dv_ratio': pl.Float64, 'total_mv': pl.Float64,
+        'circ_mv': pl.Float64,
+    }).write_parquet(target)
+    item = _check_a13(tmp_path, tmp_path / 'work')
+    assert item.violations is not None and item.violations >= 1
+    detail = (tmp_path / 'work' / 'a13_null_ratio.csv').read_text(encoding='utf-8')
+    assert 'empty' in detail
 
 
 def test_a14_primary_key_duplicate(tmp_path: Path):

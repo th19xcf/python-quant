@@ -50,7 +50,7 @@ class Item:
 
     key: str
     title: str
-    status: str  # pass / violations / degraded
+    status: str  # pass / violations / degraded / unknown
     violations: int | None
     detail: str
     criteria: str
@@ -445,13 +445,25 @@ def _check_a7(root: Path, out: Path) -> Item:
     matched = int(joined['matched'].sum())
     long_gap = int(joined['long_gap_before_delist'].sum())
     total = joined.height
-    rate = matched / total if total else 1.0
     path = _write_csv(out / 'a7_delist_match.csv', joined.select(
         'ts_code', 'name', 'list_date', 'delist_date', 'last_quote', 'matched',
         'long_gap_before_delist'))
+    if total == 0:
+        # 退市名单结构上必然非零；0 只（名录为空 / status 枚举变更）时无法判定，不得判 pass
+        return Item(
+            key='A7', title='退市股', status='unknown', violations=None,
+            detail=('退市名单 0 只（stock_basic.status=D 无行），预期非零：'
+                    '名录为空或 status 枚举口径变更时本项无法判定，不判通过；'
+                    '请先核查 stock_basic 退市登记'),
+            criteria=('stock_basic.status=D 的每只标的，在个股行情中必须能匹配到行情；'
+                      '退市前长期停牌导致的末行提前单独登记'),
+            whitelist=(f'退市日前长期停牌：末行早于退市日 {_DELIST_TOL_DAYS} 天以上'
+                       '（PT/*ST 类），不视为行情缺失'),
+            evidence=[path])
+    rate = matched / total
     return Item(
         key='A7', title='退市股',
-        status='pass' if rate >= 1.0 else 'violations',
+        status='pass' if matched >= total else 'violations',
         violations=total - matched,
         detail=(f'退市名单 {total} 只，行情匹配 {matched} 只（{rate:.1%}）；'
                 f'末行早于退市日 {_DELIST_TOL_DAYS} 天以上的 {long_gap} 只'
@@ -975,7 +987,13 @@ def _check_a13(root: Path, out: Path) -> Item:
             continue
         frame = (pl.scan_parquet(str(root / rule.pattern))
                  .select([pl.col(c) for c in needed]).collect())
-        total = frame.height or 1
+        if frame.height == 0:
+            # 文件存在但 0 行：结构性上不该为 0，判违规而不是空值率 0
+            violations += 1
+            rows.append({'table': rule.key, 'column': '-', 'ratio': None,
+                         'limit': None, 'severity': 'empty'})
+            continue
+        total = frame.height
         for column, limit in rule.max_null_ratio.items():
             if column not in frame.columns:
                 rows.append({'table': rule.key, 'column': column, 'ratio': None,
