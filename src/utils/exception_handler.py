@@ -94,14 +94,19 @@ class GlobalExceptionHandler:
         # "NoneType: None" 丢掉栈，必须显式把 traceback 传给 opt(exception=...)
         sink = (logger.opt(exception=(exc_type, exc_value, exc_traceback))
                 if exc_traceback is not None else logger)
-        sink.error(
-            f"未捕获的异常: {escape_loguru_braces(error_details['error_message'])}",
-            extra={
-                "error_code": error_details.get("error_code"),
-                "error_severity": error_details.get("error_severity"),
-                "retryable": error_details.get("retryable"),
-                "error_details": error_details.get("error_details")
-            }
+        # 结构化字段走 bind()：loguru 会把 ``extra=`` 这个关键字本身当成一个
+        # extra 键（capture 语义），落成 record["extra"]["extra"] 的嵌套 dict，
+        # 日志消费者按单层字段读取时全部取不到。
+        # bind() 不产生格式化参数，消息不会再被 ``str.format`` 处理，因此原样
+        # 传递即可；``{}`` 只有在带 args/kwargs 的调用里才会崩（见
+        # ``escape_loguru_braces``，保留给需要格式化的调用点）。
+        sink.bind(
+            error_code=error_details.get("error_code"),
+            error_severity=error_details.get("error_severity"),
+            retryable=error_details.get("retryable"),
+            error_details=error_details.get("error_details"),
+        ).error(
+            f"未捕获的异常: {error_details['error_message']}"
         )
 
         # 显示错误对话框

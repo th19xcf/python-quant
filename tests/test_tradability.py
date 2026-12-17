@@ -94,6 +94,23 @@ def test_each_item_excludes_expected_code(tmp_path):
         assert len(result.by_item[item]) == 1
 
 
+def test_st_unknown_or_missing_status_is_fail_closed(tmp_path):
+    """ST 状态未知/缺失一律按 ST 剔除，只有明确 non_st 才放行。"""
+    root = _store(tmp_path)
+    path = root / 'meta' / 'limit' / 'daily' / 'limit_daily_202301.parquet'
+    frame = pl.read_parquet(path).with_columns(
+        pl.when(pl.col('ts_code') == 'OK').then(pl.lit('unknown'))
+        .when(pl.col('ts_code') == 'NEW').then(pl.lit(None, dtype=pl.Utf8))
+        .otherwise(pl.col('st_status')).alias('st_status'))
+    frame.write_parquet(path)
+
+    flt = _filter(root, suspend=False, new_listing=False, limit_up=False,
+                  limit_down=False, delisting=False)
+    result = flt.filter_day(DAY, ['OK', 'NEW', 'SUSP'])
+    assert result.by_item['st'] == {'OK', 'NEW'}
+    assert result.codes == {'OK', 'NEW'}
+
+
 def test_delisting_and_thresholds(tmp_path):
     root = _store(tmp_path)
     flt = _filter(root, suspend=False, st=False, new_listing=False,
