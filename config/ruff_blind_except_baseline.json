@@ -9,10 +9,10 @@
     "tests",
     "scripts"
   ],
-  "total": 343,
+  "total": 344,
   "by_rule": {
     "E722": 0,
-    "BLE001": 343
+    "BLE001": 344
   },
   "by_file": {
     "src/advice/exclusion_layer.py": 1,
@@ -131,7 +131,7 @@
     "tools/collect_stock_dividend.py": 2,
     "tools/d7_history_check.py": 1,
     "tools/daily_data_gate.py": 3,
-    "tools/daily_update.py": 14,
+    "tools/daily_update.py": 15,
     "tools/dataset_health_check.py": 2,
     "tools/dividend_official_probe.py": 2,
     "tools/external_rule_monitor.py": 1,
@@ -1738,6 +1738,12 @@
     },
     {
       "file": "tools/daily_update.py",
+      "line": 2439,
+      "rule": "BLE001",
+      "anchor": "_step_datamap"
+    },
+    {
+      "file": "tools/daily_update.py",
       "line": 3144,
       "rule": "BLE001",
       "anchor": "_run_steps"
@@ -2237,6 +2243,17 @@
   ],
   "amended_at": "2026-12-16",
   "amend_reason": "work/ 下 3 个一次性归档脚本按用途迁入 tools/_oneshot/（git mv 保历史），其存量盲捕获随之进入扫描面，按「存量冻结」登记基线；未改代码语义。",
+  "increments_20261217": {
+    "deadline": "2027-01-31",
+    "reason": "2026-12-17 门禁清理登记：eb785325 新增的地图刷新步顶层兜底；异常来源含 pyarrow/文件系统（类型不可穷举），收窄会把非致命步改成中断日更，故登记而非收窄；到期复核是否已能回收",
+    "items": [
+      {
+        "file": "tools/daily_update.py",
+        "line": 2439,
+        "reason": "_step_datamap：地图刷新失败只报 fail 不能反噬日更，build_data_map 异常类型不可枚举"
+      }
+    ]
+  },
   "increments_20261216": {
     "deadline": "2027-01-31",
     "reason": "2026-12-16 门禁清理登记：确属顶层兜底，异常类型不可收窄（收窄即改行为）；到期复核是否已能回收",

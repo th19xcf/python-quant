@@ -38,7 +38,7 @@ for c in CONTRACTS:
                 pl.col(c.date_column).max().alias('mx'),
             ]).collect()
             n_rows, maxd = int(res['n'][0]), res['mx'][0]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 一次性取证脚本
             err = str(exc)[:120]
             try:
                 mx = []
@@ -47,7 +47,7 @@ for c in CONTRACTS:
                     mx.append(d[c.date_column].max())
                     n_rows += d.height
                 maxd = max(x for x in mx if x is not None)
-            except Exception as exc2:
+            except Exception as exc2:  # noqa: BLE001 - 一次性取证脚本
                 err = (err + ' | ' + str(exc2))[:160]
     if isinstance(maxd, str):
         maxd = date.fromisoformat(maxd[:10])

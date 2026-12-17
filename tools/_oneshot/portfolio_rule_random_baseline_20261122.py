@@ -104,7 +104,7 @@ def fill_quotes(L):
     for k, path in enumerate(files):
         try:
             df = pl.read_parquet(path, columns=['date', 'ts_code', 'open', 'close', 'hfq_factor'])
-        except Exception:
+        except Exception:  # noqa: BLE001 - 单文件读失败跳过，冻结基线见 ruff_blind_except_baseline.json
             continue
         if df.height < 140:
             continue
