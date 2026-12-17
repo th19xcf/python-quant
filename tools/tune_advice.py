@@ -586,8 +586,10 @@ def evaluate(config: AdviceConfig, factors: pl.DataFrame, hold: int,
     lo, hi = date.fromisoformat(start), date.fromisoformat(end)
     tier_key = HOLD_TO_TIER[hold]
     tier = config.tier(tier_key)
+    # min_coverage 必须与生产（pipeline / replay）同源，否则调优口径与线上分叉
     scored = attach_score(factors, tier,
-                          min_history_rows=int(PROTOCOL['min_history_rows']))
+                          min_history_rows=int(PROTOCOL['min_history_rows']),
+                          min_coverage=config.min_factor_coverage)
     if config.soft_filter.enabled:
         scored = apply_soft_filter(scored, config.soft_filter)
     scored = scored.filter((pl.col('date') >= lo) & (pl.col('date') <= hi))

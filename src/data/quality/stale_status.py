@@ -32,11 +32,12 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic
+from src.data.local_store.paths import default_store_root
 from src.utils.dates import as_date
 
 #: 项目根目录
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ROOT = PROJECT_ROOT / 'data' / 'local_store'
+DEFAULT_ROOT = default_store_root()
 
 STATUS_SCHEMA: dict[str, Any] = {
     'ts_code': pl.Utf8,

@@ -843,6 +843,32 @@ def test_read_daily_uses_factor_snapshot_instead_of_stale_copy(tmp_path):
     assert fixed['qfq_factor'].to_list() == [0.9, 0.9, 0.9, 1.0, 1.0]
 
 
+def test_dividend_snapshot_reloads_when_mtime_changes(tmp_path):
+    """分红缓存必须按 mtime 失效：跨进程重建后无需手动 invalidate。"""
+    factor_dir = tmp_path / 'factors'
+    factor_dir.mkdir(parents=True)
+    path = factor_dir / 'stock_dividend.parquet'
+
+    def _write(cash: float) -> None:
+        pl.DataFrame({
+            'ts_code': ['600000.SH'],
+            'ex_date': [date(2024, 5, 21)],
+            'cash_div': [cash],
+            'share_div': [0.0],
+        }).write_parquet(path)
+
+    _write(0.5)
+    store = LocalFactorStore(tmp_path)
+    assert store.dividends('600000.SH')['cash_div'][0] == 0.5
+
+    _write(0.9)
+    # 推进 mtime 并模拟 TTL 到期（2s 内会命中旧 stat 结论，属已知设计）
+    stamp = path.stat().st_mtime + 5
+    os.utime(path, (stamp, stamp))
+    store._mtime_checks.clear()
+    assert store.dividends('600000.SH')['cash_div'][0] == 0.9
+
+
 def test_factor_lru_skips_stat_on_hit_and_capacity_is_bounded(tmp_path, monkeypatch):
     """因子 LRU 命中路径不再逐次 stat()，容量按可用内存自适应且有上下限。"""
     _write_factor_snapshot(tmp_path, '600000.SH', [date(2024, 1, 2), date(2024, 1, 3)],

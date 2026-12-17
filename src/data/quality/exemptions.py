@@ -36,13 +36,14 @@ from threading import RLock
 from typing import Any, Iterable
 
 from src.data.atomic_write import write_text_atomic
+from src.data.local_store.paths import default_store_root
 
 #: 项目根目录（src/data/quality/ -> 上溯 3 层）
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 #: 默认基线文件；与异常台账清单同目录，被 .gitignore 排除
 DEFAULT_EXEMPTION_PATH = (
-    PROJECT_ROOT / 'data' / 'local_store' / 'meta'
+    default_store_root() / 'meta'
     / 'anomalies' / 'quality_exemptions.csv'
 )
 

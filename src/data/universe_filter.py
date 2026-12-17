@@ -73,13 +73,14 @@ from typing import Any, Iterable
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import default_store_root
 from src.data.name_consistency import NAME_HISTORY as NAME_HISTORY_REL
 from src.data.quality.code_migration import load_entity_index
 from src.data.quality.suspension_union import SuspensionUnion, load_suspension_union
 from src.data.risk_flags import get_st_status
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ROOT = PROJECT_ROOT / 'data' / 'local_store'
+DEFAULT_ROOT = default_store_root()
 
 #: 规则版本号：清单文件与每日输出都打印它，便于事后核对「这批名单按哪版规则筛出」
 RULES_VERSION = '2026-11-11.3'

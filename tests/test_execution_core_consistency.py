@@ -31,10 +31,10 @@ from src.backtest.engine.input_contract import (
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.backtest.strategies.ma_strategy import MAStrategy
-from src.usecases import run_backtest
 from src.risk import MaxPositionWeight, PriceLimitTradable, RiskEngine
 from src.risk.execution_rules import ExecutionRules
 from src.risk.rules import DrawdownTracker, MaxDrawdownCircuit, Portfolio
+from src.usecases import run_backtest
 
 
 class _IndexSignalStrategy(BaseStrategy):
@@ -204,6 +204,55 @@ def test_limit_up_blocks_buy_and_limit_down_blocks_sell():
     # 「因跌停卖不出」必须可统计，且不能混进 expired_orders
     assert down_result['blocked_reason_counts'] == {'limit_down': 1}
     assert down_result['expired_reason_counts'] == {}
+
+
+def _limit_up_frame():
+    """合成一字涨停面板：第 1 根 K 线开盘相对前收 +10%（买单在全约束档必被拦）。"""
+    return _make_df(opens=[100.0, 110.0, 110.0], closes=[100.0, 110.0, 110.0])
+
+
+def test_single_engine_passes_execution_constraints_to_runner():
+    """``execution_constraints`` 必须透传到撮合内核。
+
+    回归：单票引擎构造 ``EventBacktestRunner`` 时漏传 constraints，设成
+    'none' 后仍按 'full' 拦涨跌停，与组合引擎口径不一致。
+    """
+    # 默认 'full'：一字涨停买单作废（既有行为不变）
+    strict = BacktestEngine(_limit_up_frame())
+    strict.set_strategy(_IndexSignalStrategy({0: 'buy'}))
+    strict_result = strict.run_backtest(initial_capital=1_000_000.0, ts_code='600000.SH')
+    assert strict_result['trades'] == []
+    assert [o['reason'] for o in strict_result['expired_orders']] == ['not_tradable']
+
+    # 'none'：关闭撮合拦截后同一信号必须成交（risk_gate_policy='off' 隔离风控闸门）
+    loose = BacktestEngine(_limit_up_frame())
+    loose.set_strategy(_IndexSignalStrategy({0: 'buy'}))
+    loose.risk_gate_policy = 'off'
+    loose.execution_constraints = 'none'
+    loose_result = loose.run_backtest(initial_capital=1_000_000.0, ts_code='600000.SH')
+    assert [t['signal'] for t in loose_result['trades']] == ['buy']
+
+
+def test_optimize_child_backtests_inherit_execution_constraints():
+    """参数优化 / 样本外子回测必须继承主回测的撮合约束档。"""
+    engine = BacktestEngine(_limit_up_frame())
+    engine.set_strategy(_IndexSignalStrategy({0: 'buy'}))
+    engine.risk_gate_policy = 'off'
+    engine.execution_constraints = 'none'
+
+    result = engine._run_single_backtest(
+        {}, 1_000_000.0, {'ts_code': '600000.SH'}, _limit_up_frame())
+    assert [t['signal'] for t in result['trades']] == ['buy']
+
+
+def test_parallel_worker_passes_execution_constraints_from_context():
+    """进程池 worker 按 context 透传撮合约束档（宽松风控引擎隔离风控闸门）。"""
+    result = run_backtest_worker(
+        BacktestEngine, _IndexSignalStrategy({0: 'buy'}), _limit_up_frame(),
+        CostModel(), {}, 1_000_000.0, RiskEngine([MaxPositionWeight(1.0)]),
+        {'ts_code': '600000.SH', 'execution_constraints': 'none'},
+    )
+    assert [t['signal'] for t in result['trades']] == ['buy']
 
 
 def test_pending_order_expires_after_one_day():

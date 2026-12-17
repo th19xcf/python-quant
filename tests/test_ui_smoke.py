@@ -358,6 +358,7 @@ def test_connection_status_follows_quote_freshness(qapp):
 
 def test_status_bar_index_colors_follow_pct_change(qapp):
     """状态栏指数各自按涨跌幅取色：涨红 #ff0000、跌绿 #00ff00、平灰 #cccccc。"""
+    from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QLabel
 
     from src.ui.data_market_renderer import (
@@ -367,8 +368,20 @@ def test_status_bar_index_colors_follow_pct_change(qapp):
     )
     from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
 
-    class _Stub(MainWindowLayoutMixin):
+    class _Stub(QObject, MainWindowLayoutMixin):
         pass
+
+    def _wait_refresh():
+        """状态栏取数已改为后台线程，等线程结束并处理完回调再断言。"""
+        import time
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if getattr(stub, '_market_info_thread', None) is None:
+                break
+            time.sleep(0.01)
+        qapp.processEvents()
 
     quotes = {
         '000001.SH': {'close': 3400.0, 'pct_chg': 1.23, 'date': '2026-12-16'},
@@ -379,6 +392,7 @@ def test_status_bar_index_colors_follow_pct_change(qapp):
     try:
         stub.index_service = SimpleNamespace(get_latest_quote=quotes.__getitem__)
         stub._refresh_market_info()
+        _wait_refresh()
         text = stub.market_info_label.text()
         # 指数名保持中性色：名称紧跟冒号后即开 span；日线口径在 span 之外并标「收盘」
         assert f'上证指数: <span style=\'color:{UPDOWN_COLOR_UP}\'>3400.00 +1.23%</span> (12-16 收盘)' in text, text
@@ -388,6 +402,7 @@ def test_status_bar_index_colors_follow_pct_change(qapp):
             get_latest_quote=lambda code: {'close': 3400.0, 'pct_chg': 0.0,
                                            'date': '2026-12-16'})
         stub._refresh_market_info()
+        _wait_refresh()
         text = stub.market_info_label.text()
         assert f'上证指数: <span style=\'color:{UPDOWN_COLOR_FLAT}\'>3400.00 +0.00%</span> (12-16 收盘)' in text, text
         assert (UPDOWN_COLOR_UP, UPDOWN_COLOR_DOWN, UPDOWN_COLOR_FLAT) == (

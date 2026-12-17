@@ -325,3 +325,100 @@ def test_carry_full_investment_has_no_more_cash_drag() -> None:
 def test_carry_config_validation(kwargs: dict) -> None:
     with pytest.raises(ValueError):
         CarryConfig(**kwargs)
+
+
+def _flat_panel(n_codes: int = 1, n_days: int = 6, price: float = 10.0,
+                is_st: bool | None = None) -> pl.DataFrame:
+    """构造价格恒定的面板，用于整手 / ST / 复权口径的定点回归。"""
+    rows: list[dict[str, object]] = []
+    for code_index in range(n_codes):
+        code = f'{600000 + code_index:06d}.SH'
+        for day in _dates(n_days):
+            rows.append({
+                'ts_code': code,
+                'date': day,
+                'open': price,
+                'high': price * 1.001,
+                'low': price * 0.999,
+                'close': price,
+                'pre_close': price,
+                'volume': 10_000.0,
+                'hfq_factor': 1.0,
+            })
+    panel = pl.DataFrame(rows)
+    if is_st is not None:
+        panel = panel.with_columns(pl.lit(is_st).alias('is_st'))
+    return panel
+
+
+def test_default_carry_trades_whole_lots() -> None:
+    """默认承接路径按 100 股整手成交：预算不足一手时不建仓。"""
+    from src.quant.learning.config import DEFAULT_CARRY
+
+    assert DEFAULT_CARRY.lot_size == 100
+    config = WalkForwardConfig(horizon=1, train_size=4, test_size=4,
+                               embargo=1, min_train_dates=1, min_test_dates=1,
+                               top_fraction=1.0)
+    panel = add_adjusted_prices(_flat_panel(n_codes=2, n_days=6, price=10.0))
+    frame = panel.select(['date', 'ts_code']).with_columns(
+        pl.lit(1.0).alias('score'))
+
+    # 1000 元分给 2 只 → 每只 500 元，10 元股只够 50 股（不足一手）
+    default = simulate_long_only(panel, frame, config, initial_capital=1_000.0)
+    legacy = simulate_long_only(panel, frame, config, initial_capital=1_000.0,
+                                carry=None)
+    assert default['trades'] == 0
+    assert legacy['trades'] >= 1
+
+
+def test_carry_propagates_st_flag_to_risk_rules() -> None:
+    """ST 标记必须透传给 ExecutionRules：主板 ST 开盘 +6% 属涨停不可买。"""
+    config = WalkForwardConfig(horizon=1, train_size=4, test_size=4,
+                               embargo=1, min_train_dates=1, min_test_dates=1,
+                               top_fraction=1.0)
+    base = _flat_panel(n_codes=1, n_days=6, price=10.0).with_columns([
+        pl.lit(10.6).alias('open'),
+        pl.lit(10.6).alias('close'),
+        pl.lit(10.6).alias('high'),
+        pl.lit(10.6).alias('low'),
+        pl.lit(10.0).alias('pre_close'),
+    ])
+    panel_st = add_adjusted_prices(base.with_columns(pl.lit(True).alias('is_st')))
+    panel_normal = add_adjusted_prices(
+        base.with_columns(pl.lit(False).alias('is_st')))
+    frame = panel_st.select(['date', 'ts_code']).with_columns(
+        pl.lit(1.0).alias('score'))
+
+    blocked = simulate_long_only(panel_st, frame, config, initial_capital=1e6)
+    allowed = simulate_long_only(panel_normal, frame, config,
+                                 initial_capital=1e6)
+    assert blocked['trades'] == 0
+    assert allowed['trades'] >= 1
+
+
+def test_carry_prices_are_dividend_adjusted() -> None:
+    """成交与盯市都走后复权价：除权日原始价下跌不应造成权益跳变。"""
+    config = WalkForwardConfig(horizon=5, train_size=10, test_size=10,
+                               embargo=5, min_train_dates=1, min_test_dates=1,
+                               top_fraction=1.0)
+    rows: list[dict[str, object]] = []
+    days = _dates(6)
+    for day_index, day in enumerate(days):
+        # 第 3 天除权：原始价 10 → 9（-10%），复权因子同步 1 → 1/0.9
+        ex_date = day_index >= 3
+        raw = 9.0 if ex_date else 10.0
+        factor = 1.0 / 0.9 if ex_date else 1.0
+        rows.append({
+            'ts_code': '600000.SH', 'date': day, 'open': raw, 'high': raw,
+            'low': raw, 'close': raw, 'pre_close': raw, 'volume': 10_000.0,
+            'hfq_factor': factor,
+        })
+    panel = add_adjusted_prices(pl.DataFrame(rows))
+    frame = panel.select(['date', 'ts_code']).with_columns(
+        pl.lit(1.0).alias('score'))
+
+    result = simulate_long_only(panel, frame, config, initial_capital=1e6)
+    assert result['trades'] >= 1
+    equities = [row['equity'] for row in result['equity_curve']]
+    # 除权前后后复权价恒定 → 建仓后权益不因分红/除权出现台阶
+    assert max(equities[3:]) - min(equities[3:]) < 1e-6

@@ -4,7 +4,8 @@
 MACD策略
 
 无状态实现：直接读取 BacktestEngine._precompute_indicators 预计算的
-macd 与 macd_signal 列，不再用实例 list 累积价格、EMA、MACD、signal。
+macd 与 macd_signal 列（周期取自本策略的 fast/slow/signal 参数，
+默认 12/26/9），不再用实例 list 累积价格、EMA、MACD、signal。
 信号为同向判定（macd>signal 买入，< 卖出）；金叉/死叉事件判定需引擎提供
 prev_macd/prev_signal 列，留待后续扩展。
 """
@@ -36,6 +37,11 @@ class MACDStrategy(BaseStrategy):
         self.params['slow_period'] = slow_period
         self.params['signal_period'] = signal_period
 
+    def _warmup_bars(self) -> int:
+        """暖机根数 = 慢线周期 + 信号线周期，跟随当前参数（默认 26+9=35）。"""
+        return (int(self.params['slow_period'])
+                + int(self.params['signal_period']))
+
     def generate_signal(self, row: Dict[str, Any], index: int) -> str:
         """
         生成交易信号
@@ -48,8 +54,8 @@ class MACDStrategy(BaseStrategy):
             str: 交易信号，'buy'、'sell'或'hold'
         """
         # MACD 按通达信口径从第 0 根就有值（EMA 种子 y0=x0），慢线+信号线根数内
-        # 的差离值未稳定，属暖机噪声，不交易（与引擎预计算的固定 12/26/9 参数对齐）
-        if index < 26 + 9:
+        # 的差离值未稳定，属暖机噪声，不交易；根数随策略参数（slow+signal）变化
+        if index < self._warmup_bars():
             return 'hold'
 
         macd = row.get('macd')
@@ -72,8 +78,8 @@ class MACDStrategy(BaseStrategy):
         macd = pl.col('macd')
         signal = pl.col('macd_signal')
         # MACD 按通达信口径从第 0 根就有值（EMA 种子 y0=x0），慢线+信号线根数内
-        # 的差离值未稳定，属暖机噪声，不交易（与引擎预计算的固定 12/26/9 参数对齐）
-        warmup = pl.int_range(0, df.height) < 26 + 9
+        # 的差离值未稳定，属暖机噪声，不交易；根数随策略参数（slow+signal）变化
+        warmup = pl.int_range(0, df.height) < self._warmup_bars()
         return df.select(
             pl.when(warmup | macd.is_null() | signal.is_null()).then(pl.lit('hold'))
               .when(macd > signal).then(pl.lit('buy'))

@@ -192,7 +192,7 @@ def load_meta():
     st_map = {}
     for code, g in st.groupby("ts_code"):
         st_map[code] = [(pd.Timestamp(s), pd.Timestamp(e) if pd.notna(e) else pd.Timestamp("2099-01-01"))
-                        for s, e in zip(g["start_date"], g["end_date"])]
+                        for s, e in zip(g["start_date"], g["end_date"], strict=False)]
     return list_date, st_map
 
 
@@ -206,6 +206,18 @@ def load_bench():
 
 LIST_DATE, ST_MAP = load_meta()
 BENCH_CLOSE, BENCH_RET = load_bench()
+
+
+def rolling_vwap(amount, volume, window: int = 20) -> pd.Series:
+    """窗口成交额加权均价（元/股）；窗口内零成交量记缺失，不产生 inf。
+
+    与 ``src/quant/factor_lib/data.py::add_vwap`` 同一判据：``volume <= 0``
+    的 bar 不可成交，均价无定义；这里按窗口量合计判断，合计为 0 时返回 NaN，
+    避免 ``amount_sum / 0`` 得到 inf 再传进 ``vwap_dev``。
+    """
+    amt_sum = pd.Series(amount).rolling(window).sum()
+    vol_sum = pd.Series(volume).rolling(window).sum()
+    return (amt_sum / (vol_sum * 100.0)).where(vol_sum > 0, np.nan)
 
 
 def round_half_up(x):
@@ -284,7 +296,6 @@ def process(path, mode="fixed"):
     j = 3 * k - 2 * dd
     sk = ema_tdx(rsv, 3)
     sd = sma_tdx(sk, 3)
-    sj = 3 * sk - 2 * sd
 
     # ---- RSI ----
     delta = qc.diff()
@@ -328,7 +339,7 @@ def process(path, mode="fixed"):
     hl = (qh - ql)
     clv = ((qc - ql) - (qh - qc)) / hl.replace(0, np.nan)
     cmf = (clv.fillna(0) * pd.Series(vol)).rolling(20).sum() / pd.Series(vol).rolling(20).sum()
-    vwap20 = pd.Series(amt).rolling(20).sum() / (pd.Series(vol).rolling(20).sum() * 100)
+    vwap20 = rolling_vwap(amt, vol)
     vwap_dev = (pd.Series(c) / vwap20 - 1) * 100
 
     # ---- ASI / EMV / MCST ----
@@ -607,7 +618,7 @@ def _daily_quantiles(idx, val, qs=EQ_Q, min_n=EQ_MIN_N_DAY):
     order = np.argsort(d, kind="stable")
     d, v = d[order], v[order]
     uniq, start, counts = np.unique(d, return_index=True, return_counts=True)
-    for u, s, c in zip(uniq, start, counts):
+    for u, s, c in zip(uniq, start, counts, strict=False):
         if c < min_n:
             continue
         seg = v[s:s + c]
@@ -718,7 +729,7 @@ def run_eqfreq(files, out_dir, workers=8):
     return finalize(EQ_ALL_VARIANTS, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs)
 
 
-def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):
+def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):  # noqa: C901 - 汇总报告函数，分支已按段落注释
     os.makedirs(out_dir, exist_ok=True)
     KEYS = [v[0] for v in variants]
     VARIANTS = variants
@@ -756,7 +767,7 @@ def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):
         N = float(n.sum())
         G = int((n > 0).sum())
         if N == 0 or G < 20:
-            return dict(n=int(N), ndays=G, gross=np.nan, net=np.nan, t=np.nan, p=np.nan, day=np.nan)
+            return {'n': int(N), 'ndays': G, 'gross': np.nan, 'net': np.nan, 't': np.nan, 'p': np.nan, 'day': np.nan}
         xg = s - n * b
         m = xg.sum() / N
         resid = xg - n * m
@@ -764,8 +775,8 @@ def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):
         t = m / math.sqrt(var) if var and var > 0 else np.nan
         d = daily_excess(k, hz, store)
         d = d[np.isfinite(d)]
-        return dict(n=int(N), ndays=G, gross=m, net=m - COST, t=t, p=pval_t(t, G - 1),
-                    day=float(d.mean()) if len(d) else np.nan)
+        return {'n': int(N), 'ndays': G, 'gross': m, 'net': m - COST, 't': t, 'p': pval_t(t, G - 1),
+                'day': float(d.mean()) if len(d) else np.nan}
 
     def seg(k, hz, sel):
         """子样本 pooled 超额（年内 / 三段样本外 / 股价分组共用）。"""
@@ -873,7 +884,7 @@ def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):
     res["yearly_stable"] = res["variant"].map(stable)
     res["yearly_share"] = res["variant"].map(
         lambda k: float((np.sign(yearly[(yearly["variant"] == k) & (yearly["n5"] >= 20)]["excess5"]) ==
-                         (1 if dict((v[0], v[1]) for v in VARIANTS)[k] == "买" else -1)).mean())
+                         (1 if {v[0]: v[1] for v in VARIANTS}[k] == "买" else -1)).mean())
         if ((yearly["variant"] == k) & (yearly["n5"] >= 20)).any() else np.nan)
     res["price_effect"] = res["variant"].map(price_flag)
     res = res.merge(oos, on=["variant", "direction"], how="left")
@@ -883,8 +894,8 @@ def finalize(variants, ACC, BUCK, BENCH, UNB, CODES, out_dir, t0, errs):
         sgn = 1 if direction == "买" else -1
         return bool(sgn * res.loc[res["variant"] == v, f"net{hz}"].iloc[0] >= thr)
 
-    res["gate5"] = [gate(v, d, 5, 0.003) for v, d in zip(res["variant"], res["direction"])]
-    res["gate20"] = [gate(v, d, 20, 0.010) for v, d in zip(res["variant"], res["direction"])]
+    res["gate5"] = [gate(v, d, 5, 0.003) for v, d in zip(res["variant"], res["direction"], strict=False)]
+    res["gate20"] = [gate(v, d, 20, 0.010) for v, d in zip(res["variant"], res["direction"], strict=False)]
     res["tradeable"] = res["gate5"] | res["gate20"]
 
     keep = ["variant", "direction", "group", "label", "stocks", "n3", "ndays3", "excess3", "net3",

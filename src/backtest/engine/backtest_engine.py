@@ -125,6 +125,9 @@ class BacktestEngine(BaseBacktestEngine):
             price_basis=self.price_basis,
             blocked_sell_ttl_days=self.blocked_sell_ttl_days,
             limit_table=self.limit_table,
+            # 撮合约束档必须透传：漏传会让 constraints='none' 静默按 'full'
+            # 撮合（涨跌停/停牌阻断照常生效），对照实验与主回测口径不一致
+            constraints=self.execution_constraints,
         )
         result = runner.run(
             universe={code: self.pl_df},
@@ -192,6 +195,9 @@ class BacktestEngine(BaseBacktestEngine):
             'ts_code': self.ts_code,
             'industry': self.industry,
             'is_st': self.is_st,
+            # 子回测必须与主回测同撮合约束档，否则 'none' 的主回测在优化/
+            # 样本外子回测里会退回 'full'，两段结果不可比
+            'execution_constraints': self.execution_constraints,
         }
         # 全样本网格保留为「参考 + 兼容」数据（历史调用方直接读它做对账），
         # 但 P0-2 起**绝不**用它选择最终参数：它含 OOS 段，用它选参即信息泄漏。
@@ -590,6 +596,8 @@ class BacktestEngine(BaseBacktestEngine):
 
         # 与进程池路径同口径：ts_code/行业/ST 必须透传，否则涨跌停档位退化
         ctx = context or {}
+        engine_copy.execution_constraints = ctx.get(
+            'execution_constraints', self.execution_constraints)
         result = engine_copy.run_backtest(
             initial_capital,
             ts_code=ctx.get('ts_code', ''),

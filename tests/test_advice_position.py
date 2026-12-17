@@ -79,6 +79,21 @@ def test_price_too_high_for_one_lot_is_dropped():
     assert allocate([candidate], 1_000_000, constraints) == []
 
 
+def test_percentile_below_half_does_not_raise():
+    """``_seed`` 对 pct<0.5 曾因负数取 1.5 次幂得到复数而抛 TypeError。"""
+    from src.advice.portfolio import _seed
+
+    assert _seed(_candidate('LOW', 0.20, 10.0, '沪主板')) == pytest.approx(1e-4)
+    constraints = PortfolioConstraints(
+        max_single_weight=0.60, max_industry_weight=1.0, cash_buffer=0.10)
+    candidates = [_candidate('LOW', 0.20, 10.0, '沪主板'),
+                  _candidate('HIGH', 0.95, 10.0, '沪主板')]
+    allocations = allocate(candidates, 1_000_000, constraints, max_positions=2)
+    # 低分标的仍按最小种子参与分配（不做空、不放大），高分为主
+    weights = {item.ts_code: item.target_weight for item in allocations}
+    assert weights['HIGH'] > weights['LOW']
+
+
 def test_weights_are_after_lot_rounding():
     constraints = PortfolioConstraints(
         max_single_weight=0.08, cash_buffer=0.10, lot_size=100)

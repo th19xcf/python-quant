@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date, datetime
 from pathlib import Path
 
+import pytest
 from _advice_synth import build_store, business_dates, write_st_snapshot, write_stock
 
 from src.advice import pipeline as pipeline_module
@@ -17,9 +19,12 @@ from src.advice.models import (
     DIRECTION_BUY,
     DIRECTION_HOLD,
     DIRECTION_SELL,
+    HoldingState,
     Recommendation,
 )
 from src.advice.pipeline import AdviceEngine, merge_duplicate_rows
+from src.advice.portfolio import Allocation
+from src.advice.turnover import HoldingDecision
 from src.advice.universe import list_local_stock_codes
 
 
@@ -225,6 +230,77 @@ def test_deferred_buys_are_written_to_archive(tmp_path, monkeypatch):
     engine_rows = sum(len(advice.rows) for advice in result.tiers.values())
     archived_rows = sum(len(tier['items']) for tier in payload['tiers'])
     assert archived_rows == engine_rows
+
+
+def _holding(code: str, shares: int, entry: date = date(2026, 6, 1),
+             price: float = 10.0, percentile: float = 0.2,
+             confirm: int = 2) -> HoldingState:
+    return HoldingState(ts_code=code, shares=shares, entry_date=entry,
+                        entry_price=price, smoothed_percentile=percentile,
+                        sell_confirm=confirm)
+
+
+def test_save_state_is_atomic_on_interruption(tmp_path, monkeypatch):
+    """状态写盘必须原子：替换失败时旧文件保持完整，不能丢持仓。"""
+    engine = AdviceEngine(config=default_config('legacy'), store_root=tmp_path)
+    state_dir = tmp_path / 'state'
+    first = {'600000.SH': _holding('600000.SH', 100)}
+    path = engine.save_state(state_dir, 'short', date(2026, 1, 5),
+                             1_000_000, first)
+    original = path.read_text(encoding='utf-8')
+
+    def _boom(*_args, **_kwargs):
+        raise OSError('模拟断电/磁盘满')
+
+    monkeypatch.setattr('src.data.atomic_write.os.replace', _boom)
+    second = {'600000.SH': _holding('600000.SH', 200)}
+    with pytest.raises(OSError):
+        engine.save_state(state_dir, 'short', date(2026, 1, 6),
+                          1_000_000, second)
+    assert path.read_text(encoding='utf-8') == original
+    assert not list(state_dir.glob('.*.tmp'))
+    assert set(engine.load_state(state_dir, 'short')) == {'600000.SH'}
+    assert engine.load_state(state_dir, 'short')['600000.SH'].shares == 100
+
+
+def test_deferred_sell_does_not_free_cash_or_slot(tmp_path):
+    """卖出被换手上限延后时，未释放的资金与槽位不得用于开新仓。"""
+    config = default_config('legacy')
+    engine = AdviceEngine(config=config, store_root=tmp_path)
+    tier = config.tier('short')
+    state = {'X': _holding('X', 5_000), 'Y': _holding('Y', 40_000),
+             'Z': _holding('Z', 25_000)}
+    by_code = {code: {'raw_close': 10.0} for code in state}
+    exits = {code: HoldingDecision(code, 'SELL', 0.10, 3, 25, -0.01)
+             for code in ('X', 'Y')}
+    decisions = dict(exits)
+    decisions['Z'] = HoldingDecision('Z', 'HOLD', 0.70, 0, 25, 0.02)
+    alloc_by_code = {f'B{index}': Allocation(
+        ts_code=f'B{index}', target_weight=0.08, shares=8_000, price=10.0,
+        industry='沪主板') for index in range(4)}
+
+    plan, admitted_sells, admitted_buys = engine._apply_turnover(
+        state, exits, decisions, by_code, alloc_by_code, 1_000_000, tier)
+
+    # 换手上限：X(50k) 放行，Y(400k) 超预算延后
+    assert admitted_sells == {'X'}
+    deferred_sells = {intent.ts_code for intent in plan.deferred
+                      if intent.side == 'sell'}
+    assert 'Y' in deferred_sells
+    # 延后卖出仍持有 400k，可投 900k - 650k = 250k → 只能放行 3 笔 80k 买入
+    assert admitted_buys == {'B0', 'B1', 'B2'}
+    deferred_buys = {intent.ts_code for intent in plan.deferred
+                     if intent.side == 'buy'}
+    assert 'B3' in deferred_buys
+    assert plan.gross_notional == pytest.approx(50_000 + 240_000)
+
+    # 槽位同样不释放：留存 2 只、上限 2 → 空余 0，全部买入延后
+    tight = dataclasses.replace(tier, max_positions=2)
+    plan2, _sells2, buys2 = engine._apply_turnover(
+        state, exits, decisions, by_code, alloc_by_code, 1_000_000, tight)
+    assert buys2 == set()
+    assert {intent.ts_code for intent in plan2.deferred
+            if intent.side == 'buy'} == set(alloc_by_code)
 
 
 def test_generate_does_not_write_repo_advice_artifacts(tmp_path):

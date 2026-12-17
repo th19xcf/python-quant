@@ -69,12 +69,14 @@ from loguru import logger
 
 from src.data.adj_factor_calculator import calc_dividend_event_factor
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.local_store.paths import default_store_root
 from src.data.quality.anomalies import iter_anomalies
 from src.data.quality.code_migration import load_entity_index
 from src.data.quality.fund_price_basis import (
     PseudoRegistryError,
     load_spans,
 )
+from src.data.quality.offline import remote_quality_db_enabled
 from src.data.quality.suspension_union import SuspensionUnion, load_suspension_union
 from src.data.quote_schema import QUOTE_COLUMNS, assert_formal_quote_glob_schema
 from src.data.staging import staging_dir_for_store
@@ -86,7 +88,7 @@ from src.utils.env_settings import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ROOT = PROJECT_ROOT / 'data' / 'local_store'
+DEFAULT_ROOT = default_store_root()
 
 ViewTier = Literal['full', 'standard', 'strict']
 VIEWS: tuple[ViewTier, ...] = ('full', 'standard', 'strict')
@@ -272,6 +274,12 @@ def _load_fund_etf_codes(ttl_days: float | None = None) -> set[str] | None:
             '[clean_set] QUANT_SKIP_MYSQL 已置位，本地 '
             'meta/fund_basic.parquet 缺失，跳过远程 fund_basic 查询')
         fresh = None
+    elif not remote_quality_db_enabled():
+        # 离线安全默认：未显式开启 data.remote_database_fallback 时不建连
+        logger.warning(
+            '[clean_set] 未开启 data.remote_database_fallback，本地 '
+            'meta/fund_basic.parquet 缺失，跳过远程 fund_basic 查询')
+        fresh = None
     else:
         try:
             fresh = _fund_etf_codes_from_db() or None
@@ -329,6 +337,7 @@ TEMPORAL_REASONS: dict[str, str] = {
 ST_REASONS: dict[str, str] = {
     'st_confirmed': '当日处于确证 ST/*ST 区间',
     'st_suspected': '当日命中疑似 ST 标记（默认不参与 strict）',
+    'st_unknown_excluded': 'ST 历史未覆盖该日期且该标的曾有 ST 记录（fail-closed 剔除）',
 }
 
 PENDING_REASONS: dict[str, str] = {
@@ -1174,11 +1183,12 @@ class EligibilityEngine(EligibilitySummaryMixin):
             if c in div.columns
         ]
         div = div.select(keep)
-        # 与复权计算同口径：送转取总股本口径有效比例，不用裸名义值
+        # 与复权计算同口径：fix > 快照 effective > 裸名义值，避免旧 effective 遮蔽新修正
         if 'share_div_effective' in div.columns:
-            parts = [pl.col('share_div_effective')]
+            parts = []
             if 'share_div_fix' in div.columns:
                 parts.append(pl.col('share_div_fix'))
+            parts.append(pl.col('share_div_effective'))
             parts.append(pl.col('share_div'))
             div = div.with_columns(
                 pl.coalesce(parts).cast(pl.Float64).alias('share_div'))
@@ -1517,6 +1527,13 @@ class EligibilityEngine(EligibilitySummaryMixin):
                     return True
         return False if covered else None
 
+    def _st_excluded(self, info: CodeInfo, o: int,
+                     status: bool | None) -> bool:
+        """ST 剔除判定：命中区间，或窗口外 unknown 且该标的曾有 ST 记录（fail-closed）。"""
+        if not (self.exclude_st and info.st_intervals):
+            return False
+        return status is not False
+
     def _structural_reasons(self, info: CodeInfo, o: int, tier: str) -> list[str]:
         reasons = list(info.structural)
         if _pre_1993_break(info, o):
@@ -1614,7 +1631,11 @@ class EligibilityEngine(EligibilitySummaryMixin):
             if status is True:
                 return False, ['st_confirmed']
             if status is None:
-                # 窗口外 unknown：仍然放行（不改变可买行为），只留诊断痕迹
+                # 曾有 ST 区间的标的在窗口外无法证明「非 ST」：剔 ST 必须
+                # fail-closed（与选股/风控同口径），不能当作可买放行。
+                if info.st_intervals:
+                    return False, ['st_unknown_excluded']
+                # 从无 ST 记录的标的仍按原口径放行，只留诊断痕迹
                 pending.append('pending_st_history')
             use_suspected = (
                 self.include_suspected_st if include_suspected_st is None
@@ -1695,7 +1716,7 @@ class EligibilityEngine(EligibilitySummaryMixin):
                     self._st_status(info, o)
                     if self.exclude_st and info.st_intervals else False
                 )
-                if status is True:
+                if self._st_excluded(info, o, status):
                     continue
                 if include_suspected_check(self, info):
                     continue

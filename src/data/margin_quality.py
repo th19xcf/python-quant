@@ -36,6 +36,7 @@ from typing import Any, Iterable
 import polars as pl
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.local_store.paths import default_store_root
 
 REL_DIR = Path('meta') / 'margin_detail'
 COMPLETENESS_SCHEMA: dict[str, Any] = {
@@ -190,8 +191,8 @@ def load_day(store_root: Path | str, day: date,
 if __name__ == '__main__':
     import sys
 
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else \
-        Path(__file__).resolve().parents[2] / 'data' / 'local_store'
+    root = (Path(sys.argv[1]) if len(sys.argv) > 1
+            else default_store_root())
     result = build_completeness(root)
     bad = result.filter(~pl.col('is_complete'))
     print(f'已重建 {result.height} 个交易日的完整性标记，'

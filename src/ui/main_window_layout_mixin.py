@@ -5,10 +5,11 @@
 """
 
 import contextlib
+import threading
 from datetime import date, datetime
 from typing import Any, cast
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +39,41 @@ from src.ui.tabbed_page_container import TabbedPageContainer
 from src.ui.table_sizing import FIXED_ROW_HEIGHT, SEQ_COLUMN_WIDTH
 from src.ui.theme_manager import SidebarItemDelegate, is_dark_palette, sidebar_qss
 from src.utils.logger import logger
+
+
+class _MarketInfoBridge(QObject):
+    """主线程侧的信号桥：后台线程取完数后经它把结果投递回 GUI 线程。"""
+
+    finished = Signal(object)
+
+
+def _fetch_market_quotes(
+    index_service: Any, codes: tuple[tuple[str, str], ...]
+) -> list[tuple[str, dict[str, Any] | None]]:
+    """抓取状态栏指数行情（在守护线程执行，禁止在此触碰 Qt 控件）。
+
+    盘中快照是外网请求（连接 3s / 读 5s），放在 GUI 主线程会让界面在刷新时
+    卡死；这里只做取数，结果由调用方经 ``_MarketInfoBridge`` 回到主线程渲染。
+    """
+    results: list[tuple[str, dict[str, Any] | None]] = []
+    get_intraday = getattr(index_service, 'get_intraday_quote', None)
+    for ts_code, name in codes:
+        quote = None
+        if callable(get_intraday):
+            try:
+                quote = get_intraday(ts_code)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning(f"状态栏读取 {ts_code} 实时行情失败: {exc}")
+                quote = None
+        if quote is None:
+            try:
+                quote = index_service.get_latest_quote(ts_code)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning(f"状态栏读取 {ts_code} 最新行情失败: {exc}")
+                results.append((name, None))
+                continue
+        results.append((name, quote))
+    return results
 
 
 class MainWindowLayoutMixin:
@@ -543,28 +579,67 @@ class MainWindowLayoutMixin:
         「盘中」标注只有在 ``IndexService.session_status()`` 判定「交易日历命中
         当日为交易日 + 连续竞价时段」时才成立，本机时钟不再单独充当实时凭据；
         其余情况一律按日线（上一交易日收盘）口径标出 bar 日期。
+
+        取数在守护线程执行、结果经 ``_MarketInfoBridge`` 回到主线程：盘中刷新
+        间隔只有 15 秒，而实时快照是外网请求（连接 3s / 读 5s），同步执行会
+        卡住 GUI 主线程。
         """
         index_service = getattr(self, 'index_service', None)
         label = getattr(self, 'market_info_label', None)
         if index_service is None or label is None:
             return
 
-        get_intraday = getattr(index_service, 'get_intraday_quote', None)
+        # 刷新节奏跟随交易时段：盘中 15 秒，非交易时段回到日线间隔（不外呼）
+        timer = getattr(self, '_market_info_timer', None)
+        if timer is not None:
+            is_trading = getattr(index_service, 'is_trading_session', None)
+            trading = bool(is_trading()) if callable(is_trading) else False
+            interval = (self.STATUS_BAR_INTRADAY_REFRESH_MS if trading
+                        else self.STATUS_BAR_REFRESH_MS)
+            if timer.interval() != interval:
+                timer.setInterval(interval)
+
+        # 上一轮还没取完就跳过：避免 15 秒定时器叠加出多条并发外网请求
+        if getattr(self, '_market_info_thread', None) is not None:
+            return
+
+        bridge = _MarketInfoBridge()
+        bridge.finished.connect(self._apply_market_info)
+        bridge.finished.connect(self._on_market_info_finished)
+        # 引用桥对象直到回调执行完，避免信号发出前被 GC
+        self._market_info_thread = bridge
+        self._market_info_worker = threading.Thread(
+            target=self._market_info_worker_main,
+            args=(bridge, index_service),
+            name='status-bar-market-info',
+            daemon=True,
+        )
+        self._market_info_worker.start()
+
+    def _market_info_worker_main(self, bridge: _MarketInfoBridge, index_service: Any) -> None:
+        """守护线程入口：取数完成后经信号桥回主线程；进程退出不等它。"""
+        results: list[tuple[str, dict[str, Any] | None]] = []
+        try:
+            results = _fetch_market_quotes(index_service, self.STATUS_BAR_INDEX_CODES)
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning(f"状态栏指数行情取数失败: {exc}")
+        finally:
+            # 无论取数成功与否都要回主线程收尾，否则刷新标记永远不复位
+            bridge.finished.emit(results)
+
+    def _on_market_info_finished(self, _results: Any = None) -> None:
+        """本轮渲染结束后释放引用，允许下一轮刷新重新启动。"""
+        self._market_info_thread = None
+        self._market_info_worker = None
+
+    def _apply_market_info(self, results: list[tuple[str, Any]]) -> None:
+        """把后台取回的指数行情渲染到状态栏（主线程执行）。"""
+        label = getattr(self, 'market_info_label', None)
+        if label is None:
+            return
+
         parts: list[str] = []
-        for ts_code, name in self.STATUS_BAR_INDEX_CODES:
-            quote = None
-            if callable(get_intraday):
-                try:
-                    quote = get_intraday(ts_code)
-                except (OSError, RuntimeError, ValueError) as exc:
-                    logger.warning(f"状态栏读取 {ts_code} 实时行情失败: {exc}")
-                    quote = None
-            if quote is None:
-                try:
-                    quote = index_service.get_latest_quote(ts_code)
-                except (OSError, RuntimeError, ValueError) as exc:
-                    logger.warning(f"状态栏读取 {ts_code} 最新行情失败: {exc}")
-                    continue
+        for name, quote in results:
             if quote is None:
                 continue
             # 每个指数各自按自身涨跌幅取色：涨红、跌绿、平（0.00%）灰
@@ -594,16 +669,6 @@ class MainWindowLayoutMixin:
             # 显示指数实时与日线全部取不到：清空旧文本，禁止残留上一次的「实时」
             label.setText("指数行情：取数失败（离线）")
             label.setToolTip("显示指数的实时快照与本地日线均不可读，请检查本地数据与网络")
-
-        # 刷新节奏跟随交易时段：盘中 15 秒，非交易时段回到日线间隔（不外呼）
-        timer = getattr(self, '_market_info_timer', None)
-        if timer is not None:
-            is_trading = getattr(index_service, 'is_trading_session', None)
-            trading = bool(is_trading()) if callable(is_trading) else False
-            interval = (self.STATUS_BAR_INTRADAY_REFRESH_MS if trading
-                        else self.STATUS_BAR_REFRESH_MS)
-            if timer.interval() != interval:
-                timer.setInterval(interval)
 
     def _refresh_clock(self) -> None:
         """状态栏时间显示真实本地时间（秒级刷新）。"""

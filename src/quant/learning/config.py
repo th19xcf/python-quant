@@ -96,7 +96,8 @@ class CarryConfig:
         buffer_fraction: 缓冲带宽度 b。持仓排名在前 ``N×(1+b)`` 内可继续保留
             （按排名最多保留 N 只），不足 N 只时从非持仓的最高排名补足。
         tolerance: 免交易带，占目标权重的比例；偏离小于该比例时不交易。
-        lot_size: 最小交易单位（股）；``None`` 表示沿用现行模拟器的小数股口径。
+        lot_size: 最小交易单位（股）；``None`` 表示沿用小数股口径（仅测试/对照用），
+            生产默认 100 股整手。
         invest_residual: 调仓后把剩余现金按等权继续买入目标标的（强制满仓对照）；
             默认 False，余额留现金。
     """
@@ -121,9 +122,9 @@ class CarryConfig:
             raise ValueError(f'lot_size 必须为正整数，实际 {self.lot_size}')
 
 
-#: 生产默认承接配置：开启承接、λ=1（全额调到目标等权）、无缓冲带。
+#: 生产默认承接配置：开启承接、λ=1（全额调到目标等权）、无缓冲带、100 股整手。
 #: ``simulate_long_only(..., carry=None)`` 显式传 None 可回退到整仓清仓的旧口径。
-DEFAULT_CARRY = CarryConfig()
+DEFAULT_CARRY = CarryConfig(lot_size=100)
 
 
 @dataclass(frozen=True)

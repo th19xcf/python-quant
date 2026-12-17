@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import polars as pl
 import pytest
 
+from src.data.local_store.expectation import MissingLocalDataError
 from src.data.local_store.store import LocalQuoteStore
 from src.data.tencent.client import (
     normalize_daily_volume,
@@ -340,6 +341,35 @@ def test_guard_sample_rejects_inconsistent_source(tmp_path, monkeypatch) -> None
 # ----------------------------------------------------------------------
 # 当日 bar 定版闸门（采集入库路径）
 # ----------------------------------------------------------------------
+def test_missing_local_data_error_does_not_abort_round(tmp_path, monkeypatch) -> None:
+    """单标的 MissingLocalDataError 只记失败，不得中断整轮补数。"""
+    store = LocalQuoteStore(tmp_path, enabled=True)
+    store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
+    other = _existing_frame().with_columns(pl.lit('000001.SZ').alias('ts_code'))
+    store.write_daily('stock', '000001.SZ', other, full=True)
+    store.flush_meta()
+
+    client = FakeClient({
+        '600000.SH': _remote_gap_frame(),
+        '000001.SZ': _remote_gap_frame(),
+    })
+    original = LocalQuoteStore.read_file
+
+    def flaky(self, data_type, ts_code, *args, **kwargs):
+        if ts_code == '600000.SH':
+            raise MissingLocalDataError('单标的本地行情读不出')
+        return original(self, data_type, ts_code, *args, **kwargs)
+
+    monkeypatch.setattr(LocalQuoteStore, 'read_file', flaky)
+    stats = fill_daily_gap(
+        _config(), store, client,
+        latest_trade_date=date(2026, 11, 2), guard_sample_size=0)
+
+    assert stats['failed_symbols'] == 1
+    assert stats['failed_codes'] == ['600000.SH']
+    assert stats['filled_symbols'] == 1
+
+
 def test_fill_daily_gap_skips_today_before_settle(tmp_path) -> None:
     """交易日 15:44：跳过当日增量并给出 skip_reason，历史缺口照常补。"""
     store = LocalQuoteStore(tmp_path, enabled=True)

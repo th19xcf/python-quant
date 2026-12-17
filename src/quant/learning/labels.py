@@ -19,6 +19,25 @@ LABEL_COL = 'fwd_ret'
 DATE_IDX_COL = '__date_idx'
 
 
+def coerce_is_st(value: object) -> bool | None:
+    """把面板里的 ST 标记规范成三态：True / False / None（未知）。
+
+    ``ExecutionRules.is_tradable`` 只接受 ``bool | None``；数据层可能给布尔、
+    字符串（``st`` / ``normal``）或空值，这里统一收敛，未知一律返回 None，
+    交给规则层按「未知只标记、不改判」处理，避免把未知当 False 静默放行。
+    """
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'st', '*st'):
+        return True
+    if text in ('false', '0', 'no', 'normal'):
+        return False
+    return None
+
+
 def add_date_index(panel: pl.DataFrame) -> pl.DataFrame:
     """为面板增加全局交易日索引列（按 panel 中出现过的交易日稠密编号）。"""
     return panel.with_columns(

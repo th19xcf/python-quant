@@ -21,8 +21,14 @@
 
 唯一口径::
 
-    有效值 = share_div_effective.fill_null(share_div_fix).fill_null(原始列)
+    有效值 = share_div_fix.fill_null(share_div_effective).fill_null(原始列)
     no_ex_rights=True 的事件对「权益记账」与「复权因子」都必须剔除
+
+``share_div_fix`` 是最新人工修正，优先级最高：快照里的 ``share_div_effective``
+是**派生列**，可能由旧版本逻辑算出或早于某次修正（旧快照遮蔽）。若先取
+``share_div_effective``，过期快照会盖掉后来写入的 ``share_div_fix``，因此读取
+顺序固定为 fix > effective > 原始列；effective 仅在 fix 为空时兜底（定向转增
+等结构化口径需要它）。
 
 结构化送转口径（2026-12-11 起，TD-B-23）
 -----------------------------------------
@@ -140,10 +146,11 @@ def apply_effective_columns(frame: pl.DataFrame, *,
     for base in BASE_COLUMNS:
         fix = f'{base}_fix'
         if base == 'share_div' and EFFECTIVE_SHARE_COLUMN in out.columns:
-            # 结构化口径优先：effective（总股本口径）> fix（人工修正）> 原始列
-            parts = [pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False)]
+            # 结构口径：fix（最新人工修正）> effective（快照派生，可能过期）> 原始列
+            parts = []
             if fix in out.columns:
                 parts.append(pl.col(fix).cast(pl.Float64, strict=False))
+            parts.append(pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False))
             if base in out.columns:
                 parts.append(pl.col(base).cast(pl.Float64, strict=False))
             out = out.with_columns(pl.coalesce(parts).alias(base))
@@ -170,20 +177,22 @@ def normalize_share_div_fields(frame: pl.DataFrame) -> pl.DataFrame:
     """补齐结构化送转字段并回算有效比例（幂等，供采集合并与写盘前统一调用）。
 
     - ``share_div_scope`` 空 → ``all_holders``；``share_div_basis`` 空 → ``total_shares``
-    - ``share_div_effective`` = ``no_ex_rights`` ? 0 : coalesce(fix, 原始 share_div, 0)
+    - ``share_div_effective`` = ``no_ex_rights`` ? 0 : coalesce(fix, 快照 effective, 原始 share_div, 0)
+
+    fix 排在最前：快照里的 effective 是旧派生值，不得盖掉后来写入的人工修正。
     """
     out = frame
     scope = (pl.col(SCOPE_COLUMN).cast(pl.String)
              if SCOPE_COLUMN in out.columns else pl.lit(None, dtype=pl.String))
     basis = (pl.col(BASIS_COLUMN).cast(pl.String)
              if BASIS_COLUMN in out.columns else pl.lit(None, dtype=pl.String))
-    effective = (pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False)
-                 if EFFECTIVE_SHARE_COLUMN in out.columns
-                 else pl.lit(None, dtype=pl.Float64))
-    parts = [effective]
-    for col in ('share_div_fix', 'share_div'):
-        if col in out.columns:
-            parts.append(pl.col(col).cast(pl.Float64, strict=False))
+    parts = []
+    if 'share_div_fix' in out.columns:
+        parts.append(pl.col('share_div_fix').cast(pl.Float64, strict=False))
+    if EFFECTIVE_SHARE_COLUMN in out.columns:
+        parts.append(pl.col(EFFECTIVE_SHARE_COLUMN).cast(pl.Float64, strict=False))
+    if 'share_div' in out.columns:
+        parts.append(pl.col('share_div').cast(pl.Float64, strict=False))
     parts.append(pl.lit(0.0, dtype=pl.Float64))
     fallback = pl.coalesce(parts)
     no_ex = (pl.col('no_ex_rights').fill_null(False)

@@ -98,9 +98,16 @@ class VolatilityFactors(PartitionAware):
         # 计算Garman-Klass波动率，首行为0与原实现一致
         log_high_low = (pl.col('high') / pl.col('low')).log()
         log_close_open = (pl.col('close') / pl.col('open')).log()
-        gk_raw = (0.5 * log_high_low * log_high_low - _GK_COEF * log_close_open * log_close_open).sqrt()
+        radicand = (0.5 * log_high_low * log_high_low
+                    - _GK_COEF * log_close_open * log_close_open)
         idx = pl.int_range(pl.len())
-        gk_volatility = pl.when(idx >= 1).then(gk_raw).otherwise(0.0)
+        # 负根号来自 O/H/L/C 不自洽的脏 bar（如 high==low 但 close>open）：
+        # 记明确缺失，不能 sqrt 出 NaN 污染下游滚动均值与打分
+        gk_volatility = pl.when(idx >= 1).then(
+            pl.when(radicand.is_finite() & (radicand >= 0))
+            .then(radicand.sqrt())
+            .otherwise(None)
+        ).otherwise(0.0)
 
         self.data = self.data.with_columns(
             self._p(gk_volatility).alias('_gk_volatility')

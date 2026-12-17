@@ -19,6 +19,16 @@ from src.utils.exceptions import QuantException, get_error_severity, is_retryabl
 INTERRUPT_EXIT_CODE = 130
 
 
+def escape_loguru_braces(message: str) -> str:
+    """转义消息中的花括号。
+
+    loguru 在带 ``extra=`` / 位置参数调用时会用 ``str.format`` 再格式化一次消息，
+    异常文本里的 ``{}``（如 ``ValueError("bad {}")``）会被当成占位符并抛
+    ``IndexError`` / ``KeyError``，把 excepthook 自己打崩。记录前统一转义。
+    """
+    return message.replace("{", "{{").replace("}", "}}")
+
+
 class GlobalExceptionHandler:
     """
     全局异常处理器，用于捕获和处理未捕获的异常
@@ -85,7 +95,7 @@ class GlobalExceptionHandler:
         sink = (logger.opt(exception=(exc_type, exc_value, exc_traceback))
                 if exc_traceback is not None else logger)
         sink.error(
-            f"未捕获的异常: {error_details['error_message']}",
+            f"未捕获的异常: {escape_loguru_braces(error_details['error_message'])}",
             extra={
                 "error_code": error_details.get("error_code"),
                 "error_severity": error_details.get("error_severity"),

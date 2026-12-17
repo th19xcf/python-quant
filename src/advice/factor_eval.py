@@ -669,7 +669,14 @@ class SimConfig:
 
 
 def _curve_stats(curve: pl.DataFrame, initial: float, n_days: int) -> dict[str, Any]:
-    """净值曲线 → 年化 / MDD / Calmar / Sharpe / 月胜率 / 季胜率。"""
+    """净值曲线 → 年化 / MDD / Calmar / Sharpe / 月胜率 / 季胜率。
+
+    空曲线（含无列的空 ``DataFrame()``）按「零交易」处理：净值恒为
+    ``initial``，月/季胜率为 0。旧实现在此直接引用 ``date`` / ``equity``
+    列，空曲线会抛 ``ColumnNotFoundError``。
+    """
+    if curve.is_empty() or 'date' not in curve.columns or 'equity' not in curve.columns:
+        curve = pl.DataFrame(schema={'date': pl.Date, 'equity': pl.Float64})
     values = curve['equity'].to_numpy() if not curve.is_empty() else np.array([initial])
     final = float(values[-1]) if len(values) else initial
     peaks = np.maximum.accumulate(values)
