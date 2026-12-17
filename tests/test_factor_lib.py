@@ -350,6 +350,43 @@ def test_whitelist_unavailable_falls_back_to_no_filter(monkeypatch, tmp_path):
         data.nontrading_bar_whitelist.cache_clear()
 
 
+def test_vwap_is_missing_when_volume_is_zero():
+    """amount>0 但 volume=0 的 bar：vwap 记缺失，不能出现 inf/NaN。"""
+    frame = pl.DataFrame({
+        'date': [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+        'ts_code': ['000001.SZ'] * 3,
+        'amount': [5.0e6, 1.0e6, 0.0],
+        'volume': [1000.0, 0.0, 0.0],
+        'hfq_factor': [2.0, 1.0, 1.0],
+    })
+
+    out = data.add_vwap(frame)
+
+    values = out['vwap'].to_list()
+    assert values[0] == 5.0e6 / (1000.0 * 100.0) * 2.0
+    # 零成交量：明确缺省（None），既不是 inf 也不是 0
+    assert values[1] is None
+    assert values[2] is None
+    assert out['tradable_bar'].to_list() == [True, False, False]
+    # 全列只允许「有限值或缺失」
+    assert out['vwap'].is_finite().fill_null(True).all()
+
+
+def test_vwap_keeps_previous_values_for_tradable_bars():
+    """有成交量的 bar 逐值不变：本次修复只影响 volume<=0 的占位 bar。"""
+    frame = pl.DataFrame({
+        'date': [date(2024, 1, 2), date(2024, 1, 3)],
+        'ts_code': ['000001.SZ'] * 2,
+        'amount': [1.2e6, 3.6e6],
+        'volume': [100.0, 300.0],
+        'hfq_factor': [1.0, 1.0],
+    })
+
+    out = data.add_vwap(frame)
+
+    assert out['vwap'].to_list() == [120.0, 120.0]
+
+
 def test_calendar_filter_drops_unknown_weekend_rows():
     """开启 + 白名单：不在白名单的周末行（如 2021 年）照常剔除。"""
     frame, trading = _weekend_frame()

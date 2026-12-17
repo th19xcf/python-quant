@@ -282,6 +282,24 @@ def add_suspension_aware_returns(panel: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def add_vwap(panel: pl.DataFrame) -> pl.DataFrame:
+    """补 ``vwap``（当日成交均价，原始价空间，元/股）与 ``tradable_bar``。
+
+    ``vwap = amount / (volume * 100) * hfq_factor``，分母为 0 时原写法会得到
+    ``inf``（成交额有值但成交量为 0 的占位/脏 bar），污染下游因子与排序。
+    这里对 ``volume <= 0`` 或空值的 bar 直接记缺失（``None``），与
+    ``tradable_bar=False`` 保持同一判据，不把不可成交 bar 的均价伪装成有效值。
+    """
+    tradable = pl.col('volume').is_not_null() & (pl.col('volume') > 0)
+    return panel.with_columns([
+        pl.when(tradable)
+        .then(pl.col('amount') / (pl.col('volume') * 100.0) * pl.col('hfq_factor'))
+        .otherwise(None)
+        .alias('vwap'),
+        tradable.alias('tradable_bar'),
+    ])
+
+
 def load_panel(request: PanelRequest | None = None, codes: list[str] | None = None) -> pl.DataFrame:
     """构建横截面面板（后复权价 + 原始价 + 收益 + VWAP）。
 
@@ -348,12 +366,7 @@ def load_panel(request: PanelRequest | None = None, codes: list[str] | None = No
     panel = pl.concat(frames, how='vertical_relaxed').sort(['ts_code', 'date'])
     # 停牌感知收益：跨停牌/占位 bar 记缺失，不按 bar 下标把多日缺口压成单日收益
     panel = add_suspension_aware_returns(panel)
-    panel = panel.with_columns([
-        (
-            pl.col('amount') / (pl.col('volume') * 100.0) * pl.col('hfq_factor')
-        ).alias('vwap'),
-        (pl.col('volume') > 0).alias('tradable_bar'),
-    ])
+    panel = add_vwap(panel)
     if missing:
         logger.warning(f'{len(missing)} 只标的无行情被剔除：{missing[:5]}...')
 
