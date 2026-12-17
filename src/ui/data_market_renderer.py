@@ -57,14 +57,17 @@ class MarketTableRenderer:
 
     def _build_market_cell(self, col, value, data_row):
         """构造行情单元格：数字列右对齐，并按涨跌设置前景色。"""
+        # 获取昨收价用于比较（无法解析的文本按 0.0 处理，避免 float() 抛异常）
+        preclose = self._to_float(data_row[11]) if len(data_row) > 11 and data_row[11] != "-" else 0.0
+        return self._make_market_cell(col, value, preclose)
+
+    def _make_market_cell(self, col, value, preclose):
+        """按行内已解析好的昨收价构造单元格（填表热路径，避免逐格重复解析）。"""
         item = QTableWidgetItem(value)
 
         # 设置对齐方式
         if col in [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]:
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-
-        # 获取昨收价用于比较（无法解析的文本按 0.0 处理，避免 float() 抛异常）
-        preclose = self._to_float(data_row[11]) if len(data_row) > 11 and data_row[11] != "-" else 0.0
 
         # 设置通达信风格的颜色
         if col in (3, 5):  # 涨跌幅%
@@ -75,7 +78,7 @@ class MarketTableRenderer:
         return item
 
     def _append_market_rows_to_table(self, table, rows):
-        """清空表格并逐行重建：关闭排序 → 释放旧 item → 插入新行。"""
+        """清空表格并逐行重建：关闭排序与重绘 → 一次定行数 → 填单元格。"""
         # 清空现有数据前先关闭排序
         table.setSortingEnabled(False)
 
@@ -87,14 +90,18 @@ class MarketTableRenderer:
                     del item
         table.setRowCount(0)
 
-        # 添加数据到表格
-        for data_row in rows:
-            # 添加行
-            row_pos = table.rowCount()
-            table.insertRow(row_pos)
-            # 设置数据
-            for col, value in enumerate(data_row):
-                table.setItem(row_pos, col, self._build_market_cell(col, value, data_row))
+        # 行数一次定好再逐个单元格写入：逐行 insertRow 会让 QTableWidget 反复
+        # 调整内部结构（行数越多越慢），且每次写入都触发一次重绘
+        table.setUpdatesEnabled(False)
+        try:
+            table.setRowCount(len(rows))
+            for row_pos, data_row in enumerate(rows):
+                preclose = (self._to_float(data_row[11])
+                            if len(data_row) > 11 and data_row[11] != "-" else 0.0)
+                for col, value in enumerate(data_row):
+                    table.setItem(row_pos, col, self._make_market_cell(col, value, preclose))
+        finally:
+            table.setUpdatesEnabled(True)
 
         # 按每列最长内容一次性估算列宽：带市场后缀的代码、名称等不再被截断
         apply_estimated_column_widths(table, rows)

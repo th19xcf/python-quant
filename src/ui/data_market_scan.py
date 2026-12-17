@@ -3,7 +3,7 @@
 """行情表格扫描：通达信日线文件筛选、并发解析与行数据组装。"""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 
 from src.utils.logger import logger
@@ -108,36 +108,37 @@ class MarketScanService:
         )
 
     def _quote_file_to_row(self, file_path, name_map):
-        """解析单个 .day 文件为 (行情行, 日期)；股票不适用时对应位置返回 None。"""
+        """解析单个 .day 文件为 (行情行, 日期)；股票不适用时对应位置返回 None。
+
+        先按文件名（代码 + 市场）在 stock_basic 名录里定名，未登记的指数 / 基金 /
+        退市代码直接跳过、不再打开文件——全市场 lday 里约四成文件不属于个股，
+        逐个 open 只为丢弃是最主要的浪费。
+        """
+        parsed = self._parse_day_file_code(file_path.stem)
+        if parsed is None:
+            return None, None
+
+        code, market = parsed
+        ts_code = f"{code}.{market}"
+
+        # 严格仅展示 stock_basic 已登记的个股（过滤指数/基金）；按候选格式顺序命中即止
+        if ts_code in name_map:
+            stock_name = name_map[ts_code]
+        else:
+            market_lower = market.lower()
+            stock_name = self._resolve_stock_name(
+                name_map, (f"{code}.{market_lower}", f"{market}{code}", f"{market_lower}{code}"))
+        if not stock_name:
+            return None, None
+
         quote = self.window.data_manager.read_local_quote_file(file_path)
         if quote is None:
             return None, None
 
-        date = datetime.strptime(quote.date, '%Y-%m-%d').date()
-
-        parsed = self._parse_day_file_code(file_path.stem)
-        if parsed is None:
-            return None, date
-
-        code, market = parsed
-        ts_code = f"{code}.{market}"
-        # 尝试不同的ts_code格式
-        ts_code_formats = [
-            ts_code,
-            f"{code}.{market.lower()}",
-            f"{market}{code}",
-            f"{market.lower()}{code}"
-        ]
-
-        # 严格仅展示 stock_basic 已登记的个股（过滤指数/基金）
-        stock_name = self._resolve_stock_name(name_map, ts_code_formats)
-        if not stock_name:
-            return None, date
-
-        return self._format_market_row(quote, ts_code, stock_name), date
+        return self._format_market_row(quote, ts_code, stock_name), date.fromisoformat(quote.date)
 
     def _scan_market_quotes_files(self, files, name_map, signals, task_id):
-        """并发扫描文件列表，返回 (按原文件顺序排列的表格行, 全部文件中的最新交易日)。"""
+        """并发扫描文件列表，返回 (按原文件顺序排列的表格行, 已登记个股中的最新交易日)。"""
         total_files = len(files)
         if total_files == 0:
             self._emit_market_progress(signals, task_id, 80)
@@ -167,9 +168,9 @@ class MarketScanService:
 
         latest_date = None
         table_rows = []
-        for row, date in rows_by_index:
-            if date is not None and (latest_date is None or date > latest_date):
-                latest_date = date
+        for row, trade_date in rows_by_index:
+            if trade_date is not None and (latest_date is None or trade_date > latest_date):
+                latest_date = trade_date
             if row is not None:
                 table_rows.append(row)
 

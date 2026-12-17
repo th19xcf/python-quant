@@ -7,6 +7,7 @@
 避免同一套 32 字节定长记录解析逻辑在多处重复。
 """
 
+import os
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -64,6 +65,34 @@ _DAY_DTYPE = np.dtype([
 ])
 
 
+def _is_index_stem(stem: str) -> bool:
+    """按文件名词干（小写、不含扩展名）判断是否指数：sh000xxx / sz399xxx。"""
+    if stem.startswith('sh'):
+        return stem[2:].startswith('000')
+    if stem.startswith('sz'):
+        return stem[2:].startswith('399')
+    return False
+
+
+def _is_fund_stem(stem: str) -> bool:
+    """按文件名词干判断是否基金（ETF/LOF/封闭式/REITs）。"""
+    if len(stem) != 8 or stem[:2] not in ('sh', 'sz', 'bj'):
+        return False
+    return is_fund_code(stem[2:], stem[:2])
+
+
+def _is_a_share_stem(stem: str) -> bool:
+    """按文件名词干判断是否 A 股个股（沪深北，含 B 股，不含指数/回购/板块指数）。"""
+    if len(stem) != 8 or stem[:2] not in _A_SHARE_PREFIX:
+        return False
+    if _is_index_stem(stem):
+        return False
+    body = stem[2:]
+    if body.startswith('999'):
+        return False
+    return body[0] in _A_SHARE_PREFIX[stem[:2]]
+
+
 def is_index_file(file_path) -> bool:
     """
     按文件名判断是否为指数 .day 文件。
@@ -72,12 +101,7 @@ def is_index_file(file_path) -> bool:
     指数记录的成交量字段单位为「手」，个股/基金为「股」，
     两者共用 lday 目录与 32 字节布局，必须区分处理。
     """
-    name = Path(file_path).stem.lower()
-    if name.startswith('sh'):
-        return name[2:].startswith('000')
-    if name.startswith('sz'):
-        return name[2:].startswith('399')
-    return False
+    return _is_index_stem(Path(file_path).stem.lower())
 
 
 def is_fund_file(file_path) -> bool:
@@ -86,10 +110,7 @@ def is_fund_file(file_path) -> bool:
     基金与个股共用 lday 目录与 32 字节布局，但价格缩放不同（基金 ÷1000），
     代码段判定统一委托 ``code_converter.is_fund_code``，避免前缀规则分叉。
     """
-    name = Path(file_path).stem.lower()
-    if len(name) != 8 or name[:2] not in ('sh', 'sz', 'bj'):
-        return False
-    return is_fund_code(name[2:], name[:2])
+    return _is_fund_stem(Path(file_path).stem.lower())
 
 
 def price_divisor(file_path) -> float:
@@ -104,15 +125,7 @@ def is_a_share_stock(file_path) -> bool:
     国债逆回购（sh204*/sz131*）的成交额语义与个股不同，反算比值会假命中，
     必须排除在判据之外。
     """
-    name = Path(file_path).stem.lower()
-    if len(name) != 8 or name[:2] not in _A_SHARE_PREFIX:
-        return False
-    if is_index_file(file_path):
-        return False
-    body = name[2:]
-    if body.startswith('999'):
-        return False
-    return body[0] in _A_SHARE_PREFIX[name[:2]]
+    return _is_a_share_stem(Path(file_path).stem.lower())
 
 
 def _resolve_volume(raw_vol, close, amount, *, volume_in_hand: bool,
@@ -188,13 +201,22 @@ def build_day_file_path(tdx_data_path, market: str, code: str) -> Path:
     return Path(tdx_data_path) / market / 'lday' / f'{market}{code}.day'
 
 
-def _load_content(path: Path, count: int | None) -> bytes:
-    """定位并读入末尾 count 条记录的原始字节（count=None 表示全部）。"""
-    record_count = path.stat().st_size // RECORD_SIZE
-    start = 0 if count is None else max(0, record_count - count)
+def _read_tail(path, count: int | None) -> tuple[bytes, int]:
+    """一次 open 读出末尾 count 条记录，返回 (原始字节, 完整记录数)。
+
+    count=None 表示整份文件。只 open 一次、用 seek 到文件尾取长度，避免旧实现里
+    「先 stat 再 open」的两次元数据查询（全市场 1 万多个 .day 时这是主要的单文件
+    开销）。磁盘层对裸文件描述符会出现短读，故仍走带缓冲的 ``open`` 由它循环读到
+    EOF；尾部残字节一并读入，交由解码层按原有方式处理。
+    """
     with open(path, 'rb') as f:
-        f.seek(start * RECORD_SIZE)
-        return f.read()
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        record_count = size // RECORD_SIZE
+        if record_count == 0:
+            return b'', 0
+        f.seek(0 if count is None else max(0, record_count - count) * RECORD_SIZE)
+        return f.read(), record_count
 
 
 # 少量记录（如只取末尾 2 条快照）走直接构造 date 的轻量路径，
@@ -265,16 +287,18 @@ def read_recent_records(file_path, count: int | None = None,
         list: 按时间升序排列的记录字典列表
     """
     path = Path(file_path)
-    record_count = path.stat().st_size // RECORD_SIZE
+    content, record_count = _read_tail(path, count)
     if record_count == 0:
         return []
 
+    stem = path.stem.lower()
     if volume_in_hand is None:
-        volume_in_hand = is_index_file(path)
-
-    content = _load_content(path, count)
-    cols = _decode_records(content, volume_in_hand, price_divisor(path),
-                           allow_hand_unit=is_fund_file(path) or is_a_share_stock(path))
+        volume_in_hand = _is_index_stem(stem)
+    is_fund = _is_fund_stem(stem)
+    cols = _decode_records(
+        content, volume_in_hand,
+        FUND_PRICE_DIVISOR if is_fund else STOCK_PRICE_DIVISOR,
+        allow_hand_unit=is_fund or _is_a_share_stem(stem))
     keys = tuple(cols.keys())
     return [dict(zip(keys, row, strict=False)) for row in zip(*(cols[k] for k in keys), strict=False)]
 
@@ -291,14 +315,17 @@ def parse_day_file(file_path, max_days: int | None = None) -> pl.DataFrame:
         polars.DataFrame: date/open/high/low/close/volume（手）/amount（元）
     """
     path = Path(file_path)
-    record_count = path.stat().st_size // RECORD_SIZE
+    content, record_count = _read_tail(path, max_days)
     if record_count == 0:
         return pl.DataFrame()
 
     # 批量解析：numpy frombuffer 一次解码，直接按列构建 DataFrame，避免逐记录建字典
-    cols = _decode_records(_load_content(path, max_days), is_index_file(path),
-                           price_divisor(path),
-                           allow_hand_unit=is_fund_file(path) or is_a_share_stock(path))
+    stem = path.stem.lower()
+    is_fund = _is_fund_stem(stem)
+    cols = _decode_records(
+        content, _is_index_stem(stem),
+        FUND_PRICE_DIVISOR if is_fund else STOCK_PRICE_DIVISOR,
+        allow_hand_unit=is_fund or _is_a_share_stem(stem))
     return pl.DataFrame({
         'date': cols['date'].tolist(),
         'open': cols['open'],
@@ -361,30 +388,45 @@ def read_latest_quote(file_path) -> QuoteSnapshot | None:
         QuoteSnapshot: 行情快照；文件不存在、为空或解析失败时返回 None
     """
     try:
-        records = read_recent_records(file_path, 2)
-    except (OSError, ValueError):
+        path = Path(file_path)
+        content, record_count = _read_tail(path, 2)
+    except OSError:
         return None
 
-    if not records:
+    if record_count == 0:
         return None
 
-    latest = records[-1]
-    prev = records[-2] if len(records) >= 2 else None
-    preclose = prev['close'] if prev else latest['close']
-    close = latest['close']
+    stem = path.stem.lower()
+    is_fund = _is_fund_stem(stem)
+    try:
+        cols = _decode_records(
+            content, _is_index_stem(stem),
+            FUND_PRICE_DIVISOR if is_fund else STOCK_PRICE_DIVISOR,
+            allow_hand_unit=is_fund or _is_a_share_stem(stem))
+    except ValueError:
+        return None
+
+    count = len(cols['close'])
+    if count == 0:
+        return None
+
+    latest = count - 1
+    prev = count - 2 if count >= 2 else None
+    preclose = cols['close'][prev] if prev is not None else cols['close'][latest]
+    close = cols['close'][latest]
     change = close - preclose
     pct_chg = (change / preclose) * 100 if preclose != 0 else 0.0
-    amplitude = ((latest['high'] - latest['low']) / preclose) * 100 if preclose > 0 else 0.0
+    amplitude = ((cols['high'][latest] - cols['low'][latest]) / preclose) * 100 if preclose > 0 else 0.0
 
     return QuoteSnapshot(
-        date=latest['date'].strftime('%Y-%m-%d'),
-        open=latest['open'],
-        high=latest['high'],
-        low=latest['low'],
+        date=cols['date'][latest].strftime('%Y-%m-%d'),
+        open=cols['open'][latest],
+        high=cols['high'][latest],
+        low=cols['low'][latest],
         close=close,
         preclose=preclose,
-        volume=latest['volume'],
-        amount=latest['amount'],
+        volume=cols['volume'][latest],
+        amount=cols['amount'][latest],
         change=change,
         pct_chg=pct_chg,
         amplitude=amplitude,
