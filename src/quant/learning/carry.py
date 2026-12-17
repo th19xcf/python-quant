@@ -47,6 +47,8 @@ from src.quant.learning.config import (
 )
 from src.risk.execution_rules import ExecutionRules
 
+from .labels import coerce_is_st as _coerce_is_st
+
 
 def _select_targets(ranking: Sequence[str], size: int,
                     holdings: Dict[str, Any],
@@ -126,6 +128,7 @@ class _CarryEngine:
             close=bar.get('close'),
             volume=bar.get('volume'),
             ts_code=code,
+            is_st=_coerce_is_st(bar.get('is_st')),
             trade_date=day,
         )
 
