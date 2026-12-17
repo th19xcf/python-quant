@@ -122,7 +122,7 @@ def scan_overrun_clusters(rows: list[dict[str, str]], days: int,
             if key and key not in seen:
                 seen.add(key)
                 by_reason.setdefault(key, []).append(row)
-    clusters = []
+    clusters: list[dict[str, Any]] = []
     for kind, grouped in (('归因', by_attr), ('缺失原因', by_reason)):
         for key, items in grouped.items():
             if len(items) < 2:
