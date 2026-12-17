@@ -136,6 +136,8 @@ STEP_SCRIPTS: dict[str, tuple[str, ...]] = {
     'breadth_ma': ('build_breadth_ma.py',),
     'state_vector': ('build_state_vector.py',),
     'macro': ('margin_daily.py',),
+    # 只读历史一致性判据（D7）：不写数据集，登记脚本便于「写数据未登记」体检对账。
+    'd7_history': ('d7_history_check.py',),
 }
 
 #: 判断 tools 脚本是否写数据的文本标记（只认 parquet 数据集落盘；报告/文本类不算）。

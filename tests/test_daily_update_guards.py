@@ -271,8 +271,11 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （verdict 统一 schema + RD-11 判据，非致命）；2026-12-16 新增 etf_share
     # （ETF 份额日更，需 --allow-remote，未放行跳过，非致命），共 60 步
     # （2026-12-17 新增 datamap：数据地图 / 文件地图刷新，只写 docs/，非致命）。
-    assert len(keys) == 60
+    # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）：共 61 步。
+    assert len(keys) == 61
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
+    assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
     assert keys.index('dataset_admission') < keys.index('extended_contracts')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['extended_contracts']
     assert keys.index('industry_pit_monthly') < keys.index('index_weight_monthly')
@@ -373,6 +376,39 @@ def test_dataset_admission_strict_and_critical(monkeypatch):
     monkeypatch.setattr(du.subprocess, 'run', lambda cmd, *a, **k: _Proc(1))
     ok, summary = du._run_dataset_admission(Path('data/local_store'))
     assert not ok and 'rc=1' in summary
+
+
+def test_d7_history_step_strict_and_fatal(monkeypatch):
+    """eca85216 残余回归：D7 检查接日更，命令必须带 --strict，失败即判失败（致命步）。"""
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
+
+    class _Proc:
+        returncode = 1
+        stdout = ('D7 覆盖：23/53 已覆盖（基线 8 + 新增 15），不适用 30\n'
+                  '  st_intervals: violations (25) 2482 行；顺序错 25、'
+                  '闭合区间重叠 0、哨兵 198\n')
+        stderr = ''
+
+    captured = {}
+
+    def _fake_run(cmd, *args, **kwargs):
+        captured['cmd'] = cmd
+        return _Proc()
+
+    monkeypatch.setattr(du.subprocess, 'run', _fake_run)
+    ok, detail = du._step_d7_history(types.SimpleNamespace(root=Path('data/local_store')))
+    assert ok is False
+    assert '--strict' in captured['cmd']
+    assert '--check' in captured['cmd'] and '--run' in captured['cmd']
+    assert 'st_intervals' in detail and 'rc=1' in detail
+
+    class _Pass(_Proc):
+        returncode = 0
+        stdout = 'D7 覆盖：23/53 已覆盖（基线 8 + 新增 15），不适用 30\n'
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda cmd, *a, **k: _Pass())
+    ok, detail = du._step_d7_history(types.SimpleNamespace(root=Path('data/local_store')))
+    assert ok is True and 'rc=0' in detail
 
 
 def test_step_ledger_gate_reports_gap_without_failing_run(monkeypatch):

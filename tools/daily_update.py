@@ -602,6 +602,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('manifest', 'manifest 回写与校验', True),
     ('clean_set', '洁净集快照', False),
     ('freshness', '保鲜体检', False),
+    # 2026-12-17：D7 历史一致性判据此前只能人工跑 --strict，日更与 CI 都不感知。
+    # 只读 data/，保持 --strict：覆盖自检或非 info 级违规即非零退出，按致命步阻断门禁。
+    ('d7_history', 'D7 历史一致性检查（覆盖自检 + 数据判据，strict）', True),
     # 2026-11-30：入库准入检查（DP-04 / DP-38）。2026-12-14 观察期收口（TODO-0008）
     # 切 strict：缺项即非零退出，阻断当日门禁。
     ('dataset_admission', '数据入库准入检查（strict，缺项阻断门禁）', True),
@@ -2307,6 +2310,29 @@ def _run_dataset_admission(root: Path) -> tuple[bool, str]:
     lines = [line for line in (proc.stdout or '').strip().splitlines() if line]
     summary = lines[0] if lines else '无输出'
     return proc.returncode == 0, f'{summary}（rc={proc.returncode}）'
+
+
+def _step_d7_history(plan: _Plan) -> tuple[bool, str]:
+    """D7 历史一致性检查（只读，致命）：覆盖矩阵自检 + 数据判据，``--strict`` 保留。
+
+    子进程非零退出（覆盖自检失败或非 info 级违规）即判本步失败，不降级为告警；
+    合规与分级仍由 ``config/d7_coverage.json`` 的 ``severity`` 决定（info 不计数）。
+    """
+    cmd = [sys.executable, _tool('d7_history_check.py'),
+           '--check', '--run', '--strict', '--root', str(plan.root)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=1800)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f'D7 检查未跑通（{type(exc).__name__}）'
+    lines = [line.strip() for line in (proc.stdout or '').splitlines() if line.strip()]
+    detail = lines[0] if lines else '无输出'
+    bad = [line for line in lines if ': violations' in line or ': degraded' in line]
+    if bad:
+        detail += ' | 未通过 ' + '；'.join(bad[:5])
+        if len(bad) > 5:
+            detail += f'；另 {len(bad) - 5} 项'
+    return proc.returncode == 0, f'{detail}（rc={proc.returncode}）'
 
 
 def _run_extended_contracts(root: Path) -> tuple[bool, str]:
@@ -5299,6 +5325,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'manifest': lambda: _step_manifest(plan, args, state),
         'clean_set': lambda: _step_clean_set(plan),
         'freshness': lambda: _run_freshness(plan.root),
+        'd7_history': lambda: _step_d7_history(plan),
         'dataset_admission': lambda: _run_dataset_admission(plan.root),
         'extended_contracts': lambda: _run_extended_contracts(plan.root),
         'data_snapshot': lambda: _step_data_snapshot(plan),
