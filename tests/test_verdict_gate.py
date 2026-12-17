@@ -94,6 +94,27 @@ def test_verdict_template_has_primary_metric():
     assert 'RD-11' in text
 
 
+def test_verdict_template_matches_current_gate_contract():
+    """模板必须与当前生成器、门禁字段和状态码一致，不得保留过期文案。"""
+    text = (ROOT / 'src' / 'backtest' / 'runner' / 'verdict_template.md'
+            ).read_text(encoding='utf-8')
+    header = text.split('## 1.', 1)[0]
+    for field in vg.REQUIRED_FIELDS:
+        assert vg._has(header, field), f'模板表头缺必填字段：{field}'
+    # 生成器与门禁均已存在，旧的「暂无生成器」说明必须删除。
+    assert '暂无' not in text
+    assert 'tools/verdict_gate.py --generate' in text
+    assert 'tools/verdict_gate.py --check' in text
+    assert '--check-repo' in text
+    # 状态码与当前门禁同源：回测结论三选一、L3 verdict、data_basis.status。
+    for code in ('通过', '不通过', '有条件通过'):
+        assert code in text, f'模板缺结论状态码：{code}'
+    for code in ('pass', 'eliminate', 'suspend'):
+        assert code in text, f'模板缺 L3 verdict 状态码：{code}'
+    for status in ('recorded', 'bound', 'unknown'):
+        assert status in text, f'模板缺 data_basis.status 状态码：{status}'
+
+
 def test_template_filled_with_valid_values_passes_gate():
     """模板补齐六项必填后能与 verdict_gate 对齐（含结论带说明的写法）。"""
     text = (ROOT / 'src' / 'backtest' / 'runner' / 'verdict_template.md'

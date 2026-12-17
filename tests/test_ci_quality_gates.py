@@ -36,6 +36,22 @@ def _ci_text() -> str:
     return CI.read_text(encoding='utf-8')
 
 
+def test_backtest_selfchecks_wired_offline():
+    """三条 --selfcheck 必须进 CI 且只跑离线口径，数据依赖命令不得混入。"""
+    text = _ci_text()
+    assert 'Backtest research selfchecks (offline)' in text, 'CI 未接入回测自检步骤'
+    block = text.split('Backtest research selfchecks (offline)', 1)[1].split(
+        '- name:', 1)[0]
+    commands = [line.strip() for line in block.splitlines()
+                if line.strip().startswith('python tools/')]
+    assert commands == [
+        'python tools/execution_ladder.py --selfcheck',
+        'python tools/l6_walk_forward.py --selfcheck',
+        'python tools/l9_attribution.py --selfcheck',
+    ], f'回测自检命令不完整或混入数据依赖：{commands}'
+    assert 'requires_data' not in block
+
+
 def test_coverage_ratchet_wired_with_current_scope():
     text = _ci_text()
     # 整体 73 与四块分档统一由 --blocks 判定，pytest 侧关掉单一合计下限：
