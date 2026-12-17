@@ -92,6 +92,21 @@ def test_limit_down_blocks_sell():
     assert '跌停' in result.blocked_reason
 
 
+def test_st_unknown_sell_at_st_limit_down_blocked():
+    """ST 状态未知按 ST 幅度（5%）判定：-5% 即跌停，卖出侧必须拦截。"""
+    tier = _tier()
+    row = _row(raw_prev_close=10.0, raw_open=9.5, raw_high=9.5,
+               raw_low=9.5, raw_close=9.5)
+    unknown = check_eligibility(row, tier, _config(tier), 'sell',
+                                st_status='unknown')
+    assert not unknown.ok
+    assert '跌停' in unknown.blocked_reason
+    # 对照：明确 non_st 时 -5% 未达 10% 跌停，不拦截（不误伤普通股）
+    non_st = check_eligibility(row, tier, _config(tier), 'sell',
+                               st_status='non_st')
+    assert non_st.ok, non_st.blocked_reason
+
+
 def test_suspended_zero_volume_blocked():
     tier = _tier()
     result = check_eligibility(_row(raw_volume=0), tier, _config(tier), 'buy')

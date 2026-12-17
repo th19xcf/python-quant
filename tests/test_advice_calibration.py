@@ -118,6 +118,21 @@ def test_weight_scale_only_touches_target_factor():
         assert weights[column] == original[column]
 
 
+def test_prepare_scored_passes_production_min_coverage(monkeypatch):
+    """打分调用必须与生产 pipeline / tune_advice 同源，传 min_coverage=0.5。"""
+    captured: dict = {}
+
+    def fake_attach(frame, tier, **kwargs):
+        captured.update(kwargs)
+        return frame
+
+    monkeypatch.setattr(calib, 'attach_score', fake_attach)
+    frame = pl.DataFrame({'date': [date(2024, 11, 1)], 'ts_code': ['600000.SH']})
+    calib.prepare_scored(frame, calib.base_config().tier('short'), calib.TRAIN)
+    assert calib.MIN_FACTOR_COVERAGE == 0.5
+    assert captured['min_coverage'] == 0.5
+
+
 def test_segment_and_cache_partition_by_date():
     frame = pl.DataFrame({
         'ts_code': ['A', 'B', 'A', 'B'],

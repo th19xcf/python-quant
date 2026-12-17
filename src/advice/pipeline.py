@@ -798,9 +798,12 @@ class AdviceEngine:
         block_new_buys: bool,
     ) -> None:
         """结算组合指标、剔除计数、方向漏斗与风控备注。"""
+        # 只有「延后的买入」不算已投资金；延后的卖出仍保留持仓（见
+        # _append_holding_rows 的 deferred 卖出分支），必须计入，否则现金被高估
         advice.invested = sum(
             rec.target_weight for rec in advice.rows
-            if rec.disposition != 'deferred') * equity
+            if not (rec.disposition == 'deferred'
+                    and rec.direction == DIRECTION_BUY)) * equity
         advice.cash = equity - advice.invested
         # gross_notional 为买卖双边合计；组合换手按行业惯例取单边口径
         advice.turnover = (plan.gross_notional / (2 * equity)) if equity > 0 else 0.0

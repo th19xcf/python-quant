@@ -105,7 +105,10 @@ class BaseBacktestEngine:
         # 本次回测不记账分红/送转/配股（与修复前行为一致）
         self.dividends: Mapping[str, pl.DataFrame] | None = None
         self.dividend_tax_rate: float | None = 0.0
+        self.dividend_tax: Any = None
         self.rights_policy: str = 'partial'
+        #: 最近一次回测的整手单位：参数优化/样本外子回测必须沿用同一口径
+        self.lot_size: int = 100
         # P0-4：一次参数优化中所有失败组合的台账与尝试总数。
         # 早期实现把失败的 future 只写日志后丢弃，在残缺网格上照常选最优，
         # 结果无法反映"这次优化其实只跑了 8/10 组"。

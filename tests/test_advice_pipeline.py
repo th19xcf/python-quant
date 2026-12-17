@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from _advice_synth import build_store, business_dates, write_st_snapshot, write_stock
@@ -21,6 +22,7 @@ from src.advice.models import (
     DIRECTION_SELL,
     HoldingState,
     Recommendation,
+    TierAdvice,
 )
 from src.advice.pipeline import AdviceEngine, merge_duplicate_rows
 from src.advice.portfolio import Allocation
@@ -301,6 +303,34 @@ def test_deferred_sell_does_not_free_cash_or_slot(tmp_path):
     assert buys2 == set()
     assert {intent.ts_code for intent in plan2.deferred
             if intent.side == 'buy'} == set(alloc_by_code)
+
+
+def test_invested_counts_deferred_sell_holding(tmp_path):
+    """延后卖出仍保留持仓：invested 必须计入，现金不得被高估。"""
+    engine = AdviceEngine(config=default_config('legacy'), store_root=tmp_path)
+    advice = TierAdvice(tier='short', label='短线', trade_date=date(2026, 1, 6))
+
+    def rec(direction: str, weight: float, disposition: str = 'active'):
+        return Recommendation(
+            trade_date=date(2026, 1, 6), ts_code=f'{direction}-{weight}',
+            name='X', direction=direction, target_weight=weight, shares=100,
+            ref_price=10.0, horizon='短线', validity_days=30, confidence=0.5,
+            top_factors=[], risk_notes=[], industry='沪主板',
+            industry_source='code', score=0.0, score_percentile=0.0,
+            disposition=disposition)
+
+    advice.rows = [
+        rec(DIRECTION_HOLD, 0.25, 'deferred'),  # 延后卖出：仍持仓
+        rec(DIRECTION_BUY, 0.10, 'deferred'),   # 延后买入：未建仓
+        rec(DIRECTION_BUY, 0.15),
+    ]
+    plan = SimpleNamespace(gross_notional=0.0, deferred=[])
+    risk = SimpleNamespace(counts={}, audit=[], notes=lambda *args, **kwargs: [])
+    engine._fill_stats(advice, plan, [], [], [], 1_000_000.0, {}, 0, {},
+                       risk, block_new_buys=False)
+
+    assert advice.invested == pytest.approx(400_000.0)
+    assert advice.cash == pytest.approx(600_000.0)
 
 
 def test_generate_does_not_write_repo_advice_artifacts(tmp_path):
