@@ -2436,7 +2436,7 @@ def _step_datamap(plan: _Plan) -> tuple[bool, str]:
         from tools.build_data_map import refresh
         changed, covered, total = refresh(store_root=plan.root)
         return True, f'覆盖 {covered}/{total}，写入 {changed} 个文件'
-    except Exception as exc:  # noqa: BLE001 - 地图刷新失败不能反噬日更
+    except (OSError, ValueError, RuntimeError) as exc:  # 其余异常交 _run_steps 单步边界
         return False, f'{type(exc).__name__}: {exc}'
 
 
