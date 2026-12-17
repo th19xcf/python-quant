@@ -48,9 +48,10 @@ def run_backtest_worker(engine_cls: Any, strategy: Any, data: Any, cost_model: A
         params: 本次回测使用的参数字典
         initial_capital: 初始资金
         risk_engine: 风控引擎（None 表示不启用）
-        context: 主回测执行上下文 {ts_code, industry, is_st}。必须透传，
-            否则子回测按 '__default__' 口径推导涨跌停（300/688/北交所
-            一律按主板 10%）、行业风控缺失、ST 状态未知，与主回测不可比。
+        context: 主回测执行上下文 {ts_code, industry, is_st, execution_constraints}。
+            必须透传，否则子回测按 '__default__' 口径推导涨跌停（300/688/北交所
+            一律按主板 10%）、行业风控缺失、ST 状态未知、撮合约束档退回 'full'，
+            与主回测不可比。
 
     Returns:
         Dict[str, Any]: 回测结果（附带 params）
@@ -98,6 +99,9 @@ def _run(engine_cls: Any, strategy: Any, data: Any, cost_model: Any,
     engine.risk_engine = risk_engine
 
     ctx = context or {}
+    # 撮合约束档随 context 透传（与主回测同口径）；未标注时保持引擎默认 'full'
+    engine.execution_constraints = ctx.get(
+        'execution_constraints', engine.execution_constraints)
     result = engine.run_backtest(
         initial_capital,
         ts_code=ctx.get('ts_code', ''),
