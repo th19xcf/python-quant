@@ -73,11 +73,20 @@ def test_real_report_has_dsr_and_pbo():
     assert set(report['not_evaluated']) == {'p_empirical', 'K', 'K_seg'}
 
 
-def test_n_trials_must_be_explicit():
+def test_n_trials_invalid_or_missing_family_rejected():
     with pytest.raises(TypeError):
         l6.build_report()  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         l6.build_report(n_trials=0, family_id=FAMILY)
+
+
+def test_n_trials_defaults_to_family_table(tmp_path):
+    """省略 n_trials 时按族表取值；显式不一致仍拒绝（修复前只能自报 N）。"""
+    path = _family_file(tmp_path)
+    assert l6._resolve_n_trials(None, 'fam-a', path) == 2
+    assert l6._resolve_n_trials(2, 'fam-a', path) == 2
+    with pytest.raises(ValueError, match='不一致'):
+        l6._resolve_n_trials(1, 'fam-a', path)
 
 
 def test_family_n_trials_uses_family_scoped_max_seq(tmp_path):
@@ -94,16 +103,9 @@ def test_n_trials_must_reconcile_with_family_table(tmp_path):
         l6.build_report(n_trials=1, family_id='fam-a', families_path=path)
 
 
-def test_cli_requires_n_trials_for_verdict(capsys):
-    with pytest.raises(SystemExit) as exc:
-        l6.main(['--json'])
-    assert exc.value.code == 2
-    assert '--n-trials' in capsys.readouterr().err
-
-
 def test_cli_requires_family_id_for_verdict(capsys):
     with pytest.raises(SystemExit) as exc:
-        l6.main(['--n-trials', '1', '--json'])
+        l6.main(['--json'])
     assert exc.value.code == 2
     assert '--family-id' in capsys.readouterr().err
 

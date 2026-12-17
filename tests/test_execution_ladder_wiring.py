@@ -110,3 +110,29 @@ def test_costs_still_monotone_with_wired_config(ladder_payload):
     assert m['R0']['cost_bps'] == 0.0
     assert m['R1']['cost_bps'] > 0
     assert m['R3']['cost_bps'] > m['R1']['cost_bps']
+
+
+def test_failed_fill_ratio_counts_not_tradable_expiries(ladder_payload):
+    """涨跌停/停牌作废也是成交失败，必须进失败率分子与分母。
+
+    修复前 ``run_ladder`` 只把 ``blocked_orders`` 当失败，而本面板的失败
+    全部记在 ``expired_orders(reason='not_tradable')``，于是 R3/R4 失败率恒
+    为 0、验收项「R4 成交失败率 <5%」永远通过。
+    """
+    m, meta = ladder_payload['metrics'], ladder_payload['meta']
+    for rung in ('R3', 'R4'):
+        failed = meta[rung]['expired_not_tradable'] + meta[rung]['blocked_orders']
+        assert failed > 0, rung
+        expected = round(failed / (m[rung]['trades'] + failed), 6)
+        assert m[rung]['blocked_order_ratio'] == expected, rung
+        assert m[rung]['blocked_order_ratio'] > 0.05, rung
+    for rung in ('R0', 'R1', 'R2'):
+        assert m[rung]['blocked_order_ratio'] == 0.0, rung
+
+
+def test_acceptance_fail_rate_uses_real_failed_fill_ratio(ladder_payload):
+    """验收的失败率判据必须读真实失败率，而不是恒 0 的 blocked 计数。"""
+    checks = el.verify_acceptance(ladder_payload['metrics'])
+    chk = next(c for c in checks if '失败率' in c['case'])
+    assert chk['got'] is not None and chk['got'] > 0.05, chk
+    assert chk['pass'] is False, chk

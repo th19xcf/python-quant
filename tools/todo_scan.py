@@ -11,6 +11,15 @@
 指纹只取行文本（去空白后 sha1 前 10 位），不含文件路径：文档整体搬迁换目录
 不产生新增，只有真正新增的待办行才报（同一句话在多份文件重复时按一条计）。
 
+增量口径（2026-12-17 订正，消除「行数虚高」）：
+
+* ``docs/evidence/**`` 是结论与记录类归档，不算待办，单独计 ``evidence_lines``；
+* 主数字 ``new`` 是**根因数**：同编号（如 ``TODO-0012``）或同文件相邻行
+  （行距 ≤ ``GROUP_GAP``，即同一表格/连续列表）聚合为 1 条，原始行数见
+  ``new_raw_lines``；
+* 台账已销账的行（Markdown 台账状态列 / ``docs/ops/todo_ledger.csv`` 的
+  ``status``）按编号剔除，计 ``closed_lines``。
+
 首次使用先建基线（之后只报基线之外的增量；快照缺失或版本过旧时自动重建基线）::
 
     python tools/todo_scan.py --write-baseline
@@ -24,6 +33,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import re
@@ -46,6 +56,14 @@ SOURCE_RE = re.compile(r'([^\s；|]+\.(?:md|py)):(\d+)')
 ID_RE = re.compile(r'^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$')
 A_HINTS = re.compile(r'缺口|越界|缺段|缺失|污染|口径错|错误|失败')
 SKIP_DIRS = {'.git', '.venv', 'venv', '__pycache__', '_backup', 'work', 'node_modules'}
+#: 归档证据目录：结论与记录，不是待办，单独计数不入主数字。
+EVIDENCE_PREFIX = 'docs/evidence/'
+#: 已销账台账（与 `docs/待办台账.md` 并用，不另设状态文件）。
+CLOSED_LEDGER_CSV = Path('docs/ops/todo_ledger.csv')
+CLOSED_STATUS = re.compile(r'已关闭|已完成|已销账|已取消|closed|done', re.I)
+#: 根因聚合：同文件行距 ≤ 该值视为同一块（同一表格 / 连续列表）。
+GROUP_GAP = 3
+ID_TOKEN = re.compile(r'[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+')
 
 
 def _normalize(text: str) -> str:
@@ -133,6 +151,58 @@ def parse_ledger(root: Path, ledger_path: Path) -> list[dict]:
     return rows
 
 
+def load_closed_ids(root: Path, ledger_path: Path) -> set[str]:
+    """已销账编号：复用现有两份台账（Markdown 台账状态列 + CSV 台账 ``status``）。"""
+    ids = {row['id'] for row in parse_ledger(root, ledger_path)
+           if CLOSED_STATUS.search(row['status'])}
+    try:
+        with (root / CLOSED_LEDGER_CSV).open(encoding='utf-8-sig', newline='') as handle:
+            for record in csv.DictReader(handle):
+                if CLOSED_STATUS.search(record.get('status') or ''):
+                    ident = (record.get('id') or '').strip()
+                    if ident:
+                        ids.add(ident)
+    except OSError:
+        pass
+    return ids
+
+
+def _ids_in(text: str) -> list[str]:
+    return [token for token in ID_TOKEN.findall(text) if len(token) >= 4]
+
+
+def _is_closed(item: dict, closed_ids: set[str]) -> bool:
+    return any(token in closed_ids for token in _ids_in(item['text']))
+
+
+def aggregate_root_causes(items: list[dict]) -> list[dict]:
+    """同一根因的多行命中聚合为 1 条：同编号优先，其次同文件相邻行（表格连行）。"""
+    groups: list[dict] = []
+    by_id: dict[str, dict] = {}
+    for item in sorted(items, key=lambda i: (i['path'], i['line'])):
+        tokens = _ids_in(item['text'])
+        group = next((by_id[token] for token in tokens if token in by_id), None)
+        if group is None:
+            prev = groups[-1] if groups else None
+            if (prev and prev['path'] == item['path']
+                    and 0 < item['line'] - prev['_last'] <= GROUP_GAP):
+                group = prev
+        if group is None:
+            group = {'path': item['path'], 'line': item['line'], 'text': item['text'],
+                     'kind': item['kind'], 'fp': item['fp'], 'lines': 0, 'ids': [],
+                     '_last': item['line']}
+            groups.append(group)
+        group['lines'] += 1
+        group['_last'] = item['line']
+        for token in tokens:
+            by_id.setdefault(token, group)
+            if token not in group['ids']:
+                group['ids'].append(token)
+    for group in groups:
+        group.pop('_last', None)
+    return groups
+
+
 def _load_state(path: Path) -> dict:
     """读快照；缺失或损坏按版本 0（未建基线）处理，交由 run 重建基线。"""
     if not path.is_file():
@@ -160,12 +230,16 @@ def _save_state(path: Path, known: set[str], statuses: dict[str, str]) -> None:
 
 
 def _report(new: list[dict], status_changed: list[dict], disappeared: list[dict],
-            suspected_a: list[dict], as_json: bool) -> str:
+            suspected_a: list[dict], evidence: list[dict], closed_lines: list[dict],
+            as_json: bool) -> str:
     counts = {
         'new': len(new),
+        'new_raw_lines': sum(group['lines'] for group in new),
         'new_suspected_a': len(suspected_a),
         'status_changed': len(status_changed),
         'disappeared': len(disappeared),
+        'evidence_lines': len(evidence),
+        'closed_lines': len(closed_lines),
     }
     if as_json:
         return json.dumps({
@@ -173,18 +247,24 @@ def _report(new: list[dict], status_changed: list[dict], disappeared: list[dict]
             'counts': counts,
             'new': new,
             'suspected_a': suspected_a,
+            'evidence': evidence,
+            'closed_excluded': closed_lines,
             'status_changed': status_changed,
             'disappeared': disappeared,
         }, ensure_ascii=False)
     lines = [
-        f'[todo_scan] 新增 {counts["new"]}（疑似 A {counts["new_suspected_a"]}）'
+        f'[todo_scan] 新增 {counts["new"]} 根因（原始 {counts["new_raw_lines"]} 行；'
+        f'疑似 A {counts["new_suspected_a"]}）'
+        f' / 证据类 {counts["evidence_lines"]} 行（不计入待办）'
+        f' / 已销账剔除 {counts["closed_lines"]} 行'
         f' / 状态变化 {counts["status_changed"]} / 已消失 {counts["disappeared"]}'
     ]
     if new:
         lines.append('新增：')
         for item in new[:30]:
             mark = 'A?' if item in suspected_a else '  '
-            lines.append(f'  +{mark} {item["path"]}:{item["line"]} {item["text"][:100]}')
+            lines.append(f'  +{mark} {item["path"]}:{item["line"]} ×{item["lines"]}行 '
+                         f'{item["text"][:100]}')
         if len(new) > 30:
             lines.append(f'  ... 另有 {len(new) - 30} 条')
     if status_changed:
@@ -238,9 +318,21 @@ def run(root: Path, ledger_path: Path, state_path: Path, *, write_baseline: bool
         _fingerprint(_read_lines(root / anchor['path'])[anchor['line'] - 1])
         for row in ledger for anchor in row['anchors'] if anchor['exists']
     }
-    new = [item for item in candidates
-           if item['fp'] not in known and item['fp'] not in ledger_fps]
-    suspected_a = [item for item in new if A_HINTS.search(item['text'])]
+    closed_ids = load_closed_ids(root, ledger_path)
+    fresh = [item for item in candidates
+             if item['fp'] not in known and item['fp'] not in ledger_fps]
+    pending: list[dict] = []
+    evidence: list[dict] = []
+    closed_lines: list[dict] = []
+    for item in fresh:
+        if _is_closed(item, closed_ids):
+            closed_lines.append(item)
+        elif item['path'].startswith(EVIDENCE_PREFIX):
+            evidence.append(item)
+        else:
+            pending.append(item)
+    new = aggregate_root_causes(pending)
+    suspected_a = [group for group in new if A_HINTS.search(group['text'])]
     status_changed = []
     for row in ledger:
         old = statuses.get(row['id'])
@@ -249,11 +341,12 @@ def run(root: Path, ledger_path: Path, state_path: Path, *, write_baseline: bool
     disappeared = [row for row in ledger if not row['present'] and row['anchors']]
 
     if not dry_run:
-        known.update(item['fp'] for item in new)
+        known.update(item['fp'] for item in fresh)
         statuses = {row['id']: row['status'] for row in ledger}
         _save_state(state_path, known, statuses)
 
-    print(_report(new, status_changed, disappeared, suspected_a, as_json))
+    print(_report(new, status_changed, disappeared, suspected_a, evidence,
+                  closed_lines, as_json))
     return 1 if suspected_a else 0
 
 

@@ -5,7 +5,10 @@
 - ``etf_base``：三只 ETF 等权组合拆成股票 / 债券 / 黄金三部分贡献 + 再平衡收益；
 - ``dividend``：拆成「一直满仓持有 510880」+「PB 择时增减」两部分；
   **若择时贡献 ≤0 必须写进 verdict**；
-- 验收：各项之和与总收益相差 < 2pp。
+- 验收：各项之和与**独立的**组合总收益相差 < 2pp；前向记录尚未登记组合级
+  总收益列（``portfolio_return`` / ``total_return``）时，总收益只能退回
+  ``Σ(权重×实际收益)``，verdict 明确标注 ``not_independently_verifiable``，
+  不把自洽检查当成验收通过。
 
 数据来自只读前向记录 ``work/oos_forward/records.csv``（L8）。当记录尚未
 回填实际收益时，verdict 明确写 ``not_executed``，**不编造归因数字**。
@@ -82,18 +85,28 @@ def attribute_dividend(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _weighted_total(rows: list[dict[str, Any]]) -> float:
-    """独立总收益：Σ(记录权重 × 实际收益)，不复用归因分项求和。
+def _total_return(rows: list[dict[str, Any]]) -> tuple[float, str, bool]:
+    """组合总收益：优先取记录里的组合级收益列，缺列时退回加权求和并标非独立。
 
-    验收「各项之和与总收益相差 < 2pp」的总收益必须独立于分项口径；若用
-    ``etf_base.sum + dividend`` 充当 total，gap 就退化成恒 0 的自指比较。
+    验收「各项之和与总收益相差 < 2pp」只有在总收益来自独立列（组合级
+    ``portfolio_return`` / ``total_return``）时才成立；退回 ``Σ(权重×实际收益)``
+    时两侧同源于 ``actual_return``，系统性偏差会互相抵消，只能算自洽检查。
     """
+    for column in ('portfolio_return', 'total_return'):
+        by_key: dict[str, float] = {}
+        for index, row in enumerate(rows):
+            value = row.get(column)
+            if value in (None, ''):
+                continue
+            by_key[str(row.get('date') or index)] = float(value)
+        if by_key:
+            return sum(by_key.values()), f'records.{column}', True
     total = 0.0
     for r in rows:
         if r.get('actual_return') in (None, ''):
             continue
         total += float(r.get('weight') or 0.0) * float(r['actual_return'])
-    return total
+    return total, 'sum(weight*actual_return)', False
 
 
 def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -117,8 +130,9 @@ def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     base = attribute_base(rows)
     div = attribute_dividend(rows)
     attributed = base['sum'] + (div['full_hold_return'] or 0.0)
-    total = _weighted_total(rows)
+    total, total_source, independent = _total_return(rows)
     gap = abs(total - attributed)
+    within = gap * 100 < TOLERANCE_PP
     return {
         'schema': 'l9-attribution-verdict-v1',
         'state': 'partial',
@@ -126,11 +140,21 @@ def build_verdict(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         'dividend': div,
         'attributed_sum': round(attributed, 6),
         'total': round(total, 6),
+        'total_source': total_source,
+        'self_verifiable': independent,
         'reconciliation_gap_pp': round(gap * 100, 4),
         'acceptance': {
             'tolerance_pp': TOLERANCE_PP,
-            'pass': gap * 100 < TOLERANCE_PP,
-            'evaluated': True,
+            'pass': within if independent else None,
+            'evaluated': independent,
+            'status': (('pass' if within else 'fail') if independent
+                       else 'not_independently_verifiable'),
+            'benchmark_source': total_source,
+            'note': ('总收益来自组合级独立列，gap<2pp 方可判验收通过'
+                     if independent else
+                     '总收益退回 Σ(权重×实际收益)，与分项同源于 actual_return，'
+                     '只能证明自洽、不能证明归因正确；需组合级 portfolio_return '
+                     '列才能判验收'),
         },
     }
 
@@ -148,6 +172,9 @@ def selfcheck() -> list[dict[str, Any]]:
     ]
     v = build_verdict(rows)
     base = attribute_base(rows)
+    independent_rows = [*rows,
+                        {'date': '2026-10-30', 'portfolio_return': '0.014999985'}]
+    vi = build_verdict(independent_rows)
     return [
         {'case': '无回填数据 → not_executed 不编造',
          'pass': build_verdict([])['state'] == 'not_executed'},
@@ -156,8 +183,14 @@ def selfcheck() -> list[dict[str, Any]]:
         {'case': 'v2 红利择时不计择时贡献',
          'pass': v['dividend']['status'] == 'disabled_v2_only'
          and v['dividend']['timing_contribution'] is None},
-        {'case': '归因和与总值差 <2pp',
-         'pass': v['acceptance']['pass']},
+        {'case': '缺独立总收益列 → 只算自洽、不判验收通过',
+         'pass': v['self_verifiable'] is False
+         and v['acceptance']['pass'] is None
+         and v['acceptance']['status'] == 'not_independently_verifiable'},
+        {'case': '有组合级总收益列才判 <2pp',
+         'pass': vi['self_verifiable'] is True
+         and vi['acceptance']['pass'] is True
+         and vi['reconciliation_gap_pp'] < TOLERANCE_PP},
     ]
 
 

@@ -12,12 +12,14 @@
 判据只引用 RD-11 冻结口径（``tools/l3_contract.py`` 的 ``PASS_DSR`` /
 ``P_EMPIRICAL_MAX`` / ``K_MIN`` / ``K_SEG_MIN``），本工具不再自带
 0.95 / 0.2 阈值，也不把 PBO 当通过门槛（仅诊断）。L6 单独不能给出 pass，
-经验 p / K / K_seg 由 L3 verdict 提供；``n_trials`` 必须显式传入。
+经验 p / K / K_seg 由 L3 verdict 提供；``n_trials`` 缺省按族表 N_family
+取值，显式传入仅作对账断言。
 
 用法::
 
-    python tools/l6_robustness.py --n-trials <N> --family-id <family> --json
-    python tools/l6_robustness.py --n-trials <N> --family-id <family> --out <verdict.json>
+    python tools/l6_robustness.py --family-id <family> --json
+    python tools/l6_robustness.py --family-id <family> --n-trials <N> --json  # 显式 N 仅作对账
+    python tools/l6_robustness.py --family-id <family> --out <verdict.json>
     python tools/l6_robustness.py --selfcheck
 """
 from __future__ import annotations
@@ -50,6 +52,21 @@ def family_n_trials(family_id: str, path: Path = DEFAULT_FAMILIES) -> int:
     if n < 1:
         raise ValueError(f'family {family_id} 未在族表 {path} 登记 preregister/verdict 事件')
     return n
+
+
+def _resolve_n_trials(n_trials: int | None, family_id: str,
+                      families_path: Path = DEFAULT_FAMILIES) -> int:
+    """N 一律按族表统计：缺省直接取族表，显式传入仅作对账断言。"""
+    expected = family_n_trials(family_id, families_path)
+    if n_trials is None:
+        return expected
+    if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
+        raise ValueError(f'n_trials 必须是 >=1 的整数，实际 {n_trials!r}')
+    if n_trials != expected:
+        raise ValueError(
+            f'n_trials={n_trials} 与族表 {family_id} 的 N_family={expected} 不一致；'
+            'n_trials 必须按族表重算，不得自报')
+    return expected
 
 
 def _monthly_returns(equity: list[dict[str, Any]]) -> tuple[list[str], list[float]]:
@@ -99,15 +116,15 @@ def _bench_monthly(code: str, months: list[str]) -> list[float]:
 def build_report(
     ladder: dict[str, Any] | None = None,
     *,
-    n_trials: int,
+    n_trials: int | None = None,
     family_id: str,
     families_path: Path = DEFAULT_FAMILIES,
 ) -> dict[str, Any]:
     """在真实五档净值与基准上算 DSR/PBO，输出 L6 verdict。
 
-    ``n_trials`` 无默认值：必须由调用方显式给出 L6 候选数 ``N_L6``，
-    并与族表（``config/l3_families.json``）中 ``family_id`` 的 ``N_family``
-    对账；两者不一致直接拒绝，避免自报 N 放大 DSR（RD-11）。
+    ``n_trials`` 缺省时直接取族表（``config/l3_families.json``）中
+    ``family_id`` 的 ``N_family``；显式传入只作对账断言，不一致直接拒绝，
+    避免自报 N 放大 DSR（RD-11）。
     """
     from src.backtest.performance.benchmark_eval import (
         excess_deflated_sharpe,
@@ -116,13 +133,7 @@ def build_report(
     from tools import l3_contract as contract
     from tools.execution_ladder import run_ladder
 
-    if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
-        raise ValueError(f'n_trials 必须是 >=1 的整数，实际 {n_trials!r}')
-    expected = family_n_trials(family_id, families_path)
-    if n_trials != expected:
-        raise ValueError(
-            f'n_trials={n_trials} 与族表 {family_id} 的 N_family={expected} 不一致；'
-            'n_trials 必须按族表重算，不得自报')
+    n_trials = _resolve_n_trials(n_trials, family_id, families_path)
 
     ladder = ladder or run_ladder()
     # 用 run_engine 结果重跑一次以拿 equity_curve（run_ladder 只回指标），
@@ -251,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--selfcheck', action='store_true')
     ap.add_argument('--out', type=Path, help='verdict JSON 落盘路径')
     ap.add_argument('--n-trials', type=int, default=None,
-                    help='L6 候选数 N_L6，出 verdict 时必须显式给出且与族表一致')
+                    help='可选；给出时只作与族表 N_family 的对账断言，缺省按族表取值')
     ap.add_argument('--family-id',
                     help='L3 族表 family_id；--n-trials 必须等于该族 N_family')
     ap.add_argument('--families', type=Path, default=DEFAULT_FAMILIES,
@@ -266,10 +277,8 @@ def main(argv: list[str] | None = None) -> int:
               '\n'.join(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}" for r in rows))
         return 0 if ok else 1
 
-    if args.n_trials is None:
-        ap.error('出 verdict 必须显式给 --n-trials（不再默认 1）')
     if not args.family_id:
-        ap.error('出 verdict 必须显式给 --family-id（--n-trials 与族表对账）')
+        ap.error('出 verdict 必须显式给 --family-id（N 按族表取值）')
     report = build_report(n_trials=args.n_trials, family_id=args.family_id,
                           families_path=args.families)
     if args.out:

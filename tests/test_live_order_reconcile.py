@@ -46,6 +46,23 @@ def test_reconcile_share_mismatch_rejected():
     assert not missing['pass']  # 缺失对账侧也判失败，不静默当通过
 
 
+def test_missing_price_rejected_instead_of_zero_share_order():
+    """缺价必须抛错拒绝写单；修复前会静默生成 0 股伪订单污染对账。"""
+    signals = [{'date': '2026-12-10', 'ts_code': '510300.SH',
+                'weight': '0.5', 'sleeve': 'etf_base'}]
+    with pytest.raises(ValueError, match='缺成交价'):
+        derive_orders(signals, capital=1_000_000,
+                      price_of=lambda c, d: None)
+    with pytest.raises(ValueError, match='缺成交价'):
+        derive_orders(signals, capital=1_000_000,
+                      price_of=lambda c, d: 0.0)
+    # 零权重行即便缺价也应正常给出 0 股（不是伪订单，是目标为空仓）
+    zero = derive_orders([{'date': '2026-12-10', 'ts_code': '510880.SH',
+                           'weight': '0.0', 'sleeve': 'dividend'}],
+                         capital=1_000_000, price_of=lambda c, d: None)
+    assert zero[0]['target_shares'] == 0
+
+
 def test_load_signals_read_only(tmp_path):
     import csv
 

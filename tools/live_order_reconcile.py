@@ -50,19 +50,28 @@ def load_signals(path: Path = RECORD, *, on_date: str | None = None) -> list[dic
 
 
 def derive_orders(signals: list[dict[str, Any]], *, capital: float,
-                  price_of: Callable[[str, str], float],
+                  price_of: Callable[[str, str], float | None],
                   lot_size: int = 100) -> list[dict[str, Any]]:
-    """从信号派生订单：目标股数按 lot 向下取整，零头留现金。"""
+    """从信号派生订单：目标股数按 lot 向下取整，零头留现金。
+
+    非零权重而价格缺失（``None`` / ``<=0``）时直接抛错：缺价若是静默按 0 股
+    处理，会生成伪订单并污染月度三方对账。零权重行表示目标空仓，缺价仍给
+    0 股。
+    """
     out: list[dict[str, Any]] = []
     for r in signals:
         code = r['ts_code']
         day = r['date']
         px = price_of(code, day)
         weight = float(r['weight'])
-        shares = int((capital * weight / px) // lot_size) * lot_size if px > 0 else 0
+        if weight != 0 and (px is None or px <= 0):
+            raise ValueError(
+                f'{day} {code} 缺成交价（price={px!r}），拒绝生成 0 股伪订单')
+        price = float(px) if px else 0.0
+        shares = int((capital * weight / price) // lot_size) * lot_size if price > 0 else 0
         out.append({
             'date': day, 'ts_code': code, 'sleeve': r.get('sleeve', ''),
-            'target_weight': f'{weight:.6f}', 'model_price': f'{px:.4f}',
+            'target_weight': f'{weight:.6f}', 'model_price': f'{price:.4f}',
             'target_shares': shares,
         })
     return out
@@ -122,24 +131,24 @@ def _read_shares(path: Path) -> dict[tuple[str, str], int]:
     return out
 
 
-def _fund_price(code: str, day: str) -> float:
-    """生产价格来源：fund 前复权收盘（只读）。"""
+def _fund_price(code: str, day: str) -> float | None:
+    """生产价格来源：fund 前复权收盘（只读）。缺文件 / 缺当日行返回 ``None``。"""
     import pandas as pd
 
     mkt = 'sh' if code.endswith('.SH') else 'sz'
     p = ROOT / 'data' / 'local_store' / 'quotes' / 'fund' / mkt / f'{code}.parquet'
     if not p.is_file():
-        return 0.0
+        return None
     df = pd.read_parquet(p)
     dcol = next((c for c in df.columns if 'date' in c.lower()), None)
     if dcol is None:
-        return 0.0
+        return None
     sub = df[df[dcol].astype(str).str.startswith(day)]
     if sub.empty:
-        return 0.0
+        return None
     if 'open' in sub.columns:
         return float(sub['open'].iloc[0])
-    return 0.0
+    return None
 
 
 def selfcheck() -> list[dict[str, Any]]:
@@ -154,11 +163,17 @@ def selfcheck() -> list[dict[str, Any]]:
     model = {(o['date'], o['ts_code']): o['target_shares'] for o in orders}
     ok = reconcile(orders, model, model)
     bad = reconcile(orders, {(k): v + 100 for k, v in model.items()}, model)
+    try:
+        derive_orders(signals, capital=100_000, price_of=lambda c, d: 0.0)
+        missing_price_rejected = False
+    except ValueError:
+        missing_price_rejected = True
     return [
         {'case': '订单派生按 lot 取整', 'pass': orders[0]['target_shares'] == 8300
          and orders[1]['target_shares'] == 0},
         {'case': '三方完全一致 → 通过', 'pass': ok['pass'] and ok['match_rate'] == 1.0},
         {'case': '实际与模型差 100 股 → 拒绝', 'pass': bad['pass'] is False},
+        {'case': '缺价拒绝生成 0 股伪订单', 'pass': missing_price_rejected},
     ]
 
 
@@ -217,7 +232,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.mode == 'signal':
-        orders = derive_orders(signals, capital=args.capital, price_of=_fund_price)
+        try:
+            orders = derive_orders(signals, capital=args.capital, price_of=_fund_price)
+        except ValueError as exc:
+            print(f'[error] {exc}')
+            return 1
         _write_csv(ORDERS / f'{args.date}.csv', orders, ORDER_COLS)
         print(f'[signal] {args.date} 派生 {len(orders)} 笔订单 → {ORDERS / (args.date + ".csv")}')
         return 0
@@ -225,7 +244,11 @@ def main(argv: list[str] | None = None) -> int:
     # settle：需要实际与 R4 两侧
     if not args.actual or not args.r4:
         ap.error('--settle 需 --actual 与 --r4')
-    orders = derive_orders(signals, capital=args.capital, price_of=_fund_price)
+    try:
+        orders = derive_orders(signals, capital=args.capital, price_of=_fund_price)
+    except ValueError as exc:
+        print(f'[error] {exc}')
+        return 1
     result = reconcile(orders, _read_shares(Path(args.actual)), _read_shares(Path(args.r4)))
     _write_csv(RECON / f'{args.date}.csv', result['rows'], RECON_COLS)
     print(f'[settle] {args.date} 对账 {result["order_count"]} 笔，'

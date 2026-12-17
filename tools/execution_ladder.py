@@ -177,14 +177,16 @@ def decompose_ladder(metrics: dict[str, dict[str, float]], *,
     }
 
 
-def blocked_order_ratio(n_trades: int, n_blocked: int) -> float:
-    """成交失败率 = 被阻塞单 / (成交单 + 被阻塞单)。
+def blocked_order_ratio(n_trades: int, n_failed: int) -> float:
+    """成交失败率 = 失败单 / (成交单 + 失败单)。
 
-    被阻塞单不会出现在 ``trades`` 里，分母必须把它们补回来；旧口径
-    ``blocked / trades`` 会在成交少、阻塞多时低估失败率。
+    失败单不会出现在 ``trades`` 里，分母必须把它们补回来；旧口径
+    ``blocked / trades`` 会在成交少、阻塞多时低估失败率。``n_failed`` 必须
+    含两类失败：挂单簿 ``blocked_orders`` 与涨跌停/停牌作废的
+    ``expired_orders(reason='not_tradable')``——只传前者会让失败率恒 0。
     """
-    denom = int(n_trades) + int(n_blocked)
-    return round(int(n_blocked) / denom, 6) if denom > 0 else 0.0
+    denom = int(n_trades) + int(n_failed)
+    return round(int(n_failed) / denom, 6) if denom > 0 else 0.0
 
 
 def summarize_checks(checks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -397,7 +399,9 @@ def run_ladder(
         not_tradable = sum(1 for e in expired_items
                            if e.get('reason') == 'not_tradable')
         trades_n = len(result.get('trades') or [])
-        m['blocked_order_ratio'] = blocked_order_ratio(trades_n, blocked)
+        # 成交失败 = 挂单簿阻塞 + 涨跌停/停牌作废；只数 blocked 会让失败率恒 0。
+        failed_fills = blocked + not_tradable
+        m['blocked_order_ratio'] = blocked_order_ratio(trades_n, failed_fills)
         metrics[rung] = m
         lot_size = 100 if cfg['constraints'] == 'full' else 1
         shares = [int(t.get('shares') or 0) for t in (result.get('trades') or [])]
@@ -407,6 +411,7 @@ def run_ladder(
             'timing': cfg['timing'], 'constraints': cfg['constraints'],
             'lot_size': lot_size, 'blocked_orders': blocked,
             'expired_orders': expired, 'expired_not_tradable': not_tradable,
+            'failed_fills': failed_fills,
             # 整手偏离笔数：R3 起必须为 0（lot_size=100 取整），R0–R2 为 lot_size=1
             'lot_violations': sum(1 for s in shares if s % 100),
         }

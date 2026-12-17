@@ -328,6 +328,15 @@ def load_families(path: Path = DEFAULT_FAMILIES) -> list[dict]:  # noqa: C901
                 raise ValueError(f'{path}: verdict 事件 verdict 非法')
             if not isinstance(row.get('n_trials'), int) or row['n_trials'] < 1:
                 raise ValueError(f'{path}: verdict 事件 n_trials 必须 >=1')
+            expected_state = contract.VERDICT_STATE[row['verdict']]
+            state = row.get('state')
+            if state is None:
+                # 历史事件没有 state 字段：按唯一映射在读取时规范化（不写回文件）
+                row['state'] = expected_state
+            elif state != expected_state:
+                raise ValueError(
+                    f'{path}: verdict={row["verdict"]} 的 state 必须是 '
+                    f'{expected_state}，实际 {state!r}；verdict=pass 不等于已接受 PASS')
         if row['event'] == 'accepted':
             if not isinstance(row.get('seq'), int) or row['seq'] < 1:
                 raise ValueError(f'{path}: accepted 事件 seq 必须 >=1')
@@ -936,6 +945,21 @@ def _base_event(record: Verdict, event: str, n_seq: int, batch_key: str,
     }
 
 
+def _verdict_event(record: Verdict, n_trials: int, batch_key: str,
+                   spec_hash: str) -> dict:
+    """判决事件：``state`` 由 ``contract.VERDICT_STATE`` 唯一映射给出。
+
+    ``verdict=pass`` 只表示统计结论通过，落的 state 是 ``STATISTICAL_PASS``，
+    不是已接受的 ``PASS``；写入已接受清单仍只由复核后的 ``accepted`` 事件触发。
+    """
+    event = _base_event(record, 'verdict', n_trials, batch_key, spec_hash)
+    event.update({'judge_seq': record.judge_seq,
+                  'verdict': record.verdict,
+                  'state': contract.VERDICT_STATE[record.verdict],
+                  'n_trials': n_trials})
+    return event
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser = argparse.ArgumentParser(
         prog='python tools/l3_lineage_check.py',
@@ -1045,11 +1069,8 @@ def _run_verdict(args, records: list[Verdict], errors: list[str],
               f'{"允许" if allowed else "拒绝"}：{reason}')
         if not (allowed and preregs):
             continue
-        pending = _base_event(candidate, 'verdict', expected,
-                              preregs[0]['batch_key'], preregs[0]['spec_hash'])
-        pending.update({'judge_seq': candidate.judge_seq,
-                        'verdict': candidate.verdict,
-                        'n_trials': expected})
+        pending = _verdict_event(candidate, expected,
+                                 preregs[0]['batch_key'], preregs[0]['spec_hash'])
         pendings.append(pending)
     validation_errors = validate(
         existing + candidates, errors, events + pendings,

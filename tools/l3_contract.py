@@ -50,6 +50,14 @@ STATES = (
     'RETURNED', 'ACTIVE', 'VOID', 'FROZEN', 'OPEN',
 )
 VERDICTS = ('pass', 'eliminate', 'suspend', 'none')
+#: verdict 词表 → 族表/台账 state 的唯一映射（标准 §0.1 第 2 条）。
+#: ``pass`` 只表示统计结论通过，落台账一律写 ``STATISTICAL_PASS``，
+#: 不得写成已接受的 ``PASS``；``none`` 不产生统计结论，故不映射。
+VERDICT_STATE = {
+    'pass': 'STATISTICAL_PASS',
+    'eliminate': 'ELIMINATED',
+    'suspend': 'SUSPENDED',
+}
 UNFREEZES = ('none', 'extend_K30_judge2', 'extend_data')
 NONSTATISTICAL_STATES = ('RETURNED', 'DATA_INSUFFICIENT')
 
@@ -838,6 +846,7 @@ __all__ = [
     'UNFREEZES',
     'VERDICTS',
     'VERDICT_FIELDS',
+    'VERDICT_STATE',
     'VERDICT_FIELD_NAMES',
     'VERDICT_PREFIX',
     'VerdictExistsError',

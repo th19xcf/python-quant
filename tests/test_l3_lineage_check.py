@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from tools import l3_lineage_check as l3
 
 L1 = 'a' * 12
@@ -732,3 +734,36 @@ def test_lineage_collision_check_is_bidirectional():
     assert l3._lineage_conflict('a' * 16, {'a' * 12})
     assert l3._lineage_conflict('a' * 12, {'a' * 16})
     assert not l3._lineage_conflict('a' * 12, {'b' * 12})
+
+
+def test_verdict_state_mapping_is_single_source():
+    """族表 pass 与台账 STATISTICAL_PASS 只有一个映射来源。"""
+    mapping = l3.contract.VERDICT_STATE
+    assert mapping == {'pass': 'STATISTICAL_PASS',
+                       'eliminate': 'ELIMINATED', 'suspend': 'SUSPENDED'}
+    assert 'PASS' not in mapping.values()
+
+
+def test_load_families_normalizes_legacy_pass_state(tmp_path):
+    """历史判决事件缺 state：读取时按映射补 STATISTICAL_PASS，不改写文件。"""
+    events = l3.load_families(
+        _write_ledger(tmp_path, [_verdict_event(verdict='pass')]))
+    assert events[0]['state'] == 'STATISTICAL_PASS'
+
+
+def test_load_families_rejects_pass_recorded_as_accepted(tmp_path):
+    """verdict=pass 若被记成已接受 PASS，加载即拒绝（修复前静默通过）。"""
+    row = dict(_verdict_event(verdict='pass'), state='PASS')
+    with pytest.raises(ValueError, match='STATISTICAL_PASS'):
+        l3.load_families(_write_ledger(tmp_path, [row]))
+
+
+def test_verdict_event_records_mapped_state():
+    """新写入的判决事件带 state，且 pass 只落 STATISTICAL_PASS。"""
+    record = l3.Verdict(path=None, lineage_id=L1, parent_lineage_id='none',
+                        family_id=FAM, judge_seq=1, verdict='pass', dsr=0.86,
+                        n_trials=1, data_end=D1, unfreeze='none',
+                        v3='compared', evidence={})
+    event = l3._verdict_event(record, 1, BATCH, 'a' * 64)
+    assert event['verdict'] == 'pass'
+    assert event['state'] == 'STATISTICAL_PASS'
