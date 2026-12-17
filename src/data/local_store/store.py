@@ -643,7 +643,9 @@ class LocalFactorStore:
         self._fund_factor_lazy: pl.LazyFrame | None = None
         self._fund_factor_file_mtime: int | None = None
         self._dividend_rows: dict[str, pl.DataFrame] | None = None
+        self._dividend_file_mtime: int | None = None
         self._fund_dividend_rows: dict[str, pl.DataFrame] | None = None
+        self._fund_dividend_file_mtime: int | None = None
         # 快照文件 mtime 的 TTL 缓存：{路径: (检查时刻, mtime)}，避免每次命中都 stat()
         self._mtime_checks: dict[Path, tuple[float, int | None]] = {}
         self._lock = threading.RLock()
@@ -687,16 +689,26 @@ class LocalFactorStore:
         return {str(group[key][0]): group for group in frame.partition_by(key, maintain_order=True)}
 
     def _load_dividends(self) -> dict[str, pl.DataFrame]:
+        """个股分红快照按 mtime 失效：跨进程重建后无需调用 ``invalidate``。"""
+        path = self._dividend_path
+        file_mtime = self._cached_mtime(path)
         with self._lock:
-            if self._dividend_rows is None:
-                self._dividend_rows = self._partition(self._dividend_path, 'ts_code')
+            if (self._dividend_rows is None
+                    or self._dividend_file_mtime != file_mtime):
+                self._dividend_rows = (self._partition(path, 'ts_code')
+                                       if file_mtime is not None else {})
+                self._dividend_file_mtime = file_mtime
             return self._dividend_rows
 
     def _load_fund_dividends(self) -> dict[str, pl.DataFrame]:
+        path = self._fund_dividend_path
+        file_mtime = self._cached_mtime(path)
         with self._lock:
-            if self._fund_dividend_rows is None:
-                self._fund_dividend_rows = self._partition(
-                    self._fund_dividend_path, 'ts_code')
+            if (self._fund_dividend_rows is None
+                    or self._fund_dividend_file_mtime != file_mtime):
+                self._fund_dividend_rows = (self._partition(path, 'ts_code')
+                                            if file_mtime is not None else {})
+                self._fund_dividend_file_mtime = file_mtime
             return self._fund_dividend_rows
 
     def _cached_mtime(self, path: Path) -> int | None:
@@ -732,7 +744,9 @@ class LocalFactorStore:
             self._fund_factor_lazy = None
             self._fund_factor_file_mtime = None
             self._dividend_rows = None
+            self._dividend_file_mtime = None
             self._fund_dividend_rows = None
+            self._fund_dividend_file_mtime = None
 
     def _factor_frame(self, ts_code: str) -> pl.DataFrame | None:
         """按代码读取因子片段（LRU 缓存；快照文件被重建后自动失效）。"""

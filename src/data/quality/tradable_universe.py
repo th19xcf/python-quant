@@ -51,11 +51,12 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dividend_effective import ensure_effective_columns
+from src.data.local_store.paths import default_store_root
 from src.utils.code_converter import to_ts_code
 from src.utils.dates import as_date
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ROOT = PROJECT_ROOT / 'data' / 'local_store'
+DEFAULT_ROOT = default_store_root()
 UNIVERSE_DIR = ('meta', 'universe')
 EXCLUSIONS_FILE = 'universe_exclusions.parquet'
 SUMMARY_FILE = 'universe_exclusions.json'

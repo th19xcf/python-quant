@@ -189,6 +189,24 @@ def test_unknown_st_window_is_admitted_with_pending_flag() -> None:
     assert engine.eligible('600010.SH', '2024-06-03', 'strict') == (True, [])
 
 
+def test_unknown_st_window_excludes_code_with_st_history() -> None:
+    """曾有 ST 区间的标的在覆盖窗口外不得放行（剔 ST fail-closed）。"""
+    info = make_code(
+        '600011.SH',
+        start=date(2003, 1, 2),
+        end=date(2024, 6, 3),
+        quotes=[date(2003, 1, 2), date(2024, 6, 3)],
+        st_intervals=[
+            (date(2024, 5, 6).toordinal(), date(2025, 3, 6).toordinal())
+        ],
+    )
+    engine = make_engine([info])
+
+    ok, reasons = engine.eligible('600011.SH', '2003-01-02', 'standard')
+    assert ok is False
+    assert reasons == ['st_unknown_excluded']
+
+
 def test_suspected_st_is_marked_but_not_admitted_by_default() -> None:
     """疑似 ST 默认不参与 strict，开关打开后才剔除。"""
     info = make_code('600002.SH', quotes=[date(2024, 6, 3)])
@@ -338,6 +356,9 @@ def test_fund_pending_scope_degrades_without_etf_codes(
     monkeypatch.setattr(
         'src.data.quality.clean_set.FUND_ETF_CODES_CACHE',
         tmp_path / 'missing.txt')
+    monkeypatch.setattr(
+        'src.data.quality.clean_set.remote_quality_db_enabled',
+        lambda config=None: True)
     monkeypatch.setattr(
         'src.data.quality.clean_set._fund_etf_codes_from_db', boom)
     assert _load_fund_etf_codes() is None
@@ -669,6 +690,9 @@ def test_fund_etf_cache_expired_refreshes_and_rewrites(
     monkeypatch.setattr(
         'src.data.quality.clean_set.FUND_ETF_CODES_CACHE', cache)
     monkeypatch.setattr(
+        'src.data.quality.clean_set.remote_quality_db_enabled',
+        lambda config=None: True)
+    monkeypatch.setattr(
         'src.data.quality.clean_set._fund_etf_codes_from_db',
         lambda: {'510300.SH', '588000.SH'})
 
@@ -691,6 +715,9 @@ def test_fund_etf_cache_expired_falls_back_on_db_error(
     def boom() -> set[str]:
         raise ConnectionError('offline')
 
+    monkeypatch.setattr(
+        'src.data.quality.clean_set.remote_quality_db_enabled',
+        lambda config=None: True)
     monkeypatch.setattr(
         'src.data.quality.clean_set._fund_etf_codes_from_db', boom)
     assert _load_fund_etf_codes() == {'510300.SH'}

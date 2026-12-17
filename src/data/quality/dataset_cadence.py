@@ -26,8 +26,10 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-#: 数据根（与 dataset_contracts 一致）
-DEFAULT_ROOT = 'data/local_store'
+from src.data.local_store.paths import default_store_root
+
+#: 数据根（与 dataset_contracts 一致；统一由中央解析器给出）
+DEFAULT_ROOT = str(default_store_root())
 #: 源端恢复后自动撤销的停更标记（由 source_recovery 写入）
 STALE_REVOKED_REL = 'meta/registry/stale_revoked.json'
 
