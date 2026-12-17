@@ -211,10 +211,11 @@ def run_cli(asof: str | None = None, panel_root: str | None = None) -> None:
     logger.info('约束校验：{}（{}）', '已生成' if constraints.generated else '未生成',
                 constraints.asof or '—')
     for item in constraints.items:
+        verdict = {'pass': '通过', 'fail': '违规'}.get(item.status, '未校验')
         logger.info('约束：{} 上限 {:.0%}｜实际 {}｜{}｜{}',
                     item.name, item.limit,
                     '—' if item.actual is None else f'{item.actual:.2%}',
-                    '通过' if item.passed else '违规', item.detail)
+                    verdict, item.detail)
     for note in constraints.notes:
         logger.info('说明：{}', note)
 

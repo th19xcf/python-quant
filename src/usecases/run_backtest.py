@@ -206,6 +206,9 @@ def _assemble_risk_engine(
     has_volume = all(
         frame is None or volume_column in frame.columns for frame in frames)
     notes: list[str] = []
+    # 因缺数据而被关掉的规则必须留痕：这些约束是「无法判定」而不是「合规」，
+    # 下游不得把规则缺失当成已通过。
+    not_evaluable: list[dict[str, str]] = []
 
     if not is_portfolio:
         engine = single_asset_risk_engine()
@@ -213,6 +216,10 @@ def _assemble_risk_engine(
             engine = default_risk_engine(
                 position_limit=1.0, include_industry=False, include_liquidity=False)
             notes.append('数据缺 volume 列，已关闭单日成交量/ADV 参与率规则')
+            not_evaluable.extend([
+                {'rule': 'max_order_volume_ratio', 'reason': '数据缺 volume 列'},
+                {'rule': 'max_adv_participation', 'reason': '数据缺 volume 列'},
+            ])
         profile = {
             'source': 'default',
             'mode': 'single',
@@ -234,6 +241,7 @@ def _assemble_risk_engine(
                 '权重上限放宽到 100%，避免默认集把回测压成 0 成交',
                 *notes,
             ],
+            'not_evaluable': not_evaluable,
         }
         return engine, profile
 
@@ -270,11 +278,21 @@ def _assemble_risk_engine(
             notes.append(
                 f'行业映射缺失 {len(missing)} 只（示例 {missing[:3]}），'
                 '已关闭行业权重/HHI 规则；如需行业约束请传 industry_map')
+            not_evaluable.extend([
+                {'rule': 'max_industry_weight',
+                 'reason': f'行业映射缺失 {len(missing)} 只，行业集中度无法评估'},
+                {'rule': 'max_industry_hhi',
+                 'reason': f'行业映射缺失 {len(missing)} 只，行业 HHI 无法评估'},
+            ])
         else:
             notes.append('组合标的 <2，行业集中度规则无意义，已关闭')
 
     if not has_volume:
         notes.append('数据缺 volume 列，已关闭单日成交量/ADV 参与率规则')
+        not_evaluable.extend([
+            {'rule': 'max_order_volume_ratio', 'reason': '数据缺 volume 列'},
+            {'rule': 'max_adv_participation', 'reason': '数据缺 volume 列'},
+        ])
 
     engine = default_risk_engine(
         position_limit=position_limit,
@@ -300,6 +318,7 @@ def _assemble_risk_engine(
                 DEFAULT_RISK_LIMITS['max_adv_participation'] if has_volume else None),
         },
         'notes': notes or ['默认阈值全部生效，无需放宽'],
+        'not_evaluable': not_evaluable,
     }
 
 

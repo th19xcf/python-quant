@@ -359,6 +359,13 @@ def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
     commission_est = sum(max(t['price'] * t['shares'] * commission_rate, min_commission)
                          for t in trades)
     sizes = sorted(path_sizes)
+    # 按规则分组的拦单分布：正式 run 事后可区分「被哪条约束拦下」，
+    # 不再依赖临时脚本回捞 rejected_orders 明细。
+    rejected = result.get('rejected_orders') or []
+    by_rule: Dict[str, int] = {}
+    for item in rejected:
+        rule_name = str(item.get('rule') or 'unknown')
+        by_rule[rule_name] = by_rule.get(rule_name, 0) + 1
     return {
         'start': start_day.isoformat(),
         'end': end_day.isoformat(),
@@ -384,7 +391,8 @@ def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
         'members_min': sizes[0] if sizes else 0,
         'members_max': sizes[-1] if sizes else 0,
         'expired_orders': len(result.get('expired_orders') or []),
-        'rejected_orders': len(result.get('rejected_orders') or []),
+        'rejected_orders': len(rejected),
+        'rejected_by_rule': dict(sorted(by_rule.items())),
         'blocked_orders': len(result.get('blocked_orders') or []),
         'fill_confidence': result.get('fill_confidence'),
         'scaled_buy_orders': result.get('scaled_buy_orders', 0),

@@ -627,6 +627,20 @@ class TestMaxOrderVolumeRatio:
         assert not rule.check(order, empty_portfolio).passed
 
 
+def test_profile_marks_missing_industry_as_not_evaluable():
+    """缺行业映射时行业规则被关掉，profile 必须标 not_evaluable 而非默认合规。"""
+    import polars as pl
+
+    from src.usecases.run_backtest import _assemble_risk_engine
+
+    blank = pl.DataFrame({'date': [], 'close': [], 'volume': []})
+    data = {'600000.SH': blank, '000001.SZ': blank}
+    engine, profile = _assemble_risk_engine(
+        None, True, data, None, '', {'600000.SH': '银行'})
+    assert [rule.name for rule in engine.rules].count('max_industry_weight') == 0
+    marked = {item['rule'] for item in profile['not_evaluable']}
+    assert marked == {'max_industry_weight', 'max_industry_hhi'}
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

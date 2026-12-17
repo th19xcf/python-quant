@@ -373,7 +373,7 @@ class PortfolioRiskPage(BaseTaskPage, SizedTableMixin):
                 item.name,
                 f'{item.limit:.0%}',
                 '—' if item.actual is None else f'{item.actual:.2%}',
-                f'{"通过" if item.passed else "违规"}｜{item.detail}',
+                f'{self._verdict(item)}｜{item.detail}',
             ]
             alignments = (
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -383,10 +383,15 @@ class PortfolioRiskPage(BaseTaskPage, SizedTableMixin):
             )
             for column, text in enumerate(values):
                 cell = self._item(text, alignments[column])
-                if column == 3 and not item.passed:
+                if column == 3 and item.status == 'fail':
                     cell.setForeground(self._brush(self._pal.sell))
                 table.setItem(row, column, cell)
         self._finalize_table(table)
+
+    @staticmethod
+    def _verdict(item: Any) -> str:
+        """约束三态文案：缺数据记「未校验」，不得显示成「通过」。"""
+        return {'pass': '通过', 'fail': '违规'}.get(item.status, '未校验')
 
     @staticmethod
     def _pct(value: float | None, sign: bool = True) -> str:

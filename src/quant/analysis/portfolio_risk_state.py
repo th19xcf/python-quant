@@ -9,8 +9,10 @@
 
 - 仓位一律用「占可用资金的比例」表示，不做杠杆，缩放系数上限 1.00；
 - 已实现波动率用 20 日对数收益标准差年化（252 交易日）；
-- 回撤一律是「指数收盘相对近 250 个交易日高点」的跌幅，负值表示回撤；
-- 任一输入缺失只影响对应环节，缺失环节不调整、不插值、不外推。
+- 回撤一律是「指数收盘相对近 252 个交易日高点」的跌幅，负值表示回撤；
+- 任一输入缺失只影响对应环节，缺失环节不调整、不插值、不外推；
+- 约束校验缺输入时记 ``not_evaluable``（``passed=False``），不得当成通过，
+  与回测闸门 ``src.risk`` 的 fail-closed 同向。
 """
 
 from __future__ import annotations
@@ -74,13 +76,26 @@ class RiskBudget:
 
 @dataclass(frozen=True)
 class ConstraintItem:
-    """一条约束的实测值与判定。"""
+    """一条约束的实测值与判定。
+
+    ``evaluable=False`` 表示缺输入、本条无法判定：此时 ``passed`` 恒为
+    ``False``，``status`` 为 ``not_evaluable``。缺数据不得显示成「通过」，
+    与回测闸门（``src.risk``）的 fail-closed 口径一致。
+    """
 
     name: str
     limit: float
     actual: float | None
     passed: bool
     detail: str
+    evaluable: bool = True
+
+    @property
+    def status(self) -> str:
+        """``pass`` / ``fail`` / ``not_evaluable`` 三态，供页面与 CLI 判定。"""
+        if not self.evaluable:
+            return 'not_evaluable'
+        return 'pass' if self.passed else 'fail'
 
 
 @dataclass(frozen=True)
@@ -251,7 +266,7 @@ def check_constraints(
     ]
     notes = ['权重按持仓文件自身口径归一后校验。']
     if not industry_of:
-        notes.append('行业归属缺失（申万 PIT 表未命中），单行业约束记为未校验。')
+        notes.append('行业归属缺失（申万 PIT 表未命中），单行业约束记为未校验（not_evaluable），不判通过。')
     return ConstraintReport(
         asof=asof, source=source, generated=True, items=tuple(items), notes=tuple(notes),
     )
@@ -259,8 +274,8 @@ def check_constraints(
 
 def _industry_item(weights: Mapping[str, float], industry_of: Mapping[str, str]) -> ConstraintItem:
     if not industry_of:
-        return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, None, True,
-                              '未校验：缺行业归属')
+        return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, None, False,
+                              '未校验：缺行业归属（数据不足，不判通过）', evaluable=False)
     buckets: dict[str, float] = {}
     unknown = 0.0
     for code, weight in weights.items():
@@ -270,14 +285,22 @@ def _industry_item(weights: Mapping[str, float], industry_of: Mapping[str, str])
             continue
         buckets[industry] = buckets.get(industry, 0.0) + weight
     if not buckets:
-        return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, None, True,
-                              '未校验：行业归属全部缺失')
+        return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, None, False,
+                              '未校验：行业归属全部缺失（数据不足，不判通过）', evaluable=False)
     worst = max(buckets.items(), key=lambda item: item[1])
     detail = f'最高行业 {worst[0]} {worst[1]:.2%}'
     if unknown > 0:
         detail += f'｜未归类 {unknown:.2%}'
-    return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, worst[1],
-                          worst[1] <= MAX_INDUSTRY_WEIGHT, detail)
+    if worst[1] > MAX_INDUSTRY_WEIGHT:
+        return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, worst[1], False, detail)
+    # 未归类权重全部归入最高行业是上界：上界仍不越限才可判通过，
+    # 否则集中度可能被低估（与闸门「存在未映射持仓即拒绝」同向）。
+    if worst[1] + unknown > MAX_INDUSTRY_WEIGHT:
+        return ConstraintItem(
+            '单行业权重', MAX_INDUSTRY_WEIGHT, worst[1], False,
+            detail + f'｜未归类权重可能使集中度越过 {MAX_INDUSTRY_WEIGHT:.0%}，数据不足不判通过',
+            evaluable=False)
+    return ConstraintItem('单行业权重', MAX_INDUSTRY_WEIGHT, worst[1], True, detail)
 
 
 def _name_item(weights: Mapping[str, float]) -> ConstraintItem:
@@ -289,8 +312,9 @@ def _name_item(weights: Mapping[str, float]) -> ConstraintItem:
 
 def _turnover_item(one_way_turnover: float | None) -> ConstraintItem:
     if one_way_turnover is None:
-        return ConstraintItem('单边换手', MAX_ONE_WAY_TURNOVER, None, True,
-                              '未校验：台账缺同交易日变动金额')
+        return ConstraintItem('单边换手', MAX_ONE_WAY_TURNOVER, None, False,
+                              '未校验：台账缺同交易日变动金额（数据不足，不判通过）',
+                              evaluable=False)
     return ConstraintItem('单边换手', MAX_ONE_WAY_TURNOVER, one_way_turnover,
                           one_way_turnover <= MAX_ONE_WAY_TURNOVER,
                           f'当日调仓单边换手 {one_way_turnover:.2%}')
