@@ -74,5 +74,5 @@ PY
 - `src/quant/learning/carry.py:76-80`（`_lot_floor` 实现）
 - `src/quant/learning/evaluator.py:199`、`:425`（默认 `carry=DEFAULT_CARRY`）
 - `tests/test_learning_walk_forward.py::test_default_carry_trades_whole_lots`（锁定默认 100 股）
-- 说明：本次为模拟默认参数变更，不涉及 47 张契约数据表，故未写入
-  `config/methodology_change_registry.json` 的 D7 数据口径登记表。
+- 登记：`config/methodology_change_registry.json` 同名 `change_id`（`affected_tables=[]`，
+  以 `affected_scope` 声明为学习层模拟默认参数，不改 47 张契约数据表）。
