@@ -228,6 +228,11 @@ class BaseBacktestEngine:
         rsi_w = int(strategy.params.get('rsi_period', 14))
         st_period = int(strategy.params.get('st_period', 10))
         st_multiplier = float(strategy.params.get('st_multiplier', 3.0))
+        # MACD 周期同样取自策略参数：此前写死 12/26/9，参数网格里换任何
+        # fast/slow/signal 都产出逐笔相同的列，属于假网格
+        macd_fast = int(strategy.params.get('fast_period', 12))
+        macd_slow = int(strategy.params.get('slow_period', 26))
+        macd_signal = int(strategy.params.get('signal_period', 9))
 
         exprs = []
 
@@ -236,8 +241,8 @@ class BaseBacktestEngine:
         exprs.append(close.rolling_mean(window_size=short_w, min_samples=short_w).alias(ma_column(short_w)))
         exprs.append(close.rolling_mean(window_size=long_w, min_samples=long_w).alias(ma_column(long_w)))
 
-        # EMA / MACD：统一走共享公式层（标准 EMA 口径）
-        macd_dict = macd_exprs(close_col, 12, 26, 9)
+        # EMA / MACD：统一走共享公式层（标准 EMA 口径），周期由策略参数驱动
+        macd_dict = macd_exprs(close_col, macd_fast, macd_slow, macd_signal)
         exprs.extend([
             macd_dict['macd'].alias(FACTOR_CONTRACT.column(ROLE_MACD)),
             macd_dict['signal'].alias(FACTOR_CONTRACT.column(ROLE_MACD_SIGNAL)),
