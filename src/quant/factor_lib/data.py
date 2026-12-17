@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -282,6 +283,29 @@ def add_suspension_aware_returns(panel: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def codes_fingerprint(codes: list[str]) -> str:
+    """返回标的清单的稳定指纹（顺序敏感）。
+
+    缓存键必须能区分「同尺寸不同 universe」：只用 ``len(codes)`` 会让两组
+    不同标的静默命中同一份面板缓存，读出对方的结果。
+    """
+    digest = hashlib.sha256('\n'.join(codes).encode('utf-8')).hexdigest()
+    return digest[:16]
+
+
+def panel_cache_name(
+    codes: list[str],
+    request: PanelRequest,
+    factor_version: str,
+    calendar_tag: str,
+) -> str:
+    """面板缓存文件名：尺寸 + 标的指纹 + 区间 + 因子版本 + 日历口径。"""
+    return (
+        f'panel_{len(codes)}_{codes_fingerprint(codes)}_{request.start}_{request.end}_'
+        f'{factor_version}{calendar_tag}_{PANEL_RET_VERSION}.parquet'
+    )
+
+
 def load_panel(request: PanelRequest | None = None, codes: list[str] | None = None) -> pl.DataFrame:
     """构建横截面面板（后复权价 + 原始价 + 收益 + VWAP）。
 
@@ -312,9 +336,8 @@ def load_panel(request: PanelRequest | None = None, codes: list[str] | None = No
         '' if trading_dates is None
         else f'_cal_{request.calendar_filter_mode}'
     )
-    cache_path = _cache_dir() / (
-        f'panel_{len(codes)}_{request.start}_{request.end}_{factor_version}'
-        f'{calendar_tag}_{PANEL_RET_VERSION}.parquet'
+    cache_path = _cache_dir() / panel_cache_name(
+        codes, request, factor_version, calendar_tag
     )
     if request.use_cache and cache_path.exists():
         return _with_derived(pl.read_parquet(cache_path))

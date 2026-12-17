@@ -19,7 +19,15 @@ jobs:
           python -m pip install -U pip
           python -m pip install poetry
           poetry config virtualenvs.create false
-          poetry install --with dev
+          # gui 组（PySide6 + pyqtgraph）必须装在 CI 里：缺它时 26 个 UI 测试
+          # 会在 pytest.importorskip 处静默跳过，UI 代码实际零覆盖。
+          poetry install --with dev,gui
+      - name: Install Qt runtime libraries
+        # offscreen 平台仍加载 Qt6Gui，需要 libEGL/libGL 等运行库；
+        # 缺库会让 import PySide6 直接失败而不是 skip。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
       - name: Ruff (src)
         run: ruff check src
       - name: Ruff (tools official entrypoints)
@@ -122,6 +130,26 @@ jobs:
             --cov-report=term-missing --cov-report=json:coverage.json \
             --cov-fail-under=0
           python tools/check_module_coverage.py --blocks --coverage-json coverage.json
+      - name: UI tests (offscreen, gui group required)
+        # 这 26 个文件都以 pytest.importorskip("PySide6") 开头：必须在同一 job
+        # 装上 gui 组后显式跑一遍，否则它们会被静默 skip 而 CI 仍报绿。
+        # 先 import 断言依赖真的在，再跑用例；skip 明细用 -rs 打印。
+        run: |
+          python -c "import PySide6, pyqtgraph; print('PySide6', PySide6.__version__)"
+          pytest tests/test_advice_ui.py tests/test_attribution_selection.py \
+            tests/test_chart_context_menu.py tests/test_finance_page.py \
+            tests/test_fund_section.py tests/test_hsl_thresholds.py \
+            tests/test_indicator_display.py tests/test_indicator_labels.py \
+            tests/test_latest_snapshot_unified.py tests/test_main_smoke.py \
+            tests/test_mouse_handlers.py tests/test_p1_hardening.py \
+            tests/test_strategy_lab_save.py tests/test_strategy_lab_signal_rows.py \
+            tests/test_strategy_lab_ui_smoke.py tests/test_table_sizing.py \
+            tests/test_table_sorting.py tests/test_ui_chart_manager.py \
+            tests/test_ui_chart_renderers.py tests/test_ui_chip_panel.py \
+            tests/test_ui_index_controller.py tests/test_ui_navigation.py \
+            tests/test_ui_smoke.py tests/test_ui_stock_controller.py \
+            tests/test_ui_table_sizing_shared.py tests/test_ui_task_page_base.py \
+            -q -rs
       - name: Slow integration tests (excluded from default addopts)
         # 默认 addopts 排除 slow（日常迭代快），这里显式跑回 3 个 slow 测试点
         # （14 个用例）：
@@ -151,7 +179,12 @@ jobs:
           python -m pip install -U pip
           python -m pip install poetry
           poetry config virtualenvs.create false
-          poetry install --with dev
+          # 同 test job：装 gui 组，UI 用例不再被 importorskip 静默跳过
+          poetry install --with dev,gui
+      - name: Install Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
       - name: Offline full suite (data-dependent cases auto-skipped)
         run: pytest -m "not requires_data and not perf and not slow" -q
 

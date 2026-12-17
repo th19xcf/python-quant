@@ -198,8 +198,8 @@ class IndexDataController:
         """按 index_basic.category 展示指数行情，样式与其他指数页保持一致。"""
         self.window._load_index_data(market='all', title=f"{category_name}指数", category_filter=category_name)
 
-    def _show_index_data_task(self, index_name, task_id=None, signals=None):
-        """后台任务函数"""
+    def _show_index_data_task(self, index_name, days=None, task_id=None, signals=None):
+        """后台任务函数；``days`` 非空时只保留最近 N 个交易日。"""
         try:
             index_code = self.window.index_service.resolve_ts_code(index_name)
             if index_code == index_name:
@@ -214,6 +214,9 @@ class IndexDataController:
 
             if df is None or df.is_empty():
                 return {"success": False, "message": f"未获取到 {index_name} 的数据"}
+
+            if days is not None:
+                df = df.tail(days)
 
             logger.info(f"成功获取 {len(df)} 条 {index_name}({index_code}) 的数据")
 
@@ -293,24 +296,105 @@ class IndexDataController:
         global_task_manager.task_completed.connect(on_task_completed)
         global_task_manager.task_error.connect(on_task_error)
 
-    def show_latest_5days_data(self) -> None:
-        """
-        Show latest 5 days index data
-        """
-        try:
-            logger.info("Showing latest 5 days index data")
+    def show_latest_5days_data(self, index_name: str = '上证指数') -> None:
+        """异步加载指定指数最近 5 个交易日并在行情表格展示。"""
+        logger.info(f"Showing latest 5 days index data: {index_name}")
+        self.window.statusBar().showMessage(f"加载 {index_name} 近5日数据...", 0)
 
-            self.window.stock_table.setSortingEnabled(False)
+        task_id = global_task_manager.create_task(
+            f"获取{index_name}近5日数据",
+            self._show_index_data_task,
+            (index_name, 5),
+        )
+
+        def on_task_completed(completed_task_id, result):
+            if completed_task_id != task_id:
+                return
+            try:
+                global_task_manager.task_completed.disconnect(on_task_completed)
+                global_task_manager.task_error.disconnect(on_task_error)
+            except RuntimeError as exc:
+                logger.debug(f"近5日任务收尾断开信号失败（未连接或已销毁）: {type(exc).__name__}: {exc}")
+
+            if not isinstance(result, dict) or "success" not in result:
+                logger.error(
+                    f"获取{index_name}近5日数据任务返回结果缺少 success 字段: "
+                    f"task_id={completed_task_id}, result_type={type(result).__name__}, result={result!r}"
+                )
+                self.window.statusBar().showMessage("加载失败: 任务返回结果格式异常（缺少 success 字段）", 5000)
+                return
+            if result["success"]:
+                self._render_latest_5days(result)
+            else:
+                message = result.get("message") or f"加载{index_name}近5日数据失败（任务未返回原因）"
+                logger.error(message)
+                self.window.stock_table.setRowCount(0)
+                self.window.statusBar().showMessage(message, 5000)
+
+        def on_task_error(error_task_id, error_message):
+            if error_task_id != task_id:
+                return
+            try:
+                global_task_manager.task_completed.disconnect(on_task_completed)
+                global_task_manager.task_error.disconnect(on_task_error)
+            except RuntimeError as exc:
+                logger.debug(f"近5日任务失败收尾断开信号失败（未连接或已销毁）: {type(exc).__name__}: {exc}")
             self.window.stock_table.setRowCount(0)
+            self.window.statusBar().showMessage(f"加载失败: {error_message}", 5000)
 
-            headers = ["日期", "代码", "名称", "涨跌幅", "涨跌额", "最高价", "最低价", "收盘价", "开盘价", "成交量"]
-            self.window.stock_table.setColumnCount(len(headers))
-            self.window.stock_table.setHorizontalHeaderLabels(headers)
+        global_task_manager.task_completed.connect(on_task_completed)
+        global_task_manager.task_error.connect(on_task_error)
 
-            # Simplified for brevity - reuse logic or delegate if possible
-            # But since this was explicit in the original file, I'll keep the key parts
-            # Assuming logic is similar to _on_index_impl but for multiple days
-            pass
+    @staticmethod
+    def _format_cell(value, digits: int = 2) -> str:
+        """把行情数值格式化为表格文本；缺失值统一显示 ``-``。"""
+        if value is None:
+            return '-'
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return '-'
+        if number != number:  # NaN
+            return '-'
+        return f"{number:.{digits}f}"
 
-        except (OSError, RuntimeError, ValueError) as e:
-            logger.exception(f"Error showing 5 days data: {e}")
+    def _render_latest_5days(self, result) -> None:
+        """把近 5 日指数结果渲染到行情表格。"""
+        df = result.get("data") if isinstance(result, dict) else None
+        index_name = result.get("index_name") if isinstance(result, dict) else None
+        index_code = result.get("index_code") if isinstance(result, dict) else None
+        if df is None or index_name is None or index_code is None:
+            logger.error(
+                f"近5日指数结果缺少必要字段: data_type={type(df).__name__}, "
+                f"index_name={index_name!r}, index_code={index_code!r}"
+            )
+            self.window.statusBar().showMessage("显示近5日数据失败: 任务返回结果缺少必要字段", 5000)
+            return
+
+        records = list(df.iter_rows(named=True)) if hasattr(df, "iter_rows") else list(df.to_dict("records"))
+        window = self.window
+        window.stock_table.setSortingEnabled(False)
+        window.stock_table.setRowCount(0)
+
+        headers = ["日期", "代码", "名称", "涨跌幅", "涨跌额", "最高价", "最低价", "收盘价", "开盘价", "成交量"]
+        window.stock_table.setColumnCount(len(headers))
+        window.stock_table.setHorizontalHeaderLabels(headers)
+
+        for record in records:
+            window._add_table_row([
+                str(record.get("date", ""))[:10],
+                index_code,
+                index_name,
+                self._format_cell(record.get("pct_chg")),
+                self._format_cell(record.get("change")),
+                self._format_cell(record.get("high")),
+                self._format_cell(record.get("low")),
+                self._format_cell(record.get("close")),
+                self._format_cell(record.get("open")),
+                self._format_cell(record.get("volume"), 0),
+            ])
+
+        if hasattr(window, 'table_interaction_manager'):
+            window.table_interaction_manager.restore_sort_state()
+        window.stock_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        window.statusBar().showMessage(f"已加载 {index_name} 近5日数据（{len(records)} 条）", 3000)

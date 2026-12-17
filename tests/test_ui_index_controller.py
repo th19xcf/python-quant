@@ -279,3 +279,103 @@ def test_render_index_result_skips_short_rows(monkeypatch):
     assert "上证指数(000001.SH)" in warnings[0]
     assert "字段数=3" in warnings[0]
     assert window.added_rows == [valid_row]
+
+
+class _StatefulTable:
+    """记录行数/表头的最小表格替身。"""
+
+    def __init__(self):
+        self.row_count = 0
+        self.headers = []
+        self.sorting_enabled = True
+
+    def setSortingEnabled(self, enabled):
+        self.sorting_enabled = enabled
+
+    def setRowCount(self, count):
+        self.row_count = count
+
+    def setColumnCount(self, count):
+        self.column_count = count
+
+    def setHorizontalHeaderLabels(self, headers):
+        self.headers = list(headers)
+
+    def setEditTriggers(self, triggers):
+        self.edit_triggers = triggers
+
+
+def _synthetic_index_frame(days=8):
+    """合成 8 个交易日的指数日线（不读本地数据）。"""
+    import datetime
+
+    import polars as pl
+
+    start = datetime.date(2026, 12, 1)
+    return pl.DataFrame(
+        {
+            "date": [start + datetime.timedelta(days=i) for i in range(days)],
+            "ts_code": ["000001.SH"] * days,
+            "open": [3200.0 + i for i in range(days)],
+            "high": [3210.0 + i for i in range(days)],
+            "low": [3190.0 + i for i in range(days)],
+            "close": [3205.0 + i for i in range(days)],
+            "pct_chg": [0.1 * i for i in range(days)],
+            "change": [1.0 * i for i in range(days)],
+            "volume": [1000 + i for i in range(days)],
+        }
+    )
+
+
+def test_show_latest_5days_renders_last_five_rows(monkeypatch):
+    """近5日展示不再空桩：取回日线尾部 5 行并写入行情表。"""
+    controller, window, manager, fake_logger = _make_controller(monkeypatch)
+    window.stock_table = _StatefulTable()
+    window.index_service = SimpleNamespace(resolve_ts_code=lambda name: "000001.SH")
+    frame = _synthetic_index_frame()
+    window.data_manager = SimpleNamespace(get_index_data=lambda *args, **kwargs: frame)
+
+    def _append_row(row):
+        window.added_rows.append(row)
+        window.stock_table.row_count += 1
+
+    window._add_table_row = _append_row
+
+    controller.show_latest_5days_data()
+
+    task_name, func, args = manager.created[0]
+    assert args == ("上证指数", 5)
+    result = func(*args)
+    assert result["success"] is True
+    assert len(result["data"]) == 5
+
+    manager.task_completed.emit("index-task-1", result)
+
+    assert window.stock_table.row_count == 5
+    assert window.stock_table.headers == [
+        "日期", "代码", "名称", "涨跌幅", "涨跌额", "最高价", "最低价", "收盘价", "开盘价", "成交量",
+    ]
+    assert len(window.added_rows) == 5
+    assert window.added_rows[0][0] == "2026-12-04"
+    assert window.added_rows[-1][0] == "2026-12-08"
+    assert window.added_rows[-1][1] == "000001.SH"
+    assert window.added_rows[-1][2] == "上证指数"
+    assert window.added_rows[-1][7] == "3212.00"
+    assert window.status_messages[-1] == ("已加载 上证指数 近5日数据（5 条）", 3000)
+
+
+def test_show_latest_5days_empty_data_reports_failure(monkeypatch):
+    """无数据时不渲染半成品，提示失败并清零行数。"""
+    controller, window, manager, fake_logger = _make_controller(monkeypatch)
+    window.stock_table = _StatefulTable()
+    window.index_service = SimpleNamespace(resolve_ts_code=lambda name: "000001.SH")
+    window.data_manager = SimpleNamespace(get_index_data=lambda *args, **kwargs: _synthetic_index_frame(0))
+
+    controller.show_latest_5days_data()
+    task_name, func, args = manager.created[0]
+    result = func(*args)
+    manager.task_completed.emit("index-task-1", result)
+
+    assert result["success"] is False
+    assert window.stock_table.row_count == 0
+    assert window.status_messages[-1] == ("未获取到 上证指数 的数据", 5000)

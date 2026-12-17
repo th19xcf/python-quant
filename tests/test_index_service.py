@@ -151,16 +151,35 @@ class _FakeLabel:
 
 
 def _layout_stub(index_service, text: str = ''):
-    """构造只挂状态栏依赖的 Mixin 子类实例，不建窗口、不碰 Qt。"""
+    """构造只挂状态栏依赖的 Mixin 子类实例，不建窗口。"""
+    from PySide6.QtCore import QObject
+
     from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
 
-    class _Stub(MainWindowLayoutMixin):
+    class _Stub(QObject, MainWindowLayoutMixin):
         pass
 
     stub = _Stub()
     stub.index_service = index_service
     stub.market_info_label = _FakeLabel(text)
     return stub
+
+
+def _refresh_and_wait(stub, timeout: float = 5.0) -> None:
+    """触发一次状态栏刷新并等待后台取数线程结束（行情渲染是异步的）。"""
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    stub._refresh_market_info()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if getattr(stub, '_market_info_thread', None) is None:
+            break
+        time.sleep(0.01)
+    app.processEvents()
 
 
 def test_intraday_quote_uses_calendar_session_as_realtime_basis(monkeypatch):
@@ -216,7 +235,7 @@ def test_status_bar_falls_back_to_daily_when_intraday_unavailable():
         is_trading_session=lambda: False,
     ))
 
-    stub._refresh_market_info()
+    _refresh_and_wait(stub)
 
     text = stub.market_info_label.text()
     assert text.count('(12-15 收盘)') == 2, text
@@ -238,7 +257,7 @@ def test_status_bar_clears_text_when_all_sources_fail():
         text='上证指数: 3400.00 +1.23% (10:23 盘中)',
     )
 
-    stub._refresh_market_info()
+    _refresh_and_wait(stub)
 
     assert stub.market_info_label.text() == '指数行情：取数失败（离线）'
     assert '盘中' not in stub.market_info_label.text()
