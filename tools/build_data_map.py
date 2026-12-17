@@ -42,6 +42,7 @@ import difflib
 import hashlib
 import io
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -68,6 +69,10 @@ MAX_FILES_PER_TABLE = 40
 SCHEMA_SAMPLE = 3
 #: 覆盖度目标（未达标时脚本在摘要里明确写「未达标」）。
 COVERAGE_TARGET = 0.95
+#: 写出下限：纳入数低于上一版登记数的该比例时拒绝写出（防截断覆盖）。
+WRITE_FLOOR_RATIO = 0.9
+#: 从已落盘地图头部解析「已纳入 X / 磁盘 Y 个 parquet」。
+_COVERAGE_RE = re.compile(r'已纳入 ([\d,]+) / 磁盘 ([\d,]+) 个 parquet')
 
 #: 日期列候选（按优先级）；命中即用于起止与主键推断。
 DATE_COLUMNS: tuple[str, ...] = (
@@ -690,10 +695,17 @@ def _render_file_map() -> str:
 
 # ---------------------------------------------------------------- 落盘与校验
 
-def generate(root: Path = ROOT, light: bool = False) -> tuple[
+def generate(root: Path = ROOT, light: bool = False,
+             store_root: Path | None = None) -> tuple[
         str, str, str, str, int, int]:
-    """返回（数据地图 md, csv, 文件地图 md, 指纹, 已纳入数, 磁盘总数）。"""
-    store = root / STORE_REL
+    """返回（数据地图 md, csv, 文件地图 md, 指纹, 已纳入数, 磁盘总数）。
+
+    ``root`` 是仓库根（用于定位 ``docs/`` 与默认数据根）；``store_root`` 显式给出
+    列存根，供日更直接传 ``plan.root``（= ``data/local_store``），避免再拼一层。
+    """
+    store = store_root if store_root is not None else root / STORE_REL
+    if not store.is_dir():
+        raise RuntimeError(f'数据根不存在或不可读：{store}')
     units, uncovered = build_units(store, light=light)
     covered, total = _coverage(store, units)
     fingerprint = _fingerprint(units)
@@ -729,12 +741,38 @@ def _csv_index(text: str) -> dict[str, dict[str, str]]:
     return {row['路径']: row for row in reader}
 
 
+def _check_map_integrity(problems: list[str], md_text: str,
+                         recorded_rows: dict[str, dict[str, str]],
+                         current_rows: dict[str, dict[str, str]]) -> None:
+    """地图自身完整性：空地图 / 被截断的地图即使指纹自洽也判不通过。"""
+    covered, total = _recorded_coverage()
+    if not _COVERAGE_RE.search(md_text):
+        problems.append('docs/数据地图.md 缺少「覆盖度自检」行，疑似被截断')
+    elif covered <= 0 or total <= 0:
+        problems.append(
+            f'docs/数据地图.md 登记覆盖 {covered}/{total} 个 parquet（空地图）')
+    elif covered / total < COVERAGE_TARGET:
+        problems.append(
+            f'docs/数据地图.md 覆盖 {covered}/{total} 低于 {COVERAGE_TARGET:.0%}')
+    for section in ('## 一、主题索引', '## 二、列名反查', '## 三、逐表清单'):
+        if section not in md_text:
+            problems.append(f'docs/数据地图.md 缺章节：{section}')
+    if not recorded_rows:
+        problems.append('docs/数据地图.csv 只有表头、没有表单元（空地图）')
+    elif current_rows and len(recorded_rows) < len(current_rows) * WRITE_FLOOR_RATIO:
+        problems.append(
+            f'docs/数据地图.csv 表单元 {len(recorded_rows)} 个，'
+            f'低于当前 {len(current_rows)} 个的 {WRITE_FLOOR_RATIO:.0%}')
+
+
 def _check_data_map(problems: list[str], csv_text: str,
                     fingerprint: str) -> None:
+    md_text = ''
     if not DATA_MAP_MD.is_file():
         problems.append('docs/数据地图.md 缺失，请跑 --apply')
     else:
-        recorded = _parse_fingerprint(DATA_MAP_MD.read_text(encoding='utf-8'))
+        md_text = DATA_MAP_MD.read_text(encoding='utf-8')
+        recorded = _parse_fingerprint(md_text)
         if recorded != fingerprint:
             problems.append(
                 f'manifest 指纹漂移：已落盘 {recorded or "(缺失)"} → 当前 {fingerprint}')
@@ -743,6 +781,7 @@ def _check_data_map(problems: list[str], csv_text: str,
         return
     recorded_rows = _csv_index(DATA_MAP_CSV.read_text(encoding='utf-8'))
     current_rows = _csv_index(csv_text)
+    _check_map_integrity(problems, md_text, recorded_rows, current_rows)
     keys = ('行数_manifest', 'manifest_sha', 'schema_sig')
     for path in sorted(set(recorded_rows) | set(current_rows)):
         if path not in recorded_rows:
@@ -777,14 +816,20 @@ def _check_file_map(problems: list[str], file_md: str, root: Path) -> None:
             problems.append(f'仓库顶层目录未在文件地图登记：{name}')
 
 
-def check(root: Path = ROOT) -> int:
+def check(root: Path = ROOT, store_root: Path | None = None) -> int:
     started = time.perf_counter()
-    _map_md, csv_text, file_md, fingerprint, covered, total = generate(
-        root, light=True)
+    try:
+        _map_md, csv_text, file_md, fingerprint, covered, total = generate(
+            root, light=True, store_root=store_root)
+    except RuntimeError as exc:
+        print(f'{exc}；--check 失败')
+        return 1
     problems: list[str] = []
     _check_data_map(problems, csv_text, fingerprint)
     _check_file_map(problems, file_md, root)
-    if total and covered / total < COVERAGE_TARGET:
+    if total == 0:
+        problems.append('磁盘 parquet 数为 0：数据根为空或不可读')
+    elif covered / total < COVERAGE_TARGET:
         problems.append(f'覆盖度 {covered}/{total} 低于 {COVERAGE_TARGET:.0%}')
     elapsed = (time.perf_counter() - started) * 1000
     if problems:
@@ -796,9 +841,37 @@ def check(root: Path = ROOT) -> int:
     return 0
 
 
-def refresh(root: Path = ROOT) -> tuple[int, int, int]:
+def _recorded_coverage() -> tuple[int, int]:
+    """已落盘地图头部登记的（已纳入, 磁盘总数）；解析不到返回 (0, 0)。"""
+    if not DATA_MAP_MD.is_file():
+        return 0, 0
+    match = _COVERAGE_RE.search(DATA_MAP_MD.read_text(encoding='utf-8')[:2048])
+    if not match:
+        return 0, 0
+    return (int(match.group(1).replace(',', '')),
+            int(match.group(2).replace(',', '')))
+
+
+def _guard_before_write(covered: int, total: int) -> None:
+    """空结果 / 大幅缩水一律拒绝写出，宁可不更新也不覆盖成空地图。"""
+    if total <= 0 or covered <= 0:
+        raise RuntimeError(
+            f'扫描到 {covered} / 磁盘 {total} 个 parquet（疑似数据根不可读或传错），'
+            '拒绝写出地图')
+    recorded, _recorded_total = _recorded_coverage()
+    floor = int(recorded * WRITE_FLOOR_RATIO)
+    if recorded and covered < floor:
+        raise RuntimeError(
+            f'覆盖 {covered} 个 parquet，低于上一版登记 {recorded} 的'
+            f' {WRITE_FLOOR_RATIO:.0%}（{floor}），拒绝写出地图')
+
+
+def refresh(root: Path = ROOT,
+            store_root: Path | None = None) -> tuple[int, int, int]:
     """日更调用：重算并落盘（内容未变不重写），返回（写入数, 纳入, 磁盘总数）。"""
-    md, csv_text, file_md, _fingerprint, covered, total = generate(root)
+    md, csv_text, file_md, _fingerprint, covered, total = generate(
+        root, store_root=store_root)
+    _guard_before_write(covered, total)
     changed = sum((
         _write_if_changed(DATA_MAP_MD, md),
         _write_if_changed(DATA_MAP_CSV, csv_text),
@@ -817,16 +890,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.check:
         return check(ROOT)
-    md, csv_text, file_md, fingerprint, covered, total = generate(ROOT)
     if args.apply:
-        changed = [
-            _write_if_changed(DATA_MAP_MD, md),
-            _write_if_changed(DATA_MAP_CSV, csv_text),
-            _write_if_changed(FILE_MAP_MD, file_md),
-        ]
-        print(f'覆盖 {covered}/{total}，指纹 {fingerprint}，'
-              f'写入 {sum(changed)} 个文件（未变化不重写）')
+        changed, covered, total = refresh(ROOT)
+        _fingerprint = _parse_fingerprint(
+            DATA_MAP_MD.read_text(encoding='utf-8'))
+        print(f'覆盖 {covered}/{total}，指纹 {_fingerprint}，'
+              f'写入 {changed} 个文件（未变化不重写）')
         return 0
+    md, csv_text, file_md, fingerprint, covered, total = generate(ROOT)
     print(f'覆盖 {covered}/{total}，指纹 {fingerprint}；数据地图 {len(md)} 字节，'
           f'文件地图 {len(file_md)} 字节（未落盘，加 --apply）')
     return 0

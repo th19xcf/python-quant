@@ -2401,10 +2401,14 @@ def _step_data_snapshot(plan: _Plan) -> tuple[bool, str]:
 
 
 def _step_datamap(plan: _Plan) -> tuple[bool, str]:
-    """数据地图 / 文件地图刷新（非致命）：只写 ``docs/``，内容未变不落盘。"""
+    """数据地图 / 文件地图刷新（非致命）：只写 ``docs/``，内容未变不落盘。
+
+    ``plan.root`` 是列存根 ``data/local_store``，必须显式当 ``store_root`` 传；
+    扫描结果为 0 或大幅缩水时 :func:`refresh` 抛错，该步报 fail 而不是静默写空图。
+    """
     try:
         from tools.build_data_map import refresh
-        changed, covered, total = refresh(plan.root)
+        changed, covered, total = refresh(store_root=plan.root)
         return True, f'覆盖 {covered}/{total}，写入 {changed} 个文件'
     except Exception as exc:  # noqa: BLE001 - 地图刷新失败不能反噬日更
         return False, f'{type(exc).__name__}: {exc}'

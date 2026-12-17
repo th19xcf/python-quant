@@ -307,6 +307,23 @@ def test_step_plan_keeps_hard_order_and_new_steps():
                if key in {'fund_quote', 'factor'})
 
 
+def test_datamap_refresh_refuses_empty_or_shrunk_scan(tmp_path, monkeypatch):
+    # 2026-12-17 事故回归：日更把列存根当仓库根传，扫到 0 个 parquet 后仍写空地图。
+    from tools import build_data_map as bdm
+
+    empty = tmp_path / 'data' / 'local_store'
+    empty.mkdir(parents=True)
+    with pytest.raises(RuntimeError):
+        bdm.refresh(tmp_path, store_root=empty)
+    with pytest.raises(RuntimeError):
+        bdm.refresh(tmp_path, store_root=tmp_path / 'missing')
+
+    monkeypatch.setattr(bdm, '_recorded_coverage', lambda: (11774, 11880))
+    with pytest.raises(RuntimeError):
+        bdm._guard_before_write(100, 11880)
+    bdm._guard_before_write(11700, 11880)
+
+
 def test_dataset_admission_strict_and_critical(monkeypatch):
     # 2026-12-14 TODO-0008 收口：准入步切 strict 并升级致命，缺项即阻断日更门禁。
     assert {key: critical for key, _, critical in du.STEP_PLAN}['dataset_admission']
