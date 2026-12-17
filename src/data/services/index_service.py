@@ -12,6 +12,7 @@ import contextlib
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from datetime import time as dt_time
 from pathlib import Path
@@ -27,6 +28,10 @@ from src.utils.exceptions import DataException
 # 由 atexit 在进程退出时统一关闭。
 _SHARED_HTTP_SESSION: Any = None
 _SHARED_HTTP_SESSION_LOCK = threading.Lock()
+
+# 指数列表读盘并发度：每个 .day 只读末尾两根，属 IO 密集型；
+# 与行情个股页扫描保持同一取值，超过该值受磁盘与 GIL 限制反而变慢
+_QUOTE_READ_WORKERS = 8
 
 
 def _shared_http_session() -> Any:
@@ -353,23 +358,36 @@ class IndexService:
             else set()
         )
 
-        quotes: list[dict[str, Any]] = []
+        targets: list[tuple[Path, str, str]] = []
         for market, symbol, file_path in self._iter_index_files(market_filter):
             file_name = file_path.stem
             if allowed is not None and file_name not in allowed:
                 continue
             if file_name in excluded:
                 continue
+            targets.append((
+                file_path,
+                f"{symbol}.{market.upper()}",
+                self._file_name_map.get(file_name, symbol),
+            ))
 
-            quote = read_latest_quote(file_path)
-            if quote is None:
-                continue
+        if not targets:
+            return []
 
-            quotes.append(self._quote_to_dict(
-                quote, f"{symbol}.{market.upper()}",
-                self._file_name_map.get(file_name, symbol)))
+        # 每个指数要单独 open 一次 .day，磁盘延迟是这一页的主要耗时（1300+ 个文件
+        # 串行约 0.5s）；按固定并发读快照、结果按原顺序回填，输出顺序与逐文件扫描一致。
+        # 文件数不超过并发度时不建线程池（池的启动开销大于收益，小页面反而变慢）
+        if len(targets) <= _QUOTE_READ_WORKERS:
+            snapshots = [read_latest_quote(item[0]) for item in targets]
+        else:
+            with ThreadPoolExecutor(max_workers=_QUOTE_READ_WORKERS) as pool:
+                snapshots = list(pool.map(read_latest_quote, (item[0] for item in targets)))
 
-        return quotes
+        return [
+            self._quote_to_dict(quote, ts_code, name)
+            for quote, (_, ts_code, name) in zip(snapshots, targets, strict=False)
+            if quote is not None
+        ]
 
     # ------------------------------------------------------------------
     # 盘中实时行情（新浪 hq.sinajs.cn 指数快照，单连接串行）
