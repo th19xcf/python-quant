@@ -4577,7 +4577,11 @@ def _step_todo_scan(plan: _Plan) -> tuple[bool, str]:
         tail = (proc.stderr or proc.stdout or '').strip().splitlines()
         return False, f'待办扫描输出不可解析：{tail[-1][:200] if tail else "无输出"}'
     counts = payload.get('counts') or {}
-    detail = (f'新增 {counts.get("new", 0)}（疑似A {counts.get("new_suspected_a", 0)}）'
+    detail = (f'新增 {counts.get("new", 0)} 根因'
+              f'（原始 {counts.get("new_raw_lines", 0)} 行；'
+              f'疑似A {counts.get("new_suspected_a", 0)}）'
+              f' / 证据类 {counts.get("evidence_lines", 0)} 行不计入'
+              f' / 已销账剔除 {counts.get("closed_lines", 0)} 行'
               f' / 状态变化 {counts.get("status_changed", 0)}'
               f' / 已消失 {counts.get("disappeared", 0)}')
     if counts.get('new_suspected_a'):
