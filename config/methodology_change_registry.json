@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
-  "updated_at": "2026-12-07",
+  "updated_at": "2026-12-17",
   "owner": "数据维护者",
   "cadence": "变更时登记；每周复核一次",
   "checker": {
@@ -658,6 +658,32 @@
       "registered_at": "2026-12-08",
       "status": "applied",
       "impact_note": "历史结论不受影响：复权、回测净值、年化、回撤、换手均读 fund_adj_factor，本表只作事件查询/留证。受影响的是本表覆盖行数与下游 etf_pool 的 ca_scope_end/事件登记数，已随本次重建更新；G-018 的 ETF 登记缺口随之解析。回滚用 _backup 下旧表副本并改回 manifest scope 段，无需回退代码。"
+    },
+    {
+      "change_id": "MC-2026-12-17-CLEAN-SET-ST-FAIL-CLOSED",
+      "category": "筛选口径",
+      "title": "洁净集对「曾有 ST 区间但 ST 覆盖缺日」的标的由放行改为 fail-closed 剔除",
+      "effective_date": "2026-12-17",
+      "effective_date_note": "2026-12-17 合并评审补丁即生效。仅改 clean_set 的 ST 判定分支，不改 st_intervals / quotes_stock 数据，不改阈值、不改选股信号。",
+      "affected_tables": [
+        "st_intervals",
+        "quotes_stock"
+      ],
+      "affected_scope": "洁净集 standard / strict 档成员与月末可用池计数（staging 快照，非正式数据表）",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/data/quality/clean_set.py"
+      ],
+      "summary": "开启 exclude_st 时，若标的曾有 ST 区间（info.st_intervals 非空）但当日 ST 区间表未覆盖、_st_status 返回 None，旧口径放行并只记 pending_st_history；新口径按 fail-closed 剔除并记 st_unknown_excluded，与选股/风控同口径。从无 ST 记录的标的仍放行，确证 ST 仍剔、确证非 ST 仍放行；full 档不受影响。逐票 eligible() 与月末 available 计数统一经 _st_excluded() 判定，standard/strict 成员只减不增。",
+      "evidence_refs": [
+        "docs/evidence/methodology_change/MC-2026-12-17-CLEAN-SET-ST-FAIL-CLOSED_影响清单.md",
+        "tests/test_clean_set.py"
+      ],
+      "registered_at": "2026-12-17",
+      "status": "applied",
+      "impact_note": "历史结果待复核：2026-12-17 前生成的 clean 快照及用 standard/strict 洁净集筛样本的因子、选股、回测结论，凡含「曾有 ST + 覆盖缺日」标的的成员会减少，未重建重跑前不得宣称与旧口径等价；full 档与确证 ST/非 ST 分支不变。回滚方式：删除 eligible() 中 status is None 分支的 st_unknown_excluded 剔除、并把 month count 的 _st_excluded 改回 status is True，无需回滚数据。"
     }
   ]
 }
