@@ -267,5 +267,8 @@ _external_inputs/
 # 实盘订单 CSV 是 tools/live_order_reconcile.py 的运行产物（按交易日派生），
 # 入库会随日期无限膨胀；只忽略 orders 下的 CSV，目录与 README 仍可跟踪
 /live/orders/*.csv
+# R4 目标股数与三方对账结果同属运行产物（每次 run 派生），不入库
+/live/r4/*.csv
+/live/reconciliation/*.csv
 # git commit -F 的临时提交消息文件，提交后即删，不入库
 /_msg_backup.txt

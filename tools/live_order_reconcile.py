@@ -6,11 +6,15 @@
 订单文件与对账表，落到独立目录 ``live/``。
 
 三方对账：模型理论值（records 的目标权重）/ 实际成交（外部导入 csv）/
-R4 回测值（execution_ladder 的 R4 口径，或外部导入）。
+R4 回测值（``--mode engine`` 由引擎直出，或外部导入）。``--mode engine``
+按记录里的同一批权重跑一次 R4 回测（T+1 开盘、全约束、费用/滑点/冲击），
+产出 ``live/r4/{tag}.csv``（date,ts_code,shares）与订单明细
+``live/orders/engine_{tag}.csv``，直接喂给 ``--mode settle --r4``。
 
 用法::
 
     python tools/live_order_reconcile.py --mode signal --date 2026-12-10 --capital 1000000
+    python tools/live_order_reconcile.py --mode engine --sleeve etf_base --end 2026-12-17
     python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>
     python tools/live_order_reconcile.py --mode selfcheck
     python tools/live_order_reconcile.py --status --date 2026-12-10
@@ -28,6 +32,7 @@ RECORD = ROOT / 'work' / 'oos_forward' / 'records.csv'
 LIVE = ROOT / 'live'
 ORDERS = LIVE / 'orders'
 RECON = LIVE / 'reconciliation'
+R4 = LIVE / 'r4'
 
 ORDER_COLS = ['date', 'ts_code', 'sleeve', 'target_weight',
               'model_price', 'target_shares']
@@ -177,15 +182,125 @@ def selfcheck() -> list[dict[str, Any]]:
     ]
 
 
+def schedules_from_signals(
+    by_day: dict[Any, dict[str, float]],
+    prev_day: dict[Any, Any],
+) -> dict[str, dict[Any, tuple[str, float]]]:
+    """把「决策日 → 各标的权重」的模型信号转成引擎调度表。
+
+    与 ``pipeline.build_schedules`` 同语义（前一交易日下减仓腿、决策日下
+    买入腿、被剔除标的减到 0），区别是按行给权重、不假设等权。首个决策日
+    之前没有仓位（回测从空仓起跑），缺 ``prev_day`` 时只下买入腿。
+    """
+    schedules: dict[str, dict[Any, tuple[str, float]]] = {}
+    held: set[str] = set()
+    for day in sorted(by_day):
+        weights = by_day[day]
+        sell_day = prev_day.get(day)
+        if sell_day is not None:
+            for code in sorted(held | set(weights)):
+                target = float(weights.get(code, 0.0))
+                schedules.setdefault(code, {})[sell_day] = ('sell', target)
+        for code in sorted(weights):
+            schedules.setdefault(code, {})[day] = ('buy', float(weights[code]))
+        held = set(weights)
+    return schedules
+
+
+def engine_export(signals: list[dict[str, Any]], *, capital: float, end: str,
+                  sleeve: str | None = None,
+                  impact_coef: float | None = None,
+                  data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """按模型信号权重跑一次 R4 回测，直出订单明细与 R4 目标持仓股数。
+
+    引擎仍是 ``pipeline.run_engine``（不另写一套）；R4 档成本开关取
+    ``execution_ladder.real_cost_for('R4', BASE_COST)``（费率 + 滑点 +
+    整手 + 涨跌停/停牌拦截，T+1 开盘成交）。冲击系数不设默认值：实盘口径
+    已含在滑点内（``BASE_COST.impact_coef=0``，见 MC-2026-12-14），需要
+    复现阶梯容量档时由调用方显式传 ``impact_coef``。模型权重与资金口径
+    不做任何改写；``data`` 可注入合成面板做离线测试。
+    """
+    from datetime import date as day_type
+
+    from src.backtest.runner import compute, pipeline
+    from src.backtest.runner.order_export import export_orders, target_shares_rows
+    from tools.execution_ladder import BASE_COST, real_cost_for
+
+    rows = [r for r in signals if str(r.get('weight') or '') != '']
+    if sleeve:
+        rows = [r for r in rows if r.get('sleeve') == sleeve]
+    if not rows:
+        raise ValueError('无可用信号行（weight 为空或 sleeve 不匹配）')
+    by_day: dict[Any, dict[str, float]] = {}
+    for row in rows:
+        day = day_type.fromisoformat(str(row['date'])[:10])
+        by_day.setdefault(day, {})[str(row['ts_code'])] = float(row['weight'])
+    dates = sorted(by_day)
+    start, end_day = dates[0], day_type.fromisoformat(end[:10])
+    if end_day <= start:
+        raise ValueError(f'--end({end}) 必须晚于首个信号日({start})')
+    for day, weights in by_day.items():
+        total = sum(weights.values())
+        if total > 1.0:
+            raise ValueError(f'{day} 目标权重合计 {total:.6f} > 1，拒绝静默缩量')
+    codes = sorted({code for weights in by_day.values() for code in weights})
+    if data is None:
+        from src.quant.strategy_lab.switch_timing import load_legs
+        data = load_legs(codes, start, end_day)
+    calendar, _, prev_day = compute.build_calendar(data)
+    missing = [d.isoformat() for d in dates if d not in set(calendar)]
+    if missing:
+        raise ValueError(f'信号日不在行情日历内：{missing[:5]}')
+    fill_day_of = {calendar[i]: calendar[i + 1]
+                   for i in range(len(calendar) - 1)}
+    no_fill = [d.isoformat() for d in dates if d not in fill_day_of]
+    if no_fill:
+        raise ValueError(f'信号日之后没有成交日（延长 --end）：{no_fill[:5]}')
+    cost = real_cost_for('R4', BASE_COST)
+    if impact_coef is not None:
+        cost['impact_coef'] = float(impact_coef)
+    spec = {'_resolved': {
+        'portfolio': {
+            'initial_capital': capital, 'lot_size': 100,
+            'pooled_cash': True, 'cash_buffer': 0.01,
+            'cash_annual_rate': 0.015,
+        },
+        'cost': cost,
+        'period': {'start': start.isoformat(), 'end': end_day.isoformat()},
+        'dividend_tax': {'enabled': False},
+    }}
+    result, used, secs = pipeline.run_engine(
+        data, schedules_from_signals(by_day, prev_day), spec, None, None,
+        constraints='full')
+    return {
+        'orders': export_orders(result),
+        'r4_rows': target_shares_rows(result, dates=dates, codes=codes,
+                                      fill_day_of=fill_day_of),
+        'dates': [d.isoformat() for d in dates],
+        'codes': codes,
+        'used_codes': used,
+        'engine_seconds': round(secs, 2),
+        'sleeve': sleeve or 'all',
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description='L8 订单与三方对账骨架')
-    ap.add_argument('--mode', choices=['signal', 'settle', 'selfcheck'], default='selfcheck')
+    ap.add_argument('--mode', choices=['signal', 'settle', 'selfcheck', 'engine'],
+                    default='selfcheck')
     ap.add_argument('--status', action='store_true',
                     help='输出对账就绪状态（不编造未回填数据）')
     ap.add_argument('--date', help='决策日 YYYY-MM-DD')
     ap.add_argument('--capital', type=float, default=1_000_000.0)
     ap.add_argument('--actual', help='实际成交 csv（列：date,ts_code,shares）')
-    ap.add_argument('--r4', help='R4 回测 csv（列：date,ts_code,shares）')
+    ap.add_argument('--r4', help='R4 回测 csv（列：date,ts_code,shares；'
+                                '--mode engine 可直接产出）')
+    ap.add_argument('--sleeve', help='--mode engine 只跑指定 sleeve（默认全部行）')
+    ap.add_argument('--end', help='--mode engine 的回测结束日 YYYY-MM-DD'
+                                 '（须晚于最后一个决策日）')
+    ap.add_argument('--impact-coef', type=float,
+                    help='--mode engine 的冲击系数（不传即沿用 BASE_COST，'
+                         '实盘口径为 0：冲击已含在滑点内）')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
 
@@ -222,6 +337,30 @@ def main(argv: list[str] | None = None) -> int:
             for r in rows:
                 print(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}")
         return 0 if ok else 1
+
+    if args.mode == 'engine':
+        if not args.end:
+            ap.error('--mode engine 需 --end（最后一个决策日之后的交易日）')
+        try:
+            payload = engine_export(load_signals(), capital=args.capital,
+                                    end=args.end, sleeve=args.sleeve,
+                                    impact_coef=args.impact_coef)
+        except ValueError as exc:
+            print(f'[error] {exc}')
+            return 1
+        from src.backtest.runner.order_export import ORDER_COLUMNS, R4_COLUMNS
+        tag = f'{args.sleeve or "all"}_{args.end}'
+        detail_path = ORDERS / f'engine_{tag}.csv'
+        r4_path = R4 / f'{tag}.csv'
+        _write_csv(detail_path, payload['orders'], list(ORDER_COLUMNS))
+        _write_csv(r4_path, payload['r4_rows'], list(R4_COLUMNS))
+        filled = sum(1 for row in payload['orders'] if row['status'] == 'filled')
+        print(f"[engine] {payload['sleeve']} 决策日 {len(payload['dates'])} 个"
+              f"（{payload['dates'][0]}~{payload['dates'][-1]}）："
+              f"成交 {filled} 笔 / 订单 {len(payload['orders'])} 笔 / "
+              f"R4 目标股数 {len(payload['r4_rows'])} 行 → "
+              f"{r4_path.relative_to(ROOT).as_posix()}")
+        return 0
 
     if not args.date:
         ap.error('--signal/--settle 需 --date')
