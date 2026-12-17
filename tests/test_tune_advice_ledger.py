@@ -13,10 +13,13 @@
 from __future__ import annotations
 
 import csv
+from datetime import date
 from pathlib import Path
 
+import polars as pl
 import pytest
 
+from src.advice.config import default_config
 from tools import tune_advice as T
 
 
@@ -38,6 +41,26 @@ def _write_ledger(path: Path, purposes: list[str]) -> None:
 
 def test_planned_budget_matches_roadmap_declaration() -> None:
     assert T.PLANNED_TRIALS == 20
+
+
+def test_evaluate_passes_production_min_coverage(monkeypatch) -> None:
+    """调优打分必须与生产同传 ``min_coverage``，不得分叉成默认 0.0。"""
+    captured: dict[str, object] = {}
+
+    def _fake_attach(frame, tier, **kwargs):  # noqa: ARG001
+        captured.update(kwargs)
+        return frame
+
+    monkeypatch.setattr(T, 'attach_score', _fake_attach)
+    monkeypatch.setattr(T, 'apply_soft_filter', lambda frame, _config: frame)
+    monkeypatch.setattr(T, 'run_periods', lambda *_args, **_kwargs: {})
+
+    config = default_config('legacy')
+    start = date.fromisoformat(T.PROTOCOL['is_start'])
+    frame = pl.DataFrame({'date': [start, start], 'ts_code': ['A', 'B']})
+    result = T.evaluate(config, frame, hold=20, segment='is', top_k=2)
+    assert captured['min_coverage'] == config.min_factor_coverage == 0.5
+    assert result['tier'] == T.HOLD_TO_TIER[20]
     assert T.PLANNED_ALPHA == pytest.approx(0.0025)
     assert T.PLANNED_T_CRIT == pytest.approx(3.10)
 
