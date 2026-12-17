@@ -45,6 +45,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.quality.offline import remote_quality_db_enabled
 from src.utils.env_settings import skip_mysql_enabled
 
 MAPPING_REL = Path('meta') / 'code_migration.parquet'
@@ -419,6 +420,12 @@ def load_stock_basic(store_root: Path | str) -> pl.DataFrame:
         logger.warning(
             f'[code_migration] QUANT_SKIP_MYSQL 已置位，本地 {local} 缺失，'
             '跳过远程 stock_basic 查询，按无数据处理')
+        frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)
+    elif not remote_quality_db_enabled():
+        # 离线安全默认：未显式开启 data.remote_database_fallback 时不建连
+        logger.warning(
+            f'[code_migration] 未开启 data.remote_database_fallback，本地 {local} '
+            '缺失，跳过远程 stock_basic 查询，按无数据处理')
         frame = pl.DataFrame(schema=_STOCK_BASIC_SCHEMA)
     else:
         from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415

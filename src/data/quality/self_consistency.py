@@ -261,10 +261,10 @@ def _r1_adj_factor(root: Path, options: dict[str, Any]) -> RuleResult:
               .collect())
 
     div = pl.read_parquet(div_path)
-    # 复权计算读有效层：share_div_effective（总股本口径）> share_div_fix >
-    # 原始 share_div；no_ex_rights 表示该事件不影响除权价，按 0 处理
+    # 复权计算读有效层：share_div_fix（最新人工修正）> share_div_effective
+    # （快照派生，可能过期）> 原始 share_div；no_ex_rights 表示该事件不影响除权价，按 0 处理
     eff_parts = [pl.col(c) for c in (
-        'share_div_effective', 'share_div_fix', 'share_div') if c in div.columns]
+        'share_div_fix', 'share_div_effective', 'share_div') if c in div.columns]
     effective_share = pl.coalesce(eff_parts).fill_null(0.0)
     div = div.with_columns(effective_share.alias('eff_share'))
     div = div.filter(

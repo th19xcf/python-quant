@@ -46,8 +46,14 @@ class Allocation:
 
 
 def _seed(candidate: Candidate) -> float:
-    """分数种子：百分位越极端，初始权重越大；下限避免除零。"""
-    return max(1e-4, (float(candidate.score_percentile) - 0.5) ** 1.5)
+    """分数种子：百分位越极端，初始权重越大；下限避免除零。
+
+    百分位低于 0.5 时偏离量为负，直接取幂会得到复数并让 ``max`` 抛
+    ``TypeError``；这里把负偏离截到 0，仍留下限 1e-4（不做空、不给低分
+    标的额外权重），pct>=0.5 的取值与旧实现完全一致。
+    """
+    deviation = max(0.0, float(candidate.score_percentile) - 0.5)
+    return max(1e-4, deviation ** 1.5)
 
 
 def allocate(candidates: list[Candidate], equity: float,  # noqa: C901

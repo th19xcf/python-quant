@@ -147,7 +147,17 @@ def drain_data_notices() -> list[dict[str, Any]]:
 # 与「分红覆盖不足」。这里改为：单只调用打一条带代码与判定依据的日志；批量调用
 # 只打一条汇总，逐只明细落 logs/qfq_degradation_<日期>.csv。
 
-_STORE_ROOT = Path(__file__).resolve().parents[3] / 'data' / 'local_store'
+_STORE_ROOT_DEFAULT = None
+
+
+def _store_root() -> Path:
+    """分红覆盖统计用的列存根：统一走中央解析器，不再写死 ``data/local_store``。"""
+    global _STORE_ROOT_DEFAULT
+    if _STORE_ROOT_DEFAULT is None:
+        from src.data.local_store.paths import default_store_root  # noqa: PLC0415
+
+        _STORE_ROOT_DEFAULT = default_store_root()
+    return _STORE_ROOT_DEFAULT
 # 「该类型多数有分红」的门槛：有分红记录的标的占同类型 ≥ 该比例即视为多数
 _QFQ_MAJORITY_THRESHOLD = 0.5
 _QFQ_DETAIL_COLUMNS = ('time', 'ts_code', 'kind', 'rows', 'dividend_rows',
@@ -175,7 +185,7 @@ def _cached_parquet_fact(key: str, path: Path, loader: Any) -> Any:
 
 def _load_dividend_counts(table: str) -> dict[str, int]:
     """分红事件表 → {ts_code: 记录数}；文件缺失时返回空表（不阻断取数）。"""
-    path = _STORE_ROOT / 'factors' / f'{table}_dividend.parquet'
+    path = _store_root() / 'factors' / f'{table}_dividend.parquet'
 
     def _load() -> dict[str, int]:
         try:
@@ -190,7 +200,7 @@ def _load_dividend_counts(table: str) -> dict[str, int]:
 
 def _load_fund_type_map() -> dict[str, str]:
     """fund_basic → {ts_code: fund_type}（ETF / LOF / 分级）。"""
-    path = _STORE_ROOT / 'meta' / 'fund_basic.parquet'
+    path = _store_root() / 'meta' / 'fund_basic.parquet'
 
     def _load() -> dict[str, str]:
         try:
@@ -204,7 +214,7 @@ def _load_fund_type_map() -> dict[str, str]:
 
 def _load_stock_codes() -> set[str]:
     """stock_basic 全量代码（含退市），作为个股分红覆盖的分母。"""
-    path = _STORE_ROOT / 'meta' / 'stock_basic.parquet'
+    path = _store_root() / 'meta' / 'stock_basic.parquet'
 
     def _load() -> set[str]:
         try:
@@ -218,7 +228,7 @@ def _load_stock_codes() -> set[str]:
 
 def _load_stock_status_map() -> dict[str, str]:
     """stock_basic → {ts_code: status}；'L' 在市，'D' 退市。"""
-    path = _STORE_ROOT / 'meta' / 'stock_basic.parquet'
+    path = _store_root() / 'meta' / 'stock_basic.parquet'
 
     def _load() -> dict[str, str]:
         try:
@@ -247,7 +257,7 @@ def _load_dividend_ledger() -> dict[str, dict[str, str]]:
     清单由 ``tools/build_no_dividend_ledger.py`` 生成，是「确实无分红」的唯一判定出处；
     不覆盖原始分红表与因子表。
     """
-    path = _STORE_ROOT / 'meta' / 'dividend_status' / 'no_dividend_ledger.parquet'
+    path = _store_root() / 'meta' / 'dividend_status' / 'no_dividend_ledger.parquet'
 
     def _load() -> dict[str, dict[str, str]]:
         try:

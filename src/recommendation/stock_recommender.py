@@ -12,6 +12,32 @@ import polars as pl
 from loguru import logger
 
 
+def _finite_clamp(value: float, low: float, high: float) -> float:
+    """把评分夹到 ``[low, high]``；非有限值（NaN/inf）返回 NaN 由调用方剔除。
+
+    不能直接写 ``max(0, min(1, score))``：Python 的 ``min``/``max`` 与 NaN
+    比较恒为 False，会把 NaN 变成上界（满分），而 ``min(100, NaN)`` 同样
+    变成最高风险，两者叠加会产出「满分 + 最高风险」的假推荐。
+    """
+    if not np.isfinite(value):
+        return float('nan')
+    return float(min(high, max(low, value)))
+
+
+def _st_status(value: Any) -> str:
+    """面板 ST 标记三态：``'st'`` / ``'normal'`` / ``'unknown'``。"""
+    if isinstance(value, bool):
+        return 'st' if value else 'normal'
+    if value is None:
+        return 'unknown'
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'st', '*st'):
+        return 'st'
+    if text in ('false', '0', 'no', 'normal'):
+        return 'normal'
+    return 'unknown'
+
+
 class StockRecommender:
     """
     股票推荐器类，提供股票评分和推荐功能
@@ -59,9 +85,24 @@ class StockRecommender:
         else:
             score, risk_score = self._calculate_multi_factor_score(prices, group, weights, params)
 
+        # 非有限评分直接剔除：不能让它被夹到 0/1 或 0/100 后当成有效推荐
+        if not (np.isfinite(score) and np.isfinite(risk_score)):
+            logger.debug(f"股票 {stock_code} 评分非有限（NaN/inf），跳过推荐")
+            return None
+        score = float(min(1.0, max(0.0, score)))
+        risk_score = float(min(100.0, max(0.0, risk_score)))
+
         risk_adjusted_score = score * (1 - risk_score / 100)
+        if not np.isfinite(risk_adjusted_score):
+            return None
         signal = self._generate_signal(risk_adjusted_score, score, risk_score)
         risk_level = '低' if risk_score < 30 else '中' if risk_score < 60 else '高'
+
+        # ST 三态：明确 ST 不入推荐；未知显式打标，不静默当作非 ST
+        st_status = _st_status(latest_data.get('is_st'))
+        if st_status == 'st':
+            logger.debug(f"股票 {stock_code} 为 ST，剔除推荐")
+            return None
 
         return {
             'stock_code': stock_code,
@@ -71,6 +112,8 @@ class StockRecommender:
             'risk_adjusted_score': risk_adjusted_score,
             'signal': signal,
             'risk_level': risk_level,
+            'st_status': st_status,
+            'st_unknown': st_status == 'unknown',
             'current_price': latest_data.get('close', 0),
             'industry': latest_data.get('industry', '未知'),
         }
@@ -149,9 +192,9 @@ class StockRecommender:
             sharpe_ratio * weights.get('quality', 0.2) +
             np.mean(returns) * weights.get('growth', 0.2)
         )
-        score = max(0, min(1, score))
+        score = _finite_clamp(score, 0.0, 1.0)
 
-        risk_score = min(100, volatility * 200)
+        risk_score = _finite_clamp(volatility * 200.0, 0.0, 100.0)
         return score, risk_score
 
     def _calculate_momentum_score(self, prices: np.ndarray, group: pl.DataFrame,
@@ -175,9 +218,9 @@ class StockRecommender:
 
         volatility = np.std(prices[-period:]) / np.mean(prices[-period:]) if period > 1 else 0
 
-        score = max(0, min(1, momentum * 2))
+        score = _finite_clamp(momentum * 2, 0.0, 1.0)
 
-        risk_score = min(100, volatility * 200)
+        risk_score = _finite_clamp(volatility * 200.0, 0.0, 100.0)
         return score, risk_score
 
     def _calculate_industry_rotation_score(self, prices: np.ndarray, group: pl.DataFrame,
@@ -202,9 +245,9 @@ class StockRecommender:
         volume_momentum = (volumes[-5:] - volumes[-10:-5]).mean() / (volumes[-10:-5].mean() + 1e-10) if len(volumes) >= 10 else 0
 
         score = momentum_20 * 0.4 + momentum_60 * 0.3 + volume_momentum * 0.3
-        score = max(0, min(1, score + 0.5))
+        score = _finite_clamp(score + 0.5, 0.0, 1.0)
 
-        risk_score = min(100, volatility * 200)
+        risk_score = _finite_clamp(volatility * 200.0, 0.0, 100.0)
         return score, risk_score
 
     def _generate_signal(self, risk_adjusted_score: float, score: float, risk_score: float) -> str:

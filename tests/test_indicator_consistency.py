@@ -138,6 +138,50 @@ def test_macd_strategy_warmup_guard():
     assert strategy.generate_signal(data, 35) == 'buy'
 
 
+def test_macd_params_drive_precomputed_columns():
+    """MACD 周期参数必须真正进入预计算列（回归：写死 12/26/9 的假网格）。
+
+    此前 ``_precompute_indicators`` 固定调用 ``macd_exprs(close, 12, 26, 9)``，
+    参数网格里换任何 fast/slow/signal 都产出逐笔相同的信号。
+    """
+    df = _make_ohlcv(200)
+    engine = BacktestEngine.__new__(BacktestEngine)
+    custom = engine._precompute_indicators(
+        df, _FakeStrategy({'fast_period': 6, 'slow_period': 13, 'signal_period': 5}))
+    default = engine._precompute_indicators(df, _FakeStrategy({}))
+
+    expected = macd_exprs('close', 6, 13, 5)
+    _assert_close(
+        custom['macd'], df.select(expected['macd'])['close'], rtol=1e-9, atol=1e-12,
+        name='macd(6,13)')
+    _assert_close(
+        custom['macd_signal'], df.select(expected['signal'])['close'], rtol=1e-9,
+        atol=1e-12, name='signal(6,13,5)')
+    # 自定义参数与默认 12/26/9 必须不再逐值相同，否则说明参数未生效
+    assert not np.allclose(custom['macd'].to_numpy(), default['macd'].to_numpy())
+
+
+def test_macd_warmup_and_signals_follow_params():
+    """暖机根数随策略参数变化，默认 12/26/9 行为不变，向量化与逐行同口径。"""
+    from src.backtest.strategies.macd_strategy import MACDStrategy
+
+    data = {'macd': 1.0, 'macd_signal': -1.0}
+    custom = MACDStrategy(fast_period=6, slow_period=13, signal_period=5)
+    for i in range(18):
+        assert custom.generate_signal(data, i) == 'hold', f'自定义暖机期第 {i} 根不应发信号'
+    assert custom.generate_signal(data, 18) == 'buy'
+
+    default = MACDStrategy()
+    assert default.generate_signal(data, 18) == 'hold'
+    assert default.generate_signal(data, 35) == 'buy'
+
+    # 向量化路径与逐行路径同口径
+    frame = pl.DataFrame({'macd': [1.0] * 40, 'macd_signal': [-1.0] * 40})
+    signals = custom.generate_signals_vectorized(frame).to_list()
+    assert signals[:18] == ['hold'] * 18
+    assert signals[18] == 'buy'
+
+
 def test_multi_factor_warmup_guard():
     """多因子策略在暖机期内必须一律 hold，即便因子方向明确"""
     from src.backtest.strategies.multi_factor_strategy import MultiFactorStrategy

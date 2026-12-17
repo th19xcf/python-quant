@@ -7,6 +7,11 @@
 - 等权做多截面得分最高的 ``top_fraction``；
 - 停牌（成交量缺失/为 0）与开盘涨跌停不可成交，退出受阻时最多顺延
   ``max_exit_delay`` 个交易日，之后按最新收盘价强制退出；
+- 按 100 股整手成交（默认承接路径 ``carry.py``；``carry=None`` 的旧口径
+  保持小股数复现，不作为生产口径），交易价用后复权价（分红/送转已内含在
+  价格里，不再另记除权账本）；
+- 可成交判定读取面板 ``is_st`` 列并按三态（True/False/未知）传给
+  ``ExecutionRules``，ST 主板 5% 收窄与未知标记与主回测同源；
 - 交易成本统一走项目 ``CostModel``，并按 ``adv20`` / ``total_mv_yi`` 分档计滑点
   （缺列时退回兜底档），绩效统一走 ``PerformanceAnalyzer``。
 """
@@ -31,8 +36,12 @@ from src.quant.learning.config import (
     SchemeMetrics,
     WalkForwardConfig,
 )
-from src.quant.learning.labels import LABEL_COL
+from src.quant.learning.labels import LABEL_COL, coerce_is_st
 from src.risk.execution_rules import ExecutionRules
+
+#: A 股最小交易单位（股）。样本外组合模拟必须按整手成交，否则小数股会
+#: 高估可建仓位、低估高价股的资金占用，与主回测引擎口径不一致。
+LOT_SIZE = 100
 
 
 def _spearman(values_a: Sequence[float], values_b: Sequence[float]) -> float:
@@ -156,7 +165,8 @@ def _build_bars(panel: pl.DataFrame, codes: Set[str],
                 start: date, end: date) -> Dict[str, Dict[date, Dict[str, Any]]]:
     """构造 code -> date -> bar 的查询表，仅覆盖评估区间。"""
     columns = ['ts_code', 'date', 'open', 'high', 'low', 'close', 'pre_close',
-               'volume', 'open_hfq', 'close_hfq', ADV_COL, TOTAL_MV_YI_COL]
+               'volume', 'open_hfq', 'close_hfq', 'is_st', ADV_COL,
+               TOTAL_MV_YI_COL]
     # 分档滑点输入是可选列：早期面板（或只用行情构造的测试面板）没有时
     # 不建占位列，成本退回 CostModel 的兜底档。
     columns = [col for col in columns if col in panel.columns]
@@ -277,6 +287,7 @@ def simulate_long_only(  # noqa: C901 - 事件循环共享可变状态，见下�
             close=bar.get('close'),
             volume=bar.get('volume'),
             ts_code=code,
+            is_st=coerce_is_st(bar.get('is_st')),
             trade_date=day,
         )
 
@@ -343,7 +354,7 @@ def simulate_long_only(  # noqa: C901 - 事件循环共享可变状态，见下�
                 delayed_exits += 1
 
     def open_entries(day_index: int, day: date) -> None:
-        """以前一日收盘信号在本日开盘建仓（T+1），现金等权分配。"""
+        """以前一日收盘信号在本日开盘建仓（T+1），现金等权分配并按整手成交。"""
         nonlocal cash, trade_count
         entry_codes = [code for code in pending_entry if tradable(code, day, 'buy')]
         if not entry_codes:

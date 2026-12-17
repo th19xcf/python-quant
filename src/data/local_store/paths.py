@@ -76,3 +76,14 @@ def resolve_store_root(config: Any) -> Path:
     if not path.is_absolute():
         path = project_root() / path
     return path
+
+
+def store_root(config: Any = None) -> Path:
+    """列存根目录的唯一解析入口（``None`` 取默认根，否则按配置解析）。
+
+    新增代码一律调用本函数或 :func:`default_store_root`，不得再自行拼接
+    ``'data/local_store'``——那会绕开 ``DATA__LOCAL_STORE_PATH``，形成双轨。
+    """
+    if config is None:
+        return default_store_root()
+    return resolve_store_root(config)

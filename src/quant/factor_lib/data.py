@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -282,6 +283,47 @@ def add_suspension_aware_returns(panel: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def add_vwap(panel: pl.DataFrame) -> pl.DataFrame:
+    """补 ``vwap``（当日成交均价，原始价空间，元/股）与 ``tradable_bar``。
+
+    ``vwap = amount / (volume * 100) * hfq_factor``，分母为 0 时原写法会得到
+    ``inf``（成交额有值但成交量为 0 的占位/脏 bar），污染下游因子与排序。
+    这里对 ``volume <= 0`` 或空值的 bar 直接记缺失（``None``），与
+    ``tradable_bar=False`` 保持同一判据，不把不可成交 bar 的均价伪装成有效值。
+    """
+    tradable = pl.col('volume').is_not_null() & (pl.col('volume') > 0)
+    return panel.with_columns([
+        pl.when(tradable)
+        .then(pl.col('amount') / (pl.col('volume') * 100.0) * pl.col('hfq_factor'))
+        .otherwise(None)
+        .alias('vwap'),
+        tradable.alias('tradable_bar'),
+    ])
+
+
+def codes_fingerprint(codes: list[str]) -> str:
+    """返回标的清单的稳定指纹（顺序敏感）。
+
+    缓存键必须能区分「同尺寸不同 universe」：只用 ``len(codes)`` 会让两组
+    不同标的静默命中同一份面板缓存，读出对方的结果。
+    """
+    digest = hashlib.sha256('\n'.join(codes).encode('utf-8')).hexdigest()
+    return digest[:16]
+
+
+def panel_cache_name(
+    codes: list[str],
+    request: PanelRequest,
+    factor_version: str,
+    calendar_tag: str,
+) -> str:
+    """面板缓存文件名：尺寸 + 标的指纹 + 区间 + 因子版本 + 日历口径。"""
+    return (
+        f'panel_{len(codes)}_{codes_fingerprint(codes)}_{request.start}_{request.end}_'
+        f'{factor_version}{calendar_tag}_{PANEL_RET_VERSION}.parquet'
+    )
+
+
 def load_panel(request: PanelRequest | None = None, codes: list[str] | None = None) -> pl.DataFrame:
     """构建横截面面板（后复权价 + 原始价 + 收益 + VWAP）。
 
@@ -312,9 +354,8 @@ def load_panel(request: PanelRequest | None = None, codes: list[str] | None = No
         '' if trading_dates is None
         else f'_cal_{request.calendar_filter_mode}'
     )
-    cache_path = _cache_dir() / (
-        f'panel_{len(codes)}_{request.start}_{request.end}_{factor_version}'
-        f'{calendar_tag}_{PANEL_RET_VERSION}.parquet'
+    cache_path = _cache_dir() / panel_cache_name(
+        codes, request, factor_version, calendar_tag
     )
     if request.use_cache and cache_path.exists():
         return _with_derived(pl.read_parquet(cache_path))
@@ -348,12 +389,7 @@ def load_panel(request: PanelRequest | None = None, codes: list[str] | None = No
     panel = pl.concat(frames, how='vertical_relaxed').sort(['ts_code', 'date'])
     # 停牌感知收益：跨停牌/占位 bar 记缺失，不按 bar 下标把多日缺口压成单日收益
     panel = add_suspension_aware_returns(panel)
-    panel = panel.with_columns([
-        (
-            pl.col('amount') / (pl.col('volume') * 100.0) * pl.col('hfq_factor')
-        ).alias('vwap'),
-        (pl.col('volume') > 0).alias('tradable_bar'),
-    ])
+    panel = add_vwap(panel)
     if missing:
         logger.warning(f'{len(missing)} 只标的无行情被剔除：{missing[:5]}...')
 

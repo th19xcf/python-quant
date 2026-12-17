@@ -18,6 +18,7 @@ from src.advice.factor_eval import (
     SimConfig,
     _walk_forward_windows,
     add_forward_returns,
+    combine_curves,
     evaluate_factor,
     selection_weights,
 )
@@ -595,6 +596,17 @@ def test_mixed_space_ret_diverges_from_true_returns() -> None:
     # 混空间口径下「涨」的行占绝对多数：真实收益应接近对半
     assert stats['share_neg_mixed'] < 0.1
     assert 0.3 < stats['share_neg_true'] < 0.7
+
+
+def test_empty_curve_stats_does_not_raise_column_error():
+    """空曲线（含无列 DataFrame）不得因缺 date/equity 列抛 ColumnNotFoundError。"""
+    combined, stats = combine_curves([], initial=1_000_000.0)
+    assert combined.is_empty()
+    assert stats['final'] == pytest.approx(1_000_000.0)
+    assert stats['net_return'] == pytest.approx(0.0)
+    assert stats['max_drawdown'] == pytest.approx(0.0)
+    assert stats['monthly_win_rate'] == 0.0
+    assert stats['quarterly_win_rate'] == 0.0
 
 
 if __name__ == '__main__':

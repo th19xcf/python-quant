@@ -30,6 +30,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic
+from src.data.local_store.expectation import MissingLocalDataError
 from src.data.local_store.session_guard import (
     DEFAULT_SETTLE_TIME,
     resolve_settle_time,
@@ -564,7 +565,11 @@ def _fetch_and_merge(job: _FillJob, stale: Sequence[QuoteCoverage], workers: int
             processed += 1
             try:
                 status, added, new_cov = future.result()
-            except (TencentError, OSError, ValueError, pl.exceptions.PolarsError) as exc:
+            # MissingLocalDataError 是 RuntimeError 子类：本地行情文件在盘但读不出
+            # 属于单标的故障，必须计入 failed 并继续整轮，不能让异常穿透 as_completed
+            # 把整批补数打断（历史上会直接终止整轮）。
+            except (TencentError, OSError, ValueError,
+                    pl.exceptions.PolarsError, MissingLocalDataError) as exc:
                 failed.append(futures[future].ts_code)
                 logger.warning(f'[tencent-fill] {futures[future].ts_code} 补数失败: {exc}')
                 status, added, new_cov = 'failed', 0, None

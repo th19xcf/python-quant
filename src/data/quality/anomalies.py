@@ -23,6 +23,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable, Iterator
 
+from src.data.local_store.paths import default_store_root
 from src.utils.code_converter import to_ts_code
 from src.utils.dates import as_date
 
@@ -48,10 +49,7 @@ ANOMALY_SCOPES = ('code', 'rule', 'placeholder')
 ANOMALY_STATUSES = ('active', 'pending')
 
 #: 规则级登记的标的清单目录
-ANOMALY_LIST_DIR = (
-    Path(__file__).resolve().parents[3]
-    / 'data' / 'local_store' / 'meta' / 'anomalies'
-)
+ANOMALY_LIST_DIR = default_store_root() / 'meta' / 'anomalies'
 
 
 def _as_date(value: object) -> date | None:

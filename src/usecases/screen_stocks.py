@@ -144,6 +144,11 @@ def _hard_filter_universe(as_of: date, codes: List[str]) -> List[str]:
     dropped = {rule: len(hit) for rule, hit in result.dropped.items() if hit}
     logger.info(f"选股硬约束：{len(codes)} → {len(result.kept)}"
                 + (f"，剔除 {dropped}" if dropped else "，无剔除"))
+    # ST 状态未知不改变保留判定，但必须显式暴露，避免「未知」被当成「非 ST」静默放行
+    unknown_st = int(result.unknowns.get('st', 0) or 0)
+    if unknown_st:
+        logger.warning(f"选股硬约束：{unknown_st} 只标的 ST 状态未知（按非 ST 放行，"
+                       "消费侧需按 st_unknown 标记处理）")
     return list(result.kept)
 
 

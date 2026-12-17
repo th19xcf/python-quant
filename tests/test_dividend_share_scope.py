@@ -58,6 +58,15 @@ def test_apply_effective_prefers_structured_column():
     assert legacy['share_div'][0] == 0.2
 
 
+def test_stale_effective_snapshot_does_not_shadow_newer_fix():
+    """旧快照的 share_div_effective 不得盖掉后来写入的 share_div_fix。"""
+    frame = _frame(share_div_effective=[0.45], share_div_fix=[0.2])
+    out = apply_effective_columns(frame, expect=(), context='test')
+    assert out['share_div'][0] == 0.2
+    normalized = normalize_share_div_fields(frame)
+    assert normalized['share_div_effective'][0] == 0.2
+
+
 def test_validate_flags_partial_total_basis_without_fix():
     frame = normalize_share_div_fields(_frame()).with_columns(
         pl.lit(SCOPE_PARTIAL).alias('share_div_scope'),

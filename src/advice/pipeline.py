@@ -64,6 +64,7 @@ from src.advice.universe import (
     list_local_stock_codes,
     load_name_map,
 )
+from src.data.atomic_write import write_text_atomic
 from src.utils.config import get_config
 from src.utils.dates import as_date
 
@@ -195,8 +196,10 @@ class AdviceEngine:
             'equity': round(equity, 2),
             'holdings': [state.to_dict() for state in holdings.values()],
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                        encoding='utf-8')
+        # 必须原子写：非原子 write_text 在进程中断时会留下截断文件，
+        # 下次 load_state 解析失败即按空仓处理，等于丢掉全部持仓。
+        write_text_atomic(
+            json.dumps(payload, ensure_ascii=False, indent=2), path)
         return path
 
     # ------------------------------------------------------------------
@@ -352,7 +355,7 @@ class AdviceEngine:
         alloc_by_code = self._plan_allocations(
             candidates, equity, tier, remaining, existing_value)
         plan, admitted_sells, admitted_buys = self._apply_turnover(
-            state, exits, decisions, by_code, alloc_by_code, equity)
+            state, exits, decisions, by_code, alloc_by_code, equity, tier)
 
         new_state = self._assemble_rows(
             advice, candidates, avoid_rows, plan, alloc_by_code,
@@ -545,6 +548,7 @@ class AdviceEngine:
         by_code: dict[str, dict],
         alloc_by_code: dict[str, Any],
         equity: float,
+        tier: Any,
     ) -> tuple[Any, set[str], set[str]]:
         """构造买卖意图并套用单次换手上限，返回计划与放行的卖出/买入集合。"""
         intents: list[TradeIntent] = []
@@ -562,9 +566,60 @@ class AdviceEngine:
             intents, equity, self.config.turnover.max_turnover_per_rebalance)
         admitted_sells = {intent.ts_code for intent in plan.admitted
                           if intent.side == 'sell'}
+        admitted_buys = self._prune_buys_for_unfreed_sells(
+            plan, admitted_sells, alloc_by_code, state, by_code, equity, tier)
+        return plan, admitted_sells, admitted_buys
+
+    def _prune_buys_for_unfreed_sells(
+        self,
+        plan: Any,
+        admitted_sells: set[str],
+        alloc_by_code: dict[str, Any],
+        state: dict[str, HoldingState],
+        by_code: dict[str, dict],
+        equity: float,
+        tier: Any,
+    ) -> set[str]:
+        """被换手上限延后的卖出不释放资金与槽位，据此裁剪买入。
+
+        ``_plan_allocations`` 按「全部离场都已成交」估算可用资金与槽位；
+        实际卖出可能被换手上限延后（仍持有），此时那部分市值与槽位并未
+        释放，照原计划买入等于用已释放的资金/槽位开仓。这里按放行卖出后
+        的真实留存市值与空余槽位二次裁剪，超额买入转入 ``plan.deferred``。
+        """
         admitted_buys = {intent.ts_code for intent in plan.admitted
                          if intent.side == 'buy'}
-        return plan, admitted_sells, admitted_buys
+        if not admitted_buys:
+            return admitted_buys
+        kept: dict[str, HoldingState] = {
+            code: holding for code, holding in state.items()
+            if code not in admitted_sells}
+        kept_value = sum(
+            holding.shares * float(by_code.get(code, {}).get('raw_close')
+                                   or holding.entry_price)
+            for code, holding in kept.items())
+        budget = max(0.0, equity * (1.0 - self.config.constraints.cash_buffer)
+                     - kept_value)
+        free_slots = max(0, int(tier.max_positions) - len(kept))
+        ordered = sorted(
+            (code for code in alloc_by_code if code in admitted_buys),
+            key=lambda code: alloc_by_code[code].target_weight, reverse=True)
+        kept_buys: set[str] = set()
+        spent = 0.0
+        for code in ordered:
+            notional = max(0.0, float(alloc_by_code[code].target_weight) * equity)
+            if len(kept_buys) >= free_slots or spent + notional > budget + 1e-6:
+                plan.deferred.append(TradeIntent(
+                    ts_code=code, side='buy', notional=notional,
+                    priority=float(alloc_by_code[code].target_weight)))
+                continue
+            kept_buys.add(code)
+            spent += notional
+        if len(kept_buys) != len(admitted_buys):
+            plan.gross_notional = sum(
+                max(0.0, float(intent.notional)) for intent in plan.admitted
+                if (intent.side == 'sell' or intent.ts_code in kept_buys))
+        return kept_buys
 
     def _assemble_rows(
         self,

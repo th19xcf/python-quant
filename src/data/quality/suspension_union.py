@@ -19,8 +19,10 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.data.local_store.paths import default_store_root
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_STORE = REPO_ROOT / 'data' / 'local_store'
+DEFAULT_STORE = default_store_root()
 
 SUSPENSION_FILES = (
     ('gap', 'suspension_daily.parquet'),
