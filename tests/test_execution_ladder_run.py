@@ -27,6 +27,9 @@ def test_run_ladder_produces_five_real_rungs(ladder_payload):
         assert m[rung]['annual'] is not None
         assert m[rung]['trades'] > 0, f'{rung} 无成交'
         assert m[rung]['max_drawdown'] <= 0
+        # path_sizes 必须是「每次调仓的成分数」，不是「每个标的的信号数」
+        assert m[rung]['rebalances'] == ladder_payload['meta'][rung]['rebalance_days']
+        assert m[rung]['members_median'] == len(el.ETF_BASE)
     # 成本单调：R0 零 → R1 费率 → R3 滑点 → R4 冲击
     assert m['R0']['cost_bps'] == 0.0
     assert m['R1']['cost_bps'] > 0

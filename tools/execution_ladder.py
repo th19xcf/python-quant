@@ -360,8 +360,8 @@ def run_ladder(
         month_ends, 'monthly', date.fromisoformat(period['start']))
     if not days:
         raise RuntimeError('调仓日为空：检查区间与 ETF 行情覆盖')
-    schedules = pipeline.build_schedules({d: list(codes) for d in days},
-                                         prev_day, 0.01)
+    path = {d: list(codes) for d in days}
+    schedules = pipeline.build_schedules(path, prev_day, 0.01)
     close_data = _close_fill_view(data)
     close_schedules = _shift_signals(schedules, prev_day)
 
@@ -390,7 +390,7 @@ def run_ladder(
             close_data if close_fill else data,
             close_schedules if close_fill else schedules,
             spec, None, None, constraints=cfg['constraints'])
-        path_sizes = [len(v) for v in schedules.values()]
+        path_sizes = [len(v) for v in path.values()]
         m = pipeline.performance_metrics(result, spec, path_sizes)
         blocked = len(result.get('blocked_orders') or [])
         expired_items = result.get('expired_orders') or []
@@ -445,8 +445,8 @@ def run_capacity(
     _, month_ends, prev_day = compute.build_calendar(data)
     days = compute.rebalance_days(month_ends, 'monthly',
                                   date.fromisoformat(period['start']))
-    schedules = pipeline.build_schedules({d: list(codes) for d in days},
-                                         prev_day, 0.01)
+    path = {d: list(codes) for d in days}
+    schedules = pipeline.build_schedules(path, prev_day, 0.01)
     impact = float(cast(float, (base_cost or BASE_COST).get('_ladder_impact', 0.005)))
     rows: list[dict[str, Any]] = []
     for cap in capitals:
@@ -460,7 +460,7 @@ def run_capacity(
             'dividend_tax': {'enabled': False},
         }}
         result, _, secs = pipeline.run_engine(data, schedules, spec, None, None)
-        m = pipeline.performance_metrics(result, spec, [len(v) for v in schedules.values()])
+        m = pipeline.performance_metrics(result, spec, [len(v) for v in path.values()])
         share = m.get('cost_share_of_gross')
         rows.append({
             'capital': cap, 'annual': m.get('annual'),
