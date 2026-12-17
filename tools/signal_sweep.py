@@ -208,6 +208,18 @@ LIST_DATE, ST_MAP = load_meta()
 BENCH_CLOSE, BENCH_RET = load_bench()
 
 
+def rolling_vwap(amount, volume, window: int = 20) -> pd.Series:
+    """窗口成交额加权均价（元/股）；窗口内零成交量记缺失，不产生 inf。
+
+    与 ``src/quant/factor_lib/data.py::add_vwap`` 同一判据：``volume <= 0``
+    的 bar 不可成交，均价无定义；这里按窗口量合计判断，合计为 0 时返回 NaN，
+    避免 ``amount_sum / 0`` 得到 inf 再传进 ``vwap_dev``。
+    """
+    amt_sum = pd.Series(amount).rolling(window).sum()
+    vol_sum = pd.Series(volume).rolling(window).sum()
+    return (amt_sum / (vol_sum * 100.0)).where(vol_sum > 0, np.nan)
+
+
 def round_half_up(x):
     return np.floor(x * 100.0 + 0.5) / 100.0
 
@@ -328,7 +340,7 @@ def process(path, mode="fixed"):
     hl = (qh - ql)
     clv = ((qc - ql) - (qh - qc)) / hl.replace(0, np.nan)
     cmf = (clv.fillna(0) * pd.Series(vol)).rolling(20).sum() / pd.Series(vol).rolling(20).sum()
-    vwap20 = pd.Series(amt).rolling(20).sum() / (pd.Series(vol).rolling(20).sum() * 100)
+    vwap20 = rolling_vwap(amt, vol)
     vwap_dev = (pd.Series(c) / vwap20 - 1) * 100
 
     # ---- ASI / EMV / MCST ----
