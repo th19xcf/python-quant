@@ -1,14 +1,18 @@
 {
-  "version": 1,
-  "note": "按 task_class 的默认调用预算；连续 2 轮复核超支下调一档（档位 BUDGET_LADDER），budget_exempt=true 的类不动；task_ledger.py add --task-class 读取本文件",
+  "version": 2,
+  "note": "分类调用预算：budget=派单默认预算（不含提交/备份/门禁往返），baseline=该类最小可行成本，派单覆盖低于 baseline 即判 structural；超支二分 structural/waste 见 tools/token_budget.classify_overrun；连续 2 轮复核出现 waste 超支才下调一档且不低于 baseline；budget_exempt=true 的类不动",
+  "submit_overhead": {
+    "default": 6,
+    "note": "提交/备份/门禁往返固定开销（finalize_commit 试错、token 门禁拦截、backup.lock 等待）；不计入任务预算，报告里单列；按单实测值写入 work/logs/token_submit_overhead.csv"
+  },
   "classes": {
-    "research": {"budget": 40, "budget_exempt": false},
-    "data": {"budget": 45, "budget_exempt": false},
-    "engineering": {"budget": 35, "budget_exempt": false},
-    "verification": {"budget": 35, "budget_exempt": false},
-    "rules": {"budget": 20, "budget_exempt": false},
-    "docs": {"budget": 35, "budget_exempt": false},
-    "ops": {"budget": 35, "budget_exempt": false},
-    "query": {"budget": 10, "budget_exempt": false}
+    "research": {"budget": 25, "baseline": 25, "budget_exempt": false},
+    "data": {"budget": 20, "baseline": 20, "budget_exempt": false},
+    "engineering": {"budget": 25, "baseline": 25, "budget_exempt": false},
+    "verification": {"budget": 10, "baseline": 10, "budget_exempt": false},
+    "rules": {"budget": 12, "baseline": 12, "budget_exempt": false},
+    "docs": {"budget": 12, "baseline": 12, "budget_exempt": false},
+    "ops": {"budget": 15, "baseline": 15, "budget_exempt": false},
+    "query": {"budget": 10, "baseline": 10, "budget_exempt": false}
   }
 }
