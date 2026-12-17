@@ -70,6 +70,8 @@ FLAG_ST = 'st'
 FLAG_STAR = '*st'
 FLAG_DELISTED = 'delisted'
 FLAG_ANY = '*'
+#: 同一生效日的多个状态按严重程度取最高者（空串=非 ST）
+_FLAG_RANK = {'': 0, FLAG_ST: 1, FLAG_STAR: 2}
 
 STATUS_ST = 'st'
 STATUS_NON_ST = 'non_st'
@@ -750,19 +752,40 @@ def _build_timeline(code: str, prev_flag: str,
 
 
 def _cninfo_timeline(code: str, events: list[tuple[date, str, str]], listing: date,
-                     today: date) -> tuple[list[tuple[date, str]], date | None]:
+                     today: date) -> tuple[list[tuple[date, str]], None]:
     start = max(listing, CNINFO_SAFE_START)
-    segments: list[tuple[date, str]] = []
+    # 同一生效日先归并成一个最终状态：当日有「实施」则取其中最高级别，
+    # 只有撤销才落到空串。曾把「实施退市风险警示及继续被实施其他风险警示」
+    # 解析成 *st、st 两段同日起点，前一段被后一段减一天闭合，产出
+    # end=start-1 的倒置空区间（d7 顺序错 25 条）。
+    by_day: list[tuple[date, list[tuple[str, str]]]] = []
     for effective, flag, action in events:
         if effective < start:
             continue
-        if action == 'lift':
-            # 空 flag 段只用来闭合上一段 ST，不单独成为状态记录
-            if segments and segments[-1][1] != '' and (flag == FLAG_ANY
-                                                       or segments[-1][1] == flag):
-                segments.append((effective, ''))
-        elif not segments or segments[-1][1] != flag:
-            segments.append((effective, flag))
+        if by_day and by_day[-1][0] == effective:
+            by_day[-1][1].append((flag, action))
+        else:
+            by_day.append((effective, [(flag, action)]))
+
+    segments: list[tuple[date, str]] = []
+    for effective, actions in by_day:
+        current = segments[-1][1] if segments else ''
+        lifted = any(action == 'lift' and flag in (FLAG_ANY, current)
+                     for flag, action in actions)
+        impls = [flag for flag, action in actions if action == 'impl']
+        if impls:
+            # 当日多份「实施」公告只落最终简称：取最高级别（*st > st）。
+            # 低级别同样覆盖当前状态，例如「撤销退市风险警示并继续实施其他
+            # 风险警示」只解析出 st 实施，须把 *st 降为 st。
+            flag = max(impls, key=_FLAG_RANK.__getitem__)
+        elif lifted:
+            flag = ''
+        else:
+            continue
+        # 空 flag 段只用来闭合上一段 ST；状态未变则不新开段
+        if flag == current and (segments or flag == ''):
+            continue
+        segments.append((effective, flag))
     return segments, None
 
 
