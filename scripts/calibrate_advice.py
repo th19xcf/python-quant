@@ -56,6 +56,9 @@ EQUITY = 1_000_000.0
 TURNOVER_TARGET = 4.0
 #: 「不再显著为负」的判定线：训练段成本后年化 ≥ -5%
 NET_FLOOR = -0.05
+#: 打分覆盖率下限，与生产（``AdviceConfig.min_factor_coverage``）/``tune_advice``
+#: 同源：有效因子权重占比低于该比例时 score 置空，避免校准段只用半个因子打分
+MIN_FACTOR_COVERAGE = 0.5
 
 
 # ----------------------------------------------------------------------
@@ -138,7 +141,7 @@ def build_cache(scored: pl.DataFrame) -> dict[date, dict[str, dict]]:
 def prepare_scored(factors: pl.DataFrame, tier: TierConfig,
                    window: tuple[date, date]) -> tuple[pl.DataFrame, list[date], dict]:
     frame, dates = segment(factors, window)
-    scored = attach_score(frame, tier)
+    scored = attach_score(frame, tier, min_coverage=MIN_FACTOR_COVERAGE)
     return scored, dates, build_cache(scored)
 
 

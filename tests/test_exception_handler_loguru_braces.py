@@ -38,3 +38,23 @@ def test_handle_exception_with_braces_does_not_raise(restore_excepthook):
     assert handler.get_error_stats()["total_errors"] == 1
     output = sink.getvalue()
     assert "未捕获的异常: ValueError: dict key {} missing" in output
+
+
+def test_handle_exception_extra_fields_are_flat(restore_excepthook):
+    """结构化字段必须落在 record["extra"] 顶层，不能嵌套成 extra["extra"]。"""
+    recorded: list[dict] = []
+    handler_id = logger.add(lambda message: recorded.append(dict(message.record["extra"])),
+                            format="{message}")
+    try:
+        handler = GlobalExceptionHandler()
+        handler._show_error_dialog = lambda details: None
+        try:
+            raise RuntimeError("boom {x}")
+        except RuntimeError:
+            handler.handle_exception(*sys.exc_info())
+    finally:
+        logger.remove(handler_id)
+
+    extra = recorded[-1]
+    assert {"error_code", "error_severity", "retryable", "error_details"} <= set(extra)
+    assert "extra" not in extra
