@@ -246,3 +246,82 @@ def test_from_commit_writes_unmeasured_fallback_row(tmp_path: Path):
     assert _run(path, '--from-commit', 'HEAD', '--repo', str(repo),
                 '--apply') == 0
     assert len(_read(path)[1]) == 1
+
+
+def _blocked_ledger(tmp_path: Path) -> Path:
+    """用「父路径是普通文件」模拟不可写账本（跨平台，不依赖 chmod）。"""
+    blocker = tmp_path / 'blocked'
+    blocker.write_text('not a dir', encoding='utf-8')
+    return blocker / 'token_log.csv'
+
+
+def _queue_raw(task_id: str = '排队单', **over: str) -> dict[str, str]:
+    raw = {'date': '2026-12-17', 'task_id': task_id, 'topic': task_id,
+           'task_class': 'ops', 'tool_calls': '3', 'duration_min': '1',
+           'project': '量化'}
+    raw.update(over)
+    return raw
+
+
+def test_unwritable_ledger_queues_then_flush_exactly_once(tmp_path: Path):
+    blocked = _blocked_ledger(tmp_path)
+    pending = tmp_path / 'token_pending.jsonl'
+    result = tool.append_or_queue(blocked, _queue_raw(), pending=pending)
+    assert result['state'] == 'queued'
+    assert not blocked.exists()
+    assert len(tool._read_pending(pending)) == 1
+
+    ledger = tmp_path / 'token_log.csv'
+    flushed = tool.flush_pending(ledger, pending)
+    assert (flushed['pending'], flushed['flushed'], flushed['remaining']) == (1, 1, 0)
+    assert not pending.exists()
+    _, rows = _read(ledger)
+    assert len(rows) == 1
+    assert rows[0]['task_id'] == '排队单'
+
+    # 队列已清空，再 flush 不产生新行。
+    again = tool.flush_pending(ledger, pending)
+    assert again['flushed'] == 0
+    assert len(_read(ledger)[1]) == 1
+
+
+def test_queue_dedupes_same_task_and_reflush_no_duplicate(tmp_path: Path):
+    blocked = _blocked_ledger(tmp_path)
+    pending = tmp_path / 'token_pending.jsonl'
+    tool.append_or_queue(blocked, _queue_raw(tool_calls='3'), pending=pending)
+    tool.append_or_queue(blocked, _queue_raw(tool_calls='7'), pending=pending)
+    queued = tool._read_pending(pending)
+    assert len(queued) == 1
+    assert queued[0]['tool_calls'] == '7'
+
+    ledger = tmp_path / 'token_log.csv'
+    assert tool.flush_pending(ledger, pending)['flushed'] == 1
+    # 同一行再入队再 flush：判 duplicate，账本仍只有一行。
+    tool.queue_row(tool.validate_row(_queue_raw(tool_calls='7')), pending)
+    result = tool.flush_pending(ledger, pending)
+    assert result['states'] == ['duplicate']
+    assert result['flushed'] == 1
+    assert len(_read(ledger)[1]) == 1
+
+
+def test_cli_flush_pending_reports_unwritable_ledger(tmp_path: Path, capsys):
+    blocked = _blocked_ledger(tmp_path)
+    pending = tmp_path / 'token_pending.jsonl'
+    tool.append_or_queue(blocked, _queue_raw(), pending=pending)
+    code = tool.main(['--file', str(blocked), '--pending', str(pending),
+                      '--flush-pending'])
+    assert code == 2
+    assert '账本不可写' in capsys.readouterr().err
+    assert pending.exists()
+
+
+def test_cli_append_reports_queued_once(tmp_path: Path, capsys):
+    blocked = _blocked_ledger(tmp_path)
+    pending = tmp_path / 'token_pending.jsonl'
+    assert tool.main(['--file', str(blocked), '--pending', str(pending),
+                      '--task-id', '排队单', '--topic', '排队单',
+                      '--task-class', 'ops', '--calls', '3',
+                      '--duration', '1', '--apply']) == 0
+    out = capsys.readouterr().out
+    assert '已排队 1 行' in out
+    assert '--flush-pending' in out

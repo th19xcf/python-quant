@@ -1441,10 +1441,15 @@ def record_token_log(
     except ValueError as exc:  # 表头不一致 = 账本结构被改，fail-closed 报错并指到路径
         raise FinalizeError(f'token 账本表头校验失败：{exc}') from exc
     try:
-        result = token_log.append_row(TOKEN_LOG, row, apply=True)
+        result = token_log.append_or_queue(TOKEN_LOG, row, apply=True)
     except (ValueError, OSError) as exc:  # 流水写失败不回滚已完成的提交
         print(f'token 流水写入失败（提交与备份已完成）：{exc}', file=sys.stderr)
         return None
+    if result['state'] == 'queued':
+        print(f'token 账本不可写（{TOKEN_LOG}），已排队 {result["pending"]} 行、不丢行；'
+              '账本可写时自动补写，或脱离沙箱执行 '
+              'python tools/token_log_append.py --flush-pending --apply',
+              file=sys.stderr)
     missing = []
     if calls is None:
         missing.append('calls')

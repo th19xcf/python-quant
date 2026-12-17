@@ -60,6 +60,9 @@ UNKNOWN_TOKENS = {'', '-', 'unknown', 'unmeasured', 'none', 'null'}
 OVERRUN_VALUES = {'是', '否'}
 SOURCES = ('finalize', 'manual', 'legacy')
 
+#: 账本不可写（如沙箱拦截仓库外路径）时的受管队列；``/work/`` 已被 .gitignore 忽略。
+PENDING_QUEUE = ROOT / 'work' / 'logs' / 'token_pending.jsonl'
+
 #: 约定式提交的 type / scope → 8 类；未命中按 engineering。
 _SCOPE_CLASS = {
     'data': 'data', 'quality': 'data', 'dataset': 'data', 'datasets': 'data',
@@ -425,6 +428,127 @@ def append_row(path: Path, raw: dict[str, Any], *, apply: bool = True) -> dict[s
     return {'state': 'written', 'rows': len(rows), 'row': row}
 
 
+def probe_writable(path: Path) -> bool:
+    """轻量可写探测：在账本目录建临时文件后立即删除，再试追加打开账本。
+
+    沙箱对仓库外路径（如 ``g:/data/...``）的写入会被拒绝；提前探测让调用方第一次
+    就得到明确结论，而不是写到一半才失败。
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        probe = path.parent / f'.{path.name}.writeprobe'
+        probe.write_bytes(b'')
+        probe.unlink()
+        if path.is_file():
+            with path.open('ab'):
+                pass
+    except OSError:
+        return False
+    return True
+
+
+def _read_pending(pending: Path) -> list[dict[str, str]]:
+    """读取排队文件（JSONL），每行补齐为 16 列规范行。"""
+    if not pending.is_file():
+        return []
+    rows: list[dict[str, str]] = []
+    with pending.open('r', encoding='utf-8') as handle:
+        for line in handle:
+            text = line.strip()
+            if not text:
+                continue
+            payload = json.loads(text)
+            rows.append({field: _normalize(payload.get(field)) for field in FIELDS})
+    return rows
+
+
+def _write_pending(pending: Path, rows: list[dict[str, str]]) -> None:
+    if not rows:
+        pending.unlink(missing_ok=True)
+        return
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pending.with_suffix(pending.suffix + '.tmp')
+    with tmp.open('w', encoding='utf-8', newline='\n') as handle:
+        for row in rows:
+            handle.write(json.dumps({field: row.get(field, '') for field in FIELDS},
+                                    ensure_ascii=False) + '\n')
+    os.replace(tmp, pending)
+
+
+def queue_row(row: dict[str, str], pending: Path | None = None) -> int:
+    """把一行放入受管队列；同 ``date + task_id`` 就地替换，返回队列行数。"""
+    target = Path(pending or PENDING_QUEUE)
+    rows = _read_pending(target)
+    canonical = {field: row.get(field, '') for field in FIELDS}
+    index = _find_same_task(canonical, rows)
+    if index is None:
+        rows.append(canonical)
+    else:
+        rows[index] = canonical
+    _write_pending(target, rows)
+    return len(rows)
+
+
+def flush_pending(path: Path, pending: Path | None = None) -> dict[str, Any]:
+    """把排队行补写进账本并逐行回读校验，成功后才清空队列。
+
+    账本不可写时抛 ``OSError``（队列原样保留，不丢行）；写失败或回读校验不到的
+    行退回队列。幂等：重复 flush 同 ``date + task_id`` 只判 ``duplicate``，不新增行。
+    """
+    target = Path(pending or PENDING_QUEUE)
+    rows = _read_pending(target)
+    result: dict[str, Any] = {'pending': len(rows), 'flushed': 0,
+                              'remaining': len(rows), 'states': []}
+    if not rows:
+        return result
+    if not probe_writable(path):
+        raise OSError(
+            f'账本不可写（{path}）：沙箱拦截仓库外写入，请脱离沙箱执行 '
+            'python tools/token_log_append.py --flush-pending --apply')
+    remaining: list[dict[str, str]] = []
+    for row in rows:
+        try:
+            outcome = append_row(path, row, apply=True)
+        except (ValueError, OSError):
+            remaining.append(row)
+            continue
+        result['states'].append(outcome['state'])
+    existing = _read_existing(path) if path.is_file() else []
+    keys = {(_normalize(item.get(COLUMNS['date'])), _normalize(item.get(COLUMNS['task_id'])))
+            for item in existing}
+    for row in rows:
+        if row in remaining:
+            continue
+        if (_normalize(row[COLUMNS['date']]),
+                _normalize(row[COLUMNS['task_id']])) not in keys:
+            remaining.append(row)
+    result['flushed'] = len(rows) - len(remaining)
+    result['remaining'] = len(remaining)
+    _write_pending(target, remaining)
+    return result
+
+
+def append_or_queue(path: Path, raw: dict[str, Any], *, pending: Path | None = None,
+                    apply: bool = True) -> dict[str, Any]:
+    """账本可写就写账本（先补队列），不可写就把这一行排队。
+
+    返回 ``{'state', 'rows', 'row', 'pending', 'flushed'}``；``state`` 另含
+    ``queued``（已入队、未落账本）。排队行不丢、不被重复写入。
+    """
+    row = validate_row(raw)
+    if not apply:
+        return append_row(path, row, apply=False)
+    if not probe_writable(path):
+        count = queue_row(row, pending)
+        return {'state': 'queued', 'rows': count, 'row': row,
+                'pending': count, 'flushed': 0}
+    flushed = flush_pending(path, pending)
+    result = append_row(path, row, apply=True)
+    result['pending'] = flushed['remaining']
+    result['flushed'] = flushed['flushed']
+    return result
+
+
 def _verify_legacy(old_rows: list[dict[str, str]],
                    new_rows: list[dict[str, str]]) -> None:
     """迁移逐行对拍：不丢行、不丢字段，unknown 只变成 unmeasured。"""
@@ -592,6 +716,10 @@ def _build_row(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='token 流水追加与旧表迁移')
     parser.add_argument('--file', default=str(DEFAULT_LOG), help='token 流水 CSV 路径')
+    parser.add_argument('--pending', default=None,
+                        help='账本不可写时的排队文件；缺省 work/logs/token_pending.jsonl')
+    parser.add_argument('--flush-pending', action='store_true',
+                        help='把排队行补写进账本（幂等）；账本不可写时直接报错')
     parser.add_argument('--json', default=None, help='JSON 输入文件（对象或单元素数组）')
     parser.add_argument('--from-commit', default=None,
                         help='按提交补一行兜底流水：task_id=commit_<短哈希>，'
@@ -628,7 +756,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     path = Path(args.file)
+    pending = Path(args.pending) if args.pending else None
     try:
+        if args.flush_pending:
+            result = flush_pending(path, pending)
+            print(f"队列 {result['pending']} 行 → 已补写 {result['flushed']} 行，"
+                  f"剩余 {result['remaining']} 行")
+            return 0 if result['remaining'] == 0 else 2
         if args.dedup_duplicates:
             result = dedup_file(
                 path, Path(args.archive) if args.archive else None,
@@ -658,11 +792,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'已迁移 {result["rows"]} 行 → {path}；'
                       f'原表备份 {result["backup"]}')
             return 0
-        result = append_row(path, _build_row(args), apply=args.apply)
+        result = append_or_queue(path, _build_row(args), pending=pending, apply=args.apply)
         row = result['row']
         state = result['state']
         label = f'{row[COLUMNS["date"]]} / {row[COLUMNS["task_id"]]}'
-        if state == 'duplicate':
+        if result.get('flushed'):
+            print(f"已先补写排队行 {result['flushed']} 行")
+        if state == 'queued':
+            print(f'账本不可写：已排队 {result["pending"]} 行 → '
+                  f'{pending or PENDING_QUEUE}；账本可写时自动补写，'
+                  '或脱离沙箱执行 python tools/token_log_append.py '
+                  '--flush-pending --apply')
+        elif state == 'duplicate':
             print(f'重复未写入：{label}（存量 {result["rows"]} 行）')
         elif state == 'dry-run':
             print('待写入：' + ','.join(row[field] for field in FIELDS))
