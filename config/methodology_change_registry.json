@@ -684,6 +684,31 @@
       "registered_at": "2026-12-17",
       "status": "applied",
       "impact_note": "历史结果待复核：2026-12-17 前生成的 clean 快照及用 standard/strict 洁净集筛样本的因子、选股、回测结论，凡含「曾有 ST + 覆盖缺日」标的的成员会减少，未重建重跑前不得宣称与旧口径等价；full 档与确证 ST/非 ST 分支不变。回滚方式：删除 eligible() 中 status is None 分支的 st_unknown_excluded 剔除、并把 month count 的 _st_excluded 改回 status is True，无需回滚数据。"
+    },
+    {
+      "change_id": "MC-2026-12-17-CARRY-LOT-SIZE",
+      "category": "模拟撮合口径",
+      "title": "学习层默认承接配置 DEFAULT_CARRY.lot_size 由小数股（0/None）改为 100 股整手",
+      "effective_date": "2026-12-17",
+      "effective_date_note": "2026-12-17 合并评审补丁即生效。只改默认参数，不改 CarryConfig 其余字段、不改选股/打分逻辑；显式 CarryConfig(lot_size=None) 或 carry=None 仍可复现旧口径。",
+      "affected_tables": [],
+      "affected_scope": "学习层模拟撮合（非数据表）：simulate_long_only / evaluate_scheme 默认参数产出的成交股数、现金、持仓、净值、换手与绩效",
+      "affected_criteria": [
+        "DP-32"
+      ],
+      "affected_code": [
+        "src/quant/learning/config.py",
+        "src/quant/learning/carry.py",
+        "src/quant/learning/evaluator.py"
+      ],
+      "summary": "DEFAULT_CARRY 由 CarryConfig()（lot_size=None，小数股）改为 CarryConfig(lot_size=100)。买卖股数经 _lot_floor 向下取整到整手，预算不足一手不建仓；影响 simulate_long_only 与 evaluate_scheme 未显式传 carry 的默认路径，选股排名、信号与因子值不变。显式 carry=None（旧整仓清仓）或 CarryConfig(lot_size=None)（小数股对照）不受影响。",
+      "evidence_refs": [
+        "docs/evidence/methodology_change/MC-2026-12-17-CARRY-LOT-SIZE_影响清单.md",
+        "tests/test_learning_walk_forward.py"
+      ],
+      "registered_at": "2026-12-17",
+      "status": "applied",
+      "impact_note": "历史结果待复核：无法证明历史学习层模拟全为整手成交，凡用默认参数产出的净值/收益/回撤/换手可能分叉，未重跑前不得宣称与旧口径等价；选股/因子/信号结论不受影响。回滚方式：把 DEFAULT_CARRY 改回 CarryConfig()（lot_size=None），无需回滚数据；回滚后按旧口径重读历史产物。"
     }
   ]
 }
