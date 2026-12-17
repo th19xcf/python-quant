@@ -85,6 +85,14 @@ jobs:
           python tools/verdict_gate.py --selfcheck
           python tools/verdict_gate.py --check-repo
           python tools/l6_robustness.py --selfcheck
+      - name: Backtest research selfchecks (offline)
+        # 三条 --selfcheck 只校验阶梯口径、walk-forward 窗口与归因逻辑，
+        # 不读 data/local_store，可离线跑；需真实数据的 --run / --capacity /
+        # --apply 不进 CI（清单见 docs/施工图落地核对_2026-12-15.md 第 10 条）。
+        run: |
+          python tools/execution_ladder.py --selfcheck
+          python tools/l6_walk_forward.py --selfcheck
+          python tools/l9_attribution.py --selfcheck
       - name: Smoke --help (tools official entrypoints)
         run: pytest tests/test_tools_entrypoints.py -q
       - name: External source probe offline tests
