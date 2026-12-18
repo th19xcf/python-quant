@@ -205,6 +205,17 @@ def test_analytic_gradient_weights_match_finite_diff(method: str) -> None:
     assert np.max(np.abs(analytic.weights - numeric.weights)) <= 1e-6
 
 
+def test_default_gradient_path_is_finite_diff() -> None:
+    assert PortfolioOptimizer().analytic_gradient is False
+
+    expected = np.array([0.10, 0.20])
+    covariance = np.diag([0.04, 0.09])
+    default = optimize_portfolio(expected, covariance, method='min_volatility')
+    explicit = optimize_portfolio(
+        expected, covariance, method='min_volatility', analytic_gradient=False)
+    assert np.array_equal(default.weights, explicit.weights)
+
+
 def test_ledoit_wolf_shrinks_off_diagonal() -> None:
     rng = np.random.default_rng(7)
     returns = rng.normal(0.0, 0.01, size=(80, 4))

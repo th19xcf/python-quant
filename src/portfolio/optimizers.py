@@ -98,8 +98,10 @@ class PortfolioOptimizer:
         backend: ``native``（默认）或惰性可选的 ``pypfopt`` / ``riskfolio``。
         annualize_covariance: 估计协方差时是否年化；直接给定协方差时不生效。
         periods_per_year: 年化周期数，默认 252。
-        analytic_gradient: 原生后端是否使用目标函数解析梯度；``False`` 时
-            目标梯度退回 scipy 有限差分（仅作对照基准）。线性约束恒用解析
+        analytic_gradient: 原生后端是否使用目标函数解析梯度；默认 ``False``
+            （有限差分，与基线行为一致）。置 ``True`` 可把目标评估次数降
+            1~2 个数量级，但 max_sharpe 在 n≥100 时可能触发 SLSQP 线搜索
+            失败（已知问题，不在本补丁修求解器）。线性约束恒用解析
             Jacobian，不受该开关影响。
     """
 
@@ -113,7 +115,7 @@ class PortfolioOptimizer:
     backend: str = 'native'
     annualize_covariance: bool = True
     periods_per_year: int = 252
-    analytic_gradient: bool = True
+    analytic_gradient: bool = False
 
     def optimize(
         self,
@@ -561,7 +563,7 @@ def optimize_portfolio(
     backend: str = 'native',
     annualize_covariance: bool = True,
     periods_per_year: int = 252,
-    analytic_gradient: bool = True,
+    analytic_gradient: bool = False,
 ) -> OptimizationResult:
     """无状态便捷入口，参数语义见 :class:`PortfolioOptimizer`。"""
     optimizer = PortfolioOptimizer(
