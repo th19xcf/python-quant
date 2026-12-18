@@ -21,12 +21,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
 from src.data.atomic_write import write_text_atomic
-from src.data.local_store.paths import backtest_runs_dir
+from src.data.local_store.paths import backtest_runs_dir, default_store_root
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = 'strategy_lab_run/v1'
 MANIFEST_SCHEMA = 'strategy_lab_run_manifest/v1'
-DEFAULT_STORE = ROOT / 'data/local_store'
+DEFAULT_STORE = default_store_root()
 
 #: Windows 文件名非法字符与空白统一压成下划线，中文保持不变
 _INVALID_NAME = re.compile(r'[\\/:*?"<>|\s]+')

@@ -405,6 +405,37 @@ class MaxPositionWeight(Rule):
         return RuleResult(True)
 
 
+class MaxGrossExposure(Rule):
+    """组合总仓位上限：buy 后持仓市值 / 总资产不得超过 limit。
+
+    ``limit`` 默认 1.0（不加杠杆，与 ``MinCashReserve(0)`` 互补）；回测接入
+    组合风险限额时可按配置收紧。sell 永远放行，便于主动降仓。
+    """
+
+    name = 'max_gross_exposure'
+
+    def __init__(self, limit: float | None = None):
+        self.limit = 1.0 if limit is None else limit
+
+    def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
+        if order.side != 'buy':
+            return RuleResult(True)
+
+        tv = portfolio.current_total_value()
+        if tv <= 0:
+            return RuleResult(False, '组合总资产为 0，无法买入')
+
+        invested = sum(portfolio.value_of(code)
+                       for code, qty in portfolio.positions.items() if qty > 0)
+        exposure = (invested + order.notional) / tv
+        if exposure > self.limit:
+            return RuleResult(
+                False,
+                f"买入 {order.ts_code} 后总仓位 {exposure:.2%} > 上限 {self.limit:.2%}"
+            )
+        return RuleResult(True)
+
+
 class MaxIndustryWeight(Rule):
     """行业集中度上限（默认见 ``DEFAULT_RISK_LIMITS['max_industry_weight']``）。buy 时审查。"""
 
@@ -476,6 +507,73 @@ class MaxDrawdownCircuit(Rule):
             return RuleResult(
                 False,
                 f"组合回撤 {dd:.2%} 超过熔断上限 −{self.limit:.2%}，停止开新仓"
+            )
+        return RuleResult(True)
+
+
+class MaxPortfolioVolatility(Rule):
+    """组合年化已实现波动率上限：超过 limit 时停止开新仓，sell 放行。
+
+    波动率按权益曲线最近 ``window`` 个交易日的对数收益样本标准差年化
+    （×√252），与 ``portfolio_risk_state.realized_volatility`` 同口径。
+    ``window + 1`` 个权益点之前视为预热期，不构成否决（与组合风险状态
+    「样本不足本环节不调整」一致）；曲线为空或未配置本规则时不生效。
+    """
+
+    name = 'max_portfolio_volatility'
+
+    def __init__(self, limit: float, window: int = 20):
+        if limit <= 0:
+            raise ValueError(f'波动率上限必须为正数，实际 {limit!r}')
+        if isinstance(window, bool) or not isinstance(window, int) or window < 2:
+            raise ValueError(f'波动率窗口必须是 ≥2 的整数，实际 {window!r}')
+        self.limit = float(limit)
+        self.window = int(window)
+
+    @staticmethod
+    def _annualized_vol(equity_curve: List[Dict[str, Any]],
+                        window: int) -> float | None:
+        curve = equity_curve
+        keys = [str(entry.get('date') if isinstance(entry, dict) else '')
+                for entry in curve]
+        if any(keys[i] > keys[i + 1] for i in range(len(keys) - 1)):
+            curve = [entry for _, entry in sorted(zip(keys, curve, strict=True),
+                                                  key=lambda pair: pair[0])]
+        values: List[float] = []
+        for entry in curve[-(window + 1):]:
+            raw = entry.get('equity') if isinstance(entry, dict) else None
+            if raw is None or isinstance(raw, bool):
+                return None
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(value) or value <= 0:
+                return None
+            values.append(value)
+        if len(values) < window + 1:
+            return None
+        returns = [math.log(values[i] / values[i - 1])
+                   for i in range(1, len(values))]
+        if len(returns) < 2:
+            return None
+        mean = sum(returns) / len(returns)
+        variance = sum((item - mean) ** 2 for item in returns) / (len(returns) - 1)
+        return math.sqrt(variance) * math.sqrt(252)
+
+    def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
+        if order.side != 'buy':
+            return RuleResult(True)
+
+        vol = self._annualized_vol(portfolio.equity_curve, self.window)
+        if vol is None:
+            # 预热期样本不足：本环节不调整，避免把「刚开始回测」当成零波动放行
+            # 之外的错误信号（与 portfolio_risk_state 的缺输入处置同向）。
+            return RuleResult(True)
+        if vol > self.limit:
+            return RuleResult(
+                False,
+                f"组合年化波动率 {vol:.2%} > 上限 {self.limit:.2%}，停止开新仓"
             )
         return RuleResult(True)
 

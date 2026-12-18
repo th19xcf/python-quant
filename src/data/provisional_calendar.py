@@ -41,6 +41,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.atomic_write import write_text_atomic  # noqa: E402
+from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.trading_calendar import PROVISIONAL_FUTURE_REL  # noqa: E402
 from src.utils.dates import as_date  # noqa: E402
 
@@ -265,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    root = Path(args.store_root) if args.store_root else ROOT / "data" / "local_store"
+    root = Path(args.store_root) if args.store_root else default_store_root()
     payload = build_payload(args.year, generated_at=args.fetched_at or None)
     target = _target(root)
     if args.check:

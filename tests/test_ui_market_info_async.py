@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication, QLabel
 
 from src.ui.main_window_layout_mixin import MainWindowLayoutMixin
@@ -68,6 +68,13 @@ class _OfflineIntradayService(_SlowIndexService):
     def get_intraday_quote(self, ts_code: str):
         self.intraday_calls.append(ts_code)
         return None
+
+
+class _IdleSessionService(_SlowIndexService):
+    """非交易时段：定时器应回到日线间隔，不再 15 秒一次外呼。"""
+
+    def is_trading_session(self) -> bool:
+        return False
 
 
 class _Host(QObject, MainWindowLayoutMixin):
@@ -140,3 +147,24 @@ def test_intraday_failure_falls_back_to_daily_quote(app):
     text = host.market_info_label.text()
     assert "收盘" in text
     assert service.daily_calls == [code for code, _ in _CODES]
+
+
+def test_refresh_interval_follows_trading_session(app):
+    """盘中 15 秒、非交易时段回落 300 秒：节奏由交易日历判定，不由主线程外呼。"""
+    trading_host = _make_host(_SlowIndexService(delay=0.0))
+    trading_timer = QTimer()
+    trading_timer.setInterval(trading_host.STATUS_BAR_REFRESH_MS)
+    trading_host._market_info_timer = trading_timer
+
+    trading_host._refresh_market_info()
+    assert _wait_for(app, lambda: trading_host._market_info_thread is None)
+    assert trading_timer.interval() == trading_host.STATUS_BAR_INTRADAY_REFRESH_MS
+
+    idle_host = _make_host(_IdleSessionService(delay=0.0))
+    idle_timer = QTimer()
+    idle_timer.setInterval(idle_host.STATUS_BAR_INTRADAY_REFRESH_MS)
+    idle_host._market_info_timer = idle_timer
+
+    idle_host._refresh_market_info()
+    assert _wait_for(app, lambda: idle_host._market_info_thread is None)
+    assert idle_timer.interval() == idle_host.STATUS_BAR_REFRESH_MS

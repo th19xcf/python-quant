@@ -21,6 +21,7 @@ from loguru import logger
 from src.backtest.performance.benchmark_eval import information_ratio
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
 from src.backtest.runner import compute, pipeline
+from src.data.local_store.paths import default_store_root
 from src.data.services.panel_inputs import load_st_status
 
 from .coverage import dividend_coverage
@@ -33,8 +34,7 @@ from .switch_timing import WARMUP_DAYS, PlanError, build_plan
 FACTOR_FIELDS = frozenset({'ff_bp', 'ff_ep', 'ff_dy', 'ff_roe_ttm', 'ff_accruals',
                            'ff_gross_margin', 'vq_value', 'vq_quality', 'vq_score'})
 
-ROOT = Path(__file__).resolve().parents[3]
-INDEX_QUOTES = ROOT / 'data/local_store/quotes/index'
+INDEX_QUOTES = default_store_root() / 'quotes/index'
 
 
 def _runtime_period(rule: Dict[str, Any]) -> Dict[str, str]:

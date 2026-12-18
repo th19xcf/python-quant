@@ -83,6 +83,8 @@ def suspend_changelog_recording() -> Iterator[None]:
 
 
 def _formal_store_root() -> Path:
+    # 刻意跟随 ``changelog.repo_root()``（测试会 monkeypatch 它以隔离到临时仓库），
+    # 不能换成静态的 ``paths.default_store_root()``，否则台账写点判定会脱离临时仓库。
     from src.data.changelog import repo_root  # 延迟导入，避免与 changelog 循环依赖
 
     return Path(repo_root()) / 'data' / 'local_store'

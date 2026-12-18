@@ -1,11 +1,16 @@
 """L9 归因层的回归用例（施工图新增层 + 独立总收益对账基准）。"""
 
 from tools.l9_attribution import (
+    MIN_TAIL_ROWS,
     TOLERANCE_PP,
     attribute_base,
     attribute_dividend,
+    attribute_industry,
+    attribute_right_tail,
+    attribute_style,
     build_verdict,
     load_portfolio_nav,
+    load_style_returns,
     portfolio_total_return,
     selfcheck,
 )
@@ -146,3 +151,108 @@ def test_not_executed_verdict_has_readiness():
     assert '2027-01' in v['readiness']['earliest_eval']
     assert 'nav.csv' in v['readiness']['required_for_acceptance']
     assert v['acceptance']['evaluated'] is False
+
+
+def test_industry_contributions_are_additive():
+    rows = [
+        {'weight': '0.4', 'actual_return': '0.03', 'industry': '银行'},
+        {'weight': '0.3', 'actual_return': '0.02', 'industry': '医药'},
+        {'weight': '0.3', 'actual_return': '0.01', 'industry': ''},
+    ]
+    out = attribute_industry(rows)
+    assert out['status'] == 'ok'
+    assert out['additive'] is True
+    assert abs(out['contributions']['银行'] - 0.012) < 1e-9
+    assert abs(out['contributions']['医药'] - 0.006) < 1e-9
+    assert abs(out['unclassified'] - 0.003) < 1e-9
+    assert abs(out['sum'] + out['unclassified'] - out['total']) < 1e-9
+    assert out['unclassified_rows'] == 1
+
+
+def test_industry_missing_field_requires_data():
+    out = attribute_industry(BASE_ROWS)
+    assert out['status'] == 'requires_data'
+    assert out['contributions'] == {}
+    assert 'industry' in out['required_fields']
+    assert out['rows'] == 0
+
+
+def test_style_contributions_are_additive():
+    rows = [
+        {'weight': '0.6', 'actual_return': '0.02',
+         'style_value_exposure': '0.5', 'style_momentum_exposure': '0.1'},
+        {'weight': '0.4', 'actual_return': '0.01',
+         'style_value_exposure': '-0.2', 'style_momentum_exposure': '0.3'},
+    ]
+    out = attribute_style(rows, {'value': 0.04, 'momentum': 0.02})
+    assert out['status'] == 'ok'
+    assert out['additive'] is True
+    assert abs(out['contributions']['value'] - 0.012) < 1e-9
+    assert abs(out['contributions']['momentum'] - 0.008) < 1e-9
+    assert abs(out['sum'] - 0.02) < 1e-9
+    assert out['factors'] == ['momentum', 'value']
+
+
+def test_style_missing_exposure_or_returns_requires_data():
+    no_exposure = attribute_style(BASE_ROWS, {'value': 0.04})
+    assert no_exposure['status'] == 'requires_data'
+    assert no_exposure['contributions'] == {}
+
+    rows = [{'weight': '1.0', 'actual_return': '0.01',
+             'style_value_exposure': '0.5', 'style_momentum_exposure': '0.1'}]
+    missing_return = attribute_style(rows, {'value': 0.04})
+    assert missing_return['status'] == 'requires_data'
+    assert missing_return['missing_returns'] == ['momentum']
+    assert missing_return['missing_exposure'] == []
+    assert missing_return['contributions'] == {}
+
+
+def test_right_tail_contribution_is_non_negative():
+    rets = [-0.05, -0.02, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10]
+    rows = [{'weight': '0.1', 'actual_return': f'{r:.6f}'} for r in rets]
+    out = attribute_right_tail(rows)
+    assert out['status'] == 'ok'
+    assert out['contribution'] >= 0.0
+    assert out['contribution'] <= out['positive_total']
+    assert 0.0 <= out['share'] <= 1.0
+    assert out['tail_observations'] == 2
+    assert abs(out['contribution'] - 0.018) < 1e-9
+
+
+def test_right_tail_insufficient_rows_requires_data():
+    rows = [{'weight': '0.25', 'actual_return': '0.01'}] * (MIN_TAIL_ROWS - 1)
+    out = attribute_right_tail(rows)
+    assert out['status'] == 'requires_data'
+    assert out['observations'] == MIN_TAIL_ROWS - 1
+    assert 'contribution' not in out
+
+
+def test_right_tail_all_negative_requires_data():
+    rows = [{'weight': '0.2', 'actual_return': '-0.01'}] * MIN_TAIL_ROWS
+    out = attribute_right_tail(rows)
+    assert out['status'] == 'requires_data'
+    assert out['positive_total'] == 0.0
+    assert 'contribution' not in out
+
+
+def test_verdict_keeps_asset_gap_and_marks_new_sections():
+    """新增三类输出不改变资产类对账；缺字段时各自 requires_data。"""
+    v = build_verdict(BASE_ROWS, nav=NAV_ALIGNED)
+    assert v['state'] == 'partial'
+    assert abs(v['reconciliation_gap_pp']) < 1e-6
+    assert v['industry']['status'] == 'requires_data'
+    assert v['style']['status'] == 'requires_data'
+    assert v['right_tail']['status'] == 'requires_data'
+
+
+def test_not_executed_marks_new_sections():
+    v = build_verdict([])
+    for section in ('industry', 'style', 'right_tail'):
+        assert v[section]['status'] == 'not_executed'
+
+
+def test_load_style_returns(tmp_path):
+    p = tmp_path / 'style_returns.csv'
+    p.write_text('style,return\nvalue,0.04\nmomentum,0.02\n', encoding='utf-8')
+    assert load_style_returns(p) == {'value': 0.04, 'momentum': 0.02}
+    assert load_style_returns(tmp_path / 'nope.csv') == {}
