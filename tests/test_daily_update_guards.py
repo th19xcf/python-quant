@@ -298,9 +298,17 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）。
     # 2026-12-18 新增 fundflow_valuation（指数估值 / 个股资金流 / 北向三表日更，
     # 需 --allow-remote，未放行跳过，非致命）：共 62 步。
-    # 2026-12-19 新增 token_flush（口径见 tools/daily_update.py 注释）：共 63 步。
-    assert len(keys) == 63
+    # 2026-12-19 新增 token_flush（口径见 tools/daily_update.py 注释）与
+    # table_invariants（表级硬不变量守卫，fail 即致命）：共 64 步。
+    assert len(keys) == 64
+    assert len(keys) == len(set(keys))
+    # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
+    assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
+    assert set(du.WARNING_STEP_KEYS) <= set(keys)
     assert keys[0] == 'token_flush'
+    assert keys.index('token_flush') < keys.index('code_table')
+    # flush 失败只告警（critical=False），不得升级为致命阻断日更。
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['token_flush']
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
     assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
@@ -317,9 +325,12 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-9:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
-                         'verdict_gate', 'ledger_gate', 'todo_scan',
-                         'calendar_coverage', 'exchange_holiday_probe']
+    assert keys[-10:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
+                          'verdict_gate', 'table_invariants', 'ledger_gate', 'todo_scan',
+                          'calendar_coverage', 'exchange_holiday_probe']
+    # 表级不变量任一 fail 必须阻断收尾，故为致命步，且排在只读收尾闸门段内。
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['table_invariants']
+    assert keys.index('verdict_gate') < keys.index('table_invariants') < keys.index('ledger_gate')
     # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
