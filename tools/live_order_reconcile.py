@@ -15,19 +15,28 @@ R4 回测值（``--mode engine`` 由引擎直出，或外部导入）。``--mode
 
     python tools/live_order_reconcile.py --mode signal --date 2026-12-10 --capital 1000000
     python tools/live_order_reconcile.py --mode engine --sleeve etf_base --end 2026-12-17
+    python tools/live_order_reconcile.py --mode closure --result <回测结果.json>
     python tools/live_order_reconcile.py --mode settle --date 2026-12-10 --actual <csv> --r4 <csv>
     python tools/live_order_reconcile.py --mode selfcheck
     python tools/live_order_reconcile.py --status --date 2026-12-10
+
+``--mode engine`` 在跑完 R4 后直接做目标 / 成交 / 持仓三方对账（适配层
+``src.backtest.reporting.order_adapter``），不再需要人工把 R4 股数整理成
+CSV 再喂回 ``--mode settle``；``--mode closure`` 消费已有的回测结果 JSON，
+同样直出订单与对账表。``--mode settle`` 仅保留给「外部实际成交」这一侧。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:  # 允许 `python tools/live_order_reconcile.py` 直接跑
+    sys.path.insert(0, str(ROOT))
 RECORD = ROOT / 'work' / 'oos_forward' / 'records.csv'
 LIVE = ROOT / 'live'
 ORDERS = LIVE / 'orders'
@@ -173,12 +182,17 @@ def selfcheck() -> list[dict[str, Any]]:
         missing_price_rejected = False
     except ValueError:
         missing_price_rejected = True
+    from src.backtest.reporting.order_adapter import reconcile_result
+
+    empty = reconcile_result({})
     return [
         {'case': '订单派生按 lot 取整', 'pass': orders[0]['target_shares'] == 8300
          and orders[1]['target_shares'] == 0},
         {'case': '三方完全一致 → 通过', 'pass': ok['pass'] and ok['match_rate'] == 1.0},
         {'case': '实际与模型差 100 股 → 拒绝', 'pass': bad['pass'] is False},
         {'case': '缺价拒绝生成 0 股伪订单', 'pass': missing_price_rejected},
+        {'case': '空订单判 empty 而非通过',
+         'pass': empty['status'] == 'empty' and empty['pass'] is False},
     ]
 
 
@@ -272,10 +286,14 @@ def engine_export(signals: list[dict[str, Any]], *, capital: float, end: str,
     result, used, secs = pipeline.run_engine(
         data, schedules_from_signals(by_day, prev_day), spec, None, None,
         constraints='full')
+    from src.backtest.reporting.order_adapter import reconcile_result
+
     return {
         'orders': export_orders(result),
         'r4_rows': target_shares_rows(result, dates=dates, codes=codes,
                                       fill_day_of=fill_day_of),
+        # 回测结果直出三方对账（目标 / 成交 / 持仓），不落手工 CSV 再读回
+        'reconciliation': reconcile_result(result),
         'dates': [d.isoformat() for d in dates],
         'codes': codes,
         'used_codes': used,
@@ -284,9 +302,112 @@ def engine_export(signals: list[dict[str, Any]], *, capital: float, end: str,
     }
 
 
+def closure_from_result(path: Path) -> dict[str, Any]:
+    """消费已有回测结果 JSON：直出订单明细与三方对账（不读手工 CSV）。
+
+    只读结果文件里的 ``trades`` / ``position_snapshots`` 与各类未成交订单，
+    由报告层适配层（``src.backtest.reporting.order_adapter``）完成对账，
+    本工具不重算撮合与成本。
+    """
+    from src.backtest.reporting.order_adapter import reconcile_result
+    from src.backtest.runner.order_export import export_orders
+
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(payload, dict):
+        raise TypeError(f'{path} 顶层必须是 JSON 对象')
+    orders = export_orders(payload)
+    return {'orders': orders,
+            'reconciliation': reconcile_result(payload, orders=orders)}
+
+
+def _rel(path: Path) -> str:
+    """按仓库根展示路径；测试注入临时目录时退回绝对路径。"""
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _run_closure(path: Path) -> int:
+    """``--mode closure``：结果 JSON → 订单 + 三方对账两表。"""
+    from src.backtest.reporting.order_adapter import RECON_COLUMNS
+    from src.backtest.runner.order_export import ORDER_COLUMNS
+
+    try:
+        payload = closure_from_result(path)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f'[error] {exc}')
+        return 1
+    rec = payload['reconciliation']
+    order_path = ORDERS / f'closure_{path.stem}.csv'
+    recon_path = RECON / f'closure_{path.stem}.csv'
+    _write_csv(order_path, payload['orders'], list(ORDER_COLUMNS))
+    _write_csv(recon_path, rec['rows'], list(RECON_COLUMNS))
+    print(f"[closure] 订单 {len(payload['orders'])} 笔 / 对账 {rec['order_count']} 行"
+          f" 一致 {rec['matched']}（{rec['status']}）→ {_rel(recon_path)}")
+    return 0 if rec['pass'] else 1
+
+
+def _run_engine(args: argparse.Namespace) -> int:
+    """``--mode engine``：跑 R4 后直出订单、R4 股数与三方对账。"""
+    from src.backtest.reporting.order_adapter import RECON_COLUMNS
+    from src.backtest.runner.order_export import ORDER_COLUMNS, R4_COLUMNS
+
+    try:
+        payload = engine_export(load_signals(), capital=args.capital,
+                                end=args.end, sleeve=args.sleeve,
+                                impact_coef=args.impact_coef)
+    except ValueError as exc:
+        print(f'[error] {exc}')
+        return 1
+    tag = f'{args.sleeve or "all"}_{args.end}'
+    detail_path = ORDERS / f'engine_{tag}.csv'
+    r4_path = R4 / f'{tag}.csv'
+    recon_path = RECON / f'engine_{tag}.csv'
+    rec = payload['reconciliation']
+    _write_csv(detail_path, payload['orders'], list(ORDER_COLUMNS))
+    _write_csv(r4_path, payload['r4_rows'], list(R4_COLUMNS))
+    _write_csv(recon_path, rec['rows'], list(RECON_COLUMNS))
+    filled = sum(1 for row in payload['orders'] if row['status'] == 'filled')
+    print(f"[engine] {payload['sleeve']} 决策日 {len(payload['dates'])} 个"
+          f"（{payload['dates'][0]}~{payload['dates'][-1]}）："
+          f"成交 {filled} 笔 / 订单 {len(payload['orders'])} 笔 / "
+          f"R4 目标股数 {len(payload['r4_rows'])} 行 → {_rel(r4_path)}")
+    print(f"[reconcile] 目标/成交/持仓 三方 {rec['matched']}/{rec['order_count']}"
+          f" 一致（{rec['status']}）→ {_rel(recon_path)}")
+    return 0 if rec['pass'] else 1
+
+
+def _status(args: argparse.Namespace) -> int:
+    """``--status``：报告对账就绪状态，不编造未回填数据。"""
+    signals = load_signals(on_date=args.date) if args.date else load_signals()
+    import csv as _csv
+    filled = 0
+    if RECORD.is_file():
+        with RECORD.open(encoding='utf-8', newline='') as f:
+            filled = sum(1 for r in _csv.DictReader(f) if r.get('actual_return'))
+    order_file = (ORDERS / f'{args.date}.csv') if args.date else None
+    report = {
+        'schema': 'l8-reconcile-status-v1',
+        'state': 'awaiting_settlement' if filled == 0 else 'ready',
+        'date': args.date,
+        'signals': len(signals),
+        'filled_actual_rows': filled,
+        'order_file': str(order_file) if order_file and order_file.is_file() else None,
+        'backfill_policy': 'README: 次月末回填 actual_return/benchmark_return/diff；'
+                           '只允许回填收益列，不得改 date/ts_code/weight/sleeve。',
+        'settle_requires': ['--actual <实际成交csv: date,ts_code,shares>',
+                            '--r4 <R4回测csv: date,ts_code,shares>'],
+        'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字。',
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description='L8 订单与三方对账骨架')
-    ap.add_argument('--mode', choices=['signal', 'settle', 'selfcheck', 'engine'],
+    ap.add_argument('--mode',
+                    choices=['signal', 'settle', 'selfcheck', 'engine', 'closure'],
                     default='selfcheck')
     ap.add_argument('--status', action='store_true',
                     help='输出对账就绪状态（不编造未回填数据）')
@@ -301,32 +422,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--impact-coef', type=float,
                     help='--mode engine 的冲击系数（不传即沿用 BASE_COST，'
                          '实盘口径为 0：冲击已含在滑点内）')
+    ap.add_argument('--result', help='--mode closure 的回测结果 JSON')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
 
     if args.status:
-        signals = load_signals(on_date=args.date) if args.date else load_signals()
-        import csv as _csv
-        filled = 0
-        if RECORD.is_file():
-            with RECORD.open(encoding='utf-8', newline='') as f:
-                filled = sum(1 for r in _csv.DictReader(f) if r.get('actual_return'))
-        order_file = (ORDERS / f'{args.date}.csv') if args.date else None
-        report = {
-            'schema': 'l8-reconcile-status-v1',
-            'state': 'awaiting_settlement' if filled == 0 else 'ready',
-            'date': args.date,
-            'signals': len(signals),
-            'filled_actual_rows': filled,
-            'order_file': str(order_file) if order_file and order_file.is_file() else None,
-            'backfill_policy': 'README: 次月末回填 actual_return/benchmark_return/diff；'
-                               '只允许回填收益列，不得改 date/ts_code/weight/sleeve。',
-            'settle_requires': ['--actual <实际成交csv: date,ts_code,shares>',
-                                '--r4 <R4回测csv: date,ts_code,shares>'],
-            'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字。',
-        }
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0
+        return _status(args)
 
     if args.mode == 'selfcheck':
         rows = selfcheck()
@@ -338,29 +439,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{'OK' if r['pass'] else 'FAIL'}] {r['case']}")
         return 0 if ok else 1
 
+    if args.mode == 'closure':
+        if not args.result:
+            ap.error('--mode closure 需 --result（回测结果 JSON）')
+        return _run_closure(Path(args.result))
+
     if args.mode == 'engine':
         if not args.end:
             ap.error('--mode engine 需 --end（最后一个决策日之后的交易日）')
-        try:
-            payload = engine_export(load_signals(), capital=args.capital,
-                                    end=args.end, sleeve=args.sleeve,
-                                    impact_coef=args.impact_coef)
-        except ValueError as exc:
-            print(f'[error] {exc}')
-            return 1
-        from src.backtest.runner.order_export import ORDER_COLUMNS, R4_COLUMNS
-        tag = f'{args.sleeve or "all"}_{args.end}'
-        detail_path = ORDERS / f'engine_{tag}.csv'
-        r4_path = R4 / f'{tag}.csv'
-        _write_csv(detail_path, payload['orders'], list(ORDER_COLUMNS))
-        _write_csv(r4_path, payload['r4_rows'], list(R4_COLUMNS))
-        filled = sum(1 for row in payload['orders'] if row['status'] == 'filled')
-        print(f"[engine] {payload['sleeve']} 决策日 {len(payload['dates'])} 个"
-              f"（{payload['dates'][0]}~{payload['dates'][-1]}）："
-              f"成交 {filled} 笔 / 订单 {len(payload['orders'])} 笔 / "
-              f"R4 目标股数 {len(payload['r4_rows'])} 行 → "
-              f"{r4_path.relative_to(ROOT).as_posix()}")
-        return 0
+        return _run_engine(args)
 
     if not args.date:
         ap.error('--signal/--settle 需 --date')
