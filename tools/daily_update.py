@@ -377,6 +377,15 @@ AUX_ETF_SHARE_OUTPUTS = (
     'meta/multi_asset/etf_share_daily.parquet',
     'meta/multi_asset/etf_share_daily.manifest.json',
 )
+#: 指数日估值 / 个股资金流 / 北向日更会写的件：三张正式表 + 各自数据集侧车。
+AUX_FUNDFLOW_OUTPUTS = (
+    'meta/index_valuation/index_valuation_daily.parquet',
+    'meta/index_valuation/index_valuation_daily.manifest.json',
+    'meta/moneyflow/stock_moneyflow_daily.parquet',
+    'meta/moneyflow/stock_moneyflow_daily.manifest.json',
+    'meta/northbound/northbound_daily.parquet',
+    'meta/northbound/northbound_daily.manifest.json',
+)
 #: 月度分红全量的到期天数与硬超时（2026-11-24）：基金逐只取证 1,696 只 × 3~5 秒，
 #: 实测 89~91 分钟（11-20 / 11-23），原 1800s 超时每天必然截断。改为距上次完成
 #: ≥ 该天数才跑，超时放宽到 3 小时；未完成的断点（state.json status≠done）不受到期限制，下轮续跑。
@@ -570,6 +579,12 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 回补、未接日更。按交易日增量：只补本地末日之后的新交易日，既有行不改不覆盖；
     # 需 --allow-remote（tushare fund_share），未放行时跳过并保留原表。
     ('etf_share', 'ETF 份额日更（tushare fund_share，需 --allow-remote）', False),
+    # 2026-12-18：指数日估值 / 个股资金流 / 北向三表此前只有一次性补采、无日更步骤，
+    # 契约 max_lag_days=5，补采后第 5 天起会被误判「陈旧」。三接口均支持按交易日出
+    # 全量（2026-12-17 实测 38 / 5,582 / 4 行），故接日更：只追加本地末日之后的新交易日，
+    # 既有行不改；需 --allow-remote，未放行时跳过并保留原表；单表失败只让本步报失败。
+    ('fundflow_valuation',
+     '指数估值/个股资金流/北向日更（tushare，需 --allow-remote）', False),
     # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日；
     # 只读本地行情派生，放在所有行情/因子写入之后、manifest 之前，非致命。
     ('suspension', '停复牌日表（交易日历 − 实际 bar 日，全量重算）', False),
@@ -5227,6 +5242,36 @@ def _step_etf_share(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
                   f'{frame.height:,} 行 | rc={code}')
 
 
+def _step_fundflow_valuation(plan: _Plan,
+                             args: argparse.Namespace) -> tuple[bool, str]:
+    """指数日估值 / 个股资金流 / 北向日更：补本地末日之后的新交易日（需 --allow-remote）。
+
+    三张表都由 tushare 按交易日出全量（``index_dailybasic`` / ``moneyflow`` /
+    ``moneyflow_hsgt``）。只追加、不改既有行；写盘走 ``write_dataset``（契约 + ledger
+    + 目录 manifest 补丁），同一次写入回填各自数据集侧车，供 manifest 步逐件对账。
+    工具内部逐表兜底：某张表失败不影响另两张，但本步按失败返回（非致命）。
+    """
+    if not args.allow_remote:
+        return _skip('本轮跳过（本轮 argv 无 --allow-remote）')
+    plan.expected.update(AUX_FUNDFLOW_OUTPUTS)
+    tool = _tool('refresh_fundflow_valuation_daily.py')
+    code = _run_module([sys.executable, tool, '--store-root', str(plan.root),
+                        '--end', plan.latest.isoformat()],
+                       '指数估值与资金流日更', timeout=1800)
+    if code != 0:
+        return False, f'rc={code}'
+    import polars as pl  # noqa: PLC0415
+
+    from src.data.dataset_contracts import contract_for_key  # noqa: PLC0415
+
+    parts = []
+    for key in ('index_valuation_daily', 'stock_moneyflow_daily', 'northbound_daily'):
+        contract = contract_for_key(key)
+        frame = pl.read_parquet(plan.root / contract.pattern, columns=['trade_date'])
+        parts.append(f'{key} 末日 {str(frame["trade_date"].max())[:10]}')
+    return True, ' | '.join(parts) + f' | rc={code}'
+
+
 def _step_list(plan: _Plan, args: argparse.Namespace,
                state: dict[str, Any]) -> list[tuple[str, str, bool,
                                                     Callable[[], tuple[bool, str]]]]:
@@ -5261,6 +5306,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'limit_daily': lambda: _step_limit_daily(plan, args, state),
         'pool': lambda: _step_pool(plan, args),
         'etf_share': lambda: _step_etf_share(plan, args),
+        'fundflow_valuation': lambda: _step_fundflow_valuation(plan, args),
         'suspension': lambda: _step_suspension(plan),
         'implied_suspension': lambda: _step_implied_suspension(plan),
         'universe_layers': lambda: _step_universe_layers(plan),

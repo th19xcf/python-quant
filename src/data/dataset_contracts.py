@@ -69,6 +69,9 @@ STANDALONE_LEDGER_REL = 'meta/registry/standalone_writes.jsonl'
 #: 步骤 → 该步允许写入的数据集键（步骤键与 tools/daily_update.py 的 STEP_PLAN 一致）。
 #: 未登记的步骤不限制数据集，但体检会点名（见 :func:`unregistered_writers`）。
 STEP_DATASETS: dict[str, tuple[str, ...]] = {
+    # 三表日更同一脚本，按 --dataset 逐表写入；run token 白名单必须含全部三键。
+    'fundflow_valuation': ('index_valuation_daily', 'stock_moneyflow_daily',
+                           'northbound_daily'),
     # 码表步：build_name_history 走 write_dataset('name_history')；stock_basic 当前
     # 仍是裸写，但一并声明，避免后续改受控写入时再次触发越界。
     'code_table': ('name_history', 'stock_basic'),
@@ -116,6 +119,7 @@ STEP_DATASETS: dict[str, tuple[str, ...]] = {
 
 #: 步骤 → 该步实际调用的 tools 脚本（体检据此判断「写数据但未登记」）。
 STEP_SCRIPTS: dict[str, tuple[str, ...]] = {
+    'fundflow_valuation': ('refresh_fundflow_valuation_daily.py',),
     'code_table': ('build_names_json.py', 'build_name_history.py', 'build_stock_basic.py'),
     'futures': ('fetch_futures_daily.py', 'build_futures_continuous.py'),
     'dividend_monthly': ('refresh_dividend_monthly.py',),

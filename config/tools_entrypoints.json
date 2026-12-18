@@ -627,6 +627,18 @@
       "callers": [
         "人工组合构建研究"
       ]
+    },
+    {
+      "path": "tools/refresh_fundflow_valuation_daily.py",
+      "category": "日更与数据管线",
+      "purpose": "指数日估值 / 个股资金流 / 北向三张日表增量维护（tushare）：只追加本地末日之后的新交易日，受控写入并回填各自数据集侧车。",
+      "usage": [
+        "python tools/refresh_fundflow_valuation_daily.py --help",
+        "python tools/refresh_fundflow_valuation_daily.py --end <YYYY-MM-DD> --dry-run"
+      ],
+      "callers": [
+        "tools/daily_update.py（日更步骤 fundflow_valuation，需 --allow-remote）"
+      ]
     }
   ],
   "legacy_groups": [
