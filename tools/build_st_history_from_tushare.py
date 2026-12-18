@@ -251,26 +251,35 @@ def fetch_raw(cache_dir: Path, *, offline: bool = False,
     offset = 0
     while True:
         part = cache_dir / f'part-{offset:07d}.parquet'
-        if not refresh and _page_covers(part, wanted):
+        cached = not refresh and _page_covers(part, wanted)
+        if cached:
             rows = pl.read_parquet(part).height
             pages.add(offset)
-        else:
+            # 缓存末页短页不代表「源端已到末尾」：它只说明上次抓取时到此为止，
+            # 新记录会追加在后面。直接 break 会让整表永远停在旧末日（2026-12-18
+            # 实测 name_history 落后 18 天、源端已有 16 条新记录）。短页仍向源端
+            # 确认一次；满页才断定后面还有，直接续下一页。
+            if rows >= PAGE_LIMIT:
+                offset += PAGE_LIMIT
+                continue
             if offline:
-                raise RuntimeError(f'离线模式缺少缓存分片: {part}')
-            if pro is None:
-                pro = _pro_api()
-            records = _fetch_page(pro, offset, wanted)
-            rows = len(records)
-            if rows:
-                write_parquet_atomic(
-                    pl.DataFrame(records, schema=dict.fromkeys(wanted, pl.Utf8),
-                                 strict=False), part)
-                time.sleep(REQUEST_INTERVAL)
-            pages.add(offset)
-            _write_manifest(manifest_path, {
-                'pages': sorted(pages), 'page_size': PAGE_LIMIT,
-                'fields': list(wanted),
-                'fetched_at': datetime.now().isoformat(timespec='seconds')})
+                break
+        elif offline:
+            raise RuntimeError(f'离线模式缺少缓存分片: {part}')
+        if pro is None:
+            pro = _pro_api()
+        records = _fetch_page(pro, offset, wanted)
+        rows = len(records)
+        if rows:
+            write_parquet_atomic(
+                pl.DataFrame(records, schema=dict.fromkeys(wanted, pl.Utf8),
+                             strict=False), part)
+            time.sleep(REQUEST_INTERVAL)
+        pages.add(offset)
+        _write_manifest(manifest_path, {
+            'pages': sorted(pages), 'page_size': PAGE_LIMIT,
+            'fields': list(wanted),
+            'fetched_at': datetime.now().isoformat(timespec='seconds')})
         if rows < PAGE_LIMIT:
             break
         offset += PAGE_LIMIT

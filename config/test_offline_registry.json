@@ -175,6 +175,7 @@
     "tests/test_external_gaps_backfill_20261215.py",
     "tests/test_external_rule_monitor.py",
     "tests/test_external_source_probe.py",
+    "tests/test_fetch_raw_cache.py",
     "tests/test_factor_analysis.py",
     "tests/test_factor_audit.py",
     "tests/test_factor_lib.py",
