@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -268,7 +268,7 @@ class FinancePage(BaseTaskPage, SizedTableMixin):
             with contextlib.suppress(RuntimeError, TypeError):
                 app.aboutToQuit.connect(self._on_app_quit)
 
-    def closeEvent(self, event):  # noqa: N802 - Qt 命名
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt 命名
         self._on_app_quit()
         super().closeEvent(event)
 

@@ -131,9 +131,13 @@ def _check_drawdown(root: Path, rs: dict) -> dict[str, Any]:
     if not dd:
         return _item('equity_drawdown', True, note='无 drawdown 块（早期判决，跳过）')
     curve = dd.get('equity_curve')
-    if not curve or not Path(curve).is_file():
+    curve_path = Path(curve) if curve else None
+    if curve_path is not None and not curve_path.is_absolute():
+        # 证据按仓库相对路径记录（见 l3_pipeline._repo_relative），换机器仍可定位。
+        curve_path = ROOT / curve_path
+    if curve_path is None or not curve_path.is_file():
         return _item('equity_drawdown', False, note='equity_curve 缺失')
-    with open(curve, encoding='utf-8', newline='') as fh:
+    with open(curve_path, encoding='utf-8', newline='') as fh:
         rows = list(csv.DictReader(fh))
     col = 'nav' if rows and 'nav' in rows[0] else ('equity' if rows and 'equity' in rows[0] else None)
     if col is None:

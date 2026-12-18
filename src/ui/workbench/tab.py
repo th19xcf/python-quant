@@ -5,10 +5,16 @@
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from src.utils.logger import logger
 
+if TYPE_CHECKING:
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWidgets import QWidget
 
-def create_workbench_tab(parent):
+
+def create_workbench_tab(parent: QWidget | None) -> QWebEngineView | None:
     """创建回测工作台标签页控件；缺少 QtWebEngine 时返回 None（由调用方提示）。"""
     try:
         from PySide6.QtCore import QUrl

@@ -31,15 +31,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import polars as pl
 
-from src.data.dataset_contracts import contract_for_path, write_dataset
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic
-
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.dataset_contracts import contract_for_path, write_dataset  # noqa: E402
+
 STORE = ROOT / 'data' / 'local_store'
 STAGING = ROOT / '_staging' / 'multi_asset_tier2_20261110' / 'cbond'
 MACRO = STORE / 'meta' / 'macro'

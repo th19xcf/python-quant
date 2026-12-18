@@ -318,6 +318,21 @@ def test_status_requires_data_nonzero(tmp_path, monkeypatch, capsys):
     assert '缺成交价' in report['requires_data_reason']
 
 
+def test_status_awaiting_settlement_nonzero(tmp_path, monkeypatch, capsys):
+    """未结算（有信号、无对账表、派生不缺口价）按未完成返回 1，不再恒 0。"""
+    from tools import live_order_reconcile as lr
+
+    monkeypatch.setattr(lr, 'RECORD', _records(tmp_path, [_SIGNAL]))
+    monkeypatch.setattr(lr, 'RECON', tmp_path / 'reconciliation')
+    monkeypatch.setattr(lr, '_fund_price', lambda code, day: 4.0)
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['reconcile_state'] == 'awaiting_settlement'
+    assert report['exit_code'] == 1
+    assert '未结算' in report['note']
+
+
 def test_status_other_mismatch_distinct_code(tmp_path, monkeypatch, capsys):
     """已落盘对账表里的其它不符返回 1，与持仓不符/缺价区分。"""
     from tools import live_order_reconcile as lr

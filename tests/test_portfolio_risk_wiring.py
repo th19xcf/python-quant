@@ -432,12 +432,66 @@ def test_drawdown_circuit_has_cooldown_and_recovery_exit():
     result = rule.check(order, cooling)
     assert not result.passed and '冷却期未满' in result.reason
 
-    # 第三个交易日且已回升：恢复买入
+    # 冷却 2 个交易日 = T+1、T+2 仍拒买（含触发日次日为第 1 天）
+    second = Portfolio(cash=1_000_000.0,
+                       equity_curve=_equity_curve([100.0, 80.0, 95.0, 95.0]))
+    assert not rule.check(order, second).passed
+
+    # 第 3 个交易日（T+3 = 触发后第 3 天）且已回升：恢复买入
     recovered = Portfolio(cash=1_000_000.0,
-                          equity_curve=_equity_curve([100.0, 80.0, 95.0, 96.0]))
+                          equity_curve=_equity_curve([100.0, 80.0, 95.0, 95.0, 96.0]))
     assert rule.check(order, recovered).passed
 
     # 0/0 等价旧规则：回升过 -15% 即恢复；卖出始终放行
     legacy = DrawdownCircuitWithRecovery(0.15, 252)
     assert legacy.check(order, cooling).passed
     assert rule.check(Order('600000.SH', 'sell', 100, 10.0), trigger).passed
+
+
+@pytest.mark.parametrize('cooldown, first_ok_index', [(0, 2), (1, 3), (5, 7)])
+def test_drawdown_cooldown_counts_trading_days_after_trigger(cooldown, first_ok_index):
+    """冷却按「触发后 N 个交易日、触发日次日为第 1 天」：T+N+1 才恢复。
+
+    触发落在 index 1（回撤 -20%），此后每一天都是 -5%（高于恢复线 -15%）：
+    ``cooldown=0`` 次日即恢复；``cooldown=1`` 次日仍拒买（不等于关闭）；``5`` 要等
+    到第 6 个交易日。
+    """
+    order = Order('600000.SH', 'buy', 100, 10.0)
+    values = [100.0, 80.0] + [95.0] * 8
+    rule = DrawdownCircuitWithRecovery(0.15, 252, cooldown_days=cooldown)
+    assert not rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values[:2]))).passed
+    for index in range(2, len(values)):
+        passed = rule.check(order, Portfolio(
+            cash=1_000_000.0, equity_curve=_equity_curve(values[:index + 1]))).passed
+        assert passed is (index >= first_ok_index), f'index={index} 冷却期判定错误'
+
+
+def test_drawdown_cooldown_restarts_on_retrigger():
+    """冷却期内再次触发：从最近一次触发重算，不在跌破期间偷偷累加天数。"""
+    order = Order('600000.SH', 'buy', 100, 10.0)
+    rule = DrawdownCircuitWithRecovery(0.15, 252, cooldown_days=2)
+    values = [100.0, 80.0, 70.0, 95.0, 95.0, 95.0]
+    # index1 触发（-20%），index2 仍跌破 -15%（-30%）→ 冷却从 index2 重算
+    for index in (1, 2):
+        assert not rule.check(order, Portfolio(
+            cash=1_000_000.0, equity_curve=_equity_curve(values[:index + 1]))).passed
+    assert not rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values[:4]))).passed
+    result = rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values[:5])))
+    assert not result.passed and '冷却期未满' in result.reason
+    assert rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values[:6]))).passed
+
+
+def test_drawdown_cooldown_advances_without_buy_checks():
+    """冷却按交易日序推进：中间没有买单被检查到，到期后第一次检查即可恢复。"""
+    order = Order('600000.SH', 'buy', 100, 10.0)
+    rule = DrawdownCircuitWithRecovery(0.15, 252, cooldown_days=1)
+    values = [100.0, 80.0, 95.0, 95.0, 95.0, 95.0]
+    assert not rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values[:2]))).passed
+    # 触发后第 4 个交易日才出现买单：冷却早已到期，应直接放行（旧实现要再等 N 天）
+    assert rule.check(order, Portfolio(
+        cash=1_000_000.0, equity_curve=_equity_curve(values))).passed

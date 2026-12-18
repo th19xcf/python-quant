@@ -250,6 +250,39 @@ def _under_sync_scope(rel: str) -> bool:
     return any(rel == sub or rel.startswith(f'{sub}/') for sub in SYNC_SUBDIRS)
 
 
+def _drop_manifest(manifest: VerifyManifest | None, rel: str) -> None:
+    """把路径从增量清单里删掉（下次必重算）；无清单时为空操作。"""
+    if manifest is not None:
+        manifest.drop(rel)
+
+
+def _record_manifest(manifest: VerifyManifest | None, rel: str,
+                     src_stat: os.stat_result, src_hash: str) -> None:
+    """两侧哈希已确认相等，登记进增量清单；无清单时为空操作。"""
+    if manifest is not None:
+        manifest.record(rel, src_stat, src_hash)
+
+
+def _manifest_hit(manifest: VerifyManifest | None, rel: str,
+                  src_stat: os.stat_result, target: Path) -> bool:
+    """清单命中（目标存在且两侧 size/mtime 与记录一致）即为可跳过哈希。"""
+    return (manifest is not None and target.is_file()
+            and manifest.match(rel, src_stat, target.stat()))
+
+
+def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_result,
+                     src_hash: str, manifest: VerifyManifest | None,
+                     report: ConsistencyReport) -> None:
+    """``copy2`` 后复算目标侧哈希：仍不一致记落后，一致则登记增量清单。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    if sha256(target) != src_hash:
+        report.behind.append(rel)
+        _drop_manifest(manifest, rel)
+    else:
+        _record_manifest(manifest, rel, src_stat, src_hash)
+
+
 def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
                  manifest: VerifyManifest | None, shard: int | None,
                  force_hash: bool, write: bool, dry_run: bool = False) -> ConsistencyReport:
@@ -266,16 +299,14 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
         if not source.is_file():
             if target.is_file():
                 report.extra.append(rel)
-            if manifest is not None:
-                manifest.drop(rel)
+            _drop_manifest(manifest, rel)
             continue
         report.checked += 1
         src_stat = source.stat()
         in_shard = shard is not None and shard_index(rel) == shard
-        if not (force_hash or in_shard) and manifest is not None and target.is_file():
-            if manifest.match(rel, src_stat, target.stat()):
-                report.skipped += 1
-                continue
+        if not (force_hash or in_shard) and _manifest_hit(manifest, rel, src_stat, target):
+            report.skipped += 1
+            continue
         src_hash = sha256(source)
         report.hashed += 1
         if in_shard:
@@ -284,34 +315,18 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
         if not target.is_file():
             if not writable:
                 report.missing.append(rel)
-                if manifest is not None:
-                    manifest.drop(rel)
+                _drop_manifest(manifest, rel)
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            if sha256(target) != src_hash:
-                report.behind.append(rel)
-                if manifest is not None:
-                    manifest.drop(rel)
-            elif manifest is not None:
-                manifest.record(rel, src_stat, src_hash)
+            _copy_and_verify(source, target, rel, src_stat, src_hash, manifest, report)
             continue
         if target.stat().st_size == src_stat.st_size and sha256(target) == src_hash:
-            if manifest is not None:
-                manifest.record(rel, src_stat, src_hash)
+            _record_manifest(manifest, rel, src_stat, src_hash)
             continue
         if not writable:
             report.behind.append(rel)
-            if manifest is not None:
-                manifest.drop(rel)
+            _drop_manifest(manifest, rel)
             continue
-        shutil.copy2(source, target)
-        if sha256(target) != src_hash:
-            report.behind.append(rel)
-            if manifest is not None:
-                manifest.drop(rel)
-        elif manifest is not None:
-            manifest.record(rel, src_stat, src_hash)
+        _copy_and_verify(source, target, rel, src_stat, src_hash, manifest, report)
     return report
 
 

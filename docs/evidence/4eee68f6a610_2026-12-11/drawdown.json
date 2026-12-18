@@ -8,7 +8,7 @@
   "drawdown_peak_date": "2015-06-17",
   "drawdown_recovery_date": null,
   "drawdown_trough_date": "2018-12-25",
-  "equity_curve": "E:\\code\\python\\quant\\docs\\evidence\\4eee68f6a610_2026-12-11\\equity_curve.csv",
+  "equity_curve": "docs/evidence/4eee68f6a610_2026-12-11/equity_curve.csv",
   "h": 21,
   "max_drawdown": -0.7708945720035443,
   "n_days": 4095,

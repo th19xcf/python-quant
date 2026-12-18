@@ -26,6 +26,9 @@
                        非致命，失败只告警
      7. 复权因子刷新    factor_rebuild / fund_factors 仅重算「行情末日 > 因子末日」的标的（已最新则跳过）
                        刷新后复验行情内嵌因子副本与快照逐行一致（个股/指数/基金）
+      7.1 质量闸门      L0 体检 A1–A14 + 行情 15 条契约规则（只读 data/；非致命：
+                       有违规只记 warning 并把违规清单落 reports/quality_gate_<交易日>/，
+                       不阻断后续步骤，违规条数进步骤卡片与收尾汇总；--skip-quality-gate 可关）
      8. 月度分红全量    tools/refresh_dividend_monthly.py（季度/半年度除权除息 + 月度分红全量 +
                        因子重建，5 阶段串行；非致命，失败只告警）
      9. 分红日频增量    tools/refresh_dividend_daily.py（基金年度批量 + 个股近两报告期，
@@ -73,6 +76,9 @@
     26. 备份            tools/backup_critical_assets.py（必须在所有写 data/ 与
                        artifacts/ 的步骤之后）
     27. 门禁            tools/daily_data_gate.py（必须在备份之后）
+    27.1 L8 对账状态    tools/live_order_reconcile.py --status --date <目标日>
+                       （非致命：0 一致/空订单、1 其它不符含未结算、2 持仓不符、
+                       3 缺数据；非 0 只记 warning，汇总带状态与退出码）
     28. 账本缺口门禁    tools/ledger_daily_check.py --gate --json --days 1
                        （账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即
                        在本步报错，日志写清缺几笔、是哪些提交；非致命，只告警、
@@ -194,6 +200,12 @@ from src.data.local_store.store import (  # noqa: E402
 )
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
 from src.utils.dates import as_date  # noqa: E402
+from src.utils.entry_lock import (  # noqa: E402
+    assess_lock,
+    holder_mismatch,
+    pid_alive,
+    read_lock_payload,
+)
 from src.utils.env_settings import (  # noqa: E402
     daily_fill_workers,
     daily_lock_max_hours,
@@ -212,6 +224,11 @@ MANIFEST_FACTS_CACHE = Path('work') / 'cache' / 'manifest_facts.json'
 #: 步骤状态 / 耗时 / 失败与告警 / daily_index 末日。绝对路径：相对路径会被 CWD 改写
 #: 落点，曾经因 pytest 在仓库根跑而把摘要写进正式目录（见 :func:`_write_manifest_summary`）。
 WORK_LOG_DIR = ROOT / 'work' / 'logs'
+#: 日更质量闸门违规清单落点：``reports/`` 已被 ``.gitignore`` 忽略（不入库），
+#: 只留当日一个目录 ``quality_gate_<交易日>/``（违规 CSV + 一页摘要）。
+QUALITY_GATE_REPORTS = ROOT / 'reports'
+#: L0 体检（A1–A14，全市场）单次上限：与日更其它全市场步骤同量级，超时只记告警。
+L0_HEALTH_TIMEOUT_S = 3 * 3600
 #: 日线收盘判定口径（与 ``src.data.tencent.daily_fill`` 一致）：15:05 前当日 K
 #: 线未完成，最近「已完成」交易日取前一交易日。
 CLOSE_CUTOFF = dtime(15, 5)
@@ -554,6 +571,11 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 覆盖清单是只在重建收尾增量维护的派生 sidecar：退市码末日不再推进，
     # 不单独对齐就会永久缺登（2026-12-05 实测差 5 只退市码）。
     ('factor_cover', '因子覆盖清单对齐（快照代码集 ↔ covered_codes）', False),
+    # 2026-12-18：L0 体检（A1–A14）与行情 15 条契约规则此前只在手工 CLI 可跑，
+    # 日更不感知。插在行情与复权因子入库之后（factor_cover 之后）、下游派生计算
+    # 之前：只读 data/，首版按非致命处理（有违规记 warning + 清单落 reports/），
+    # 不阻断后续步骤；违规条数进步骤卡片与收尾汇总。
+    ('quality_gate', '质量闸门（L0 体检 + 行情 15 条规则，非致命）', False),
     ('dividend_monthly', '月度分红全量（季度/半年度除权除息 + 月度分红 + 因子重建）', False),
     ('dividend', '分红日频增量（基金年度批量 + 个股近两报告期）', False),
     ('events', '公告事件库日更（逐自然日抓取 + 稳定化收敛）', False),
@@ -644,6 +666,10 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('backup', '不可重建资产备份', True),
     # 门禁校验备份 manifest，必须在备份之后。
     ('gate', '每日数据门禁', True),
+    # 2026-12-18：L8 订单三方对账状态此前只在手工 CLI 可查，日更不感知。
+    # ``--status`` 的 awaiting_settlement 已改为按未完成计非 0；本步非致命，
+    # 状态与退出码写进收尾汇总（state['live_reconcile']），不阻断日更。
+    ('live_reconcile', 'L8 订单三方对账状态（非致命）', False),
     # verdict 统一门禁：schema 与 RD-11 判据，只读 docs/evidence，非致命。
     ('verdict_gate', 'verdict 统一门禁（schema + RD-11，非致命）', False),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
@@ -3076,7 +3102,8 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 #: 非致命步骤里「命中即待人工查看」的告警步：状态记 warning 而非 failed。
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
-                               'exchange_holiday_probe', 'todo_scan'})
+                               'exchange_holiday_probe', 'todo_scan',
+                               'quality_gate', 'live_reconcile'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
@@ -4395,6 +4422,147 @@ def _step_gate(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _rel_path(path: Path) -> str:
+    """仓库内路径转相对 posix；仓库外原样返回（诊断件不参与判定）。"""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _l0_gate_items(plan: _Plan, out_dir: Path) -> tuple[list[dict[str, Any]], str]:
+    """跑一次 L0 体检（A1–A14，子进程），返回 (违规项清单, 错误说明)。
+
+    体检的 ``summary.json`` 与 docs 报告都落在 ``out_dir``（``reports/`` 不入库），
+    不写 ``docs/evidence``。体检未跑通时返回错误说明，由调用方按非致命告警处理，
+    不抛异常、不阻断后续步骤。
+    """
+    cmd = [sys.executable, '-m', 'src.data.quality', 'l0-health',
+           '--root', str(plan.root), '--output-dir', str(out_dir),
+           '--docs-dir', str(out_dir)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace',
+                              timeout=L0_HEALTH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return [], f'L0 体检超时（>{L0_HEALTH_TIMEOUT_S}s）'
+    summary_path = out_dir / 'summary.json'
+    try:
+        summary = json.loads(summary_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return [], (f'L0 体检未跑通（rc={proc.returncode}）：{exc}'
+                    f'；{tail[-1][:200] if tail else "无输出"}')
+    items: list[dict[str, Any]] = []
+    for key, item in sorted((summary.get('items') or {}).items()):
+        if str(item.get('status')) != 'violations':
+            continue
+        items.append({
+            'key': key,
+            'title': item.get('title') or '',
+            'violations': int(item.get('violations') or 0),
+            'detail': item.get('detail') or '',
+        })
+    return items, ''
+
+
+def _step_quality_gate(plan: _Plan, args: argparse.Namespace,
+                       state: dict[str, Any]) -> tuple[bool, str]:
+    """质量闸门（非致命）：L0 体检 A1–A14 + 行情 15 条契约规则。
+
+    位置在行情与复权因子入库之后、下游派生计算之前：只读 ``data/``。有违规时
+    返回 False（``WARNING_STEP_KEYS`` → ``warning``，退出码不变），违规清单落
+    ``reports/quality_gate_<交易日>/``（不入库），违规条数写进 ``state['quality_gate']``
+    供步骤卡片与收尾汇总显式列出。``--skip-quality-gate`` 可整步关闭（默认开）。
+    """
+    if getattr(args, 'skip_quality_gate', False):
+        return _skip('已跳过（--skip-quality-gate）')
+    from src.data.quality.daily_quality_gate import (  # noqa: PLC0415
+        run_daily_quote_gate,
+        stock_rules,
+    )
+
+    trade = plan.latest
+    out_dir = QUALITY_GATE_REPORTS / f'quality_gate_{trade.isoformat()}'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    quote = run_daily_quote_gate(plan.root, trade, output_dir=out_dir)
+    l0_items, l0_error = _l0_gate_items(plan, out_dir / 'l0')
+    l0_count = sum(int(item['violations']) for item in l0_items)
+    total = quote.total + l0_count
+
+    summary_path = out_dir / 'summary.md'
+    lines = [
+        f'# 质量闸门 {trade.isoformat()}',
+        f'- 行情规则：扫描 {quote.codes_scanned} 只 / {quote.rows_scanned} 行，'
+        f'违规 {quote.total} 条；规则 {len(stock_rules())} 条',
+        f'- L0 体检：违规 {l0_count} 条（{len(l0_items)} 项）',
+    ]
+    if quote.by_rule:
+        lines.append('- 按规则：' + '，'.join(
+            f'{rule_id} {count}' for rule_id, count in sorted(quote.by_rule.items())))
+    for item in l0_items:
+        lines.append(f"- {item['key']} {item['title']}：违规 {item['violations']}；"
+                     f"{item['detail']}")
+    if l0_error:
+        lines.append(f'- L0 体检未跑通：{l0_error}')
+    if quote.report_files.get('violations'):
+        lines.append(f"- 行情违规明细：{_rel_path(Path(quote.report_files['violations']))}")
+    summary_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+    state['quality_gate'] = {
+        'violations': total,
+        'rule_violations': quote.total,
+        'l0_violations': l0_count,
+        'codes_scanned': quote.codes_scanned,
+        'report': _rel_path(summary_path),
+        'l0_error': l0_error,
+    }
+    detail = (f'违规 {total} 条（行情规则 {quote.total} / L0 体检 {l0_count}）'
+              f' | 扫描 {quote.codes_scanned} 只 | 清单 {_rel_path(summary_path)}')
+    if quote.codes_scanned == 0:
+        detail = f'扫描 0 只标的（行情列存为空或路径不符）| {detail}'
+    if l0_error:
+        detail += f' | {l0_error}'
+    ok = total == 0 and not l0_error and quote.codes_scanned > 0
+    return ok, detail
+
+
+def _step_live_reconcile(plan: _Plan, args: argparse.Namespace,
+                         state: dict[str, Any]) -> tuple[bool, str]:
+    """L8 订单三方对账状态（非致命）：状态与退出码进收尾汇总。
+
+    ``--status`` 退出码：0 = 一致 / 空订单；1 = 其它不符（含 ``awaiting_settlement``
+    未结算）；2 = 持仓不符；3 = 缺数据。非 0 即返回 False（``WARNING_STEP_KEYS``
+    → ``warning``），只告警、不改日更退出码，也不阻断后续步骤。
+    """
+    if getattr(args, 'skip_live_reconcile', False):
+        return _skip('已跳过（--skip-live-reconcile）')
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'live_order_reconcile.py'),
+         '--status', '--date', plan.latest.isoformat()],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        payload = {}
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        detail = (f'状态 unknown | exit={proc.returncode} | 输出不可解析：'
+                  f'{tail[-1][:200] if tail else "无输出"}')
+    else:
+        detail = (f"状态 {payload.get('reconcile_state') or 'unknown'}"
+                  f' | exit={proc.returncode}')
+    state['live_reconcile'] = {
+        'state': payload.get('reconcile_state'),
+        'exit_code': proc.returncode,
+        'reconciled_rows': payload.get('reconciled_rows'),
+        'filled_actual_rows': payload.get('filled_actual_rows'),
+    }
+    if proc.returncode != 0:
+        logger.warning('[daily] L8 对账未完成/不符：{}', detail)
+    return proc.returncode == 0, detail
+
+
 def _step_verdict_gate(plan: _Plan) -> tuple[bool, str]:
     """verdict 统一门禁：L3 lineage schema（历史白名单除外）+ RD-11 pass 判据。
 
@@ -5377,12 +5545,14 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'freshness': lambda: _run_freshness(plan.root),
         'd7_history': lambda: _step_d7_history(plan),
         'dataset_admission': lambda: _run_dataset_admission(plan.root),
+        'quality_gate': lambda: _step_quality_gate(plan, args, state),
         'extended_contracts': lambda: _run_extended_contracts(plan.root),
         'data_snapshot': lambda: _step_data_snapshot(plan),
         'datamap': lambda: _step_datamap(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),
+        'live_reconcile': lambda: _step_live_reconcile(plan, args, state),
         'verdict_gate': lambda: _step_verdict_gate(plan),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
@@ -5458,6 +5628,15 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         elif item.status == 'skipped':
             why = f'，原因 {item.category}' if item.category else ''
             print(f'[跳过] {item.name}（本轮未执行{why}，不计成功）| {item.detail}')
+    gate = state.get('quality_gate')
+    if gate:
+        print(f"[日更] 质量闸门 | 违规 {gate.get('violations', 0)} 条"
+              f"（行情规则 {gate.get('rule_violations', 0)} / L0 体检 {gate.get('l0_violations', 0)}）"
+              f" | 清单 {gate.get('report') or '—'}")
+    l8 = state.get('live_reconcile')
+    if l8:
+        print(f"[日更] L8 对账 | 状态 {l8.get('state') or 'unknown'}"
+              f" | exit={l8.get('exit_code')}")
     for line in _due_not_automated(plan):
         print(line)
     for line in _entrypoint_issues():
@@ -5602,6 +5781,9 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
         'not_run': list(not_run),
         'changed_files': len(state.get('changed') or ()),
         'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
+        # 质量闸门与 L8 对账的关键数字显式入卡（缺省写 null，不参与判定）。
+        'quality_gate': state.get('quality_gate'),
+        'live_reconcile': state.get('live_reconcile'),
         'daily_index': _daily_index_facts(root),
         'previous_runs': history[-5:],
     }
@@ -5692,6 +5874,10 @@ def _skip_note(key: str, plan: _Plan, args: argparse.Namespace) -> str:  # noqa:
         return f'  ← 末日 {end} → {plan.latest}，落后 {behind} 只'
     if key == 'factor':
         return _factor_skip_note(plan, args)
+    if key == 'quality_gate' and getattr(args, 'skip_quality_gate', False):
+        return '  ← 本轮跳过（--skip-quality-gate）'
+    if key == 'live_reconcile' and getattr(args, 'skip_live_reconcile', False):
+        return '  ← 本轮跳过（--skip-live-reconcile）'
     if key in ('dividend_monthly', 'dividend'):
         if key == 'dividend_monthly':
             return _dividend_monthly_skip_note(args)
@@ -5771,25 +5957,8 @@ def _log_event(payload: dict[str, Any]) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """进程存活判定（不发信号，避免误杀）。"""
-    if pid <= 0:
-        return False
-    if os.name == 'nt':
-        try:
-            import ctypes  # noqa: PLC0415 - 仅 Windows
-
-            handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)
-        except Exception:  # noqa: BLE001 - 判定失败按存活处理，宁可拒绝也不覆盖
-            return True
-        if not handle:
-            return False
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    """进程存活判定（不发信号，避免误杀）；判定口径统一在 ``src.utils.entry_lock``。"""
+    return pid_alive(pid)
 
 
 def _read_log_tail(limit: int = 400) -> list[dict[str, Any]]:
@@ -5838,9 +6007,11 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                   force_takeover: bool = False) -> Path:
     """入口锁 + run 令牌：同一时间只允许一个写数据进程。
 
-    持锁进程仍存活（``true``）时**一律不自动接管**，即使已超过
-    :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次日更同时
-    写 ``data/local_store/**``。确需强夺时由调用方显式传 ``force_takeover``
+    判定统一走 :func:`src.utils.entry_lock.assess_lock`（与
+    ``tools/maintenance_entry.py`` 同一口径）：持锁进程仍存活即视为**活跃**，
+    即使已超过 :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次
+    日更同时写 ``data/local_store/**``，故超龄只写进 ``lock_blocked`` 事件的
+    ``over_age`` 作告警。确需强夺时由调用方显式传 ``force_takeover``
     （CLI ``--force-takeover``），并把原持有者 pid、持锁时长与原因写进
     ``lock_force_takeover`` 事件。只有 pid 已不存在才按陈旧锁归档接管。
 
@@ -5852,31 +6023,24 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
         try:
             fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            info: dict[str, Any] = {}
-            try:
-                info = json.loads(LOCK_PATH.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                info = {}
-            pid = int(info.get('pid') or 0)
-            alive = _pid_alive(pid)
-            try:
-                age = (datetime.now()
-                       - datetime.fromisoformat(str(info.get('started_at')))).total_seconds() / 3600
-            except (TypeError, ValueError):
-                age = LOCK_MAX_AGE_HOURS + 1.0
-            if alive and pid != os.getpid():
+            state = assess_lock(LOCK_PATH, LOCK_MAX_AGE_HOURS,
+                                alive_check=_pid_alive)
+            pid = state.pid
+            age = state.age_hours
+            age_text = '未记录' if age is None else f'{age:.1f}'
+            if state.active:
                 if not force_takeover:
                     lock_mtime = _lock_mtime()
                     _log_event({'event': 'lock_blocked', 'pid': os.getpid(),
                                 'holder_pid': pid, 'lock_mtime': lock_mtime,
-                                'holder_started_at': info.get('started_at'),
-                                'holder_age_hours': round(age, 2),
-                                'over_age': age > LOCK_MAX_AGE_HOURS,
+                                'holder_started_at': state.started_at,
+                                'holder_age_hours': None if age is None else round(age, 2),
+                                'over_age': state.over_age,
                                 'target_date': target or 'auto（未探测）',
                                 'lock_path': str(LOCK_PATH),
                                 'ts': datetime.now().isoformat(timespec='seconds')})
                     message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
-                               f'{info.get("started_at", "?")}，已 {age:.1f}h，锁 '
+                               f'{state.started_at or "?"}，已 {age_text}h，锁 '
                                f'{LOCK_PATH}）；超龄也不自动接管，确需强夺请加 '
                                f'--force-takeover；本次退出（见 lock_blocked）')
                     logger.error(message)
@@ -5884,18 +6048,18 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                 # 显式强夺：原持有者仍存活，必须留全「谁、多久、为什么」再归档。
                 reason = '--force-takeover（调用方确认原持有者已卡死）'
                 logger.error('[daily] 强制接管入口锁：原持有者 pid {} 仍存活（起始 {}，'
-                             '已 {:.1f}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
-                             pid, info.get('started_at', '?'), age, _lock_mtime(), reason)
+                             '已 {}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
+                             pid, state.started_at or '?', age_text, _lock_mtime(), reason)
                 _log_event({'event': 'lock_force_takeover', 'pid': os.getpid(),
                             'holder_pid': pid,
-                            'holder_started_at': info.get('started_at'),
-                            'holder_age_hours': round(age, 2),
-                            'over_age': age > LOCK_MAX_AGE_HOURS,
+                            'holder_started_at': state.started_at,
+                            'holder_age_hours': None if age is None else round(age, 2),
+                            'over_age': state.over_age,
                             'lock_mtime': _lock_mtime(), 'reason': reason,
                             'target_date': target or 'auto（未探测）',
                             'lock_path': str(LOCK_PATH),
                             'ts': datetime.now().isoformat(timespec='seconds')})
-            if not alive:
+            if not state.alive:
                 # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
                 # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
                 unfinished, last_event = _unfinished_run(pid)
@@ -5906,15 +6070,16 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                                  pid, lock_mtime, last_event)
                     _log_event({'event': 'stale_lock_unfinished_run', 'pid': pid,
                                 'lock_mtime': lock_mtime, 'last_event': last_event,
-                                'started_at': info.get('started_at'),
+                                'started_at': state.started_at,
                                 'ts': datetime.now().isoformat(timespec='seconds')})
             archived = LOCK_PATH.with_name(
                 f'{LOCK_PATH.name}.stale.{datetime.now():%Y%m%d%H%M%S}')
             os.replace(LOCK_PATH, archived)
-            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{:.1f}h）已归档到 {}，继续执行',
-                           pid, alive, age, archived)
-            _log_event({'event': 'stale_lock', 'pid': pid, 'alive': alive,
-                        'hours': round(age, 2), 'archived': archived.name})
+            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{}h）已归档到 {}，继续执行',
+                           pid, state.alive, age_text, archived)
+            _log_event({'event': 'stale_lock', 'pid': pid, 'alive': state.alive,
+                        'hours': None if age is None else round(age, 2),
+                        'archived': archived.name})
             continue
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(token, handle, ensure_ascii=False)
@@ -5923,7 +6088,25 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
     raise SystemExit(f'[daily] 两次尝试仍未取得入口锁：{LOCK_PATH}')
 
 
-def _release_lock(path: Path) -> None:
+def _release_lock(path: Path, token: dict[str, Any] | None = None) -> None:
+    """释放入口锁：只删**自己持有**的锁，别人的锁只记录不删除。
+
+    ``--force-takeover`` 之后原持有者仍会在 ``finally`` 里释放锁，若不校验持有者
+    就会把新持锁者的锁删掉（锁消失后第三路进程可直接进来，两路并发写
+    ``data/local_store/**``）。校验项见 :func:`src.utils.entry_lock.holder_mismatch`：
+    ``pid`` + 传入 ``token`` 时的 ``run_id`` / ``started_at``。不符时落一条
+    ``lock_release_skipped`` 事件并保留文件，由真实持有者自行释放。
+    """
+    payload = read_lock_payload(path)
+    reason = holder_mismatch(payload, token=token)
+    if reason:
+        logger.warning('[daily] 跳过释放入口锁（{}）：{}；保留文件，等持有者自行释放',
+                       path, reason)
+        _log_event({'event': 'lock_release_skipped', 'pid': os.getpid(),
+                    'holder_pid': payload.get('pid'),
+                    'reason': reason, 'lock_path': str(path),
+                    'ts': datetime.now().isoformat(timespec='seconds')})
+        return
     try:
         path.unlink()
     except FileNotFoundError:
@@ -6107,6 +6290,12 @@ def main(argv: list[str] | None = None) -> int:
                         help='跳过 ST 逐日面板增量（tools/build_st_daily.py，meta/st/daily）')
     parser.add_argument('--skip-limit-daily', action='store_true',
                         help='跳过涨跌停逐日增量（tools/build_limit_board.py，meta/limit/daily）')
+    parser.add_argument('--skip-quality-gate', action='store_true',
+                        help='跳过质量闸门（L0 体检 A1–A14 + 行情 15 条契约规则；'
+                             '默认开，有违规只记 warning 并落清单到 reports/，不阻断后续步骤）')
+    parser.add_argument('--skip-live-reconcile', action='store_true',
+                        help='跳过 L8 订单三方对账状态步（默认开，非致命；'
+                             '未结算/不符只记 warning，汇总带状态与退出码）')
     parser.add_argument('--tdx-download', dest='tdx_download', action='store_true',
                         help='显式开启第 0 步通达信盘后日线自动下载（默认跳过：该步骤依赖本机 '
                              'TdxW 客户端，无人值守成功率低；默认跳过时自动做开跑前就绪预检，'
@@ -6267,7 +6456,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         os.environ.pop(RUN_TOKEN_ENV, None)
         os.environ.pop(RUN_TOKEN_FILE_ENV, None)
-        _release_lock(lock)
+        _release_lock(lock, token)
 
 
 if __name__ == '__main__':
