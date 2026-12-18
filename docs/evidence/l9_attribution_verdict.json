@@ -1,10 +1,34 @@
 {
-  "schema": "l9-attribution-verdict-v1",
+  "schema": "l9-attribution-verdict-v3",
   "state": "not_executed",
+  "industry": {
+    "status": "not_executed",
+    "required_fields": [
+      "industry"
+    ],
+    "reason": "无已回填实际收益行"
+  },
+  "style": {
+    "status": "not_executed",
+    "required_fields": [
+      "style_<name>_exposure",
+      "style_returns.<name>"
+    ],
+    "reason": "无已回填实际收益行"
+  },
+  "right_tail": {
+    "status": "not_executed",
+    "required_fields": [
+      "weight",
+      "actual_return"
+    ],
+    "reason": "无已回填实际收益行"
+  },
   "reason": "前向记录无已回填实际收益行（2026-12 起记录、次月回填），归因不出数；本 verdict 仅登记口径，不编造数字。",
   "readiness": {
     "filled_rows": 0,
     "required_for_execution": "records.csv 的 actual_return 列出现非空值（README: 次月末回填）",
+    "required_for_acceptance": "live/portfolio/nav.csv 至少两期净值，或 records 出现组合级 portfolio_return 列（独立总收益，不与分项同源）",
     "earliest_eval": "2027-01 月末（2026-12 信号的次月回填后）",
     "mechanism": "回填后本工具自动从 not_executed 切到 partial 并出归因，无需改代码；v2 红利 sleeve 权重 0，择时贡献恒为 0。"
   },
