@@ -311,7 +311,8 @@ ignore_missing_imports = true
 files = [
     "src/backtest", "src/core", "src/risk", "src/api", "src/plugin", "src/alpha",
     "src/utils", "src/data", "src/database", "src/tech_analysis", "src/quant",
-    "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/main.py",
+    "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/portfolio",
+    "src/main.py",
     # tools 正式入口（config/tools_entrypoints.json 的 official_entrypoints）。
     # 精确到清单而非整个 tools/：197 个 legacy 脚本只保证 compileall 可编译，
     # 不纳入类型门禁，边界见 docs/tools正式入口与legacy清单_2026-12-05.md。
@@ -358,6 +359,9 @@ files = [
     "tools/l6_robustness.py",
     "tools/etf_basis_check.py",
     "tools/l6_walk_forward.py",
+    "tools/factor_report.py",
+    "tools/performance_report.py",
+    "tools/portfolio_optimize.py",
 ]
 follow_imports = "silent"
 

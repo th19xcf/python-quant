@@ -1,0 +1,528 @@
+"""组合权重优化：最大 Sharpe、最小波动与风险平价。
+
+本模块只做研究 / 组合构建，不接入主回测引擎，也不读写 ``data/``。
+输入与输出统一为年化口径（调用方保证预期收益与协方差已年化）：
+
+- 输入：预期收益向量 + 协方差矩阵，或收益矩阵（用于估计协方差）；
+- 输出：权重、组合年化收益 / 波动 / Sharpe、风险贡献与求解诊断；
+- 缺少数据或样本不足时抛 ``requires_data``，不填零、不伪造。
+
+默认后端为 numpy / scipy 的 SLSQP；``pypfopt`` / ``riskfolio`` 仅是惰性
+可选适配，未安装不影响默认路径。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from scipy.optimize import minimize
+
+from src.portfolio.covariance import (
+    condition_number,
+    estimate_covariance,
+    stabilize_covariance,
+    validate_covariance,
+)
+from src.portfolio.errors import (
+    OptimizationFailedError,
+    PortfolioInputError,
+    RequiresDataError,
+)
+
+METHODS = ('max_sharpe', 'min_volatility', 'risk_parity')
+BACKENDS = ('native', 'pypfopt', 'riskfolio')
+_EPS = 1e-12
+_FEASIBILITY_TOL = 1e-6
+_BACKEND_TOL = 1e-4
+
+
+def _finite_or_none(value: float) -> float | None:
+    """非有限标量（nan / inf）转为 ``None``，保证输出符合标准 JSON。"""
+    number = float(value)
+    return number if np.isfinite(number) else None
+
+
+@dataclass(frozen=True)
+class OptimizationResult:
+    """单次组合优化的权重、组合指标与诊断。"""
+
+    weights: np.ndarray
+    asset_names: tuple[str, ...]
+    expected_return: float
+    volatility: float
+    sharpe: float
+    risk_contributions: np.ndarray
+    diagnostics: dict[str, Any]
+
+    def as_dict(self) -> dict[str, Any]:
+        """转为可 JSON 序列化的字典（非有限标量转为 ``None``）。"""
+        return {
+            'weights': {
+                name: float(weight)
+                for name, weight in zip(self.asset_names, self.weights, strict=True)
+            },
+            'portfolio_return': float(self.expected_return),
+            'portfolio_volatility': float(self.volatility),
+            'sharpe': _finite_or_none(self.sharpe),
+            'risk_contributions': {
+                name: float(value)
+                for name, value in zip(
+                    self.asset_names, self.risk_contributions, strict=True)
+            },
+            'diagnostics': dict(self.diagnostics),
+        }
+
+
+@dataclass
+class PortfolioOptimizer:
+    """组合优化器（默认 numpy / scipy 原生实现）。
+
+    Args:
+        method: ``max_sharpe`` / ``min_volatility`` / ``risk_parity``。
+        weight_bounds: 全资产统一 ``(下界, 上界)``，默认 long-only ``(0, 1)``。
+        max_weight: 单票上限，叠加在 ``weight_bounds`` 上界之上。
+        industry_map: ``资产名 -> 行业``，与 ``industry_caps`` 同时提供时生效。
+        industry_caps: ``行业 -> 权重上限``；未列出的行业不加上限。
+        risk_free_rate: 年化无风险利率，仅 Sharpe 与诊断使用。
+        covariance_method: 由收益矩阵估计协方差的方法（``sample`` / ``ledoit_wolf``）。
+        backend: ``native``（默认）或惰性可选的 ``pypfopt`` / ``riskfolio``。
+        annualize_covariance: 估计协方差时是否年化；直接给定协方差时不生效。
+        periods_per_year: 年化周期数，默认 252。
+    """
+
+    method: str = 'max_sharpe'
+    weight_bounds: tuple[float, float] = (0.0, 1.0)
+    max_weight: float | None = None
+    industry_map: Mapping[str, str] | None = None
+    industry_caps: Mapping[str, float] | None = None
+    risk_free_rate: float = 0.0
+    covariance_method: str = 'sample'
+    backend: str = 'native'
+    annualize_covariance: bool = True
+    periods_per_year: int = 252
+
+    def optimize(
+        self,
+        expected_returns: Any,
+        covariance: Any = None,
+        *,
+        returns: Any = None,
+        asset_names: Sequence[str] | None = None,
+    ) -> OptimizationResult:
+        """求解组合权重。
+
+        ``covariance`` 优先于 ``returns``：同时提供时直接使用协方差矩阵，
+        收益矩阵只作为后端适配的补充输入。两者都缺时抛 ``requires_data``。
+        """
+        self._validate_method_and_backend()
+        mu = self._validate_expected_returns(expected_returns)
+        n_assets = int(mu.size)
+        names = self._validate_asset_names(asset_names, n_assets)
+
+        covariance_source = 'input'
+        shrinkage: float | None = None
+        n_observations: int | None = None
+        if covariance is not None:
+            cov = validate_covariance(covariance, n_assets)
+        else:
+            if returns is None:
+                raise RequiresDataError(
+                    '缺少协方差矩阵或收益矩阵，无法构建组合（requires_data）')
+            estimate = estimate_covariance(
+                returns,
+                method=self.covariance_method,
+                annualize=self.annualize_covariance,
+                periods_per_year=self.periods_per_year,
+            )
+            if estimate.n_assets != n_assets:
+                raise PortfolioInputError(
+                    f'收益矩阵资产数 {estimate.n_assets} 与预期收益维度 {n_assets} 不一致')
+            cov = estimate.covariance
+            covariance_source = f'estimated:{estimate.method}'
+            shrinkage = estimate.shrinkage
+            n_observations = estimate.n_observations
+
+        cov, regularized = stabilize_covariance(cov)
+        lower, upper = self._resolve_bounds(n_assets)
+        industry = self._resolve_industry_constraints(names, lower)
+
+        if self.backend == 'native':
+            weights, solver = self._solve_native(mu, cov, lower, upper, industry)
+        else:
+            weights = self._backend_weights(
+                mu, cov, names, lower, upper, industry, returns)
+            solver = _BackendSolver(self.backend)
+
+        return self._build_result(
+            weights, mu, cov, names,
+            covariance_source=covariance_source,
+            shrinkage=shrinkage,
+            n_observations=n_observations,
+            regularized=regularized,
+            lower=lower,
+            upper=upper,
+            solver=solver,
+        )
+
+    def _validate_method_and_backend(self) -> None:
+        if self.method not in METHODS:
+            raise PortfolioInputError(
+                f'未知优化方法：{self.method!r}，可选 {", ".join(METHODS)}')
+        if self.backend not in BACKENDS:
+            raise PortfolioInputError(
+                f'未知后端：{self.backend!r}，可选 {", ".join(BACKENDS)}')
+
+    @staticmethod
+    def _validate_expected_returns(expected_returns: Any) -> np.ndarray:
+        if expected_returns is None:
+            raise RequiresDataError('缺少预期收益向量（requires_data）')
+        try:
+            mu = np.asarray(expected_returns, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise PortfolioInputError(f'预期收益无法转为浮点数组：{exc}') from exc
+        mu = np.ravel(mu)
+        if mu.size == 0:
+            raise RequiresDataError('预期收益为空（requires_data）')
+        if not np.all(np.isfinite(mu)):
+            raise PortfolioInputError('预期收益含 NaN / inf')
+        return mu
+
+    @staticmethod
+    def _validate_asset_names(
+        asset_names: Sequence[str] | None, n_assets: int,
+    ) -> tuple[str, ...]:
+        if asset_names is None:
+            return tuple(f'asset_{index}' for index in range(n_assets))
+        names = tuple(str(name) for name in asset_names)
+        if len(names) != n_assets:
+            raise PortfolioInputError(
+                f'资产名数量 {len(names)} 与预期收益维度 {n_assets} 不一致')
+        if len(set(names)) != n_assets:
+            raise PortfolioInputError('资产名重复，权重无法按名称唯一映射')
+        return names
+
+    def _resolve_bounds(self, n_assets: int) -> tuple[np.ndarray, np.ndarray]:
+        try:
+            lower_value, upper_value = self.weight_bounds
+        except (TypeError, ValueError) as exc:
+            raise PortfolioInputError(
+                f'weight_bounds 须为 (下界, 上界)，实际 {self.weight_bounds!r}') from exc
+        lower_value = float(lower_value)
+        upper_value = float(upper_value)
+        if not np.isfinite([lower_value, upper_value]).all():
+            raise PortfolioInputError('weight_bounds 含 NaN / inf')
+        if lower_value > upper_value:
+            raise PortfolioInputError(
+                f'权重下界 {lower_value} 大于上界 {upper_value}')
+        lower = np.full(n_assets, lower_value)
+        upper = np.full(n_assets, upper_value)
+        if self.max_weight is not None:
+            cap = float(self.max_weight)
+            if not 0.0 < cap <= 1.0:
+                raise PortfolioInputError(f'单票上限须在 (0, 1]，实际 {cap}')
+            upper = np.minimum(upper, cap)
+        if np.any(lower > upper + _FEASIBILITY_TOL):
+            raise PortfolioInputError('权重下界大于有效上界（单票上限过紧）')
+        if float(np.sum(upper)) < 1.0 - _FEASIBILITY_TOL:
+            raise PortfolioInputError('权重上界之和 < 1，约束不可行')
+        if float(np.sum(lower)) > 1.0 + _FEASIBILITY_TOL:
+            raise PortfolioInputError('权重下界之和 > 1，约束不可行')
+        return lower, upper
+
+    def _resolve_industry_constraints(
+        self, names: tuple[str, ...], lower: np.ndarray,
+    ) -> tuple[tuple[np.ndarray, float], ...]:
+        if self.industry_map is None and self.industry_caps is None:
+            return ()
+        if self.industry_map is None or self.industry_caps is None:
+            raise PortfolioInputError('行业上限需同时提供 industry_map 与 industry_caps')
+        mapping = {str(key): str(value) for key, value in self.industry_map.items()}
+        caps = {str(key): float(value) for key, value in self.industry_caps.items()}
+        missing = [name for name in names if name not in mapping]
+        if missing:
+            raise PortfolioInputError(f'行业映射缺少资产：{missing}')
+        groups: dict[str, list[int]] = {}
+        for index, name in enumerate(names):
+            groups.setdefault(mapping[name], []).append(index)
+        constraints: list[tuple[np.ndarray, float]] = []
+        for industry in sorted(caps):
+            cap = caps[industry]
+            if not 0.0 < cap <= 1.0:
+                raise PortfolioInputError(f'行业 {industry!r} 上限须在 (0, 1]，实际 {cap}')
+            indices = groups.get(industry)
+            if not indices:
+                raise PortfolioInputError(f'行业上限指向不存在的行业：{industry!r}')
+            index_array = np.asarray(indices, dtype=int)
+            if float(lower[index_array].sum()) > cap + _FEASIBILITY_TOL:
+                raise PortfolioInputError(f'行业 {industry!r} 的下界之和超过上限 {cap}')
+            constraints.append((index_array, cap))
+        if len(constraints) == len(groups):
+            total_cap = sum(cap for _, cap in constraints)
+            if total_cap < 1.0 - _FEASIBILITY_TOL:
+                raise PortfolioInputError('全部行业上限之和 < 1，权重和无法达到 1')
+        return tuple(constraints)
+
+    def _solve_native(
+        self,
+        mu: np.ndarray,
+        cov: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        industry: tuple[tuple[np.ndarray, float], ...],
+    ) -> tuple[np.ndarray, Any]:
+        bounds = [
+            (float(low), float(high))
+            for low, high in zip(lower, upper, strict=True)
+        ]
+        constraints: list[dict[str, Any]] = [{
+            'type': 'eq',
+            'fun': lambda w: float(np.sum(w)) - 1.0,
+        }]
+        for indices, cap in industry:
+            constraints.append({
+                'type': 'ineq',
+                'fun': lambda w, idx=indices, limit=cap: limit - float(np.sum(w[idx])),
+            })
+        objective = self._objective(mu, cov)
+        best: tuple[float, np.ndarray, Any] | None = None
+        for start in self._starting_points(mu, cov, lower, upper):
+            outcome = minimize(
+                objective,
+                start,
+                method='SLSQP',
+                bounds=bounds,
+                constraints=constraints,
+                options={'maxiter': 500, 'ftol': 1e-12},
+            )
+            weights = np.asarray(outcome.x, dtype=float)
+            penalty = self._infeasibility(weights, lower, upper, industry)
+            value = float(outcome.fun) if np.isfinite(outcome.fun) else float('inf')
+            score = value + penalty * 1e6
+            if best is None or score < best[0]:
+                best = (score, weights, outcome)
+        if best is None:
+            raise OptimizationFailedError('SLSQP 未返回任何解')
+        _, weights, outcome = best
+        violation = self._infeasibility(weights, lower, upper, industry)
+        if violation > _FEASIBILITY_TOL:
+            raise OptimizationFailedError(
+                f'组合约束不可行或求解失败（违反量 {violation:.3g}）：{outcome.message}')
+        return weights, outcome
+
+    @staticmethod
+    def _starting_points(
+        mu: np.ndarray,
+        cov: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+    ) -> list[np.ndarray]:
+        n_assets = int(mu.size)
+        starts = [np.clip(np.full(n_assets, 1.0 / n_assets), lower, upper)]
+        diagonal = np.diag(cov).astype(float)
+        inverse_vol = np.where(
+            diagonal > _EPS, 1.0 / np.sqrt(np.maximum(diagonal, _EPS)), 1.0)
+        inverse_vol = inverse_vol / inverse_vol.sum()
+        starts.append(np.clip(inverse_vol, lower, upper))
+        concentrated = lower.copy()
+        remaining = 1.0 - float(concentrated.sum())
+        for index in np.argsort(-mu):
+            if remaining <= _EPS:
+                break
+            addition = min(float(upper[index] - concentrated[index]), remaining)
+            if addition > 0.0:
+                concentrated[index] += addition
+                remaining -= addition
+        if remaining <= _FEASIBILITY_TOL:
+            starts.append(concentrated)
+        return starts
+
+    @staticmethod
+    def _infeasibility(
+        weights: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        industry: tuple[tuple[np.ndarray, float], ...],
+    ) -> float:
+        array = np.asarray(weights, dtype=float)
+        violation = abs(float(array.sum()) - 1.0)
+        violation += float(np.maximum(lower - array, 0.0).sum())
+        violation += float(np.maximum(array - upper, 0.0).sum())
+        for indices, cap in industry:
+            violation += max(0.0, float(array[indices].sum()) - cap)
+        return violation
+
+    def _objective(self, mu: np.ndarray, cov: np.ndarray) -> Callable[[np.ndarray], float]:
+        if self.method == 'min_volatility':
+            return lambda w: float(w @ cov @ w)
+        if self.method == 'max_sharpe':
+            risk_free_rate = float(self.risk_free_rate)
+
+            def negative_sharpe(w: np.ndarray) -> float:
+                variance = float(w @ cov @ w)
+                volatility = np.sqrt(max(variance, _EPS))
+                return -(float(w @ mu) - risk_free_rate) / volatility
+
+            return negative_sharpe
+        n_assets = int(mu.size)
+
+        def risk_parity(w: np.ndarray) -> float:
+            marginal = cov @ w
+            contributions = w * marginal
+            target = float(w @ marginal) / n_assets
+            return float(np.sum((contributions - target) ** 2))
+
+        return risk_parity
+
+    def _backend_weights(
+        self,
+        mu: np.ndarray,
+        cov: np.ndarray,
+        names: tuple[str, ...],
+        lower: np.ndarray,
+        upper: np.ndarray,
+        industry: tuple[tuple[np.ndarray, float], ...],
+        returns: Any,
+    ) -> np.ndarray:
+        from src.portfolio.adapters import optimize_with_backend
+
+        weights = optimize_with_backend(
+            self.backend,
+            mu,
+            cov,
+            method=self.method,
+            lower=float(lower[0]),
+            upper=float(upper[0]),
+            industry=industry,
+            risk_free_rate=float(self.risk_free_rate),
+            returns=returns,
+            asset_names=names,
+        )
+        array = np.asarray(weights, dtype=float).reshape(-1)
+        if array.size != mu.size:
+            raise OptimizationFailedError(
+                f'后端 {self.backend} 返回权重数量 {array.size} 与资产数 {mu.size} 不一致')
+        violation = self._infeasibility(array, lower, upper, industry)
+        if violation > _BACKEND_TOL:
+            raise OptimizationFailedError(
+                f'后端 {self.backend} 返回的权重不满足约束（违反量 {violation:.3g}）')
+        return array
+
+    def _build_result(
+        self,
+        weights: np.ndarray,
+        mu: np.ndarray,
+        cov: np.ndarray,
+        names: tuple[str, ...],
+        *,
+        covariance_source: str,
+        shrinkage: float | None,
+        n_observations: int | None,
+        regularized: bool,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        solver: Any,
+    ) -> OptimizationResult:
+        array = np.asarray(weights, dtype=float)
+        expected_return = float(array @ mu)
+        variance = float(array @ cov @ array)
+        volatility = float(np.sqrt(max(variance, 0.0)))
+        if volatility > _EPS:
+            sharpe = (expected_return - float(self.risk_free_rate)) / volatility
+        else:
+            sharpe = float('nan')
+        contributions = array * (cov @ array)
+        total = float(contributions.sum())
+        if total > _EPS:
+            risk_contributions = contributions / total
+        else:
+            risk_contributions = np.zeros_like(array)
+
+        industry_weights: dict[str, float] = {}
+        if self.industry_map is not None:
+            mapping = {str(key): str(value) for key, value in self.industry_map.items()}
+            for name, weight in zip(names, array, strict=True):
+                industry = mapping.get(name, 'unmapped')
+                industry_weights[industry] = (
+                    industry_weights.get(industry, 0.0) + float(weight))
+
+        sum_squares = float(np.sum(array ** 2))
+        condition = float(condition_number(cov))
+        n_effective = float(1.0 / sum_squares) if sum_squares > _EPS else float('nan')
+        diagnostics: dict[str, Any] = {
+            'method': self.method,
+            'backend': self.backend,
+            'covariance_source': covariance_source,
+            'covariance_shrinkage': shrinkage,
+            'covariance_regularized': bool(regularized),
+            'covariance_condition_number': _finite_or_none(condition),
+            'n_assets': int(array.size),
+            'n_observations': n_observations,
+            'weights_sum': float(array.sum()),
+            'max_weight': float(array.max()),
+            'n_effective': _finite_or_none(n_effective),
+            'lower_bound': float(lower.min()),
+            'upper_bound': float(upper.min()),
+            'industry_weights': industry_weights,
+            'solver_success': bool(solver.success),
+            'solver_status': int(solver.status),
+            'solver_message': str(solver.message),
+            'solver_iterations': int(getattr(solver, 'nit', 0)),
+            'objective': _finite_or_none(float(getattr(solver, 'fun', float('nan')))),
+        }
+        return OptimizationResult(
+            weights=array,
+            asset_names=names,
+            expected_return=expected_return,
+            volatility=volatility,
+            sharpe=sharpe,
+            risk_contributions=risk_contributions,
+            diagnostics=diagnostics,
+        )
+
+
+class _BackendSolver:
+    """把第三方后端包装成与 scipy OptimizeResult 同形的诊断对象。"""
+
+    def __init__(self, backend: str) -> None:
+        self.success = True
+        self.status = 0
+        self.message = f'{backend} 后端'
+        self.nit = 0
+        self.fun = float('nan')
+
+
+def optimize_portfolio(
+    expected_returns: Any,
+    covariance: Any = None,
+    *,
+    returns: Any = None,
+    method: str = 'max_sharpe',
+    asset_names: Sequence[str] | None = None,
+    weight_bounds: tuple[float, float] = (0.0, 1.0),
+    max_weight: float | None = None,
+    industry_map: Mapping[str, str] | None = None,
+    industry_caps: Mapping[str, float] | None = None,
+    risk_free_rate: float = 0.0,
+    covariance_method: str = 'sample',
+    backend: str = 'native',
+    annualize_covariance: bool = True,
+    periods_per_year: int = 252,
+) -> OptimizationResult:
+    """无状态便捷入口，参数语义见 :class:`PortfolioOptimizer`。"""
+    optimizer = PortfolioOptimizer(
+        method=method,
+        weight_bounds=weight_bounds,
+        max_weight=max_weight,
+        industry_map=industry_map,
+        industry_caps=industry_caps,
+        risk_free_rate=risk_free_rate,
+        covariance_method=covariance_method,
+        backend=backend,
+        annualize_covariance=annualize_covariance,
+        periods_per_year=periods_per_year,
+    )
+    return optimizer.optimize(
+        expected_returns, covariance, returns=returns, asset_names=asset_names)
