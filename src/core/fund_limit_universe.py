@@ -41,7 +41,6 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from src.data.local_store.paths import default_store_root
 from src.utils.hashing import sha256_file
 
 # === BEGIN GENERATED DATA ===
@@ -185,7 +184,16 @@ EXCLUDED_CODES: dict[str, str] = {
 _BEGIN = '# === ' + 'BEGIN GENERATED DATA ==='
 _END = '# === ' + 'END GENERATED DATA ==='
 
-_DEFAULT_ROOT = default_store_root()
+
+def _default_root() -> Path:
+    """默认列存根目录（项目根 ``data/local_store``），取值与 ``src.data`` 同源不含依赖。
+
+    ``src/core`` 是分层最底层，运行时导入 ``src.data.local_store.paths`` 会与
+    ``src.data`` 的 5 处 ``src.core.market_rules`` 反向导入构成包级循环依赖，
+    因此这里按仓库布局自行解析；两处取值由 ``tests/test_price_limit_rules.py``
+    的一致性断言锁定，任一侧改动布局都会失败。
+    """
+    return Path(__file__).resolve().parents[2] / 'data' / 'local_store'
 
 
 def scan(root: Path | str | None = None) -> dict[str, Any]:
@@ -201,7 +209,7 @@ def scan(root: Path | str | None = None) -> dict[str, Any]:
         ExecutionRules,
     )
 
-    base = _DEFAULT_ROOT if root is None else Path(root)
+    base = _default_root() if root is None else Path(root)
     path = base / SOURCE_PATH
     frame = pd.read_parquet(path, columns=['ts_code', 'name', 'fund_type'])
     etf = frame[frame['fund_type'].astype(str).str.upper() == 'ETF']
