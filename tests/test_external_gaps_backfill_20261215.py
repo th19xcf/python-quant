@@ -60,6 +60,20 @@ def test_northbound_disclosure_segment_noted():
     assert '2024-08' in c.note
 
 
+def test_northbound_south_semantics_segmented():
+    """南向三列断点 2023-11-24：前段当日净买入（百万元），后段累计净买入（亿元）。"""
+    c = contract_for_key('northbound_daily')
+    assert '2023-11-24' in c.note
+    notes = c.column_notes or {}
+    assert set(notes) == {'ggt_ss', 'ggt_sz', 'south_money'}
+    for column in notes:
+        assert '2023-11-24' in notes[column]
+        assert '百万元' in notes[column] and '亿元' in notes[column]
+        assert '百万元(<=2023-11-23) / 亿元(>=2023-11-24)' == c.units[column]
+    assert '当日净买入' in notes['ggt_ss'] and '累计净买入' in notes['ggt_ss']
+    assert SEMANTIC_RULES['northbound_daily'].column_notes == notes
+
+
 def test_validate_frame_rejects_missing_columns():
     c = contract_for_key('etf_share_daily')
     bad = pl.DataFrame({'ts_code': ['510300.SH']})

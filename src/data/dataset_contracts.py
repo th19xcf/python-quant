@@ -466,6 +466,8 @@ class DatasetContract:
     null_ratio_segments: dict[str, dict[str, float]] | None = None
     #: 无法从数据判定单位的列（unit=unknown），不得猜；需人工确认
     unit_unknown: tuple[str, ...] = ()
+    #: 列 -> 分段语义注记（同一列跨披露断点含义/单位变化时使用）；None 表示未声明
+    column_notes: dict[str, str] | None = None
     #: 未结束区间使用的哨兵值；None 表示未声明（NULL 不自动等同哨兵）
     open_ended_sentinel: str | None = None
     #: 是否可用作回测输入（PIT 语义）；None 表示未声明
@@ -1275,7 +1277,10 @@ CONTRACTS: tuple[DatasetContract, ...] = (
               '2024-08-19 起交易所停止披露北向净买入，此前 hgt/sgt/north_money 为当日净买入'
               '（source=tushare.moneyflow_hsgt.net_buy），此后为当日成交额'
               '（source=tushare.moneyflow_hsgt.turnover），跨该日禁止直接相减或比较，'
-              '不与本地派生口径混用。'),
+              '不与本地派生口径混用。南向三列 ggt_ss/ggt_sz/south_money 另有一个独立断点'
+              '2023-11-24（见 column_notes）：此前为当日净买入（百万元，可正可负），'
+              '此后为累计净买入（亿元，港元计价，恒有 ggt_ss+ggt_sz=south_money），'
+              '跨该日禁止直接相减或比较，后段相邻两行差值才是当日净买入。'),
     ),
 )
 
@@ -1317,6 +1322,8 @@ class SemanticRule:
     null_ratio_segments: dict[str, dict[str, float]] | None = None
     #: 无法从数据判定单位的列（unit=unknown），需人工确认
     unit_unknown: tuple[str, ...] = ()
+    #: 列 -> 分段语义注记（跨披露断点口径变化时使用，与 units 互补）；None 表示未声明
+    column_notes: dict[str, str] | None = None
 
 
 _SEGMENT_KEYS = ('<=2017', '2018-2025', '>=2026')
@@ -1508,6 +1515,22 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
 #: 逐品种映射见 config/futures_quote_units.json，此处只声明「随品种」并指向该文件。
 _FUTURES_PRICE_UNIT = '随品种（见 config/futures_quote_units.json）'
 
+#: 列级分段注记：同一列跨披露断点含义/单位变化时按列登记，机器可读（dict）。
+#: northbound_daily 南向三列断点 2023-11-24，独立于北向 2024-08-19。
+_COLUMN_NOTES: dict[str, dict[str, str]] = {
+    'northbound_daily': {
+        'ggt_ss': ('分段：<=2023-11-23 沪市港股通当日净买入（百万元，可正可负）；'
+                   '>=2023-11-24 沪市港股通累计净买入（亿元，港元计价）。'
+                   '跨断点禁止直接相减或比较。'),
+        'ggt_sz': ('分段：<=2023-11-23 深市港股通当日净买入（百万元，可正可负）；'
+                   '>=2023-11-24 深市港股通累计净买入（亿元，港元计价）。'
+                   '跨断点禁止直接相减或比较。'),
+        'south_money': ('分段：<=2023-11-23 南向当日净买入合计（百万元，=ggt_ss+ggt_sz）；'
+                        '>=2023-11-24 南向累计净买入（亿元，港元计价，=ggt_ss+ggt_sz）。'
+                        '跨断点禁止直接相减或比较；后段相邻两行差值才是当日净买入。'),
+    },
+}
+
 
 def _round4_rules() -> tuple[SemanticRule, ...]:
     """剩余表语义声明：仅写入实测可确定的单位/空值/主键；推不出的列进 unit_unknown。"""
@@ -1697,9 +1720,13 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
          {'ts_code': 0.0, 'trade_date': 0.0},
          ('ts_code', 'trade_date'), True, None, ()),
         ('northbound_daily',
-         {'trade_date': '日期', **dict.fromkeys(
-             ('ggt_ss', 'ggt_sz', 'hgt', 'sgt', 'north_money', 'south_money'),
-             '百万元'), 'source': '枚举'},
+         {'trade_date': '日期', 'hgt': '百万元', 'sgt': '百万元',
+          'north_money': '百万元',
+          # 南向三列 2023-11-24 分段：前段当日净买入（百万元），后段累计净买入（亿元）
+          'ggt_ss': '百万元(<=2023-11-23) / 亿元(>=2023-11-24)',
+          'ggt_sz': '百万元(<=2023-11-23) / 亿元(>=2023-11-24)',
+          'south_money': '百万元(<=2023-11-23) / 亿元(>=2023-11-24)',
+          'source': '枚举'},
          {'trade_date': 0.0},
          ('trade_date',), True, None, ()),
     )
@@ -1711,7 +1738,8 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
             date_column=c.date_column, units=dict(units),
             max_null_ratio=dict(nulls), update_frequency=c.update_frequency,
             pit_usable=pit, primary_key=pk, open_ended_sentinel=sentinel,
-            table_key=key, declared=True, unit_unknown=tuple(unknown)))
+            table_key=key, declared=True, unit_unknown=tuple(unknown),
+            column_notes=dict(_COLUMN_NOTES[key]) if key in _COLUMN_NOTES else None))
     return tuple(out)
 
 
@@ -1735,6 +1763,7 @@ def _apply_semantic_rules(contracts: tuple[DatasetContract, ...]
             null_ratio_segments=(dict(rule.null_ratio_segments)
                                  if rule.null_ratio_segments else None),
             unit_unknown=tuple(rule.unit_unknown),
+            column_notes=(dict(rule.column_notes) if rule.column_notes else None),
             open_ended_sentinel=rule.open_ended_sentinel,
             pit_usable=rule.pit_usable,
         ))
