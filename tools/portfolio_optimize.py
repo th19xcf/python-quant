@@ -72,6 +72,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--industry-map', type=Path, help='行业映射 JSON')
     parser.add_argument('--industry-caps', type=Path, help='行业上限 JSON')
     parser.add_argument('--backend', choices=BACKENDS, default='native')
+    parser.add_argument(
+        '--finite-diff', action='store_true',
+        help='原生后端改用 scipy 有限差分梯度（默认解析梯度，仅作对照基准）')
     parser.add_argument('--output', type=Path, help='结果 JSON 输出路径；缺省 stdout')
     return parser
 
@@ -214,6 +217,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         risk_free_rate=args.risk_free_rate,
         covariance_method=args.covariance_method,
         backend=args.backend,
+        analytic_gradient=not args.finite_diff,
     )
     payload = {'status': 'ok', **result.as_dict()}
     payload['inputs'] = {
