@@ -81,8 +81,8 @@ def _build_args(**overrides) -> types.SimpleNamespace:
     return types.SimpleNamespace(**base)
 
 
-def test_daily_index_end_lag_marks_source_lag_not_fatal(tmp_path, monkeypatch):
-    """源端未发布：daily_index 停在 11-13、目标 11-16 只记 amber，退出码不变红。"""
+def test_daily_index_end_lag_on_critical_step_fails_with_nonzero_rc(tmp_path, monkeypatch):
+    """critical 步源端未发布：记 source_lag 但状态为 failed，退出码非 0。"""
     _write_daily_index(tmp_path, [('600000.SH', 'stock', date(2026, 11, 13))])
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
                                  codes=None, range_label='2026-11-13~2026-11-16',
@@ -100,6 +100,30 @@ def test_daily_index_end_lag_marks_source_lag_not_fatal(tmp_path, monkeypatch):
         ('build', '本地行情构建 + 末日断言', True, lambda: du._step_build(plan, args)),
     ])
     assert outcomes[0].category == 'source_lag'
+    assert outcomes[0].status == 'failed'
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 1
+
+
+def test_source_lag_on_noncritical_downstream_stays_warning_and_rc_zero(tmp_path):
+    """非 critical 下游基于 T-1 行情失败仍记 warning，不改变退出码。"""
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
+                                 codes=None, range_label='x',
+                                 expected=set(), plan_quote=set())
+    outcomes = [du._StepOutcome('breadth', '市场广度', False, False,
+                                '源端当日数据滞后：本次基于 T-1 行情计算', 0.5,
+                                'source_lag')]
+    assert outcomes[0].status == 'warning'
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
+
+
+def test_noncritical_warning_step_keeps_rc_zero(tmp_path):
+    """普通非 critical 告警步（WARNING_STEP_KEYS）仍为 warning，退出码 0。"""
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
+                                 codes=None, range_label='x',
+                                 expected=set(), plan_quote=set())
+    outcomes = du._run_steps([
+        ('todo_scan', '待办扫描', False, lambda: (False, '疑似 A 类待办 1 条')),
+    ])
     assert outcomes[0].status == 'warning'
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
 
@@ -120,7 +144,7 @@ def test_build_subprocess_failure_stays_fatal(tmp_path, monkeypatch):
 
 
 def test_source_lag_and_build_failure_together_keep_exit_code(tmp_path, monkeypatch):
-    """同一轮既有源端未发布又有真故障时，退出码仍按真故障判 1。"""
+    """同一轮既有源端滞后又有真故障：两步都是 critical，均记 failed，rc=1。"""
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
                                  codes=None, range_label='x',
                                  expected=set(), plan_quote=set())
@@ -134,12 +158,12 @@ def test_source_lag_and_build_failure_together_keep_exit_code(tmp_path, monkeypa
                          '| 落后 3 只 | rc=3')),
     ])
     assert [item.category for item in outcomes] == ['source_lag', '']
-    assert [item.status for item in outcomes] == ['warning', 'failed']
+    assert [item.status for item in outcomes] == ['failed', 'failed']
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 1
 
 
 def test_source_lag_downstream_steps_are_amber(tmp_path, monkeypatch):
-    """上游停在 T-1 时，读旧行情的下游失败不报红，并在明细里注明基于 T-1。"""
+    """critical 上游滞后记 failed；读旧行情的非 critical 下游仍 amber 并注明 T-1。"""
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
                                  codes=None, range_label='x',
                                  expected=set(), plan_quote=set())
@@ -152,11 +176,11 @@ def test_source_lag_downstream_steps_are_amber(tmp_path, monkeypatch):
         ('valuation', '全市场估值增量', False, lambda: (False, '远程源端为空')),
         ('factor_panel', '因子面板增量', False, lambda: (False, '目标日无行情截面')),
     ], state)
-    assert [item.status for item in outcomes] == ['warning', 'warning', 'warning']
+    assert [item.status for item in outcomes] == ['failed', 'warning', 'warning']
     assert all('本次基于 T-1 行情计算' in item.detail for item in outcomes[1:])
     assert len(state['source_lag']) == 3
     assert not state.get('failed_noncritical')
-    assert du._print_run_summary(plan, outcomes, state, 0.0) == 0
+    assert du._print_run_summary(plan, outcomes, state, 0.0) == 1
 
 
 def test_source_lag_reason_recognizes_only_source_lag():

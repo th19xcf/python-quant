@@ -183,6 +183,24 @@ def test_evaluate_normal_sample_produces_contract_fields():
     assert evidence['B'] >= st.MIN_NULL_SAMPLES
 
 
+def test_dsr_strictly_decreases_with_more_trials():
+    """n_trials 越大去偏门槛越高，DSR 必须严格下降（多重检验惩罚未失效）。"""
+    returns = np.random.default_rng(20261218).normal(0.004, 0.03, 210)
+    windows, execution = _windows_and_execution(returns.tolist())
+    spec_hash, data_end = 'b' * 64, '2026-12-04'
+    seed = st.derive_seed(spec_hash, data_end)
+    nulls = np.random.default_rng(19).normal(0.0, 1.0, 5000)
+    kwargs = {'seed': seed, 'spec_hash': spec_hash, 'data_end': data_end,
+              'frozen_null_samples': nulls}
+    one = st.evaluate(windows, execution, n_trials=1, **kwargs)
+    many = st.evaluate(windows, execution, n_trials=10, **kwargs)
+    assert one['status'] == 'ok' and many['status'] == 'ok'
+    assert 0.0 <= one['DSR'] <= 1.0 and 0.0 <= many['DSR'] <= 1.0
+    assert many['DSR'] < one['DSR']
+    assert one['n_trials'] == 1
+    assert many['n_trials'] == 10
+
+
 def test_evaluate_single_window_marks_dsr_unestimable():
     windows, execution = _windows_and_execution([0.01])
     out = st.evaluate(windows, execution, n_trials=1, seed=1)

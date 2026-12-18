@@ -3085,7 +3085,8 @@ STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
 #: 就绪预检未通过时额外按「基于 T-1 行情」记 amber 的读行情下游（补上涨跌停与停复牌）；
 #: 只在预检开关开启且确实跳过 TDX 步骤时生效，不改变默认 source_lag 分类。
 PREFLIGHT_STALE_DOWNSTREAM_KEYS = frozenset({'limit_daily', 'suspension'})
-#: ``source_lag`` 的重试提示（只告警，不改退出码）：表达「源端晚发布」而非「不覆盖」。
+#: ``source_lag`` 的重试提示：表达「源端晚发布」而非「不覆盖」。critical 步命中时
+#: 仍按 failed 计、退出码非 0；只有非 critical 下游才降级为 warning。
 SOURCE_LAG_RETRY_HINT = '源端当日数据滞后（多为 T+1 发布），建议稍后重跑'
 #: 步骤「本轮未执行」标记：``_skip()`` 把前缀贴在 detail 上，``_run_steps`` 据此记
 #: ``skipped``；未运行/跳过不得混进 ``ok``，也不得与 ``source_lag``（源端滞后）或
@@ -3144,15 +3145,18 @@ class _StepOutcome:
         """步骤状态：ok / skipped / warning / failed。
 
         ``skipped`` 是「本轮没跑」的独立终态（参数跳过、未允许联网、未到期、已对齐、
-        预检未就绪），不得冒充成功；``source_lag``（源端晚发布）与非致命告警记
-        warning，不冒充失败。跳过原因看 ``category``（如 ``precheck_not_ready``）。
+        预检未就绪），不得冒充成功；``source_lag``（源端晚发布）只有**非** critical
+        步才降级为 warning，critical 步仍记 failed 并以非 0 退出（「今天没跑完」不能
+        伪装成成功）。跳过原因看 ``category``（如 ``precheck_not_ready``）。
         """
         if self.ok and self.skipped:
             return 'skipped'
         if self.ok:
             return 'ok'
         if self.category == 'source_lag':
-            return 'warning'
+            # critical 步命中源端滞后 = 该致命步骤本轮未达成目标，必须非 0 退出；
+            # 只有非 critical 的读行情下游才允许记 amber。
+            return 'failed' if self.critical else 'warning'
         if not self.critical and self.key in WARNING_STEP_KEYS:
             return 'warning'
         return 'failed'
@@ -5441,8 +5445,11 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
             f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%）'
             for item in top))
     for item in outcomes:
-        if item.category == 'source_lag':
+        if item.category == 'source_lag' and item.status != 'failed':
             print(f'[告警] {item.name}（源端当日数据滞后，本次基于 T-1 行情计算）| {item.detail}')
+        elif item.category == 'source_lag' and item.status == 'failed':
+            # critical 步源端滞后按真故障处理：打印致命失败并反映到退出码。
+            print(f'[失败] {item.name}（致命，源端当日数据滞后）| {item.detail}')
         elif item.status == 'warning':
             print(f'[告警] {item.name}（非致命）| {item.detail}')
         elif item.status == 'failed':
@@ -5455,7 +5462,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         print(line)
     for line in _entrypoint_issues():
         print(f'[入口不可执行] {line}')
-    # 退出码只按真故障（failed）决定：source_lag 与既有非致命告警都不改 rc。
+    # 退出码只按真故障（failed）决定：critical 步的 source_lag 已记为 failed（非 0），
+    # 非 critical 的 source_lag 与既有告警步仍是 warning，不改变 rc。
     return 1 if any(item.critical and item.status == 'failed' for item in outcomes) else 0
 
 

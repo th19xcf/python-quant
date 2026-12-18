@@ -1,10 +1,13 @@
 """组合风险限额配置：把 ``src.risk`` 的规则集接入回测主链路。
 
 现状（2026-12-18 起）：随包配置文件 ``config/portfolio_risk_limits.json`` 为
-``enabled=true, shadow=false``，实际只开两条——``max_gross_exposure=0.98`` 与
-``max_position_weight=0.10``；``include_industry`` / ``include_liquidity`` 均置
-``false``，行业集中度、流动性容量规则不装配，``max_portfolio_volatility`` 仍为
-``null``（不启用）。依据 ``docs/evidence/20261218/组合限额_gross_exposure_A_B_2026-12-18.md``。
+``enabled=true, shadow=true``，装配总仓位、单票、行业集中度（权重 + HHI）、
+流动性（单日量比 + ADV 参与率）、现金保留与回撤熔断；``max_portfolio_volatility``
+保持 ``null``（不启用）。回撤熔断带恢复出口：触发后须经过 ``drawdown_cooldown_days``
+个交易日冷却并回升到 ``-max_drawdown*(1-drawdown_recovery_ratio)`` 才恢复买入，
+不再是无出口的「只卖不买」。依据
+``docs/evidence/20261218/组合限额_gross_exposure_A_B_2026-12-18.md`` 与 2026-12-18
+风险隐患审计（H3）。
 
 口径（必须按此引用，不得改写）
 ------------------------------
@@ -42,8 +45,11 @@ from src.risk.rules import (
     MaxPortfolioVolatility,
     MaxPositionWeight,
     MinCashReserve,
+    Order,
+    Portfolio,
     RiskEngine,
     Rule,
+    RuleResult,
 )
 
 #: 默认配置文件；缺失即视为关闭（不报错，避免裸引擎/单测依赖配置目录）
@@ -53,6 +59,88 @@ DEFAULT_CONFIG_PATH = (Path(__file__).resolve().parents[2]
 #: 新增阈值（不属于 ``DEFAULT_RISK_LIMITS`` 的既有九项，故单独声明）
 DEFAULT_MAX_GROSS_EXPOSURE = 1.0
 DEFAULT_VOLATILITY_WINDOW = 20
+
+
+class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
+    """回撤熔断 + 冷却期 + 恢复阈值：触发后给出明确的恢复出口。
+
+    旧 ``MaxDrawdownCircuit`` 只在 ``dd < -limit`` 时拒买、回升过 ``-limit`` 即恢复；
+    若净值长期横盘，策略会长期「只卖不买」且没有可见出口。本类增加两个条件：
+
+    - ``cooldown_days``：触发后至少再拒买这么多**不同交易日**（按权益曲线末日计）；
+    - ``recovery_ratio``：回撤须回升到 ``-limit*(1-recovery_ratio)`` 之上。
+
+    两个参数都为 0 时逐值等价于旧规则（回升过 ``-limit`` 即恢复），保证默认关闭态
+    与既有单测/回测结果不变。``sell`` 一律放行，允许熔断期主动减仓。
+    """
+
+    name = 'max_drawdown_circuit'
+    shadowable = True
+
+    def __init__(self, limit: float | None = None, window: int | None = None, *,
+                 cooldown_days: int = 0, recovery_ratio: float = 0.0):
+        super().__init__(limit, window)
+        if isinstance(cooldown_days, bool) or not isinstance(cooldown_days, int) \
+                or cooldown_days < 0:
+            raise ValueError(f'回撤冷却期必须是 >=0 的整数，实际 {cooldown_days!r}')
+        if isinstance(recovery_ratio, bool) or not isinstance(
+                recovery_ratio, (int, float)) or not (0.0 <= float(recovery_ratio) < 1.0):
+            raise ValueError(f'回撤恢复比例必须在 [0, 1) 内，实际 {recovery_ratio!r}')
+        self.cooldown_days = int(cooldown_days)
+        self.recovery_ratio = float(recovery_ratio)
+        self._blocked = False
+        self._blocked_days: set[str] = set()
+
+    @staticmethod
+    def _current_day(portfolio: Portfolio) -> str:
+        """取权益曲线末日作为「今天」；缺日期时按调用序号区分以推进冷却期。"""
+        curve = portfolio.equity_curve
+        if curve:
+            last = curve[-1]
+            if isinstance(last, dict):
+                value = last.get('date')
+                return '' if value is None else str(value)
+        return ''
+
+    def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
+        if order.side != 'buy':
+            return RuleResult(True)
+
+        dd = portfolio.current_drawdown(self.window)
+        if dd is None:
+            return RuleResult(
+                False,
+                '权益曲线缺失或数据非法，无法评估回撤，停止开新仓'
+            )
+        today = self._current_day(portfolio) or f'check-{len(self._blocked_days)}'
+        if dd < -self.limit:
+            self._blocked = True
+            self._blocked_days.add(today)
+            extra = (f'；冷却 {self.cooldown_days} 个交易日' if self.cooldown_days
+                     else '')
+            return RuleResult(
+                False,
+                f"组合回撤 {dd:.2%} 超过熔断上限 −{self.limit:.2%}，停止开新仓{extra}"
+            )
+        if not self._blocked:
+            return RuleResult(True)
+
+        self._blocked_days.add(today)
+        recovery_line = -self.limit * (1.0 - self.recovery_ratio)
+        recovered = dd >= recovery_line
+        cooled = len(self._blocked_days) > self.cooldown_days
+        if recovered and cooled:
+            self._blocked = False
+            self._blocked_days.clear()
+            return RuleResult(True)
+
+        reasons = []
+        if not recovered:
+            reasons.append(f"回撤 {dd:.2%} 未回升至 −{abs(recovery_line):.2%}")
+        if not cooled:
+            reasons.append(
+                f"冷却期未满（{len(self._blocked_days)}/{self.cooldown_days} 个交易日）")
+        return RuleResult(False, '回撤熔断恢复条件未满足：' + '；'.join(reasons))
 
 
 @dataclass(frozen=True)
@@ -73,6 +161,11 @@ class PortfolioRiskLimits:
     max_industry_hhi: float = DEFAULT_RISK_LIMITS['max_industry_hhi']
     max_drawdown: float = DEFAULT_RISK_LIMITS['max_drawdown']
     drawdown_window: int = int(DEFAULT_RISK_LIMITS['drawdown_window'])
+    #: 回撤熔断恢复阈值比例：触发后须回升到 ``-max_drawdown*(1-ratio)``；
+    #: 0 表示沿用旧行为（回升过 ``-max_drawdown`` 即恢复）。
+    drawdown_recovery_ratio: float = 0.0
+    #: 回撤熔断冷却交易日数：触发后至少再拒买这么多交易日；0 表示无冷却。
+    drawdown_cooldown_days: int = 0
     min_cash_reserve: float = DEFAULT_RISK_LIMITS['min_cash_reserve']
     max_gross_exposure: float = DEFAULT_MAX_GROSS_EXPOSURE
     max_order_volume_ratio: float = DEFAULT_RISK_LIMITS['max_order_volume_ratio']
@@ -108,6 +201,18 @@ class PortfolioRiskLimits:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f'{name} 必须是正整数，实际 {value!r}')
+        if isinstance(self.drawdown_recovery_ratio, bool) or not isinstance(
+                self.drawdown_recovery_ratio, (int, float)) \
+                or not (0.0 <= float(self.drawdown_recovery_ratio) < 1.0):
+            raise ValueError(
+                f'drawdown_recovery_ratio 必须在 [0, 1) 内，'
+                f'实际 {self.drawdown_recovery_ratio!r}')
+        if isinstance(self.drawdown_cooldown_days, bool) \
+                or not isinstance(self.drawdown_cooldown_days, int) \
+                or self.drawdown_cooldown_days < 0:
+            raise ValueError(
+                f'drawdown_cooldown_days 必须是 >=0 的整数，'
+                f'实际 {self.drawdown_cooldown_days!r}')
         if self.max_portfolio_volatility is not None:
             value = self.max_portfolio_volatility
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
@@ -134,8 +239,42 @@ class PortfolioRiskLimits:
         """研究回测默认值：关闭，所有约束不生效。"""
         return cls(enabled=False)
 
+    def rule_plan(self) -> tuple[list[str], list[dict[str, str]]]:
+        """本次实际装配 / 未装配的组合规则（含未装配原因），供结果与报告披露。"""
+        if not self.enabled:
+            return [], []
+        active = ['max_position_weight', 'max_gross_exposure',
+                  'max_drawdown_circuit']
+        disabled: list[dict[str, str]] = []
+        if self.include_industry:
+            active += ['max_industry_weight', 'max_industry_hhi']
+        else:
+            disabled.append({
+                'rule': 'max_industry_weight / max_industry_hhi',
+                'reason': 'include_industry=false（无行业映射或按配置关闭）'})
+        if self.min_cash_reserve > 0:
+            active.append('min_cash_reserve')
+        else:
+            disabled.append({
+                'rule': 'min_cash_reserve',
+                'reason': 'min_cash_reserve=0 恒不触发，不装配以免制造虚假约束'})
+        if self.include_liquidity:
+            active += ['max_order_volume_ratio', 'max_adv_participation']
+        else:
+            disabled.append({
+                'rule': 'max_order_volume_ratio / max_adv_participation',
+                'reason': 'include_liquidity=false（缺 ADV 输入或按配置关闭）'})
+        if self.max_portfolio_volatility is not None:
+            active.append('max_portfolio_volatility')
+        else:
+            disabled.append({
+                'rule': 'max_portfolio_volatility',
+                'reason': 'max_portfolio_volatility=null（未启用）'})
+        return active, disabled
+
     def describe(self) -> Dict[str, Any]:
         """可写入回测结果的配置快照（仅启用时由 pipeline 落盘）。"""
+        active, disabled = self.rule_plan()
         return {
             'enabled': self.enabled,
             'max_position_weight': self.max_position_weight,
@@ -143,6 +282,8 @@ class PortfolioRiskLimits:
             'max_industry_hhi': self.max_industry_hhi,
             'max_drawdown': self.max_drawdown,
             'drawdown_window': self.drawdown_window,
+            'drawdown_recovery_ratio': self.drawdown_recovery_ratio,
+            'drawdown_cooldown_days': self.drawdown_cooldown_days,
             'min_cash_reserve': self.min_cash_reserve,
             'max_gross_exposure': self.max_gross_exposure,
             'max_order_volume_ratio': self.max_order_volume_ratio,
@@ -153,6 +294,8 @@ class PortfolioRiskLimits:
             'include_industry': self.include_industry,
             'include_liquidity': self.include_liquidity,
             'shadow': self.shadow,
+            'active_rules': active,
+            'disabled_rules': disabled,
         }
 
     def build_rules(self, base_rules: List[Rule] | None = None) -> List[Rule]:
@@ -165,9 +308,13 @@ class PortfolioRiskLimits:
             rules.append(MaxIndustryWeight(self.max_industry_weight))
             rules.append(MaxIndustryHHI(self.max_industry_hhi))
         rules.append(MaxGrossExposure(self.max_gross_exposure))
-        rules.append(MaxDrawdownCircuit(self.max_drawdown,
-                                        int(self.drawdown_window)))
-        rules.append(MinCashReserve(self.min_cash_reserve))
+        rules.append(DrawdownCircuitWithRecovery(
+            self.max_drawdown, int(self.drawdown_window),
+            cooldown_days=int(self.drawdown_cooldown_days),
+            recovery_ratio=float(self.drawdown_recovery_ratio)))
+        if self.min_cash_reserve > 0:
+            # 0 保留金「装配了但恒不触发」，只会制造约束存在的错觉，故不追加。
+            rules.append(MinCashReserve(self.min_cash_reserve))
         if self.include_liquidity:
             rules.append(MaxOrderVolumeRatio(self.max_order_volume_ratio))
             rules.append(MaxAdvParticipation(self.max_adv_participation,
@@ -207,6 +354,7 @@ __all__ = [
     'DEFAULT_CONFIG_PATH',
     'DEFAULT_MAX_GROSS_EXPOSURE',
     'DEFAULT_VOLATILITY_WINDOW',
+    'DrawdownCircuitWithRecovery',
     'PortfolioRiskLimits',
     'load_portfolio_risk_limits',
 ]
