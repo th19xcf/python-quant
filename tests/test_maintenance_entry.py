@@ -15,7 +15,7 @@ import json
 import os
 import sys
 import types
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -132,6 +132,86 @@ def test_stale_lock_is_archived_and_taken(isolated):
     assert path.is_file()
     archived = list(isolated.lock.parent.glob('maintenance_entry.lock.stale.*'))
     assert len(archived) == 1
+
+
+def _hours_ago(hours: float) -> str:
+    return (datetime.now() - timedelta(hours=hours)).isoformat(timespec='seconds')
+
+
+def test_over_age_alive_lock_blocks_with_warning_only(isolated):
+    """存活但超龄：与日更同口径——视为活跃、只告警，不自动接管。"""
+    started_at = _hours_ago(me.LOCK_MAX_AGE_HOURS + 1)
+    isolated.lock.write_text(json.dumps({'pid': os.getppid(), 'started_at': started_at}),
+                             encoding='utf-8')
+
+    assert me.acquire_lock('maintenance', date(2026, 11, 28)) is None
+    assert json.loads(isolated.lock.read_text(encoding='utf-8'))['pid'] == os.getppid()
+    assert not list(isolated.lock.parent.glob('maintenance_entry.lock.stale.*'))
+    log = isolated.log.read_text(encoding='utf-8')
+    assert '已有实例在跑' in log and '仅告警' in log
+
+
+def test_force_takeover_takes_over_age_alive_lock(isolated):
+    """超龄且存活只告警；确需强夺必须显式 force_takeover（归档留痕后接管）。"""
+    isolated.lock.write_text(
+        json.dumps({'pid': os.getppid(), 'started_at': _hours_ago(me.LOCK_MAX_AGE_HOURS + 1)}),
+        encoding='utf-8')
+
+    path = me.acquire_lock('maintenance', date(2026, 11, 28), force_takeover=True)
+
+    assert path == isolated.lock
+    assert json.loads(path.read_text(encoding='utf-8'))['pid'] == os.getpid()
+    assert list(isolated.lock.parent.glob('maintenance_entry.lock.stale.*'))
+    assert '[force]' in isolated.log.read_text(encoding='utf-8')
+
+
+def test_release_lock_keeps_lock_taken_over_from_another_process(isolated):
+    """接管后原进程退出不删新锁：只删自己持有的锁。"""
+    isolated.lock.write_text(
+        json.dumps({'pid': os.getppid(), 'started_at': _hours_ago(1)}), encoding='utf-8')
+
+    me.release_lock(isolated.lock)
+
+    assert isolated.lock.is_file(), '非自己持有的锁必须保留'
+    assert '跳过释放' in isolated.log.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('alive, age_hours', [(True, 1.0), (True, 24.0), (False, 24.0)])
+def test_lock_verdict_matches_daily_update(tmp_path, monkeypatch, isolated,
+                                           alive, age_hours):
+    """双向一致性：同一锁状态下日更与维护入口结论必须相同。
+
+    存活（含超龄）→ 两边都不接管；进程已不存在 → 两边都归档接管。
+    """
+    from tools import daily_update as du  # noqa: PLC0415 - 仅本用例需要
+
+    monkeypatch.setattr(du, '_pid_alive', lambda pid: alive)
+    monkeypatch.setattr(me, '_pid_alive', lambda pid: alive)
+
+    daily_lock = tmp_path / 'daily_update.lock'
+    daily_log = tmp_path / 'daily_update.log'
+    daily_lock.write_text(json.dumps({'pid': 4242, 'started_at': _hours_ago(age_hours)}),
+                          encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', daily_lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', daily_log)
+
+    daily_taken = True
+    try:
+        du._acquire_lock({'run_id': 'r-consistency', 'pid': os.getpid(),
+                          'started_at': _hours_ago(0)}, target='2026-12-18')
+    except SystemExit:
+        daily_taken = False
+
+    isolated.lock.write_text(json.dumps({'pid': 4242, 'started_at': _hours_ago(age_hours)}),
+                             encoding='utf-8')
+    # 本用例只比对「各自入口锁」的判定，日更锁另置空路径，避免与被测日更锁互相干扰
+    monkeypatch.setattr(me, 'DAILY_LOCK_PATH', tmp_path / 'daily_of_maintenance.lock')
+    maint_taken = me.acquire_lock('maintenance', date(2026, 11, 28)) is not None
+
+    assert daily_taken == maint_taken, (
+        f'alive={alive} age={age_hours}h 时两入口结论分叉：'
+        f'daily={daily_taken} maintenance={maint_taken}')
+    assert daily_taken is (not alive)
 
 
 def test_maintenance_continues_after_failure():
