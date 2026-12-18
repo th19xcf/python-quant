@@ -812,11 +812,10 @@ def _load_benchmark_frame(df, ts_code: str):
     from loguru import logger
 
     try:
-        from pathlib import Path
-
+        from src.data.local_store.paths import default_store_root
         from src.data.local_store.store import LocalQuoteStore
 
-        store_root = Path(__file__).resolve().parents[2] / 'data' / 'local_store'
+        store_root = default_store_root()
         dates = df.select('date').collect() if isinstance(df, pl.LazyFrame) else df.select('date')
         start, end = dates['date'].min(), dates['date'].max()
         frame = LocalQuoteStore(store_root).read_daily('index', ts_code, start, end)

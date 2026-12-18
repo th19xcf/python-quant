@@ -65,10 +65,6 @@ QUOTE_DTYPES: dict[str, dict[str, str]] = {
         if c not in ('trade_date', 'ts_code')}},
 }
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-FORMAL_QUOTES_ROOT = _REPO_ROOT / 'data' / 'local_store' / 'quotes'
-
-
 class QuoteSchemaError(ValueError):
     """行情分片 schema 与契约不符（列集合 / 顺序 / dtype）。"""
 
@@ -222,3 +218,11 @@ def assert_formal_quote_glob_schema(
     if not is_formal_quote_root(store_root, data_type):
         return
     assert_quote_glob_schema(data_type, paths)
+
+# 放在模块末尾：``src.data.local_store`` 包初始化会导入 ``store``，而 ``store``
+# 反向导入本模块的 ``QUOTE_COLUMNS`` / 断言函数；路径解析器必须等到这些符号
+# 都绑定后才能导入，否则形成「部分初始化模块」循环导入。
+from src.data.local_store.paths import default_store_root  # noqa: E402
+
+#: 正式行情根目录（``<store_root>/quotes``），由中央解析器提供。
+FORMAL_QUOTES_ROOT = default_store_root() / 'quotes'

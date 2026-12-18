@@ -50,10 +50,10 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic
+from src.data.local_store.paths import default_store_root
 from src.data.staging import STAGING_ROOT, staging_dir
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_STORE_ROOT = PROJECT_ROOT / 'data' / 'local_store'
+DEFAULT_STORE_ROOT = default_store_root()
 PARTS_TASK = 'financials_parts'
 STATEMENTS = ('income', 'balance', 'cashflow')
 

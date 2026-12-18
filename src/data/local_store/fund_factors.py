@@ -60,6 +60,7 @@ from loguru import logger
 from src.data.adj_factor_calculator import AdjFactorCalculator
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.factors_manifest import write_factors_manifest
+from src.data.local_store.paths import default_store_root
 from src.data.local_store.store import (
     LocalFactorStore,
     LocalQuoteStore,
@@ -576,7 +577,7 @@ def _backup_to_csv(path: Path, log_dir: Path) -> None:
 
 
 def build_fund_store(
-    store_root: Path | str = 'data/local_store',
+    store_root: Path | str | None = None,
     *,
     years: Iterable[int] | None = None,
     codes: Sequence[str] | None = None,
@@ -587,7 +588,7 @@ def build_fund_store(
     skip_fetch: bool = False,
 ) -> dict[str, Any]:
     """抓事件 → 落事件表 → 重算因子 → 写 sidecar / meta。"""
-    root = Path(store_root)
+    root = Path(store_root) if store_root is not None else default_store_root()
     quote_store = LocalQuoteStore(root, enabled=True)
     fund_codes = quote_store.codes('fund')
     if not fund_codes:
@@ -841,7 +842,8 @@ def _parse_years(text: str | None) -> list[int] | None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--store-root', default='data/local_store')
+    parser.add_argument('--store-root', default=None,
+                        help='本地列存根目录（默认走 paths.store_root）')
     parser.add_argument('--cache-dir', default='tmp/fund_cache')
     parser.add_argument('--log-dir', default='_backup/snapshots/fund_factor_20261104')
     parser.add_argument('--years', default='2004-2026')

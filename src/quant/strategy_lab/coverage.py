@@ -26,9 +26,9 @@ from src.data.local_store.fund_factors import (
     FUND_FACTOR_FILENAME,
     is_etf_code,
 )
+from src.data.local_store.paths import default_store_root
 
-ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_FACTOR_DIR = ROOT / 'data/local_store/factors'
+DEFAULT_FACTOR_DIR = default_store_root() / 'factors'
 HINT_TEMPLATE = '{count} 只标的分红覆盖不足，收益可能低估'
 #: 无分红属正常、不构成收益低估的标的（黄金 ETF 不派息）。
 DIVIDEND_EXEMPT_CODES: Dict[str, str] = {'518880.SH': '黄金 ETF 无分红'}

@@ -1,6 +1,8 @@
 """A1：列存根目录中央解析器 + 硬编码守卫。
 
-- 新代码一律走 ``src.data.local_store.paths``（``store_root`` / ``default_store_root``）；
+- 新代码一律走 ``src.data.local_store.paths``（``store_root`` / ``default_store_root``，
+  该模块为唯一实现；``src/utils/paths.py`` 目前不存在，不要另起一份）；
+- ``store_root()`` 无 config 时回退 ``DATA__LOCAL_STORE_PATH`` 环境变量，再退回默认根；
 - 已存在的硬编码按文件级基线冻结（``tests/fixtures/local_store_hardcode_baseline.json``），
   只允许减少、不允许新增或加量；
 - 本次未迁移完成的直接调用点登记在 ``work/handoff.md``，不在本用例内强行清零。
@@ -53,6 +55,31 @@ def test_central_resolver_defaults_and_custom_path(tmp_path):
     assert paths.store_root(settings) == tmp_path
     relative = SimpleNamespace(data=SimpleNamespace(local_store_path='data/echo_store'))
     assert paths.store_root(relative) == paths.project_root() / 'data' / 'echo_store'
+
+
+def test_store_root_env_override(monkeypatch, tmp_path):
+    """无 config 时环境变量优先；相对路径仍以项目根为基准。"""
+    monkeypatch.setenv(paths.ENV_STORE_PATH, str(tmp_path / 'env_store'))
+    assert paths.store_root() == tmp_path / 'env_store'
+    monkeypatch.setenv(paths.ENV_STORE_PATH, 'data/env_store')
+    assert paths.store_root() == paths.project_root() / 'data' / 'env_store'
+    # 显式配置优先于环境变量
+    monkeypatch.setenv(paths.ENV_STORE_PATH, str(tmp_path / 'ignored'))
+    settings = SimpleNamespace(data=SimpleNamespace(local_store_path=str(tmp_path / 'cfg_store')))
+    assert paths.store_root(settings) == tmp_path / 'cfg_store'
+
+
+def test_store_root_readonly_path_resolves(tmp_path):
+    """只读目录只做解析，不创建/写入任何文件。"""
+    readonly = tmp_path / 'readonly_store'
+    readonly.mkdir()
+    readonly.chmod(0o500)
+    try:
+        settings = SimpleNamespace(data=SimpleNamespace(local_store_path=str(readonly)))
+        assert paths.store_root(settings) == readonly
+        assert list(readonly.iterdir()) == []
+    finally:
+        readonly.chmod(0o700)
 
 
 def test_no_new_hardcoded_store_root():

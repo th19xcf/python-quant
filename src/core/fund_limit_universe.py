@@ -41,6 +41,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from src.data.local_store.paths import default_store_root
 from src.utils.hashing import sha256_file
 
 # === BEGIN GENERATED DATA ===
@@ -184,7 +185,7 @@ EXCLUDED_CODES: dict[str, str] = {
 _BEGIN = '# === ' + 'BEGIN GENERATED DATA ==='
 _END = '# === ' + 'END GENERATED DATA ==='
 
-_DEFAULT_ROOT = Path(__file__).resolve().parents[2] / 'data' / 'local_store'
+_DEFAULT_ROOT = default_store_root()
 
 
 def scan(root: Path | str | None = None) -> dict[str, Any]:
