@@ -252,6 +252,7 @@ def test_record_token_log_auto_measures_and_normalizes_task_id(tmp_path, monkeyp
     monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
     monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', cache)
     monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'TOKEN_PENDING', tmp_path / 'token_pending.jsonl')
     monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('unknown', None))
     monkeypatch.setenv('TRAE_CHAT_SESSION_ID', 'sess-1')
 
@@ -273,6 +274,7 @@ def test_record_token_log_unmeasured_does_not_fail(tmp_path, monkeypatch):
     monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
     monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', tmp_path / 'empty_cache')
     monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'TOKEN_PENDING', tmp_path / 'token_pending.jsonl')
     monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('unknown', None))
 
     result = fc.record_token_log('abcdef1234567', _args(), 'fix(data): 修数', quiet=True)
@@ -350,6 +352,7 @@ def test_record_token_log_writes_measured_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr(fc, 'DEFAULT_LEDGER', ledger)
     monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', tmp_path / 'empty_cache')
     monkeypatch.setattr(fc, 'TOKEN_LOG', token_log)
+    monkeypatch.setattr(fc, 'TOKEN_PENDING', tmp_path / 'token_pending.jsonl')
     monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('m1', None))
 
     args = _args(tool_calls=7, duration_min=3, input_tokens=1234, output_tokens=56)

@@ -40,6 +40,7 @@ def _row(task_id: str = 'old-1') -> dict[str, str]:
 
 def _isolate(monkeypatch, tmp_path: Path, ledger: Path) -> None:
     monkeypatch.setattr(fc, 'TOKEN_LOG', ledger)
+    monkeypatch.setattr(fc, 'TOKEN_PENDING', tmp_path / 'token_pending.jsonl')
     monkeypatch.setattr(fc, 'DEFAULT_LEDGER', tmp_path / 'task_ledger.csv')
     monkeypatch.setattr(fc, 'SESSION_CACHE_ROOT', tmp_path / 'empty_cache')
     monkeypatch.setattr(fc, 'current_model', lambda *a, **k: ('unknown', None))

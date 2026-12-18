@@ -349,6 +349,12 @@ def run_ladder(
 
     from src.backtest.runner import compute, pipeline
     from src.quant.strategy_lab.switch_timing import load_legs
+    from src.risk.portfolio_limits import PortfolioRiskLimits
+
+    # 阶梯是纯成本对照实验：显式关闭组合风险限额，既不读取随包配置
+    # （其 enabled/shadow 会随实盘开关变化），也满足 run_engine 对
+    # constraints='none' 与启用限额不可共存的前置校验。
+    ladder_limits = PortfolioRiskLimits(enabled=False)
 
     period = dict(period or DEFAULT_PERIOD)
     start = date.fromisoformat(period['start'])
@@ -389,7 +395,8 @@ def run_ladder(
         result, used, secs = pipeline.run_engine(
             close_data if close_fill else data,
             close_schedules if close_fill else schedules,
-            spec, None, None, constraints=cfg['constraints'])
+            spec, None, None, constraints=cfg['constraints'],
+            risk_limits=ladder_limits)
         path_sizes = [len(v) for v in path.values()]
         m = pipeline.performance_metrics(result, spec, path_sizes)
         blocked = len(result.get('blocked_orders') or [])
@@ -438,6 +445,12 @@ def run_capacity(
 
     from src.backtest.runner import compute, pipeline
     from src.quant.strategy_lab.switch_timing import load_legs
+    from src.risk.portfolio_limits import PortfolioRiskLimits
+
+    # 阶梯是纯成本对照实验：显式关闭组合风险限额，既不读取随包配置
+    # （其 enabled/shadow 会随实盘开关变化），也满足 run_engine 对
+    # constraints='none' 与启用限额不可共存的前置校验。
+    ladder_limits = PortfolioRiskLimits(enabled=False)
 
     period = dict(period or DEFAULT_PERIOD)
     data = load_legs(list(codes), date.fromisoformat(period['start']),
@@ -459,7 +472,8 @@ def run_capacity(
             'cost': cost, 'period': period,
             'dividend_tax': {'enabled': False},
         }}
-        result, _, secs = pipeline.run_engine(data, schedules, spec, None, None)
+        result, _, secs = pipeline.run_engine(data, schedules, spec, None, None,
+                                              risk_limits=ladder_limits)
         m = pipeline.performance_metrics(result, spec, [len(v) for v in path.values()])
         share = m.get('cost_share_of_gross')
         rows.append({

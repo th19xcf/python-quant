@@ -134,11 +134,15 @@ PROXY_PORT = 10808
 BOM = b'\xef\xbb\xbf'
 CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
-#: token 流水唯一账本（dispatch-template §A⑫/§A⑲）：门禁读取与收尾写入同一路径；
-#: 本仓 logs/token_log.csv 只保留为历史草稿，任何生产路径不再写入。
-TOKEN_LOG = Path('g:/data/资产中心/work/token_log.csv')
+#: token 流水唯一账本（dispatch-template §A⑫/§A⑲）：门禁读取与收尾写入同一路径，
+#: 落点固定为仓库内 ``logs/token_log.csv``（沙箱可写），由 token_log_append 统一定义。
+TOKEN_LOG = token_log.LEDGER_PATH
 #: token 门禁的只读账本：与 TOKEN_LOG 同一账本；账本不可读即 fail-closed 拒绝提交。
 TOKEN_GATE_LOG = TOKEN_LOG
+#: ``g:`` 盘那份只是唯一账本的单向镜像副本：门禁不读它，镜像写不进只告警、不阻断提交。
+TOKEN_LOG_MIRROR = token_log.MIRROR_LOG
+#: 账本不可写时的受管排队文件；单列常量便于测试注入临时路径，避免污染真实队列。
+TOKEN_PENDING = token_log.PENDING_QUEUE
 #: token 记账门禁：传入调用数 > 该值时必须先有 ``work/progress.md`` 且含本主题记录。
 TOKEN_GATE_PROGRESS_CALLS = 40
 #: token 记账门禁：声明调用数与流水行允许的最大相对偏差，超过即拒提交。
@@ -1531,7 +1535,8 @@ def record_token_log(
     except ValueError as exc:  # 表头不一致 = 账本结构被改，fail-closed 报错并指到路径
         raise FinalizeError(f'token 账本表头校验失败：{exc}') from exc
     try:
-        result = token_log.append_or_queue(TOKEN_LOG, row, apply=True)
+        result = token_log.append_or_queue(TOKEN_LOG, row, pending=TOKEN_PENDING,
+                                           apply=True)
     except (ValueError, OSError) as exc:  # 流水写失败不回滚已完成的提交
         print(f'token 流水写入失败（提交与备份已完成）：{exc}', file=sys.stderr)
         return None
