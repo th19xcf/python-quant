@@ -271,8 +271,10 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （verdict 统一 schema + RD-11 判据，非致命）；2026-12-16 新增 etf_share
     # （ETF 份额日更，需 --allow-remote，未放行跳过，非致命），共 60 步
     # （2026-12-17 新增 datamap：数据地图 / 文件地图刷新，只写 docs/，非致命）。
-    # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）：共 61 步。
-    assert len(keys) == 61
+    # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）。
+    # 2026-12-18 新增 fundflow_valuation（指数估值 / 个股资金流 / 北向三表日更，
+    # 需 --allow-remote，未放行跳过，非致命）：共 62 步。
+    assert len(keys) == 62
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
     assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
@@ -284,6 +286,11 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['datamap']
     assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
+    # fundflow_valuation 与 etf_share 同为按交易日增量补采，须排在全部行情/因子写入之后、
+    # manifest 之前；未放行 --allow-remote 时只跳过自身，不得升级为致命。
+    assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
+    assert keys.index('fundflow_valuation') < keys.index('manifest')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
     assert keys[-9:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
                          'verdict_gate', 'ledger_gate', 'todo_scan',
                          'calendar_coverage', 'exchange_holiday_probe']

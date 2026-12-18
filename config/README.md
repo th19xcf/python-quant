@@ -9,7 +9,8 @@ JSON 配置不支持注释，且加载器对未知字段直接报错（见下）
 
 ### `include_industry` / `include_liquidity`（开关，不是阈值）
 
-- 现值：两者均为 `false`（`enabled=true`）。这是复现 `组合限额_gross_exposure_A_B_2026-12-18.md` 中 B 臂的口径，实际只装配 `max_gross_exposure` 与 `max_position_weight`。
+- 现值：两者均为 `true`（2026-12-18 第二轮起，`enabled=true, shadow=true` 影子期全量装配；此前为复现 `组合限额_gross_exposure_A_B_2026-12-18.md` 的 B 臂曾置 `false`）。
+- 影子期例外：`include_liquidity=true` 且 `shadow=true` 时，`max_order_volume_ratio` / `max_adv_participation` 改装配只记账子类（`src/risk/portfolio_limits.py::_ShadowableOrderVolumeRatio` / `_ShadowableAdvParticipation`），不拦截订单；`shadow=false` 的真开限额仍装配原类、保持硬拦截。
 - 语义：只有对应开关为 `true` 时，`build_rules` 才装配该组规则。开关为 `false` 时下列阈值**完全不参与判定**，改它们不会有任何效果：
   - `include_industry` 管：`max_industry_weight`、`max_industry_hhi`（行业集中度）。
   - `include_liquidity` 管：`max_order_volume_ratio`、`max_adv_participation`、`adv_window`（流动性/成交占比）。
