@@ -1370,6 +1370,61 @@ def test_acquire_lock_blocked_logs_event(tmp_path, monkeypatch):
     assert lock.is_file(), '被挡时不得归档/删除他人持有的锁'
 
 
+def test_acquire_lock_refuses_takeover_when_alive_but_over_age(tmp_path, monkeypatch):
+    """持锁进程仍存活但超龄：不自动接管，抛 SystemExit 并留 lock_blocked(over_age)。"""
+    lock = tmp_path / 'daily_update.lock'
+    log_file = tmp_path / 'daily_update.log'
+    started_at = (datetime.now() - timedelta(hours=du.LOCK_MAX_AGE_HOURS + 1)
+                  ).isoformat(timespec='seconds')
+    lock.write_text(json.dumps({'pid': 4242, 'started_at': started_at}),
+                    encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_pid_alive', lambda pid: True)
+
+    with pytest.raises(SystemExit) as excinfo:
+        du._acquire_lock({'run_id': 'r-test'}, target='2026-12-10')
+    assert '--force-takeover' in str(excinfo.value)
+
+    assert lock.is_file(), '超龄且存活时不得归档接管'
+    assert json.loads(lock.read_text(encoding='utf-8'))['pid'] == 4242
+    events = [json.loads(line) for line in log_file.read_text(
+        encoding='utf-8').splitlines() if line.strip()]
+    blocked = [item for item in events if item.get('event') == 'lock_blocked']
+    assert len(blocked) == 1
+    assert blocked[0]['holder_pid'] == 4242
+    assert blocked[0]['over_age'] is True
+    assert not [item for item in events if item.get('event') == 'stale_lock']
+
+
+def test_acquire_lock_force_takeover_records_holder_pid(tmp_path, monkeypatch):
+    """显式 --force-takeover：归档仍存活者的锁并接管，日志写明原持有者 pid 与原因。"""
+    lock = tmp_path / 'daily_update.lock'
+    log_file = tmp_path / 'daily_update.log'
+    started_at = (datetime.now() - timedelta(hours=du.LOCK_MAX_AGE_HOURS + 1)
+                  ).isoformat(timespec='seconds')
+    lock.write_text(json.dumps({'pid': 4242, 'started_at': started_at}),
+                    encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_pid_alive', lambda pid: True)
+
+    acquired = du._acquire_lock({'run_id': 'r-test', 'pid': os.getpid()},
+                                target='2026-12-10', force_takeover=True)
+
+    assert acquired == lock and json.loads(
+        lock.read_text(encoding='utf-8'))['pid'] == os.getpid()
+    events = [json.loads(line) for line in log_file.read_text(
+        encoding='utf-8').splitlines() if line.strip()]
+    forced = [item for item in events if item.get('event') == 'lock_force_takeover']
+    assert len(forced) == 1
+    assert forced[0]['holder_pid'] == 4242
+    assert forced[0]['holder_started_at'] == started_at
+    assert forced[0]['over_age'] is True
+    assert forced[0]['reason'] == '--force-takeover（调用方确认原持有者已卡死）'
+    assert list(tmp_path.glob('daily_update.lock.stale.*')), '原锁须归档留痕'
+
+
 # ----------------------------------------------------------------------
 # 2026-11-26：月度分红跳过必须留痕（未到期 / 超时）
 # ----------------------------------------------------------------------
