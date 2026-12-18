@@ -285,3 +285,50 @@ def test_evaluate_m399_produces_evidence_not_data_insufficient():
     assert evidence["sample_limited"] is True
     assert evidence["p_empirical"] == pytest.approx(
         out["p"]["p_empirical"])
+
+
+def _family_table(path: Path) -> Path:
+    base = {'lineage_id': 'a' * 12, 'at': '2026-12-01', 'spec_hash': 'b' * 64,
+            'batch_key': 'batch-x'}
+    events = [
+        {'event': 'preregister', 'family_id': 'fam-a', 'n_seq': 1, **base},
+        {'event': 'verdict', 'family_id': 'fam-a', 'n_seq': 2,
+         'judge_seq': 2, 'verdict': 'suspend', 'n_trials': 2, **base},
+    ]
+    path.write_text(json.dumps({'schema_version': 1, 'events': events}),
+                    encoding='utf-8')
+    return path
+
+
+def test_resolve_family_n_trials_reads_table_and_warns_on_missing(tmp_path, capsys):
+    """P3 试验数来自族表：有记录取最大 n_seq，缺记录回退 1 并在 stderr 报警。"""
+    path = _family_table(tmp_path / 'l3_families.json')
+    assert pipeline.resolve_family_n_trials('fam-a', path) == (2, 'family_table')
+    capsys.readouterr()
+
+    assert pipeline.resolve_family_n_trials('fam-missing', path) == (
+        1, 'fallback_single_trial')
+    err = capsys.readouterr().err
+    assert '告警' in err and 'n_trials=1' in err
+
+
+def test_p3_passes_family_n_trials_to_stats(shadow_env, monkeypatch):
+    """p3 不得再把 n_trials 硬编码为 1：统计调用须收到族表解析出的值。"""
+    tmp_path = shadow_env
+    seen: list[int] = []
+    real_evaluate = pipeline.stats.evaluate
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get('n_trials'))
+        return real_evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline.stats, 'evaluate', spy)
+    monkeypatch.setattr(pipeline, 'resolve_family_n_trials',
+                        lambda family_id, path=None: (3, 'family_table'))
+    provider = _provider({"510050.SH": _frame(7)})
+    pipeline.run_case(
+        _case("510050.SH", "fam-ts"), data_end=DATA_END, mode="shadow",
+        provider=provider, out_root=tmp_path / "shadow" / "runs",
+        ledger_path=tmp_path / "shadow" / "runs" / "ledger.json",
+        limit_table=False)
+    assert seen == [3]

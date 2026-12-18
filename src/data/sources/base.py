@@ -99,6 +99,8 @@ class DataSourceBase(ABC):
             - amount: float64，单位为"元"
             - pct_chg/change: float64
             - qfq_factor/hfq_factor: float64，缺失时填 1.0
+            - OHLC 缺失的行整行剔除（无价即不可用，不填 0）；
+              volume/amount/pre_close 缺失保持 null，由下游按缺失处理
 
         Args:
             df: 原始 DataFrame
@@ -133,8 +135,8 @@ class DataSourceBase(ABC):
         # 6. 补齐复权因子列（缺失时填 1.0）
         df = DataSourceBase._fill_kline_factors(df, include_factors)
 
-        # 7. 价格/量/额缺失值填 0
-        df = DataSourceBase._fill_kline_nulls(df)
+        # 7. 价格缺失行剔除（保留缺失语义，不填 0）
+        df = DataSourceBase._drop_missing_price_rows(df)
 
         # 8. 只保留标准列并按 date 排序
         keep_cols = [c for c in KLINE_STANDARD_COLUMNS if c in df.columns]
@@ -206,17 +208,41 @@ class DataSourceBase(ABC):
         ])
 
     @staticmethod
-    def _fill_kline_nulls(df: pl.DataFrame) -> pl.DataFrame:
-        """7. 价格/量/额缺失值填 0"""
-        fill_cols = ['open', 'high', 'low', 'close', 'pre_close', 'volume', 'amount',
-                     'pct_chg', 'change']
-        fill_exprs = [
-            pl.col(c).fill_null(0.0).alias(c)
-            for c in fill_cols if c in df.columns
-        ]
-        if fill_exprs:
-            df = df.with_columns(fill_exprs)
+    def _drop_missing_price_rows(df: pl.DataFrame) -> pl.DataFrame:
+        """7. 价格缺失行剔除（保留缺失语义，不填 0）
+
+        OHLC 缺失的行没有可用的成交价。旧实现把空值一律填 0.0，会让这类行
+        变成「合法 0 价」，并与 ``volume <= 0`` 的停牌判定耦合，最终把 0 价行
+        写进正式库。这里整行剔除并告警；成交量/成交额/前收的缺失保持 null，
+        由下游按缺失处理，不再臆造 0。
+        """
+        price_cols = [c for c in ('open', 'high', 'low', 'close') if c in df.columns]
+        if not price_cols:
+            return df
+        missing = pl.any_horizontal([pl.col(c).is_null() for c in price_cols])
+        missing_count = df.filter(missing).height
+        if missing_count:
+            sample = []
+            if 'date' in df.columns:
+                sample = df.filter(missing).select('date').head(3).to_series().to_list()
+            logger.warning(
+                f"K线剔除 {missing_count} 行价格缺失数据（不填 0），样例日期: {sample}")
+            df = df.filter(~missing)
         return df
+
+    @staticmethod
+    def _fill_derived_nulls(df: pl.DataFrame) -> pl.DataFrame:
+        """派生列（前收/涨跌额/涨跌幅）缺失填 0.0
+
+        只用于「合并后的存量序列收尾」：首行没有前一日，重算会得到 null，
+        而存量口径首行这三列是 0.0。价格与量额不在此列，缺失一律保持 null。
+        """
+        fill_cols = [c for c in ('pre_close', 'change', 'pct_chg') if c in df.columns]
+        if not fill_cols:
+            return df
+        return df.with_columns([
+            pl.col(c).fill_null(0.0).alias(c) for c in fill_cols
+        ])
 
     @staticmethod
     def _validate_kline_quality(df: pl.DataFrame) -> pl.DataFrame:
@@ -224,10 +250,12 @@ class DataSourceBase(ABC):
         K 线质量校验（归一化收口点的最后一道闸门）
 
         规则：
-            1. 停牌日（volume <= 0）保留，仅计数，不做价格结构校验
-            2. 非停牌日 OHLC 硬错误整行剔除并告警：
-               价格非正、low > high、low/high 未包住 open/close
-            3. 存在合法 pre_close 且非停牌时，change/pct_chg 按收盘价重算，
+            1. 价格缺失（null）或非正（<=0）整行剔除——0 价行不得落库，
+               也不再借「停牌」豁免放行
+            2. 停牌日（volume 非空且 <= 0）保留，仅计数；volume 缺失不算停牌
+            3. 非停牌日 OHLC 结构错误（low > high、low/high 未包住 open/close）
+               整行剔除并告警
+            4. 存在合法 pre_close 且非停牌时，change/pct_chg 按收盘价重算，
                覆盖上游数据源的错误值
 
         Args:
@@ -243,16 +271,23 @@ class DataSourceBase(ABC):
         if not required.issubset(set(df.columns)):
             return df
 
-        suspended = pl.col('volume') <= 0 if 'volume' in df.columns else pl.lit(False)
+        # volume 缺失≠停牌：只有源端明确给出 0/负成交量的行才算停牌
+        suspended = (
+            (pl.col('volume') <= 0) & pl.col('volume').is_not_null()
+            if 'volume' in df.columns else pl.lit(False)
+        )
 
         invalid_price = (
+            pl.col('open').is_null() | pl.col('high').is_null() |
+            pl.col('low').is_null() | pl.col('close').is_null() |
             (pl.col('open') <= 0) | (pl.col('high') <= 0) |
             (pl.col('low') <= 0) | (pl.col('close') <= 0) |
             (pl.col('high') < pl.col('low')) |
             (pl.col('low') > pl.min_horizontal('open', 'close')) |
             (pl.col('high') < pl.max_horizontal('open', 'close'))
         )
-        bad_mask = invalid_price & ~suspended
+        # 停牌不豁免价格检查：0 价占位行（源端缺价被填 0 的残留）一律剔除
+        bad_mask = invalid_price
         bad_count = df.filter(bad_mask).height
         if bad_count:
             sample = []
@@ -262,7 +297,7 @@ class DataSourceBase(ABC):
             df = df.filter(~bad_mask)
 
         if 'pre_close' in df.columns:
-            valid_base = (pl.col('pre_close') > 0) & ~suspended
+            valid_base = (pl.col('pre_close') > 0) & ~suspended.fill_null(False)
             recompute_exprs = []
             if 'change' in df.columns:
                 recompute_exprs.append(
@@ -282,7 +317,7 @@ class DataSourceBase(ABC):
                 df = df.with_columns(recompute_exprs)
 
         if 'volume' in df.columns:
-            suspend_count = df.filter(pl.col('volume') <= 0).height
+            suspend_count = df.filter(suspended.fill_null(False)).height
             if suspend_count:
                 logger.info(f"K线含 {suspend_count} 个停牌交易日（volume<=0），已保留原始记录")
 

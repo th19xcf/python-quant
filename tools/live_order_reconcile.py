@@ -378,18 +378,79 @@ def _run_engine(args: argparse.Namespace) -> int:
     return 0 if rec['pass'] else 1
 
 
+#: ``--status`` 退出码：0 = 一致 / 空订单；1 = 其它不符；2 = 持仓不符；3 = 缺价
+STATUS_EXIT_OK = 0
+STATUS_EXIT_MISMATCH = 1
+STATUS_EXIT_POSITION_MISMATCH = 2
+STATUS_EXIT_REQUIRES_DATA = 3
+
+
+def _recon_rows(on_date: str | None) -> list[dict[str, Any]]:
+    """只读已落盘的对账表（settle 8 列 / 适配层 9 列），按日期过滤。"""
+    import csv
+
+    rows: list[dict[str, Any]] = []
+    if not RECON.is_dir():
+        return rows
+    for path in sorted(RECON.glob('*.csv')):
+        with path.open(encoding='utf-8', newline='') as f:
+            for row in csv.DictReader(f):
+                if on_date and row.get('date') != on_date:
+                    continue
+                rows.append(row)
+    return rows
+
+
+def _verdict(rows: list[dict[str, Any]]) -> tuple[str, int]:
+    """对账表行 → (状态, 退出码)：持仓不符与缺价分开报，不合成一个「不符」。"""
+    bad = [row for row in rows
+           if str(row.get('match')).strip().lower() not in ('true', '1', 'yes')]
+    if not bad:
+        return 'match', STATUS_EXIT_OK
+    reasons = {str(row.get('reason') or '').strip() for row in bad}
+    if 'position_mismatch' in reasons:
+        return 'position_mismatch', STATUS_EXIT_POSITION_MISMATCH
+    if 'missing_price' in reasons:
+        return 'requires_data', STATUS_EXIT_REQUIRES_DATA
+    return 'mismatch', STATUS_EXIT_MISMATCH
+
+
 def _status(args: argparse.Namespace) -> int:
-    """``--status``：报告对账就绪状态，不编造未回填数据。"""
-    signals = load_signals(on_date=args.date) if args.date else load_signals()
+    """``--status``：报告对账就绪状态，并按对账结果给退出码。
+
+    优先读已落盘的对账表（``live/reconciliation/*.csv``）：全行一致返回 0，
+    持仓不符（``position_mismatch``）返回 2，缺价（``missing_price``）返回 3，
+    其它不符返回 1。没有对账表时按信号派生订单探缺价（缺价返回 3），派生通过
+    则仍标 ``awaiting_settlement`` 并返回 0（未对账不等于对账失败，不编造结果）。
+    空订单（无信号行且无对账行）返回 0。
+    """
+    signals = load_signals(RECORD, on_date=args.date) if args.date else load_signals(RECORD)
     import csv as _csv
     filled = 0
     if RECORD.is_file():
         with RECORD.open(encoding='utf-8', newline='') as f:
             filled = sum(1 for r in _csv.DictReader(f) if r.get('actual_return'))
     order_file = (ORDERS / f'{args.date}.csv') if args.date else None
+    recon_rows = _recon_rows(args.date)
+    requires_data_reason = ''
+    if recon_rows:
+        reconcile_state, exit_code = _verdict(recon_rows)
+    elif not signals:
+        reconcile_state, exit_code = 'empty', STATUS_EXIT_OK
+    else:
+        try:
+            derive_orders(signals, capital=args.capital, price_of=_fund_price)
+        except ValueError as exc:
+            reconcile_state, exit_code = 'requires_data', STATUS_EXIT_REQUIRES_DATA
+            requires_data_reason = str(exc)
+        else:
+            reconcile_state, exit_code = 'awaiting_settlement', STATUS_EXIT_OK
     report = {
         'schema': 'l8-reconcile-status-v1',
         'state': 'awaiting_settlement' if filled == 0 else 'ready',
+        'reconcile_state': reconcile_state,
+        'reconciled_rows': len(recon_rows),
+        'exit_code': exit_code,
         'date': args.date,
         'signals': len(signals),
         'filled_actual_rows': filled,
@@ -398,10 +459,13 @@ def _status(args: argparse.Namespace) -> int:
                            '只允许回填收益列，不得改 date/ts_code/weight/sleeve。',
         'settle_requires': ['--actual <实际成交csv: date,ts_code,shares>',
                             '--r4 <R4回测csv: date,ts_code,shares>'],
-        'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字。',
+        'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字；'
+                '退出码 2=持仓不符，3=缺价，1=其它不符，0=一致或空订单。',
     }
+    if requires_data_reason:
+        report['requires_data_reason'] = requires_data_reason
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:

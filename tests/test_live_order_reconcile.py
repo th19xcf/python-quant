@@ -1,5 +1,6 @@
 """L8 订单派生与三方对账的回归用例（施工图 P2）。"""
 
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -234,3 +235,113 @@ def test_engine_export_rejects_overweight_day():
         engine_export(signals, capital=1_000_000,
                       end=days[-1].isoformat(), sleeve='etf_base', data=data)
 
+
+
+def _records(tmp_path, rows):
+    import csv as _csv
+
+    rec = tmp_path / 'records.csv'
+    with rec.open('w', encoding='utf-8', newline='') as f:
+        w = _csv.DictWriter(f, fieldnames=['date', 'ts_code', 'weight', 'sleeve'])
+        w.writeheader()
+        for row in rows:
+            w.writerow(row)
+    return rec
+
+
+def _recon(tmp_path, rows):
+    import csv as _csv
+
+    recon = tmp_path / 'reconciliation'
+    recon.mkdir(parents=True, exist_ok=True)
+    cols = ['date', 'ts_code', 'target_shares', 'fill_shares', 'position_shares',
+            'target_diff', 'position_diff', 'match', 'reason']
+    with (recon / 'closure_x.csv').open('w', encoding='utf-8', newline='') as f:
+        w = _csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        for row in rows:
+            w.writerow(row)
+    return recon
+
+
+_SIGNAL = {'date': '2026-12-10', 'ts_code': '510300.SH',
+           'weight': '0.500000', 'sleeve': 'etf_base'}
+
+
+def test_status_exit_zero_on_match(tmp_path, monkeypatch, capsys):
+    """对账表全行一致：--status 返回 0 并标 match。"""
+    from tools import live_order_reconcile as lr
+
+    recon = _recon(tmp_path, [{'date': '2026-12-10', 'ts_code': '510300.SH',
+                               'target_shares': 1000, 'fill_shares': 1000,
+                               'position_shares': 1000, 'target_diff': 0,
+                               'position_diff': 0, 'match': True, 'reason': ''}])
+    monkeypatch.setattr(lr, 'RECORD', _records(tmp_path, [_SIGNAL]))
+    monkeypatch.setattr(lr, 'RECON', recon)
+    monkeypatch.setattr(lr, 'ORDERS', tmp_path / 'orders')
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reconcile_state'] == 'match'
+    assert report['exit_code'] == 0
+
+
+def test_status_position_mismatch_nonzero(tmp_path, monkeypatch, capsys):
+    """持仓不符（position_mismatch）必须返回 2，不能与其他不符混成 1。"""
+    from tools import live_order_reconcile as lr
+
+    recon = _recon(tmp_path, [{'date': '2026-12-10', 'ts_code': '510300.SH',
+                               'target_shares': 1000, 'fill_shares': 1000,
+                               'position_shares': 1700, 'target_diff': 700,
+                               'position_diff': 700, 'match': False,
+                               'reason': 'position_mismatch'}])
+    monkeypatch.setattr(lr, 'RECORD', _records(tmp_path, [_SIGNAL]))
+    monkeypatch.setattr(lr, 'RECON', recon)
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report['reconcile_state'] == 'position_mismatch'
+    assert report['exit_code'] == 2
+
+
+def test_status_requires_data_nonzero(tmp_path, monkeypatch, capsys):
+    """缺价（无对账表、权重非零但价格缺失）返回 3，不再恒 0。"""
+    from tools import live_order_reconcile as lr
+
+    monkeypatch.setattr(lr, 'RECORD', _records(tmp_path, [_SIGNAL]))
+    monkeypatch.setattr(lr, 'RECON', tmp_path / 'reconciliation')
+    monkeypatch.setattr(lr, '_fund_price', lambda code, day: None)
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report['reconcile_state'] == 'requires_data'
+    assert '缺成交价' in report['requires_data_reason']
+
+
+def test_status_other_mismatch_distinct_code(tmp_path, monkeypatch, capsys):
+    """已落盘对账表里的其它不符返回 1，与持仓不符/缺价区分。"""
+    from tools import live_order_reconcile as lr
+
+    recon = _recon(tmp_path, [{'date': '2026-12-10', 'ts_code': '510300.SH',
+                               'target_shares': 1000, 'fill_shares': 0,
+                               'position_shares': 0, 'target_diff': -1000,
+                               'position_diff': 0, 'match': False,
+                               'reason': 'unfilled:expired:pending_ttl'}])
+    monkeypatch.setattr(lr, 'RECORD', _records(tmp_path, [_SIGNAL]))
+    monkeypatch.setattr(lr, 'RECON', recon)
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 1
+    assert json.loads(capsys.readouterr().out)['reconcile_state'] == 'mismatch'
+
+
+def test_status_empty_orders_still_zero(tmp_path, monkeypatch, capsys):
+    """空订单（无信号行、无对账行）仍返回 0，避免「没数据」被误判为红灯。"""
+    from tools import live_order_reconcile as lr
+
+    monkeypatch.setattr(lr, 'RECORD', tmp_path / 'missing.csv')
+    monkeypatch.setattr(lr, 'RECON', tmp_path / 'reconciliation')
+
+    assert lr.main(['--status', '--date', '2026-12-10']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reconcile_state'] == 'empty'
+    assert report['exit_code'] == 0

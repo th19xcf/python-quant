@@ -39,6 +39,7 @@ from src.data.local_store.build import (
     _factor_snapshot_gate,
     _incremental_plan,
     _load_snapshot_columns,
+    _merge_incremental,
     _merge_source_with_existing,
     _rebuild_target,
     _recent_dates,
@@ -60,6 +61,7 @@ from src.data.local_store.build import (
 )
 from src.data.local_store.session_guard import filter_nontrading_rows
 from src.data.local_store.store import LocalFactorStore, LocalQuoteStore
+from src.data.sources.base import DataSourceBase
 
 _DATES = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
 
@@ -391,6 +393,70 @@ def test_merge_source_with_existing_since_without_existing_marks_incomplete(
     assert full is False
 
 
+def test_merge_incremental_keeps_existing_rows_and_fills_only_missing():
+    """既有行整行保留（修复值不回退），null 单元格由源端同日值补齐，新日期追加。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.5, 11.0],
+        'volume': pl.Series([None, 0.0, 100.0], dtype=pl.Float64),
+    })
+    fresh = pl.DataFrame({
+        'date': [*_DATES, date(2024, 1, 5)],
+        'close': [9.0, 9.0, None, 12.0],
+        'volume': [100.0, 100.0, 100.0, 100.0],
+    })
+
+    merged = _merge_incremental(existing, fresh)
+
+    assert merged.height == 4
+    by_date = {row['date']: row for row in merged.iter_rows(named=True)}
+    assert by_date[date(2024, 1, 2)]['close'] == 10.5    # 源端旧值不覆盖既有值
+    assert by_date[date(2024, 1, 2)]['volume'] == 100.0  # null 单元格补齐
+    assert by_date[date(2024, 1, 3)]['close'] == 10.5    # 已修复行保持
+    assert by_date[date(2024, 1, 4)]['close'] == 11.0    # 源端缺失不抹掉既有值
+    assert by_date[date(2024, 1, 5)]['close'] == 12.0    # 新日期照常追加
+
+
+def test_merge_incremental_rerun_does_not_regress_fix():
+    """同一份源重跑两次，结果逐值一致（修复不会在第二次被抹回）。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.5, 11.0],
+        'volume': [100.0, 0.0, 100.0],
+    })
+    fresh = pl.DataFrame({
+        'date': _DATES,
+        'close': [9.0, 9.0, 9.0],
+        'volume': [100.0, 100.0, 100.0],
+    })
+
+    once = _merge_incremental(existing, fresh)
+    twice = _merge_incremental(once, fresh)
+
+    assert twice.equals(once)
+    assert once['close'].to_list() == [10.5, 10.5, 11.0]
+
+
+def test_rebuild_target_does_not_revert_fixed_rows(tmp_path):
+    """端到端：存量已修的行在增量重建后逐值不变（不被源端旧值覆盖）。"""
+    path, store, factor_store = _prepare_local(tmp_path)
+    fixed = store.read_file('stock', '600000.SH')
+    assert fixed is not None
+    fixed = fixed.with_columns(
+        pl.when(pl.col('date') == _DATES[-1])
+        .then(pl.lit(99.0)).otherwise(pl.col('close')).alias('close'))
+    store.write_daily('stock', '600000.SH', fixed, full=True)
+
+    written = _rebuild_target(
+        store, factor_store, 'stock', '600000.SH', path,
+        since=None, max_date=None, force_intraday=False)
+
+    assert written == 3
+    after = store.read_file('stock', '600000.SH')
+    assert after is not None
+    assert after.filter(pl.col('date') == _DATES[-1])['close'][0] == 99.0
+
+
 # ----------------------------------------------------------------------
 # 非交易日过滤（落盘前）
 # ----------------------------------------------------------------------
@@ -462,9 +528,12 @@ def test_rebuild_target_blocks_nontrading_rows_before_write(tmp_path):
     assert written_frame is not None
     assert written_frame['date'].to_list() == [date(2024, 1, 2), date(2024, 1, 3)]
     # 其余行逐值不变：与「直接从源 .day 解析出的合法行」完全一致。
+    # 首行没有前一日，派生列（pre_close/change/pct_chg）按收尾口径补 0.0；
+    # 价格与量额不再填 0（P0 修复后缺失保持 null）。
     expected = build_frame(
         'stock', '600000.SH', path, factor_store).filter(
             pl.col('date').is_in([date(2024, 1, 2), date(2024, 1, 3)]))
+    expected = DataSourceBase._fill_derived_nulls(expected)
     assert written_frame.select(expected.columns).equals(expected)
     # 行数差等于被挡日期数，且被挡日期如实回传。
     assert len(_mixed_day_records()) - written == len(blocked) == 2

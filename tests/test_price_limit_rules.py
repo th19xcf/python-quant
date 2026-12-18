@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ast
 from datetime import date
 from pathlib import Path
 
@@ -169,6 +170,34 @@ def test_fund_limit_universe_matches_fund_basic():
         key: result[key] for key in result if key.startswith(('missing', 'stale'))
         and result[key]
     }
+
+
+def test_fund_limit_universe_has_no_data_layer_dependency():
+    """派生索引模块不得依赖 ``src.data``，否则 core↔data 包级循环依赖回潮。
+
+    ``src.data`` 有 5 处反向导入 ``src.core.market_rules``；本模块若再导入
+    ``src.data.local_store.paths``（含函数内延迟导入，分层守卫同样会命中），
+    包级 SCC 会把 ``src/core`` 与 ``src/data`` 绑成环，core 无法独立导入。
+    """
+    src_root = Path(__file__).resolve().parents[1]
+    path = src_root / 'src' / 'core' / 'fund_limit_universe.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    leaking = sorted(
+        mod for mod in imported
+        if mod == 'src.data' or mod.startswith('src.data.'))
+    assert not leaking, f'fund_limit_universe 不得导入 src.data（循环依赖）：{leaking}'
+
+    # 自行解析的默认列存根必须与 data 层唯一来源同值，防止布局漂移成双轨。
+    from src.core import fund_limit_universe as universe
+    from src.data.local_store.paths import default_store_root
+
+    assert universe._default_root() == default_store_root()
 
 
 def _stable_universe_payload(**overrides):

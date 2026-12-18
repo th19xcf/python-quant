@@ -3085,7 +3085,8 @@ STALE_DOWNSTREAM_KEYS = frozenset({'breadth', 'breadth_ma', 'state_vector',
 #: 就绪预检未通过时额外按「基于 T-1 行情」记 amber 的读行情下游（补上涨跌停与停复牌）；
 #: 只在预检开关开启且确实跳过 TDX 步骤时生效，不改变默认 source_lag 分类。
 PREFLIGHT_STALE_DOWNSTREAM_KEYS = frozenset({'limit_daily', 'suspension'})
-#: ``source_lag`` 的重试提示（只告警，不改退出码）：表达「源端晚发布」而非「不覆盖」。
+#: ``source_lag`` 的重试提示：表达「源端晚发布」而非「不覆盖」。critical 步命中时
+#: 仍按 failed 计、退出码非 0；只有非 critical 下游才降级为 warning。
 SOURCE_LAG_RETRY_HINT = '源端当日数据滞后（多为 T+1 发布），建议稍后重跑'
 #: 步骤「本轮未执行」标记：``_skip()`` 把前缀贴在 detail 上，``_run_steps`` 据此记
 #: ``skipped``；未运行/跳过不得混进 ``ok``，也不得与 ``source_lag``（源端滞后）或
@@ -3144,15 +3145,18 @@ class _StepOutcome:
         """步骤状态：ok / skipped / warning / failed。
 
         ``skipped`` 是「本轮没跑」的独立终态（参数跳过、未允许联网、未到期、已对齐、
-        预检未就绪），不得冒充成功；``source_lag``（源端晚发布）与非致命告警记
-        warning，不冒充失败。跳过原因看 ``category``（如 ``precheck_not_ready``）。
+        预检未就绪），不得冒充成功；``source_lag``（源端晚发布）只有**非** critical
+        步才降级为 warning，critical 步仍记 failed 并以非 0 退出（「今天没跑完」不能
+        伪装成成功）。跳过原因看 ``category``（如 ``precheck_not_ready``）。
         """
         if self.ok and self.skipped:
             return 'skipped'
         if self.ok:
             return 'ok'
         if self.category == 'source_lag':
-            return 'warning'
+            # critical 步命中源端滞后 = 该致命步骤本轮未达成目标，必须非 0 退出；
+            # 只有非 critical 的读行情下游才允许记 amber。
+            return 'failed' if self.critical else 'warning'
         if not self.critical and self.key in WARNING_STEP_KEYS:
             return 'warning'
         return 'failed'
@@ -5441,8 +5445,11 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
             f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%）'
             for item in top))
     for item in outcomes:
-        if item.category == 'source_lag':
+        if item.category == 'source_lag' and item.status != 'failed':
             print(f'[告警] {item.name}（源端当日数据滞后，本次基于 T-1 行情计算）| {item.detail}')
+        elif item.category == 'source_lag' and item.status == 'failed':
+            # critical 步源端滞后按真故障处理：打印致命失败并反映到退出码。
+            print(f'[失败] {item.name}（致命，源端当日数据滞后）| {item.detail}')
         elif item.status == 'warning':
             print(f'[告警] {item.name}（非致命）| {item.detail}')
         elif item.status == 'failed':
@@ -5455,7 +5462,8 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         print(line)
     for line in _entrypoint_issues():
         print(f'[入口不可执行] {line}')
-    # 退出码只按真故障（failed）决定：source_lag 与既有非致命告警都不改 rc。
+    # 退出码只按真故障（failed）决定：critical 步的 source_lag 已记为 failed（非 0），
+    # 非 critical 的 source_lag 与既有告警步仍是 warning，不改变 rc。
     return 1 if any(item.critical and item.status == 'failed' for item in outcomes) else 0
 
 
@@ -5826,8 +5834,15 @@ def _lock_mtime() -> str:
         return '?'
 
 
-def _acquire_lock(token: dict[str, Any], target: str | None = None) -> Path:
-    """入口锁 + run 令牌：同一时间只允许一个写数据进程；陈旧锁归档告警后接管。
+def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
+                  force_takeover: bool = False) -> Path:
+    """入口锁 + run 令牌：同一时间只允许一个写数据进程。
+
+    持锁进程仍存活（``true``）时**一律不自动接管**，即使已超过
+    :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次日更同时
+    写 ``data/local_store/**``。确需强夺时由调用方显式传 ``force_takeover``
+    （CLI ``--force-takeover``），并把原持有者 pid、持锁时长与原因写进
+    ``lock_force_takeover`` 事件。只有 pid 已不存在才按陈旧锁归档接管。
 
     ``target`` 是本次想跑的目标交易日（拿不到时给 'auto（未探测）'）。被活跃锁挡下
     时也要落一条 ``lock_blocked`` 事件——外界据此区分「没跑」与「被挡」。
@@ -5849,18 +5864,37 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None) -> Path:
                        - datetime.fromisoformat(str(info.get('started_at')))).total_seconds() / 3600
             except (TypeError, ValueError):
                 age = LOCK_MAX_AGE_HOURS + 1.0
-            if alive and pid != os.getpid() and age <= LOCK_MAX_AGE_HOURS:
-                lock_mtime = _lock_mtime()
-                _log_event({'event': 'lock_blocked', 'pid': os.getpid(),
-                            'holder_pid': pid, 'lock_mtime': lock_mtime,
+            if alive and pid != os.getpid():
+                if not force_takeover:
+                    lock_mtime = _lock_mtime()
+                    _log_event({'event': 'lock_blocked', 'pid': os.getpid(),
+                                'holder_pid': pid, 'lock_mtime': lock_mtime,
+                                'holder_started_at': info.get('started_at'),
+                                'holder_age_hours': round(age, 2),
+                                'over_age': age > LOCK_MAX_AGE_HOURS,
+                                'target_date': target or 'auto（未探测）',
+                                'lock_path': str(LOCK_PATH),
+                                'ts': datetime.now().isoformat(timespec='seconds')})
+                    message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
+                               f'{info.get("started_at", "?")}，已 {age:.1f}h，锁 '
+                               f'{LOCK_PATH}）；超龄也不自动接管，确需强夺请加 '
+                               f'--force-takeover；本次退出（见 lock_blocked）')
+                    logger.error(message)
+                    raise SystemExit(message) from None
+                # 显式强夺：原持有者仍存活，必须留全「谁、多久、为什么」再归档。
+                reason = '--force-takeover（调用方确认原持有者已卡死）'
+                logger.error('[daily] 强制接管入口锁：原持有者 pid {} 仍存活（起始 {}，'
+                             '已 {:.1f}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
+                             pid, info.get('started_at', '?'), age, _lock_mtime(), reason)
+                _log_event({'event': 'lock_force_takeover', 'pid': os.getpid(),
+                            'holder_pid': pid,
                             'holder_started_at': info.get('started_at'),
+                            'holder_age_hours': round(age, 2),
+                            'over_age': age > LOCK_MAX_AGE_HOURS,
+                            'lock_mtime': _lock_mtime(), 'reason': reason,
                             'target_date': target or 'auto（未探测）',
                             'lock_path': str(LOCK_PATH),
                             'ts': datetime.now().isoformat(timespec='seconds')})
-                message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
-                           f'{info.get("started_at", "?")}，锁 {LOCK_PATH}）；本次退出')
-                logger.error('{}；见 lock_blocked', message)
-                raise SystemExit(message) from None
             if not alive:
                 # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
                 # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
@@ -6134,6 +6168,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--detach', action='store_true',
                         help='脱离父终端拉起本轮日更后立即返回（Windows 经中继两跳，'
                              '父终端退出/被硬杀不影响子进程；输出仍追加到 logs/ 控制台日志）')
+    parser.add_argument('--force-takeover', action='store_true',
+                        help='持锁进程仍存活时也强制归档其入口锁并接管（仅在确认对方已卡死时使用；'
+                             '写 lock_force_takeover 事件，含原持有者 pid 与原因）')
     args = parser.parse_args(raw)
     if args.full:
         args.full_derived = True
@@ -6216,7 +6253,8 @@ def main(argv: list[str] | None = None) -> int:
 
     step_keys = [spec[0] for spec in STEP_PLAN if not only or spec[0] in only]
     token = build_run_token(steps=step_keys)
-    lock = _acquire_lock(token, target=_target_hint(args))
+    lock = _acquire_lock(token, target=_target_hint(args),
+                         force_takeover=bool(getattr(args, 'force_takeover', False)))
     os.environ[RUN_TOKEN_ENV] = json.dumps(token, ensure_ascii=False)
     os.environ[RUN_TOKEN_FILE_ENV] = str(lock)
     try:
