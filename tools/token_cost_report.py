@@ -172,6 +172,10 @@ INSUFFICIENT_LABEL = '不足，不判定'
 #: token 计量修复生效日：此前落库的行与 ``source=legacy`` 视为「历史不可补」，
 #: 此后仍未采集到 token 的行单独计「新单未采集」，两者不混成一个缺失数。
 METERING_SINCE = '2026-12-10'
+#: 缺测判定滚动窗口天数：只有窗口内的新缺测才影响 verdict 与趋势判定。
+RECENT_WINDOW_DAYS = 7
+#: 历史不可补的缺测标记：含此标记的行不进窗口分母，只计入历史累计披露。
+LEGACY_MISSING_REASON = 'legacy_unmeasured'
 #: 连续几次复核超支才把该类默认预算下调一档。
 DOWNGRADE_STREAK = 2
 #: 门禁逃生口留痕（``finalize_commit`` 写，tab 分隔：时间 / 主题 / 理由 / 责任人）。
@@ -568,20 +572,49 @@ def baseline_stats(tasks: list[Task],
     return stats
 
 
-def daily_missing(tasks: list[Task]) -> list[dict[str, Any]]:
-    """单日缺失率：缺 calls / 缺 duration / 缺任一，以及当天 token 未计量行数。"""
+def is_legacy_unmeasured(task: Task) -> bool:
+    """该行缺测是否属历史不可补（``legacy_unmeasured``），不计入窗口判定。"""
+    return LEGACY_MISSING_REASON in (task.missing_reason or '')
+
+
+def recent_window(tasks: list[Task],
+                  days: int = RECENT_WINDOW_DAYS) -> tuple[list[Task], str, str]:
+    """按账本最大日期取滚动窗口（不用系统时钟，保证复跑结果一致）。"""
+    dates = sorted(task.date[:10] for task in tasks if task.date)
+    if not dates:
+        return [], '', ''
+    end = date.fromisoformat(dates[-1])
+    start = date.fromordinal(end.toordinal() - (days - 1))
+    start_text, end_text = start.isoformat(), end.isoformat()
+    window = [task for task in tasks if start_text <= task.date[:10] <= end_text]
+    return window, start_text, end_text
+
+
+def daily_missing(tasks: list[Task], *, exclude_legacy: bool = False,
+                  recent_start: str = '') -> list[dict[str, Any]]:
+    """单日缺失率：缺 calls / 缺 duration / 缺任一，以及当天 token 未计量行数。
+
+    ``exclude_legacy=True`` 时 ``legacy_unmeasured`` 行不进分母，单独记在
+    ``excluded_legacy``；``recent_start`` 用于标出窗口内日期。``red`` 只是
+    当日超线指示（展示用），趋势冻结按近 N 天窗口聚合缺失率判定。
+    """
     groups: dict[str, list[Task]] = {}
+    excluded_by_day: dict[str, int] = {}
     for task in tasks:
+        if exclude_legacy and is_legacy_unmeasured(task):
+            excluded_by_day[task.date] = excluded_by_day.get(task.date, 0) + 1
+            continue
         groups.setdefault(task.date, []).append(task)
     rows: list[dict[str, Any]] = []
-    for day in sorted(groups):
-        items = groups[day]
+    for day in sorted(set(groups) | set(excluded_by_day)):
+        items = groups.get(day, [])
         missing_calls = sum(1 for item in items if item.calls is None)
         missing_duration = sum(1 for item in items if item.duration is None)
         missing_rows = sum(1 for item in items
                            if item.calls is None or item.duration is None)
         missing_tokens = sum(1 for item in items if item.total_tokens is None)
-        rate = missing_rows / len(items)
+        rate = missing_rows / len(items) if items else 0.0
+        in_window = bool(recent_start) and day >= recent_start
         rows.append({
             'date': day,
             'rows': len(items),
@@ -590,7 +623,9 @@ def daily_missing(tasks: list[Task]) -> list[dict[str, Any]]:
             'missing_rows': missing_rows,
             'missing_tokens': missing_tokens,
             'missing_rate': round(rate, 3),
-            'red': rate > DAILY_MISSING_RED,
+            'excluded_legacy': excluded_by_day.get(day, 0),
+            'in_window': in_window,
+            'red': in_window and bool(items) and rate > DAILY_MISSING_RED,
         })
     return rows
 
@@ -1034,8 +1069,9 @@ def _next_window(daily: list[dict[str, Any]], coverage: dict[str, Any],
     if red_days:
         fill = sum(item['missing_rows'] for item in red_days)
         days = '、'.join(item['date'] for item in red_days)
-        tips.append(f'补齐 {days} 共 {fill} 单缺 calls / 耗时的行，单日缺失率回落到 ≤'
-                    f'{DAILY_MISSING_RED:.0%} 后才恢复趋势判定')
+        tips.append(f'补齐 {days} 共 {fill} 单缺 calls / 耗时的行，近 '
+                    f'{RECENT_WINDOW_DAYS} 天缺失率回落到 ≤{DAILY_MISSING_RED:.0%} '
+                    '后才恢复趋势判定')
     rate = coverage.get('rate')
     if rate is not None and rate < COVERAGE_RED:
         need = int(-(-(COVERAGE_RED * coverage['ledger_tasks']) // 1))
@@ -1123,21 +1159,45 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
     missing_rows = sum(1 for task in tasks
                        if task.calls is None or task.duration is None)
     missing_rate = round(missing_rows / len(tasks), 3) if tasks else 0.0
+    # 判定窗口：近 N 天，历史不可补行不进分母；历史累计值只用于披露。
+    window_tasks, recent_start, recent_end = recent_window(tasks)
+    recent_tasks = [task for task in window_tasks if not is_legacy_unmeasured(task)]
+    recent_missing_rows = sum(1 for task in recent_tasks
+                              if task.calls is None or task.duration is None)
+    recent_missing_rate = (round(recent_missing_rows / len(recent_tasks), 3)
+                           if recent_tasks else 0.0)
+    recent = {
+        'days': RECENT_WINDOW_DAYS,
+        'start': recent_start,
+        'end': recent_end,
+        'rows': len(recent_tasks),
+        'missing_rows': recent_missing_rows,
+        'missing_rate': recent_missing_rate,
+        'coverage': (round(1 - recent_missing_rate, 3) if recent_tasks else None),
+        'excluded_legacy': len(window_tasks) - len(recent_tasks),
+    }
+    history = {
+        'rows': len(tasks),
+        'missing_rows': missing_rows,
+        'missing_rate': missing_rate,
+        'coverage': round(1 - missing_rate, 3) if tasks else None,
+        'legacy_rows': sum(1 for task in tasks if is_legacy_unmeasured(task)),
+    }
     class_counts: dict[str, int] = {}
     model_counts: dict[str, int] = {}
     for task in tasks:
         class_counts[task.task_class] = class_counts.get(task.task_class, 0) + 1
         model_counts[task.model] = model_counts.get(task.model, 0) + 1
-    daily = daily_missing(tasks)
+    daily = daily_missing(tasks, exclude_legacy=True, recent_start=recent_start)
     coverage = row_coverage(tasks, ledger_path)
     review_hints = [item for item in evaluated if item['review_hint']]
     insufficient = [item for item in evaluated if item['insufficient']]
     red_flags: list[str] = []
-    for item in daily:
-        if item['red']:
-            red_flags.append(
-                f"{item['date']} 度量缺失率 {item['missing_rate']:.1%} > "
-                f'{DAILY_MISSING_RED:.0%}')
+    if recent['rows'] and recent['missing_rate'] > DAILY_MISSING_RED:
+        red_flags.append(
+            f"近 {RECENT_WINDOW_DAYS} 天度量缺失率 {recent['missing_rate']:.1%} > "
+            f'{DAILY_MISSING_RED:.0%}（窗口 {recent["rows"]} 单，'
+            f'{LEGACY_MISSING_REASON} 行不进分母）')
     if coverage['rate'] is not None and coverage['rate'] < COVERAGE_RED:
         red_flags.append(f"流水行覆盖 {coverage['rate']:.1%} < {COVERAGE_RED:.0%}")
     if missing_tokens_new:
@@ -1150,13 +1210,15 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
             f'structural {len(structural_overruns)} 单只提示基线需调整）')
     if len(unclassified) >= UNCLASSIFIED_RED:
         red_flags.append(f'未归类浪费超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
-    if any(item['red'] for item in daily):
+    if recent['rows'] and recent['missing_rate'] > DAILY_MISSING_RED:
         rounds = {'round_size': round_size, 'rounds': rounds['rounds'],
                   'verdict': '冻结',
-                  'note': ('单日度量缺失率超过 '
+                  'note': (f'近 {RECENT_WINDOW_DAYS} 天度量缺失率 '
+                           f"{recent['missing_rate']:.1%} 超过 "
                            f'{DAILY_MISSING_RED:.0%}，趋势判定冻结，补齐后复判')}
     verdict = '正常'
-    if red_flags or rule_overruns or anomalies or unclassified or mismatch or missing_rows:
+    if red_flags or rule_overruns or anomalies or unclassified or mismatch \
+            or recent_missing_rows:
         verdict = '需复核'
     return {
         'source': str(source),
@@ -1197,6 +1259,8 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'token_metering_since': METERING_SINCE,
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
+        'recent_window': recent,
+        'history': history,
         'coverage': coverage['rate'],
         'coverage_note': coverage['note'],
         'red_flags': red_flags,
@@ -1269,14 +1333,16 @@ def _daily_and_baseline_section(report: dict[str, Any]) -> list[str]:
         '',
         '## 单日缺失率',
         '',
-        '| 日期 | 单数 | 缺调用 | 缺耗时 | 缺任一项 | 缺失率 | token 未计量 | 红灯 |',
-        '|---|---:|---:|---:|---:|---:|---:|---|',
+        '| 日期 | 单数 | 缺调用 | 缺耗时 | 缺任一项 | 缺失率 | token 未计量 | 剔除历史缺测 | 窗口内 | 红灯 |',
+        '|---|---:|---:|---:|---:|---:|---:|---:|---|---|',
     ]
     for item in report['daily_missing']:
         lines.append(
             f"| {item['date']} | {item['rows']} | {item['missing_calls']} | "
             f"{item['missing_duration']} | {item['missing_rows']} | "
             f"{item['missing_rate']:.1%} | {item['missing_tokens']} | "
+            f"{item.get('excluded_legacy', 0)} | "
+            f"{'是' if item.get('in_window') else '否'} | "
             f"{'是' if item['red'] else '否'} |")
     lines += [
         '',
@@ -1307,6 +1373,12 @@ def render_markdown(report: dict[str, Any]) -> str:
     """渲染可读报告。"""
     coverage = report.get('coverage')
     coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
+    recent = report.get('recent_window') or {}
+    recent_text = ('不可得' if recent.get('coverage') is None
+                   else f"{recent['coverage']:.1%}")
+    history = report.get('history') or {}
+    history_text = ('不可得' if history.get('coverage') is None
+                    else f"{history['coverage']:.1%}")
     window = report.get('window')
     window_text = (f"{window['since']}~{window['until']}" if window else '全历史')
     lines = [
@@ -1339,6 +1411,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         f'- token 缺因口径：历史不可补 = 旧表迁移或 {METERING_SINCE} 前落库的行；'
         '新单未采集 = 该日之后仍无 usage，需查会话事件缓存或收口时传 '
         '`--input-tokens/--output-tokens`，计入红灯',
+        f"- 近 {recent.get('days', RECENT_WINDOW_DAYS)} 天覆盖"
+        f"（{recent.get('start') or '?'}~{recent.get('end') or '?'}，用于 verdict 与"
+        f"趋势判定）：{recent_text}（缺任一项 {recent.get('missing_rows', 0)}/"
+        f"{recent.get('rows', 0)} 单；{LEGACY_MISSING_REASON} 行 "
+        f"{recent.get('excluded_legacy', 0)} 单不进分母）",
+        f"- 历史累计覆盖（仅披露，不参与判定）：{history_text}"
+        f"（缺任一项 {history.get('missing_rows', 0)}/{history.get('rows', 0)} 单，"
+        f"含 {LEGACY_MISSING_REASON} {history.get('legacy_rows', 0)} 单不可补窟窿）",
         f"- 流水行覆盖：{coverage_text}（{report.get('coverage_note', '')}）",
         '- 代理口径：以 calls 与耗时为主度量，按 task_class 分层（model 有实测且同组'
         f'≥2 单时细化为 task_class × model），基线取组内 P50 / P75；超支 = 超过同组 P75'
@@ -1346,7 +1426,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         '',
         '## 阈值红灯',
         '',
-        f'- 单日度量缺失率 >{DAILY_MISSING_RED:.0%}（并冻结趋势判定）｜'
+        f'- 近 {RECENT_WINDOW_DAYS} 天度量缺失率 >{DAILY_MISSING_RED:.0%}'
+        f'（并冻结趋势判定，{LEGACY_MISSING_REASON} 行不进分母）｜'
         f'流水行覆盖 <{COVERAGE_RED:.0%}｜预算 waste 超支 ≥1｜'
         f'未归类浪费超支 ≥{UNCLASSIFIED_RED}｜'
         f'单任务 calls >{REVIEW_CALLS}（复盘提示）',
@@ -1431,10 +1512,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append('')
         lines.append(f"> 记录与规则判定不一致 {len(report['mismatch'])} 条，"
                      '可执行 `--writeback --apply` 由脚本回写。')
-    if report['missing_rows']:
+    recent_missing = (report.get('recent_window') or {}).get('missing_rows') or 0
+    if recent_missing:
         lines.append('')
-        lines.append(f"> 度量缺失 {report['missing_rows']} 单：属待办台账 A 类（会恶化），"
-                     '发现即登记，每 5 单复核时复检。')
+        lines.append(f"> 近 {RECENT_WINDOW_DAYS} 天新缺测 {recent_missing} 单：属待办台账 A 类"
+                     '（会恶化），发现即登记，每 5 单复核时复检；历史不可补缺口'
+                     '只在上方「历史累计覆盖」披露，不参与判定。')
     rounds = report['rounds']
     lines += [
         '',
@@ -1562,6 +1645,11 @@ def main(argv: list[str] | None = None) -> int:
             'measurable_rows': 0, 'partial_rows': 0, 'unmeasured_rows': 0,
             'measurable_coverage': 0.0,
             'missing_rows': 0, 'missing_rate': 0.0,
+            'recent_window': {'days': RECENT_WINDOW_DAYS, 'start': '', 'end': '',
+                              'rows': 0, 'missing_rows': 0, 'missing_rate': 0.0,
+                              'coverage': None, 'excluded_legacy': 0},
+            'history': {'rows': 0, 'missing_rows': 0, 'missing_rate': 0.0,
+                        'coverage': None, 'legacy_rows': 0},
             'coverage': None, 'coverage_note': '无数据',
             'red_flags': [], 'review_hints': [], 'insufficient': [],
             'next_window': [], 'window': None,

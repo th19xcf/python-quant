@@ -365,3 +365,54 @@ def test_window_filters_tasks_and_baseline(tmp_path, capsys):
     assert payload['window'] == {'since': '2026-12-02', 'until': '2026-12-02'}
     assert payload['baselines'][0]['group'] == 'engineering×m1'
     assert payload['baselines'][0]['calls_p75'] == 31.5
+
+
+def test_legacy_unmeasured_excluded_from_recent_window(tmp_path, capsys):
+    """历史 legacy_unmeasured 行不进近 7 天分母：不再锁死 verdict 与趋势，但仍披露历史覆盖。"""
+    rows = [
+        _line(date=day, task_id=f'L{day[-2:]}{index}', tool_calls='unmeasured',
+              duration_min='unmeasured', source='legacy',
+              missing_reason='legacy_unmeasured;no_token_metering')
+        for day in ('2026-11-01', '2026-11-02', '2026-11-03')
+        for index in range(2)
+    ]
+    rows += [_line(date='2026-11-03', task_id=f'N{index}', total_tokens='100')
+             for index in range(3)]
+    _write(tmp_path / 'token_log.csv', rows)
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['verdict'] == '正常'
+    assert payload['rounds']['verdict'] != '冻结'
+    recent = payload['recent_window']
+    assert recent['rows'] == 3
+    assert recent['missing_rows'] == 0
+    assert recent['coverage'] == 1.0
+    assert recent['excluded_legacy'] == 6
+    assert payload['history']['missing_rows'] == 6
+    assert payload['history']['legacy_rows'] == 6
+    assert payload['history']['coverage'] < 1.0
+    assert payload['missing_rate'] == 0.667
+
+
+def test_recent_new_gap_still_requires_review(tmp_path, capsys):
+    """窗口内新缺测即使低于 20% 红灯线也必须判「需复核」，不得因放宽窗口而失效。"""
+    rows = [
+        _line(date='2026-11-01', task_id=f'L{index}', tool_calls='unmeasured',
+              duration_min='unmeasured', source='legacy',
+              missing_reason='legacy_unmeasured')
+        for index in range(5)
+    ]
+    rows += [_line(date='2026-11-05', task_id=f'N{index}', total_tokens='100')
+             for index in range(10)]
+    rows.append(_line(date='2026-11-05', task_id='N9', tool_calls='unmeasured',
+                      total_tokens='100'))
+    _write(tmp_path / 'token_log.csv', rows)
+    assert _run(tmp_path, '--json') == 0
+    payload = json.loads(capsys.readouterr().out)
+    recent = payload['recent_window']
+    assert recent['missing_rows'] == 1
+    assert recent['rows'] == 11
+    assert recent['missing_rate'] < report.DAILY_MISSING_RED
+    assert payload['verdict'] == '需复核'
+    assert payload['rounds']['verdict'] != '冻结'
+    assert payload['history']['legacy_rows'] == 5
