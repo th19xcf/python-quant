@@ -30,6 +30,16 @@ poetry run python -m src.main
 UI 中打开「策略回测」对话框 → 选股票代码 / 日期范围 / 策略类型 → 运行。
 回测内部使用**后复权价**，涨跌停幅度按板块自动推导（创业板/科创板 20%、ST 5%、北交所 30%、主板 10%）。
 
+### 依赖安装镜像（pip.ini，用户级，不进仓库）
+
+本机 `WIN-89OIO4IPIFN` 的 pip 走国内镜像，配置在用户级 `%APPDATA%\pip\pip.ini`：
+
+- `index-url = https://pypi.tuna.tsinghua.edu.cn/simple`（清华 TUNA）；备用源阿里云 `https://mirrors.aliyun.com/pypi/simple` 写在文件注释里，需要时改成 `extra-index-url` 一行启用
+- `timeout = 60`、`retries = 5`、`disable-pip-version-check = true`
+- 覆盖范围：系统 `pip` 与 `.venv\Scripts\python.exe -m pip` 读同一份文件（venv 内无独立 `pip.ini` / `pip.conf`）。**注释只能用 ASCII**——写入中文注释会让旧版本 pip 报 `Configuration file contains invalid cp936 characters` 并整份配置失效
+- 验证：`pip config list` 显示上述键；`pip download --no-deps --no-cache-dir -v six` 的日志应为 `GET /simple/six/` 打到 `pypi.tuna.tsinghua.edu.cn:443`，不出现 `files.pythonhosted.org`
+- 回滚：删除 `%APPDATA%\pip\pip.ini` 即恢复 PyPI 官方源；若该文件原本已存在，改前须先备份原文件，回滚时还原备份
+
 ### 数据源前置条件（四选其一或组合）
 
 项目内置三套数据源，但**默认只注册本地通达信一套**：`src/utils/config.py` 的
