@@ -27,6 +27,8 @@ r"""申万官方行业分类历史 → 个股行业 PIT 区间表。
 - ``industry_l1`` / ``industry_l2`` 为**代码**（前 2 位 + ``0000``、前 4 位 + ``00``）；
 - ``industry_l1_name`` / ``industry_l2_name`` / ``industry_l3_name`` 为名称，
   两套分类树（SW2021/SW2014）都查不到的代码（申万 2003 版独有）留 null，不猜；
+  例外：``in_date <= 2014-02-20`` 的区间按 2003 版标准文档转录补**一级名称**
+  （``name_tree='SW2003'``），二级/三级名称仍留 null；
 - ``in_date`` 生效日，``out_date`` = 同标的下一条 ``in_date`` 前一日；最后一条
   ``is_open_ended=true``，``out_date`` 写哨兵 ``9999-12-31``；
 - ``name_tree`` 只标明名称取自哪套树，不代表区间所属的标准版本。
@@ -74,6 +76,11 @@ CNINFO_UA = (
 )
 # 巨潮分类树 indtype：申万 2021 版 / 申万 2014 版（旧）
 TREE_INDCODES = {'SW2021': '008003', 'SW2014': '008018'}
+#: 申万 2003 版标准适用末日（次日起切换 SW2014，代码体系整体换号）。
+SW2003_EFFECTIVE_UNTIL = date(2014, 2, 20)
+#: 2003 版一级行业名称的唯一来源：标准文档公开转录（源端无机器可读分类树）。
+SW2003_L1_DOC_URL = 'https://wenkum.suwen.cn/d-430039.html'
+SW2003_L1_GLOB = 'sw2003_l1_tree_*.json'
 RETRY = 4
 SOURCE = 'swsresearch:StockClassifyUse_stock'
 DATASET = 'industry_pit_sw'
@@ -98,10 +105,10 @@ def coverage_path(store_root: Path | str) -> Path:
 
 #: 覆盖声明里 ``complete=false`` 的固定原因：源端分类体系本身不完整，非本地漏采。
 _INCOMPLETE_REASON = (
-    '申万只覆盖其分类体系内个股：2003 版独有行业代码无分类树（2016 年截面 3,159 只中'
-    ' 31 只名称为 null）；601399.SH 2020-06-08~2021-03-19 共 191 个交易日有行情但源端'
-    '无分类记录。区间表覆盖 {start}~{end} 的全部申万变更事件，缺口按 DG-16/DG-18'
-    ' 不推测填充。'
+    '申万只覆盖其分类体系内个股：2003 版无机器可读分类树，一级名称按标准文档'
+    '转录补齐（适用 in_date <= {sw2003_until}），二级/三级名称留 null；601399.SH '
+    '2020-06-08~2021-03-19 共 191 个交易日有行情但源端无分类记录。区间表覆盖 '
+    '{start}~{end} 的全部申万变更事件，缺口按 DG-16/DG-18 不推测填充。'
 )
 
 
@@ -432,6 +439,50 @@ def build_tree_lookup(
     return lookup
 
 
+def load_sw2003_l1(raw: Path) -> dict[str, str]:
+    """2003 版一级行业代码（2 位）→ 名称；文件缺失时返回空并告警。
+
+    源端（申万）只提供变动历史 Excel 与 SW2014/SW2021 分类树，2003 版
+    分类树没有机器可读文件；这里用标准文档的公开转录补一级名称（23 个），
+    二级/三级名称不转录、不推断。缺文件时不阻断构建，只把缺口留在 manifest。
+    """
+    cached = sorted(raw.glob(SW2003_L1_GLOB))
+    if not cached:
+        logger.warning('[industry_pit] 未找到 2003 版一级行业名称表（{}），'
+                       '2014-02-21 前的 L1 名称继续留 null', SW2003_L1_GLOB)
+        return {}
+    payload = json.loads(cached[-1].read_text(encoding='utf-8'))
+    table = {str(k): str(v) for k, v in (payload.get('l1') or {}).items()}
+    logger.info('[industry_pit] 2003 版一级行业名称表 {} 条（{}）',
+                len(table), cached[-1].name)
+    return table
+
+
+def fill_sw2003_l1(frame: pl.DataFrame, l1_names: dict[str, str]) -> pl.DataFrame:
+    """2003 版区间缺 ``industry_l1_name`` 时按当时标准补一级名称。
+
+    只对 ``in_date <= 2014-02-20`` 的区间生效（此后为 SW2014/SW2021 代码），
+    且只在名称仍为空时填，不覆盖分类树已解析出的名称；``name_tree='SW2003'``
+    标明名称来源，L2/L3 名称保持 null。
+    """
+    if not l1_names:
+        return frame
+    prefix = pl.col('industry_code').str.slice(0, 2)
+    need = (
+        (pl.col('in_date') <= SW2003_EFFECTIVE_UNTIL)
+        & pl.col('industry_l1_name').is_null()
+        & prefix.is_in(list(l1_names))
+    )
+    return frame.with_columns(
+        pl.when(need)
+        .then(prefix.replace_strict(l1_names, default=None))
+        .otherwise(pl.col('industry_l1_name'))
+        .alias('industry_l1_name'),
+        pl.when(need).then(pl.lit('SW2003')).otherwise(
+            pl.col('name_tree')).alias('name_tree'),
+    )
+
+
 def attach_hierarchy(
     frame: pl.DataFrame, lookup: dict[str, dict[str, str | None]],
 ) -> pl.DataFrame:
@@ -487,10 +538,13 @@ def _coverage_payload(manifest: dict[str, Any]) -> dict[str, Any]:
         'sha256': manifest.get('sha256'),
         'verified_at': str(manifest.get('fetched_at') or '')[:10],
         'verified_by': 'src/data/industry_pit.py::_coverage_payload（与 manifest.json 同源派生）',
-        'incomplete_reason': _INCOMPLETE_REASON.format(start=start, end=end),
+        'incomplete_reason': _INCOMPLETE_REASON.format(
+            start=start, end=end, sw2003_until=SW2003_EFFECTIVE_UNTIL),
         'known_gaps': list(manifest.get('known_gaps') or []),
         'caveats': [
             '2021-07-30 前后 L1 口径切换（SW2014→SW2021），跨该日不可直接比较 L1 名称',
+            '2014-02-21 前后 L1 口径切换（SW2003→SW2014），代码体系整体换号，'
+            '跨版本行业暴露不可直接相加',
             '与本目录 industry_pit.parquet（通达信 T 代码树、近期快照视图）不同口径，禁止混用',
             '禁止把 2026 年行业回填到 2016 年；查询早于 start 应返回空',
         ],
@@ -517,7 +571,14 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
     records = {version: load_tree(raw, version, refresh=refresh)
                for version in TREE_INDCODES}
     lookup = build_tree_lookup(records)
-    frame = attach_hierarchy(frame, lookup).with_columns(
+    sw2003_l1 = load_sw2003_l1(raw)
+    frame = attach_hierarchy(frame, lookup)
+    filled_sw2003 = int(frame.filter(
+        (pl.col('in_date') <= SW2003_EFFECTIVE_UNTIL)
+        & pl.col('industry_l1_name').is_null()
+        & pl.col('industry_code').str.slice(0, 2).is_in(list(sw2003_l1)),
+    ).height)
+    frame = fill_sw2003_l1(frame, sw2003_l1).with_columns(
         pl.lit(SOURCE).alias('source'),
     )
     frame = frame.select([
@@ -567,16 +628,22 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
             'industry_l1': '2 位一级代码补 0000，如 480000',
             'industry_l2': '4 位二级代码补 00，如 480300',
             'name_source': '巨潮 p_public0002 indtype=008003/008018',
+            'name_source_sw2003': (
+                '申万 2003 版一级行业名称（23 个）取自标准文档公开转录 '
+                f'{SW2003_L1_DOC_URL}，仅补 L1 名称，适用 in_date <= '
+                f'{SW2003_EFFECTIVE_UNTIL}；L2/L3 名称不推断'
+            ),
         },
         'name_resolved_ratio': round(
             frame.filter(pl.col('industry_l1_name').is_not_null()).height
             / frame.height,
             4,
         ),
+        'l1_name_filled_sw2003': filled_sw2003,
         'complete': False,
         'known_gaps': [
-            '申万 2003 版独有行业代码无分类树，名称留 null（代码与生效日完整；'
-            '2016 年截面 3,159 只中仅 31 只受影响）',
+            '申万 2003 版无机器可读分类树：一级名称按标准文档转录补全，二级/三级'
+            '名称留 null（行业代码、生效日与区间完整；L1 覆盖见 coverage_by_year）',
             '未上市期间无行业记录；上市前的行业归属不存在，查询应返回空',
             '申万只覆盖其分类体系内个股，退市股按当时分类保留，但不保证多年限完整',
             '2026-11-09 巨潮分类树接口返回 code_005_ipban_notoken（IP 限流），'
@@ -584,6 +651,8 @@ def build(store_root: Path | str, *, refresh: bool = False) -> dict[str, Any]:
         ],
         'caveats': [
             '2021-07-30 前后 L1 口径切换（SW2014→SW2021），跨该日不可直接比较 L1 名称',
+            '2014-02-21 前后 L1 口径切换（SW2003→SW2014），代码体系整体换号，'
+            '跨该日同名不同码/同码不同名都可能出现，跨版本行业暴露不可直接相加',
             '与本目录 industry_snapshot_recent.parquet（通达信 T 代码树）不同口径，禁止混用',
             '禁止把 2026 年行业回填到 2016 年；查询早于 start 应返回空',
         ],
