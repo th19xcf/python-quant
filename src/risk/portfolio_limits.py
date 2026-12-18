@@ -1,9 +1,23 @@
-"""组合风险限额配置：把 ``src.risk`` 的规则集接入回测主链路（默认关闭）。
+"""组合风险限额配置：把 ``src.risk`` 的规则集接入回测主链路。
+
+现状（2026-12-18 起）：随包配置文件 ``config/portfolio_risk_limits.json`` 为
+``enabled=true, shadow=false``，实际只开两条——``max_gross_exposure=0.98`` 与
+``max_position_weight=0.10``；``include_industry`` / ``include_liquidity`` 均置
+``false``，行业集中度、流动性容量规则不装配，``max_portfolio_volatility`` 仍为
+``null``（不启用）。依据 ``docs/evidence/20261218/组合限额_gross_exposure_A_B_2026-12-18.md``。
+
+口径（必须按此引用，不得改写）
+------------------------------
+``max_gross_exposure=0.98`` 的性质是**仓位缓冲 / 保留约 2% 现金**，**不是**风险
+熔断、不是回撤保护、也不得表述为收益增强。该 A/B 单窗口 6 个月的差异为噪声级
+（年化 +0.1358pp、最大回撤浅 0.3619pp、Sharpe −0.0081、独立窗口数 1），只能说明
+「开限未损害该窗口收益与回撤结构」。``max_position_weight=0.10`` 在等权 5,000 只
+下零触发，仅作兜底。
 
 设计约束
 --------
-- **默认关闭**：``PortfolioRiskLimits.enabled=False`` 时不向引擎追加任何规则，
-  回测结果与接入前逐值一致；配置缺失同样视为关闭。
+- **关闭态等价**：``PortfolioRiskLimits.enabled=False`` 时不向引擎追加任何规则，
+  回测结果与接入前逐值一致；配置缺失同样视为关闭（``research_default()``）。
 - **显式开关与配置**：开关与阈值统一放在 ``config/portfolio_risk_limits.json``，
   也可由调用方直接传 ``PortfolioRiskLimits``（测试与实验用）。
 - **拒绝原因**：限制由 ``RiskEngine`` 在成交前逐笔审查，被拒订单连同规则名

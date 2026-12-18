@@ -75,18 +75,37 @@ def _run(data, schedules, *, industry_map=None, limits=None,
 
 
 def test_disabled_matches_default_and_adds_no_result_key():
-    """开关关闭：与默认（配置文件默认关闭）逐值一致，且不新增结果键。"""
+    """关闭态：显式 enabled=False 与「配置缺失」逐值一致，且不新增结果键。"""
     days = _weekdays(30)
     data = {'600000.SH': _frame(days)}
     schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
 
-    baseline = _run(data, schedules)
+    baseline = _run(data, schedules, limits=PortfolioRiskLimits(enabled=False))
     disabled = _run(data, schedules, limits=PortfolioRiskLimits(enabled=False))
 
     assert baseline['trades']
     assert disabled['trades'] == baseline['trades']
     assert disabled['final_equity'] == baseline['final_equity']
     assert 'portfolio_risk_limits' not in disabled
+
+
+def test_shipped_config_enables_only_gross_and_position():
+    """随包配置（2026-12-18 起开启）只装配总仓位与单票两条约束。"""
+    limits = pipeline.load_portfolio_risk_limits()
+    assert limits.enabled is True
+    assert limits.shadow is False
+    assert limits.max_gross_exposure == 0.98
+    assert limits.max_position_weight == 0.10
+    assert limits.max_portfolio_volatility is None
+    assert limits.include_industry is False
+    assert limits.include_liquidity is False
+    names = {rule.name for rule in limits.build_rules()}
+    assert 'max_gross_exposure' in names
+    assert 'max_position_weight' in names
+    assert 'max_industry_weight' not in names
+    assert 'max_adv_participation' not in names
+    assert 'max_portfolio_volatility' not in names
+
 
 
 def test_enabled_position_limit_rejects_before_fill_and_records_reason(tmp_path):
@@ -229,7 +248,7 @@ def test_shadow_records_rejections_but_fills_match_unlimited_baseline():
     data = {'600000.SH': _frame(days)}
     schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
 
-    baseline = _run(data, schedules)
+    baseline = _run(data, schedules, limits=PortfolioRiskLimits(enabled=False))
     shadow_limits = PortfolioRiskLimits(
         enabled=True, shadow=True, max_position_weight=0.10,
         include_industry=False, include_liquidity=False, max_gross_exposure=1.0)
@@ -257,7 +276,7 @@ def test_shadow_flag_with_limits_disabled_adds_no_result_key():
     data = {'600000.SH': _frame(days)}
     schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
 
-    baseline = _run(data, schedules)
+    baseline = _run(data, schedules, limits=PortfolioRiskLimits(enabled=False))
     disabled = _run(data, schedules,
                     limits=PortfolioRiskLimits(enabled=False, shadow=True))
 

@@ -14,6 +14,11 @@ import pytest
 from src.backtest.runner import pipeline
 from src.quant.strategy_lab import switch_timing
 from src.quant.strategy_lab.rules import validate_rule
+from src.risk import PortfolioRiskLimits
+
+#: 本文件只验执行口径（信号日/成交日/成交价），与组合限额无关；随包配置自
+#: 2026-12-18 起默认开启（单票 0.10），故显式关闭以免 50% 单票建仓被拦。
+_NO_LIMITS = PortfolioRiskLimits(enabled=False)
 
 NUM = '510999.SH'
 DEN = '510998.SH'
@@ -77,7 +82,8 @@ def test_switch_trades_next_open(tmp_path, monkeypatch):
     assert plan.markers[0]['date'] == days[3].isoformat()
 
     spec = {'_resolved': {'portfolio': rule['portfolio'], 'cost': rule['cost']}}
-    result, _, _ = pipeline.run_engine(plan.data, plan.schedules, spec, {}, {})
+    result, _, _ = pipeline.run_engine(plan.data, plan.schedules, spec, {}, {},
+                                       risk_limits=_NO_LIMITS)
     trades = [{**trade, 'date': pipeline.to_date(trade['date'])}
               for trade in result['trades']]
 

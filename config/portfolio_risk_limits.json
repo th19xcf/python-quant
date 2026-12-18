@@ -1,5 +1,5 @@
 {
-  "enabled": false,
+  "enabled": true,
   "shadow": false,
   "max_position_weight": 0.1,
   "max_industry_weight": 0.3,
@@ -13,6 +13,6 @@
   "adv_window": 20,
   "max_portfolio_volatility": null,
   "volatility_window": 20,
-  "include_industry": true,
-  "include_liquidity": true
+  "include_industry": false,
+  "include_liquidity": false
 }
