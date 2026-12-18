@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（223 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（245 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 40 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 45 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（40 个）
+## 二、正式入口（45 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -56,6 +56,9 @@
 | 40 | `tools/system_selfcheck.py` | 体检与校验 | 系统自查（只读）：扫描超支成簇 / 红灯未销账 / 返工关键词 / 口径矛盾四类信号，产出中文候选清单并按收益成本排序，不写账本与数据。 | 人工巡检；建议每周一 09:00；docs/evidence/20261217 |
 | 41 | `tools/build_data_map.py` | 体检与校验 | 数据地图 / 文件地图生成（只读数据）：按目录级 manifest 归属产出 docs/数据地图.md|.csv 与 docs/文件地图.md，内置 manifest 指纹与 --check 漂移校验。 | tools/daily_update.py datamap 步；人工巡检 |
 | 42 | `tools/token_budget.py` | 记账与账本 | 按 task_class 读默认调用预算（config/token_class_budgets.json），做超支二分（waste / structural）与档位下调计算，并提供 --replay 回放对账；派单默认预算与复核的唯一来源。 | tools/task_ledger.py add --task-class；tools/token_cost_report.py 预算下调；tests/test_token_budget.py |
+| 43 | `tools/factor_report.py` | 回测与评估 | 原生 Alphalens 风格因子评估（无 alphalens 依赖）：因子面板 → 分组收益 / IC / 换手 / 分位价差，输出 Markdown 与 HTML tear sheet 及状态 JSON；只读研究评估，不写 data/，缺数据时 status=requires_data。 | 人工因子研究（L3 单信号检验前的探索评估） |
+| 44 | `tools/performance_report.py` | 报告与展示 | 绩效报告生成（报告层）：净值 + 交易记录 → HTML / Markdown（收益、回撤、Sharpe、换手与数据质量）；只读消费侧，不跑回测、不改撮合与阈值口径，无净值时 status=requires_data 且退出码 3。 | 人工回测复盘；研究报告绩效章节产出 |
+| 45 | `tools/portfolio_optimize.py` | 回测与评估 | 组合优化（最大 Sharpe / 最小波动 / 风险平价，可选 Ledoit-Wolf 协方差、单票与行业上限）：输出权重、组合收益波动 Sharpe、风险贡献与求解诊断 JSON；只读研究，不接入主回测，缺输入时 code=requires_data。 | 人工组合构建研究 |
 
 常用命令：
 

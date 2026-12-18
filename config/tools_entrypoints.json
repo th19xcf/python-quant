@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-17",
+  "updated": "2026-12-18",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -586,6 +586,46 @@
       "callers": [
         "tools/daily_update.py datamap 步",
         "人工巡检"
+      ]
+    },
+    {
+      "path": "tools/factor_report.py",
+      "category": "回测与评估",
+      "purpose": "原生 Alphalens 风格因子评估（无 alphalens 依赖）：因子面板 → 分组收益 / IC / 换手 / 分位价差，输出 Markdown 与 HTML tear sheet 及状态 JSON；只读研究评估，不写 data/，缺数据时 status=requires_data。",
+      "usage": [
+        "python tools/factor_report.py --help",
+        "python tools/factor_report.py --panel <factor_panel.parquet> --factor ep --price-panel <prices.parquet> --price-col close",
+        "python tools/factor_report.py --panel <factor_panel.parquet> --factor ep --date-col signal_date --out-html work/factor.html"
+      ],
+      "callers": [
+        "人工因子研究（L3 单信号检验前的探索评估）"
+      ]
+    },
+    {
+      "path": "tools/performance_report.py",
+      "category": "报告与展示",
+      "purpose": "绩效报告生成（报告层）：净值 + 交易记录 → HTML / Markdown（收益、回撤、Sharpe、换手与数据质量）；只读消费侧，不跑回测、不改撮合与阈值口径，无净值时 status=requires_data 且退出码 3。",
+      "usage": [
+        "python tools/performance_report.py --help",
+        "python tools/performance_report.py --result reports/run.json",
+        "python tools/performance_report.py --equity reports/nav.csv --trades reports/trades.csv --out-html reports/perf.html --out-md reports/perf.md"
+      ],
+      "callers": [
+        "人工回测复盘",
+        "研究报告绩效章节产出"
+      ]
+    },
+    {
+      "path": "tools/portfolio_optimize.py",
+      "category": "回测与评估",
+      "purpose": "组合优化（最大 Sharpe / 最小波动 / 风险平价，可选 Ledoit-Wolf 协方差、单票与行业上限）：输出权重、组合收益波动 Sharpe、风险贡献与求解诊断 JSON；只读研究，不接入主回测，缺输入时 code=requires_data。",
+      "usage": [
+        "python tools/portfolio_optimize.py --help",
+        "python tools/portfolio_optimize.py --returns work/returns.csv --expected-returns work/mu.csv --method max_sharpe --max-weight 0.2",
+        "python tools/portfolio_optimize.py --returns work/returns.csv --expected-returns work/mu.csv --method risk_parity --output work/weights.json"
+      ],
+      "callers": [
+        "人工组合构建研究"
       ]
     }
   ],
