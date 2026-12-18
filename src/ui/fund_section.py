@@ -14,6 +14,7 @@ SH/SZ 代码段推断类别；名录只读本地列存，不连数据库，数�
 """
 
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 
 import polars as pl
 from PySide6.QtCore import Qt
@@ -36,6 +37,10 @@ _FUND_COLUMNS = (
 
 # 表格数值列（右对齐）
 _NUMERIC_COLUMNS = tuple(range(3, 13))
+
+# 逐只读 .day 的并发度：纯 IO 密集，与行情个股页、指数页取同一档；
+# 超过该值受磁盘与 GIL 限制反而变慢
+_FUND_READ_WORKERS = 8
 # 涨跌配色：涨红 / 跌绿 / 平灰
 _COLOR_UP = QColor(255, 0, 0)
 _COLOR_DOWN = QColor(0, 255, 0)
@@ -235,31 +240,33 @@ class FundSection:
             source = self._get_fund_source(kind)
 
             if source is not None and not source.is_empty():
-                fund_codes = []
+                targets = []
+                seen = set()
                 for row in source.iter_rows(named=True):
                     ts_code = str(row.get('ts_code', '') or '').strip().upper()
-                    if not ts_code:
+                    if not ts_code or ts_code in seen:
                         continue
+                    name = row.get('name', '') or ts_code
+                    seen.add(ts_code)
+                    targets.append((ts_code.split('.')[0], name, ts_code))
 
-                    name = row.get('name', '')
-                    code = ts_code.split('.')[0]
-                    if not name:
-                        name = ts_code
-                    fund_codes.append((code, name, ts_code))
+                total = len(targets)
+                # 每只基金都要单独 open 一次 .day，串行读到上千只时磁盘延迟占满全程；
+                # 按固定并发读、结果按名录顺序回填，输出顺序与逐只串行完全一致
+                if len(targets) <= _FUND_READ_WORKERS:
+                    rows_data = [self.get_real_fund_data(*item) for item in targets]
+                else:
+                    with ThreadPoolExecutor(max_workers=_FUND_READ_WORKERS) as pool:
+                        rows_data = list(pool.map(
+                            lambda item: self.get_real_fund_data(*item), targets))
 
-                # 为每只基金获取真实交易数据
-                added_codes = set()
-                total = len(fund_codes)
-                for i, (code, name, ts_code) in enumerate(fund_codes):
-                    if ts_code in added_codes:
-                        continue
-                    real_data = self.get_real_fund_data(code, name, ts_code)
+                for i, ((code, name, ts_code), real_data) in enumerate(
+                        zip(targets, rows_data, strict=False)):
                     if real_data:
                         funds.append(real_data)
                     else:
                         logger.info(f"获取{title} {name}({ts_code}) 真实数据失败，使用默认数据")
                         funds.append(_default_fund_data(ts_code, name))
-                    added_codes.add(ts_code)
                     if signals and total > 0:
                         signals.progress.emit(task_id, int((i + 1) / total * 100), 100)
 

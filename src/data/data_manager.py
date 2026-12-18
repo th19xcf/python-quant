@@ -625,8 +625,8 @@ class DataManager(DataService):
 
         market = resolve_market(code, ts_code)
         file_path = build_day_file_path(self.config.data.tdx_data_path, market, code)
-        if not file_path.exists():
-            return None
+        # 不再先 exists()：read_latest_quote 对缺失文件返回 None，多一次 stat 只是白花
+        # 一次元数据查询（基金页上千只、行情页上万只时会成倍放大）
         return read_latest_quote(file_path)
 
     def read_local_quote_file(self, file_path):
