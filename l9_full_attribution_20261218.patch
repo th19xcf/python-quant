@@ -1,0 +1,668 @@
+From 9dee69e3a2c181365dd570b308374cfee445c542 Mon Sep 17 00:00:00 2001
+From: trae-agent <trae-agent@localhost>
+Date: Fri, 18 Dec 2026 12:14:20 +0800
+Subject: [PATCH] =?UTF-8?q?feat(tools):=20L9=20=E5=BD=92=E5=9B=A0=E6=96=B0?=
+ =?UTF-8?q?=E5=A2=9E=E9=A3=8E=E6=A0=BC=E3=80=81=E8=A1=8C=E4=B8=9A=E4=B8=8E?=
+ =?UTF-8?q?=E5=8F=B3=E5=B0=BE=E8=B4=A1=E7=8C=AE=E4=B8=89=E7=B1=BB=E8=BE=93?=
+ =?UTF-8?q?=E5=87=BA=20=E8=A1=8C=E4=B8=9A=E8=B4=A1=E7=8C=AE=E6=8C=89=20ind?=
+ =?UTF-8?q?ustry=20=E5=88=97=E5=88=86=E7=BB=84=EF=BC=8C=E7=BB=84=E8=B4=A1?=
+ =?UTF-8?q?=E7=8C=AE=3D=CE=A3(=E6=9D=83=E9=87=8D=C3=97=E5=AE=9E=E9=99=85?=
+ =?UTF-8?q?=E6=94=B6=E7=9B=8A)=EF=BC=8C=E6=9C=AA=E5=BD=92=E7=B1=BB?=
+ =?UTF-8?q?=E5=8D=95=E5=88=97=E4=B8=94=20sum+unclassified=3Dtotal=20?=
+ =?UTF-8?q?=E9=A3=8E=E6=A0=BC=E8=B4=A1=E7=8C=AE=E6=8C=89=20style=5F<name>?=
+ =?UTF-8?q?=5Fexposure=20=E4=B9=98=20style=5Freturns=20=E5=9B=A0=E5=AD=90?=
+ =?UTF-8?q?=E6=94=B6=E7=9B=8A=E8=AE=A1=E7=AE=97=EF=BC=8C=E7=BC=BA=E5=88=97?=
+ =?UTF-8?q?=E6=88=96=E5=9B=A0=E5=AD=90=E4=B8=8D=E5=8C=B9=E9=85=8D=E8=BF=94?=
+ =?UTF-8?q?=E5=9B=9E=20requires=5Fdata=20=E5=8F=B3=E5=B0=BE=E8=B4=A1?=
+ =?UTF-8?q?=E7=8C=AE=E5=8F=96=20actual=5Freturn=20=E9=99=8D=E5=BA=8F?=
+ =?UTF-8?q?=E5=89=8D=20max(1,=E2=8C=8An=C3=9720%=E2=8C=8B)=20=E8=A1=8C?=
+ =?UTF-8?q?=EF=BC=8C=E6=AD=A3=E5=90=91=E8=B4=A1=E7=8C=AE=E9=9D=9E=E8=B4=9F?=
+ =?UTF-8?q?=E5=B9=B6=E7=BB=99=E5=87=BA=E5=8D=A0=E6=80=BB=E6=AD=A3=E6=94=B6?=
+ =?UTF-8?q?=E7=9B=8A=E6=AF=94=E4=BE=8B=20=E7=BC=BA=E5=AD=97=E6=AE=B5?=
+ =?UTF-8?q?=E6=88=96=E6=A0=B7=E6=9C=AC=E4=B8=8D=E8=B6=B3=E4=B8=80=E5=BE=8B?=
+ =?UTF-8?q?=20requires=5Fdata/not=5Fexecuted=EF=BC=8C=E4=B8=8D=E6=8E=A8?=
+ =?UTF-8?q?=E6=96=AD=E3=80=81=E4=B8=8D=E5=9B=9E=E5=A1=AB=E3=80=81=E4=B8=8D?=
+ =?UTF-8?q?=E4=BB=A5=200=20=E5=86=92=E5=85=85=20=E4=BF=9D=E7=95=99?=
+ =?UTF-8?q?=E8=B5=84=E4=BA=A7=E7=B1=BB=E5=BD=92=E5=9B=A0=E4=B8=8E=E7=8B=AC?=
+ =?UTF-8?q?=E7=AB=8B=E6=80=BB=E6=94=B6=E7=9B=8A=E5=AF=B9=E8=B4=A6=E5=9F=BA?=
+ =?UTF-8?q?=E5=87=86=EF=BC=8Cgap=20=E5=8F=A3=E5=BE=84=E4=B8=8E=202pp=20?=
+ =?UTF-8?q?=E5=AE=B9=E5=B7=AE=E4=B8=8D=E5=8F=98=20=E6=96=B0=E5=A2=9E=2010?=
+ =?UTF-8?q?=20=E9=A1=B9=E6=B5=8B=E8=AF=95=E8=A6=86=E7=9B=96=E8=B5=84?=
+ =?UTF-8?q?=E4=BA=A7=E7=B1=BB=E4=B8=80=E8=87=B4=E3=80=81=E9=A3=8E=E6=A0=BC?=
+ =?UTF-8?q?/=E8=A1=8C=E4=B8=9A=E5=8A=A0=E6=80=BB=E3=80=81=E5=8F=B3?=
+ =?UTF-8?q?=E5=B0=BE=E9=9D=9E=E8=B4=9F=E4=B8=8E=E7=BC=BA=E6=95=B0=E6=8D=AE?=
+ =?UTF-8?q?=E7=8A=B6=E6=80=81=20=E5=90=8C=E6=AD=A5=E5=88=A4=E5=AE=9A?=
+ =?UTF-8?q?=E8=AF=81=E6=8D=AE=20JSON=20=E4=B8=8E=20L9=20=E5=AE=8C=E6=95=B4?=
+ =?UTF-8?q?=E5=BD=92=E5=9B=A0=E6=A1=86=E6=9E=B6=E6=96=87=E6=A1=A3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ ...240\346\241\206\346\236\266_2026-12-18.md" |  59 ++++
+ docs/evidence/l9_attribution_verdict.json     |  26 +-
+ tests/test_l9_attribution.py                  | 110 +++++++
+ tools/l9_attribution.py                       | 309 +++++++++++++++++-
+ 4 files changed, 499 insertions(+), 5 deletions(-)
+ create mode 100644 "docs/L9_\345\256\214\346\225\264\345\275\222\345\233\240\346\241\206\346\236\266_2026-12-18.md"
+
+diff --git "a/docs/L9_\345\256\214\346\225\264\345\275\222\345\233\240\346\241\206\346\236\266_2026-12-18.md" "b/docs/L9_\345\256\214\346\225\264\345\275\222\345\233\240\346\241\206\346\236\266_2026-12-18.md"
+new file mode 100644
+index 0000000..faa929d
+--- /dev/null
++++ "b/docs/L9_\345\256\214\346\225\264\345\275\222\345\233\240\346\241\206\346\236\266_2026-12-18.md"
+@@ -0,0 +1,59 @@
++# L9 完整归因框架（2026-12-18）
++
++**状态**：执行版口径。工具 `tools/l9_attribution.py`，测试 `tests/test_l9_attribution.py`。
++**边界**：只读前向记录与只读辅助输入，不改 `data/`、回测引擎、成本与验收阈值。
++
++## 一、保留项（本次未改）
++
++- **资产类归因** `etf_base`：三只 ETF 拆 `equity` / `bond` / `gold`，贡献 = `Σ(weight × actual_return)`。
++- **红利 sleeve** `dividend`：v1 段需满仓对照列才能拆择时贡献；v2 起权重 0，择时贡献记 0。
++- **独立对账基准**：组合总收益只走独立路径（`live/portfolio/nav.csv` 首尾比，或前向记录
++  `portfolio_return` / `total_return` 链式累乘），`gap = total − attributed_sum`，
++  `|gap| < 2pp` 才判通过；取不到独立总收益时 `gap=null`、`not_independently_verifiable`，
++  不退回 `Σ(weight × actual_return)` 自证。
++
++## 二、新增三类输出
++
++| 段 | 字段 | 公式 | 状态 |
++|---|---|---|---|
++| `industry` | `contributions.{行业}`、`sum`、`unclassified`、`total`、`additive` | 组贡献 = `Σ(weight × actual_return)`；`sum + unclassified = total` | `ok` / `requires_data` / `not_executed` |
++| `style` | `contributions.{因子}`、`sum`、`total`、`factors`、`style_returns`、`additive` | 因子贡献 = `Σ(style_<name>_exposure × style_returns.<name>)` | 同上 |
++| `right_tail` | `contribution`、`positive_total`、`share`、`tail_observations`、`tail_min_return` | 按 `actual_return` 降序取前 `max(1, ⌊n×0.2⌋)` 行，`contribution = Σ max(weight×return, 0)`（仅尾组）；`share = contribution / positive_total` | 同上 |
++
++- 风格暴露列命名固定为 `style_<name>_exposure`，因子收益来自
++  `work/oos_forward/style_returns.csv`（列 `style,return`）；两侧因子名必须一一对应。
++- 行业标签只取 `records.csv` 的 `industry` 列，**不从 `ts_code` 推断或回填**。
++- `right_tail.contribution` 按构造非负：负向行按 0 计，全部为负时不出数。
++- 新增三段与资产类拆分并列输出，**不改变**资产类贡献、独立总收益与 `gap` 判定。
++
++## 三、缺数据状态（禁止编造）
++
++| 情形 | 输出 |
++|---|---|
++| 无任何已回填 `actual_return` 行 | 顶层 `state=not_executed`，三段均 `status=not_executed` |
++| 有行但缺 `industry` 列 / 全空 | `industry.status=requires_data`，`contributions={}`，`required_fields` 列出缺失列 |
++| 无 `style_<name>_exposure` 列 | `style.status=requires_data`，不出数 |
++| 暴露列与 `style_returns` 因子不匹配 | `style.status=requires_data`，`missing_returns` / `missing_exposure` 列出差集 |
++| 右尾样本 < 5 行 | `right_tail.status=requires_data`，给出 `observations` 与 `min_observations` |
++| 右尾全部行加权收益 ≤0 | `right_tail.status=requires_data`，`positive_total=0.0` |
++
++以上分支一律不写 0、不推断、不用行业或资产类收益替代风格收益；`requires_data` 只登记缺口。
++
++## 四、验收与复现
++
++```bash
++python tools/l9_attribution.py --selfcheck   # 10 项口径自检
++python -m pytest tests/test_l9_attribution.py -q
++python tools/l9_attribution.py --apply       # 重写 docs/evidence/l9_attribution_verdict.json
++```
++
++合成数据覆盖：资产类一致（独立净值与加权和 gap≈0）、风格/行业可加总
++（`sum + unclassified = total`、`additive=true`）、右尾贡献非负且不超过总正收益、
++缺字段 / 样本不足时 `requires_data`、无回填行时 `not_executed`。
++
++## 五、当前真实数据状态（2026-12-18）
++
++`work/oos_forward/records.csv` 的 `actual_return` 尚未回填，且无 `industry`、
++`style_<name>_exposure` 列，`work/oos_forward/style_returns.csv` 不存在。
++因此实跑 verdict 为 `not_executed`，三段均 `not_executed`；回填后自动切 `partial`
++并逐段判 `ok` / `requires_data`，无需改代码。
+diff --git a/docs/evidence/l9_attribution_verdict.json b/docs/evidence/l9_attribution_verdict.json
+index 0c53901..8e22710 100644
+--- a/docs/evidence/l9_attribution_verdict.json
++++ b/docs/evidence/l9_attribution_verdict.json
+@@ -1,10 +1,34 @@
+ {
+-  "schema": "l9-attribution-verdict-v1",
++  "schema": "l9-attribution-verdict-v3",
+   "state": "not_executed",
++  "industry": {
++    "status": "not_executed",
++    "required_fields": [
++      "industry"
++    ],
++    "reason": "无已回填实际收益行"
++  },
++  "style": {
++    "status": "not_executed",
++    "required_fields": [
++      "style_<name>_exposure",
++      "style_returns.<name>"
++    ],
++    "reason": "无已回填实际收益行"
++  },
++  "right_tail": {
++    "status": "not_executed",
++    "required_fields": [
++      "weight",
++      "actual_return"
++    ],
++    "reason": "无已回填实际收益行"
++  },
+   "reason": "前向记录无已回填实际收益行（2026-12 起记录、次月回填），归因不出数；本 verdict 仅登记口径，不编造数字。",
+   "readiness": {
+     "filled_rows": 0,
+     "required_for_execution": "records.csv 的 actual_return 列出现非空值（README: 次月末回填）",
++    "required_for_acceptance": "live/portfolio/nav.csv 至少两期净值，或 records 出现组合级 portfolio_return 列（独立总收益，不与分项同源）",
+     "earliest_eval": "2027-01 月末（2026-12 信号的次月回填后）",
+     "mechanism": "回填后本工具自动从 not_executed 切到 partial 并出归因，无需改代码；v2 红利 sleeve 权重 0，择时贡献恒为 0。"
+   },
+diff --git a/tests/test_l9_attribution.py b/tests/test_l9_attribution.py
+index c8ead60..4986166 100644
+--- a/tests/test_l9_attribution.py
++++ b/tests/test_l9_attribution.py
+@@ -1,11 +1,16 @@
+ """L9 归因层的回归用例（施工图新增层 + 独立总收益对账基准）。"""
+ 
+ from tools.l9_attribution import (
++    MIN_TAIL_ROWS,
+     TOLERANCE_PP,
+     attribute_base,
+     attribute_dividend,
++    attribute_industry,
++    attribute_right_tail,
++    attribute_style,
+     build_verdict,
+     load_portfolio_nav,
++    load_style_returns,
+     portfolio_total_return,
+     selfcheck,
+ )
+@@ -146,3 +151,108 @@ def test_not_executed_verdict_has_readiness():
+     assert '2027-01' in v['readiness']['earliest_eval']
+     assert 'nav.csv' in v['readiness']['required_for_acceptance']
+     assert v['acceptance']['evaluated'] is False
++
++
++def test_industry_contributions_are_additive():
++    rows = [
++        {'weight': '0.4', 'actual_return': '0.03', 'industry': '银行'},
++        {'weight': '0.3', 'actual_return': '0.02', 'industry': '医药'},
++        {'weight': '0.3', 'actual_return': '0.01', 'industry': ''},
++    ]
++    out = attribute_industry(rows)
++    assert out['status'] == 'ok'
++    assert out['additive'] is True
++    assert abs(out['contributions']['银行'] - 0.012) < 1e-9
++    assert abs(out['contributions']['医药'] - 0.006) < 1e-9
++    assert abs(out['unclassified'] - 0.003) < 1e-9
++    assert abs(out['sum'] + out['unclassified'] - out['total']) < 1e-9
++    assert out['unclassified_rows'] == 1
++
++
++def test_industry_missing_field_requires_data():
++    out = attribute_industry(BASE_ROWS)
++    assert out['status'] == 'requires_data'
++    assert out['contributions'] == {}
++    assert 'industry' in out['required_fields']
++    assert out['rows'] == 0
++
++
++def test_style_contributions_are_additive():
++    rows = [
++        {'weight': '0.6', 'actual_return': '0.02',
++         'style_value_exposure': '0.5', 'style_momentum_exposure': '0.1'},
++        {'weight': '0.4', 'actual_return': '0.01',
++         'style_value_exposure': '-0.2', 'style_momentum_exposure': '0.3'},
++    ]
++    out = attribute_style(rows, {'value': 0.04, 'momentum': 0.02})
++    assert out['status'] == 'ok'
++    assert out['additive'] is True
++    assert abs(out['contributions']['value'] - 0.012) < 1e-9
++    assert abs(out['contributions']['momentum'] - 0.008) < 1e-9
++    assert abs(out['sum'] - 0.02) < 1e-9
++    assert out['factors'] == ['momentum', 'value']
++
++
++def test_style_missing_exposure_or_returns_requires_data():
++    no_exposure = attribute_style(BASE_ROWS, {'value': 0.04})
++    assert no_exposure['status'] == 'requires_data'
++    assert no_exposure['contributions'] == {}
++
++    rows = [{'weight': '1.0', 'actual_return': '0.01',
++             'style_value_exposure': '0.5', 'style_momentum_exposure': '0.1'}]
++    missing_return = attribute_style(rows, {'value': 0.04})
++    assert missing_return['status'] == 'requires_data'
++    assert missing_return['missing_returns'] == ['momentum']
++    assert missing_return['missing_exposure'] == []
++    assert missing_return['contributions'] == {}
++
++
++def test_right_tail_contribution_is_non_negative():
++    rets = [-0.05, -0.02, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10]
++    rows = [{'weight': '0.1', 'actual_return': f'{r:.6f}'} for r in rets]
++    out = attribute_right_tail(rows)
++    assert out['status'] == 'ok'
++    assert out['contribution'] >= 0.0
++    assert out['contribution'] <= out['positive_total']
++    assert 0.0 <= out['share'] <= 1.0
++    assert out['tail_observations'] == 2
++    assert abs(out['contribution'] - 0.018) < 1e-9
++
++
++def test_right_tail_insufficient_rows_requires_data():
++    rows = [{'weight': '0.25', 'actual_return': '0.01'}] * (MIN_TAIL_ROWS - 1)
++    out = attribute_right_tail(rows)
++    assert out['status'] == 'requires_data'
++    assert out['observations'] == MIN_TAIL_ROWS - 1
++    assert 'contribution' not in out
++
++
++def test_right_tail_all_negative_requires_data():
++    rows = [{'weight': '0.2', 'actual_return': '-0.01'}] * MIN_TAIL_ROWS
++    out = attribute_right_tail(rows)
++    assert out['status'] == 'requires_data'
++    assert out['positive_total'] == 0.0
++    assert 'contribution' not in out
++
++
++def test_verdict_keeps_asset_gap_and_marks_new_sections():
++    """新增三类输出不改变资产类对账；缺字段时各自 requires_data。"""
++    v = build_verdict(BASE_ROWS, nav=NAV_ALIGNED)
++    assert v['state'] == 'partial'
++    assert abs(v['reconciliation_gap_pp']) < 1e-6
++    assert v['industry']['status'] == 'requires_data'
++    assert v['style']['status'] == 'requires_data'
++    assert v['right_tail']['status'] == 'requires_data'
++
++
++def test_not_executed_marks_new_sections():
++    v = build_verdict([])
++    for section in ('industry', 'style', 'right_tail'):
++        assert v[section]['status'] == 'not_executed'
++
++
++def test_load_style_returns(tmp_path):
++    p = tmp_path / 'style_returns.csv'
++    p.write_text('style,return\nvalue,0.04\nmomentum,0.02\n', encoding='utf-8')
++    assert load_style_returns(p) == {'value': 0.04, 'momentum': 0.02}
++    assert load_style_returns(tmp_path / 'nope.csv') == {}
+diff --git a/tools/l9_attribution.py b/tools/l9_attribution.py
+index 2073c61..be392c8 100644
+--- a/tools/l9_attribution.py
++++ b/tools/l9_attribution.py
+@@ -5,6 +5,10 @@
+ - ``etf_base``：三只 ETF 等权组合拆成股票 / 债券 / 黄金三部分贡献 + 再平衡收益；
+ - ``dividend``：拆成「一直满仓持有 510880」+「PB 择时增减」两部分；
+   **若择时贡献 ≤0 必须写进 verdict**；
++- 完整归因另含三类输出（本轮新增，均只读、缺字段即 ``requires_data``）：
++  ``industry`` 行业贡献（按 ``industry`` 列分组）、``style`` 风格贡献
++  （``style_<name>_exposure`` 列 × 风格因子收益）、``right_tail`` 右尾贡献
++  （正向收益行的上分位贡献与占比，按构造非负）。
+ - 验收：``gap = 组合独立计算的总收益 − 资产类加权和``，相差 < 2pp 才算通过。
+   组合总收益必须来自与分项无关的路径：优先 live 组合净值序列
+   ``live/portfolio/nav.csv``（``nav`` / ``equity`` / ``total_value``）的首尾比，
+@@ -31,12 +35,19 @@ from typing import Any
+ ROOT = Path(__file__).resolve().parents[1]
+ RECORD = ROOT / 'work' / 'oos_forward' / 'records.csv'
+ NAV = ROOT / 'live' / 'portfolio' / 'nav.csv'
++STYLE_RETURNS = ROOT / 'work' / 'oos_forward' / 'style_returns.csv'
+ OUT = ROOT / 'docs' / 'evidence' / 'l9_attribution_verdict.json'
+ 
+ BASE_CODES = {'510300.SH': 'equity', '511010.SH': 'bond', '518880.SH': 'gold'}
+ DIV_CODE = '510880.SH'
+ TOLERANCE_PP = 2.0
+ NAV_VALUE_COLUMNS = ('nav', 'equity', 'total_value')
++INDUSTRY_FIELD = 'industry'
++STYLE_PREFIX = 'style_'
++STYLE_SUFFIX = '_exposure'
++RIGHT_TAIL_Q = 0.2
++MIN_TAIL_ROWS = 5
++ADDITIVITY_EPS = 1e-12
+ 
+ 
+ def load_filled(path: Path = RECORD) -> list[dict[str, Any]]:
+@@ -89,6 +100,240 @@ def attribute_dividend(rows: list[dict[str, Any]]) -> dict[str, Any]:
+     }
+ 
+ 
++def _is_blank(value: Any) -> bool:
++    return value is None or str(value).strip() == ''
++
++
++def attribute_industry(rows: list[dict[str, Any]]) -> dict[str, Any]:
++    """行业贡献：按 ``industry`` 列分组，组贡献 = Σ(权重 × 实际收益)。
++
++    加总关系：``sum``（已归类之和）``+ unclassified`` = ``total``（全部行加权和）。
++    任一行缺 ``industry`` 不静默补值，计入 ``unclassified`` 并暴露行数；
++    ``weight`` / ``actual_return`` 缺值同样跳过并计入 ``skipped_rows``。
++    """
++    contrib: dict[str, float] = {}
++    unclassified = 0.0
++    raw_total = 0.0
++    n_classified = n_unclassified = n_skipped = 0
++    for row in rows:
++        weight, ret = row.get('weight'), row.get('actual_return')
++        if _is_blank(weight) or _is_blank(ret):
++            n_skipped += 1
++            continue
++        try:
++            weighted = float(weight) * float(ret)
++        except (TypeError, ValueError):
++            n_skipped += 1
++            continue
++        raw_total += weighted
++        label = str(row.get(INDUSTRY_FIELD) or '').strip()
++        if not label:
++            unclassified += weighted
++            n_unclassified += 1
++            continue
++        contrib[label] = contrib.get(label, 0.0) + weighted
++        n_classified += 1
++    if not n_classified:
++        return {
++            'status': 'requires_data' if n_unclassified or n_skipped
++                      else 'not_executed',
++            'required_fields': ['industry', 'weight', 'actual_return'],
++            'reason': ('输入行缺 industry 列或该列全空，行业贡献不出数；'
++                       '不从 ts_code 推断或回填行业标签'
++                       if n_unclassified or n_skipped else
++                       '无带 weight / actual_return 的输入行'),
++            'rows': 0, 'unclassified_rows': n_unclassified,
++            'contributions': {},
++        }
++    return {
++        'status': 'ok',
++        'contributions': {k: round(v, 6) for k, v in sorted(contrib.items())},
++        'sum': round(sum(contrib.values()), 6),
++        'unclassified': round(unclassified, 6),
++        'total': round(raw_total, 6),
++        'rows': n_classified,
++        'unclassified_rows': n_unclassified,
++        'skipped_rows': n_skipped,
++        'additive': abs(sum(contrib.values()) + unclassified - raw_total)
++                    <= ADDITIVITY_EPS,
++    }
++
++
++def _style_factors(rows: list[dict[str, Any]]) -> dict[str, str]:
++    """从 ``style_<name>_exposure`` 列名提取 {因子名: 列名} 清单。"""
++    factors: dict[str, str] = {}
++    for column in {key for row in rows for key in row}:
++        if column.startswith(STYLE_PREFIX) and column.endswith(STYLE_SUFFIX):
++            name = column[len(STYLE_PREFIX):-len(STYLE_SUFFIX)]
++            if name:
++                factors[name] = column
++    return factors
++
++
++def attribute_style(rows: list[dict[str, Any]],
++                    style_returns: dict[str, float] | None = None) -> dict[str, Any]:
++    """风格贡献：``style_<name>_exposure`` × 同期 ``<name>`` 风格因子收益。
++
++    输入需同时具备每行风格暴露列与 ``style_returns``（按月 / 按期的因子收益）;
++    任一缺失即 ``requires_data``，**不用行业或资产类收益替代风格收益**。
++    加总关系：``sum``（各曝光对收益的加权暴露 × 因子收益之和）应等于
++    ``total``（Σ 暴露列 × 因子收益），``additive`` 记录两者是否在 1e-12 内。
++    """
++    returns = {k: float(v) for k, v in (style_returns or {}).items()}
++    factors = _style_factors(rows)
++    missing_returns = sorted(set(factors) - set(returns))
++    missing_exposure = sorted(set(returns) - set(factors))
++    if not factors:
++        return {
++            'status': 'requires_data' if rows else 'not_executed',
++            'required_fields': ['style_<name>_exposure', 'style_returns.<name>'],
++            'reason': '输入行无 style_<name>_exposure 暴露列，风格贡献不出数；'
++                      '不以行业或资产类收益替代风格因子收益',
++            'factors': [], 'contributions': {},
++        }
++    if missing_returns or missing_exposure:
++        missing_ret = missing_returns or '无'
++        missing_exp = missing_exposure or '无'
++        return {
++            'status': 'requires_data',
++            'required_fields': ['style_returns.' + name for name in missing_returns]
++                               + ['style_' + name + '_exposure'
++                                  for name in missing_exposure],
++            'reason': f'风格暴露列与因子收益未一一对应：缺收益 {missing_ret}，'
++                      f'缺暴露 {missing_exp}；不补值、不出数',
++            'factors': sorted(factors),
++            'missing_returns': missing_returns,
++            'missing_exposure': missing_exposure,
++            'contributions': {},
++        }
++    contrib: dict[str, float] = {}
++    total = 0.0
++    used = 0
++    skipped = 0
++    for row in rows:
++        try:
++            exposures = {name: float(row[column]) for name, column in factors.items()}
++        except (KeyError, TypeError, ValueError):
++            skipped += 1
++            continue
++        used += 1
++        for name, exposure in exposures.items():
++            value = exposure * returns[name]
++            contrib[name] = contrib.get(name, 0.0) + value
++            total += value
++    if not used:
++        return {
++            'status': 'requires_data',
++            'required_fields': sorted(factors.values()),
++            'reason': '风格暴露列存在但无任何行可解析为数值，风格贡献不出数',
++            'factors': sorted(factors), 'contributions': {},
++        }
++    return {
++        'status': 'ok',
++        'contributions': {k: round(v, 6) for k, v in sorted(contrib.items())},
++        'sum': round(sum(contrib.values()), 6),
++        'total': round(total, 6),
++        'factors': sorted(factors),
++        'style_returns': {k: round(returns[k], 6) for k in sorted(factors)},
++        'rows': used,
++        'skipped_rows': skipped,
++        'additive': abs(sum(contrib.values()) - total) <= ADDITIVITY_EPS,
++    }
++
++
++def attribute_right_tail(rows: list[dict[str, Any]], *,
++                         quantile: float = RIGHT_TAIL_Q) -> dict[str, Any]:
++    """右尾贡献：正向收益行中收益最高的 ``quantile`` 部分贡献了多少总正收益。
++
++    定义（全部按 ``weight × actual_return`` 计）：
++    - ``positive_total``：所有行的正向贡献之和（≤0 的行按 0 计）；
++    - ``tail_positive``：按实际收益降序取前 ``max(1, ⌊n × quantile⌋)`` 行的正向贡献之和；
++    - ``contribution`` = ``tail_positive``（按构造非负）；
++    - ``share`` = ``tail_positive / positive_total``（分母为 0 时记 0.0）。
++    样本不足 ``MIN_TAIL_ROWS`` 行或全为负向收益时返回 ``requires_data``，
++    不放大样本、不以 0 冒充「无右尾」。
++    """
++    weighted: list[tuple[float, float]] = []  # (实际收益, 加权贡献)
++    skipped = 0
++    for row in rows:
++        weight, ret = row.get('weight'), row.get('actual_return')
++        if _is_blank(weight) or _is_blank(ret):
++            skipped += 1
++            continue
++        try:
++            weighted.append((float(ret), float(weight) * float(ret)))
++        except (TypeError, ValueError):
++            skipped += 1
++    if not weighted:
++        return {
++            'status': 'not_executed',
++            'required_fields': ['weight', 'actual_return'],
++            'reason': '无带 weight / actual_return 的已回填行，右尾贡献不出数',
++            'observations': 0,
++        }
++    if len(weighted) < MIN_TAIL_ROWS:
++        return {
++            'status': 'requires_data',
++            'required_fields': ['weight', 'actual_return'],
++            'reason': f'样本 {len(weighted)} 行 < 最少 {MIN_TAIL_ROWS} 行，'
++                      '右尾贡献不出数；不放大样本',
++            'observations': len(weighted),
++            'min_observations': MIN_TAIL_ROWS,
++            'skipped_rows': skipped,
++        }
++    positive_total = sum(max(value, 0.0) for _, value in weighted)
++    if positive_total <= 0:
++        return {
++            'status': 'requires_data',
++            'required_fields': ['actual_return'],
++            'reason': '全部行加权收益 ≤0，无正向收益可拆右尾；不以 0 冒充结果',
++            'observations': len(weighted),
++            'positive_total': 0.0,
++            'skipped_rows': skipped,
++        }
++    ranked = sorted(weighted, key=lambda item: item[0], reverse=True)
++    k = max(1, min(len(ranked), int(len(ranked) * quantile) or 1))
++    tail = ranked[:k]
++    tail_positive = sum(max(value, 0.0) for _, value in tail)
++    return {
++        'status': 'ok',
++        'quantile': quantile,
++        'observations': len(weighted),
++        'tail_observations': k,
++        'contribution': round(tail_positive, 6),
++        'positive_total': round(positive_total, 6),
++        'share': round(tail_positive / positive_total, 6),
++        'tail_min_return': round(tail[-1][0], 6),
++        'skipped_rows': skipped,
++    }
++
++
++def load_style_returns(path: Path = STYLE_RETURNS) -> dict[str, float]:
++    """只读风格因子收益 ``work/oos_forward/style_returns.csv``（列：style,return）。
++
++    缺文件或列不合法时返回空字典，由 ``attribute_style`` 判 ``requires_data``。
++    """
++    import csv
++
++    if not path.is_file():
++        return {}
++    with path.open(encoding='utf-8', newline='') as f:
++        reader = csv.DictReader(f)
++        if not {'style', 'return'} <= set(reader.fieldnames or []):
++            return {}
++        result: dict[str, float] = {}
++        for row in reader:
++            name = (row.get('style') or '').strip()
++            raw = (row.get('return') or '').strip()
++            if not name or not raw:
++                continue
++            try:
++                result[name] = float(raw)
++            except ValueError:
++                continue
++    return result
++
++
+ def load_portfolio_nav(path: Path = NAV) -> list[tuple[str, float]]:
+     """只读 live 组合净值序列 ``(date, 净值)``，作为独立总收益来源。
+ 
+@@ -162,13 +407,29 @@ def _independent_total(rows: list[dict[str, Any]],
+ 
+ 
+ def build_verdict(rows: list[dict[str, Any]] | None = None, *,
+-                  nav: list[tuple[str, float]] | None = None) -> dict[str, Any]:
+-    """组合独立总收益对账；``nav`` 为 None 时读默认 live 净值文件。"""
++                  nav: list[tuple[str, float]] | None = None,
++                  style_returns: dict[str, float] | None = None) -> dict[str, Any]:
++    """组合独立总收益对账；``nav`` 为 None 时读默认 live 净值文件。
++
++    完整归因的 ``industry`` / ``style`` / ``right_tail`` 三类输出与资产类拆分
++    并列：缺字段或样本不足时各自返回 ``requires_data`` / ``not_executed``，
++    不影响资产类对账结果，也不以 0 或推断值填充。
++    """
+     rows = load_filled() if rows is None else rows
+     if not rows:
+         return {
+-            'schema': 'l9-attribution-verdict-v2',
++            'schema': 'l9-attribution-verdict-v3',
+             'state': 'not_executed',
++            'industry': {'status': 'not_executed',
++                         'required_fields': ['industry'],
++                         'reason': '无已回填实际收益行'},
++            'style': {'status': 'not_executed',
++                      'required_fields': ['style_<name>_exposure',
++                                          'style_returns.<name>'],
++                      'reason': '无已回填实际收益行'},
++            'right_tail': {'status': 'not_executed',
++                           'required_fields': ['weight', 'actual_return'],
++                           'reason': '无已回填实际收益行'},
+             'reason': '前向记录无已回填实际收益行（2026-12 起记录、次月回填），'
+                       '归因不出数；本 verdict 仅登记口径，不编造数字。',
+             'readiness': {
+@@ -186,6 +447,8 @@ def build_verdict(rows: list[dict[str, Any]] | None = None, *,
+         }
+     if nav is None:
+         nav = load_portfolio_nav()
++    if style_returns is None:
++        style_returns = load_style_returns()
+     base = attribute_base(rows)
+     div = attribute_dividend(rows)
+     attributed = base['sum'] + (div['full_hold_return'] or 0.0)
+@@ -199,10 +462,13 @@ def build_verdict(rows: list[dict[str, Any]] | None = None, *,
+         evaluated = True
+         within = abs(gap_pp) < TOLERANCE_PP
+     return {
+-        'schema': 'l9-attribution-verdict-v2',
++        'schema': 'l9-attribution-verdict-v3',
+         'state': 'partial',
+         'etf_base': base,
+         'dividend': div,
++        'industry': attribute_industry(rows),
++        'style': attribute_style(rows, style_returns),
++        'right_tail': attribute_right_tail(rows),
+         'attributed_sum': round(attributed, 6),
+         'total': None if total is None else round(total, 6),
+         'total_source': total_source,
+@@ -242,6 +508,24 @@ def selfcheck() -> list[dict[str, Any]]:
+     base = attribute_base(rows)
+     va = build_verdict(rows, nav=nav_aligned)
+     vd = build_verdict(rows, nav=nav_divergent)
++    industry_rows = [
++        {'weight': '0.5', 'actual_return': '0.03', 'industry': '银行'},
++        {'weight': '0.5', 'actual_return': '0.01', 'industry': '医药'},
++    ]
++    style_rows = [
++        {'weight': '0.6', 'actual_return': '0.02',
++         'style_value_exposure': '0.5', 'style_momentum_exposure': '0.1'},
++        {'weight': '0.4', 'actual_return': '0.01',
++         'style_value_exposure': '-0.2', 'style_momentum_exposure': '0.3'},
++    ]
++    style_returns = {'value': 0.04, 'momentum': 0.02}
++    tail_rows = [
++        {'weight': '0.1', 'actual_return': f'{0.01 * i:.6f}'}
++        for i in range(1, 11)
++    ]
++    industry = attribute_industry(industry_rows)
++    style = attribute_style(style_rows, style_returns)
++    tail = attribute_right_tail(tail_rows)
+     return [
+         {'case': '无回填数据 → not_executed 不编造',
+          'pass': build_verdict([])['state'] == 'not_executed'},
+@@ -264,6 +548,23 @@ def selfcheck() -> list[dict[str, Any]]:
+          'pass': abs(vd['reconciliation_gap_pp'] - 3.0) < 1e-6
+          and vd['acceptance']['pass'] is False
+          and vd['acceptance']['status'] == 'fail'},
++        {'case': '缺 industry/style/右尾样本 → requires_data 不填数',
++         'pass': v['industry']['status'] == 'requires_data'
++         and v['style']['status'] == 'requires_data'
++         and v['right_tail']['status'] == 'requires_data'
++         and v['industry']['contributions'] == {}},
++        {'case': '行业贡献可加总',
++         'pass': industry['status'] == 'ok'
++         and industry['additive'] is True
++         and abs(industry['sum'] - 0.02) < 1e-9},
++        {'case': '风格贡献可加总',
++         'pass': style['status'] == 'ok'
++         and style['additive'] is True
++         and abs(style['sum'] - 0.02) < 1e-9},
++        {'case': '右尾贡献非负且不超过总正收益',
++         'pass': tail['status'] == 'ok'
++         and 0.0 <= tail['contribution'] <= tail['positive_total']
++         and abs(tail['contribution'] - 0.019) < 1e-9},
+     ]
+ 
+ 
+-- 
+2.47.3
+
