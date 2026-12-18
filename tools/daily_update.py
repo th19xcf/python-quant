@@ -544,6 +544,10 @@ _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 #: 期货（第 6 步）插在行情族（3~5 步）之后、派生层（7 步起）之前：只依赖自己的
 #: 采集与构建，不被任何股票派生步骤消费。
 STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
+    # 2026-12-19：token 流水写账本此前直连 g:/data/...（沙箱只读 → 写被拒、度量缺失）。
+    # 账本改为仓库 logs/token_log.csv，日更开头先把 token_pending.jsonl 排队行幂等补写
+    # （同 date+task_id 只算重复），再单向镜像到 g: 副本；失败只告警，不改退出码。
+    ('token_flush', 'token 流水队列补写（pending → logs/token_log.csv，非致命）', False),
     ('code_table', '证券码表（names.json / name_history / stock_basic）', False),
     ('industry', '行业快照', False),
     ('fill', '行情采集入库', True),
@@ -646,6 +650,10 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('gate', '每日数据门禁', True),
     # verdict 统一门禁：schema 与 RD-11 判据，只读 docs/evidence，非致命。
     ('verdict_gate', 'verdict 统一门禁（schema + RD-11，非致命）', False),
+    # 2026-12-19：核心表级硬不变量（tools/table_invariants.py）。只读 data/，
+    # 每条不变量一次扫描判定；分母为 0 记 unknown 不算 pass，任一 fail 即按
+    # 致命步非零退出，让下一次数据错误在日更时就被拦下。放在只读收尾闸门段。
+    ('table_invariants', '表级硬不变量守卫（核心表，fail 即非零退出）', True),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
     # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
@@ -2348,6 +2356,37 @@ def _step_d7_history(plan: _Plan) -> tuple[bool, str]:
         if len(bad) > 5:
             detail += f'；另 {len(bad) - 5} 项'
     return proc.returncode == 0, f'{detail}（rc={proc.returncode}）'
+
+
+def _run_table_invariants(root: Path) -> tuple[bool, str]:
+    """核心表级硬不变量守卫（只读，致命）：任一 fail 即非零退出、阻断门禁。
+
+    分母为 0 的判据在脚本内记 ``unknown``（不是 pass），只有结构性不该为 0 的
+    违规才回落为失败；违规数与阈值由 ``tools/table_invariants.py`` 的 ``CHECKS``
+    单一维护，本入口只负责转发与汇总，不在此处放宽或改写阈值。
+    """
+    cmd = [sys.executable, _tool('table_invariants.py'), '--root', str(root), '--json']
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=1800)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f'不变量守卫未跑通（{type(exc).__name__}）'
+    summary: dict[str, Any] = {}
+    try:
+        summary = json.loads((proc.stdout or '').strip() or '{}').get('summary') or {}
+    except (ValueError, AttributeError):
+        summary = {}
+    detail = (f'{summary.get("tables", 0)} 表 / {summary.get("total", 0)} 条：'
+              f'pass {summary.get("pass", 0)} / unknown {summary.get("unknown", 0)}'
+              f' / fail {summary.get("fail", 0)}')
+    if proc.returncode == 0:
+        return True, detail
+    bad = [item for item in (summary.get('failed') or [])][:5]
+    lines = [f'{item.get("table")}:{item.get("assertion")}={item.get("observed")}'
+             for item in bad]
+    if lines:
+        detail += ' | 违规 ' + '；'.join(lines)
+    return False, f'{detail}（rc={proc.returncode}）'
 
 
 def _run_extended_contracts(root: Path) -> tuple[bool, str]:
@@ -4406,6 +4445,23 @@ def _step_verdict_gate(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _step_token_flush() -> tuple[bool, str]:
+    """token 流水队列补写（非致命）：``token_pending.jsonl`` → 仓库账本，并镜像副本。
+
+    幂等：同一 ``date + task_id`` 重复执行只判 ``duplicate``，不新增行；队列清空后
+    再跑仍为 0 行。账本不可写时只告警不改日更退出码（与 ``ledger_gate`` 同一通道）。
+    """
+    from tools import token_log_append as token_log
+
+    try:
+        result = token_log.flush_pending(token_log.DEFAULT_LOG)
+    except (OSError, ValueError) as exc:
+        return False, f'token 流水补写失败：{exc}'
+    detail = (f"排队 {result['pending']} 行 → 补写 {result['flushed']} 行，"
+              f"剩余 {result['remaining']} 行")
+    return result['remaining'] == 0, detail
+
+
 def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
     """账本缺口门禁（非致命告警步）：当日 commit 数 − 台账 done 行数 ≠ 0 即报错。
 
@@ -5384,8 +5440,10 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'backup': _step_backup,
         'gate': lambda: _step_gate(plan),
         'verdict_gate': lambda: _step_verdict_gate(plan),
+        'table_invariants': lambda: _run_table_invariants(plan.root),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
+        'token_flush': lambda: _step_token_flush(),
         'backup_consistency': lambda: _step_backup_consistency(plan),
         'todo_scan': lambda: _step_todo_scan(plan),
         'calendar_coverage': lambda: _step_calendar_coverage(plan),

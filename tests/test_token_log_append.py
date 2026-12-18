@@ -325,3 +325,75 @@ def test_cli_append_reports_queued_once(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert '已排队 1 行' in out
     assert '--flush-pending' in out
+
+
+def test_cli_flush_twice_is_idempotent(tmp_path: Path):
+    """一条测试流水：flush 跑两次，账本仍只有一行。"""
+    ledger = tmp_path / 'token_log.csv'
+    pending = tmp_path / 'token_pending.jsonl'
+    tool.queue_row(tool.validate_row(_queue_raw('幂等单')), pending)
+    for expected_rows in (1, 1):
+        assert tool.main(['--file', str(ledger), '--pending', str(pending),
+                          '--flush-pending']) == 0
+        assert len(_read(ledger)[1]) == expected_rows
+    assert not pending.exists()
+
+
+def test_mirror_only_for_default_ledger_and_failure_is_warn(tmp_path: Path,
+                                                            monkeypatch, capsys):
+    mirror = tmp_path / 'mirror' / 'token_log.csv'
+    monkeypatch.setattr(tool, 'MIRROR_LOG', mirror)
+    # 非默认账本（测试临时文件）不镜像。
+    other = tmp_path / 'other.csv'
+    tool.append_row(other, tool.validate_row(_queue_raw()), apply=True)
+    assert not mirror.exists()
+
+    default = tmp_path / 'default.csv'
+    monkeypatch.setattr(tool, 'DEFAULT_LOG', default)
+    monkeypatch.setattr(tool, 'LEDGER_PATH', default)
+    tool.append_row(default, tool.validate_row(_queue_raw()), apply=True)
+    assert _read(mirror)[1][0]['task_id'] == '排队单'
+
+    # 镜像目标不可写（父路径是文件）只告警，不阻断主账本写入。
+    blocker = tmp_path / 'blocker'
+    blocker.write_text('x', encoding='utf-8')
+    monkeypatch.setattr(tool, 'MIRROR_LOG', blocker / 'sub' / 'token_log.csv')
+    tool.append_row(default, tool.validate_row(_queue_raw('第二单')), apply=True)
+    assert '账本镜像失败' in capsys.readouterr().err
+    assert len(_read(default)[1]) == 2
+
+
+def test_engineering_class_registered_and_overrun_judged():
+    """engineering 属 8 类之一，且超支判定能识别它（不改既有类限额）。"""
+    from tools import token_budget
+    from tools import token_cost_report as report
+
+    assert 'engineering' in report.TASK_CLASSES
+    assert report.TASK_CLASS_LABELS['engineering'] == '工程实现'
+    entry = token_budget.load()['engineering']
+    assert (entry['budget'], entry['baseline']) == (25, 25)
+    tight = token_budget.classify_overrun(40, 25, task_class='engineering', baseline=25)
+    assert tight['judgeable'] and tight['kind'] == 'structural'
+    waste = token_budget.classify_overrun(40, 25, task_class='engineering',
+                                          baseline=25, attribution='重复摸底')
+    assert waste['kind'] == 'waste'
+
+
+def test_daily_step_flushes_token_pending(tmp_path: Path, monkeypatch):
+    """日更开头一步把排队流水写进账本；重复跑不产生重复行。"""
+    from tools import daily_update as du
+
+    keys = [key for key, _, _ in du.STEP_PLAN]
+    assert keys[0] == 'token_flush'
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['token_flush'] is False
+
+    ledger = tmp_path / 'token_log.csv'
+    pending = tmp_path / 'token_pending.jsonl'
+    monkeypatch.setattr(tool, 'DEFAULT_LOG', ledger)
+    monkeypatch.setattr(tool, 'PENDING_QUEUE', pending)
+    tool.queue_row(tool.validate_row(_queue_raw('日更单')), pending)
+    ok, detail = du._step_token_flush()
+    assert ok and '补写 1 行' in detail
+    ok, detail = du._step_token_flush()
+    assert ok and '补写 0 行' in detail
+    assert len(_read(ledger)[1]) == 1

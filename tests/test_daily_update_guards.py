@@ -298,7 +298,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）。
     # 2026-12-18 新增 fundflow_valuation（指数估值 / 个股资金流 / 北向三表日更，
     # 需 --allow-remote，未放行跳过，非致命）：共 62 步。
-    assert len(keys) == 62
+    # 2026-12-19 新增 token_flush（口径见 tools/daily_update.py 注释）：共 63 步。
+    assert len(keys) == 63
+    assert keys[0] == 'token_flush'
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
     assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']

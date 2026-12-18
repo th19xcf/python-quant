@@ -17,6 +17,9 @@
 幂等：同 ``date + task_id`` 视为同一单；内容一致不新增行，值有变化就地更新
 （用于把 ``unknown`` / ``unmeasured`` 补成实测值）。
 
+账本落点：唯一写入源是仓库内 ``logs/token_log.csv``（沙箱可写）；
+``g:/data/资产中心/work/token_log.csv`` 只是它的单向镜像副本，镜像失败只告警。
+
 用法::
 
     python tools/token_log_append.py --task-id 拆分增量核查 --topic 拆分增量核查 \\
@@ -51,6 +54,7 @@ from tools.token_cost_report import (  # noqa: E402
     LEGACY_COLUMNS,
     LEGACY_KIND_MAP,
     LEGACY_REQUIRED,
+    MIRROR_LOG,
     TASK_CLASSES,
     UNMEASURED,
     legacy_rows_to_new,
@@ -62,6 +66,8 @@ SOURCES = ('finalize', 'manual', 'legacy')
 
 #: 账本不可写（如沙箱拦截仓库外路径）时的受管队列；``/work/`` 已被 .gitignore 忽略。
 PENDING_QUEUE = ROOT / 'work' / 'logs' / 'token_pending.jsonl'
+#: 唯一写入源（模块常量，固定为仓库账本）；只有写它才触发镜像，测试临时文件不镜像。
+LEDGER_PATH = Path(DEFAULT_LOG)
 
 #: 约定式提交的 type / scope → 8 类；未命中按 engineering。
 _SCOPE_CLASS = {
@@ -263,6 +269,27 @@ def _find_same_task(row: dict[str, str], rows: list[dict[str, str]]) -> int | No
     return None
 
 
+def mirror_log(path: Path, target: Path | None = None) -> bool:
+    """把仓库账本单向镜像到副本（``g:`` 只是副本，永不反向读回）。
+
+    只对唯一写入源 :data:`LEDGER_PATH` 生效（临时文件与测试路径不镜像）；目标不可写时
+    打印告警并返回 ``False``，**不抛异常**，主账本写入照常成功。
+    """
+    if path.resolve() != LEDGER_PATH.resolve():
+        return False
+    dst = Path(target or MIRROR_LOG)
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_suffix(dst.suffix + '.tmp')
+        shutil.copy2(path, tmp)
+        os.replace(tmp, dst)
+    except OSError as exc:
+        print(f'警告：账本镜像失败（{dst}）：{exc}；主账本已写入 {path}',
+              file=sys.stderr)
+        return False
+    return True
+
+
 def _write(path: Path, rows: list[dict[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + '.tmp')
@@ -272,6 +299,7 @@ def _write(path: Path, rows: list[dict[str, str]]) -> None:
         for row in rows:
             writer.writerow({field: row.get(field, '') for field in FIELDS})
     os.replace(tmp, path)
+    mirror_log(path)
 
 
 def _merge_number(value: Any) -> float | None:
