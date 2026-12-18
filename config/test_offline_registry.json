@@ -331,6 +331,7 @@
     "tests/test_portfolio_backtest.py",
     "tests/test_portfolio_optimizer.py",
     "tests/test_portfolio_risk_state.py",
+    "tests/test_portfolio_risk_wiring.py",
     "tests/test_pre2018_valuation_backfill.py",
     "tests/test_price_limit_rules.py",
     "tests/test_provisional_calendar.py",

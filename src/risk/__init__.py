@@ -22,14 +22,21 @@
 ``risk_profile.effective_limits`` 会列出本次真正生效的参数。
 """
 
+from src.risk.portfolio_limits import (
+    DEFAULT_CONFIG_PATH,
+    PortfolioRiskLimits,
+    load_portfolio_risk_limits,
+)
 from src.risk.rules import (
     DEFAULT_RISK_LIMITS,
     GateResult,
     MaxAdvParticipation,
     MaxDrawdownCircuit,
+    MaxGrossExposure,
     MaxIndustryHHI,
     MaxIndustryWeight,
     MaxOrderVolumeRatio,
+    MaxPortfolioVolatility,
     MaxPositionWeight,
     MinCashReserve,
     NoSuspendedTrade,
@@ -98,6 +105,7 @@ def single_asset_risk_engine() -> RiskEngine:
 
 __all__ = [
     'DEFAULT_RISK_LIMITS',
+    'DEFAULT_CONFIG_PATH',
     'Order',
     'Portfolio',
     'Rule',
@@ -106,6 +114,8 @@ __all__ = [
     'MaxPositionWeight',
     'MaxIndustryWeight',
     'MaxDrawdownCircuit',
+    'MaxGrossExposure',
+    'MaxPortfolioVolatility',
     'MinCashReserve',
     'MaxIndustryHHI',
     'PriceLimitTradable',
@@ -113,6 +123,8 @@ __all__ = [
     'MaxOrderVolumeRatio',
     'MaxAdvParticipation',
     'RiskEngine',
+    'PortfolioRiskLimits',
+    'load_portfolio_risk_limits',
     'default_risk_engine',
     'single_asset_risk_engine',
 ]
