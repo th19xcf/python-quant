@@ -10,6 +10,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tools import finalize_commit as fc
 
 
@@ -125,3 +127,76 @@ def test_target_only_file_not_deleted(tmp_path: Path) -> None:
 
     assert (dst / 'only-in-backup.txt').read_text(encoding='utf-8') == 'keep\n'
     assert not (src / 'only-in-backup.txt').exists()
+
+
+def _pair_with_work_ignored(tmp_path: Path) -> tuple[Path, Path]:
+    """两仓同带 ``/work/`` 忽略规则的基线对。"""
+    src, dst = _pair(tmp_path)
+    for repo in (src, dst):
+        _write(repo, '.gitignore', '/work/\n')
+        _write(repo, 'a.txt', 'base\n')
+    _commit(src, '2026-12-06T09:00:00+0800')
+    _commit(dst, '2026-12-06T09:00:00+0800')
+    return src, dst
+
+
+def test_ignored_path_tracked_in_source_is_force_added(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """源仓 add -f 跟踪的忽略路径：备份仓未被跟踪时强制入仓并告警，不静默漏带。"""
+    src, dst = _pair_with_work_ignored(tmp_path)
+    _write(src, 'work/records.csv', 'x\n')
+    _run(['git', 'add', '-f', '--', 'work/records.csv'], src)
+    _commit(src, '2026-12-06T10:00:00+0800')
+
+    fc.sync_backup(dst, [fc.Change('A', 'work/records.csv')], source_root=src)
+    _short, state = fc.commit_backup(
+        dst, ['work/records.csv'], 'abcdef123456', push=False, source_root=src
+    )
+
+    err = capsys.readouterr().err
+    assert '备份强制入仓' in err
+    assert 'work/records.csv' in err
+    assert state == '已提交未推送（--no-push）'
+    tracked = subprocess.run(
+        ['git', 'ls-files', '--', 'work/records.csv'],
+        cwd=dst, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert tracked == 'work/records.csv'
+
+
+def test_ignored_path_untracked_in_source_is_warned_not_dropped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """两仓都未跟踪的忽略文件：跳过但必须告警并列出清单，不再静默丢文件。"""
+    src, dst = _pair_with_work_ignored(tmp_path)
+    _write(src, 'work/tmp.md', 'y\n')
+    _write(dst, 'work/tmp.md', 'y\n')
+
+    _short, state = fc.commit_backup(
+        dst, ['work/tmp.md'], 'abcdef123456', push=False, source_root=src
+    )
+
+    err = capsys.readouterr().err
+    assert '备份跳过' in err
+    assert 'work/tmp.md' in err
+    assert state == '备份仓无新增变更，未推送'
+    tracked = subprocess.run(
+        ['git', 'ls-files', '--', 'work/tmp.md'],
+        cwd=dst, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert tracked == ''
+
+
+def test_index_gap_paths_still_committed_when_content_same(tmp_path: Path) -> None:
+    """内容一致但备份仓未跟踪的追平项：仍要补进索引，否则永远只躺在磁盘上。"""
+    src, dst = _pair_with_work_ignored(tmp_path)
+    _write(src, 'work/records.csv', 'x\n')
+    _run(['git', 'add', '-f', '--', 'work/records.csv'], src)
+    _commit(src, '2026-12-06T10:00:00+0800')
+    _write(dst, 'work/records.csv', 'x\n')
+
+    sweep = fc.backup_dirty_changes(dst, source_root=src)
+
+    assert [change.path for change in sweep] == ['work/records.csv']
+    assert fc._index_gap_paths(dst, ['work/records.csv']) == {'work/records.csv'}

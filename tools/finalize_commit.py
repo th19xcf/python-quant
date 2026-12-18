@@ -756,20 +756,34 @@ def describe_decisions(decisions: list[SyncDecision]) -> tuple[str, list[SyncDec
 def backup_dirty_changes(backup_root: Path, *, source_root: Path = ROOT) -> list[Change]:
     """备份仓自身工作区里、且在源仓有更新内容的路径，用于追平「只复制未入库」的漏带。
 
-    判定只认「源仓存在同名文件」且「备份侧缺失或 SHA256 与源不同」：备份仓独有的
-    历史文件、源仓已删文件一律不纳入；删除仍只由本次提交清单里的 ``D`` 驱动。
+    判定只认「源仓存在同名文件」且「备份侧缺失 / 内容与源不同 / 备份仓尚未跟踪」：
+    内容一致但备份仓没入过索引的路径也要报出来（否则永远只躺在磁盘上）；备份仓
+    独有的历史文件、源仓已删文件一律不纳入，删除仍只由本次提交清单里的 ``D`` 驱动。
+
+    ``git status`` 默认不报被 .gitignore 命中的未跟踪文件，因此额外并入源仓
+    「已跟踪且被忽略」的路径（源仓靠 ``git add -f`` 入库的那批），否则它们被复制
+    过去后永远不进备份仓历史（2026-12-19 漏带事故）。
     """
     items = _nul_items(
         _git(['status', '--porcelain=v1', '-z', '--no-renames'], cwd=backup_root).stdout
     )
+    paths = [item[3:] for item in items]
+    tracked_ignored = _nul_items(
+        _git(['ls-files', '-ci', '--exclude-standard', '-z'], cwd=source_root).stdout
+    )
+    paths.extend(rel for rel in tracked_ignored if rel not in paths)
+    tracked_in_backup = _tracked_paths(backup_root, paths)
     changes: list[Change] = []
-    for item in items:
-        path = item[3:]
+    for path in paths:
         source = source_root / path
         target = backup_root / path
         if not source.is_file():
             continue
-        if target.is_file() and _sha256(source) == _sha256(target):
+        if (
+            path in tracked_in_backup
+            and target.is_file()
+            and _sha256(source) == _sha256(target)
+        ):
             continue
         changes.append(Change('M', path))
     return sorted(changes, key=lambda change: change.path)
@@ -806,24 +820,100 @@ def _push_backup(backup_root: Path) -> str:
     )
 
 
+def _tracked_paths(root: Path, paths: list[str]) -> set[str]:
+    """这些路径中已被该仓索引跟踪的部分（已跟踪文件不受 .gitignore 约束）。"""
+    if not paths:
+        return set()
+    return set(_nul_items(_git(['ls-files', '-z', '--', *paths], cwd=root).stdout))
+
+
+def _ignored_paths(root: Path, paths: list[str]) -> set[str]:
+    """这些路径中会命中该仓 .gitignore 规则的部分（不论是否已跟踪）。"""
+    if not paths:
+        return set()
+    proc = _git(
+        ['check-ignore', '--no-index', '-z', '--stdin'],
+        cwd=root,
+        check=False,
+        stdin_text='\0'.join(paths) + '\0',
+    )
+    return set(_nul_items(proc.stdout))
+
+
+def _index_gap_paths(backup_root: Path, paths: list[str]) -> set[str]:
+    """备份仓磁盘上有、索引里没有的路径（内容可能一致，仍需补进备份仓索引）。"""
+    tracked = _tracked_paths(backup_root, paths)
+    return {
+        rel for rel in paths
+        if rel not in tracked and (backup_root / rel).is_file()
+    }
+
+
+def classify_backup_paths(
+    backup_root: Path, paths: list[str], *, source_root: Path = ROOT,
+) -> tuple[list[str], list[str], list[str]]:
+    """把待提交路径分成「正常 add / 强制 add / 跳过」，杜绝被 .gitignore 静默拦掉。
+
+    两仓 .gitignore 一致，但源仓存在 ``git add -f`` 才入库的路径（如 ``work/`` 下的
+    前向记录）：备份仓里它们可能仍是未跟踪状态，``git add -A -- <path>`` 会整条
+    失败（``The following paths are ignored``），导致本次应同步的文件全部漏带。
+    判定顺序（2026-12-19 事故）：
+
+    1. 备份仓已跟踪 → 正常 ``git add -A``（删除也走这组）；
+    2. 未跟踪且被忽略、但源仓已跟踪 → ``git add -f`` 强制入仓（备份仓要镜像
+       源仓的跟踪集），由调用方告警；
+    3. 未跟踪且被忽略、源仓也未跟踪 → 跳过并告警，不再静默丢文件。
+    """
+    tracked = _tracked_paths(backup_root, paths)
+    ignored = _ignored_paths(backup_root, [rel for rel in paths if rel not in tracked])
+    src_tracked = _tracked_paths(source_root, sorted(ignored))
+    normal = [rel for rel in paths if rel in tracked or rel not in ignored]
+    forced = [rel for rel in paths if rel in ignored and rel in src_tracked]
+    skipped = [rel for rel in paths if rel in ignored and rel not in src_tracked]
+    return (
+        sorted(normal),
+        sorted(rel for rel in forced if rel not in tracked),
+        sorted(skipped),
+    )
+
+
 def commit_backup(
-    backup_root: Path, paths: list[str], source_head: str, *, push: bool = True
+    backup_root: Path,
+    paths: list[str],
+    source_head: str,
+    *,
+    push: bool = True,
+    source_root: Path = ROOT,
 ) -> tuple[str, str]:
     """备份仓按路径限定提交并（可选）推送；只提交本次实际写入/删除的路径。
 
+    逐文件显式 ``git add``（不做整批 ``add -A``），被备份仓 .gitignore 命中的路径
+    按 :func:`classify_backup_paths` 分三组处理，强制入仓与跳过都写 stderr 清单。
     ``push=False`` 时只提交不推送，用于推送被拦截时留痕，绝不 force push。
     """
     paths = sorted(set(paths))
+    short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
     if not paths:
-        short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
         return short, '备份仓无实际写入，未提交'
+    normal, forced, skipped = classify_backup_paths(
+        backup_root, paths, source_root=source_root,
+    )
+    for rel in forced:
+        print(f'  备份强制入仓（源仓已跟踪，覆盖备份仓 .gitignore）：{rel}', file=sys.stderr)
+    for rel in skipped:
+        print(f'  备份跳过（备份仓 .gitignore 命中且源仓未跟踪）：{rel}', file=sys.stderr)
+    staged = [*normal, *forced]
+    for rel in normal:
+        _git(['add', '-A', '--', rel], cwd=backup_root)
+    for rel in forced:
+        _git(['add', '-f', '--', rel], cwd=backup_root)
+    if not staged:
+        return short, '备份仓无新增变更，未推送'
     pending = _nul_items(
-        _git(['status', '--porcelain', '-z', '--', *paths], cwd=backup_root).stdout
+        _git(['status', '--porcelain', '-z', '--', *staged], cwd=backup_root).stdout
     )
     if not pending:
-        short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
         return short, '备份仓无新增变更，未推送'
-    _git(['add', '-A', '--', *paths], cwd=backup_root)
     today = date.today()
     message = (
         f'chore(backup): {today.year}-{today.month}-{today.day}，'
@@ -835,7 +925,7 @@ def commit_backup(
         env = dict(os.environ)
         env['QUANT_FINALIZE_COMMIT'] = '1'
         _git(
-            ['commit', '-F', str(message_path), '--cleanup=verbatim', '--', *paths],
+            ['commit', '-F', str(message_path), '--cleanup=verbatim', '--', *staged],
             cwd=backup_root,
             env=env,
         )
@@ -1759,9 +1849,13 @@ def finalize_apply(
     if sweep:
         paths = _format_paths([change.path for change in sweep])
         emit(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
-    written = sorted(
-        {item.path for item in decisions if item.action in {'copy', 'delete'}}
-    )
+    written = {
+        item.path for item in decisions if item.action in {'copy', 'delete'}
+    }
+    # 内容一致但备份仓尚未跟踪的追平项（多为 .gitignore 命中的 add -f 路径）：
+    # 判定是 same 不写盘，但必须补进备份仓索引，否则永远漏带。
+    written |= _index_gap_paths(backup_root, [change.path for change in sweep])
+    written = sorted(written)
     backup_short, push_state = commit_backup(backup_root, written, head, push=push)
     emit(f'备份仓 {backup_short}｜{push_state}')
     consistency = run_consistency_check()
