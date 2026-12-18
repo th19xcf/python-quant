@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from src.portfolio import (  # noqa: E402
     BackendUnavailableError,
     PortfolioInputError,
+    PortfolioOptimizer,
     RequiresDataError,
     estimate_covariance,
     ledoit_wolf_covariance,
@@ -154,6 +155,65 @@ def test_singular_covariance_is_handled() -> None:
         expected, covariance, method='max_sharpe', max_weight=0.6)
     assert np.isclose(max_sharpe.weights.sum(), 1.0, atol=1e-7)
     assert float(max_sharpe.weights.max()) <= 0.6 + 1e-7
+
+
+def _central_difference(
+    function, weights: np.ndarray, step: float = 1e-6,
+) -> np.ndarray:
+    """中心差分近似梯度，用于校验解析 jac。"""
+    gradient = np.zeros_like(weights)
+    for index in range(weights.size):
+        plus = weights.copy()
+        minus = weights.copy()
+        plus[index] += step
+        minus[index] -= step
+        gradient[index] = (function(plus) - function(minus)) / (2.0 * step)
+    return gradient
+
+
+@pytest.mark.parametrize('method', ['max_sharpe', 'min_volatility', 'risk_parity'])
+def test_analytic_gradient_matches_finite_difference(method: str) -> None:
+    rng = np.random.default_rng(3)
+    n_assets = 6
+    factor = rng.normal(size=(n_assets, n_assets))
+    covariance = factor @ factor.T / n_assets + np.eye(n_assets) * 0.01
+    expected = rng.uniform(0.02, 0.20, n_assets)
+    weights = rng.uniform(0.05, 0.30, n_assets)
+    weights /= weights.sum()
+
+    optimizer = PortfolioOptimizer(method=method, risk_free_rate=0.02)
+    objective = optimizer._objective(expected, covariance)
+    gradient = optimizer._gradient(expected, covariance)
+
+    numeric = _central_difference(objective, weights)
+    assert np.allclose(gradient(weights), numeric, atol=1e-6)
+
+
+@pytest.mark.parametrize('method', ['max_sharpe', 'min_volatility', 'risk_parity'])
+def test_analytic_gradient_weights_match_finite_diff(method: str) -> None:
+    rng = np.random.default_rng(17)
+    n_assets = 8
+    factor = rng.normal(size=(n_assets, n_assets))
+    covariance = factor @ factor.T / n_assets + np.eye(n_assets) * 0.02
+    expected = rng.uniform(0.03, 0.18, n_assets)
+
+    analytic = optimize_portfolio(
+        expected, covariance, method=method, analytic_gradient=True)
+    numeric = optimize_portfolio(
+        expected, covariance, method=method, analytic_gradient=False)
+
+    assert np.max(np.abs(analytic.weights - numeric.weights)) <= 1e-6
+
+
+def test_default_gradient_path_is_finite_diff() -> None:
+    assert PortfolioOptimizer().analytic_gradient is False
+
+    expected = np.array([0.10, 0.20])
+    covariance = np.diag([0.04, 0.09])
+    default = optimize_portfolio(expected, covariance, method='min_volatility')
+    explicit = optimize_portfolio(
+        expected, covariance, method='min_volatility', analytic_gradient=False)
+    assert np.array_equal(default.weights, explicit.weights)
 
 
 def test_ledoit_wolf_shrinks_off_diagonal() -> None:

@@ -61,17 +61,17 @@ def test_step_card_fields_and_status(tmp_path, monkeypatch):
     assert card['target_date'] == '2026-12-11'
     assert card['exit'] == 1
     assert card['seconds'] == 20.5
-    assert card['counts'] == {'steps': 3, 'ok': 1, 'skipped': 0, 'warning': 1,
-                             'failed': 1, 'failed_critical': 1, 'not_run': 1}
-    # 状态口径与 _StepOutcome.status 同源：source_lag 记 warning，不冒充失败
+    assert card['counts'] == {'steps': 3, 'ok': 1, 'skipped': 0, 'warning': 0,
+                             'failed': 2, 'failed_critical': 2, 'not_run': 1}
+    # 状态口径与 _StepOutcome.status 同源：critical 步的 source_lag 记 failed
     assert {item['step']: item['status'] for item in card['steps']} == {
-        'build': 'ok', 'manifest': 'failed', 'fund_quote': 'warning'}
+        'build': 'ok', 'manifest': 'failed', 'fund_quote': 'failed'}
     # detail 只留首行
     build = next(item for item in card['steps'] if item['step'] == 'build')
     assert build['detail'] == '变更 3 件 | 末根 2026-12-11'
     assert card['slowest'][0]['step'] == 'build'
-    assert [item['step'] for item in card['failed']] == ['manifest']
-    assert [item['step'] for item in card['warnings']] == ['fund_quote']
+    assert [item['step'] for item in card['failed']] == ['manifest', 'fund_quote']
+    assert card['warnings'] == []
     assert card['skipped'] == []
     assert card['not_run'] == ['gate']
     assert card['changed_files'] == 2
@@ -99,7 +99,7 @@ def test_step_card_keeps_previous_runs_same_day(tmp_path, monkeypatch):
 
 
 def test_step_card_skipped_not_counted_as_ok(tmp_path, monkeypatch):
-    """跳过/未运行的步骤记 skipped，不混进 ok；源端滞后仍单独记 warning。"""
+    """跳过/未运行的步骤记 skipped，不混进 ok；critical 源端滞后记 failed。"""
     root = _store(tmp_path)
     monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
     monkeypatch.delenv('QUANT_RUN_TOKEN', raising=False)
@@ -116,13 +116,14 @@ def test_step_card_skipped_not_counted_as_ok(tmp_path, monkeypatch):
 
     card = json.loads(path.read_text(encoding='utf-8'))
     assert {item['step']: item['status'] for item in card['steps']} == {
-        'dividend': 'skipped', 'fund_quote': 'warning'}
+        'dividend': 'skipped', 'fund_quote': 'failed'}
     assert card['counts']['ok'] == 0
     assert card['counts']['skipped'] == 1
-    assert card['counts']['warning'] == 1
+    assert card['counts']['warning'] == 0
+    assert card['counts']['failed'] == 1
     assert [item['step'] for item in card['skipped']] == ['dividend']
     line = du._summary_line(_plan(root), outcomes, {}, 3.0)
-    assert '跳过 1' in line and '告警 1' in line
+    assert '跳过 1' in line and '失败 1' in line
 
 
 def test_step_card_preflight_skip_exposes_reason_category(tmp_path, monkeypatch):

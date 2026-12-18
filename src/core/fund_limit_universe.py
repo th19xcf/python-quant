@@ -41,7 +41,6 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from src.data.local_store.paths import default_store_root
 from src.utils.hashing import sha256_file
 
 # === BEGIN GENERATED DATA ===
@@ -185,7 +184,21 @@ EXCLUDED_CODES: dict[str, str] = {
 _BEGIN = '# === ' + 'BEGIN GENERATED DATA ==='
 _END = '# === ' + 'END GENERATED DATA ==='
 
-_DEFAULT_ROOT = default_store_root()
+
+def _default_root() -> Path:
+    """默认列存根目录：仓库根 + 配置层 ``local_store_path`` 的默认值。
+
+    ``src/core`` 是分层最底层，导入 ``src.data`` 下的路径模块会与数据层反向
+    导入 ``src.core.market_rules`` 构成包级循环依赖，且本文件不得重复写死列存
+    相对路径（``tests/test_local_store_paths_guard.py`` 的硬编码基线只减不增）。
+    因此相对路径取配置层默认值这一唯一来源（不读环境变量，保持「默认根」语义），
+    再以仓库根为基准解析；取值与数据层 ``default_store_root()`` 一致，由
+    ``tests/test_price_limit_rules.py`` 的一致性断言锁定。
+    """
+    from src.utils.config import DataSettings  # noqa: PLC0415 - 仅默认值路径需要
+
+    relative = DataSettings.model_fields['local_store_path'].default
+    return Path(__file__).resolve().parents[2] / str(relative)
 
 
 def scan(root: Path | str | None = None) -> dict[str, Any]:
@@ -201,7 +214,7 @@ def scan(root: Path | str | None = None) -> dict[str, Any]:
         ExecutionRules,
     )
 
-    base = _DEFAULT_ROOT if root is None else Path(root)
+    base = _default_root() if root is None else Path(root)
     path = base / SOURCE_PATH
     frame = pd.read_parquet(path, columns=['ts_code', 'name', 'fund_type'])
     etf = frame[frame['fund_type'].astype(str).str.upper() == 'ETF']

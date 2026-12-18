@@ -36,9 +36,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from tools import token_cost_report as token_report
-
 ROOT = Path(__file__).resolve().parents[1]
+#: 以 ``python tools/dispatch_cost_report.py`` 直接执行时仓库根不在 sys.path，
+#: ``from tools import ...`` 会以 ModuleNotFoundError 退出 1（入口契约测试实测），
+#: 与其它 tools 脚本同法先补仓库根，再导入同族模块。
+sys.path.insert(0, str(ROOT))
+
+from tools import token_cost_report as token_report  # noqa: E402
+
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 DEFAULT_WORK = ROOT / 'work'
 DEFAULT_TOKEN_LOG = token_report.DEFAULT_LOG

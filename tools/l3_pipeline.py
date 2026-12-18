@@ -69,6 +69,8 @@ TRADING_DAYS = 252
 THRESHOLD_VERSION = "L3-THRESH-2026-12-06"
 MODES = ("shadow", "formal")
 SNAPSHOT_SUFFIX = "T15:00:00Z"
+#: 族表唯一真源：N_family 按 ``family_id`` 内的试验序号取（跨族不合并）。
+FAMILIES_PATH = ROOT / "config" / "l3_families.json"
 EFFECTIVE_SUFFIX = "T09:00:00Z"
 VERDICT_FOR_STATE = {
     "PASS": "pass",
@@ -430,6 +432,27 @@ def _family_snapshot(family_id: str, lineage_id: str, spec_hash: str,
     return table.snapshot(snapshot_at)
 
 
+def resolve_family_n_trials(family_id: str,
+                            path: Path | None = None) -> tuple[int, str]:
+    """按族表取 ``N_family``（RD-11：两条线调用 ``n_trials=N_family``）。
+
+    返回 ``(n_trials, source)``。族表缺该族记录（影子族带 ``shadow:`` 前缀、
+    或尚未登记）时按显式规则回退 ``n_trials=1``：首判 N=1 本身正确，但必须
+    在 stderr 报警，避免「未登记」被静默当成无多重检验惩罚。
+    """
+    families_path = Path(path) if path is not None else FAMILIES_PATH
+    if not isinstance(family_id, str) or not family_id:
+        raise ValueError("family_id 必填：n_trials 必须按族表重算，不得自报")
+    try:
+        from tools.l6_robustness import family_n_trials  # noqa: PLC0415
+
+        return int(family_n_trials(family_id, families_path)), "family_table"
+    except (ValueError, OSError) as exc:
+        print(f"[l3_pipeline][告警] 族 {family_id} 无可用族表记录，按 n_trials=1 "
+              f"计算（{families_path}）：{exc}", file=sys.stderr)
+        return 1, "fallback_single_trial"
+
+
 def _runtime(spec: Mapping[str, Any]) -> str:
     params = (spec.get("signal_definition") or {}).get("transform_params") or {}
     value = params.get("formula_registry_version")
@@ -756,6 +779,10 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
     def p3():
         win = ctx["windows"]
         daily = _daily_series(win, ctx["exec"])
+        # 试验数按族表 N_family 取，不得硬编码 1（否则重判/多试验不施加去偏）。
+        n_trials, n_trials_source = resolve_family_n_trials(family_id)
+        ctx["n_trials"] = n_trials
+        ctx["n_trials_source"] = n_trials_source
         if line == "cs_top_decile_long":
             # 置换规模可被 case.n_perm 覆盖：契约 B=500 为下限，判决按扩样上限
             # B=5000 执行；spec 内 null_distribution.B 保持不变（spec_hash 冻结）。
@@ -763,13 +790,13 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
                          or (spec.get("null_distribution") or {}).get("B") or 500)
             ctx["n_perm"] = n_perm
             result = stats.evaluate(
-                win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
+                win, ctx["exec"], n_trials=n_trials, spec_hash=spec_hash,
                 data_end=win["data_end"], v_rule=_v_rule(spec),
                 cross_section=ctx["cs"]["panel"],
                 n_perm_cross_section=n_perm)
         else:
             result = stats.evaluate(
-                win, ctx["exec"], n_trials=1, spec_hash=spec_hash,
+                win, ctx["exec"], n_trials=n_trials, spec_hash=spec_hash,
                 data_end=win["data_end"], v_rule=_v_rule(spec),
                 shift_evaluator=_shift_evaluator(win, daily, 1))
         ctx["stats"] = result
@@ -846,6 +873,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         judge = _judge_view(state, spec_hash, lineage_id, snapshot_at)
         snapshot = _family_snapshot(family_id, lineage_id, spec_hash,
                                     effective_at, snapshot_at)
+        # 本地快照只含本轮一条 trial（n_trials 恒为 1）；落盘口径必须与 P3 实际
+        # 计算用的族表 N_family 对齐，否则 evidence selfcheck 复算 DSR 会对不上。
+        snapshot["n_trials"] = int(ctx.get("n_trials") or snapshot["n_trials"])
         reason = ctx["uncomputable"]
         if not reason and ctx["dsr"] is None:
             reason = "DSR 不可估计（淘汰第 7 条）"

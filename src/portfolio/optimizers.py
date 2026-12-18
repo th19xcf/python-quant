@@ -45,6 +45,13 @@ def _finite_or_none(value: float) -> float | None:
     return number if np.isfinite(number) else None
 
 
+def _industry_constraint_jacobian(size: int, indices: np.ndarray) -> np.ndarray:
+    """行业上限约束 ``cap - sum(w[indices])`` 的梯度：命中位 ``-1``，其余 ``0``。"""
+    jacobian = np.zeros(size, dtype=float)
+    jacobian[indices] = -1.0
+    return jacobian
+
+
 @dataclass(frozen=True)
 class OptimizationResult:
     """单次组合优化的权重、组合指标与诊断。"""
@@ -91,6 +98,11 @@ class PortfolioOptimizer:
         backend: ``native``（默认）或惰性可选的 ``pypfopt`` / ``riskfolio``。
         annualize_covariance: 估计协方差时是否年化；直接给定协方差时不生效。
         periods_per_year: 年化周期数，默认 252。
+        analytic_gradient: 原生后端是否使用目标函数解析梯度；默认 ``False``
+            （有限差分，与基线行为一致）。置 ``True`` 可把目标评估次数降
+            1~2 个数量级，但 max_sharpe 在 n≥100 时可能触发 SLSQP 线搜索
+            失败（已知问题，不在本补丁修求解器）。线性约束恒用解析
+            Jacobian，不受该开关影响。
     """
 
     method: str = 'max_sharpe'
@@ -103,6 +115,7 @@ class PortfolioOptimizer:
     backend: str = 'native'
     annualize_covariance: bool = True
     periods_per_year: int = 252
+    analytic_gradient: bool = False
 
     def optimize(
         self,
@@ -287,11 +300,21 @@ class PortfolioOptimizer:
                 'fun': lambda w, idx=indices, limit=cap: limit - float(np.sum(w[idx])),
             })
         objective = self._objective(mu, cov)
+        gradient = self._gradient(mu, cov) if self.analytic_gradient else None
+        # 约束均为线性，恒用解析 Jacobian：既省去无意义的有限差分，
+        # 也避免约束梯度噪声污染解；目标梯度仍可按开关退回有限差分。
+        constraints[0]['jac'] = lambda w: np.ones(int(np.size(w)))
+        for constraint, (indices, _cap) in zip(
+                constraints[1:], industry, strict=True):
+            constraint['jac'] = (
+                lambda w, idx=indices: _industry_constraint_jacobian(
+                    int(np.size(w)), idx))
         best: tuple[float, np.ndarray, Any] | None = None
         for start in self._starting_points(mu, cov, lower, upper):
             outcome = minimize(
                 objective,
                 start,
+                jac=gradient,
                 method='SLSQP',
                 bounds=bounds,
                 constraints=constraints,
@@ -300,7 +323,10 @@ class PortfolioOptimizer:
             weights = np.asarray(outcome.x, dtype=float)
             penalty = self._infeasibility(weights, lower, upper, industry)
             value = float(outcome.fun) if np.isfinite(outcome.fun) else float('inf')
-            score = value + penalty * 1e6
+            # 容差内的约束残差视为 0，避免机器精度噪声（~1e-16）压过目标差（~1e-12）
+            # 主导多初值点选择；超出容差仍按 1e6 重罚。
+            excess = max(0.0, penalty - _FEASIBILITY_TOL)
+            score = value + excess * 1e6
             if best is None or score < best[0]:
                 best = (score, weights, outcome)
         if best is None:
@@ -375,6 +401,33 @@ class PortfolioOptimizer:
             return float(np.sum((contributions - target) ** 2))
 
         return risk_parity
+
+    def _gradient(self, mu: np.ndarray, cov: np.ndarray) -> Callable[[np.ndarray], np.ndarray]:
+        """目标函数的解析梯度，与 :meth:`_objective` 的各分支一一对应。"""
+        if self.method == 'min_volatility':
+            return lambda w: 2.0 * (cov @ w)
+        if self.method == 'max_sharpe':
+            risk_free_rate = float(self.risk_free_rate)
+
+            def negative_sharpe_gradient(w: np.ndarray) -> np.ndarray:
+                covariance_w = cov @ w
+                variance = float(w @ covariance_w)
+                effective = max(variance, _EPS)
+                volatility = np.sqrt(effective)
+                excess = float(w @ mu) - risk_free_rate
+                return -(mu - excess * covariance_w / effective) / volatility
+
+            return negative_sharpe_gradient
+        n_assets = int(mu.size)
+
+        def risk_parity_gradient(w: np.ndarray) -> np.ndarray:
+            marginal = cov @ w
+            contributions = w * marginal
+            target = float(w @ marginal) / n_assets
+            deviation = contributions - target
+            return 2.0 * (deviation * marginal + cov @ (w * deviation))
+
+        return risk_parity_gradient
 
     def _backend_weights(
         self,
@@ -510,6 +563,7 @@ def optimize_portfolio(
     backend: str = 'native',
     annualize_covariance: bool = True,
     periods_per_year: int = 252,
+    analytic_gradient: bool = False,
 ) -> OptimizationResult:
     """无状态便捷入口，参数语义见 :class:`PortfolioOptimizer`。"""
     optimizer = PortfolioOptimizer(
@@ -523,6 +577,7 @@ def optimize_portfolio(
         backend=backend,
         annualize_covariance=annualize_covariance,
         periods_per_year=periods_per_year,
+        analytic_gradient=analytic_gradient,
     )
     return optimizer.optimize(
         expected_returns, covariance, returns=returns, asset_names=asset_names)
