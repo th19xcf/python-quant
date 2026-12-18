@@ -23,6 +23,11 @@
 t 清单（6 个，覆盖不同年份、退市前后与 ST 切换前后）：
 2008-06-30 / 2011-12-30 / 2014-12-31 / 2015-12-31 / 2022-12-30 / 2026-11-19。
 
+输入快照钉在 ``FULL_END``（全量侧也按该日截断，而不是直接读整个真实列存）：
+真实列存每天向后增长，若全量侧无界读取，基线会随数据更新漂移（``stale_feed`` /
+``placeholder_price`` 依赖末日行），同一提交两天后跑出不同结论。钉住后仍保留全部
+t 之后的真实数据（最晚 t=2026-11-19 < FULL_END），「不偷看未来」的语义不变。
+
 比对范围：区间表按「起点 + 该时点是否仍处于区间内」投影；``status_at`` 按
 状态/flag/疑似标记/区间起点；``is_tradable`` 与 ``exclusion_reasons`` 按
 (原因码, 严重度, 末次交易日) 集合。行数类字段（expected_rows/missing_rows）
@@ -45,6 +50,7 @@ t 清单（6 个，覆盖不同年份、退市前后与 ST 切换前后）：
 
 from __future__ import annotations
 
+import functools
 import shutil
 from datetime import date, datetime
 from pathlib import Path
@@ -59,7 +65,12 @@ from src.utils.config import get_config
 
 pytestmark = pytest.mark.slow
 
-REAL_ROOT = resolve_store_root(get_config())
+
+@functools.lru_cache(maxsize=1)
+def _real_root() -> Path:
+    """真实列存根目录；用例执行时才解析，不在收集期绑定本机配置。"""
+    return resolve_store_root(get_config())
+
 
 STOCKS = [
     '000004.SZ', '000017.SZ', '000024.SZ', '000562.SZ', '000425.SZ',
@@ -79,7 +90,7 @@ T_LIST = [
     date(2022, 12, 30),
     date(2026, 11, 19),
 ]
-FULL_END = date(2026, 11, 20)
+FULL_END = date(2026, 11, 20)  # 输入快照上界（全量侧与 as_of 锚点都用它）
 
 _REQUIRED = [
     'meta/daily_index.parquet',
@@ -130,13 +141,14 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True)
+    real = _real_root()
 
-    di = pl.read_parquet(REAL_ROOT / 'meta/daily_index.parquet')
+    di = pl.read_parquet(real / 'meta/daily_index.parquet')
     di = di.filter(pl.col('ts_code').is_in(ALL_CODES))
     di_rows = {row['ts_code']: row for row in di.to_dicts()}
     kept: list[dict] = []
     for code in ALL_CODES:
-        src = _quote_path(REAL_ROOT, code)
+        src = _quote_path(real, code)
         if not src.is_file():
             continue
         frame = pl.read_parquet(src)
@@ -159,7 +171,7 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
     _write(dst / 'meta/daily_index.parquet',
            pl.DataFrame(kept, schema=di.schema))
 
-    basic = pl.read_parquet(REAL_ROOT / 'meta/stock_basic.parquet')
+    basic = pl.read_parquet(real / 'meta/stock_basic.parquet')
     basic = basic.filter(pl.col('ts_code').is_in(ALL_CODES))
     if cutoff is not None:
         basic = basic.with_columns(
@@ -167,7 +179,7 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
             .otherwise(pl.col('delist_date')).alias('delist_date'))
     _write(dst / 'meta/stock_basic.parquet', basic)
 
-    names = pl.read_parquet(REAL_ROOT / 'meta/name_history.parquet')
+    names = pl.read_parquet(real / 'meta/name_history.parquet')
     names = names.filter(pl.col('ts_code').is_in(ALL_CODES))
     if cutoff is not None:
         # t 时点不知道当前名称何时结束 -> 末段 end_date 置空
@@ -177,17 +189,17 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
     _write(dst / 'meta/name_history.parquet', names)
 
     stock_codes = [code[:6] for code in STOCKS]
-    sz = pl.read_parquet(REAL_ROOT / 'meta/st/raw/sz_change_name.parquet')
+    sz = pl.read_parquet(real / 'meta/st/raw/sz_change_name.parquet')
     sz = sz.filter(pl.col('code').str.slice(0, 6).is_in(stock_codes))
-    notices = pl.read_parquet(REAL_ROOT / 'meta/st/raw/cninfo_notices.parquet')
+    notices = pl.read_parquet(real / 'meta/st/raw/cninfo_notices.parquet')
     notices = notices.filter(pl.col('sec_code').is_in(stock_codes))
-    closure = pl.read_parquet(REAL_ROOT / 'meta/st/raw/closure_evidence.parquet')
+    closure = pl.read_parquet(real / 'meta/st/raw/closure_evidence.parquet')
     closure = closure.filter(pl.col('ts_code').is_in(ALL_CODES))
-    conflicts = pl.read_parquet(REAL_ROOT / 'meta/st/raw/reviewed_conflicts.parquet')
+    conflicts = pl.read_parquet(real / 'meta/st/raw/reviewed_conflicts.parquet')
     conflicts = conflicts.filter(pl.col('ts_code').is_in(ALL_CODES))
-    review_cov = pl.read_parquet(REAL_ROOT / 'meta/st/raw/reviewed_coverage.parquet')
+    review_cov = pl.read_parquet(real / 'meta/st/raw/reviewed_coverage.parquet')
     review_cov = review_cov.filter(pl.col('ts_code').is_in(ALL_CODES))
-    pending = pl.read_parquet(REAL_ROOT / 'meta/st/raw/reviewed_pending.parquet')
+    pending = pl.read_parquet(real / 'meta/st/raw/reviewed_pending.parquet')
     pending = pending.filter(pl.col('ts_code').is_in(ALL_CODES))
     if cutoff is not None:
         sz = sz.filter(pl.col('change_date') <= cutoff)
@@ -217,16 +229,16 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
         _write(dst / 'meta/st/raw' / f'{name}.parquet', frame)
 
     # 现简称/曾用名登记表没有日期列，无法按 t 截断；只保留抽样标的。
-    em = pl.read_parquet(REAL_ROOT / 'meta/st/raw/em_org_basic.parquet')
+    em = pl.read_parquet(real / 'meta/st/raw/em_org_basic.parquet')
     em = em.filter(pl.col('secucode').str.slice(0, 6).is_in(
         [code[:6] for code in ALL_CODES]))
     _write(dst / 'meta/st/raw/em_org_basic.parquet', em)
 
     supp_iv = pl.read_parquet(
-        REAL_ROOT / 'meta/st/supplement/supplement_intervals.parquet')
+        real / 'meta/st/supplement/supplement_intervals.parquet')
     supp_iv = supp_iv.filter(pl.col('ts_code').is_in(ALL_CODES))
     supp_cov = pl.read_parquet(
-        REAL_ROOT / 'meta/st/supplement/supplement_coverage.parquet')
+        real / 'meta/st/supplement/supplement_coverage.parquet')
     supp_cov = supp_cov.filter(pl.col('ts_code').is_in(ALL_CODES))
     if cutoff is not None:
         supp_iv = supp_iv.filter(pl.col('start_date') <= cutoff).with_columns(
@@ -241,19 +253,19 @@ def _materialize(dst: Path, cutoff: date | None) -> None:  # noqa: C901 - 截断
     _write(dst / 'meta/st/supplement/supplement_coverage.parquet', supp_cov)
 
     snapshots = pl.read_parquet(
-        REAL_ROOT / 'meta/st_status/st_status_history.parquet')
+        real / 'meta/st_status/st_status_history.parquet')
     snapshots = snapshots.filter(pl.col('code').is_in(ALL_CODES))
     if cutoff is not None:
         snapshots = snapshots.filter(pl.col('as_of') <= cutoff)
     _write(dst / 'meta/st_status/st_status_history.parquet', snapshots)
 
     ledger = pl.read_parquet(
-        REAL_ROOT / 'meta/trading_calendar/session_ledger.parquet')
+        real / 'meta/trading_calendar/session_ledger.parquet')
     if cutoff is not None:
         ledger = ledger.filter(pl.col('date') <= cutoff)
     _write(dst / 'meta/trading_calendar/session_ledger.parquet', ledger)
 
-    dividend = pl.read_parquet(REAL_ROOT / 'factors/stock_dividend.parquet')
+    dividend = pl.read_parquet(real / 'factors/stock_dividend.parquet')
     dividend = dividend.filter(pl.col('ts_code').is_in(ALL_CODES))
     if cutoff is not None:
         mask = []
@@ -277,11 +289,15 @@ def _run_pipelines(root: Path, as_of: date) -> None:
 
 @pytest.fixture(scope='module')
 def baseline(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    if not all((REAL_ROOT / rel).is_file() for rel in _REQUIRED):
-        pytest.skip(f'本地列存缺少输入，跳过：{REAL_ROOT}')
+    real_root = _real_root()
+    if not all((real_root / rel).is_file() for rel in _REQUIRED):
+        pytest.skip(f'本地列存缺少输入，跳过：{real_root}')
     root = tmp_path_factory.mktemp('pit_full')
-    assert REAL_ROOT not in root.parents
-    _materialize(root, None)
+    assert real_root not in root.parents
+    # 全量侧也按 ``FULL_END`` 钉死快照：真实列存每天往后长，直接读全量会让基线输入
+    # 随数据更新漂移（stale_feed / placeholder_price 依赖末日行），结果不可复现。
+    # 钉到 FULL_END 仍保留全部 t 之后的真实数据（最晚 t=2026-11-19 < FULL_END）。
+    _materialize(root, FULL_END)
     _run_pipelines(root, FULL_END)
     return root
 
@@ -291,7 +307,7 @@ def cutoff_run(request: pytest.FixtureRequest, baseline: Path,
                tmp_path_factory: pytest.TempPathFactory) -> tuple[date, Path]:
     t = request.param
     root = tmp_path_factory.mktemp(f'pit_{t.isoformat()}')
-    assert REAL_ROOT not in root.parents
+    assert _real_root() not in root.parents
     _materialize(root, t)
     _run_pipelines(root, t)
     return t, root

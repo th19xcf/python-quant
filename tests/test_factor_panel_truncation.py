@@ -11,7 +11,8 @@
 
 两组：
 1. 合成数据（快）：3 只标的，含停牌缺行、新股中途上市，t 取 4 个位置；
-2. 真实行情（slow）：6 只股票，t 取 3 个历史交易日。
+2. 真实行情（slow）：6 只股票，t 取 3 个历史交易日；输入窗口固定为
+   2017-01-01 ~ 2026-11-20，不随真实列存向后增长而漂移。
 """
 from __future__ import annotations
 
@@ -94,6 +95,10 @@ def test_factor_panel_truncation_real_quotes() -> None:
     root = resolve_store_root(get_config())
     codes = ['600000.SH', '600519.SH', '000001.SZ', '000002.SZ', '300750.SZ', '601318.SH']
     frames = []
+    #: 输入窗口钉死：起点固定 2017-01-01，终点固定 2026-11-20（与
+    #: ``test_no_lookahead_truncation`` 的 FULL_END 同一锚点，仍晚于最晚的
+    #: t=2024-09-30 约两年）。不钉终点则全量面板随真实列存每日增长，结论不可复现。
+    window_start, window_end = date(2017, 1, 1), date(2026, 11, 20)
     for code in codes:
         path = root / 'quotes' / 'stock' / code[-2:].lower() / f'{code}.parquet'
         if not path.is_file():
@@ -104,7 +109,7 @@ def test_factor_panel_truncation_real_quotes() -> None:
         frames.append(df.with_columns([
             (pl.col(c) * fac).alias(c) for c in ('open', 'high', 'low', 'close')
         ] + [pl.col('amount').alias('raw_amount'), pl.col('date').cast(pl.Date)])
-            .filter(pl.col('date') >= date(2017, 1, 1)).drop('hfq_factor'))
+            .filter(pl.col('date').is_between(window_start, window_end)).drop('hfq_factor'))
     if not frames:
         pytest.skip('本地行情不可用')
     raw = pl.concat(frames, how='vertical_relaxed')

@@ -190,7 +190,7 @@ def test_period_range_anchors_on_latest_trade_date():
     assert _period_range('未知周期', date(2024, 12, 31))[0] == date(2023, 12, 31)
 
 
-def test_latest_trade_date_reads_database_and_falls_back():
+def test_latest_trade_date_reads_database_and_falls_back(monkeypatch):
     class _FakeSession:
         def query(self, *_args):
             return self
@@ -208,7 +208,15 @@ def test_latest_trade_date_reads_database_and_falls_back():
         def get_session(self):
             raise OperationalError('SELECT 1', {}, Exception('db down'))
 
-    assert screen_stocks_module._latest_trade_date(_BrokenDB()) == date.today()
+    # 兜底分支返回 date.today()：直接拿当天比对等于「跑哪天算哪天」，是时间炸弹。
+    # 把模块内的 date 换成冻结当天来钉死期望值，断言语义仍是「DB 不可达时回退到当天」。
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2024, 12, 31)
+
+    monkeypatch.setattr(screen_stocks_module, 'date', _FrozenDate)
+    assert screen_stocks_module._latest_trade_date(_BrokenDB()) == date(2024, 12, 31)
 
 
 def test_screen_stocks_returns_non_empty_with_fixed_today(monkeypatch):
