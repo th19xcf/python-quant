@@ -364,6 +364,21 @@ def test_industry_rules_require_full_industry_map():
     pipeline._assert_industry_rules_ready(industry_engine, {'A': '银行'}, ['A'])
 
 
+def test_industry_rules_allow_fund_codes_without_industry():
+    """场内基金无申万行业，不得因缺标签报错；个股缺标签仍要报错。"""
+    from src.backtest.runner import pipeline
+    from src.risk import MaxIndustryWeight, RiskEngine
+
+    industry_engine = RiskEngine([MaxIndustryWeight(0.30)])
+    pipeline._assert_industry_rules_ready(
+        industry_engine, {}, ['510300.SH', '159915.SZ'])   # 纯 ETF 组合 → 放行
+    pipeline._assert_industry_rules_ready(
+        industry_engine, {'600000.SH': '银行'}, ['600000.SH', '510300.SH'])
+    with pytest.raises(RuntimeError, match='未覆盖'):
+        pipeline._assert_industry_rules_ready(
+            industry_engine, {}, ['510300.SH', '600000.SH'])
+
+
 class _StubEngine:
     """只记录 run_backtest 入参，验证 pipeline 到引擎的接线。"""
 

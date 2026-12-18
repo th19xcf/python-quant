@@ -247,8 +247,19 @@ def _assert_industry_rules_ready(risk_engine: Any, industry_map: Dict[str, str],
              if getattr(rule, 'requires_industry', False)]
     if not needs:
         return
-    missing = sorted(code for code in codes if not industry_map.get(code))
-    if not industry_map or missing:
+    from src.core.market_rules import ExecutionRules
+
+    # 场内基金（ETF / LOF / 分级）本身没有申万一级行业，行业集中度对它们
+    # 无口径可评（``industry_pit_sw`` 只覆盖个股）。这类标的按「无行业约束」
+    # 放行并记账；个股缺标签仍视为接线缺口，继续显式报错。
+    funds = sorted(code for code in codes if ExecutionRules.is_fund(code))
+    if funds:
+        logger.info('行业类风控规则已装配，{} 只场内基金无申万行业，按无行业约束放行（{}{}）',
+                    len(funds), funds[:5], '...' if len(funds) > 5 else '')
+    missing = sorted(code for code in codes
+                     if not ExecutionRules.is_fund(code)
+                     and not industry_map.get(code))
+    if missing:
         raise RuntimeError(
             f'行业类风控规则已装配（{needs}），但行业映射为空或未覆盖 {len(missing)} 只'
             f'（{missing[:10]}）；拒绝静默按空行业放行，请先补齐行业映射')

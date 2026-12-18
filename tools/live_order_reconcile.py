@@ -233,6 +233,10 @@ def engine_export(signals: list[dict[str, Any]], *, capital: float, end: str,
     已含在滑点内（``BASE_COST.impact_coef=0``，见 MC-2026-12-14），需要
     复现阶梯容量档时由调用方显式传 ``impact_coef``。模型权重与资金口径
     不做任何改写；``data`` 可注入合成面板做离线测试。
+
+    行业映射与其它回测路径同源同口径：按信号起点取 ``industry_pit_sw``
+    的 PIT 区间（``compute.load_industry_map``，不新写读表逻辑），不把
+    后续行业归属回填历史；场内基金无申万行业时由 pipeline 守卫记账放行。
     """
     from datetime import date as day_type
 
@@ -284,7 +288,8 @@ def engine_export(signals: list[dict[str, Any]], *, capital: float, end: str,
         'dividend_tax': {'enabled': False},
     }}
     result, used, secs = pipeline.run_engine(
-        data, schedules_from_signals(by_day, prev_day), spec, None, None,
+        data, schedules_from_signals(by_day, prev_day), spec, None,
+        compute.load_industry_map(list(data), start), None,
         constraints='full')
     from src.backtest.reporting.order_adapter import reconcile_result
 
