@@ -116,8 +116,38 @@ def test_fetch_ann_date_map_writes_single_table_and_reuses_cache(
     assert again.fetch_ann_date_map(date(2025, 9, 30))['600519'][0] == date(2025, 10, 30)
 
 
-def test_fetch_ann_date_map_progress_in_staging(tmp_path,
-                                                monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ann_date_cache_refreshed_inside_disclosure_window(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """披露期内的非空缓存不得直接复用，否则后披露公司永久缺公告日。"""
+    monkeypatch.setattr(collector.requests, 'get',
+                        lambda *_a, **_k: _FakeResponse([_ann_row('600519', '2025-10-30')]))
+    FinancialsCollector(tmp_path, workers=1,
+                        request_interval=0.0).fetch_ann_date_map(date(2025, 9, 30))
+
+    monkeypatch.setattr(collector, 'ann_date_cache_settled', lambda *_a, **_k: False)
+    calls: list[dict[str, object]] = []
+    later = [_ann_row('600519', '2025-10-30'), _ann_row('000001', '2025-10-31')]
+
+    def fake_get(_url: str, params: dict[str, object] | None = None, **_):
+        calls.append(dict(params or {}))
+        return _FakeResponse(later)
+
+    monkeypatch.setattr(collector.requests, 'get', fake_get)
+    mapped = FinancialsCollector(tmp_path, workers=1, request_interval=0.0) \
+        .fetch_ann_date_map(date(2025, 9, 30))
+    assert calls, '披露期内必须重新向源端确认'
+    assert mapped['000001'][0] == date(2025, 10, 31)
+
+
+def test_ann_date_cache_settled_boundary() -> None:
+    assert not collector.ann_date_cache_settled(date(2025, 9, 30), date(2025, 11, 14))
+    assert collector.ann_date_cache_settled(date(2025, 9, 30), date(2025, 11, 16))
+    assert not collector.ann_date_cache_settled(date(2025, 12, 31), date(2026, 5, 10))
+    assert collector.ann_date_cache_settled(date(2025, 12, 31), date(2026, 5, 16))
+
+
+def test_fetch_ann_date_map_progress_in_staging(
+        tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = [_ann_row('600519', '2025-10-30')]
     monkeypatch.setattr(collector.requests, 'get',
                         lambda *_a, **_k: _FakeResponse(payload))

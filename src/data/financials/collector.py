@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -356,14 +356,21 @@ class FinancialsCollector:
         period = period_end.strftime('%Y-%m-%d')
         cached = store.read_ann_date_map(period_end, self.store_root)
         has_parent = 'parent_net_profit' in cached.columns
-        # 旧缓存可能缺归母净利润列，此时即使未 force 也要重拉补齐
-        if not force and not cached.is_empty() and has_parent:
+        # 旧缓存可能缺归母净利润列，此时即使未 force 也要重拉补齐；此外缓存只有
+        # 在法定披露截止日之后才算稳定——披露期内首次抓到的非空缓存若直接复用，
+        # 后披露公司会永久缺公告日（2026-12-18 同类排查发现）。
+        settled = ann_date_cache_settled(period_end, date.today())
+        if not force and not cached.is_empty() and has_parent and settled:
             return {
                 str(row['symbol']): (
                     row['ann_date'], row['update_date'],
                     row['parent_net_profit'])
                 for row in cached.to_dicts()
             }
+
+        if not force and not cached.is_empty() and has_parent and not settled:
+            logger.info(f'[financials] {period} 公告日缓存处于披露期内'
+                        f'（{cached.height:,} 只），向源端重新确认')
 
         rows: list[dict[str, Any]] = []
         page = 1
@@ -920,6 +927,15 @@ def statutory_deadline(period_end: date) -> date:
     if period_end.month == 9:
         return date(period_end.year, 10, 31)
     return date(period_end.year + 1, 4, 30)
+
+
+ANN_DATE_SETTLE_GRACE_DAYS = 15
+
+
+def ann_date_cache_settled(period_end: date, today: date) -> bool:
+    """公告日映射缓存是否已稳定（法定披露截止日 + 宽限之后）。"""
+    return today > statutory_deadline(period_end) + timedelta(
+        days=ANN_DATE_SETTLE_GRACE_DAYS)
 
 
 def infer_ts_code(symbol: str) -> str:
