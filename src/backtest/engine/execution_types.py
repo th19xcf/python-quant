@@ -618,6 +618,11 @@ class RiskGate:
         self.risk_engine = risk_engine
         self.industry_map = dict(industry_map or {})
         self.on_missing = on_missing
+        #: 影子模式跟随风控引擎上的开关：组合限额类规则违规只记账不拦截，
+        #: 涨跌停/停牌/流动性等不可成交类规则仍按原逻辑硬拦截。
+        self.shadow = bool(getattr(risk_engine, 'shadow', False))
+        #: 影子拒单独立存放，禁止并入 ``ctx.rejected_orders``（会污染告警与门禁）
+        self.shadow_rejections: List[Dict[str, Any]] = []
         #: 本次回测在「无风控」状态下放行的候选订单数（写入结果供审计）
         self.bypassed_orders = 0
 
@@ -677,6 +682,19 @@ class RiskGate:
         )
         gate = self.risk_engine.gate([order], book.snapshot(equity_curve, suspended))
         if not gate.rejected:
+            if gate.shadow:
+                # 影子模式：组合限额类违规只登记，订单照常成交。
+                _, shadow_rule, shadow_reason = gate.shadow[0]
+                self.shadow_rejections.append({
+                    OUT_DATE: trade_date,
+                    OUT_SIDE: side,
+                    OUT_TS_CODE: ts_code,
+                    'qty': qty,
+                    'price': price,
+                    'rule': shadow_rule,
+                    'reason': shadow_reason,
+                    'shadow': True,
+                })
             return None
 
         _, rule_name, reason = gate.rejected[0]

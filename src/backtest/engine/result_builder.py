@@ -123,6 +123,11 @@ class ResultBuilder:
             result['avg_buy_scale'] = (
                 ctx.buy_scale_sum / ctx.scaled_buy_orders
                 if ctx.scaled_buy_orders else 1.0)
+        if ctx.gate.shadow:
+            # 影子模式：组合限额类违规只登记不拦截。独立成键，禁止并入
+            # ``rejected_orders`` / ``risk_summary.total_rejected``，否则会污染
+            # 既有告警与门禁；非影子模式不产出该键，结果键集合逐位不变。
+            result['shadow_rejected_orders'] = ctx.gate.shadow_rejections
         if result_meta:
             result.update(result_meta)
 
@@ -147,7 +152,7 @@ class ResultBuilder:
         effective_engine = ctx.gate.risk_engine
         if effective_engine is None:
             return None
-        return {
+        summary = {
             'rules': [r.name for r in effective_engine.rules],
             'total_rejected': len(ctx.rejected_orders),
             # 用 format(**r) 而不是逐字段下标：拒单记录字段名是输出 schema，
@@ -157,6 +162,17 @@ class ResultBuilder:
                 for r in ctx.rejected_orders
             ],
         }
+        if ctx.gate.shadow:
+            # 影子拒单单独汇总：total_rejected 仍是真实拒单数，两者不可相加
+            shadowed = ctx.gate.shadow_rejections
+            summary['shadow_total'] = len(shadowed)
+            summary['shadow_by_rule'] = dict(
+                Counter(item.get('rule') for item in shadowed))
+            summary['shadow_reject_detail'] = [
+                '[{date}] {side} {ts_code} qty={qty} → {rule}: {reason}'.format(**r)
+                for r in shadowed
+            ]
+        return summary
 
     def _build_risk_gate(self, ctx: RunContext) -> Dict[str, Any]:
         """组装 risk_gate 摘要：是否启用、缺失口径、是否兜底装配、放行笔数与规则名。"""

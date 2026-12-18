@@ -51,6 +51,9 @@ class PortfolioRiskLimits:
     """
 
     enabled: bool = False
+    #: 影子模式：组合限额规则照常判定并记录被拒原因，但订单不剔除；硬拦截
+    #: （涨跌停/停牌/流动性）不受影响。需与 ``enabled=True`` 同开才生效。
+    shadow: bool = False
     max_position_weight: float = DEFAULT_RISK_LIMITS['max_position_weight']
     max_industry_weight: float = DEFAULT_RISK_LIMITS['max_industry_weight']
     max_industry_hhi: float = DEFAULT_RISK_LIMITS['max_industry_hhi']
@@ -73,6 +76,8 @@ class PortfolioRiskLimits:
         """取值范围校验；非法配置直接抛 ``ValueError``，不做静默兜底。"""
         if not isinstance(self.enabled, bool):
             raise TypeError(f'enabled 必须是布尔值，实际 {self.enabled!r}')
+        if not isinstance(self.shadow, bool):
+            raise TypeError(f'shadow 必须是布尔值，实际 {self.shadow!r}')
         for name in ('max_position_weight', 'max_industry_weight',
                      'max_industry_hhi', 'max_drawdown', 'max_gross_exposure',
                      'max_order_volume_ratio', 'max_adv_participation'):
@@ -133,6 +138,7 @@ class PortfolioRiskLimits:
             'volatility_window': self.volatility_window,
             'include_industry': self.include_industry,
             'include_liquidity': self.include_liquidity,
+            'shadow': self.shadow,
         }
 
     def build_rules(self, base_rules: List[Rule] | None = None) -> List[Rule]:
@@ -158,9 +164,14 @@ class PortfolioRiskLimits:
         return rules
 
     def build_risk_engine(self, base_rules: List[Rule] | None = None) -> RiskEngine:
-        """构造带组合约束的 ``RiskEngine``（关闭时只含调用方给出的基础规则）。"""
+        """构造带组合约束的 ``RiskEngine``（关闭时只含调用方给出的基础规则）。
+
+        ``shadow=True`` 且 ``enabled=True`` 时引擎进入影子模式：组合限额类规则
+        违规只记录、不拦截订单。
+        """
         self.validate()
-        return RiskEngine(self.build_rules(base_rules))
+        return RiskEngine(self.build_rules(base_rules),
+                          shadow=self.enabled and self.shadow)
 
 
 def load_portfolio_risk_limits(

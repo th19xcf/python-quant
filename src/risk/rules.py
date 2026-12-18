@@ -367,6 +367,10 @@ class Rule(ABC):
     #: 是否依赖 ``order.industry`` 标签；装配层据此校验行业映射是否接线，
     #: 避免「装了行业规则但 industry_map 为空」时静默按空行业放行。
     requires_industry: bool = False
+    #: 是否允许在影子模式下「只记账不拦截」。只有主观组合限额类规则为 True；
+    #: 涨跌停/停牌/流动性等不可成交类规则必须保持 False，否则影子放行会生成
+    #: 虚假成交或与撮合侧容量缩放重复放松。
+    shadowable: bool = False
 
     @abstractmethod
     def check(self, order: Order, portfolio: Portfolio) -> RuleResult: ...
@@ -380,6 +384,7 @@ class MaxPositionWeight(Rule):
     """单票权重上限（默认见 ``DEFAULT_RISK_LIMITS['max_position_weight']``）。buy 时审查；sell 永远放行。"""
 
     name = 'max_position_weight'
+    shadowable = True
 
     def __init__(self, limit: float | None = None):
         self.limit = (DEFAULT_RISK_LIMITS['max_position_weight']
@@ -413,6 +418,7 @@ class MaxGrossExposure(Rule):
     """
 
     name = 'max_gross_exposure'
+    shadowable = True
 
     def __init__(self, limit: float | None = None):
         self.limit = 1.0 if limit is None else limit
@@ -440,6 +446,7 @@ class MaxIndustryWeight(Rule):
     """行业集中度上限（默认见 ``DEFAULT_RISK_LIMITS['max_industry_weight']``）。buy 时审查。"""
 
     name = 'max_industry_weight'
+    shadowable = True
     requires_industry = True
 
     def __init__(self, limit: float | None = None):
@@ -486,6 +493,7 @@ class MaxDrawdownCircuit(Rule):
     """
 
     name = 'max_drawdown_circuit'
+    shadowable = True
 
     def __init__(self, limit: float | None = None, window: int | None = None):
         self.limit = (DEFAULT_RISK_LIMITS['max_drawdown']
@@ -521,6 +529,7 @@ class MaxPortfolioVolatility(Rule):
     """
 
     name = 'max_portfolio_volatility'
+    shadowable = True
 
     def __init__(self, limit: float, window: int = 20):
         if limit <= 0:
@@ -586,6 +595,7 @@ class MinCashReserve(Rule):
     """
 
     name = 'min_cash_reserve'
+    shadowable = True
 
     def __init__(self, reserve: float | None = None):
         self.reserve = (DEFAULT_RISK_LIMITS['min_cash_reserve']
@@ -616,6 +626,7 @@ class MaxIndustryHHI(Rule):
     """
 
     name = 'max_industry_hhi'
+    shadowable = True
     requires_industry = True
 
     def __init__(self, limit: float | None = None):
@@ -863,6 +874,9 @@ class GateResult:
     """RiskEngine.gate() 返回值"""
     approved: List[Tuple[Order, str]]          # (order, rule_name_that_approved)
     rejected: List[Tuple[Order, str, str]]     # (order, rule_name, reason)
+    #: 影子模式下「规则判定未通过但订单照常放行」的记录，格式同 rejected。
+    #: 必须与 ``rejected`` 分开消费：混入会污染真实拒单计数与门禁。
+    shadow: List[Tuple[Order, str, str]] = field(default_factory=list)
 
     @property
     def approved_orders(self) -> List[Order]:
@@ -871,6 +885,10 @@ class GateResult:
     @property
     def rejected_orders(self) -> List[Tuple[Order, str, str]]:
         return self.rejected
+
+    @property
+    def shadow_count(self) -> int:
+        return len(self.shadow)
 
     @property
     def reject_count(self) -> int:
@@ -910,8 +928,12 @@ class RiskEngine:
     安全契约：未配置任何规则时 gate() 直接抛错（fail-closed），绝不放行。
     """
 
-    def __init__(self, rules: List[Rule] | None = None):
+    def __init__(self, rules: List[Rule] | None = None, *,
+                 shadow: bool = False):
         self.rules: List[Rule] = list(rules or [])
+        #: 影子模式总开关：True 时 ``shadowable`` 规则的违规只记账不拦截；
+        #: 非 ``shadowable`` 规则（涨跌停/停牌/流动性）照常硬拦截。
+        self.shadow = bool(shadow)
 
     # ------------------------------------------------------------------
     # 规则管理
@@ -927,34 +949,48 @@ class RiskEngine:
     # 闸门
     # ------------------------------------------------------------------
 
-    def gate(self, orders: List[Order], portfolio: Portfolio) -> GateResult:
+    def gate(self, orders: List[Order], portfolio: Portfolio,
+             shadow: bool | None = None) -> GateResult:
         """
-        对一批候选订单逐个审查，返回 (approved, rejected)。
+        对一批候选订单逐个审查，返回 (approved, rejected, shadow)。
 
         每条 order 按 self.rules 顺序过筛，记录全部违规规则的 name + reason
         （rejected 元组第二项为第一条失败规则名，第三项聚合所有失败原因）。
         无规则时抛 RuntimeError（fail-closed），不允许"无风控即全放行"。
+
+        ``shadow=True``（缺省取 ``self.shadow``）时，``shadowable`` 规则的违规
+        不再拦截订单，而是单独返回在 ``shadow`` 列表里；只要存在非
+        ``shadowable`` 规则违规，订单仍进 ``rejected``（硬拦截语义不变）。
         """
         if not self.rules:
             raise RuntimeError(
                 'RiskEngine 未配置任何规则，拒绝在无风控规则时放行订单（fail-closed）'
             )
 
+        effective_shadow = self.shadow if shadow is None else bool(shadow)
         approved: List[Tuple[Order, str]] = []
         rejected: List[Tuple[Order, str, str]] = []
+        shadowed: List[Tuple[Order, str, str]] = []
 
         for o in orders:
-            violations: List[Tuple[str, str]] = []
+            hard: List[Tuple[str, str]] = []
+            soft: List[Tuple[str, str]] = []
 
             for rule in self.rules:
                 result = rule.check(o, portfolio)
                 if not result.passed:
-                    violations.append((rule.name, result.reason))
+                    (soft if effective_shadow
+                     and getattr(rule, 'shadowable', False)
+                     else hard).append((rule.name, result.reason))
 
-            if violations:
-                reason = '；'.join(f'[{name}] {msg}' for name, msg in violations)
-                rejected.append((o, violations[0][0], reason))
+            if hard:
+                reason = '；'.join(f'[{name}] {msg}' for name, msg in hard)
+                rejected.append((o, hard[0][0], reason))
+            elif soft:
+                reason = '；'.join(f'[{name}] {msg}' for name, msg in soft)
+                shadowed.append((o, soft[0][0], reason))
+                approved.append((o, self.rules[-1].name))
             else:
                 approved.append((o, self.rules[-1].name))
 
-        return GateResult(approved=approved, rejected=rejected)
+        return GateResult(approved=approved, rejected=rejected, shadow=shadowed)

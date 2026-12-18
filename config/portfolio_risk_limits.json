@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "shadow": false,
   "max_position_weight": 0.1,
   "max_industry_weight": 0.3,
   "max_industry_hhi": 0.25,

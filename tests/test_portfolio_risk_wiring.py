@@ -18,10 +18,16 @@ import pytest
 from src.backtest.runner import pipeline
 from src.risk import PortfolioRiskLimits
 from src.risk.rules import (
+    MaxAdvParticipation,
     MaxGrossExposure,
+    MaxOrderVolumeRatio,
     MaxPortfolioVolatility,
+    MaxPositionWeight,
+    NoSuspendedTrade,
     Order,
     Portfolio,
+    PriceLimitTradable,
+    RiskEngine,
 )
 
 
@@ -211,3 +217,108 @@ def test_gross_exposure_rule_blocks_over_allocation():
     # 总资产 200，已有持仓 100；买入 150 后仓位 125% > 100%
     assert not rule.check(Order('600001.SH', 'buy', 15, 10.0), portfolio).passed
     assert rule.check(Order('600001.SH', 'sell', 15, 10.0), portfolio).passed
+
+
+# ---------------------------------------------------------------------------
+# 影子模式：只记录不拦截（默认关闭；硬拦截不受影响）
+# ---------------------------------------------------------------------------
+
+def test_shadow_records_rejections_but_fills_match_unlimited_baseline():
+    """影子模式：组合限额被拒原因只进影子字段，成交与不限额逐值一致。"""
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+
+    baseline = _run(data, schedules)
+    shadow_limits = PortfolioRiskLimits(
+        enabled=True, shadow=True, max_position_weight=0.10,
+        include_industry=False, include_liquidity=False, max_gross_exposure=1.0)
+    result = _run(data, schedules, limits=shadow_limits)
+
+    assert baseline['trades']
+    assert result['trades'] == baseline['trades']
+    assert result['final_equity'] == baseline['final_equity']
+    # 影子拒单不得混入真实拒单与既有汇总
+    assert result['rejected_orders'] == []
+    assert result['risk_summary']['total_rejected'] == 0
+    shadowed = result['shadow_rejected_orders']
+    assert shadowed and all(item.get('shadow') is True for item in shadowed)
+    assert {item['rule'] for item in shadowed} == {'max_position_weight'}
+    assert all(item['reason'] for item in shadowed)
+    assert result['risk_summary']['shadow_total'] == len(shadowed)
+    assert result['risk_summary']['shadow_by_rule'] == {
+        'max_position_weight': len(shadowed)}
+    assert result['portfolio_risk_limits']['shadow'] is True
+
+
+def test_shadow_flag_with_limits_disabled_adds_no_result_key():
+    """关闭态即使写了 shadow=True，也不建规则、不新增结果键。"""
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+
+    baseline = _run(data, schedules)
+    disabled = _run(data, schedules,
+                    limits=PortfolioRiskLimits(enabled=False, shadow=True))
+
+    assert disabled['trades'] == baseline['trades']
+    assert disabled['final_equity'] == baseline['final_equity']
+    assert 'portfolio_risk_limits' not in disabled
+    assert 'shadow_rejected_orders' not in disabled
+    assert 'shadow_total' not in disabled['risk_summary']
+
+
+def test_shadow_keeps_hard_rules_blocking():
+    """影子只作用于组合限额：涨跌停/停牌/流动性四类仍按原逻辑拦截。"""
+    curve = _equity_curve([1_000_000.0] * 2)
+    portfolio = Portfolio(cash=1_000_000.0, equity_curve=curve)
+    engine = RiskEngine([MaxPositionWeight(0.10), MaxOrderVolumeRatio(0.10),
+                         MaxAdvParticipation(0.10, 20), PriceLimitTradable(),
+                         NoSuspendedTrade()], shadow=True)
+
+    # 仅组合限额违规（20% 权重 > 10%）：放行 + 只记影子
+    soft = Order('600000.SH', 'buy', 20_000, 10.0, sector='主板',
+                 prev_close=10.0, bar_volume=1e6, adv_volume=1e6)
+    gate = engine.gate([soft], portfolio)
+    assert gate.approved and not gate.rejected
+    assert gate.shadow[0][1] == 'max_position_weight'
+
+    # 涨停触板（硬拦截）：影子下仍拒单
+    limit_up = Order('600000.SH', 'buy', 20_000, 11.0, sector='主板',
+                     prev_close=10.0, bar_volume=1e6, adv_volume=1e6)
+    gate = engine.gate([limit_up], portfolio)
+    assert gate.rejected and not gate.shadow
+    assert gate.rejected[0][1] == 'price_limit_tradable'
+
+    # 停牌（硬拦截）：影子下仍拒单
+    suspended = Portfolio(cash=1_000_000.0, equity_curve=curve,
+                          suspended={'600000.SH'})
+    gate = engine.gate([soft], suspended)
+    assert gate.rejected and gate.rejected[0][1] == 'no_suspended_trade'
+
+    # 流动性两类（硬拦截）：影子下仍拒单
+    thin = Order('600000.SH', 'buy', 20_000, 10.0, sector='主板',
+                 prev_close=10.0, bar_volume=100, adv_volume=100)
+    gate = engine.gate([thin], portfolio)
+    assert gate.rejected and gate.rejected[0][1] == 'max_order_volume_ratio'
+
+    thin_adv = Order('600000.SH', 'buy', 20_000, 10.0, sector='主板',
+                     prev_close=10.0, bar_volume=1e6, adv_volume=100)
+    gate = engine.gate([thin_adv], portfolio)
+    assert gate.rejected and gate.rejected[0][1] == 'max_adv_participation'
+
+
+def test_shadow_field_validation_keeps_unknown_key_error():
+    """新增 shadow 字段不放宽未知字段校验，取值仍须为布尔。"""
+    with pytest.raises(ValueError, match='未知字段'):
+        PortfolioRiskLimits.from_mapping({'enabled': True, 'shadow_mode': True})
+    with pytest.raises(TypeError, match='shadow'):
+        PortfolioRiskLimits.from_mapping({'enabled': True, 'shadow': 'yes'})
+
+    loaded = PortfolioRiskLimits.from_mapping({'enabled': True, 'shadow': True})
+    assert loaded.shadow is True
+    # 关闭时 shadow 不生效：不追加规则、引擎也不进影子
+    off = PortfolioRiskLimits(enabled=False, shadow=True)
+    assert off.build_rules([]) == []
+    assert off.build_risk_engine().shadow is False
+    assert PortfolioRiskLimits(enabled=True, shadow=True).build_risk_engine().shadow is True

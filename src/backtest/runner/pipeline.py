@@ -23,6 +23,7 @@ from src.risk import (
     NoSuspendedTrade,
     PortfolioRiskLimits,
     PriceLimitTradable,
+    Rule,
     load_portfolio_risk_limits,
 )
 from src.risk.tradability import latest_mean_amount
@@ -265,7 +266,9 @@ def run_engine(data: Dict[str, pl.DataFrame],
     ``risk_limits`` 为组合风险限额开关：``None`` 时读取
     ``config/portfolio_risk_limits.json``（默认关闭）；关闭时不追加任何规则，
     结果与接入前逐值一致。启用后单票/行业/总仓位/回撤/波动等约束在成交前
-    逐笔审查，拒绝原因写入结果 ``rejected_orders``。
+    逐笔审查，拒绝原因写入结果 ``rejected_orders``。``shadow=True`` 时组合
+    限额类规则只记录到 ``shadow_rejected_orders``（不计入 ``rejected_orders``），
+    订单照常成交；涨跌停/停牌/流动性等硬拦截不受影子影响。
     """
     used = {code: data[code] for code in schedules if code in data}
     strategies: Dict[str, BaseStrategy] = {
@@ -286,9 +289,11 @@ def run_engine(data: Dict[str, pl.DataFrame],
     lot_size = portfolio['lot_size']
     if constraints == 'none':
         if limits.enabled:
+            # 影子模式同样要求风控闸门在跑：constraints='none' 会把 risk_engine
+            # 置空，影子规则不会被判定，等于静默空跑，因此这里不放开。
             raise ValueError(
-                "constraints='none' 会关闭撮合拦截，不能同时启用组合风险限额；"
-                '请改用 constraints=\'full\' 或先关闭 risk_limits')
+                "constraints='none' 会关闭撮合拦截与风控闸门，不能同时启用组合风险"
+                "限额（含 shadow 模式）；请改用 constraints='full' 或先关闭 risk_limits")
         # 执行阶梯 R0–R2：撮合约束尚未开启（相当于「理想成交」档）。
         # 这是对照实验专用口径，默认 'full' 与会话外调用行为完全不变。
         engine.execution_constraints = 'none'
@@ -302,7 +307,7 @@ def run_engine(data: Dict[str, pl.DataFrame],
         # QUANT_LIMIT_INPUT=self 时恢复旧的 A 侧双规则。
         if limit_table_enabled():
             engine.limit_table = True
-            base_rules = [NoSuspendedTrade()]
+            base_rules: List[Rule] = [NoSuspendedTrade()]
         else:
             engine.limit_table = False
             base_rules = [PriceLimitTradable(), NoSuspendedTrade()]
