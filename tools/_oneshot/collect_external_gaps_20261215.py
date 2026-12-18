@@ -59,6 +59,10 @@ ETF_SOURCE = 'tushare.fund_share'
 ANALYST_SOURCE = 'tushare.report_rc'
 MONEYFLOW_SOURCE = 'tushare.moneyflow.classic'
 NORTH_SOURCE = 'tushare.moneyflow_hsgt'
+#: 2024-08-19 起交易所停止披露北向净买入，same API 改给当日成交额；source 按段标注
+NORTH_SOURCE_NET_BUY = f'{NORTH_SOURCE}.net_buy'
+NORTH_SOURCE_TURNOVER = f'{NORTH_SOURCE}.turnover'
+NORTH_DISCLOSURE_BREAK = date(2024, 8, 19)
 
 REPORT_SLEEP = 61.0   # report_rc 限频 1 次/分钟
 BATCH_SLEEP = 0.4
@@ -398,7 +402,9 @@ def _normalize_northbound(raw: Any, cols: tuple[str, ...]) -> pl.DataFrame:
              .select(['trade_date',
                       *[pl.col(c).cast(pl.Float64) for c in
                         ('ggt_ss', 'ggt_sz', 'hgt', 'sgt', 'north_money', 'south_money')]])
-             .with_columns(pl.lit(NORTH_SOURCE).alias('source'))
+             .with_columns(pl.when(pl.col('trade_date') < NORTH_DISCLOSURE_BREAK)
+                           .then(pl.lit(NORTH_SOURCE_NET_BUY))
+                           .otherwise(pl.lit(NORTH_SOURCE_TURNOVER)).alias('source'))
              .select(list(cols)))
     return frame
 

@@ -1267,7 +1267,10 @@ CONTRACTS: tuple[DatasetContract, ...] = (
         max_lag_days=LAG_TIERS['daily'],
         strict=True,
         note=('一行 = 交易日；tushare moneyflow_hsgt 沪股通/深股通/南北向资金，'
-              '单位万元；2024-08 起交易所调整北向实时披露，旧口径段须按 source 标注，'
+              '单位百万元（实测 2024-07-31 north_money=19579.96 对应公开净买入 195.80 亿元）；'
+              '2024-08-19 起交易所停止披露北向净买入，此前 hgt/sgt/north_money 为当日净买入'
+              '（source=tushare.moneyflow_hsgt.net_buy），此后为当日成交额'
+              '（source=tushare.moneyflow_hsgt.turnover），跨该日禁止直接相减或比较，'
               '不与本地派生口径混用。'),
     ),
 )
@@ -1692,7 +1695,7 @@ def _round4_rules() -> tuple[SemanticRule, ...]:
         ('northbound_daily',
          {'trade_date': '日期', **dict.fromkeys(
              ('ggt_ss', 'ggt_sz', 'hgt', 'sgt', 'north_money', 'south_money'),
-             '万元'), 'source': '枚举'},
+             '百万元'), 'source': '枚举'},
          {'trade_date': 0.0},
          ('trade_date',), True, None, ()),
     )
