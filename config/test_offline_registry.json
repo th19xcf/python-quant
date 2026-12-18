@@ -117,6 +117,7 @@
     "tests/test_daily_cadence_wiring.py",
     "tests/test_daily_data_gate.py",
     "tests/test_daily_manifest_parallel.py",
+    "tests/test_daily_quality_gate.py",
     "tests/test_daily_recommendations_usecase.py",
     "tests/test_daily_step_card.py",
     "tests/test_daily_unit_contract.py",

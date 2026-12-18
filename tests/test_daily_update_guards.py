@@ -297,8 +297,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # （2026-12-17 新增 datamap：数据地图 / 文件地图刷新，只写 docs/，非致命）。
     # 2026-12-17 新增 d7_history（D7 历史一致性检查，--strict，致命）。
     # 2026-12-18 新增 fundflow_valuation（指数估值 / 个股资金流 / 北向三表日更，
-    # 需 --allow-remote，未放行跳过，非致命）：共 62 步。
-    assert len(keys) == 62
+    # 需 --allow-remote，未放行跳过，非致命）与 quality_gate（L0 体检 + 行情 15 条规则，
+    # 非致命）、live_reconcile（L8 对账状态，非致命）：共 64 步。
+    assert len(keys) == 64
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
     assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
@@ -315,9 +316,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-9:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
-                         'verdict_gate', 'ledger_gate', 'todo_scan',
-                         'calendar_coverage', 'exchange_holiday_probe']
+    assert keys[-10:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
+                          'live_reconcile', 'verdict_gate', 'ledger_gate', 'todo_scan',
+                          'calendar_coverage', 'exchange_holiday_probe']
     # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
