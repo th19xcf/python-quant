@@ -194,6 +194,12 @@ from src.data.local_store.store import (  # noqa: E402
 )
 from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
 from src.utils.dates import as_date  # noqa: E402
+from src.utils.entry_lock import (  # noqa: E402
+    assess_lock,
+    holder_mismatch,
+    pid_alive,
+    read_lock_payload,
+)
 from src.utils.env_settings import (  # noqa: E402
     daily_fill_workers,
     daily_lock_max_hours,
@@ -5771,25 +5777,8 @@ def _log_event(payload: dict[str, Any]) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """进程存活判定（不发信号，避免误杀）。"""
-    if pid <= 0:
-        return False
-    if os.name == 'nt':
-        try:
-            import ctypes  # noqa: PLC0415 - 仅 Windows
-
-            handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)
-        except Exception:  # noqa: BLE001 - 判定失败按存活处理，宁可拒绝也不覆盖
-            return True
-        if not handle:
-            return False
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    """进程存活判定（不发信号，避免误杀）；判定口径统一在 ``src.utils.entry_lock``。"""
+    return pid_alive(pid)
 
 
 def _read_log_tail(limit: int = 400) -> list[dict[str, Any]]:
@@ -5838,9 +5827,11 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                   force_takeover: bool = False) -> Path:
     """入口锁 + run 令牌：同一时间只允许一个写数据进程。
 
-    持锁进程仍存活（``true``）时**一律不自动接管**，即使已超过
-    :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次日更同时
-    写 ``data/local_store/**``。确需强夺时由调用方显式传 ``force_takeover``
+    判定统一走 :func:`src.utils.entry_lock.assess_lock`（与
+    ``tools/maintenance_entry.py`` 同一口径）：持锁进程仍存活即视为**活跃**，
+    即使已超过 :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次
+    日更同时写 ``data/local_store/**``，故超龄只写进 ``lock_blocked`` 事件的
+    ``over_age`` 作告警。确需强夺时由调用方显式传 ``force_takeover``
     （CLI ``--force-takeover``），并把原持有者 pid、持锁时长与原因写进
     ``lock_force_takeover`` 事件。只有 pid 已不存在才按陈旧锁归档接管。
 
@@ -5852,31 +5843,24 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
         try:
             fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            info: dict[str, Any] = {}
-            try:
-                info = json.loads(LOCK_PATH.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                info = {}
-            pid = int(info.get('pid') or 0)
-            alive = _pid_alive(pid)
-            try:
-                age = (datetime.now()
-                       - datetime.fromisoformat(str(info.get('started_at')))).total_seconds() / 3600
-            except (TypeError, ValueError):
-                age = LOCK_MAX_AGE_HOURS + 1.0
-            if alive and pid != os.getpid():
+            state = assess_lock(LOCK_PATH, LOCK_MAX_AGE_HOURS,
+                                alive_check=_pid_alive)
+            pid = state.pid
+            age = state.age_hours
+            age_text = '未记录' if age is None else f'{age:.1f}'
+            if state.active:
                 if not force_takeover:
                     lock_mtime = _lock_mtime()
                     _log_event({'event': 'lock_blocked', 'pid': os.getpid(),
                                 'holder_pid': pid, 'lock_mtime': lock_mtime,
-                                'holder_started_at': info.get('started_at'),
-                                'holder_age_hours': round(age, 2),
-                                'over_age': age > LOCK_MAX_AGE_HOURS,
+                                'holder_started_at': state.started_at,
+                                'holder_age_hours': None if age is None else round(age, 2),
+                                'over_age': state.over_age,
                                 'target_date': target or 'auto（未探测）',
                                 'lock_path': str(LOCK_PATH),
                                 'ts': datetime.now().isoformat(timespec='seconds')})
                     message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
-                               f'{info.get("started_at", "?")}，已 {age:.1f}h，锁 '
+                               f'{state.started_at or "?"}，已 {age_text}h，锁 '
                                f'{LOCK_PATH}）；超龄也不自动接管，确需强夺请加 '
                                f'--force-takeover；本次退出（见 lock_blocked）')
                     logger.error(message)
@@ -5884,18 +5868,18 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                 # 显式强夺：原持有者仍存活，必须留全「谁、多久、为什么」再归档。
                 reason = '--force-takeover（调用方确认原持有者已卡死）'
                 logger.error('[daily] 强制接管入口锁：原持有者 pid {} 仍存活（起始 {}，'
-                             '已 {:.1f}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
-                             pid, info.get('started_at', '?'), age, _lock_mtime(), reason)
+                             '已 {}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
+                             pid, state.started_at or '?', age_text, _lock_mtime(), reason)
                 _log_event({'event': 'lock_force_takeover', 'pid': os.getpid(),
                             'holder_pid': pid,
-                            'holder_started_at': info.get('started_at'),
-                            'holder_age_hours': round(age, 2),
-                            'over_age': age > LOCK_MAX_AGE_HOURS,
+                            'holder_started_at': state.started_at,
+                            'holder_age_hours': None if age is None else round(age, 2),
+                            'over_age': state.over_age,
                             'lock_mtime': _lock_mtime(), 'reason': reason,
                             'target_date': target or 'auto（未探测）',
                             'lock_path': str(LOCK_PATH),
                             'ts': datetime.now().isoformat(timespec='seconds')})
-            if not alive:
+            if not state.alive:
                 # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
                 # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
                 unfinished, last_event = _unfinished_run(pid)
@@ -5906,15 +5890,16 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
                                  pid, lock_mtime, last_event)
                     _log_event({'event': 'stale_lock_unfinished_run', 'pid': pid,
                                 'lock_mtime': lock_mtime, 'last_event': last_event,
-                                'started_at': info.get('started_at'),
+                                'started_at': state.started_at,
                                 'ts': datetime.now().isoformat(timespec='seconds')})
             archived = LOCK_PATH.with_name(
                 f'{LOCK_PATH.name}.stale.{datetime.now():%Y%m%d%H%M%S}')
             os.replace(LOCK_PATH, archived)
-            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{:.1f}h）已归档到 {}，继续执行',
-                           pid, alive, age, archived)
-            _log_event({'event': 'stale_lock', 'pid': pid, 'alive': alive,
-                        'hours': round(age, 2), 'archived': archived.name})
+            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{}h）已归档到 {}，继续执行',
+                           pid, state.alive, age_text, archived)
+            _log_event({'event': 'stale_lock', 'pid': pid, 'alive': state.alive,
+                        'hours': None if age is None else round(age, 2),
+                        'archived': archived.name})
             continue
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(token, handle, ensure_ascii=False)
@@ -5923,7 +5908,25 @@ def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
     raise SystemExit(f'[daily] 两次尝试仍未取得入口锁：{LOCK_PATH}')
 
 
-def _release_lock(path: Path) -> None:
+def _release_lock(path: Path, token: dict[str, Any] | None = None) -> None:
+    """释放入口锁：只删**自己持有**的锁，别人的锁只记录不删除。
+
+    ``--force-takeover`` 之后原持有者仍会在 ``finally`` 里释放锁，若不校验持有者
+    就会把新持锁者的锁删掉（锁消失后第三路进程可直接进来，两路并发写
+    ``data/local_store/**``）。校验项见 :func:`src.utils.entry_lock.holder_mismatch`：
+    ``pid`` + 传入 ``token`` 时的 ``run_id`` / ``started_at``。不符时落一条
+    ``lock_release_skipped`` 事件并保留文件，由真实持有者自行释放。
+    """
+    payload = read_lock_payload(path)
+    reason = holder_mismatch(payload, token=token)
+    if reason:
+        logger.warning('[daily] 跳过释放入口锁（{}）：{}；保留文件，等持有者自行释放',
+                       path, reason)
+        _log_event({'event': 'lock_release_skipped', 'pid': os.getpid(),
+                    'holder_pid': payload.get('pid'),
+                    'reason': reason, 'lock_path': str(path),
+                    'ts': datetime.now().isoformat(timespec='seconds')})
+        return
     try:
         path.unlink()
     except FileNotFoundError:
@@ -6267,7 +6270,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         os.environ.pop(RUN_TOKEN_ENV, None)
         os.environ.pop(RUN_TOKEN_FILE_ENV, None)
-        _release_lock(lock)
+        _release_lock(lock, token)
 
 
 if __name__ == '__main__':
