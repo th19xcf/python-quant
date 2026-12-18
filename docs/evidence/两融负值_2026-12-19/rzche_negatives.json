@@ -1,0 +1,1789 @@
+{
+  "generated_at": "2026-12-19",
+  "table": "meta/margin_detail",
+  "field": "rzche",
+  "rule": "仅清单内 (trade_date, ts_code) 的 rzche 允许为负；清单外出现负值即 fail",
+  "source_probe": "2026-12-19 用 tushare margin_detail 复采 20250930/20260105/20190819/20240229，源端返回值与本地逐行一致（全部为负），非采集映射翻转",
+  "counts": {
+    "total": 353,
+    "sentinel_minus1": 77,
+    "large_negative": 276,
+    "exchange": {
+      "BJ": 314,
+      "SH": 0,
+      "SZ": 39
+    },
+    "segments": {
+      "2010-2015": 2,
+      "2016-2020": 19,
+      "2021-2026": 332
+    }
+  },
+  "rows": [
+    {
+      "trade_date": "2011-04-07",
+      "ts_code": "000652.SZ",
+      "rzche": -15878780.0
+    },
+    {
+      "trade_date": "2011-04-07",
+      "ts_code": "000895.SZ",
+      "rzche": -49428.0
+    },
+    {
+      "trade_date": "2016-09-13",
+      "ts_code": "159933.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2017-03-08",
+      "ts_code": "159933.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2017-03-14",
+      "ts_code": "159933.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2017-03-16",
+      "ts_code": "159933.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2019-04-15",
+      "ts_code": "000629.SZ",
+      "rzche": -71447722.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000426.SZ",
+      "rzche": -410934644.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000506.SZ",
+      "rzche": -74773039.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000566.SZ",
+      "rzche": -150221374.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000655.SZ",
+      "rzche": -32638360.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000917.SZ",
+      "rzche": -431172852.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "000968.SZ",
+      "rzche": -8367226.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "002030.SZ",
+      "rzche": -210005812.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "002570.SZ",
+      "rzche": -47865191.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "300134.SZ",
+      "rzche": -90913765.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "300152.SZ",
+      "rzche": -32737021.0
+    },
+    {
+      "trade_date": "2019-08-19",
+      "ts_code": "300315.SZ",
+      "rzche": -352559344.0
+    },
+    {
+      "trade_date": "2019-09-23",
+      "ts_code": "159948.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2019-12-16",
+      "ts_code": "001914.SZ",
+      "rzche": -64709021.0
+    },
+    {
+      "trade_date": "2020-09-15",
+      "ts_code": "002251.SZ",
+      "rzche": -3725170.0
+    },
+    {
+      "trade_date": "2021-12-16",
+      "ts_code": "159940.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2022-07-15",
+      "ts_code": "159606.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2022-10-24",
+      "ts_code": "000536.SZ",
+      "rzche": -42085732.0
+    },
+    {
+      "trade_date": "2022-10-24",
+      "ts_code": "000816.SZ",
+      "rzche": -10300985.0
+    },
+    {
+      "trade_date": "2022-10-24",
+      "ts_code": "000868.SZ",
+      "rzche": -8739015.0
+    },
+    {
+      "trade_date": "2022-10-24",
+      "ts_code": "002219.SZ",
+      "rzche": -147526004.0
+    },
+    {
+      "trade_date": "2022-10-24",
+      "ts_code": "300052.SZ",
+      "rzche": -2973835.0
+    },
+    {
+      "trade_date": "2023-03-31",
+      "ts_code": "834062.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-05-05",
+      "ts_code": "834261.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-05-16",
+      "ts_code": "830809.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-05-19",
+      "ts_code": "830974.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-09-12",
+      "ts_code": "832982.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-09-22",
+      "ts_code": "832023.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-09-25",
+      "ts_code": "835640.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-09-26",
+      "ts_code": "159940.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-10-16",
+      "ts_code": "159650.SZ",
+      "rzche": -86711237.0
+    },
+    {
+      "trade_date": "2023-10-31",
+      "ts_code": "831152.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-11-13",
+      "ts_code": "832149.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-11-20",
+      "ts_code": "831305.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-11-20",
+      "ts_code": "838971.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-11-28",
+      "ts_code": "831856.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-12-07",
+      "ts_code": "831167.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2023-12-28",
+      "ts_code": "872392.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-01-15",
+      "ts_code": "159966.SZ",
+      "rzche": -2168330.0
+    },
+    {
+      "trade_date": "2024-01-18",
+      "ts_code": "834415.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-01-23",
+      "ts_code": "430425.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-01-24",
+      "ts_code": "833454.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-01-25",
+      "ts_code": "832145.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-02-26",
+      "ts_code": "833580.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-02-26",
+      "ts_code": "835508.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "430510.BJ",
+      "rzche": -938245.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "831370.BJ",
+      "rzche": -8844.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "831689.BJ",
+      "rzche": -105398.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "838810.BJ",
+      "rzche": -8430.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "873305.BJ",
+      "rzche": -11134.0
+    },
+    {
+      "trade_date": "2024-02-29",
+      "ts_code": "873339.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-03-06",
+      "ts_code": "833230.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-03-21",
+      "ts_code": "836504.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-04-01",
+      "ts_code": "832171.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-04-29",
+      "ts_code": "831768.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-04-30",
+      "ts_code": "872925.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-05-15",
+      "ts_code": "836419.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-05-17",
+      "ts_code": "836149.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-05-21",
+      "ts_code": "832171.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-06-03",
+      "ts_code": "833580.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-06-17",
+      "ts_code": "831167.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-06-25",
+      "ts_code": "838227.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-07-03",
+      "ts_code": "832171.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-07-03",
+      "ts_code": "873833.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-07-08",
+      "ts_code": "159649.SZ",
+      "rzche": -202357592.0
+    },
+    {
+      "trade_date": "2024-07-09",
+      "ts_code": "159959.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-07-30",
+      "ts_code": "870726.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-07-31",
+      "ts_code": "871970.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-08-12",
+      "ts_code": "832471.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-08-15",
+      "ts_code": "832735.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-08-15",
+      "ts_code": "836433.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-08-20",
+      "ts_code": "834475.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-08-30",
+      "ts_code": "836414.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-02",
+      "ts_code": "836149.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-06",
+      "ts_code": "873223.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-09",
+      "ts_code": "831396.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-12",
+      "ts_code": "870436.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-19",
+      "ts_code": "833266.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-09-26",
+      "ts_code": "831396.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-10-10",
+      "ts_code": "836422.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-10-11",
+      "ts_code": "833781.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-12-23",
+      "ts_code": "832145.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2024-12-30",
+      "ts_code": "836957.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2025-01-09",
+      "ts_code": "832145.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2025-01-21",
+      "ts_code": "873665.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2025-02-17",
+      "ts_code": "302132.SZ",
+      "rzche": -1127616063.0
+    },
+    {
+      "trade_date": "2025-04-02",
+      "ts_code": "430198.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2025-04-30",
+      "ts_code": "920167.BJ",
+      "rzche": -4008839.0
+    },
+    {
+      "trade_date": "2025-04-30",
+      "ts_code": "920489.BJ",
+      "rzche": -34244993.0
+    },
+    {
+      "trade_date": "2025-04-30",
+      "ts_code": "920799.BJ",
+      "rzche": -105973646.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920001.BJ",
+      "rzche": -15241559.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920006.BJ",
+      "rzche": -1356078.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920010.BJ",
+      "rzche": -5510117.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920017.BJ",
+      "rzche": -27652374.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920023.BJ",
+      "rzche": -4497799.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920026.BJ",
+      "rzche": -3139045.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920033.BJ",
+      "rzche": -5482998.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920047.BJ",
+      "rzche": -41956531.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920058.BJ",
+      "rzche": -5354132.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920062.BJ",
+      "rzche": -13464324.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920077.BJ",
+      "rzche": -35721044.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920087.BJ",
+      "rzche": -13124927.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920089.BJ",
+      "rzche": -15052098.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920092.BJ",
+      "rzche": -6650943.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920122.BJ",
+      "rzche": -5283081.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920139.BJ",
+      "rzche": -58035732.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920146.BJ",
+      "rzche": -6471169.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920152.BJ",
+      "rzche": -8919941.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920171.BJ",
+      "rzche": -3326930.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920174.BJ",
+      "rzche": -41292045.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920179.BJ",
+      "rzche": -42057872.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920185.BJ",
+      "rzche": -262777529.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920199.BJ",
+      "rzche": -6499510.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920204.BJ",
+      "rzche": -3848258.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920208.BJ",
+      "rzche": -5829779.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920221.BJ",
+      "rzche": -2351186.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920223.BJ",
+      "rzche": -8275694.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920225.BJ",
+      "rzche": -37663386.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920237.BJ",
+      "rzche": -15012770.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920239.BJ",
+      "rzche": -55326660.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920247.BJ",
+      "rzche": -25421351.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920261.BJ",
+      "rzche": -12282738.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920270.BJ",
+      "rzche": -249850.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920271.BJ",
+      "rzche": -9818063.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920273.BJ",
+      "rzche": -7683928.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920278.BJ",
+      "rzche": -1418420.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920284.BJ",
+      "rzche": -21606343.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920300.BJ",
+      "rzche": -2223575.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920304.BJ",
+      "rzche": -4279320.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920344.BJ",
+      "rzche": -10024856.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920346.BJ",
+      "rzche": -4238794.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920357.BJ",
+      "rzche": -6439622.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920368.BJ",
+      "rzche": -90137336.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920371.BJ",
+      "rzche": -3631270.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920374.BJ",
+      "rzche": -14641891.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920394.BJ",
+      "rzche": -71443006.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920402.BJ",
+      "rzche": -37015414.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920405.BJ",
+      "rzche": -55215690.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920415.BJ",
+      "rzche": -28934912.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920418.BJ",
+      "rzche": -32197330.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920425.BJ",
+      "rzche": -7021468.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920429.BJ",
+      "rzche": -19520415.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920438.BJ",
+      "rzche": -101450391.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920469.BJ",
+      "rzche": -25481423.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920475.BJ",
+      "rzche": -7579416.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920476.BJ",
+      "rzche": -27385814.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920491.BJ",
+      "rzche": -74574183.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920505.BJ",
+      "rzche": -22033562.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920509.BJ",
+      "rzche": -16840850.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920510.BJ",
+      "rzche": -7977357.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920522.BJ",
+      "rzche": -126634531.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920533.BJ",
+      "rzche": -50054363.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920556.BJ",
+      "rzche": -9097155.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920566.BJ",
+      "rzche": -17661239.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920571.BJ",
+      "rzche": -34054735.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920578.BJ",
+      "rzche": -6634987.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920592.BJ",
+      "rzche": -23017104.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920593.BJ",
+      "rzche": -50129037.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920599.BJ",
+      "rzche": -13448176.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920627.BJ",
+      "rzche": -9028194.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920639.BJ",
+      "rzche": -12768954.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920640.BJ",
+      "rzche": -22844798.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920642.BJ",
+      "rzche": -310538.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920656.BJ",
+      "rzche": -2069983.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920662.BJ",
+      "rzche": -21116745.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920675.BJ",
+      "rzche": -604998.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920689.BJ",
+      "rzche": -11605300.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920690.BJ",
+      "rzche": -4197461.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920693.BJ",
+      "rzche": -811610.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920699.BJ",
+      "rzche": -29861745.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920718.BJ",
+      "rzche": -3887603.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920719.BJ",
+      "rzche": -445452.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920720.BJ",
+      "rzche": -8542394.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920729.BJ",
+      "rzche": -3892667.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920735.BJ",
+      "rzche": -57336322.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920751.BJ",
+      "rzche": -8569457.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920768.BJ",
+      "rzche": -3458367.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920770.BJ",
+      "rzche": -33471669.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920786.BJ",
+      "rzche": -14375557.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920806.BJ",
+      "rzche": -43444569.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920808.BJ",
+      "rzche": -328495249.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920826.BJ",
+      "rzche": -3549756.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920833.BJ",
+      "rzche": -6503517.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920837.BJ",
+      "rzche": -4101543.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920839.BJ",
+      "rzche": -9693259.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920856.BJ",
+      "rzche": -6429022.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920866.BJ",
+      "rzche": -10007443.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920870.BJ",
+      "rzche": -2940810.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920876.BJ",
+      "rzche": -5484834.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920879.BJ",
+      "rzche": -20834000.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920896.BJ",
+      "rzche": -5308957.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920906.BJ",
+      "rzche": -624186.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920914.BJ",
+      "rzche": -21698523.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920926.BJ",
+      "rzche": -2655187.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920932.BJ",
+      "rzche": -45468009.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920946.BJ",
+      "rzche": -6552278.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920953.BJ",
+      "rzche": -35023165.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920961.BJ",
+      "rzche": -38663690.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920971.BJ",
+      "rzche": -55133648.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920976.BJ",
+      "rzche": -17562373.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920978.BJ",
+      "rzche": -22253896.0
+    },
+    {
+      "trade_date": "2025-09-30",
+      "ts_code": "920982.BJ",
+      "rzche": -306637411.0
+    },
+    {
+      "trade_date": "2025-10-17",
+      "ts_code": "920057.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920001.BJ",
+      "rzche": -12393111.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920002.BJ",
+      "rzche": -36292235.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920005.BJ",
+      "rzche": -1678158.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920006.BJ",
+      "rzche": -3552455.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920008.BJ",
+      "rzche": -12779637.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920010.BJ",
+      "rzche": -19223230.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920015.BJ",
+      "rzche": -20028775.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920017.BJ",
+      "rzche": -35007881.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920019.BJ",
+      "rzche": -9300376.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920023.BJ",
+      "rzche": -4938653.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920026.BJ",
+      "rzche": -4941177.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920027.BJ",
+      "rzche": -15233952.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920029.BJ",
+      "rzche": -19251011.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920033.BJ",
+      "rzche": -7056881.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920037.BJ",
+      "rzche": -32268449.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920045.BJ",
+      "rzche": -63123752.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920047.BJ",
+      "rzche": -24560390.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920057.BJ",
+      "rzche": -6687618.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920060.BJ",
+      "rzche": -70322824.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920062.BJ",
+      "rzche": -16360943.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920068.BJ",
+      "rzche": -16860645.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920077.BJ",
+      "rzche": -48557876.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920082.BJ",
+      "rzche": -257501.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920087.BJ",
+      "rzche": -10820353.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920089.BJ",
+      "rzche": -24935620.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920091.BJ",
+      "rzche": -7008083.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920092.BJ",
+      "rzche": -5612177.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920100.BJ",
+      "rzche": -220486.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920106.BJ",
+      "rzche": -16177495.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920111.BJ",
+      "rzche": -16199680.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920116.BJ",
+      "rzche": -48840671.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920121.BJ",
+      "rzche": -2428264.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920122.BJ",
+      "rzche": -3415459.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920124.BJ",
+      "rzche": -712443.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920139.BJ",
+      "rzche": -44189653.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920146.BJ",
+      "rzche": -1473935.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920152.BJ",
+      "rzche": -20071583.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920167.BJ",
+      "rzche": -14204038.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920174.BJ",
+      "rzche": -44630240.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920179.BJ",
+      "rzche": -27541449.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920185.BJ",
+      "rzche": -277350445.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920199.BJ",
+      "rzche": -1717644.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920204.BJ",
+      "rzche": -229710.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920208.BJ",
+      "rzche": -6739817.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920221.BJ",
+      "rzche": -453769.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920223.BJ",
+      "rzche": -5519126.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920225.BJ",
+      "rzche": -52435573.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920237.BJ",
+      "rzche": -11369391.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920239.BJ",
+      "rzche": -37688608.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920245.BJ",
+      "rzche": -1649922.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920247.BJ",
+      "rzche": -12139608.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920249.BJ",
+      "rzche": -1888767.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920261.BJ",
+      "rzche": -10085893.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920263.BJ",
+      "rzche": -4461393.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920273.BJ",
+      "rzche": -12335122.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920284.BJ",
+      "rzche": -29769464.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920300.BJ",
+      "rzche": -942043.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920344.BJ",
+      "rzche": -5750111.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920346.BJ",
+      "rzche": -6881166.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920367.BJ",
+      "rzche": -607904.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920368.BJ",
+      "rzche": -168362392.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920371.BJ",
+      "rzche": -14563340.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920374.BJ",
+      "rzche": -4885280.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920394.BJ",
+      "rzche": -47704078.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920396.BJ",
+      "rzche": -900985.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920402.BJ",
+      "rzche": -41731319.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920405.BJ",
+      "rzche": -91016714.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920415.BJ",
+      "rzche": -20615183.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920418.BJ",
+      "rzche": -52612052.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920429.BJ",
+      "rzche": -16815273.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920438.BJ",
+      "rzche": -60370678.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920469.BJ",
+      "rzche": -21201043.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920475.BJ",
+      "rzche": -9979718.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920476.BJ",
+      "rzche": -16155635.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920489.BJ",
+      "rzche": -16339516.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920491.BJ",
+      "rzche": -109981362.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920505.BJ",
+      "rzche": -14975012.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920509.BJ",
+      "rzche": -21846717.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920522.BJ",
+      "rzche": -134808580.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920533.BJ",
+      "rzche": -33998772.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920556.BJ",
+      "rzche": -22199805.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920566.BJ",
+      "rzche": -25707126.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920571.BJ",
+      "rzche": -36565065.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920576.BJ",
+      "rzche": -39872504.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920579.BJ",
+      "rzche": -3121782.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920592.BJ",
+      "rzche": -20524276.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920593.BJ",
+      "rzche": -33045146.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920599.BJ",
+      "rzche": -54488776.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920627.BJ",
+      "rzche": -11264068.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920639.BJ",
+      "rzche": -22826275.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920640.BJ",
+      "rzche": -38035974.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920656.BJ",
+      "rzche": -2464920.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920662.BJ",
+      "rzche": -10269216.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920665.BJ",
+      "rzche": -777251.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920675.BJ",
+      "rzche": -4638329.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920682.BJ",
+      "rzche": -17136455.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920689.BJ",
+      "rzche": -10196463.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920690.BJ",
+      "rzche": -517352.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920693.BJ",
+      "rzche": -83515.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920699.BJ",
+      "rzche": -28885090.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920718.BJ",
+      "rzche": -1028173.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920719.BJ",
+      "rzche": -215213.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920720.BJ",
+      "rzche": -8066649.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920725.BJ",
+      "rzche": -252548.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920735.BJ",
+      "rzche": -58400843.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920751.BJ",
+      "rzche": -16119573.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920770.BJ",
+      "rzche": -33298688.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920786.BJ",
+      "rzche": -8352360.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920799.BJ",
+      "rzche": -115459102.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920806.BJ",
+      "rzche": -44454491.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920808.BJ",
+      "rzche": -243971939.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920819.BJ",
+      "rzche": -29883618.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920826.BJ",
+      "rzche": -5066920.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920833.BJ",
+      "rzche": -10636842.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920839.BJ",
+      "rzche": -27073743.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920856.BJ",
+      "rzche": -6960728.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920866.BJ",
+      "rzche": -3091612.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920870.BJ",
+      "rzche": -1123707.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920876.BJ",
+      "rzche": -6248340.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920879.BJ",
+      "rzche": -17573347.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920885.BJ",
+      "rzche": -995296.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920896.BJ",
+      "rzche": -9284399.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920914.BJ",
+      "rzche": -20949759.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920932.BJ",
+      "rzche": -29003825.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920953.BJ",
+      "rzche": -19363308.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920961.BJ",
+      "rzche": -43665182.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920971.BJ",
+      "rzche": -40657522.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920976.BJ",
+      "rzche": -18196472.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920978.BJ",
+      "rzche": -48883967.0
+    },
+    {
+      "trade_date": "2026-01-05",
+      "ts_code": "920982.BJ",
+      "rzche": -378735746.0
+    },
+    {
+      "trade_date": "2026-01-12",
+      "ts_code": "159649.SZ",
+      "rzche": -296038089.0
+    },
+    {
+      "trade_date": "2026-04-02",
+      "ts_code": "159215.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-04-09",
+      "ts_code": "159940.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-05-19",
+      "ts_code": "920006.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-07-20",
+      "ts_code": "920906.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-07-23",
+      "ts_code": "920895.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-09-18",
+      "ts_code": "920802.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-09-23",
+      "ts_code": "159360.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-11-04",
+      "ts_code": "920427.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-11-10",
+      "ts_code": "920145.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-11-16",
+      "ts_code": "159356.SZ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-12-07",
+      "ts_code": "920926.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-12-09",
+      "ts_code": "920792.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-12-14",
+      "ts_code": "920266.BJ",
+      "rzche": -1.0
+    }
+  ]
+}
