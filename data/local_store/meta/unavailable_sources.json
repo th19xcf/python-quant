@@ -206,7 +206,7 @@
     },
     "events_name_list_8": {
       "source_unavailable": false,
-      "status": "caliber_excluded_7 + name_list_missed_1",
+      "status": "caliber_excluded_7 + ipo_postponed_not_listed_1",
       "scope": "events 外键缺口 8 只",
       "evidence": "work/等外部三项收口_2026-12-16/evidence.json#events",
       "codes_7_caliber_excluded": [
@@ -222,8 +222,10 @@
       "code_001235": {
         "in_cninfo_name_list": true,
         "in_tushare_stock_basic": false,
-        "status": "name_list_missed_available_to_fix",
-        "note": "巨潮名录存在 001235（6273 只名录），tushare stock_basic 与东财行情均无；属名录漏采，补入 stock_basic 需 list_date，走基础表一次性窗口，不属等外部"
+        "status": "ipo_postponed_not_listed",
+        "note": "巨潮名录存在 001235（6273 只名录），tushare stock_basic 与东财行情均无；2026-12-19 由「名录漏采」改判为「IPO 推迟、未上市」：巨潮公告仅 2022-04-26~2022-05-06，含《首次公开发行股票初步询价结果及推迟发行公告》，无上市公告书与后续公告，无 list_date 证据；不写入 stock_basic，不属缺口",
+        "previous_status": "name_list_missed_available_to_fix",
+        "reclassified_at": "2026-12-19"
       }
     }
   }
