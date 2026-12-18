@@ -24,11 +24,12 @@ from typing import Any, Dict, Iterable, List, Tuple
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import default_store_root
+
 from .markers import sides_from_weights
 
-ROOT = Path(__file__).resolve().parents[3]
-QUOTE_ROOT = ROOT / 'data/local_store/quotes'
-VALUATION_PATH = ROOT / 'data/local_store/meta/index_valuation/index_valuation.parquet'
+QUOTE_ROOT = default_store_root() / 'quotes'
+VALUATION_PATH = default_store_root() / 'meta/index_valuation/index_valuation.parquet'
 QUOTE_DOMAINS = ('fund', 'index')
 #: 预热：覆盖最长 250 日窗口 + 节假日冗余
 WARMUP_DAYS = 400

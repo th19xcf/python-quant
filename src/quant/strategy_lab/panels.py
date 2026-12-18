@@ -27,14 +27,15 @@ from src.data.financials.pre2018_backfill import (
     load_pre2018_patch,
     merge_patch,
 )
+from src.data.local_store.paths import default_store_root
 from src.tech_analysis.indicators.formulas import supertrend as supertrend_frame
 
-ROOT = Path(__file__).resolve().parents[3]
-VALUATION = ROOT / 'data/local_store/meta/financials/valuation_daily.parquet'
+STORE_ROOT = default_store_root()
+VALUATION = STORE_ROOT / 'meta/financials/valuation_daily.parquet'
 FINANCIAL_TABLES: Dict[str, Path] = {
-    'income': ROOT / 'data/local_store/meta/financials/income.parquet',
-    'balance': ROOT / 'data/local_store/meta/financials/balance.parquet',
-    'cashflow': ROOT / 'data/local_store/meta/financials/cashflow.parquet',
+    'income': STORE_ROOT / 'meta/financials/income.parquet',
+    'balance': STORE_ROOT / 'meta/financials/balance.parquet',
+    'cashflow': STORE_ROOT / 'meta/financials/cashflow.parquet',
 }
 #: 每个财务字段来自哪张表（``roe`` 需要两表，单独处理）
 FINANCIAL_COLUMNS: Dict[str, str] = {
@@ -54,8 +55,8 @@ ST_COLUMNS = ('supertrend', 'st_lower', 'st_upper', 'st_dir')
 #: 正式日频因子面板（1990-12-19 ~ 2026-11-19）
 #: 名实说明：这是因子宽表面板，不是复权因子快照；不得复用 ``LocalFactorStore``
 #: 的因子口径（那份在 ``factors/*_adj_factor.parquet``）。
-FACTOR_PANEL = ROOT / 'data/local_store/factors/factor_panel.parquet'
-INDUSTRY_PIT = ROOT / 'data/local_store/meta/industry_pit/industry_pit_sw.parquet'
+FACTOR_PANEL = STORE_ROOT / 'factors/factor_panel.parquet'
+INDUSTRY_PIT = STORE_ROOT / 'meta/industry_pit/industry_pit_sw.parquet'
 #: 字段 key → factor_panel 列名
 SF_COLUMNS: Dict[str, str] = {
     'ff_bp': 'bp',
@@ -320,7 +321,7 @@ class FieldPanels:
                 (pl.col('trade_date') >= lo) & (pl.col('trade_date') <= hi)).collect()
             # 2015-01-05~2017-12-29 主表 pb/dv_ratio 整段为空：只在空处回退补丁
             # （bp 倒数 → pb，dp → dv_ratio），2018 起主表有值、补丁无行，逐值不变。
-            patch = load_pre2018_patch(ROOT / 'data' / 'local_store', start=lo, end=hi)
+            patch = load_pre2018_patch(STORE_ROOT, start=lo, end=hi)
             df = merge_patch(df, patch, columns=('pb', 'dv_ratio'))
             gap = coverage_gap(df, columns=('pb', 'dv_ratio'))
             if any(gap.values()):

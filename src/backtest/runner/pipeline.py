@@ -19,7 +19,12 @@ from src.backtest.engine.limit_table_rules import limit_table_enabled
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.data.services.panel_inputs import load_local_dividends, load_st_status
-from src.risk import NoSuspendedTrade, PriceLimitTradable, RiskEngine
+from src.risk import (
+    NoSuspendedTrade,
+    PortfolioRiskLimits,
+    PriceLimitTradable,
+    load_portfolio_risk_limits,
+)
 from src.risk.tradability import latest_mean_amount
 from src.utils.dates import as_date
 
@@ -252,14 +257,25 @@ def run_engine(data: Dict[str, pl.DataFrame],
                schedules: Dict[str, Dict[date, Any]],
                spec: Dict[str, Any], dividends: Any, st_status: Any,
                industry_map: Dict[str, str] | None = None,
-               constraints: str = 'full'
+               constraints: str = 'full',
+               risk_limits: PortfolioRiskLimits | None = None,
                ) -> Tuple[Dict[str, Any], int, float]:
+    """装配并运行组合引擎。
+
+    ``risk_limits`` 为组合风险限额开关：``None`` 时读取
+    ``config/portfolio_risk_limits.json``（默认关闭）；关闭时不追加任何规则，
+    结果与接入前逐值一致。启用后单票/行业/总仓位/回撤/波动等约束在成交前
+    逐笔审查，拒绝原因写入结果 ``rejected_orders``。
+    """
     used = {code: data[code] for code in schedules if code in data}
     strategies: Dict[str, BaseStrategy] = {
         code: MonthlyTargetWeightStrategy(sig)
         for code, sig in schedules.items() if code in used and sig}
     used = {code: df for code, df in used.items() if code in strategies}
     portfolio = spec['_resolved']['portfolio']
+    limits = (load_portfolio_risk_limits()
+              if risk_limits is None else risk_limits)
+    limits.validate()
     from src.backtest.engine.dividend_tax import DividendTaxPolicy
 
     dividend_tax = DividendTaxPolicy.from_mapping(
@@ -269,6 +285,10 @@ def run_engine(data: Dict[str, pl.DataFrame],
     engine.price_basis = 'auto'
     lot_size = portfolio['lot_size']
     if constraints == 'none':
+        if limits.enabled:
+            raise ValueError(
+                "constraints='none' 会关闭撮合拦截，不能同时启用组合风险限额；"
+                '请改用 constraints=\'full\' 或先关闭 risk_limits')
         # 执行阶梯 R0–R2：撮合约束尚未开启（相当于「理想成交」档）。
         # 这是对照实验专用口径，默认 'full' 与会话外调用行为完全不变。
         engine.execution_constraints = 'none'
@@ -282,10 +302,12 @@ def run_engine(data: Dict[str, pl.DataFrame],
         # QUANT_LIMIT_INPUT=self 时恢复旧的 A 侧双规则。
         if limit_table_enabled():
             engine.limit_table = True
-            engine.risk_engine = RiskEngine([NoSuspendedTrade()])
+            base_rules = [NoSuspendedTrade()]
         else:
             engine.limit_table = False
-            engine.risk_engine = RiskEngine([PriceLimitTradable(), NoSuspendedTrade()])
+            base_rules = [PriceLimitTradable(), NoSuspendedTrade()]
+        # 关闭组合风险限额时与接入前完全一致：只装配上面的基础规则。
+        engine.risk_engine = limits.build_risk_engine(base_rules)
         engine.risk_gate_policy = 'adv_gate'
     else:
         raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
@@ -304,6 +326,9 @@ def run_engine(data: Dict[str, pl.DataFrame],
         pooled_cash=portfolio['pooled_cash'],
         cash_annual_rate=portfolio['cash_annual_rate'],
     )
+    if limits.enabled:
+        # 仅启用时落盘配置快照；关闭时不新增结果键，保证结果逐值不变。
+        result.setdefault('portfolio_risk_limits', limits.describe())
     elapsed = time.perf_counter() - t0
     logger.info('回测完成：{} 只 / {:.1f}s', len(used), elapsed)
     return result, len(used), elapsed

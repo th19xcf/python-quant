@@ -16,8 +16,12 @@ artifacts 目录。**不导入** ``store.py`` 或任何业务模块，避免循�
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
+
+#: 列存根目录的环境变量覆盖键（与 ``DataSettings`` 的嵌套前缀一致）。
+ENV_STORE_PATH = 'DATA__LOCAL_STORE_PATH'
 
 #: 配置里的默认列存路径（相对项目根）。
 DEFAULT_STORE_PATH = 'data/local_store'
@@ -64,6 +68,14 @@ def backup_dir() -> Path:
     return project_root() / DEFAULT_BACKUP_DIR
 
 
+def _absolutize(raw: Any) -> Path:
+    """把配置值统一成绝对路径：相对路径一律以项目根为基准。"""
+    path = Path(str(raw))
+    if not path.is_absolute():
+        path = project_root() / path
+    return path
+
+
 def resolve_store_root(config: Any) -> Path:
     """按配置解析列存根目录；相对路径一律以项目根为基准。
 
@@ -72,18 +84,22 @@ def resolve_store_root(config: Any) -> Path:
     """
     settings = getattr(config, 'data', config)
     raw = getattr(settings, 'local_store_path', '') or DEFAULT_STORE_PATH
-    path = Path(str(raw))
-    if not path.is_absolute():
-        path = project_root() / path
-    return path
+    return _absolutize(raw)
 
 
 def store_root(config: Any = None) -> Path:
-    """列存根目录的唯一解析入口（``None`` 取默认根，否则按配置解析）。
+    """列存根目录的唯一解析入口（``None`` 时依次取环境变量与默认根）。
+
+    无 ``config`` 时的回退顺序：``DATA__LOCAL_STORE_PATH`` 环境变量（相对
+    路径同样以项目根为基准）→ :func:`default_store_root`。保留该回退是为了
+    兼容不持有配置对象的脚本与测试调用方。
 
     新增代码一律调用本函数或 :func:`default_store_root`，不得再自行拼接
-    ``'data/local_store'``——那会绕开 ``DATA__LOCAL_STORE_PATH``，形成双轨。
+    ``'data/local_store'``——那会绕开配置与环境变量，形成双轨。
     """
-    if config is None:
-        return default_store_root()
-    return resolve_store_root(config)
+    if config is not None:
+        return resolve_store_root(config)
+    raw = os.environ.get(ENV_STORE_PATH, '').strip()
+    if raw:
+        return _absolutize(raw)
+    return default_store_root()

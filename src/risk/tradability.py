@@ -35,7 +35,9 @@ from typing import Any, Iterable, Mapping
 import polars as pl
 from loguru import logger
 
-DEFAULT_STORE = Path(__file__).resolve().parents[2] / 'data' / 'local_store'
+from src.data.local_store.paths import default_store_root
+
+DEFAULT_STORE = default_store_root()
 
 #: ``st_status`` 中唯一表示「明确非 ST」的取值；其余（st / unknown / 缺失）
 #: 一律按 ST 处理，避免 ST 状态未知的票被静默放行进建仓名单。
