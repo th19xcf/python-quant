@@ -569,8 +569,12 @@ def test_fetch_panel_requires_injected_data_manager():
     assert panel is None
 
 
-def test_resolve_universe_sorts_and_excludes_index_fund():
-    """默认股票池口径：排除指数/基金，按 ts_code 升序（不依赖表物理行序）。"""
+def test_resolve_universe_sorts_and_excludes_index_fund(monkeypatch):
+    """默认股票池口径：排除指数/基金，按 ts_code 升序（不依赖表物理行序）。
+
+    硬约束（退市/ST/停牌/次新/低价/流动性）由 ``tests/test_universe_filter.py``
+    覆盖，这里打桩为恒等函数，避免用例锚点随本地行情最新交易日漂移（时间炸弹）。
+    """
 
     class _FakeDataManager:
         def get_stock_basic(self):
@@ -579,6 +583,8 @@ def test_resolve_universe_sorts_and_excludes_index_fund():
                             '510300.SH', '000858.SZ'],
             })
 
+    monkeypatch.setattr(screen_stocks_module, '_hard_filter_universe',
+                        lambda as_of, codes: list(codes))
     codes, _ = screen_stocks_module._resolve_universe(_FakeDataManager(), 2, None)
     assert codes == ['000001.SZ', '000858.SZ', '600519.SH']
 
