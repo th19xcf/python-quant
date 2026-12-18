@@ -1,5 +1,6 @@
 """补充 ST 名称历史模块的离线单测（不联网）。"""
 
+import json
 from datetime import date, datetime, timedelta
 
 import polars as pl
@@ -191,4 +192,76 @@ def test_name_history_fallback_builds_interval_and_clean_coverage():
     assert covers['600683.SH']['coverage_start'] == date(1993, 10, 25)
     assert covers['600001.SH']['coverage_end'] == date(2009, 12, 29)
     assert covers['600001.SH']['source'] == N.SOURCE_TUSHARE_NAME
+
+
+# ----------------------------------------------------------------------
+# 东财分页：窗口内续跑、过窗口整册重取（页内改名不能永久漏掉）
+# ----------------------------------------------------------------------
+def _seed_em_cache(root, pages: list[int], updated_at: str | None) -> None:
+    pdir = N.em_page_dir(root)
+    pdir.mkdir(parents=True, exist_ok=True)
+    for page in pages:
+        N._rows_to_frame([{'SECUCODE': f'60000{page}.SH',
+                           'SECURITY_NAME_ABBR': f'旧名{page}'}]).write_parquet(
+            pdir / f'page_{page:04d}.parquet')
+    state_path = N.em_state_path(root)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {'completed_pages': pages, 'pages': len(pages)}
+    if updated_at is not None:
+        payload['updated_at'] = updated_at
+    state_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+
+def _fake_em_fetch(monkeypatch, calls: list[int]) -> None:
+    def fake(session, page, size):
+        calls.append(page)
+        return {'pages': 2, 'data': [{'SECUCODE': f'60000{page}.SH',
+                                      'SECURITY_NAME_ABBR': f'新名{page}'}]}
+
+    monkeypatch.setattr(N, '_fetch_em_page', fake)
+    monkeypatch.setattr(N.requests, 'Session', lambda: object())
+    monkeypatch.setattr(N.time, 'sleep', lambda _s: None)
+
+
+def test_em_pages_expired_windows():
+    now = datetime(2026, 12, 18, 12, 0, 0)
+    assert N.em_pages_expired({}, now=now) is True
+    assert N.em_pages_expired({'updated_at': 'not-a-date'}, now=now) is True
+    fresh = {'updated_at': (now - timedelta(days=1)).isoformat(timespec='seconds')}
+    assert N.em_pages_expired(fresh, now=now, refresh_days=7) is False
+    stale = {'updated_at': (now - timedelta(days=30)).isoformat(timespec='seconds')}
+    assert N.em_pages_expired(stale, now=now, refresh_days=7) is True
+
+
+def test_sync_em_names_reuses_pages_within_window(tmp_path, monkeypatch):
+    """窗口内的已完成页可复用：只取页 1 拿页数，其余页不再请求。"""
+    root = tmp_path / 'data' / 'local_store'
+    _seed_em_cache(root, [1, 2], datetime.now().isoformat(timespec='seconds'))
+    calls: list[int] = []
+    _fake_em_fetch(monkeypatch, calls)
+
+    result = N.sync_em_names(root)
+
+    assert calls == [1]
+    assert result['written'] == 0
+    assert result['refresh'] is False
+    names = pl.read_parquet(N.em_raw_path(root))['name'].to_list()
+    assert names == ['旧名1', '旧名2']
+
+
+def test_sync_em_names_refetches_all_pages_after_window(tmp_path, monkeypatch):
+    """过窗口必须整册重取：否则已抓过的页里的改名永远发现不了。"""
+    root = tmp_path / 'data' / 'local_store'
+    _seed_em_cache(root, [1, 2],
+                   (datetime.now() - timedelta(days=30)).isoformat(timespec='seconds'))
+    calls: list[int] = []
+    _fake_em_fetch(monkeypatch, calls)
+
+    result = N.sync_em_names(root)
+
+    assert calls == [1, 2]
+    assert result['written'] == 2
+    assert result['refresh'] is True
+    names = pl.read_parquet(N.em_raw_path(root))['name'].to_list()
+    assert names == ['新名1', '新名2']
 

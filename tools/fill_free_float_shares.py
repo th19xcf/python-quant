@@ -59,6 +59,7 @@ import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -67,11 +68,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.dataset_contracts import write_dataset  # noqa: E402
 from src.data.manifest_refresh import refresh_manifest_files  # noqa: E402
 from src.data.staging import staging_dir  # noqa: E402
 from tools.derive_free_float_fill import BASE_COLUMNS, clip_filled_to_float, derive  # noqa: E402
 from tools.derive_free_float_fill import check as derive_check  # noqa: E402
-from src.data.dataset_contracts import write_dataset
 
 #: 任务名：``_staging/<任务>_<日期>/`` 的固定前缀（DG-5）
 TASK = 'free_float_shares_em'
@@ -83,6 +84,9 @@ PAGE_SIZE = 5000
 THROTTLE = 0.25
 #: 单页最多重试次数，连续失败即停压
 MAX_ATTEMPTS = 3
+#: 连续空页上限：单页返回空不再直接 break（会让后面的页永远抓不到），
+#: 连续这么多页为空才判定源端已到末尾并停止。
+MAX_EMPTY_STREAK = 3
 #: 原始缓存落点（离线复用）：正式层 ``meta/factors/raw/`` 下的采集快照。
 #: 该快照原放在仓库外目录，2026-11-28 收编进正式层（源文件未移动、未删除），
 #: 逐文件登记见同目录 ``manifest.json``。
@@ -124,6 +128,20 @@ def _progress_paths(work: Path) -> tuple[Path, Path]:
     return work / 'progress.csv', work / 'failed.csv'
 
 
+def _state_path(work: Path) -> Path:
+    """本轮采集状态（完整/中断、缺哪些页）：决定下次能否复用已完成页断点。"""
+    return work / 'fetch_state.json'
+
+
+def _load_state(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
 def _read_done_pages(progress: Path) -> dict[int, int]:
     if not progress.is_file():
         return {}
@@ -144,8 +162,31 @@ def _append_csv(path: Path, header: list[str], row: list[object]) -> None:
         writer.writerow(row)
 
 
-def fetch(*, work: Path, throttle: float = THROTTLE) -> Path:
-    """按页抓取东财 F10 股本结构，落 ``_staging/<任务>_<日期>/``，支持当日断点续跑。"""
+def _request_page(requests_mod: Any, params: dict[str, str],
+                  page: int) -> tuple[dict[str, Any], int]:
+    """单页请求（含重试）；连续 ``MAX_ATTEMPTS`` 次失败即抛错停压。
+
+    Returns:
+        (payload, attempts)：payload 为源端 JSON，attempts 为实际尝试次数。
+    """
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return requests_mod.get(URL, params=params, timeout=30).json(), attempt
+        except Exception as exc:  # noqa: BLE001
+            print(f'[fetch] page {page} 第 {attempt} 次失败: {exc}', flush=True)
+            time.sleep(2.0)
+    raise RuntimeError(f'page {page} 连续 {MAX_ATTEMPTS} 次失败，停止加压')
+
+
+def fetch(*, work: Path, throttle: float = THROTTLE,
+          refresh: bool = False) -> Path:
+    """按页抓取东财 F10 股本结构，落 ``_staging/<任务>_<日期>/``，支持当日断点续跑。
+
+    断点规则：只有当上一次运行**完整**（全部页到手）时才复用已完成页；上一轮
+    因空页/失败中断时整册重取——中断前的旧页与中断后的页不是同一轮快照，
+    直接续跑会让旧页永久停在上一轮内容。单页返回空也不再直接 ``break``：
+    继续向后面的页确认，连续 ``MAX_EMPTY_STREAK`` 页为空才停。
+    """
     import requests
 
     work.mkdir(parents=True, exist_ok=True)
@@ -156,46 +197,47 @@ def fetch(*, work: Path, throttle: float = THROTTLE) -> Path:
         if not path.is_file():
             _append_csv(path, ['page', 'rows', 'status', 'attempts', 'updated_at'],
                         [0, 0, 'init', 0, datetime.now().isoformat(timespec='seconds')])
-    done = _read_done_pages(progress)
+    previous = _load_state(_state_path(work))
+    restart = refresh or previous.get('complete') is False
+    done = {} if restart else _read_done_pages(progress)
+    if restart:
+        print('[fetch] 上一轮未完整或显式 refresh：忽略已完成页，整册重取', flush=True)
 
     params = {
         'reportName': REPORT_NAME, 'columns': 'ALL', 'source': 'HSF10',
         'client': 'PC', 'pageSize': str(PAGE_SIZE), 'sortColumns': 'SECUCODE',
         'sortTypes': '1', 'pageNumber': '1',
     }
-    first = requests.get(URL, params=params, timeout=30).json()
+    first, first_attempts = _request_page(requests, params, 1)
     result = first.get('result') or {}
     pages = int(result.get('pages') or 1)
     print(f'[fetch] pages={pages} reported_count={result.get("count")} '
           f'resume_done={len(done)}', flush=True)
 
+    empty_streak = 0
+    stopped_early = False
     for page in range(1, pages + 1):
         target = parts / f'page_{page:04d}.parquet'
-        if page in done and target.is_file():
+        if page in done and target.is_file() and not restart:
             continue
         params['pageNumber'] = str(page)
-        payload = None
-        attempts = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            attempts = attempt
-            try:
-                payload = requests.get(URL, params=params, timeout=30).json()
-                break
-            except Exception as exc:  # noqa: BLE001
-                print(f'[fetch] page {page} 第 {attempt} 次失败: {exc}', flush=True)
-                time.sleep(2.0)
+        payload, attempts = ((first, first_attempts) if page == 1
+                             else _request_page(requests, params, page))
         now = datetime.now().isoformat(timespec='seconds')
-        if payload is None:
-            _append_csv(failed, ['page', 'rows', 'status', 'attempts', 'updated_at'],
-                        [page, 0, f'连续 {MAX_ATTEMPTS} 次失败', attempts, now])
-            raise RuntimeError(f'page {page} 连续 {MAX_ATTEMPTS} 次失败，停止加压（已抓 '
-                               f'{len(done)} 页，断点在 {progress}）')
         data = (payload.get('result') or {}).get('data') or []
         if not data:
+            empty_streak += 1
             _append_csv(failed, ['page', 'rows', 'status', 'attempts', 'updated_at'],
-                        [page, 0, '返回空，停止', attempts, now])
-            print(f'[fetch] page {page} 返回空，停止', flush=True)
-            break
+                        [page, 0, '返回空', attempts, now])
+            print(f'[fetch] page {page} 返回空（连续 {empty_streak} 页）', flush=True)
+            if empty_streak >= MAX_EMPTY_STREAK:
+                stopped_early = True
+                print(f'[fetch] 连续 {MAX_EMPTY_STREAK} 页为空，判定已到末尾并停止；'
+                      f'本轮不完整，下次运行整册重取', flush=True)
+                break
+            time.sleep(throttle)
+            continue
+        empty_streak = 0
         typed = [{
             'SECUCODE': str(row.get('SECUCODE') or ''),
             'END_DATE': str(row.get('END_DATE') or ''),
@@ -222,10 +264,23 @@ def fetch(*, work: Path, throttle: float = THROTTLE) -> Path:
             print(f'[fetch] page {page}/{pages} rows={sum(done.values())}', flush=True)
         time.sleep(throttle)
 
+    missing = [p for p in range(1, pages + 1) if p not in done]
+    if missing:
+        print(f'[fetch] 采集不完整：缺 {len(missing)} 页（{missing[:10]}…），'
+              f'下次运行整册重取', flush=True)
     assembled = pl.concat([pl.read_parquet(p) for p in sorted(parts.glob('page_*.parquet'))],
                           how='diagonal_relaxed')
     raw = work / 'raw.parquet'
     write_parquet_atomic(assembled, raw)
+    write_text_atomic(json.dumps({
+        'pages': pages,
+        'completed_pages': sorted(done),
+        'missing_pages': missing,
+        'complete': not missing,
+        'stopped_on_empty': stopped_early,
+        'refresh': refresh,
+        'updated_at': datetime.now().isoformat(timespec='seconds'),
+    }, ensure_ascii=False, indent=2), _state_path(work))
     print(f'[fetch] 汇总 {raw}：{assembled.height} 行 / '
           f'{assembled["SECUCODE"].n_unique()} 只', flush=True)
     return raw
@@ -492,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--root', default=None, help='local_store 根目录（默认按项目定位）')
     parser.add_argument('--raw', default=None, help='原始股本缓存 parquet 路径')
     parser.add_argument('--fetch', action='store_true', help='联网重抓原始股本（串行 + 节流）')
+    parser.add_argument('--refresh', action='store_true',
+                        help='与 --fetch 同用：忽略当日断点，整册重取全部分页')
     parser.add_argument('--plan', action='store_true', help='只打统计，不写盘')
     parser.add_argument('--verify', action='store_true',
                         help='只读证明：仓库内代码重算与现表逐值对拍')
@@ -506,7 +563,11 @@ def main(argv: list[str] | None = None) -> int:
 
     raw: Path | None = None
     if args.fetch:
-        raw = fetch(work=work, throttle=args.throttle)
+        raw = fetch(work=work, throttle=args.throttle, refresh=args.refresh)
+        state = _load_state(_state_path(work))
+        if state.get('complete') is False:
+            print(f'[fetch] 采集未完整：缺 {len(state.get("missing_pages") or [])} 页，'
+                  f'本轮仍按现有分页继续；下次 --fetch 会整册重取', flush=True)
     if not src.is_file():
         print(f'股本表不存在: {src}')
         return 2

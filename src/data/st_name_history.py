@@ -102,6 +102,10 @@ EM_HEADERS = {
                   '(KHTML, like Gecko) Chrome/120.0 Safari/537.36',
 }
 
+#: 已抓分页的重取窗口（天）。页数与页序由源端决定，名称/曾用名变更只改页内
+#: 内容、不改页数；命中断点的页若永久跳过，已抓过的标的改名就一直发现不了。
+EM_REFRESH_DAYS = 7
+
 _EM_SCHEMA = {
     'secucode': pl.Utf8, 'name': pl.Utf8, 'former_names': pl.Utf8,
     'org_name': pl.Utf8, 'listing_date': pl.Date,
@@ -435,9 +439,27 @@ def _rows_to_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
     return pl.DataFrame(parsed, schema=_EM_SCHEMA)
 
 
+def em_pages_expired(state: dict[str, Any], *, now: datetime | None = None,
+                     refresh_days: int = EM_REFRESH_DAYS) -> bool:
+    """页缓存是否已过重取窗口：无 ``updated_at`` 或已超过 ``refresh_days`` 天。
+
+    命中窗口内的页可以复用；过窗口必须整册重取，否则「抓过的页」永远停在
+    首次抓取时的名称（页数不变，不会因页数增长被动刷新）。
+    """
+    stamp = state.get('updated_at')
+    if not stamp:
+        return True
+    try:
+        cached = datetime.fromisoformat(str(stamp))
+    except (TypeError, ValueError):
+        return True
+    return (now or datetime.now()) - cached >= timedelta(days=refresh_days)
+
+
 def sync_em_names(store_root: Path | str, *, force: bool = False,
-                  max_pages: int | None = None) -> dict[str, Any]:
-    """抓全市场曾用名登记册；按页落盘，重跑只补缺页。"""
+                  max_pages: int | None = None,
+                  refresh_days: int = EM_REFRESH_DAYS) -> dict[str, Any]:
+    """抓全市场曾用名登记册；按页落盘，窗口内续跑补缺页，过窗口整册重取。"""
     root = Path(store_root)
     pdir = em_page_dir(root)
     pdir.mkdir(parents=True, exist_ok=True)
@@ -446,6 +468,8 @@ def sync_em_names(store_root: Path | str, *, force: bool = False,
         state = json.loads(em_state_path(root).read_text(encoding='utf-8'))
     if force:
         state = {}
+    # 过了重取窗口就忽略「已完成页」：页内名称会变而页数不变，命中断点即永久陈旧。
+    refresh = force or em_pages_expired(state, refresh_days=refresh_days)
 
     session = requests.Session()
     first = _fetch_em_page(session, 1, EM_PAGE_SIZE)
@@ -458,7 +482,7 @@ def sync_em_names(store_root: Path | str, *, force: bool = False,
     written = 0
     for page in range(1, target + 1):
         path = pdir / f'page_{page:04d}.parquet'
-        if page in done and path.is_file() and not force:
+        if page in done and path.is_file() and not refresh:
             continue
         try:
             result = first if page == 1 else _fetch_em_page(session, page, EM_PAGE_SIZE)
@@ -476,6 +500,8 @@ def sync_em_names(store_root: Path | str, *, force: bool = False,
         'report': EM_REPORT, 'page_size': EM_PAGE_SIZE, 'pages': pages,
         'completed_pages': sorted(done), 'updated_at': datetime.now().isoformat(
             timespec='seconds'), 'failures': failures,
+        'refresh': refresh, 'refresh_days': refresh_days,
+        'refreshed_pages': written if refresh else 0,
     })
     _write_text(em_state_path(root), json.dumps(state, ensure_ascii=False, indent=2))
 
@@ -492,7 +518,7 @@ def sync_em_names(store_root: Path | str, *, force: bool = False,
     _write_csv(failure_frame, em_failures_path(root))
     return {'pages': pages, 'completed': len(done), 'written': written,
             'rows': combined.height, 'failures': failures,
-            'complete': len(done) >= pages}
+            'refresh': refresh, 'complete': len(done) >= pages}
 
 
 # ----------------------------------------------------------------------
@@ -1057,6 +1083,8 @@ def main() -> int:
     sync_em = sub.add_parser('sync-em', help='抓东方财富曾用名登记册（分页续跑）')
     sync_em.add_argument('--force', action='store_true')
     sync_em.add_argument('--max-pages', type=int, default=None)
+    sync_em.add_argument('--refresh-days', type=int, default=EM_REFRESH_DAYS,
+                         help='已抓分页的重取窗口（天），默认 7')
     sub.add_parser('sync-candidates', help='抓候选标的个股公告（按标的续跑）')
     sub.add_parser('build', help='生成 supplement 表与未决清单')
     sub.add_parser('apply', help='build + 重建 st_history 规范表')
@@ -1065,7 +1093,7 @@ def main() -> int:
     args = parser.parse_args()
     root = _resolve_root(args)
     if args.command == 'sync-em':
-        logger.info(f'[st-names] sync-em: {sync_em_names(root, force=args.force, max_pages=args.max_pages)}')
+        logger.info(f'[st-names] sync-em: {sync_em_names(root, force=args.force, max_pages=args.max_pages, refresh_days=args.refresh_days)}')
         return 0
     if args.command == 'sync-candidates':
         logger.info(f'[st-names] sync-candidates: {sync_candidates(root)}')

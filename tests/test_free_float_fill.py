@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import date
 
 import polars as pl
 import pytest
+import requests
 
 from tools.derive_free_float_fill import (
     REBUILT_COLUMNS,
@@ -20,7 +22,13 @@ from tools.derive_free_float_fill import (
     filled_gt_float_rows,
     validate_rebuilt_table,
 )
-from tools.fill_free_float_shares import _check_plan, _stats, plan_fill
+from tools.fill_free_float_shares import (
+    _check_plan,
+    _state_path,
+    _stats,
+    fetch,
+    plan_fill,
+)
 
 BASE_SCHEMA = {
     'ts_code': pl.Utf8,
@@ -126,6 +134,95 @@ def test_check_plan_rejects_broken_fallback() -> None:
         .otherwise(pl.col('free_after')).alias('free_after'))
     with pytest.raises(AssertionError, match='兜底失效'):
         _check_plan(table, broken, _stats(broken))
+
+
+# ----------------------------------------------------------------------
+# 分页采集：空页不再直接终止、上一轮不完整则整册重取
+# ----------------------------------------------------------------------
+class _Resp:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self._payload = payload
+
+    def json(self) -> dict[str, object]:
+        return self._payload
+
+
+def _em_row(page: int) -> dict[str, object]:
+    return {'SECUCODE': f'60000{page}.SH', 'END_DATE': '2026-09-30',
+            'LISTED_A_SHARES': 1000.0, 'FREELIQCI_SHARES': 800.0,
+            'TOTAL_SHARES': 1200.0, 'CHANGE_REASON': 'test'}
+
+
+def _fake_get(pages: int, rows_by_page: dict[int, list[dict[str, object]]],
+              calls: list[int]):
+    def fake(url, params=None, timeout=None):
+        page = int((params or {})['pageNumber'])
+        calls.append(page)
+        return _Resp({'result': {'pages': pages,
+                                 'count': len(rows_by_page.get(page, [])),
+                                 'data': rows_by_page.get(page, [])}})
+
+    return fake
+
+
+def test_fetch_continues_past_empty_page(tmp_path, monkeypatch) -> None:
+    """中间某页返回空不得直接 break：后面的页仍要抓，缺页才判不完整。"""
+    work = tmp_path / 'work'
+    calls: list[int] = []
+    rows = {1: [_em_row(1)], 2: [], 3: [_em_row(3)], 4: [_em_row(4)]}
+    monkeypatch.setattr(requests, 'get', _fake_get(4, rows, calls))
+
+    raw = fetch(work=work, throttle=0.0)
+
+    assert calls == [1, 2, 3, 4]
+    state = json.loads(_state_path(work).read_text(encoding='utf-8'))
+    # 空页不计完成：整轮判不完整，下次运行整册重取（不因「抓过」而永久跳过）
+    assert state['complete'] is False
+    assert state['missing_pages'] == [2]
+    assert state['stopped_on_empty'] is False
+    assert pl.read_parquet(raw).height == 3
+
+
+def test_fetch_restarts_sweep_after_incomplete_run(tmp_path, monkeypatch) -> None:
+    """上一轮因连续空页中断 → 下次运行忽略已完成页整册重取，不留陈旧旧页。"""
+    work = tmp_path / 'work'
+    first_calls: list[int] = []
+    first_rows = {1: [_em_row(1)], 2: [], 3: [], 4: []}
+    monkeypatch.setattr(requests, 'get', _fake_get(5, first_rows, first_calls))
+
+    fetch(work=work, throttle=0.0)
+
+    state = json.loads(_state_path(work).read_text(encoding='utf-8'))
+    assert state['complete'] is False
+    assert state['stopped_on_empty'] is True
+    assert state['missing_pages'] == [2, 3, 4, 5]  # 空页不计完成，留待下轮
+    assert first_calls == [1, 2, 3, 4]
+
+    second_calls: list[int] = []
+    full_rows = {page: [_em_row(page)] for page in range(1, 6)}
+    monkeypatch.setattr(requests, 'get', _fake_get(5, full_rows, second_calls))
+
+    raw = fetch(work=work, throttle=0.0)
+
+    # 断点不再复用：页 1 也要重新抓
+    assert second_calls == [1, 2, 3, 4, 5]
+    state = json.loads(_state_path(work).read_text(encoding='utf-8'))
+    assert state['complete'] is True
+    assert pl.read_parquet(raw).height == 5
+
+
+def test_fetch_refresh_forces_full_sweep(tmp_path, monkeypatch) -> None:
+    """--refresh：即使上一轮完整，也整册重取（股本快照按周刷新）。"""
+    work = tmp_path / 'work'
+    rows = {page: [_em_row(page)] for page in range(1, 4)}
+    monkeypatch.setattr(requests, 'get', _fake_get(3, rows, []))
+    fetch(work=work, throttle=0.0)
+
+    calls: list[int] = []
+    monkeypatch.setattr(requests, 'get', _fake_get(3, rows, calls))
+    fetch(work=work, throttle=0.0, refresh=True)
+
+    assert calls == [1, 2, 3]
 
 
 # ----------------------------------------------------------------------

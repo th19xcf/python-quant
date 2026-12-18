@@ -89,6 +89,14 @@ _PARTS_GLOB = 'part_*.parquet'
 _LRU_MAX = 128
 # baostock 日线最早可取日期（早于该日查询会报错）
 _BAOSTOCK_MIN_DATE = date(1990, 12, 19)
+#: 相邻两条换手率记录的间隔超过该自然日数即视为**中段缺口**候选：停牌日上游
+#: ``turn`` 为空会在 ``_frame_to_records`` 里剔除，只有明显长于一般停牌的空白
+#: 才值得按窗口回补；尾部缺口由 ``last_date + 1`` 处理。
+GAP_MIN_DAYS = 30
+#: 缺口窗口尝试回补仍为空时，间隔该天数后再试：既不永久跳过，也不每轮重复请求。
+GAP_RETRY_DAYS = 30
+#: 缺口尝试台账（与分块缓存同域，跨运行稳定）。
+GAP_STATE_FILE = 'gap_attempts.json'
 
 _TURN_CACHE: OrderedDict[tuple[str, tuple[str, ...]], pl.DataFrame | None] = OrderedDict()
 _TURN_LAZY: pl.LazyFrame | None = None
@@ -581,9 +589,113 @@ def _existing_last_dates(path: Path) -> dict[str, str]:
         return {}
 
 
+def _interior_gaps(path: Path, *, min_gap_days: int = GAP_MIN_DAYS
+                   ) -> dict[str, list[dict[str, str]]]:
+    """扫换手率表找出每票中段缺口（相邻记录间隔超过 ``min_gap_days`` 的中间段）。
+
+    只报候选窗口、不判定成因：空白可能是一次中断留下的洞，也可能是长期停牌
+    （上游 ``turn`` 为空被剔除）。调用方用 :func:`_pending_gaps` 按时间窗限制
+    重试频次，避免把「已确认上游无数据」的窗口当成永久已完成、或每轮重抓。
+    """
+    if not path.exists():
+        return {}
+    try:
+        frame = (
+            pl.scan_parquet(str(path))
+            .select(['ts_code', 'trade_date']).unique()
+            .sort(['ts_code', 'trade_date'])
+            .with_columns(
+                pl.col('trade_date').shift(1).over('ts_code').alias('prev_date'))
+            .filter(
+                pl.col('prev_date').is_not_null()
+                & ((pl.col('trade_date') - pl.col('prev_date')).dt.total_days()
+                   > min_gap_days))
+            .collect()
+        )
+    except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+        logger.warning(f'[turnover] 中段缺口扫描失败，按无缺口继续: {exc}')
+        return {}
+    gaps: dict[str, list[dict[str, str]]] = {}
+    for row in frame.to_dicts():
+        gaps.setdefault(row['ts_code'], []).append({
+            'start': (row['prev_date'] + timedelta(days=1)).isoformat(),
+            'end': (row['trade_date'] - timedelta(days=1)).isoformat(),
+        })
+    return gaps
+
+
+def _load_gap_attempts(path: Path) -> dict[str, list[dict[str, str]]]:
+    raw = _load_json(path)
+    return {str(code): [dict(item) for item in windows]
+            for code, windows in raw.items() if isinstance(windows, list)}
+
+
+def _pending_gaps(gaps: dict[str, list[dict[str, str]]],
+                  attempts: dict[str, list[dict[str, str]]], *,
+                  retry_days: int = GAP_RETRY_DAYS,
+                  now: datetime | None = None) -> dict[str, list[dict[str, str]]]:
+    """过滤掉 ``retry_days`` 内已尝试且仍为空的缺口窗口（过期后自动重试）。"""
+    moment = now or datetime.now()
+    pending: dict[str, list[dict[str, str]]] = {}
+    for code, windows in gaps.items():
+        tried = {item.get('start'): item for item in attempts.get(code, [])}
+        keep: list[dict[str, str]] = []
+        for window in windows:
+            previous = tried.get(window['start'])
+            if previous:
+                stamp = previous.get('attempted_at')
+                try:
+                    attempted = datetime.fromisoformat(str(stamp))
+                except (TypeError, ValueError):
+                    attempted = None
+                if attempted is not None and (moment - attempted).days < retry_days:
+                    continue  # 还在重试窗口内：上一轮已确认上游为空
+            keep.append(window)
+        if keep:
+            pending[code] = keep
+    return pending
+
+
+def _record_gap_attempts(path: Path, tasks: list[dict[str, Any]],
+                         completed_codes: dict[str, str],
+                         failures: list[dict[str, Any]]) -> int:
+    """按本轮结果更新缺口尝试台账：补上的清记录，空结果的记时间戳。
+
+    Returns:
+        int: 台账里留存的「上游为空」窗口数（便于日志核对）。
+    """
+    gap_tasks = [task for task in tasks if task.get('gap')]
+    if not gap_tasks:
+        return 0
+    attempts = _load_gap_attempts(path)
+    empty_codes = {item['code'] for item in failures if item.get('error') == 'empty'}
+    stamp = datetime.now().isoformat(timespec='seconds')
+    for task in gap_tasks:
+        code = task['code']
+        kept = [item for item in attempts.get(code, [])
+                if item.get('start') != task['start']]
+        if code not in completed_codes and code in empty_codes:
+            kept.append({'start': task['start'], 'end': task['end'],
+                         'attempted_at': stamp})
+        if kept:
+            attempts[code] = kept
+        else:
+            attempts.pop(code, None)
+    _write_json(path, attempts)
+    return sum(len(windows) for windows in attempts.values())
+
+
 def _build_tasks(quote_store: Any, universe: list[str],
-                 last_dates: dict[str, str]) -> tuple[list[dict[str, Any]], int]:
-    """按本地行情覆盖区间生成待抓任务；本地已覆盖到最新则跳过。"""
+                 last_dates: dict[str, str], *,
+                 gap_windows: dict[str, list[dict[str, str]]] | None = None
+                 ) -> tuple[list[dict[str, Any]], int]:
+    """按本地行情覆盖区间生成待抓任务；本地已覆盖到最新则只补中段缺口。
+
+    此前只按 ``last_date + 1`` 补尾：中间缺的日期（例如派生层因缺股本算不出、
+    中断留下的洞）永远不会被补。现在额外接收 :func:`_interior_gaps` 给出的
+    缺口窗口，逐窗口生成带 ``gap=True`` 的任务，与尾部任务一起排队。
+    """
+    gaps = gap_windows or {}
     tasks: list[dict[str, Any]] = []
     skipped = 0
     for code in universe:
@@ -594,10 +706,23 @@ def _build_tasks(quote_store: Any, universe: list[str],
         begin = cov.start
         if begin < _BAOSTOCK_MIN_DATE:
             begin = _BAOSTOCK_MIN_DATE  # 元数据缺起始日时会写成 date.min
-        if code in last_dates:
-            begin = max(begin, date.fromisoformat(last_dates[code]) + timedelta(days=1))
+        last = date.fromisoformat(last_dates[code]) if code in last_dates else None
+        if last is not None and last > cov.end:
+            logger.warning(
+                f'[turnover] {code} 本地换手率末日 {last} 晚于行情末日 {cov.end}，'
+                f'跳过尾部回补（不回删本地行）')
+        for window in gaps.get(code, []):
+            start = max(date.fromisoformat(window['start']), begin)
+            end = min(date.fromisoformat(window['end']), cov.end)
+            if last is not None and end >= last:
+                end = last - timedelta(days=1)
+            if start <= end:
+                tasks.append({'code': code, 'start': start.isoformat(),
+                              'end': end.isoformat(), 'gap': True})
+        if last is not None:
+            begin = max(begin, last + timedelta(days=1))
         if begin > cov.end:
-            continue  # 已是最新
+            continue  # 尾部已是最新（中段缺口已在上面单独排队）
         tasks.append({'code': code, 'start': begin.isoformat(),
                       'end': cov.end.isoformat()})
     return tasks, skipped
@@ -775,8 +900,14 @@ def backfill_turnover(quote_store: Any, root: Path | str | None = None, *,
                       workers: int = 1,
                       resume: bool = True,
                       dry_run: bool = False,
-                      max_codes: int | None = None) -> dict[str, Any]:
+                      max_codes: int | None = None,
+                      refresh_gaps: bool = False,
+                      gap_retry_days: int = GAP_RETRY_DAYS) -> dict[str, Any]:
     """全市场换手率回补（幂等 + 断点续跑 + 失败清单）。
+
+    除尾部增量外，还会扫表内**中段缺口**（相邻记录间隔 > :data:`GAP_MIN_DAYS`
+    自然日）并按窗口回补；已尝试仍为空的窗口按 :data:`GAP_RETRY_DAYS` 天数
+    再试，既不永久跳过也不每轮重抓。
 
     Args:
         quote_store: ``LocalQuoteStore``，用于取每票本地行情起止日，保证
@@ -787,6 +918,8 @@ def backfill_turnover(quote_store: Any, root: Path | str | None = None, *,
             baostock 账号拉黑（见模块文档），仅在确认上游放开时调大。
         resume: 复用同一批标的的已完成分块。
         max_codes: 只跑前 N 只（调试用）。
+        refresh_gaps: 忽略缺口尝试台账，所有缺口窗口本轮都重试。
+        gap_retry_days: 缺口窗口重试间隔（天）。
     """
     resolved_root = Path(root) if root else getattr(quote_store, 'root', default_store_root())
     target = turnover_path(resolved_root)
@@ -794,11 +927,16 @@ def backfill_turnover(quote_store: Any, root: Path | str | None = None, *,
     parts_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = parts_dir / 'manifest.json'
     progress_path = parts_dir / 'progress.csv'
+    gap_state_path = parts_dir / GAP_STATE_FILE
 
     universe = _select_universe(quote_store, codes, max_codes)
 
     last_dates = _existing_last_dates(target)
-    tasks, skipped_no_quotes = _build_tasks(quote_store, universe, last_dates)
+    gaps = _interior_gaps(target) if refresh_gaps else _pending_gaps(
+        _interior_gaps(target), _load_gap_attempts(gap_state_path),
+        retry_days=gap_retry_days)
+    tasks, skipped_no_quotes = _build_tasks(
+        quote_store, universe, last_dates, gap_windows=gaps)
 
     if dry_run:
         total_rows = sum(quote_store.coverage('stock', t['code']).rows for t in tasks)
@@ -812,7 +950,7 @@ def backfill_turnover(quote_store: Any, root: Path | str | None = None, *,
         return {'codes': 0, 'rows': 0, 'failed': 0, 'elapsed_s': 0.0}
 
     codes_hash = hashlib.sha1(
-        '\n'.join(sorted(t['code'] for t in tasks)).encode('utf-8')).hexdigest()
+        '\n'.join(sorted({t['code'] for t in tasks})).encode('utf-8')).hexdigest()
     chunks = [tasks[i:i + chunk_size] for i in range(0, len(tasks), chunk_size)]
 
     resuming, completed_parts, completed_codes, failed_items, state = _load_resume_state(
@@ -828,6 +966,11 @@ def backfill_turnover(quote_store: Any, root: Path | str | None = None, *,
         written_codes=len(completed_codes),
     )
     _run_turnover_chunks(run, workers)
+    empty_windows = _record_gap_attempts(
+        gap_state_path, tasks, run.completed_codes, run.failed_items)
+    if any(task.get('gap') for task in tasks):
+        logger.info(f'[turnover] 中段缺口任务 {sum(1 for t in tasks if t.get("gap"))} 个，'
+                    f'上游仍为空待重试窗口 {empty_windows} 个（间隔 {gap_retry_days} 天后再试）')
 
     parts = [parts_dir / f'part_{idx:05d}.parquet' for idx in sorted(run.completed_parts)
              if (parts_dir / f'part_{idx:05d}.parquet').exists()]

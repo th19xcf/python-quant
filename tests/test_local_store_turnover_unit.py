@@ -32,10 +32,14 @@ from src.data.local_store.turnover import (
     _existing_last_dates,
     _fetch_code,
     _frame_to_records,
+    _interior_gaps,
+    _load_gap_attempts,
     _load_json,
     _load_resume_state,
     _normalize_date_col,
+    _pending_gaps,
     _query_turn_range,
+    _record_gap_attempts,
     _run_chunk,
     _run_chunk_inline,
     _run_turnover_chunks,
@@ -821,3 +825,94 @@ def test_derive_writes_and_is_idempotent(tmp_path):
     again = derive_turnover_local(root, dry_run=False)
     assert again['gap_rows'] == 0
     assert again['written'] is False
+
+
+# ----------------------------------------------------------------------
+# 中段缺口：不再只补尾
+# ----------------------------------------------------------------------
+def test_build_tasks_fills_interior_gaps(tmp_path):
+    """本地末日已追平行情时，中段缺口窗口仍要生成任务（此前只补尾会永久留洞）。"""
+    store = _write_quotes(_store_root(tmp_path), ['A.SZ'])
+    gap = {'A.SZ': [{'start': _DATES[1].isoformat(), 'end': _DATES[3].isoformat()}]}
+    last = {'A.SZ': _DATES[-1].isoformat()}
+
+    tasks, skipped = _build_tasks(store, ['A.SZ'], last, gap_windows=gap)
+
+    assert skipped == 0
+    assert tasks == [{'code': 'A.SZ', 'start': _DATES[1].isoformat(),
+                      'end': _DATES[3].isoformat(), 'gap': True}]
+
+
+def test_build_tasks_clamps_gap_before_last_and_quote_range(tmp_path):
+    """缺口窗口不得越过本地末日（防回删已写行）或行情覆盖区间。"""
+    store = _write_quotes(_store_root(tmp_path), ['A.SZ'])
+    gap = {'A.SZ': [{'start': _DATES[0].isoformat(),
+                     'end': (_DATES[-1] + timedelta(days=10)).isoformat()}]}
+    tasks, _ = _build_tasks(
+        store, ['A.SZ'], {'A.SZ': _DATES[3].isoformat()}, gap_windows=gap)
+    assert tasks[0] == {'code': 'A.SZ', 'start': _DATES[0].isoformat(),
+                        'end': _DATES[2].isoformat(), 'gap': True}
+    # 尾部（末日次日 ~ 行情末日）照旧单独排队
+    assert tasks[1] == {'code': 'A.SZ', 'start': _DATES[4].isoformat(),
+                        'end': _DATES[4].isoformat()}
+
+
+def test_interior_gaps_reports_long_blank_only(tmp_path):
+    """相邻记录间隔 > GAP_MIN_DAYS 才算缺口；正常间隔不得误报。"""
+    path = turnover_path(tmp_path)
+    gap_day = date(2024, 3, 20)
+    _write_turnover(tmp_path, [
+        ('A.SZ', _DATES[0], 1.0),
+        ('A.SZ', _DATES[1], 1.0),
+        ('A.SZ', gap_day, 1.0),
+        ('B.SZ', _DATES[0], 1.0),
+        ('B.SZ', _DATES[1], 1.0),
+    ])
+    gaps = _interior_gaps(path)
+    assert list(gaps) == ['A.SZ']
+    assert gaps['A.SZ'] == [{'start': (_DATES[1] + timedelta(days=1)).isoformat(),
+                             'end': (gap_day - timedelta(days=1)).isoformat()}]
+    assert _interior_gaps(tmp_path / 'missing.parquet') == {}
+
+
+def test_pending_gaps_skips_recent_attempts_then_retries(tmp_path):
+    """空结果窗口在重试窗口内跳过，过期后重新排队（不永久跳过）。"""
+    windows = {'A.SZ': [{'start': '2024-01-09', 'end': '2024-02-29'}]}
+    state_path = tmp_path / 'gap_attempts.json'
+    _write_json(state_path, {'A.SZ': [
+        {'start': '2024-01-09', 'end': '2024-02-29',
+         'attempted_at': datetime(2024, 3, 1).isoformat(timespec='seconds')}]})
+
+    attempts = _load_gap_attempts(state_path)
+    pending = _pending_gaps(windows, attempts, retry_days=30,
+                            now=datetime(2024, 3, 10))
+    assert pending == {}
+
+    pending = _pending_gaps(windows, attempts, retry_days=30,
+                            now=datetime(2024, 4, 5))
+    assert pending == windows
+
+
+def test_record_gap_attempts_upserts_and_clears(tmp_path):
+    """补上的缺口清记录；仍为空的记时间戳；非空失败保持原状以便下轮重试。"""
+    state_path = tmp_path / 'gap_attempts.json'
+    tasks = [
+        {'code': 'A.SZ', 'start': '2024-01-09', 'end': '2024-02-29', 'gap': True},
+        {'code': 'B.SZ', 'start': '2024-01-09', 'end': '2024-02-29', 'gap': True},
+        {'code': 'C.SZ', 'start': '2024-01-09', 'end': '2024-02-29', 'gap': True},
+    ]
+    failures = [
+        {'code': 'B.SZ', 'error': 'empty'},
+        {'code': 'C.SZ', 'error': 'timeout'},
+    ]
+    _write_json(state_path, {'A.SZ': [
+        {'start': '2024-01-09', 'end': '2024-02-29',
+         'attempted_at': '2024-01-01T00:00:00'}]})
+
+    kept = _record_gap_attempts(state_path, tasks, {'A.SZ': '2024-03-01'}, failures)
+
+    saved = _load_gap_attempts(state_path)
+    assert 'A.SZ' not in saved  # 已补上，清掉旧尝试记录
+    assert saved['B.SZ'][0]['start'] == '2024-01-09'  # 上游空：记时间戳待窗口过期
+    assert 'C.SZ' not in saved  # 非空失败不算「上游无数据」，下轮照常重试
+    assert kept == 1
