@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import date, timedelta
 
@@ -17,6 +18,7 @@ import pytest
 
 from src.backtest.runner import pipeline
 from src.risk import PortfolioRiskLimits
+from src.risk.portfolio_limits import DrawdownCircuitWithRecovery
 from src.risk.rules import (
     MaxAdvParticipation,
     MaxGrossExposure,
@@ -89,22 +91,45 @@ def test_disabled_matches_default_and_adds_no_result_key():
     assert 'portfolio_risk_limits' not in disabled
 
 
-def test_shipped_config_enables_only_gross_and_position():
-    """随包配置（2026-12-18 起开启）只装配总仓位与单票两条约束。"""
+def test_shipped_config_assembles_industry_and_liquidity_in_shadow():
+    """随包配置（2026-12-18 第二轮）：行业与流动性全部装配，影子期只记账。"""
     limits = pipeline.load_portfolio_risk_limits()
     assert limits.enabled is True
-    assert limits.shadow is False
+    assert limits.shadow is True
+    assert limits.build_risk_engine().shadow is True
     assert limits.max_gross_exposure == 0.98
     assert limits.max_position_weight == 0.10
+    assert limits.max_industry_weight == 0.30
+    assert limits.max_industry_hhi == 0.25
+    assert limits.max_order_volume_ratio == 0.10
+    assert limits.max_adv_participation == 0.10
+    assert limits.adv_window == 20
     assert limits.max_portfolio_volatility is None
-    assert limits.include_industry is False
-    assert limits.include_liquidity is False
-    names = {rule.name for rule in limits.build_rules()}
-    assert 'max_gross_exposure' in names
-    assert 'max_position_weight' in names
-    assert 'max_industry_weight' not in names
-    assert 'max_adv_participation' not in names
-    assert 'max_portfolio_volatility' not in names
+    assert limits.include_industry is True
+    assert limits.include_liquidity is True
+    assert limits.min_cash_reserve == 0.02
+    assert limits.drawdown_recovery_ratio == 0.33
+    assert limits.drawdown_cooldown_days == 5
+    rules = {rule.name: rule for rule in limits.build_rules()}
+    for name in ('max_gross_exposure', 'max_position_weight',
+                 'max_industry_weight', 'max_industry_hhi',
+                 'max_drawdown_circuit', 'min_cash_reserve',
+                 'max_order_volume_ratio', 'max_adv_participation'):
+        assert name in rules
+    assert isinstance(rules['max_drawdown_circuit'], DrawdownCircuitWithRecovery)
+    assert 'max_portfolio_volatility' not in rules
+    active, disabled = limits.rule_plan()
+    assert 'max_drawdown_circuit' in active and 'min_cash_reserve' in active
+    assert 'max_portfolio_volatility' in {item['rule'] for item in disabled}
+    # 影子期行业与流动性四条都只记账；真开限额时流动性两条仍硬拦截
+    for name in ('max_industry_weight', 'max_industry_hhi',
+                 'max_order_volume_ratio', 'max_adv_participation'):
+        assert rules[name].shadowable is True
+    hard = {rule.name: rule for rule in dataclasses.replace(
+        limits, shadow=False).build_rules()}
+    assert hard['max_industry_weight'].shadowable is True
+    assert hard['max_order_volume_ratio'].shadowable is False
+    assert hard['max_adv_participation'].shadowable is False
 
 
 
@@ -218,15 +243,24 @@ def test_config_loading_validation(tmp_path):
     with pytest.raises(ValueError, match='max_position_weight'):
         PortfolioRiskLimits(enabled=True, max_position_weight=0.0).validate()
 
+    with pytest.raises(ValueError, match='drawdown_recovery_ratio'):
+        PortfolioRiskLimits(drawdown_recovery_ratio=1.0).validate()
+    with pytest.raises(ValueError, match='drawdown_cooldown_days'):
+        PortfolioRiskLimits(drawdown_cooldown_days=-1).validate()
+
     # 关闭时 build_rules 原样返回基础规则，不追加组合约束
     base = [object()]
     assert PortfolioRiskLimits(enabled=False).build_rules(base) == base
 
-    # 启用时组合约束齐全（含回撤与总仓位）
+    # 启用时组合约束齐全（含回撤与总仓位）；min_cash_reserve=0 恒不触发，不装配
     names = {rule.name for rule in PortfolioRiskLimits(enabled=True).build_rules()}
     assert {'max_position_weight', 'max_industry_weight', 'max_industry_hhi',
-            'max_gross_exposure', 'max_drawdown_circuit', 'min_cash_reserve',
+            'max_gross_exposure', 'max_drawdown_circuit',
             'max_order_volume_ratio', 'max_adv_participation'} <= names
+    assert 'min_cash_reserve' not in names
+    with_reserve = {rule.name for rule in PortfolioRiskLimits(
+        enabled=True, min_cash_reserve=0.02).build_rules()}
+    assert 'min_cash_reserve' in with_reserve
 
 
 def test_gross_exposure_rule_blocks_over_allocation():
@@ -327,6 +361,29 @@ def test_shadow_keeps_hard_rules_blocking():
     assert gate.rejected and gate.rejected[0][1] == 'max_adv_participation'
 
 
+def test_shadow_assembles_liquidity_as_advisory_not_hard():
+    """影子期装配的流动性两条只记账（不拦截）；真开限额仍硬拦。"""
+    limits = PortfolioRiskLimits(
+        enabled=True, shadow=True, include_industry=False,
+        include_liquidity=True, max_position_weight=1.0,
+        max_gross_exposure=1.0, min_cash_reserve=0.0)
+    portfolio = Portfolio(cash=1_000_000.0,
+                          equity_curve=_equity_curve([1_000_000.0] * 2))
+    thin = Order('600000.SH', 'buy', 20_000, 10.0,
+                 bar_volume=100, adv_volume=100)
+
+    shadow_engine = limits.build_risk_engine()
+    gate = shadow_engine.gate([thin], portfolio)
+    assert gate.approved and not gate.rejected
+    assert gate.shadow[0][1] == 'max_order_volume_ratio'
+    assert 'max_adv_participation' in gate.shadow[0][2]
+
+    hard_engine = dataclasses.replace(limits, shadow=False).build_risk_engine()
+    hard_gate = hard_engine.gate([thin], portfolio)
+    assert hard_gate.rejected and not hard_gate.shadow
+    assert 'max_order_volume_ratio' in hard_gate.rejected[0][2]
+
+
 def test_shadow_field_validation_keeps_unknown_key_error():
     """新增 shadow 字段不放宽未知字段校验，取值仍须为布尔。"""
     with pytest.raises(ValueError, match='未知字段'):
@@ -341,3 +398,46 @@ def test_shadow_field_validation_keeps_unknown_key_error():
     assert off.build_rules([]) == []
     assert off.build_risk_engine().shadow is False
     assert PortfolioRiskLimits(enabled=True, shadow=True).build_risk_engine().shadow is True
+
+
+def test_disabled_with_new_limits_matches_research_default():
+    """enabled=False 时即使写了恢复参数/现金保留，结果仍逐值不变。"""
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+
+    baseline = _run(data, schedules, limits=PortfolioRiskLimits.research_default())
+    disabled = _run(data, schedules, limits=PortfolioRiskLimits(
+        enabled=False, drawdown_recovery_ratio=0.33, drawdown_cooldown_days=5,
+        min_cash_reserve=0.02))
+
+    assert disabled['trades'] == baseline['trades']
+    assert disabled['final_equity'] == baseline['final_equity']
+    assert disabled['risk_summary'] == baseline['risk_summary']
+    assert 'portfolio_risk_limits' not in disabled
+
+
+def test_drawdown_circuit_has_cooldown_and_recovery_exit():
+    """回撤熔断：冷却期 + 恢复阈值双条件；0/0 时与旧行为逐值一致。"""
+    order = Order('600000.SH', 'buy', 100, 10.0)
+    rule = DrawdownCircuitWithRecovery(0.15, 252, cooldown_days=2,
+                                       recovery_ratio=0.5)
+    trigger = Portfolio(cash=1_000_000.0,
+                        equity_curve=_equity_curve([100.0, 80.0]))
+    assert not rule.check(order, trigger).passed
+
+    # 回升到 -5%（高于恢复线 -7.5%）但冷却期未满：仍拒，原因可见
+    cooling = Portfolio(cash=1_000_000.0,
+                        equity_curve=_equity_curve([100.0, 80.0, 95.0]))
+    result = rule.check(order, cooling)
+    assert not result.passed and '冷却期未满' in result.reason
+
+    # 第三个交易日且已回升：恢复买入
+    recovered = Portfolio(cash=1_000_000.0,
+                          equity_curve=_equity_curve([100.0, 80.0, 95.0, 96.0]))
+    assert rule.check(order, recovered).passed
+
+    # 0/0 等价旧规则：回升过 -15% 即恢复；卖出始终放行
+    legacy = DrawdownCircuitWithRecovery(0.15, 252)
+    assert legacy.check(order, cooling).passed
+    assert rule.check(Order('600000.SH', 'sell', 100, 10.0), trigger).passed
