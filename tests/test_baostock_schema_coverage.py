@@ -221,11 +221,11 @@ def test_normalize_kline_maps_dates_volume_and_quality():
     """列映射/日期解析/成交量单位/K 线质量校验在归一化收口点一次性完成。"""
     raw = pl.DataFrame({
         '日期': ['20240102', '20240103', '20240104'],
-        '开盘': [10.0, 0.0, 0.0],
-        '最高': [11.0, 14.0, 0.0],
-        '最低': [9.0, 14.0, 0.0],
-        '收盘': [10.5, 14.0, 0.0],
-        '昨收': [10.0, 14.0, 0.0],
+        '开盘': [10.0, 0.0, 14.0],
+        '最高': [11.0, 14.0, 14.2],
+        '最低': [9.0, 14.0, 13.8],
+        '收盘': [10.5, 14.0, 14.0],
+        '昨收': [10.0, 14.0, 14.0],
         '成交量': [1000.0, 1000.0, 0.0],
         '成交额': [5000.0, 5000.0, 0.0],
         '涨跌幅': [99.0, 0.0, 99.0],
@@ -288,14 +288,17 @@ def test_quality_validation_short_circuits_and_suspended_rows():
     assert DataSourceBase._validate_kline_quality(only_close).columns == ['close']
 
     suspended = pl.DataFrame({
-        'date': [date(2024, 1, 2)], 'open': [0.0], 'high': [0.0],
-        'low': [0.0], 'close': [0.0], 'volume': [-1.0],
+        'date': [date(2024, 1, 2)], 'open': [1.0], 'high': [1.0],
+        'low': [1.0], 'close': [1.0], 'volume': [-1.0],
         'pre_close': [1.0], 'pct_chg': [0.0], 'change': [0.0],
     })
 
     result = DataSourceBase._validate_kline_quality(suspended)
 
     assert result.height == 1
+    # 0 价行不再借「停牌」豁免：价格非正一律剔除
+    zero_price = suspended.with_columns(pl.lit(0.0).alias('close'))
+    assert DataSourceBase._validate_kline_quality(zero_price).is_empty()
 
 
 def test_default_stub_methods_return_none():

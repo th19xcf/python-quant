@@ -297,8 +297,12 @@ def test_incremental_only_rebuilds_stale_symbols(tmp_path):
     assert store.coverage('stock', '000001.SZ').end == date(2024, 1, 3)
 
 
-def test_incremental_detects_same_date_content_change(tmp_path):
-    """日期相同但末行内容变化时仍触发重建（不依赖 mtime）。"""
+def test_incremental_keeps_existing_rows_on_same_date_content_change(tmp_path):
+    """同日内容变化仍触发重建，但既有有效行不被源端覆盖，只追加新日期。
+
+    P0 修复（2026-12-18）：旧实现 ``unique(keep='last')`` 会用源端同日值覆盖
+    本地已修复行；现行口径为「既有行优先、源端只补缺失」。
+    """
     tdx = tmp_path / 'tdx'
     _write_day_file(tdx, 'sh', '600000', _RECS)
     store_root = tmp_path / 'store'
@@ -307,13 +311,19 @@ def test_incremental_detects_same_date_content_change(tmp_path):
     cfg = _build_config(tdx, store_root)
     build(cfg, store, factor_store, data_type='stock')
 
-    modified = [*_RECS[:-1], ('20240103', 10.0, 10.8, 9.9, 10.5, 120, 9999)]
+    modified = [*_RECS[:-1],
+                ('20240103', 10.0, 10.8, 9.9, 10.5, 120, 9999),
+                ('20240104', 10.5, 11.0, 10.4, 10.8, 130, 1404)]
     _write_day_file(tdx, 'sh', '600000', modified)
     stats = build(cfg, store, factor_store, data_type='stock', incremental=True)
 
     assert stats['symbols'] == 1
-    last = store.read_file('stock', '600000.SH').sort('date').tail(1).to_dicts()[0]
-    assert last['amount'] == pytest.approx(9999.0)
+    frame = store.read_file('stock', '600000.SH').sort('date')
+    last = frame.tail(1).to_dicts()[0]
+    assert last['date'] == date(2024, 1, 4)
+    assert last['amount'] == pytest.approx(1404.0)
+    kept = frame.filter(pl.col('date') == date(2024, 1, 3)).to_dicts()[0]
+    assert kept['amount'] == pytest.approx(1260.0)  # 源端同日旧值不覆盖既有行
 
 
 def test_build_max_date_truncates_intraday_row(tmp_path):

@@ -243,9 +243,35 @@ def build_frame(
 
 
 def _merge_incremental(existing: pl.DataFrame, fresh: pl.DataFrame) -> pl.DataFrame:
-    """增量合并：按日期去重（保留最新构建值）后升序。"""
+    """增量合并：既有行优先，源端只补缺失（不覆盖已修复值）。
+
+    旧实现 ``unique(subset=['date'], keep='last')`` 让新构建值整行覆盖旧值，
+    人工修复过的历史行会在下一次增量构建时被源端旧值抹回（2026-11-11 18:07
+    的增量构建即因此把 2026-11-10 修好的 3 行 ``pre_close`` 抹回旧值，见
+    ``docs/行情重写核查_2026-11-11.md``）。
+
+    现行规则：
+      * 同日既有行整行保留（修复值不回退）；
+      * 既有行某列为 null 时，用源端同日值补齐（只补缺失）；
+      * 源端新增的日期照常追加。
+    """
+    if fresh.is_empty():
+        return existing.sort('date')
+    if existing.is_empty():
+        return fresh.sort('date')
     combined = pl.concat([existing, fresh], how='diagonal_relaxed')
-    return combined.unique(subset=['date'], keep='last').sort('date')
+    combined = combined.with_row_index('_merge_seq')
+    fill_exprs = [
+        pl.col(name).drop_nulls().first().alias(name)
+        for name in combined.columns
+        if name not in ('date', '_merge_seq')
+    ]
+    return (
+        combined.sort(['date', '_merge_seq'])
+        .group_by('date', maintain_order=True)
+        .agg(fill_exprs)
+        .sort('date')
+    )
 
 
 # ----------------------------------------------------------------------
@@ -568,13 +594,12 @@ def _rebuild_target(
     # ``close.shift(1)`` 重算会把这批正常的除权昨收改回原始昨收、change/pct_chg
     # 同步失真——那是另一套口径，不是本函数要修的对象。
     #
-    # 收尾必须复用构建路径同一套空值兜底（``_fill_kline_nulls``：派生列 null →
-    # 0.0）。合并序列首行没有前一日，重算会得到 null；若不兜底，就等于把每只
-    # 标的的首行 ``pre_close/change/pct_chg`` 从存量里的 0.0 静默改成 null
-    # （DG-31 记的正是这类「空值从 0 变成 N」）。这里不是新口径，是 ``build_frame``
-    # 里 ``_normalize_kline`` 第 7 步的同一行为。
+    # 收尾只补派生列占位（``_fill_derived_nulls``：首行 pre_close/change/pct_chg
+    # 的 null → 0.0，与存量首行口径一致）。价格与量额不再填 0：构建路径
+    # ``_normalize_kline`` 第 7 步已剔除价格缺失行，任何 0 价都不会借占位口径
+    # 落库（DG-31 的「空值从 0 变成 N」也仍按本节口径处理）。
     if kind in ('stock', 'index'):
-        fresh = DataSourceBase._fill_kline_nulls(_derive_price_change(fresh))
+        fresh = DataSourceBase._fill_derived_nulls(_derive_price_change(fresh))
     # 先判后读：用刚算好的内存帧判断因子副本是否已与快照一致，一致则收尾
     # 不必再读回这份 parquet；判定不确定（缺快照等）时按 False 处理、走原路径。
     if align_pending is not None and quote_factors_need_alignment(
