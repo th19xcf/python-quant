@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,60 @@ OFFLINE_REGISTRY = ROOT / 'config' / 'test_offline_registry.json'
 
 def _ci_text() -> str:
     return CI.read_text(encoding='utf-8')
+
+
+def _ui_test_files() -> set[str]:
+    """以「模块级声明 Qt 依赖」为准识别 UI 测试文件，不靠文件名前缀。
+
+    判据：模块级（行首无缩进）设置 ``QT_QPA_PLATFORM`` 或用
+    ``pytest.importorskip`` 跳过 PySide6 / pyqtgraph。缺 gui 组时这类文件会
+    整体静默 skip，因此必须逐个显式登记到 CI 的 UI 步骤里；方法体内局部
+    import 的性能用例不算。
+    """
+    module_gate = re.compile(
+        r"^pytest\.importorskip\(['\"](?:PySide6|pyqtgraph)")
+    found = set()
+    for path in (ROOT / 'tests').glob('test_*.py'):
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if module_gate.match(line):
+                found.add(path.name)
+                break
+            if line.startswith('os.environ.setdefault(') and 'QT_QPA_PLATFORM' in line:
+                found.add(path.name)
+                break
+    return found
+
+
+def _ui_step_block() -> str:
+    text = _ci_text()
+    assert 'UI tests (offscreen, gui group required)' in text, 'CI 未接入 UI 测试步骤'
+    return text.split('UI tests (offscreen, gui group required)', 1)[1].split(
+        '- name:', 1)[0]
+
+
+def test_ui_step_covers_every_ui_test_file():
+    """UI 步骤必须逐个列出所有 Qt 相关测试文件，缺一个就会静默跳过。"""
+    block = _ui_step_block()
+    commands = [line.replace('\\', ' ').strip() for line in block.splitlines()
+                if line.strip().startswith(('pytest ', 'tests/'))]
+    listed = {token.split('/')[-1] for line in commands
+              for token in line.split() if token.startswith('tests/test_')}
+    missing = sorted(_ui_test_files() - listed)
+    assert not missing, f'UI 测试文件未登记进 CI UI 步骤（缺 gui 组会被静默 skip）：{missing}'
+    stale = sorted(listed - _ui_test_files())
+    assert not stale, f'CI UI 步骤登记了已不存在或非 UI 的测试文件：{stale}'
+
+
+def test_ui_step_installs_gui_group_and_qt_runtime():
+    """两个 job 都要装 gui 组与 Qt 运行库，UI 用例才真正执行而不是 skip。"""
+    text = _ci_text()
+    assert text.count('poetry install --with dev,gui') == 2, (
+        'test 与 offline-full 两个 job 都必须装 gui 组')
+    assert text.count('Install Qt runtime libraries') == 2, (
+        '两个 job 都必须装 Qt 运行库，否则 import PySide6 直接失败')
+    block = _ui_step_block()
+    assert 'import PySide6' in block, 'UI 步骤未先断言 PySide6 真的可导入'
+    assert '-rs' in block, 'UI 步骤未打印 skip 明细，静默跳过无从发现'
 
 
 def test_backtest_selfchecks_wired_offline():
