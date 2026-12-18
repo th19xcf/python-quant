@@ -48,6 +48,10 @@ import polars as pl
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_STORE = ROOT / 'data' / 'local_store'
 DEFAULT_BASELINE = ROOT / 'logs' / 'table_invariants_baseline.json'
+#: 两融 ``rzche`` 负值放行清单（源端原值为负，非采集翻转；口径见
+#: ``docs/数据表不变量清单_2026-12-19.md`` §四）。清单外出现负值仍然 fail。
+DEFAULT_MARGIN_ALLOWLIST = (ROOT / 'docs' / 'evidence' / '两融负值_2026-12-19'
+                            / 'rzche_negatives.json')
 
 #: 财务三表共用同一组不变量，表名只用于输出定位。
 _FINANCIAL_TABLES: tuple[tuple[str, str], ...] = (
@@ -58,6 +62,20 @@ _FINANCIAL_TABLES: tuple[tuple[str, str], ...] = (
 
 #: 两融明细的六个金额列都必须非负。
 _MARGIN_AMOUNTS: tuple[str, ...] = ('rzye', 'rzmre', 'rzche', 'rqye', 'rzrqye', 'rqyl')
+
+#: 分红表 ``progress`` 的三种结构性状态，只有「已实施」才该有 ``ex_date``。
+#: 用精确取值而非子串匹配：``'未实施（终态）'`` 含 ``'实施'``，子串口径会把它误判为已实施。
+_DIV_IMPLEMENTED: tuple[str, ...] = ('实施分配', '实施', '已实施')
+#: 排期：方案在路上，按缺口登记口径属「排期」，除权日到点才有。
+_DIV_PENDING: tuple[str, ...] = ('预披露', '董事会决议通过', '股东大会决议通过')
+#: 终态或已替代：事件已取消/被否/被新方案取代，结构性不该有除权日。
+_DIV_CLOSED: tuple[str, ...] = ('取消分配', '取消分配（终态）', '股东大会否决',
+                                '股东大会否决（终态）', '未实施（终态）', '已被替代')
+#: 状态未标注的存量行只允许停留在该年之前（再往后的新行必须在采集侧带上 progress）。
+_DIV_UNLABELED_CUTOFF_YEAR = 2020
+#: 前复权偏离阈值：``|qfq_factor − 1|`` 超过即必须能被除权记录解释；
+#: 口径见 ``docs/数据表不变量清单_2026-12-19.md`` INV-STOCK-QFQ-01。
+QFQ_DEV_TOL = 0.005
 
 
 @dataclass
@@ -73,6 +91,7 @@ class Metric:
 class _Ctx:
     root: Path
     baseline: dict[str, int]
+    margin_allow: pl.DataFrame | None = None
     cache: dict[str, Metric] = field(default_factory=dict)
 
 
@@ -163,6 +182,60 @@ def _metric_quotes_stock(ctx: _Ctx) -> Metric:
     return Metric(rows=rows, values=values)
 
 
+def _metric_qfq_dev(ctx: _Ctx) -> Metric:
+    """前复权偏离与除权记录对账；整只零分红覆盖记 unknown，不记 pass。
+
+    口径（INV-STOCK-QFQ-01）：行源 = ``quotes/stock/*/*.parquet``，偏离 =
+    ``|qfq_factor − 1| > 0.005``（等价于 ``|close×qfq_factor / close − 1|``，
+    ``close`` 在比值中约掉，故分母取原始价或前复权价结果相同）；行内
+    ``qfq_factor`` 非正或为空由复权因子类不变量负责，本条只看 ``>0`` 的行。
+    解释条件 = 该行之后（严格 ``>``，除权日当天因子尚未跳变，仍属可解释）
+    还存在 ``stock_dividend.ex_date``。
+    """
+    files = _files(ctx.root / 'quotes' / 'stock', '*.parquet')
+    div_path = ctx.root / 'factors' / 'stock_dividend.parquet'
+    rows = _metric(ctx, 'quotes_stock').rows
+    if not files or not div_path.is_file() or rows == 0:
+        return Metric(rows=rows, detail='缺 quotes/stock 或 stock_dividend')
+    div = pl.scan_parquet(str(div_path)).select(
+        'ts_code',
+        pl.col('ex_date').cast(pl.Utf8).str.to_date('%Y-%m-%d', strict=False)
+        .alias('ex_date'))
+    # 覆盖判定用「整只 0 行」：表内有行但没有 ex_date 不算覆盖豁免
+    covered = div.select('ts_code').unique().with_columns(
+        pl.lit(True).alias('has_dividend'))
+    last_ex = (div.filter(pl.col('ex_date').is_not_null())
+               .group_by('ts_code').agg(pl.col('ex_date').max().alias('max_ex')))
+    q = (pl.scan_parquet([str(f) for f in files])
+         .select('ts_code',
+                 pl.col('date').cast(pl.Utf8)
+                 .str.to_date('%Y-%m-%d', strict=False).alias('d'),
+                 pl.col('qfq_factor').cast(pl.Float64).alias('f')))
+    susp = (q.filter((pl.col('f') > 0) & ((pl.col('f') - 1).abs() > QFQ_DEV_TOL))
+            .join(last_ex, on='ts_code', how='left')
+            .filter(pl.col('max_ex').is_null() | (pl.col('d') > pl.col('max_ex')))
+            .join(covered, on='ts_code', how='left'))
+    grouped = (susp.group_by(pl.col('has_dividend').fill_null(False).alias('has_div'))
+               .agg(pl.len().alias('n'),
+                    pl.col('ts_code').unique().sort().alias('codes'))
+               .collect())
+    bad_rows = bad_codes = zero_rows = 0
+    zero_codes: list[str] = []
+    for rec in grouped.iter_rows(named=True):
+        if rec['has_div']:
+            bad_rows, bad_codes = int(rec['n']), len(rec['codes'])
+        else:
+            zero_rows, zero_codes = int(rec['n']), rec['codes']
+    detail = (f'有分红覆盖但无后续除权记录 {bad_rows} 行 / {bad_codes} 只；'
+              f'整只零分红覆盖 {zero_rows} 行 / {len(zero_codes)} 只'
+              + (f'（{",".join(zero_codes)}）' if zero_codes else ''))
+    # 仅有零覆盖标的时记 unknown（-1），不得因「无 fail」冒充 pass
+    values = {'unexplained': -1 if bad_rows == 0 and zero_rows > 0 else bad_rows,
+              'zero_coverage_rows': zero_rows,
+              'zero_coverage_codes': len(zero_codes)}
+    return Metric(rows=rows, values=values, detail=detail)
+
+
 def _metric_quotes_index(ctx: _Ctx) -> Metric:
     files = _files(ctx.root / 'quotes' / 'index', '*.parquet')
     if not files:
@@ -212,18 +285,35 @@ def _metric_dividend(ctx: _Ctx) -> Metric:
         return Metric()
     ex = pl.col('ex_date').cast(pl.Utf8).str.to_date('%Y-%m-%d', strict=False)
     pay = pl.col('pay_date').cast(pl.Utf8).str.to_date('%Y-%m-%d', strict=False)
-    implemented = pl.col('progress').fill_null('').str.contains('实施')
+    # 精确状态判定：先归一化（去空白、空值折空串），再整值比对，不用子串
+    progress = pl.col('progress').fill_null('').str.strip_chars()
+    no_ex = ex.is_null()
     has_rights = ((pl.col('cash_div').fill_null(0) > 0)
                   | (pl.col('share_div').fill_null(0) > 0))
+    implemented = progress.is_in(list(_DIV_IMPLEMENTED))
+    pending = progress.is_in(list(_DIV_PENDING))
+    closed = progress.is_in(list(_DIV_CLOSED))
+    unlabeled = progress == ''
+    year = pl.col('dividend_year').cast(pl.Int32, strict=False)
     values = {
-        'implemented_no_ex': df.filter(
-            implemented & has_rights & ex.is_null()).height,
+        'implemented_no_ex': df.filter(implemented & has_rights & no_ex).height,
+        'unlabeled_no_ex_recent': df.filter(
+            unlabeled & has_rights & no_ex
+            & (year >= _DIV_UNLABELED_CUTOFF_YEAR)).height,
         'pay_before_ex': df.filter(
             ex.is_not_null() & pay.is_not_null() & (pay < ex)).height,
         'dup_row': df.height - df.unique(
-            ['ts_code', 'ex_date', 'cash_div', 'share_div']).height,
+            ['ts_code', 'dividend_year', 'ex_date', 'cash_div', 'share_div']).height,
     }
-    return Metric(rows=df.height, values=values)
+    # 被排除的类目计数只进 detail，不参与 fail 判定，避免「缺口被静默吞掉」
+    excluded = df.filter(no_ex & has_rights & (pending | closed | unlabeled))
+    n_pending = excluded.filter(pending).height
+    n_closed = excluded.filter(closed).height
+    n_unlabeled = excluded.filter(unlabeled).height
+    detail = (f'排除 排期 {n_pending} / 终态或替代 {n_closed}；'
+              f'状态未标注 {n_unlabeled}（均早于 {_DIV_UNLABELED_CUTOFF_YEAR}，'
+              f'已登记 docs/数据缺口登记.md）')
+    return Metric(rows=df.height, values=values, detail=detail)
 
 
 def _metric_pit(ctx: _Ctx) -> Metric:
@@ -291,10 +381,30 @@ def _metric_margin(ctx: _Ctx) -> Metric:
     agg = lf.select(
         pl.len().alias('rows'),
         (pl.len() - pl.struct(['trade_date', 'ts_code']).n_unique()).alias('dup_key'),
-        neg_expr.alias('amount_neg'),
+        neg_expr.alias('amount_neg_raw'),
     ).collect()
     rows = int(agg['rows'][0])
-    values = {k: int(agg[k][0]) for k in agg.columns if k != 'rows'}
+    values = {'dup_key': int(agg['dup_key'][0])}
+    raw_neg = int(agg['amount_neg_raw'][0])
+    allowed = drift = matched = 0
+    if ctx.margin_allow is not None and ctx.margin_allow.height:
+        hit = (lf.select(['trade_date', 'ts_code', 'rzche'])
+               .join(ctx.margin_allow.lazy(), on=['trade_date', 'ts_code'],
+                     how='inner')
+               .select(pl.len().alias('matched'),
+                       (pl.col('rzche') < 0).sum().alias('neg'),
+                       (pl.col('rzche').is_null() | (pl.col('rzche') >= 0))
+                       .sum().alias('drift')).collect())
+        matched = int(hit['matched'][0])
+        allowed = int(hit['neg'][0])
+        drift = int(hit['drift'][0])
+    # 放行只减「清单命中的负值格」，其余列/其余负值照旧计入
+    values['amount_neg'] = max(raw_neg - allowed, 0)
+    values['rzche_neg_allowed'] = allowed
+    # 匹配到 0 行时记 unknown（-1），避免清单失效后静默 pass
+    values['rzche_allow_drift'] = drift if matched else -1
+    detail = (f'rzche 负值放行 {allowed} 行（清单 {ctx.margin_allow.height if ctx.margin_allow is not None else 0} 行，'
+              f'命中 {matched}）；源端原值为负，见 docs/数据表不变量清单_2026-12-19.md §四')
     cal_path = ctx.root / 'quotes' / 'index' / 'sh' / '000001.SH.parquet'
     values['dates_not_in_calendar'] = -1
     if cal_path.is_file():
@@ -303,7 +413,7 @@ def _metric_margin(ctx: _Ctx) -> Metric:
         dates = lf.select(pl.col('trade_date').cast(pl.Utf8).alias('d')).unique()
         values['dates_not_in_calendar'] = int(
             dates.join(cal, on='d', how='anti').select(pl.len()).collect().item())
-    return Metric(rows=rows, values=values)
+    return Metric(rows=rows, values=values, detail=detail)
 
 
 def _metric_suspension(ctx: _Ctx) -> Metric:
@@ -350,6 +460,7 @@ def _metric_calendar(ctx: _Ctx) -> Metric:
 
 _METRICS: dict[str, Callable[[_Ctx], Metric]] = {
     'quotes_stock': _metric_quotes_stock,
+    'qfq_dev': _metric_qfq_dev,
     'quotes_index': _metric_quotes_index,
     'stock_adj_factor': _metric_adj_factor,
     'stock_dividend': _metric_dividend,
@@ -387,6 +498,9 @@ CHECKS: tuple[Check, ...] = (
     Check('quotes_stock', 'quotes_stock.zero_volume_covered',
           '零成交日必须被停牌表/隐含停牌覆盖', 'quotes_stock',
           'zero_volume_uncovered'),
+    Check('quotes_stock', 'quotes_stock.qfq_dev_explained',
+          '前复权偏离>0.5% 的行必须能被该行之后的除权记录解释（整只零分红覆盖记 unknown）',
+          'qfq_dev', 'unexplained'),
     # 指 数 日 线 ------------------------------------------------------
     Check('quotes_index', 'quotes_index.price_coherent',
           'high>=low 且 close>0 且 volume>=0', 'quotes_index', 'price_bad'),
@@ -403,13 +517,16 @@ CHECKS: tuple[Check, ...] = (
           '行情分片代码必须有因子记录', 'stock_adj_factor', 'missing_codes'),
     # 分 红 送 转 ------------------------------------------------------
     Check('stock_dividend', 'stock_dividend.implemented_has_ex',
-          '已实施方案（有现金/送股）必须有 ex_date', 'stock_dividend',
-          'implemented_no_ex'),
+          '已实施（progress 整值∈实施分配/实施/已实施，有现金或送股）必须有 ex_date',
+          'stock_dividend', 'implemented_no_ex'),
+    Check('stock_dividend', 'stock_dividend.unlabeled_has_ex_recent',
+          'progress 空的存量行不得出现在 2020 年及以后（有权益即须带 ex_date）',
+          'stock_dividend', 'unlabeled_no_ex_recent'),
     Check('stock_dividend', 'stock_dividend.pay_after_ex',
           'pay_date 不得早于 ex_date', 'stock_dividend', 'pay_before_ex'),
     Check('stock_dividend', 'stock_dividend.no_exact_dup',
-          '(ts_code, ex_date, cash, share) 不得完全重复', 'stock_dividend',
-          'dup_row'),
+          '(ts_code, dividend_year, ex_date, cash, share) 不得完全重复',
+          'stock_dividend', 'dup_row'),
     # 行 业 P I T ------------------------------------------------------
     Check('industry_pit_sw', 'industry_pit_sw.range_coherent',
           'in_date 非空且 in_date<=out_date', 'industry_pit_sw', 'range_bad'),
@@ -436,7 +553,11 @@ CHECKS: tuple[Check, ...] = (
     Check('margin_detail', 'margin_detail.key_unique',
           '(trade_date, ts_code) 唯一', 'margin_detail', 'dup_key'),
     Check('margin_detail', 'margin_detail.amount_non_negative',
-          '融资融券六个金额列不得为负', 'margin_detail', 'amount_neg'),
+          '融资融券金额列不得为负（rzche 按放行清单例外）', 'margin_detail',
+          'amount_neg'),
+    Check('margin_detail', 'margin_detail.rzche_allowlist_not_drift',
+          '放行清单内的 rzche 若已非负（清单腐化）即 fail', 'margin_detail',
+          'rzche_allow_drift'),
     Check('margin_detail', 'margin_detail.dates_on_calendar',
           'trade_date 必须是交易日（上证指数 bar 日）', 'margin_detail',
           'dates_not_in_calendar'),
@@ -461,6 +582,22 @@ CHECKS: tuple[Check, ...] = (
 # ----------------------------------------------------------------------
 # 判定
 # ----------------------------------------------------------------------
+def _load_margin_allowlist(path: Path | None) -> pl.DataFrame | None:
+    """读两融负值放行清单；文件缺失/损坏返回 None（此时负值一律 fail，不放宽）。"""
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        payload = json.loads(Path(path).read_text(encoding='utf-8'))
+        rows = payload.get('rows') or []
+        frame = pl.DataFrame({
+            'trade_date': [str(r['trade_date']) for r in rows],
+            'ts_code': [str(r['ts_code']) for r in rows],
+        }).with_columns(pl.col('trade_date').str.to_date('%Y-%m-%d'))
+    except (ValueError, KeyError, OSError, pl.exceptions.PolarsError):
+        return None
+    return frame.filter(pl.col('trade_date').is_not_null()).unique()
+
+
 def _load_baseline(path: Path | None) -> dict[str, int]:
     if not path or not path.is_file():
         return {}
@@ -510,15 +647,19 @@ def _evaluate_zero(ctx: _Ctx, check: Check, metric: Metric) -> Result:
                       reason)
     status = 'pass' if observed == 0 else 'fail'
     return Result(check.table, check.key, check.title, observed, metric.rows, 0,
-                  status)
+                  status, metric.detail)
 
 
 def evaluate(root: Path | str = DEFAULT_STORE, baseline: Path | str | None =
-             DEFAULT_BASELINE, only: set[str] | None = None) -> list[Result]:
+             DEFAULT_BASELINE, only: set[str] | None = None,
+             margin_allowlist: Path | str | None = DEFAULT_MARGIN_ALLOWLIST
+             ) -> list[Result]:
     """跑全部（或 ``only`` 指定的表）不变量，返回逐条结果。"""
     root = Path(root)
     baseline_path = Path(baseline) if baseline else None
-    ctx = _Ctx(root=root, baseline=_load_baseline(baseline_path))
+    ctx = _Ctx(root=root, baseline=_load_baseline(baseline_path),
+               margin_allow=_load_margin_allowlist(
+                   Path(margin_allowlist) if margin_allowlist else None))
     checks = [c for c in CHECKS if not only or c.table in only]
     results: list[Result] = []
     for check in checks:
@@ -560,11 +701,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--baseline', default=str(DEFAULT_BASELINE))
     parser.add_argument('--only', default='',
                         help='逗号分隔的表名，只跑这些表')
+    parser.add_argument('--margin-allowlist', default=str(DEFAULT_MARGIN_ALLOWLIST),
+                        help='两融 rzche 负值放行清单（JSON；缺失即按全量负值判 fail）')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
 
     only = {item.strip() for item in args.only.split(',') if item.strip()}
-    results = evaluate(args.root, args.baseline, only or None)
+    results = evaluate(args.root, args.baseline, only or None,
+                       margin_allowlist=args.margin_allowlist or None)
     summary = summarise(results)
     if args.json:
         print(json.dumps({'summary': summary,

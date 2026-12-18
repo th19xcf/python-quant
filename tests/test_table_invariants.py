@@ -42,8 +42,9 @@ def _clean_store(tmp_path: Path) -> Path:
         'qfq_factor': [1.0], 'hfq_factor': [1.0],
     })
     _write(root, 'factors/stock_dividend.parquet', {
-        'ts_code': ['000001.SZ'], 'progress': ['实施'], 'cash_div': [0.5],
-        'share_div': [0.0], 'ex_date': ['2026-06-01'], 'pay_date': ['2026-06-10'],
+        'ts_code': ['000001.SZ'], 'dividend_year': ['2026'], 'progress': ['实施'],
+        'cash_div': [0.5], 'share_div': [0.0], 'ex_date': ['2026-06-01'],
+        'pay_date': ['2026-06-10'],
     })
     _write(root, 'meta/industry_pit/industry_pit_sw.parquet', {
         'ts_code': ['000001.SZ'], 'in_date': [dt.date(1991, 4, 3)],
@@ -138,6 +139,7 @@ def test_dividend_violations_fail(tmp_path: Path) -> None:
     root = tmp_path / 'store'
     _write(root, 'factors/stock_dividend.parquet', {
         'ts_code': ['A', 'B', 'C', 'C'],
+        'dividend_year': ['2026', '2026', '2026', '2026'],
         'progress': ['实施', '实施', '实施', '实施'],
         'cash_div': [0.5, 0.3, 0.2, 0.2],
         'share_div': [0.0, 0.0, 0.0, 0.0],
@@ -149,6 +151,51 @@ def test_dividend_violations_fail(tmp_path: Path) -> None:
     assert statuses['stock_dividend.implemented_has_ex'].status == 'fail'
     assert statuses['stock_dividend.pay_after_ex'].observed == 1
     assert statuses['stock_dividend.no_exact_dup'].observed == 1
+
+
+def test_dividend_terminal_states_excluded_from_ex_assertion(tmp_path: Path) -> None:
+    """结构性无 ex_date 的状态必须排除；'未实施（终态）' 曾被 '实施' 子串误判。"""
+    root = tmp_path / 'store'
+    _write(root, 'factors/stock_dividend.parquet', {
+        'ts_code': ['A', 'B', 'C', 'D', 'E'],
+        'dividend_year': ['2013', '2014', '2026', '2026', '2019'],
+        'progress': ['未实施（终态）', '股东大会否决（终态）', '取消分配',
+                     '股东大会决议通过', None],
+        'cash_div': [0.1, 0.2, 0.3, 0.4, 0.5],
+        'share_div': [0.0, 0.0, 0.0, 0.0, 0.0],
+        'ex_date': [None, None, None, None, None],
+        'pay_date': [None, None, None, None, None],
+    })
+    statuses = _by_key(root)
+    assert statuses['stock_dividend.implemented_has_ex'].observed == 0
+    assert statuses['stock_dividend.implemented_has_ex'].status == 'pass'
+    # 2019 的未标注存量行放行，2020 起的新行必须带 progress/ex_date
+    assert statuses['stock_dividend.unlabeled_has_ex_recent'].observed == 0
+
+
+def test_dividend_unlabeled_recent_row_fails(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    _write(root, 'factors/stock_dividend.parquet', {
+        'ts_code': ['A'], 'dividend_year': ['2026'], 'progress': [None],
+        'cash_div': [0.5], 'share_div': [0.0], 'ex_date': [None],
+        'pay_date': [None],
+    })
+    statuses = _by_key(root)
+    assert statuses['stock_dividend.unlabeled_has_ex_recent'].observed == 1
+    assert statuses['stock_dividend.unlabeled_has_ex_recent'].status == 'fail'
+
+
+def test_dividend_dup_key_excludes_cross_year_rows(tmp_path: Path) -> None:
+    """ex_date 为空时，同金额不同年度是不同事件，不得判为完全重复。"""
+    root = tmp_path / 'store'
+    _write(root, 'factors/stock_dividend.parquet', {
+        'ts_code': ['A', 'A'], 'dividend_year': ['2012', '2013'],
+        'progress': ['股东大会否决（终态）', '股东大会否决（终态）'],
+        'cash_div': [0.1, 0.1], 'share_div': [0.0, 0.0],
+        'ex_date': [None, None], 'pay_date': [None, None],
+    })
+    statuses = _by_key(root)
+    assert statuses['stock_dividend.no_exact_dup'].observed == 0
 
 
 def test_industry_pit_overlap_and_shrink_fail(tmp_path: Path) -> None:
@@ -249,6 +296,66 @@ def test_adj_factor_missing_coverage_fails(tmp_path: Path) -> None:
     assert statuses['stock_adj_factor.factor_positive'].observed == 1
 
 
+def test_margin_rzche_negative_in_allowlist_passes(tmp_path: Path) -> None:
+    """源端原值为负的 rzche：清单内放行，清单外照旧 fail（不放宽整体断言）。"""
+    root = tmp_path / 'store'
+    _write(root, 'meta/margin_detail/margin_detail_202612.parquet', {
+        'trade_date': [D1, D1], 'ts_code': ['A', 'B'],
+        'rzye': [1.0, 1.0], 'rzmre': [1.0, 1.0], 'rzche': [-1.0, -5.0],
+        'rqye': [1.0, 1.0], 'rzrqye': [1.0, 1.0], 'rqyl': [1.0, 1.0],
+    })
+    _write(root, 'quotes/index/sh/000001.SH.parquet', {
+        'date': [D1], 'ts_code': ['000001.SH'], 'open': [1.0], 'high': [1.0],
+        'low': [1.0], 'close': [1.0], 'volume': [1.0],
+    })
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'rows': [
+        {'trade_date': str(D1), 'ts_code': 'A', 'rzche': -1.0},
+        {'trade_date': str(D1), 'ts_code': 'B', 'rzche': -5.0},
+    ]}), encoding='utf-8')
+    statuses = {item.key: item for item in evaluate(
+        root, None, margin_allowlist=allow)}
+    assert statuses['margin_detail.amount_non_negative'].observed == 0
+    assert statuses['margin_detail.amount_non_negative'].status == 'pass'
+    assert statuses['margin_detail.rzche_allowlist_not_drift'].status == 'pass'
+
+
+def test_margin_rzche_negative_outside_allowlist_fails(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    _write(root, 'meta/margin_detail/margin_detail_202612.parquet', {
+        'trade_date': [D1], 'ts_code': ['A'], 'rzye': [1.0], 'rzmre': [1.0],
+        'rzche': [-3.0], 'rqye': [1.0], 'rzrqye': [1.0], 'rqyl': [1.0],
+    })
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'rows': [
+        {'trade_date': '2020-01-02', 'ts_code': 'Z', 'rzche': -1.0},
+    ]}), encoding='utf-8')
+    statuses = {item.key: item for item in evaluate(
+        root, None, margin_allowlist=allow)}
+    assert statuses['margin_detail.amount_non_negative'].observed == 1
+    assert statuses['margin_detail.amount_non_negative'].status == 'fail'
+    # 清单一行都没命中 → unknown，不得静默判 pass
+    drift = statuses['margin_detail.rzche_allowlist_not_drift']
+    assert (drift.status, drift.observed) == ('unknown', -1)
+
+
+def test_margin_allowlist_drift_fails(tmp_path: Path) -> None:
+    """清单内行已改为非负说明清单腐化，必须 fail 提醒重核。"""
+    root = tmp_path / 'store'
+    _write(root, 'meta/margin_detail/margin_detail_202612.parquet', {
+        'trade_date': [D1], 'ts_code': ['A'], 'rzye': [1.0], 'rzmre': [1.0],
+        'rzche': [2.0], 'rqye': [1.0], 'rzrqye': [1.0], 'rqyl': [1.0],
+    })
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'rows': [
+        {'trade_date': str(D1), 'ts_code': 'A', 'rzche': -1.0},
+    ]}), encoding='utf-8')
+    statuses = {item.key: item for item in evaluate(
+        root, None, margin_allowlist=allow)}
+    drift = statuses['margin_detail.rzche_allowlist_not_drift']
+    assert (drift.status, drift.observed) == ('fail', 1)
+
+
 def test_daily_update_wires_step() -> None:
     import tools.daily_update as du
 
@@ -257,3 +364,66 @@ def test_daily_update_wires_step() -> None:
     assert callable(du._run_table_invariants)
     keys = [key for key, _, _ in du.STEP_PLAN]
     assert keys.index('table_invariants') > keys.index('dataset_health')
+
+
+def _qfq_quotes(root: Path, rows: dict) -> None:
+    _quotes(root, {
+        'open': [10.0] * len(rows['date']), 'high': [11.0] * len(rows['date']),
+        'low': [9.0] * len(rows['date']), 'close': [10.0] * len(rows['date']),
+        'volume': [100.0] * len(rows['date']), 'hfq_factor': [1.0] * len(rows['date']),
+        'ts_code': ['000001.SZ'] * len(rows['date']), **rows,
+    })
+
+
+def _dividend(root: Path, codes: list[str], ex_dates: list[str | None]) -> None:
+    _write(root, 'factors/stock_dividend.parquet', {
+        'ts_code': codes, 'dividend_year': ['2026'] * len(codes),
+        'progress': ['实施'] * len(codes), 'cash_div': [0.1] * len(codes),
+        'share_div': [0.0] * len(codes), 'ex_date': ex_dates,
+        'pay_date': [None] * len(codes),
+    })
+
+
+def test_qfq_dev_explained_by_later_ex_date_passes(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    _qfq_quotes(root, {'date': [D2, D1], 'qfq_factor': [0.9, 0.8]})
+    _dividend(root, ['000001.SZ'], ['2026-12-20'])
+    item = _by_key(root)['quotes_stock.qfq_dev_explained']
+    assert (item.status, item.observed) == ('pass', 0)
+
+
+def test_qfq_dev_after_last_ex_date_fails(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    _qfq_quotes(root, {'date': [D1], 'qfq_factor': [0.9]})
+    _dividend(root, ['000001.SZ'], ['2026-12-01'])
+    item = _by_key(root)['quotes_stock.qfq_dev_explained']
+    assert (item.status, item.observed) == ('fail', 1)
+
+
+def test_qfq_dev_ex_date_day_explained_next_day_fails(tmp_path: Path) -> None:
+    """差一天边界：除权日当天因子尚未跳变仍可解释，T+1 起无后续记录即 fail。"""
+    root = tmp_path / 'store'
+    _qfq_quotes(root, {'date': [dt.date(2026, 6, 1)], 'qfq_factor': [0.9]})
+    _dividend(root, ['000001.SZ'], ['2026-06-01'])
+    assert _by_key(root)['quotes_stock.qfq_dev_explained'].status == 'pass'
+    _qfq_quotes(root, {'date': [dt.date(2026, 6, 2)], 'qfq_factor': [0.9]})
+    item = _by_key(root)['quotes_stock.qfq_dev_explained']
+    assert (item.status, item.observed) == ('fail', 1)
+
+
+def test_qfq_dev_zero_dividend_coverage_is_unknown(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    _qfq_quotes(root, {'date': [D1], 'qfq_factor': [0.9]})
+    _dividend(root, ['600000.SH'], ['2026-12-01'])
+    item = _by_key(root)['quotes_stock.qfq_dev_explained']
+    assert (item.status, item.observed) == ('unknown', -1)
+    assert '零分红覆盖 1 行 / 1 只' in item.detail
+
+
+def test_qfq_dev_zero_or_missing_factor_not_counted(tmp_path: Path) -> None:
+    """qfq_factor 为 0 或空由复权因子类不变量负责，不重复计入本条。"""
+    root = tmp_path / 'store'
+    _qfq_quotes(root, {'date': [D2, D1], 'qfq_factor': [0.0, None]})
+    _dividend(root, ['000001.SZ'], ['2026-12-01'])
+    item = _by_key(root)['quotes_stock.qfq_dev_explained']
+    assert (item.status, item.observed) == ('pass', 0)
