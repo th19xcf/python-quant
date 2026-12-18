@@ -157,6 +157,7 @@
     "tests/test_etf_share_daily_wiring.py",
     "tests/test_etf_timing_state.py",
     "tests/test_event_bus.py",
+    "tests/test_events_excluded_codes.py",
     "tests/test_events_proxy.py",
     "tests/test_events_source_marking.py",
     "tests/test_exception_handler_loguru_braces.py",
