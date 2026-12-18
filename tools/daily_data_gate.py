@@ -65,13 +65,25 @@ def _check_factors(store_root: Path) -> dict[str, Any]:
     factor_store = LocalFactorStore(store_root, enabled=True)
     detail = verify_quote_factor_consistency(quote_store, factor_store)
     if 'error' in detail:
-        return {'passed': False, 'error': detail['error'], 'detail': detail}
+        return {'passed': False, 'status': 'fail', 'error': detail['error'],
+                'detail': detail}
     mismatch = {
         kind: stats.get('mismatch_codes', 0)
         for kind, stats in detail.items() if isinstance(stats, dict)
     }
+    files = sum(int(stats.get('files') or 0) for stats in detail.values()
+                if isinstance(stats, dict))
+    rows = sum(int(stats.get('rows') or 0) for stats in detail.values()
+               if isinstance(stats, dict))
+    # 一只标的都没比到（行情目录为空 / 路径指错）时，mismatch 全 0 不代表一致
+    verified = files > 0 and rows > 0
+    passed = verified and all(count == 0 for count in mismatch.values())
     return {
-        'passed': all(count == 0 for count in mismatch.values()),
+        'passed': passed,
+        'status': 'pass' if passed else ('fail' if verified else 'unknown'),
+        'verified': verified,
+        'files': files,
+        'rows': rows,
         'mismatch_codes': mismatch,
         'detail': detail,
     }
@@ -83,9 +95,12 @@ def _check_freshness(store_root: Path, config_path: Path, today: date) -> dict[s
     results = check_all(store_root, load_config(config_path), today)
     critical = [r.label for r in results if r.severity == 'critical']
     warn = [r.label for r in results if r.severity == 'warn']
+    total = len(results)
+    passed = total > 0 and not critical
     return {
-        'passed': not critical,
-        'total': len(results),
+        'passed': passed,
+        'status': 'pass' if passed else ('fail' if total else 'unknown'),
+        'total': total,
         'ok': sum(1 for r in results if r.severity == 'ok'),
         'warn': len(warn),
         'critical': len(critical),
@@ -101,10 +116,14 @@ def _check_freshness_summary(store_root: Path) -> dict[str, Any]:
     try:
         report = run_check(store_root)
     except (FileNotFoundError, ValueError) as exc:
-        return {'passed': False, 'error': f'{type(exc).__name__}: {exc}'}
+        return {'passed': False, 'status': 'fail',
+                'error': f'{type(exc).__name__}: {exc}'}
+    tables = len(report.rows)
+    passed = report.ok and tables > 0
     return {
-        'passed': report.ok,
-        'tables': len(report.rows),
+        'passed': passed,
+        'status': 'pass' if passed else ('fail' if report.errors else 'unknown'),
+        'tables': tables,
         'universe': report.universe,
         'errors': [row.rel_path for row in report.errors],
         'warnings': [row.rel_path for row in report.warnings],
@@ -161,11 +180,15 @@ def _check_version_audit(store_root: Path, record: bool = True,
         recorded = ensure_current(store_root, note='daily gate').get('version') if record else None
         result = audit_derived(store_root)
     except Exception as exc:  # noqa: BLE001
-        return {'passed': False, 'error': f'{type(exc).__name__}: {exc}'}
+        return {'passed': False, 'status': 'fail',
+                'error': f'{type(exc).__name__}: {exc}'}
     counts = result['counts']
     stale = [row['table'] for row in result['rows'] if row['status'] == 'stale']
+    audited = sum(int(value or 0) for value in counts.values())
+    passed = audited > 0 and counts['missing'] == 0
     return {
-        'passed': counts['missing'] == 0,
+        'passed': passed,
+        'status': 'pass' if passed else ('fail' if counts['missing'] else 'unknown'),
         'recorded_version': recorded,
         'version': result['current']['version'],
         'counts': counts,
@@ -198,6 +221,7 @@ def _check_backups(dests: list[Path], today: date | None = None) -> dict[str, An
             passed, failed, problems = module.verify(ROOT, dest, ignore=ignore)
             results[str(dest)] = {
                 'passed': failed == 0,
+                'status': 'pass' if failed == 0 else 'fail',
                 'verified_files': passed,
                 'failed': failed,
                 'problems': problems[:10],
@@ -205,10 +229,14 @@ def _check_backups(dests: list[Path], today: date | None = None) -> dict[str, An
         except Exception as exc:  # noqa: BLE001
             results[str(dest)] = {
                 'passed': False,
+                'status': 'fail',
                 'error': f'{type(exc).__name__}: {exc}',
             }
+    verified = bool(results) and all(
+        item.get('passed') for item in results.values())
     return {
-        'passed': all(item.get('passed') for item in results.values()) and bool(results),
+        'passed': verified,
+        'status': 'pass' if verified else 'fail',
         'dests': results,
     }
 
@@ -232,17 +260,35 @@ def run_gate(
             store_root, record=record_version, today=today, out_dir=out_dir),
     }
     if skip_backup_check:
-        checks['backup'] = {'passed': True, 'skipped': True, 'dests': {}}
+        checks['backup'] = {'passed': True, 'status': 'skipped', 'skipped': True,
+                            'dests': {}}
     else:
         checks['backup'] = _check_backups(
             backup_dests or [DEFAULT_BACKUP_DEST], today)
+    statuses = {name: _check_status(item) for name, item in checks.items()}
+    if 'fail' in statuses.values():
+        status = 'fail'
+    elif 'unknown' in statuses.values():
+        status = 'unknown'
+    else:
+        status = 'pass'
     return {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'as_of': today.isoformat(),
         'store_root': str(store_root),
         'checks': checks,
-        'passed': all(item.get('passed') for item in checks.values()),
+        'status': status,
+        'unknown': [name for name, value in statuses.items() if value == 'unknown'],
+        'passed': status == 'pass',
     }
+
+
+def _check_status(check: dict[str, Any]) -> str:
+    """取单项检查的判定：显式 ``status`` 优先，缺省按 ``passed`` 布尔折算。"""
+    status = str(check.get('status') or '')
+    if status in {'pass', 'fail', 'unknown', 'skipped'}:
+        return status
+    return 'pass' if check.get('passed') else 'fail'
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -282,3 +282,58 @@ def test_real_freshness_below_95_percent_fails(tmp_path: Path, real_freshness) -
     assert freshness['critical_labels'] == ['quotes']
     assert freshness['passed'] is False
     assert report['passed'] is False
+
+
+# ----------------------------------------------------------------------
+# 空集 / 分母为 0：判 unknown（未验证），不得判通过
+# ----------------------------------------------------------------------
+
+def test_empty_factor_comparison_is_unknown(tmp_path: Path, monkeypatch) -> None:
+    """行情目录为空时 mismatch 全 0 只是「没比到」，不是「一致」。"""
+    from src.data.local_store import store as store_module
+
+    monkeypatch.setattr(
+        store_module, 'verify_quote_factor_consistency',
+        lambda quote, factor: {
+            'stock': {'files': 0, 'rows': 0, 'mismatch_codes': 0},
+            'index': {'files': 0, 'rows': 0, 'mismatch_codes': 0},
+        })
+    result = gate._check_factors(tmp_path)
+    assert result['status'] == 'unknown'
+    assert result['passed'] is False
+    assert result['verified'] is False
+
+
+def test_empty_freshness_results_is_unknown(tmp_path: Path, monkeypatch) -> None:
+    from src.data.quality import freshness as freshness_module
+
+    monkeypatch.setattr(freshness_module, 'check_all', lambda *a, **k: [])
+    monkeypatch.setattr(freshness_module, 'load_config', lambda path: {})
+    result = gate._check_freshness(tmp_path, tmp_path / 'cfg.json', TODAY)
+    assert result['status'] == 'unknown'
+    assert result['passed'] is False
+    assert result['total'] == 0
+
+
+def test_empty_version_audit_counts_is_unknown(monkeypatch) -> None:
+    from src.data import data_version as dv
+
+    monkeypatch.setattr(dv, 'audit_derived', lambda root: {
+        'current': {'version': 'dv-empty'},
+        'rows': [],
+        'counts': {'ok': 0, 'stale': 0, 'unstamped': 0, 'missing': 0},
+    })
+    result = gate._check_version_audit(Path('.'), record=False, today=TODAY)
+    assert result['status'] == 'unknown'
+    assert result['passed'] is False
+
+
+def test_unknown_check_makes_gate_unknown(mocked_checks) -> None:
+    mocked_checks['freshness'] = {
+        'passed': False, 'status': 'unknown', 'total': 0,
+        'ok': 0, 'warn': 0, 'critical': 0,
+    }
+    report = gate.run_gate(today=TODAY)
+    assert report['status'] == 'unknown'
+    assert report['unknown'] == ['freshness']
+    assert report['passed'] is False

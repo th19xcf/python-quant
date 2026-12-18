@@ -193,6 +193,15 @@ def test_check_returns_2_when_source_unavailable(monkeypatch: pytest.MonkeyPatch
     assert qmain._run_check(_check_args()) == 2
 
 
+def test_check_zero_symbols_is_unverified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """扫到 0 只标的时零违规不代表通过：门禁模式必须非零退出。"""
+    report = _CheckReport(0, {})
+    report.symbols_scanned = 0
+    _patch_check_deps(monkeypatch, report)
+    assert qmain._run_check(_check_args(fail_on_error=True)) == 1
+    assert qmain._run_check(_check_args(fail_on_error=False)) == 0
+
+
 def test_baseline_dry_run_does_not_write(monkeypatch: pytest.MonkeyPatch,
                                         tmp_path: Path) -> None:
     _patch_config(monkeypatch)

@@ -21,6 +21,20 @@ import pytest
 from src.data.quality import freshness as fc
 
 
+def test_coverage_severity_uncomputable_is_unknown() -> None:
+    """已配覆盖门禁但分母/计数不可得时判 unknown，不得静默按通过。"""
+    coverage = {'min_ratio': 0.95, 'critical_ratio': 0.95}
+    assert fc._coverage_severity(None, 5000, coverage) == (None, 'unknown')
+    assert fc._coverage_severity(5000, None, coverage) == (None, 'unknown')
+    assert fc._coverage_severity(5000, 0, coverage) == (None, 'unknown')
+
+
+def test_coverage_severity_not_configured_is_not_applicable() -> None:
+    """没有 coverage 段或显式 gate=false = 不做覆盖门禁，仍是 (None, None)。"""
+    assert fc._coverage_severity(None, None, {}) == (None, None)
+    assert fc._coverage_severity(None, None, {'gate': False}) == (None, None)
+
+
 def _biz_days(count: int, end: date = date(2026, 11, 9)) -> list[date]:
     days: list[date] = []
     cursor = end

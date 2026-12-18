@@ -132,6 +132,9 @@ def main() -> int:
         return 2
 
     groups = collect_groups(STORE)
+    if not groups:
+        print(f"\n[FAIL] 数据根 {STORE} 下未找到任何 parquet 分组：未验证，不得判为全覆盖")
+        return 1
     spans = [sp for t in SECTIONS for sp in table_spans(lines, t)]
     regs = [re.compile(r) for sp in spans if (r := to_regex(sp)) is not None]
 

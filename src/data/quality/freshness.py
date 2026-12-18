@@ -41,7 +41,8 @@ from polars.exceptions import PolarsError
 _UNIT_TRADING = 'trading_day'
 _UNIT_CALENDAR = 'calendar_day'
 _UNITS = {_UNIT_TRADING, _UNIT_CALENDAR}
-_SEVERITY_ORDER = {'ok': 0, 'warn': 1, 'critical': 2}
+#: ``unknown`` 与 ``warn`` 同级：覆盖门禁配了却算不出占比时，既不能算通过，也不必直接升级为 critical
+_SEVERITY_ORDER = {'ok': 0, 'warn': 1, 'unknown': 1, 'critical': 2}
 _DEFAULT_CONFIG = Path(__file__).with_name('freshness_config.json')
 _READ_ERRORS = (OSError, ValueError, KeyError, TypeError, PolarsError)
 
@@ -404,9 +405,16 @@ def _coverage_severity(
     expected: int | None,
     coverage: dict[str, Any],
 ) -> tuple[float | None, str | None]:
-    """计算覆盖占比与覆盖级别。"""
-    if covered is None or expected is None or expected <= 0:
+    """计算覆盖占比与覆盖级别。
+
+    没有 coverage 段（或显式 ``gate: false``）= 不做覆盖门禁，返回 ``(None, None)``；
+    已配置门禁但覆盖计数 / 应有数取不到或应有数为 0 = 未验证，返回
+    ``(None, 'unknown')``，不得静默当作通过。
+    """
+    if not coverage or coverage.get('gate') is False:
         return None, None
+    if covered is None or expected is None or expected <= 0:
+        return None, 'unknown'
     ratio = min(1.0, covered / expected)
     critical_ratio = coverage.get('critical_ratio')
     min_ratio = coverage.get('min_ratio')
@@ -558,6 +566,11 @@ def check_dataset(
         reasons.append(
             f'覆盖 {covered}/{expected}={coverage_ratio:.1%}，'
             f'低于下限 {float(spec.coverage.get("min_ratio", 0)):.1%}'
+        )
+    if coverage_severity == 'unknown':
+        reasons.append(
+            f'覆盖未验证：已配置覆盖门禁，但覆盖计数或应有数不可得'
+            f'（covered={covered}, expected={expected}）'
         )
     if declaration_issues:
         severity = 'critical'

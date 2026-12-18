@@ -531,7 +531,8 @@ def _fmt_int(value: int | None) -> str:
 
 def _render_md(units: list[TableUnit], uncovered: dict[str, str],
                covered: int, total: int, fingerprint: str) -> str:
-    ratio = covered / total if total else 1.0
+    # 磁盘上一张 parquet 都没有 = 未验证，不能按 100% 判「达标」
+    ratio = covered / total if total else 0.0
     state = '达标' if ratio >= COVERAGE_TARGET else '未达标'
     lines = [
         '# 数据地图（自动生成，勿手改）',

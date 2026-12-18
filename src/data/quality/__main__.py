@@ -237,6 +237,12 @@ def _run_check(args: argparse.Namespace) -> int:
             logger.info(f'  报告 {name}: {path}')
     else:
         logger.info('  dry-run：未写报告')
+    # 0 只标的 = 未验证（源路径指错 / 目录为空），零违规不得判通过
+    scanned = getattr(report, 'symbols_scanned', None)
+    if scanned == 0:
+        logger.error('本次质检扫描 0 只标的：零违规不代表数据正常，判为未验证')
+        if args.fail_on_error:
+            return 1
     # 只认「未登记为已知基线」的 error；基线缺失时 actionable_errors 等于
     # 全部 error，行为退化为原有的 fail-closed 门禁。
     if args.fail_on_error and report.actionable_errors:
