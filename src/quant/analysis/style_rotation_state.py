@@ -25,6 +25,8 @@ from typing import Mapping
 import numpy as np
 import polars as pl
 
+from src.quant.math.rolling import rolling_percentile
+
 #: 滚动分位窗口（有效交易日）
 ROLLING_WINDOW = 250
 #: 窗口内至少需要的有效值个数
@@ -194,25 +196,6 @@ PORTFOLIOS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _rolling_percentile(
-    values: np.ndarray, window: int = ROLLING_WINDOW, min_samples: int = MIN_SAMPLES
-) -> np.ndarray:
-    """逐点计算分位（0~100）；并列值取中位秩，不足 min_samples 给 NaN。"""
-    out = np.full(values.shape, np.nan, dtype=float)
-    for index in range(values.size):
-        current = values[index]
-        if math.isnan(current):
-            continue
-        start = max(0, index - window + 1)
-        sample = values[start: index + 1]
-        sample = sample[~np.isnan(sample)]
-        if sample.size >= min_samples:
-            less = float(np.count_nonzero(sample < current))
-            equal = float(np.count_nonzero(sample == current))
-            out[index] = (less + 0.5 * equal) / sample.size * 100.0
-    return out
-
-
 def _series_percentile(frame: pl.DataFrame, column: str) -> np.ndarray:
     """对单列时间序列计算滚动分位（要求 frame 已按 date 升序）。"""
     values = np.asarray(
@@ -220,7 +203,7 @@ def _series_percentile(frame: pl.DataFrame, column: str) -> np.ndarray:
          for value in frame[column].cast(pl.Float64).to_list()],
         dtype=float,
     )
-    return _rolling_percentile(values)
+    return rolling_percentile(values, window=ROLLING_WINDOW, min_samples=MIN_SAMPLES)
 
 
 def _label_for(score: float, dimension: DimensionSpec) -> str:

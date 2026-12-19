@@ -58,7 +58,8 @@ jobs:
             tools/build_data_map.py \
             tools/system_selfcheck.py \
             tools/factor_report.py tools/performance_report.py \
-            tools/portfolio_optimize.py
+            tools/portfolio_optimize.py tools/data_closure_check.py \
+            tools/table_invariants.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
@@ -116,6 +117,9 @@ jobs:
         # 覆盖率棘轮拆成「整体 73 + 四块分档」，任一跌破即失败并打印块名、当前值、下限：
         #   --cov-fail-under=0 关掉 pytest 的单一合计判定（data 关键文件分母并入后
         #   合计会失真），整体 73 与四块下限统一由 --blocks 脚本按原 5 个前缀分别判定。
+        # 2026-12-19 采集范围补全：新增 --cov=src/alpha --cov=src/quant --cov=tools，
+        # L3 判决工具链（tools/l3_*）纳入采集；tools 其余脚本也会出现在 json，
+        # 但整体 73 与四块下限仍只按登记的 5 个前缀计算，门槛不因扩范围而变动。
         # 口径为语句 + 分支；实测与提升计划见
         # docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
         # 全量 68% 门禁仍由本地 `pytest --cov=src --cov-branch` 执行（见 pyproject）。
@@ -126,6 +130,8 @@ jobs:
             tests/test_limit_board_marks.py \
             tests/test_st_limit_relax_2026.py tests/test_tradability.py \
             tests/test_risk_engine.py tests/test_p0_hardening.py \
+            tests/test_risk_portfolio_limits_offline.py \
+            tests/test_risk_rules_gap_offline.py \
             tests/test_core_usecases.py tests/test_optional_dependency_isolation.py \
             tests/test_ci_quality_gates.py \
             tests/test_strategy_signal_truncation.py \
@@ -137,7 +143,8 @@ jobs:
             tests/test_l6_robustness.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov=src/usecases \
-            --cov=src/data/services --cov=src/data/quality --cov-branch \
+            --cov=src/data/services --cov=src/data/quality \
+            --cov=src/alpha --cov=src/quant --cov=tools --cov-branch \
             --cov-report=term-missing --cov-report=json:coverage.json \
             --cov-fail-under=0
           python tools/check_module_coverage.py --blocks --coverage-json coverage.json

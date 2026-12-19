@@ -10,9 +10,9 @@ import pytest
 
 from src.quant.analysis.market_trend_state import (
     _label_for,
-    _rolling_percentile,
     evaluate_market_trend,
 )
+from src.quant.math.rolling import rolling_percentile
 
 
 def _dates(count: int) -> list[date]:
@@ -62,11 +62,11 @@ def _panel(close: list[float], with_optional: bool = True) -> dict[str, pl.DataF
 
 def test_rolling_percentile_requires_full_window() -> None:
     values = np.arange(100, dtype=float)
-    result = _rolling_percentile(values, window=250, min_samples=250)
+    result = rolling_percentile(values, window=250, min_samples=250)
     assert np.isnan(result).all()
 
     values = np.arange(250, dtype=float)
-    result = _rolling_percentile(values, window=250, min_samples=250)
+    result = rolling_percentile(values, window=250, min_samples=250)
     assert result[-1] == pytest.approx(99.8)
     assert np.isnan(result[-2])
 

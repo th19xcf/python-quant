@@ -65,6 +65,30 @@ def _assert_prefix_equal(full: pl.DataFrame, prefix: pl.DataFrame) -> None:
     assert full.head(prefix.height).equals(prefix), '截断前缀结果不一致'
 
 
+def test_load_breadth_snapshot_matches_in_memory_reference(tmp_path) -> None:
+    """谓词下推读取与「整表读入 → 排序 → 过滤」逐值一致（零口径风险）。"""
+    from polars.testing import assert_frame_equal
+
+    from src.advice.regime import load_breadth_snapshot
+    from src.data.services.breadth_service import snapshot_path
+
+    path = snapshot_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    days = [date(2026, 6, offset) for offset in (5, 1, 4, 2, 3)]
+    pl.DataFrame({
+        'trade_date': days,
+        'adr': [5.0, 1.0, 4.0, 2.0, 3.0],
+        'abi': [0.5, 0.1, 0.4, 0.2, 0.3],
+    }).write_parquet(path)
+
+    expected = (pl.read_parquet(path).sort('trade_date')
+                .filter(pl.col('trade_date') >= date(2026, 6, 2))
+                .filter(pl.col('trade_date') <= date(2026, 6, 4)))
+    got = load_breadth_snapshot(start=date(2026, 6, 2), end=date(2026, 6, 4),
+                                store_root=tmp_path)
+    assert_frame_equal(got, expected)
+
+
 def test_ma_position_has_no_lookahead() -> None:
     frame = _index_frame()
     params = RegimeParams()

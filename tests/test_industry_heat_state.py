@@ -6,11 +6,13 @@ import math
 from datetime import date, timedelta
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 import pytest
 
 from src.quant.analysis.industry_heat_state import (
     HEAT_LABELS,
+    _percentiles_by_industry,
     evaluate_industry_heat,
     format_heat_detail,
     format_industry_line,
@@ -145,6 +147,26 @@ def test_local_panel_end_to_end():
     )
     assert all(1 <= sum(1 for layer in heat.layers if layer.score is not None) <= 6
                for heat in state.industries)
+
+
+def test_percentiles_accept_nullable_non_float_dtypes():
+    """列可能以 Int64 / Float32 带空值进入，cast+fill_null 后与 Float64 结果逐值一致。"""
+    dates = [date(2024, 1, 1) + timedelta(days=index) for index in range(260)]
+    floats = [None if index % 97 == 0 else 20.0 + index % 13 for index in range(260)]
+    base = {
+        'date': dates,
+        'industry_code': ['A'] * 260,
+        'industry_name': ['行业A'] * 260,
+        'n_stocks': [30] * 260,
+    }
+    reference = _percentiles_by_industry(
+        pl.DataFrame({**base, 'pe_med': pl.Series(floats, dtype=pl.Float64)}), 'pe_med'
+    )
+    for dtype in (pl.Int64, pl.Float32):
+        values = [None if value is None else int(value) for value in floats]
+        frame = pl.DataFrame({**base, 'pe_med': pl.Series(values, dtype=dtype)})
+        result = _percentiles_by_industry(frame, 'pe_med')
+        assert np.allclose(result, reference, equal_nan=True), dtype
 
 
 def test_headless_page_renders_table(qapp):

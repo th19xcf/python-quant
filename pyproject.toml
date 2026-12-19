@@ -363,6 +363,8 @@ files = [
     "tools/factor_report.py",
     "tools/performance_report.py",
     "tools/portfolio_optimize.py",
+    "tools/data_closure_check.py",
+    "tools/table_invariants.py",
 ]
 follow_imports = "silent"
 
@@ -380,7 +382,15 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [tool.coverage.run]
-source = ["src"]
+# 2026-12-19 采集范围补全：src/alpha（因子计算/截面/评估）、src/quant（因子库/
+# 策略实验室/学习）与 tools/l3_*（L3 判决工具链）此前不在 CI 的 --cov 清单内，
+# 这三块正是因子与判决核心。
+# 注意：coverage 的 [run] include 在设置了 source 时会被忽略（include-ignored），
+# 因此这里只扩 source 到 tools 目录，收窄到 tools/l3_* 放在报告阶段：
+#   python -m coverage json --include="src/*,tools/l3_*" -o coverage.json
+# 这样未被执行到的 tools/l3_*.py 仍按 0% 计入分母（source 目录枚举），
+# 不会因为「没被导入」而从分母消失。
+source = ["src", "tools"]
 # 交易逻辑分支密集（涨跌停/ST/停牌），行覆盖会高估测试充分度，开启分支覆盖
 branch = true
 

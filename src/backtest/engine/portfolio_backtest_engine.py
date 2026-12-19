@@ -106,6 +106,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
 
     def run_backtest(self, initial_capital: float = 1000000.0, allocation_strategy: str = 'equal', lot_size: int = 100,
                      industry_map: Dict[str, str] | None = None,
+                     industry_map_provider: Any = None,
                      st_status: StStatus | None = None,
                      pending_ttl_days: int = DEFAULT_PENDING_TTL_DAYS,
                      dividends: Mapping[str, pl.DataFrame] | None = None,
@@ -123,6 +124,10 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
             allocation_strategy: 资金分配方式（当前统一为等权，保留参数以兼容既有调用）
             lot_size: 最小交易单位（股）
             industry_map: 行业映射 {ts_code: industry}
+            industry_map_provider: 逐日行业映射提供者
+                ``(trade_day, codes) -> {ts_code: industry}``；非空时每个交易日
+                用当日 PIT 归属更新账本与风控视图（None 时沿用固定映射，
+                行为与接入前逐位一致）
             st_status: ST 三态映射 {ts_code: True/False/None}，未给出的标的视为
                 未知，涨跌停按板块默认幅度判定，结果 st_unknown=True 且逐笔
                 fill_confidence=low（数据质量提示，不改变成交判定）
@@ -182,6 +187,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
             initial_capital=initial_capital,
             lot_size=lot_size,
             industry_map=industry_map or {},
+            industry_map_provider=industry_map_provider,
             result_meta={
                 'strategy_names': {stock: strategy.name for stock, strategy in self.strategies.items()},
                 **({'portfolio_strategy_name': self._portfolio_strategy_name()}

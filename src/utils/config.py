@@ -475,7 +475,8 @@ CONFIG_DOCUMENTATION = r"""
 ### 5. 运行时开关（P2-2，env_settings.py）
 
 以下变量由 `src/utils/env_settings.py` 集中声明与校验，业务代码只经访问器读取；
-变量名与历史一致，进程环境变量优先于 `.env`，留空即用默认值。
+变量名与历史一致，优先级固定为「进程环境变量 > 项目根 `.env` > 代码默认值」，留空即用默认值。
+布尔值统一：`1/true/yes/on` 为真，`0/false/no/off` 为假，其余取值启动即报错。
 
 | 配置项 | 默认值 | 说明 | 验证规则 |
 |--------|--------|------|----------|
@@ -485,8 +486,9 @@ CONFIG_DOCUMENTATION = r"""
 | QUANT_INDICATOR_PARAMS_PATH | "" | 指标参数 JSON 覆盖路径 | 字符串 |
 | QUANT_MA_PERIODS_PATH | "" | 均线周期 JSON 覆盖路径 | 字符串 |
 | SW_CA_BUNDLE | "" | 申万下载 CA 证书 PEM | 字符串（文件须存在） |
-| SW_ALLOW_INSECURE | False | 申万下载跳过 TLS 校验（应急） | 1/true/yes |
+| SW_ALLOW_INSECURE | False | 申万下载跳过 TLS 校验（应急） | 1/true/yes/on；0/false/no/off 为假，其余报错 |
 | TDX_ONLINE_SERVERS | "" | 通达信在线服务器覆盖 | ip:port,ip:port |
+| QUANT_SKIP_MYSQL | False | 全局脱库开关：置位后所有兜底分支不连 MySQL | 1/true/yes/on；0/false/no/off 为假，其余报错 |
 | QUANT_MANIFEST_FULL_HASH | False | manifest 缓存强制全量重算 | 真值 |
 | QUANT_MANIFEST_HASH_CACHE | "" | manifest 缓存文件覆盖路径 | 字符串 |
 | QUANT_MEM_TRACE | False | 开启 tracemalloc（默认关闭） | 真值 |

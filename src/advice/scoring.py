@@ -101,10 +101,23 @@ def attach_score(frame: pl.DataFrame, tier: TierConfig, *,
     scored = scored.with_columns(
         pl.when(enough).then(score_expr / available_expr)
         .otherwise(None).alias('score'))
-    scored = scored.with_columns(
-        (pl.col('score').rank('average').over('date')
-         / pl.len().over('date')).alias('score_percentile'))
-    return scored
+    return add_score_percentile(scored)
+
+
+def add_score_percentile(scored: pl.DataFrame) -> pl.DataFrame:
+    """追加截面百分位 ``score_percentile``（0~1，越高越看多）。
+
+    分母为当日**有分数**的样本数：null 与 NaN 既不参与排名也不占分母；
+    0 是有效分数照常参与排名。旧实现分母用 ``pl.len()``（含缺失行），会让分位
+    被缺失样本稀释、且在只有 k 个有效分数时最高分拿不到 1.0。NaN 原值保留在
+    ``score`` 列（不填 0），只在该行把 ``score_percentile`` 置 null。
+    """
+    rank_src = (pl.when(pl.col('score').is_not_null() & pl.col('score').is_finite())
+                .then(pl.col('score')).otherwise(None).alias('__score_rank'))
+    return scored.with_columns(rank_src).with_columns(
+        (pl.col('__score_rank').rank('average').over('date')
+         / pl.col('__score_rank').count().over('date')).alias('score_percentile')
+    ).drop('__score_rank')
 
 
 def factor_stats(scored: pl.DataFrame, tier: TierConfig) -> pl.DataFrame:

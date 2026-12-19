@@ -41,6 +41,7 @@ from src.backtest.runner import pipeline, records
 from src.backtest.runner import recipe as recipe_mod
 from src.backtest.runner import spec as spec_mod
 from src.backtest.runner.errors import SpecError
+from src.backtest.runner.industry_mode import IndustryCoverageError
 from src.backtest.runner.progress import ProgressReporter
 from src.backtest.runner.registry import CONDITIONS, FACTORS
 from src.data.local_store.paths import backtest_runs_dir
@@ -126,6 +127,7 @@ def main(argv=None) -> int:
         'rebalance': spec['_resolved']['rebalance'],
         'exclusion_chain': [x['name'] for x in spec['_resolved']['exclusions']],
         'factor': spec['_resolved']['factor'],
+        'industry_mapping_mode': spec['_resolved']['industry_mapping_mode'],
         'progress': not args.no_progress,
         'repro': repro,
         'data_basis': {k: data_basis.get(k) for k in
@@ -161,6 +163,12 @@ def main(argv=None) -> int:
         print(f'已停止：{records.rel(run_dir)}（partial 净值保留在 run 目录，正式数据未改）',
               file=sys.stderr)
         return 130
+    except IndustryCoverageError as exc:
+        # 逐日 PIT 缺覆盖：不回退起始日快照，显式返回 requires_data（退出码 3）
+        reporter.fail(str(exc))
+        logger.warning('run 需要补数据：{}', exc)
+        print(json.dumps(exc.as_payload(), ensure_ascii=False, indent=2))
+        return 3
     except Exception as exc:  # noqa: BLE001  失败也要落 progress 现场并保留增量净值
         reporter.fail(f'{type(exc).__name__}: {exc}')
         logger.exception('run 失败：{}', run_dir.name)
