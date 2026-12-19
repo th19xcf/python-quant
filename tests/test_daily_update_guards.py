@@ -302,7 +302,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # table_invariants（表级硬不变量守卫，fail 即致命）：共 64 步。
     # 2026-12-19 新增 quality_gate（L0 体检 + 行情 15 条规则，非致命）与
     # live_reconcile（L8 对账状态，非致命）：共 66 步。
-    assert len(keys) == 66
+    # 2026-12-20 新增 mirror_sync（数据镜像同步与两仓对账，镜像落后当场补齐，非致命）：
+    # 共 67 步。
+    assert len(keys) == 67
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -327,9 +329,10 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-11:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
-                          'live_reconcile', 'verdict_gate', 'table_invariants', 'ledger_gate',
-                          'todo_scan', 'calendar_coverage', 'exchange_holiday_probe']
+    assert keys[-12:] == ['backup_consistency', 'dataset_health', 'backup', 'mirror_sync',
+                          'gate', 'live_reconcile', 'verdict_gate', 'table_invariants',
+                          'ledger_gate', 'todo_scan', 'calendar_coverage',
+                          'exchange_holiday_probe']
     # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前；2026-12-19 起
     # 按规则既有 severity 分级：error 级违规默认拦截，故本步升为致命步。
     assert keys.index('factor_cover') < keys.index('quality_gate') < keys.index('dividend_monthly')
@@ -344,6 +347,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
+    # 镜像同步夹在备份与门禁之间：只写备份仓（copy2 镜像），不写 data/，非致命告警。
+    assert keys.index('backup') < keys.index('mirror_sync') < keys.index('gate')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['mirror_sync']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['exchange_holiday_probe']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['ledger_gate']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['backup_consistency']

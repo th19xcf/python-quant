@@ -29,8 +29,12 @@
    入库范围 = 本次提交清单 ∪ 备份仓自身 ``git status`` 里且在源仓存在的文件；
 5. 自证：``git diff-tree --no-commit-id --name-status -r HEAD`` 与预期清单逐条比对，
    多出或少掉即非零退出；
-6. 对账：同步结束后自动跑 ``tools/backup_consistency_check.py``，与同步决策一起
-   写入 ``work/logs/backup_sync_<时间戳>.json``（同一份日志），不一致只告警；
+6. 对账：同步结束后在**同一把收尾锁内**跑一次「镜像补齐 + 逐文件对账」
+   （``backup_consistency_check.collect_scope`` / ``collect_mirror_scope`` +
+   ``verify(write=True)``，与 ``--sync`` 同一代码路径，不再取第二把 backup.lock）：
+   ``data/local_store`` / ``reports`` / ``_backup/snapshots`` 落后当场 ``copy2`` 补齐，
+   git 跟踪文件差异与补后仍不一致才告警。结果与同步决策一起写入
+   ``work/logs/backup_sync_<时间戳>.json``（同一份日志），不一致只告警；
 7. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
    耗时 / 提交短哈希），同一提交重复收口不重复写；任务标识统一 ``commit_<短哈希>``。
    调用数与耗时先取 ``--tool-calls`` / ``--duration-min`` / ``QUANT_TOOL_CALLS``，
@@ -132,7 +136,6 @@ FAMILY_ORDER = (
 PROXY_HOST = '127.0.0.1'
 PROXY_PORT = 10808
 BOM = b'\xef\xbb\xbf'
-CONSISTENCY_SCRIPT = ROOT / 'tools' / 'backup_consistency_check.py'
 SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 #: token 流水唯一账本（dispatch-template §A⑫/§A⑲）：门禁读取与收尾写入同一路径，
 #: 落点固定为仓库内 ``logs/token_log.csv``（沙箱可写），由 token_log_append 统一定义。
@@ -698,30 +701,29 @@ def sync_backup(
     return decisions
 
 
-def run_consistency_check() -> dict | str:
-    """跑两仓一致性对账并把结果整理成字典；失败返回说明字符串（不阻断收口）。"""
+def run_consistency_check(backup_root: Path, src_root: Path = ROOT) -> dict | str:
+    """镜像补齐 + 两仓一致性对账，结果整理成字典；失败返回说明字符串（不阻断收口）。
+
+    2026-12-20：原来只做只读对账，``data/local_store`` / ``reports`` /
+    ``_backup/snapshots`` 这类 ``.gitignore`` 磁盘镜像只靠人工 ``--sync`` 维持，
+    只提交不跑日更的窗口期就会整批漏同步（备份侧落后几十个文件却只报一句）。
+    现改为 ``write=True`` 的单次遍历：镜像范围缺失/落后当场 ``copy2`` 并复算，
+    git 跟踪范围仍只读比对。锁由调用方（``main`` 持 ``finalize_commit``）持有，
+    这里不再取第二把 ``backup.lock``，也不会重复跑一遍全量哈希。
+    """
+    from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 按需导入，避免循环
+
     try:
-        proc = subprocess.run(
-            [sys.executable, str(CONSISTENCY_SCRIPT), '--json'],
-            capture_output=True, text=True, encoding='utf-8', errors='replace',
-            check=False,
-        )
-    except OSError as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
+        git_rels = set(bcc.collect_scope(src_root, backup_root))
+        rels = sorted(git_rels | set(bcc.collect_mirror_scope(src_root, backup_root,
+                                                             bcc.SYNC_SUBDIRS)))
+        report = bcc.verify(src_root, backup_root, rels, write=True,
+                            manifest=bcc.VerifyManifest(bcc.DEFAULT_MANIFEST),
+                            git_scope=git_rels)
+    except Exception as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
         return f'运行失败：{exc}'
-    payload: dict | None = None
-    for line in reversed(proc.stdout.splitlines()):
-        text = line.strip()
-        if not text.startswith('{'):
-            continue
-        try:
-            payload = json.loads(text)
-            break
-        except json.JSONDecodeError:
-            continue
-    if payload is None:
-        detail = (proc.stderr or proc.stdout).strip()[:200]
-        return f'返回码 {proc.returncode}，未解析到 JSON：{detail}'
-    payload['exit_code'] = proc.returncode
+    payload = report.as_dict()
+    payload['exit_code'] = 1 if report.blocking else 0
     return payload
 
 
@@ -1887,14 +1889,19 @@ def finalize_apply(
     written = sorted(written)
     backup_short, push_state = commit_backup(backup_root, written, head, push=push)
     emit(f'备份仓 {backup_short}｜{push_state}')
-    consistency = run_consistency_check()
+    consistency = run_consistency_check(backup_root)
     log_path = write_sync_log(head, decisions, consistency)
     log_rel = log_path.relative_to(ROOT).as_posix()
     if isinstance(consistency, dict):
         emit(f'两仓对账：检查 {consistency.get("checked")} 个文件，'
              f'缺失 {consistency.get("missing_count")} / '
              f'落后 {consistency.get("behind_count")} / '
-             f'只在备份侧 {consistency.get("extra_count")}｜日志 {log_rel}')
+             f'只在备份侧 {consistency.get("extra_count")}；'
+             f'镜像补齐 {consistency.get("copied")} / '
+             f'补后仍不一致 {consistency.get("mirror_residual_count")}｜日志 {log_rel}')
+        if consistency.get('blocking'):
+            print('两仓对账不一致（镜像已尽力补齐，仍有 git 范围差异或补后不一致），'
+                  f'详见 {log_rel}', file=sys.stderr)
     else:
         print(f'两仓对账：{consistency}｜日志 {log_rel}', file=sys.stderr)
     emit(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')

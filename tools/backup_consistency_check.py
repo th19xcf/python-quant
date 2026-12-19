@@ -40,8 +40,19 @@
 - 两侧都有但 SHA256 不同 → ``behind``（备份落后）；
 - 备份仓有、主仓无 → ``extra``（只在备份侧，**只登记不删除**，需人工裁定）。
 
-任何 ``missing`` 或 ``behind`` 即返回退出码 1，并由日更维护档的非致命巡检步骤按
-``ledger_gate`` 同一 warning 通道告警；不一致清单写 ``work/logs/backup_consistency_<时间戳>.json``。
+返回码按「git 跟踪文件」与「磁盘镜像文件」两类分开判定（2026-12-20）：
+
+- git 跟踪文件（``collect_scope``：两仓 ``git ls-files`` 并集 + 主仓未跟踪应入库文件）
+  的 ``missing`` / ``behind`` / ``extra`` 任一非零 → 退出码 1（红灯）。这类差异
+  ``--sync`` 也不修（``_under_sync_scope`` 只覆盖镜像子目录），必须走提交/备份仓提交；
+- 磁盘镜像文件（``data/local_store/``、``reports/``、``_backup/snapshots/`` 及
+  ``mirror_backup.DEFAULT_SUBDIRS`` 内其它子目录）的 ``missing`` / ``behind`` 带
+  ``--sync`` 时当场 ``copy2`` 补齐（计入 ``copied``），补齐后仍不一致（拷贝失败或
+  复算不等）才算失败，并按文件清单逐条打印；不带 ``--sync`` 时只读报错，不做任何写入；
+- ``extra`` 一律不删除（只增不删红线），只在 git 范围时判红灯，镜像范围只登记。
+
+不一致清单写 ``work/logs/backup_consistency_<时间戳>.json``，由日更与收尾的非致命
+巡检步骤按 ``ledger_gate`` 同一 warning 通道告警。
 
 用法::
 
@@ -203,12 +214,17 @@ class VerifyManifest:
 
 @dataclass
 class ConsistencyReport:
-    """一次两仓对账的结果；只有 ``extra`` 不判失败（只增不删红线）。"""
+    """一次两仓对账的结果；``extra`` 不删除，只有 git 范围的 extra 判红灯。"""
 
     checked: int = 0
     missing: list[str] = field(default_factory=list)
     behind: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
+    #: ``--sync`` 本次实际补齐（``copy2`` 且复算一致）的文件数。
+    copied: int = 0
+    #: 本次对账范围里属于 git 跟踪的路径集合；为空时按「全部视为 git 范围」判定，
+    #: 使直接调用 :func:`compare` / :func:`verify` 的调用方仍拿到旧的红灯语义。
+    git_scope: set[str] = field(default_factory=set)
     #: 本次实际哈希文件数（含变更重算与滚动分片强制重算）。
     hashed: int = 0
     #: 增量清单命中（size 与 mtime 两侧一致）而跳过哈希的文件数。
@@ -225,16 +241,49 @@ class ConsistencyReport:
     def ok(self) -> bool:
         return not self.missing and not self.behind
 
+    def _in_git(self, rel: str) -> bool:
+        return not self.git_scope or rel in self.git_scope
+
+    @property
+    def missing_git(self) -> list[str]:
+        return [rel for rel in self.missing if self._in_git(rel)]
+
+    @property
+    def behind_git(self) -> list[str]:
+        return [rel for rel in self.behind if self._in_git(rel)]
+
+    @property
+    def extra_git(self) -> list[str]:
+        return [rel for rel in self.extra if self._in_git(rel)]
+
+    @property
+    def mirror_residual(self) -> list[str]:
+        """镜像范围（非 git 跟踪）里补齐后仍不一致的路径。"""
+        return [rel for rel in (*self.missing, *self.behind) if not self._in_git(rel)]
+
+    @property
+    def blocking(self) -> bool:
+        """红灯判定：任何 ``missing`` / ``behind``，或 git 跟踪范围的 ``extra``。"""
+        return bool(self.missing or self.behind or self.extra_git)
+
     def as_dict(self) -> dict:
         return {
             'checked': self.checked,
             'ok': self.ok,
+            'blocking': self.blocking,
+            'copied': self.copied,
             'missing_count': len(self.missing),
             'behind_count': len(self.behind),
             'extra_count': len(self.extra),
             'missing': self.missing,
             'behind': self.behind,
             'extra': self.extra,
+            'git_missing_count': len(self.missing_git),
+            'git_behind_count': len(self.behind_git),
+            'git_extra_count': len(self.extra_git),
+            'git_extra': self.extra_git,
+            'mirror_residual_count': len(self.mirror_residual),
+            'mirror_residual': self.mirror_residual,
             'hashed': self.hashed,
             'skipped': self.skipped,
             'shard_total': self.shard_total,
@@ -280,6 +329,7 @@ def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_res
         report.behind.append(rel)
         _drop_manifest(manifest, rel)
     else:
+        report.copied += 1
         _record_manifest(manifest, rel, src_stat, src_hash)
 
 
@@ -333,13 +383,16 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
 def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = False,
            manifest: VerifyManifest | None = None, force_full: bool = False,
            day: date | None = None, dry_run: bool = False,
-           count: int = SHARD_COUNT) -> ConsistencyReport:
+           count: int = SHARD_COUNT,
+           git_scope: set[str] | None = None) -> ConsistencyReport:
     """增量比对 + 滚动全量复核 + 覆盖率保险，返回带统计字段的对账结果。
 
     - 增量：清单命中（两侧 size/mtime 与记录一致）跳过哈希；
     - 滚动：``shard_index(rel) == today_shard(day)`` 的分片一律强制重算；
     - 保险：当日哈希数低于 ``总数 / count × 0.9`` 时整趟重跑全量，并记降级原因；
-    - ``force_full=True`` 直接全量（等价旧版逐件两侧 SHA256）。
+    - ``force_full=True`` 直接全量（等价旧版逐件两侧 SHA256）；
+    - ``git_scope``：本次范围里属于 git 跟踪的路径集合，供 :attr:`ConsistencyReport.blocking`
+      与 git / 镜像两类清单分流；缺省为空集，此时按旧口径（全部视为 git 范围）。
 
     清单只在跑完后落盘一次（含 ``prune``：源侧已不存在的条目删除）。
     """
@@ -355,11 +408,15 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
     if shard is not None and total >= count and report.hashed < floor:
         reason = (f'当日哈希 {report.hashed} 个 < 覆盖率下限 {floor:.0f} 个'
                   f'（总数 {total} × {COVERAGE_TOLERANCE} / {count}）')
+        copied = report.copied
         report = _verify_pass(src_root, dst_root, rels, manifest=manifest, shard=None,
                               force_hash=True, write=write, dry_run=dry_run)
+        # 降级重跑会重新遍历：首次已补齐的文件不再触发 copy2，补齐数需累加。
+        report.copied += copied
         report.shard_total = sum(1 for rel in rels if shard_index(rel, count=count) == shard)
         report.degraded = True
         report.degrade_reason = reason
+    report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
         manifest.prune(src_root)
@@ -490,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    git_rels = set(rels)
     if not args.no_mirror:
         # ``--sync`` 的枚举范围取 mirror_backup 的完整镜像范围（含 src/tests/tools/docs），
         # 这样被 .gitignore 忽略、git 范围看不到的文件也不会从校验面里消失。
@@ -504,12 +562,12 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
-                            force_full=args.full_hash)
+                            force_full=args.full_hash, git_scope=git_rels)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
-                        force_full=args.full_hash)
+                        force_full=args.full_hash, git_scope=git_rels)
     path = write_report(report, args.out_dir)
 
     if args.json:
@@ -520,6 +578,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f'对账 {report.checked} 个文件：缺失 {len(report.missing)} / '
               f'落后 {len(report.behind)} / 只在备份侧 {len(report.extra)}')
+        print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
+              f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
+              f'补齐后仍不一致 {len(report.mirror_residual)} 个')
         shard = '全量强制（--full-hash）' if args.full_hash else (
             f'{report.shard_checked}/{report.shard_total}')
         degraded = f'是：{report.degrade_reason}' if report.degraded else '否'
@@ -532,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
         for rel in report.extra[:20]:
             print(f'  EXTRA   {rel}（未删除，需人工裁定）')
         print(f'清单：{path}（增量清单：{args.manifest}）')
-    return 0 if report.ok else 1
+    return 1 if report.blocking else 0
 
 
 if __name__ == '__main__':

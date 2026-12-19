@@ -321,3 +321,102 @@ def test_full_hash_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -
     payload = json.loads(capsys.readouterr().out)
     assert payload['hashed'] == 1 and payload['skipped'] == 0
     assert payload['degraded'] is False
+
+
+def _main_argv(src: Path, dst: Path, tmp_path: Path) -> list[str]:
+    """``main`` 的最小参数组合；锁文件隔离到 tmp，避免撞真实 ``_locks/backup.lock``。"""
+    return ['--src', str(src), '--dst', str(dst),
+            '--manifest', str(tmp_path / 'manifest.json'),
+            '--out-dir', str(tmp_path / 'logs'), '--sync']
+
+
+def test_main_syncs_mirror_lag_and_returns_zero(tmp_path: Path, monkeypatch, capsys) -> None:
+    """① 纯磁盘镜像落后：``--sync`` 当场补齐并返回 0（不再红灯）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'data/local_store/meta/a.parquet'
+    _write(src / rel, 'new\n')
+    _write(dst / rel, 'old\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json'])
+
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['copied'] == 1
+    assert payload['blocking'] is False
+    assert (dst / rel).read_text(encoding='utf-8') == 'new\n'
+
+
+def test_main_reports_nonzero_with_list_when_sync_cannot_fix(tmp_path: Path,
+                                                             monkeypatch, capsys) -> None:
+    """② 补齐后仍不一致：返回非零并逐条打印文件清单（不只报一句）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'data/local_store/meta/a.parquet'
+    _write(src / rel, 'new\n')
+    _write(dst / rel, 'old\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: ['config/c.json'])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    real = bcc.sha256
+    # 模拟「copy2 成功但复算仍不等」：备份侧该文件无论内容都返回固定摘要。
+    monkeypatch.setattr(bcc, 'sha256',
+                        lambda path: 'deadbeef' if Path(path) == dst / rel else real(path))
+
+    rc = bcc.main(_main_argv(src, dst, tmp_path))
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert f'BEHIND  {rel}' in out
+    assert '补齐后仍不一致 1' in out
+
+
+def test_main_git_scope_missing_is_red_without_auto_fix(tmp_path: Path,
+                                                        monkeypatch, capsys) -> None:
+    """③ git 跟踪文件缺失（镜像范围外）：直接非零，不尝试自动补齐。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'config' / 'c.json', '{}\n')
+    dst.mkdir()
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: ['config/c.json'])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--no-mirror'])
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert 'MISSING config/c.json' in out
+    assert not (dst / 'config' / 'c.json').exists()
+
+
+def test_main_git_scope_extra_is_red(tmp_path: Path, monkeypatch, capsys) -> None:
+    """git 跟踪范围的「只在备份侧」也判红灯（只登记、不删除）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    _write(dst / 'docs' / 'old.md', 'only backup\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: ['docs/old.md'])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--no-mirror'])
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert 'EXTRA   docs/old.md' in out
+    assert (dst / 'docs' / 'old.md').is_file()
+
+
+def test_finalize_consistency_syncs_mirror_in_process(tmp_path: Path, monkeypatch) -> None:
+    """finalize 收尾对账在同一把锁内补齐镜像，不再另起子进程取第二把 backup.lock。"""
+    from tools import finalize_commit as fc
+
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'data/local_store/meta/b.json'
+    _write(src / rel, '{"v": 2}\n')
+    _write(dst / rel, '{"v": 1}\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setattr(bcc, 'DEFAULT_MANIFEST', tmp_path / 'manifest.json')
+
+    payload = fc.run_consistency_check(dst, src_root=src)
+
+    assert isinstance(payload, dict), payload
+    assert payload['copied'] == 1
+    assert payload['exit_code'] == 0
+    assert (dst / rel).read_text(encoding='utf-8') == '{"v": 2}\n'

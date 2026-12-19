@@ -97,7 +97,7 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
     monkeypatch.setattr(fc, 'sync_backup', lambda *a, **k: decisions)
     monkeypatch.setattr(fc, 'commit_backup',
                         lambda *a, **k: ('b' * 7, '已推送 origin/main'))
-    monkeypatch.setattr(fc, 'run_consistency_check', lambda: {
+    monkeypatch.setattr(fc, 'run_consistency_check', lambda *a, **k: {
         'checked': 2, 'missing_count': 0, 'behind_count': 0, 'extra_count': 0,
     })
     monkeypatch.setattr(fc, 'write_sync_log',

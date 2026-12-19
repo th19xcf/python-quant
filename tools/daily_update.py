@@ -77,6 +77,10 @@
                        会重写 artifacts/dataset_health/**，必须先于备份）
     26. 备份            tools/backup_critical_assets.py（必须在所有写 data/ 与
                        artifacts/ 的步骤之后）
+    26.1 数据镜像同步    tools/backup_consistency_check.py --json --sync（镜像目录
+                       data/local_store、reports、_backup/snapshots 落后当场 copy2
+                       补齐并复算；补齐后仍有 git 跟踪文件缺失/落后/只在备份侧才告警。
+                       只写备份仓、不写 data/，故可排在备份之后、门禁之前；非致命）
     27. 门禁            tools/daily_data_gate.py（必须在备份之后）
     27.1 L8 对账状态    tools/live_order_reconcile.py --status --date <目标日>
                        （非致命：0 一致/空订单、1 其它不符含未结算、2 持仓不符、
@@ -108,7 +112,9 @@
       备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
       唯一的例外是只读的数据集体检与账本缺口门禁，它们排在门禁之后做最后闸门：
       数据集体检只改退出码、不回滚也不阻断前面已完成的入库步骤；账本门禁为
-      账本告警步骤，缺口只记 warning 与步骤失败，不改退出码。
+      账本告警步骤，缺口只记 warning 与步骤失败，不改退出码。另有一处按同一理由
+      放行的例外：``mirror_sync`` 夹在备份与门禁之间，但它只写备份仓（copy2 镜像），
+      不写 ``data/``、不改 manifest，故不破坏「备份在全部数据写入之后」这条约束。
     - ST 逐日/涨跌停逐日固定排在「市场宽度」之后（第 16、17 步）：两者都只吃
       行情 + 名称/ST 区间，涨跌停还要读当天的 ST 面板，故必须先后相邻；第 16 步
       失败或面板末日 < 行情末日时，第 17 步直接判失败，不落旧 ST 结果。
@@ -672,6 +678,12 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('dataset_health', '数据集体检（一页摘要入日更日志）', True),
     # 备份必须在所有写 data/ 与 artifacts/ 的步骤之后（含 dataset_health）。
     ('backup', '不可重建资产备份', True),
+    # 2026-12-20：data/local_store、reports、_backup/snapshots 在备份仓是 .gitignore 的
+    # 磁盘镜像，只靠人工 --sync 维持；12-19 重建大量分片后没跟着跑，备份侧落后 75 个
+    # 文件、几十单只报一句就过去了。本步紧跟备份、用一次遍历补齐并复算：镜像范围
+    # 缺失/落后当场 copy2，补齐后仍不一致或 git 跟踪文件有差异才告警；非致命，
+    # 只写备份仓、不写 data/，故不破坏「备份在所有数据写入之后」的顺序约束。
+    ('mirror_sync', '数据镜像同步与对账（镜像补齐，git 差异告警，非致命）', False),
     # 门禁校验备份 manifest，必须在备份之后。
     ('gate', '每日数据门禁', True),
     # 2026-12-18：L8 订单三方对账状态此前只在手工 CLI 可查，日更不感知。
@@ -3144,7 +3156,7 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 #: 非致命步骤里「命中即待人工查看」的告警步：状态记 warning 而非 failed。
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
-WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
+WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency', 'mirror_sync',
                                'exchange_holiday_probe', 'todo_scan',
                                'live_reconcile'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
@@ -4537,6 +4549,48 @@ def _step_backup() -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
+    """数据镜像同步 + 两仓对账（非致命）：镜像落后当场补齐，补齐后仍不一致才告警。
+
+    ``data/local_store``、``reports``、``_backup/snapshots`` 在备份仓是 ``.gitignore``
+    的磁盘镜像，git 范围的对账看不到；只靠人工 ``--sync`` 时，重建大量分片后很容易
+    整批漏同步（2026-12-19 实测备份侧落后 75 个文件）。本步带 ``--sync`` 跑一次对账：
+    镜像范围内缺失/落后当场 ``copy2`` 并复算，git 跟踪文件的缺失/落后/只在备份侧
+    与补齐后仍不一致的镜像文件才判失败，清单由对账工具写 ``work/logs/``。
+
+    非致命（在 ``WARNING_STEP_KEYS`` 内）：命中差异记 warning 并进入收尾摘要的
+    失败列表，不改日更退出码。
+    """
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'tools' / 'backup_consistency_check.py'),
+         '--json', '--sync'],
+        cwd=str(ROOT), capture_output=True, text=True,
+        encoding='utf-8', errors='replace')
+    if proc.returncode == 3:
+        return False, '已有备份在进行（backup.lock），本步未执行'
+    if proc.returncode == 2:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'镜像同步未跑通 rc={proc.returncode}：{tail[-1][:200] if tail else "无输出"}'
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        return False, f'对账输出不可解析：{tail[-1][:200] if tail else "无输出"}'
+    copied = payload.get('copied', 0)
+    if proc.returncode == 0:
+        return True, f'镜像补齐 {copied} 个文件，两仓一致'
+    residual = list(payload.get('mirror_residual') or [])[:5]
+    git_extra = list(payload.get('git_extra') or [])[:5]
+    detail = (f"git 缺失 {payload.get('git_missing_count', 0)} / "
+              f"落后 {payload.get('git_behind_count', 0)} / "
+              f"只在备份侧 {payload.get('git_extra_count', 0)}；"
+              f"镜像补齐 {copied} / 补后仍不一致 {payload.get('mirror_residual_count', 0)}")
+    samples = f"；样例 {', '.join([*git_extra, *residual])}" if (git_extra or residual) else ''
+    detail += f"{samples}；清单 {payload.get('report_path', '?')}"
+    logger.warning('[daily] 数据镜像同步告警：{}', detail)
+    return False, detail
+
+
 def _step_gate(plan: _Plan) -> tuple[bool, str]:
     code = _run_module([sys.executable, str(ROOT / 'tools' / 'daily_data_gate.py'),
                         '--store-root', str(plan.root)], '每日数据门禁')
@@ -5738,6 +5792,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'datamap': lambda: _step_datamap(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
         'backup': _step_backup,
+        'mirror_sync': lambda: _step_mirror_sync(plan),
         'gate': lambda: _step_gate(plan),
         'live_reconcile': lambda: _step_live_reconcile(plan, args, state),
         'verdict_gate': lambda: _step_verdict_gate(plan),
