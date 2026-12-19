@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（246 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（247 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `table_invariants`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 46 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 47 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（46 个）
+## 二、正式入口（47 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -60,6 +60,7 @@
 | 44 | `tools/performance_report.py` | 报告与展示 | 绩效报告生成（报告层）：净值 + 交易记录 → HTML / Markdown（收益、回撤、Sharpe、换手与数据质量）；只读消费侧，不跑回测、不改撮合与阈值口径，无净值时 status=requires_data 且退出码 3。 | 人工回测复盘；研究报告绩效章节产出 |
 | 45 | `tools/portfolio_optimize.py` | 回测与评估 | 组合优化（最大 Sharpe / 最小波动 / 风险平价，可选 Ledoit-Wolf 协方差、单票与行业上限）：输出权重、组合收益波动 Sharpe、风险贡献与求解诊断 JSON；只读研究，不接入主回测，缺输入时 code=requires_data。 | 人工组合构建研究 |
 | 46 | `tools/refresh_fundflow_valuation_daily.py` | 日更与数据管线 | 指数日估值 / 个股资金流 / 北向资金三张日表增量维护（tushare）：只补本地末日之后的交易日，既有主键行不覆盖，受控写入并同步各自数据集侧车 manifest。 | 人工补跑三张日表；`src/data/dataset_contracts.py` 契约键 |
+| 47 | `tools/table_invariants.py` | 体检与校验 | 核心表级硬不变量守卫（只读 `data/`）：行情、复权、分红、行业 PIT、财务三表、两融、停复牌与交易日历逐表判定 pass/unknown/fail，分母为 0 一律 unknown，只写 `logs/table_invariants_baseline.json` 覆盖率基线。 | 人工巡检；数据治理不变量核查 |
 
 常用命令：
 

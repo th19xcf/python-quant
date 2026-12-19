@@ -39,7 +39,7 @@ import operator
 import sys
 from dataclasses import dataclass, field
 from datetime import date
-from functools import reduce
+from functools import partial, reduce
 from pathlib import Path
 from typing import Any, Callable
 
@@ -468,7 +468,7 @@ _METRICS: dict[str, Callable[[_Ctx], Metric]] = {
     'margin_detail': _metric_margin,
     'suspension_daily': _metric_suspension,
     'trading_calendar': _metric_calendar,
-    **{name: (lambda ctx, table=table: _metric_financials(ctx, table))
+    **{name: partial(_metric_financials, table=table)
        for name, table in _FINANCIAL_TABLES},
 }
 

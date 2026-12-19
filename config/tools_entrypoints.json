@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -638,6 +638,20 @@
       ],
       "callers": [
         "tools/daily_update.py（日更步骤 fundflow_valuation，需 --allow-remote）"
+      ]
+    },
+    {
+      "path": "tools/table_invariants.py",
+      "category": "体检与校验",
+      "purpose": "核心表级硬不变量守卫（只读 data/）：行情、复权、分红、行业 PIT、财务三表、两融、停复牌与交易日历逐表判定 pass/unknown/fail，分母为 0 一律 unknown，只写 logs/table_invariants_baseline.json 覆盖率基线。",
+      "usage": [
+        "python tools/table_invariants.py --help",
+        "python tools/table_invariants.py",
+        "python tools/table_invariants.py --json",
+        "python tools/table_invariants.py --only quotes_stock,margin_detail"
+      ],
+      "callers": [
+        "人工巡检；数据治理不变量核查（docs/数据表不变量清单_2026-12-19.md）"
       ]
     }
   ],
