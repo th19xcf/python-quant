@@ -340,6 +340,7 @@
     "tests/test_pooled_cash_single_default.py",
     "tests/test_portfolio_backtest.py",
     "tests/test_portfolio_optimizer.py",
+    "tests/test_portfolio_optimizer_convergence.py",
     "tests/test_portfolio_risk_state.py",
     "tests/test_portfolio_risk_wiring.py",
     "tests/test_pre2018_valuation_backfill.py",
