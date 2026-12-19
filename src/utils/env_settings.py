@@ -6,11 +6,18 @@
 设计约束
 --------
 - **变量名不变**：registry 中的 ``name`` 与历史环境变量逐字一致，用户无需改
-  ``.env``；进程环境变量优先，``.env``（项目根）作为兜底，与
-  ``pydantic-settings`` 的优先级一致。
-- **默认值不变**：每个 ``EnvSpec.default`` 都取自迁移前代码的默认值；空字符串
-  按「未设置」处理（个别需要区分「显式置空」的旧开关用
-  ``empty_as_unset=False``）。
+  ``.env``。
+- **唯一解析入口**：所有读取都走 :func:`get_env` / :func:`_raw_value`，业务代码
+  与 ``tools/`` 入口一律调用本模块的访问器（如 :func:`skip_mysql_enabled`），
+  不得再写 ``os.environ.get('QUANT_...')`` 第二份实现。
+- **解析优先级固定**：进程环境变量 > 项目根 ``.env``（配置文件）> ``EnvSpec.default``；
+  空字符串按「未设置」处理（个别需要区分「显式置空」的旧开关用
+  ``empty_as_unset=False``），即落到 ``.env`` 或默认值。
+- **布尔取值统一**：``1/true/yes/on``（大小写不敏感、去首尾空白）为真，
+  ``0/false/no/off`` 为假；其余取值抛 :class:`EnvConfigError` 而**不**回落默认。
+  选择报错而非告警回落：这些开关控制脱库、跳过 TLS 校验等安全边界，静默按默认
+  值运行会把「配置写错」变成「行为看似正常但语义相反」，宁可启动即失败。
+- **默认值不变**：每个 ``EnvSpec.default`` 都取自迁移前代码的默认值。
 - **启动即校验**：``validate_env_settings()`` 一次性检查所有已声明变量，
   必填缺失或类型非法时汇总抛出 :class:`EnvConfigError`，不带着错值继续跑。
 """
@@ -84,7 +91,6 @@ ENV_SPECS: dict[str, EnvSpec] = {
     ),
     'SW_ALLOW_INSECURE': EnvSpec(
         name='SW_ALLOW_INSECURE', kind='bool', default=False,
-        truthy=frozenset({'1', 'true', 'yes'}),
         description='申万下载跳过 TLS 校验（应急，默认关闭）',
     ),
     'TDX_ONLINE_SERVERS': EnvSpec(
@@ -126,8 +132,8 @@ ENV_SPECS: dict[str, EnvSpec] = {
     ),
     'QUANT_SKIP_MYSQL': EnvSpec(
         name='QUANT_SKIP_MYSQL', kind='bool', default=False,
-        truthy=frozenset({'1', 'true', 'yes'}),
-        description='全局脱库开关：置位后所有兜底分支一律不连 MySQL',
+        description=('全局脱库开关：置位后所有兜底分支一律不连 MySQL'
+                     '（真值 1/true/yes/on，假值 0/false/no/off）'),
     ),
     'QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE': EnvSpec(
         name='QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE', kind='str', default='',

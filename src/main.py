@@ -38,6 +38,7 @@ from src.data.services.sync_service import (
 )
 from src.database.db_manager import DatabaseManager
 from src.plugin.plugin_manager import PluginManager
+from src.utils.env_settings import skip_mysql_enabled
 
 # 桌面 GUI 依赖属于可选组 gui（`poetry install --with gui`）。
 # 缺 PySide6 时保持模块可导入，CLI 子命令（--sync-* 等）照常运行；
@@ -469,8 +470,13 @@ def _handle_sync_local_store_daily_arg(config, args, asset):
 
 
 def _env_skip_mysql() -> bool:
-    """环境变量开关：置位后所有入口一律不连 MySQL（供日更整体脱库）。"""
-    return os.environ.get('QUANT_SKIP_MYSQL', '').strip().lower() in {'1', 'true', 'yes'}
+    """环境变量开关：置位后所有入口一律不连 MySQL（供日更整体脱库）。
+
+    统一委托 :func:`src.utils.env_settings.skip_mysql_enabled`，与其他调用方
+    共用同一套优先级（进程环境变量 > 项目根 ``.env`` > 默认 False）与布尔取值
+    （``1/true/yes/on`` 为真），不再本地重写一份解析。
+    """
+    return skip_mysql_enabled()
 
 
 def _handle_update_index_arg(config, args=None):

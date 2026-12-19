@@ -17,7 +17,6 @@
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -33,6 +32,7 @@ from src.data.local_store.store import resolve_store_root  # noqa: E402
 from src.data.quality.tradable_universe import build_exclusions  # noqa: E402
 from src.database.db_manager import DatabaseManager  # noqa: E402
 from src.utils.config import get_config  # noqa: E402
+from src.utils.env_settings import skip_mysql_enabled  # noqa: E402
 
 BASIC_TABLES = {
     'stock': 'SELECT ts_code FROM stock_basic',
@@ -49,8 +49,12 @@ BASIC_LOCAL_PATHS = {
 
 
 def _env_skip_mysql() -> bool:
-    """环境变量开关：置位后一律不回退 MySQL（供日更整体脱库）。"""
-    return os.environ.get('QUANT_SKIP_MYSQL', '').strip().lower() in {'1', 'true', 'yes'}
+    """环境变量开关：置位后一律不回退 MySQL（供日更整体脱库）。
+
+    统一委托 :func:`src.utils.env_settings.skip_mysql_enabled`，与 ``src``
+    侧共用同一套解析优先级与布尔取值，不再本地重写一份实现。
+    """
+    return skip_mysql_enabled()
 
 
 def _load_local_basic_tables(store_root: Path) -> dict[str, list[str]]:
