@@ -31,10 +31,12 @@ from src.quant.analysis.etf_timing_state import (
 from src.quant.analysis.market_trend_state import (
     INDICATORS,
     LAYERS,
+    MIN_SAMPLES,
+    ROLLING_WINDOW,
     _prepare_frame,
-    _rolling_percentile,
     _to_float_array,
 )
+from src.quant.math.rolling import rolling_percentile
 
 DEFAULT_CAPITAL = 1_000_000.0
 
@@ -94,7 +96,12 @@ def daily_total_scores(
         denominator = np.zeros(len(dates))
         for spec in specs:
             raw = _to_float_array(frame, spec.column)
-            percentile = raw.copy() if spec.mode == 'quantile' else _rolling_percentile(raw)
+            if spec.mode == 'quantile':
+                percentile = raw.copy()
+            else:
+                percentile = rolling_percentile(
+                    raw, window=ROLLING_WINDOW, min_samples=MIN_SAMPLES
+                )
             percentile = _ffill(percentile)
             score = spec.direction * (percentile - 50.0) / 50.0
             valid = ~np.isnan(score)

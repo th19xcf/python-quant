@@ -23,6 +23,8 @@ from typing import Mapping
 import numpy as np
 import polars as pl
 
+from src.quant.math.rolling import rolling_percentile
+
 #: 滚动分位窗口（有效交易日）
 ROLLING_WINDOW = 250
 #: 窗口内至少需要的有效值个数
@@ -211,25 +213,6 @@ for _spec in INDICATORS:
     _SPECS_BY_LAYER[_spec.layer].append(_spec)
 
 
-def _rolling_percentile(
-    values: np.ndarray, window: int = ROLLING_WINDOW, min_samples: int = MIN_SAMPLES
-) -> np.ndarray:
-    """逐点计算分位（0~100）；并列值取中位秩，不足 min_samples 给 NaN。"""
-    out = np.full(values.shape, np.nan, dtype=float)
-    for index in range(values.size):
-        current = values[index]
-        if math.isnan(current):
-            continue
-        start = max(0, index - window + 1)
-        sample = values[start: index + 1]
-        sample = sample[~np.isnan(sample)]
-        if sample.size >= min_samples:
-            less = float(np.count_nonzero(sample < current))
-            equal = float(np.count_nonzero(sample == current))
-            out[index] = (less + 0.5 * equal) / sample.size * 100.0
-    return out
-
-
 def _percentiles_by_industry(frame: pl.DataFrame, column: str) -> np.ndarray:
     """按 ``industry_code`` 分组计算滚动分位；要求 frame 已按 (code, date) 排序。"""
     values = np.asarray(
@@ -245,7 +228,9 @@ def _percentiles_by_industry(frame: pl.DataFrame, column: str) -> np.ndarray:
         end = start + 1
         while end < total and codes[end] == codes[start]:
             end += 1
-        out[start:end] = _rolling_percentile(values[start:end])
+        out[start:end] = rolling_percentile(
+            values[start:end], window=ROLLING_WINDOW, min_samples=MIN_SAMPLES
+        )
         start = end
     return out
 

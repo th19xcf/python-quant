@@ -348,6 +348,7 @@
     "tests/test_quality_offline_default.py",
     "tests/test_quality_price_jumps.py",
     "tests/test_quality_qfq_chain.py",
+    "tests/test_quant_math_rolling.py",
     "tests/test_quantstats_report.py",
     "tests/test_quote_quarantine.py",
     "tests/test_quote_schema_uniformity.py",
