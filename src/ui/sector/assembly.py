@@ -7,6 +7,9 @@
   ``quotes/index/sh/8010xx.SH.parquet`` 的最新 ``pct_chg`` / ``amount`` 与
   ``close`` 派生的 20 日涨跌。指数口径与「行业热度」页的个股等权口径不同，
   页面脚注必须注明。
+
+  注意：PIT 表的 ``industry_l1`` 是申万 6 位行业代码（如 ``110000`` 农林牧渔），
+  不是指数代码；指数分片按 ``SW_L1_INDEX_CODE`` 换算成 ``801xxx.SH`` 后定位。
 - 概念：需要 ``meta/concept_members.parquet``（概念成分 PIT），本地不存在时
   直接返回空态并给出所需表名，不用行情页数据冒充、不填 0。
 - 地域：需要 ``meta/stock_basic.parquet`` 的 ``area`` 与
@@ -106,9 +109,33 @@ def _empty_panel(headers: tuple[str, ...], message: str,
 
 
 # --------------------------------------------------------------------- 行业
-def _industry_index_code(industry_l1: str) -> str:
-    """申万行业代码 → 本地指数分片代码（``801010.SI`` → ``801010.SH``）。"""
-    return f'{str(industry_l1).split(".")[0]}.SH'
+#: 申万 6 位一级行业代码 → 申万一级行业指数代码（2021 版 31 个，与
+#: ``tools/build_sw_industry_index.py::ROSTER`` 的指数名单一一对应）。
+#: PIT 表的 ``industry_l1`` 用的是 6 位行业代码，直接加 ``.SH`` 会拼出不存在的
+#: ``110000.SH``，页签三列因此全部落空。
+SW_L1_INDEX_CODE: dict[str, str] = {
+    '110000': '801010', '220000': '801030', '230000': '801040', '240000': '801050',
+    '270000': '801080', '330000': '801110', '340000': '801120', '350000': '801130',
+    '360000': '801140', '370000': '801150', '410000': '801160', '420000': '801170',
+    '430000': '801180', '450000': '801200', '460000': '801210', '480000': '801780',
+    '490000': '801790', '510000': '801230', '610000': '801710', '620000': '801720',
+    '630000': '801730', '650000': '801740', '710000': '801750', '720000': '801760',
+    '730000': '801770', '280000': '801880', '640000': '801890', '740000': '801950',
+    '750000': '801960', '760000': '801970', '770000': '801980',
+}
+
+
+def _industry_index_code(industry_l1: str) -> str | None:
+    """申万行业代码 → 本地指数分片代码（``110000`` / ``801010.SI`` → ``801010.SH``）。
+
+    6 位行业代码查 :data:`SW_L1_INDEX_CODE`；已是 ``801xxx`` 形态的直接用。
+    查不到（旧分类的采掘、交运设备等无对应指数分片）返回 ``None``，行情列留空。
+    """
+    token = str(industry_l1 or '').split('.')[0].strip()
+    if token.startswith('801'):
+        return f'{token}.SH'
+    code = SW_L1_INDEX_CODE.get(token)
+    return f'{code}.SH' if code else None
 
 
 def _read_index_quote(path: Path) -> dict[str, Any] | None:
@@ -158,6 +185,8 @@ def load_industry_panel(store_root: str | Path | None = None,
     latest_dates: list[date] = []
     for industry_l1 in pit['industry_l1'].drop_nulls().unique().to_list():
         code = _industry_index_code(industry_l1)
+        if code is None:
+            continue
         quote = _read_index_quote(quotes_dir / f'{code}.parquet')
         if quote is None:
             continue
@@ -192,7 +221,8 @@ def load_industry_panel(store_root: str | Path | None = None,
 
     raw_rows = []
     for record in counts.sort('industry_l1').iter_rows(named=True):
-        quote = quotes.get(_industry_index_code(record['industry_l1']))
+        code = _industry_index_code(record['industry_l1'])
+        quote = quotes.get(code) if code else None
         raw_rows.append({
             'name': record['name'] or str(record['industry_l1']),
             'pct_chg': None if quote is None else quote['pct_chg'],

@@ -25,7 +25,9 @@ from src.ui.sector.assembly import (
     CONCEPT_HEADERS,
     INDUSTRY_HEADERS,
     REGION_HEADERS,
+    SW_L1_INDEX_CODE,
     SectorPanel,
+    _industry_index_code,
     is_industry_category_value,
     load_concept_panel,
     load_industry_panel,
@@ -82,8 +84,8 @@ def _write_industry_store(root: Path) -> None:
     pl.DataFrame({
         'ts_code': ['000001.SZ', '600036.SH', '600519.SH', '000002.SZ',
                     '000725.SZ', '002415.SZ'],
-        'industry_l1': ['801780.SI', '801780.SI', '801120.SI', '801180.SI',
-                        '801080.SI', '801080.SI'],
+        # PIT 表的 industry_l1 是申万 6 位行业代码，不是 801xxx 指数代码
+        'industry_l1': ['480000', '480000', '340000', '430000', '270000', '270000'],
         'industry_l1_name': ['银行', '银行', '食品饮料', '房地产', '电子', '电子'],
         'in_date': [date(2020, 1, 1)] * 6,
         'out_date': [None, None, None, date(2024, 1, 1), None, None],
@@ -134,6 +136,35 @@ def test_industry_panel_columns_sort_and_counts(tmp_path):
     # 20 日涨跌由收盘价派生：124 / 104 - 1
     assert panel.rows[0][3] == '19.23%'
     assert panel.rows[0][2] == '120.00'
+
+
+def test_sw_l1_code_map_maps_pit_codes_to_index_shards():
+    assert len(SW_L1_INDEX_CODE) == 31
+    assert len(set(SW_L1_INDEX_CODE.values())) == 31
+    assert all(value.startswith('801') for value in SW_L1_INDEX_CODE.values())
+    assert _industry_index_code('110000') == '801010.SH'
+    assert _industry_index_code('801010.SI') == '801010.SH'
+    # 旧分类（采掘等）无对应分片：返回 None，不拼出不存在的代码
+    assert _industry_index_code('210000') is None
+    assert _industry_index_code('') is None
+
+
+def test_industry_panel_keeps_row_when_index_shard_missing(tmp_path):
+    _write_industry_store(tmp_path)
+    (tmp_path / 'quotes' / 'index' / 'sh' / '801780.SH.parquet').unlink()
+
+    panel = load_industry_panel(tmp_path)
+
+    rows = {row[0]: row for row in panel.rows}
+    assert rows['银行'][1] == '—' and rows['银行'][4] == '2'
+    assert rows['电子'][1] == '-2.00%'
+
+    # 两只指数分片全缺：列全空并追加缺表脚注，行与家数照旧保留
+    (tmp_path / 'quotes' / 'index' / 'sh' / '801080.SH.parquet').unlink()
+    panel = load_industry_panel(tmp_path)
+    assert [row[1] for row in panel.rows] == ['—', '—']
+    assert [row[4] for row in panel.rows] == ['2', '2']
+    assert any('缺申万一级行业指数行情' in note for note in panel.notes)
 
 
 def test_concept_and_region_empty_states_name_required_tables(tmp_path):
