@@ -87,6 +87,14 @@ class MainWindowNavigationMixin:
                 logger.warning("财务分析入口不可用：财务页尚未初始化")
             return
 
+        # 「沪深京板块」下的行业/概念/地域：切到板块页签对应子页，不回落行情页
+        sector_tabs = {"行业板块": 0, "概念板块": 1, "地域板块": 2}
+        parent = item.parent() if hasattr(item, 'parent') else None
+        parent_text = parent.text(0) if parent is not None else ''
+        if text in sector_tabs and parent_text == "沪深京板块":
+            self.show_sector_tab(sector_tabs[text])
+            return
+
         market_view_items = {
             "沪深京指数", "沪市指数", "深市指数", "京市指数", "创业板指", "科创板指",
             "沪深京个股", "沪深京A股", "全部A股", "上证A股", "深证A股",
@@ -142,6 +150,17 @@ class MainWindowNavigationMixin:
                 self.fund_section.show_graded_funds()
         except (OSError, RuntimeError, ValueError) as e:
             logger.exception(f"Failed to handle nav item click: {e}")
+
+    def show_sector_tab(self, index: int) -> None:
+        """切到「沪深京板块」页签并显示指定子页（0 行业 / 1 概念 / 2 地域）。"""
+        page = getattr(self, 'sector_tabs_page', None)
+        sector_tab = getattr(self, 'sector_tabs_tab', None)
+        if page is None or sector_tab is None:
+            logger.warning("板块页签不可用：页面尚未初始化")
+            return
+        self.current_market_view = "沪深京板块"
+        self.tab_widget.setCurrentWidget(sector_tab)
+        page.show_tab(index)
 
     def _handle_tech_tab_arrow_key(self, key) -> bool:
         """

@@ -1,0 +1,270 @@
+"""「沪深京板块」三页签：装配层、列头/默认排序、空态与导航分发（离屏）。"""
+
+import pytest
+
+pytest.importorskip('PySide6.QtWidgets')
+
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import polars as pl
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QMainWindow
+
+from src.ui.main_window_menu_mixin import MainWindowMenuMixin
+from src.ui.main_window_navigation_mixin import MainWindowNavigationMixin
+from src.ui.sector import (
+    TAB_LABELS,
+    ConceptSectorPage,
+    IndustrySectorPage,
+    RegionSectorPage,
+    SectorTabsPage,
+)
+from src.ui.sector.assembly import (
+    CONCEPT_HEADERS,
+    INDUSTRY_HEADERS,
+    REGION_HEADERS,
+    SectorPanel,
+    is_industry_category_value,
+    load_concept_panel,
+    load_industry_panel,
+    load_region_panel,
+)
+
+
+# ----------------------------------------------------------------- 测试夹具
+class _FakeTabs:
+    def __init__(self) -> None:
+        self.current_widget = None
+        self.current_index = None
+
+    def setCurrentWidget(self, widget) -> None:
+        self.current_widget = widget
+
+    def setCurrentIndex(self, index) -> None:
+        self.current_index = index
+
+
+class _FakeSectorPage:
+    def __init__(self) -> None:
+        self.shown: list[int] = []
+
+    def show_tab(self, index: int) -> None:
+        self.shown.append(index)
+
+
+class _NavItem:
+    def __init__(self, text: str, parent=None) -> None:
+        self._text = text
+        self._parent = parent
+
+    def text(self, column: int = 0) -> str:
+        return self._text
+
+    def parent(self):
+        return self._parent
+
+
+class _NavHost(MainWindowNavigationMixin):
+    def __init__(self) -> None:
+        self.tab_widget = _FakeTabs()
+        self.sector_tabs_page = _FakeSectorPage()
+        self.sector_tabs_tab = object()
+        self.current_market_view = None
+
+
+def _write_industry_store(root: Path) -> None:
+    """最小行业夹具：PIT 区间表 + 两只申万一级指数 + stock_basic 退市标记。"""
+    (root / 'meta' / 'industry_pit').mkdir(parents=True)
+    (root / 'quotes' / 'index' / 'sh').mkdir(parents=True)
+
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '600036.SH', '600519.SH', '000002.SZ',
+                    '000725.SZ', '002415.SZ'],
+        'industry_l1': ['801780.SI', '801780.SI', '801120.SI', '801180.SI',
+                        '801080.SI', '801080.SI'],
+        'industry_l1_name': ['银行', '银行', '食品饮料', '房地产', '电子', '电子'],
+        'in_date': [date(2020, 1, 1)] * 6,
+        'out_date': [None, None, None, date(2024, 1, 1), None, None],
+    }).write_parquet(root / 'meta' / 'industry_pit' / 'industry_pit_sw.parquet')
+
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '600036.SH', '600519.SH', '000002.SZ',
+                    '000725.SZ', '002415.SZ'],
+        'delist_date': [None, None, date(2024, 6, 1), None, None, None],
+    }).write_parquet(root / 'meta' / 'stock_basic.parquet')
+
+    today = date.today()
+    dates = [today - timedelta(days=offset) for offset in range(24, -1, -1)]
+    for code, closes, pct_chg, amount in (
+        ('801780.SH', [100.0 + index for index in range(25)], 1.5, 1.2e10),
+        ('801080.SH', [200.0 - index for index in range(25)], -2.0, 8e9),
+    ):
+        pl.DataFrame({
+            'date': dates,
+            'ts_code': [code] * 25,
+            'open': closes,
+            'high': closes,
+            'low': closes,
+            'close': closes,
+            'pre_close': closes,
+            'volume': [1e8] * 25,
+            'amount': [amount] * 25,
+            'pct_chg': [pct_chg] * 25,
+            'change': [0.0] * 25,
+            'qfq_factor': [1.0] * 25,
+            'hfq_factor': [1.0] * 25,
+        }).write_parquet(root / 'quotes' / 'index' / 'sh' / f'{code}.parquet')
+
+
+# ----------------------------------------------------------------- 装配层
+def test_industry_panel_columns_sort_and_counts(tmp_path):
+    _write_industry_store(tmp_path)
+
+    panel = load_industry_panel(tmp_path)
+
+    assert panel.headers == INDUSTRY_HEADERS
+    assert len(panel.headers) == 5
+    # 食品饮料唯一成分已退市、房地产 out_date 过期：只剩银行与电子
+    assert [row[0] for row in panel.rows] == ['银行', '电子']
+    assert panel.rows[0][1] == '1.50%'
+    assert panel.rows[1][1] == '-2.00%'
+    assert panel.rows[0][4] == '2'
+    # 20 日涨跌由收盘价派生：124 / 104 - 1
+    assert panel.rows[0][3] == '19.23%'
+    assert panel.rows[0][2] == '120.00'
+
+
+def test_concept_and_region_empty_states_name_required_tables(tmp_path):
+    concept = load_concept_panel(tmp_path)
+    assert concept.headers == CONCEPT_HEADERS and len(concept.headers) == 9
+    assert concept.is_empty
+    assert '缺概念成分表' in concept.empty_message
+    assert any('meta/concept_members.parquet' in table for table in concept.required_tables)
+
+    region = load_region_panel(tmp_path)
+    assert region.headers == REGION_HEADERS and len(region.headers) == 7
+    assert region.is_empty
+    assert 'meta/stock_basic.parquet' in ' '.join(region.required_tables)
+
+
+def test_region_filters_area_written_as_industry_category(tmp_path):
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '600000.SH', '600519.SH'],
+        'area': ['深圳', 'C 制造业', 'I 信息技术'],
+    }).write_parquet(tmp_path / 'meta' / 'stock_basic.parquet')
+
+    panel = load_region_panel(tmp_path)
+
+    assert is_industry_category_value('C 制造业')
+    assert not is_industry_category_value('深圳')
+    assert panel.is_empty
+    assert '缺地域省市映射表' in panel.empty_message
+    assert any('已过滤 area 误写为行业门类 2 行' in note for note in panel.notes)
+
+
+# ----------------------------------------------------------------- 页面渲染
+def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
+    panel = SectorPanel(
+        headers=INDUSTRY_HEADERS,
+        rows=(('银行', '1.50%', '120.00', '19.23%', '2'),
+              ('电子', '-2.00%', '80.00', '-5.00%', '2')),
+        as_of='2026-12-19',
+    )
+    page = IndustrySectorPage()
+    page.render_panel(panel)
+
+    headers = [page.table.horizontalHeaderItem(i).text()
+               for i in range(page.table.columnCount())]
+    assert headers == list(INDUSTRY_HEADERS)
+    assert page.table.columnCount() == 5
+    assert page.table.item(0, 0).text() == '银行'
+    assert page.table.item(0, 1).text() == '1.50%'
+    assert page.table.isHidden() is False
+    assert page.empty_label.isHidden() is True
+
+
+def test_concept_page_empty_state_hides_table(qapp, tmp_path):
+    page = ConceptSectorPage()
+    page.render_panel(load_concept_panel(tmp_path))
+
+    text = page.empty_label.text()
+    assert '缺概念成分表' in text
+    assert 'meta/concept_members.parquet' in text
+    assert page.table.isHidden() is True
+    assert page.table.rowCount() == 0
+    assert page.table.columnCount() == len(CONCEPT_HEADERS)
+
+
+def test_region_page_empty_state_hides_table(qapp, tmp_path):
+    page = RegionSectorPage()
+    page.render_panel(load_region_panel(tmp_path))
+
+    assert '所需数据表' in page.empty_label.text()
+    assert 'meta/region/area_map.parquet' in page.empty_label.text()
+    assert page.table.isHidden() is True
+    assert page.table.columnCount() == len(REGION_HEADERS)
+
+
+def test_sector_tabs_switches_pages_without_market_table(qapp, monkeypatch):
+    page = SectorTabsPage()
+    loaded = []
+    for sub_page in (page.industry_page, page.concept_page, page.region_page):
+        monkeypatch.setattr(
+            sub_page, 'load_async', lambda refresh=False, _p=sub_page: loaded.append(_p))
+
+    assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == list(TAB_LABELS)
+    page.show_tab(2)
+    assert page.tabs.currentIndex() == 2
+    assert page.current_page() is page.region_page
+    assert loaded == [page.region_page]
+
+
+# ------------------------------------------------------------- 导航与菜单
+def test_nav_dispatch_sector_items_to_sector_page():
+    host = _NavHost()
+    parent = _NavItem('沪深京板块')
+
+    host._on_nav_item_clicked_impl(_NavItem('地域板块', parent), 0)
+
+    assert host.sector_tabs_page.shown == [2]
+    assert host.tab_widget.current_widget is host.sector_tabs_tab
+    # 不得回落行情页
+    assert host.tab_widget.current_index is None
+
+
+def test_nav_same_text_under_other_parent_still_goes_market():
+    host = _NavHost()
+
+    host._on_nav_item_clicked_impl(_NavItem('行业板块', _NavItem('全景图')), 0)
+
+    assert host.sector_tabs_page.shown == []
+    assert host.tab_widget.current_index == 0
+
+
+def test_menu_sector_item_enabled(qapp):
+    class _MenuWindow(MainWindowMenuMixin, QMainWindow):
+        pass
+
+    window = _MenuWindow()
+    window.data_view_manager = SimpleNamespace(show_index_overview=lambda: None)
+    window.action_manager = SimpleNamespace(
+        on_strategy_backtest=lambda: None,
+        on_stock_recommendation=lambda: None,
+        on_factor_analysis=lambda: None,
+        on_exit=lambda: None,
+    )
+    window.open_quant_workbench = lambda: None
+    window.open_strategy_lab = lambda: None
+    triggers = []
+    window.show_sector_tab = lambda index: triggers.append(index)
+
+    window.create_menu_bar()
+    action = next(action for action in window.findChildren(QAction)
+                  if action.text().endswith('沪深京板块'))
+    assert action.isEnabled()
+
+    action.trigger()
+    assert triggers == [0]
