@@ -35,6 +35,12 @@ LOOKBACK_DAYS = 45
 VIOLATION_COLUMNS = ('ts_code', 'trade_date', 'rule_id', 'severity', 'field',
                      'value', 'detail')
 
+#: 默认拦截的违规严重度：只认 :data:`src.data.quality.rules.RULES` 里**既有**的
+#: ``error`` 级（关键列缺失、OHLC/volume 非法、未来交易日、重复键、复权因子非法、
+#: 高低价关系），这些规则都有明确的二元判据。``warning`` 级（复算类 pre_close /
+#: change / pct_chg、量价关系、占位桩）保持只告警。此处不新增判据、不改任何阈值。
+BLOCKING_SEVERITIES = frozenset({'error'})
+
 
 @dataclass
 class DailyQuoteGateReport:
@@ -58,6 +64,25 @@ class DailyQuoteGateReport:
 def stock_rules() -> tuple[QualityRule, ...]:
     """适用于股票的规则（当前 15 条；``placeholder_bar`` 只对基金生效）。"""
     return tuple(rule for rule in RULES if 'stock' in rule.data_types)
+
+
+def rule_severities() -> dict[str, str]:
+    """股票规则 ID → 既有严重度（``error`` 拦截 / ``warning`` 只告警）。"""
+    return {rule.rule_id: rule.severity for rule in stock_rules()}
+
+
+def blocking_violations(report: DailyQuoteGateReport) -> dict[str, int]:
+    """按规则统计需要拦截的违规条数。
+
+    只统计 :data:`BLOCKING_SEVERITIES` 级规则；未登记的同名规则一律按不拦截处理
+    （宁可漏拦也不因未知规则改口径）。放行时调用方用这份映射记录「放行了哪些规则、
+    各多少条」，作为留证内容。
+    """
+    severities = rule_severities()
+    return {
+        rule_id: count for rule_id, count in report.by_rule.items()
+        if severities.get(rule_id) in BLOCKING_SEVERITIES
+    }
 
 
 def _write_violations(path: Path, rows: list[dict[str, Any]]) -> str:

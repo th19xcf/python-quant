@@ -26,9 +26,11 @@
                        非致命，失败只告警
      7. 复权因子刷新    factor_rebuild / fund_factors 仅重算「行情末日 > 因子末日」的标的（已最新则跳过）
                        刷新后复验行情内嵌因子副本与快照逐行一致（个股/指数/基金）
-      7.1 质量闸门      L0 体检 A1–A14 + 行情 15 条契约规则（只读 data/；非致命：
-                       有违规只记 warning 并把违规清单落 reports/quality_gate_<交易日>/，
-                       不阻断后续步骤，违规条数进步骤卡片与收尾汇总；--skip-quality-gate 可关）
+      7.1 质量闸门      L0 体检 A1–A14 + 行情 15 条契约规则（只读 data/；按规则既有
+                       severity 分级：error 级违规默认拦截，该步失败、退出码非 0，
+                       明细落 reports/quality_gate_<交易日>/；warning 级违规只告警。
+                       放行用 --allow-quality-gate-violations，放行须留证；
+                       --skip-quality-gate 可整步关闭）
      8. 月度分红全量    tools/refresh_dividend_monthly.py（季度/半年度除权除息 + 月度分红全量 +
                        因子重建，5 阶段串行；非致命，失败只告警）
      9. 分红日频增量    tools/refresh_dividend_daily.py（基金年度批量 + 个股近两报告期，
@@ -160,6 +162,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -173,6 +176,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -577,9 +581,9 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('factor_cover', '因子覆盖清单对齐（快照代码集 ↔ covered_codes）', False),
     # 2026-12-18：L0 体检（A1–A14）与行情 15 条契约规则此前只在手工 CLI 可跑，
     # 日更不感知。插在行情与复权因子入库之后（factor_cover 之后）、下游派生计算
-    # 之前：只读 data/，首版按非致命处理（有违规记 warning + 清单落 reports/），
-    # 不阻断后续步骤；违规条数进步骤卡片与收尾汇总。
-    ('quality_gate', '质量闸门（L0 体检 + 行情 15 条规则，非致命）', False),
+    # 之前：只读 data/。2026-12-19 按规则既有严重度分级：``error`` 级违规（有明确
+    # 二元判据）默认拦截，本步升为致命、退出码非 0；``warning`` 级违规仍只告警。
+    ('quality_gate', '质量闸门（L0 体检 + 行情 15 条规则，critical 级违规即拦截）', True),
     ('dividend_monthly', '月度分红全量（季度/半年度除权除息 + 月度分红 + 因子重建）', False),
     ('dividend', '分红日频增量（基金年度批量 + 个股近两报告期）', False),
     ('events', '公告事件库日更（逐自然日抓取 + 稳定化收敛）', False),
@@ -3142,7 +3146,7 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency',
                                'exchange_holiday_probe', 'todo_scan',
-                               'quality_gate', 'live_reconcile'})
+                               'live_reconcile'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
@@ -3161,6 +3165,58 @@ SKIP_TAG = '[unrun] '
 #: 预检未就绪而本轮不执行的步骤 category：与 ``_skip()`` 同归 ``skipped``（不冒充成功，
 #: 也不算 source_lag / 真故障），仅用 category 区分「为什么没跑」。
 PRECHECK_SKIP_CATEGORY = 'precheck_not_ready'
+#: 步骤「执行通过但有告警」标记：``_step_quality_gate`` 只有 ``warning`` 级违规时用，
+#: ``_run_steps`` 据此记 ``warning`` 终态（不进 failed、不改退出码）。
+WARNING_TAG = '[warn] '
+WARNING_CATEGORY = 'quality_warning'
+#: 步骤「外部依赖缺失」：与 ``_skip()`` 的正常跳过、``precheck_not_ready`` 的通达信
+#: 未落地、``source_lag`` 的源端滞后都不同——它表达「运行环境缺件，该步根本没跑」，
+#: 必须计入失败（critical 步）或告警（非 critical 步），不得静默当跳过。
+#: 也不同于研究入口的 ``requires_data``（数据不足属正常业务终态、退出码 3、不编数）。
+DEPENDENCY_MISSING_PREFIX = '依赖缺失·该步未执行'
+DEPENDENCY_MISSING_CATEGORY = 'dependency_missing'
+
+#: 步骤 → 缺件即不执行的可选 SDK（模块名）。只登记真正必需且当前会被吞掉的依赖：
+#: 这些步把子进程/子模块的 ImportError 收敛成空数据或跳过，等于静默少跑。
+#: 依据：``tools/fetch_futures_daily.py``（模块级 import tushare）、
+#: ``tools/fetch_margin_detail.py``、``tools/refresh_etf_share_daily.py``、
+#: ``tools/build_new_share.py``（tushare）、``tools/build_credit_yield_curve.py``（akshare）。
+STEP_REQUIRED_MODULES: dict[str, tuple[str, ...]] = {
+    'futures': ('tushare',),
+    'margin': ('tushare',),
+    'etf_share': ('tushare',),
+    'new_share_weekly': ('tushare',),
+    'credit_curve_weekly': ('akshare',),
+}
+
+#: 步骤 → 该步读取的关键数据表/目录（相对 ``data/local_store``）。缺失时该步只能
+#: 空跑（如质量闸门扫 0 只），按「依赖缺失」显式报出，不再只留一句笼统失败。
+STEP_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
+    'quality_gate': ('quotes/stock',),
+}
+
+
+@cache
+def _module_available(module: str) -> bool:
+    """可选 SDK 是否可导入（只查 spec，不执行模块级代码、不拉起网络栈）。"""
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _dependency_gaps(key: str, root: Path | None) -> list[str]:
+    """该步的外部依赖缺口（SDK 未安装 / 关键表缺失）；无缺口返回空列表。
+
+    模块检查不看 ``root``；表检查只在给了 ``root`` 时做（测试与无 store 的调用
+    不因目录不存在误判）。两类都只做一次性存在性判断，不读表内容。
+    """
+    gaps = [f'未安装 {module}' for module in STEP_REQUIRED_MODULES.get(key, ())
+            if not _module_available(module)]
+    if root is not None:
+        gaps.extend(f'关键数据表缺失 {rel}' for rel in STEP_REQUIRED_TABLES.get(key, ())
+                    if not (Path(root) / rel).exists())
+    return gaps
 
 
 def _skip(detail: str) -> tuple[bool, str]:
@@ -3214,11 +3270,19 @@ class _StepOutcome:
         预检未就绪），不得冒充成功；``source_lag``（源端晚发布）只有**非** critical
         步才降级为 warning，critical 步仍记 failed 并以非 0 退出（「今天没跑完」不能
         伪装成成功）。跳过原因看 ``category``（如 ``precheck_not_ready``）。
+
+        ``dependency_missing``（外部依赖缺失、该步未执行）按 critical 归 failed 或
+        warning，绝不归 skipped；``quality_warning``（执行通过但只有 warning 级违规）
+        记 warning，不进 failed、不改退出码。
         """
         if self.ok and self.skipped:
             return 'skipped'
+        if self.ok and self.category == WARNING_CATEGORY:
+            return 'warning'
         if self.ok:
             return 'ok'
+        if self.category == DEPENDENCY_MISSING_CATEGORY:
+            return 'failed' if self.critical else 'warning'
         if self.category == 'source_lag':
             # critical 步命中源端滞后 = 该致命步骤本轮未达成目标，必须非 0 退出；
             # 只有非 critical 的读行情下游才允许记 amber。
@@ -3238,7 +3302,8 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
                state: dict[str, Any] | None = None, *,
                skipped: dict[str, str] | None = None,
                stale_keys: Iterable[str] | None = None,
-               verbose: bool = False) -> list[_StepOutcome]:
+               verbose: bool = False,
+               root: Path | None = None) -> list[_StepOutcome]:
     """按顺序执行步骤：单步失败或异常只记录，继续跑后续步骤。
 
     传入 ``state`` 时把非致命失败（步名 + 退出码）写进 ``state['failed_noncritical']``，
@@ -3250,6 +3315,10 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
 
     ``verbose`` 打开时把异常步的完整 traceback 挂到 outcome 上，供状态卡 ``detail``
     留证（默认关闭，控制台明细与判定口径不变）。
+
+    ``root`` 给出 store 根时，执行前先按 :data:`STEP_REQUIRED_MODULES` /
+    :data:`STEP_REQUIRED_TABLES` 判依赖：缺件即记 ``dependency_missing``，该步根本
+    不执行（不再把 ImportError / 空表当正常结果），并按 critical 计失败或告警。
     """
     outcomes: list[_StepOutcome] = []
     source_lag = False
@@ -3260,6 +3329,7 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
         started = time.perf_counter()
         category = ''
         skipped_step = False
+        warned_step = False
         tb_text = ''
         if key in skips:
             ok, detail = True, skips[key]
@@ -3267,16 +3337,26 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
             skipped_step = True
             precheck_stale = True
         else:
-            try:
-                ok, detail = func()
-            except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
-                ok, detail = False, f'{type(exc).__name__}: {exc}'
-                if verbose:
-                    tb_text = traceback.format_exc()
-            # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
-            if detail.startswith(SKIP_TAG):
-                detail = detail[len(SKIP_TAG):]
-                skipped_step = True
+            gaps = _dependency_gaps(key, root)
+            if gaps:
+                # 缺件直接判「该步未执行」：不计 skipped（那等于冒充正常跳过）。
+                ok, detail = False, f'{DEPENDENCY_MISSING_PREFIX}（{"；".join(gaps)}）'
+                category = DEPENDENCY_MISSING_CATEGORY
+            else:
+                try:
+                    ok, detail = func()
+                except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
+                    ok, detail = False, f'{type(exc).__name__}: {exc}'
+                    if verbose:
+                        tb_text = traceback.format_exc()
+                # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
+                if detail.startswith(SKIP_TAG):
+                    detail = detail[len(SKIP_TAG):]
+                    skipped_step = True
+                # ``WARNING_TAG`` 标记的「执行通过但只有告警」：终态记 warning。
+                elif detail.startswith(WARNING_TAG):
+                    detail = detail[len(WARNING_TAG):]
+                    warned_step = True
         elapsed = time.perf_counter() - started
         if not ok and not category:
             reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
@@ -3289,6 +3369,8 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
                 detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
         if category == 'source_lag':
             source_lag = True
+        if warned_step and not category:
+            category = WARNING_CATEGORY
         outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed,
                                      category, skipped_step, tb_text))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
@@ -4507,16 +4589,25 @@ def _l0_gate_items(plan: _Plan, out_dir: Path) -> tuple[list[dict[str, Any]], st
 
 def _step_quality_gate(plan: _Plan, args: argparse.Namespace,
                        state: dict[str, Any]) -> tuple[bool, str]:
-    """质量闸门（非致命）：L0 体检 A1–A14 + 行情 15 条契约规则。
+    """质量闸门：L0 体检 A1–A14 + 行情 15 条契约规则，按规则严重度分级。
 
-    位置在行情与复权因子入库之后、下游派生计算之前：只读 ``data/``。有违规时
-    返回 False（``WARNING_STEP_KEYS`` → ``warning``，退出码不变），违规清单落
-    ``reports/quality_gate_<交易日>/``（不入库），违规条数写进 ``state['quality_gate']``
-    供步骤卡片与收尾汇总显式列出。``--skip-quality-gate`` 可整步关闭（默认开）。
+    位置在行情与复权因子入库之后、下游派生计算之前：只读 ``data/``。
+    分级口径沿用 ``rules.RULES`` 既有 ``severity``，不新增判据、不改阈值：
+    - ``error`` 级规则（关键列缺失、OHLC/volume 非法、未来交易日、重复键、
+      复权因子非法、高低价关系）违规 → 返回 False；本步为致命步 → 退出码非 0。
+      可用 ``--allow-quality-gate-violations`` 显式放行，放行时把被放行的规则与
+      条数写进 ``reports/`` 清单与 ``quality_gate_release`` 事件留证；
+    - ``warning`` 级规则违规、L0 体检未跑通、扫描 0 只标的 → 只告警
+      （``WARNING_TAG`` → 终态 warning），不改退出码。
+
+    违规清单落 ``reports/quality_gate_<交易日>/``（不入库），关键数字写进
+    ``state['quality_gate']`` 供步骤卡片与收尾汇总显式列出。
+    ``--skip-quality-gate`` 可整步关闭（默认开）。
     """
     if getattr(args, 'skip_quality_gate', False):
         return _skip('已跳过（--skip-quality-gate）')
     from src.data.quality.daily_quality_gate import (  # noqa: PLC0415
+        blocking_violations,
         run_daily_quote_gate,
         stock_rules,
     )
@@ -4528,14 +4619,25 @@ def _step_quality_gate(plan: _Plan, args: argparse.Namespace,
     l0_items, l0_error = _l0_gate_items(plan, out_dir / 'l0')
     l0_count = sum(int(item['violations']) for item in l0_items)
     total = quote.total + l0_count
+    blocking = blocking_violations(quote)
+    blocking_count = sum(blocking.values())
+    warning_count = quote.total - blocking_count
+    released = bool(getattr(args, 'allow_quality_gate_violations', False))
 
     summary_path = out_dir / 'summary.md'
     lines = [
         f'# 质量闸门 {trade.isoformat()}',
         f'- 行情规则：扫描 {quote.codes_scanned} 只 / {quote.rows_scanned} 行，'
         f'违规 {quote.total} 条；规则 {len(stock_rules())} 条',
+        f'- 分级：critical（error 级规则）{blocking_count} 条 / warning 级 '
+        f'{warning_count} 条'
+        + ('；本轮已由 --allow-quality-gate-violations 放行'
+           if released and blocking_count else '；critical 级违规默认拦截'),
         f'- L0 体检：违规 {l0_count} 条（{len(l0_items)} 项）',
     ]
+    if blocking:
+        lines.append('- critical 规则：' + '，'.join(
+            f'{rule_id} {count}' for rule_id, count in sorted(blocking.items())))
     if quote.by_rule:
         lines.append('- 按规则：' + '，'.join(
             f'{rule_id} {count}' for rule_id, count in sorted(quote.by_rule.items())))
@@ -4548,22 +4650,51 @@ def _step_quality_gate(plan: _Plan, args: argparse.Namespace,
         lines.append(f"- 行情违规明细：{_rel_path(Path(quote.report_files['violations']))}")
     summary_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
+    release_record = None
+    if blocking_count and released:
+        # 放行必须留证：规则 + 条数同时进 summary.md 与结构化事件，不只在控制台留话。
+        release_record = {
+            'rules': dict(sorted(blocking.items())),
+            'violations': blocking_count,
+            'report': _rel_path(summary_path),
+        }
+        _log_event({'event': 'quality_gate_release', 'pid': os.getpid(),
+                    'date': trade.isoformat(), 'rules': release_record['rules'],
+                    'violations': blocking_count,
+                    'report': release_record['report'],
+                    'ts': datetime.now().isoformat(timespec='seconds')})
     state['quality_gate'] = {
         'violations': total,
         'rule_violations': quote.total,
         'l0_violations': l0_count,
+        'critical_violations': blocking_count,
+        'warning_violations': warning_count,
+        'released': release_record,
         'codes_scanned': quote.codes_scanned,
         'report': _rel_path(summary_path),
         'l0_error': l0_error,
     }
-    detail = (f'违规 {total} 条（行情规则 {quote.total} / L0 体检 {l0_count}）'
+    detail = (f'违规 {total} 条（critical {blocking_count} / warning 级 {warning_count}；'
+              f'行情规则 {quote.total} / L0 体检 {l0_count}）'
               f' | 扫描 {quote.codes_scanned} 只 | 清单 {_rel_path(summary_path)}')
     if quote.codes_scanned == 0:
         detail = f'扫描 0 只标的（行情列存为空或路径不符）| {detail}'
     if l0_error:
         detail += f' | {l0_error}'
-    ok = total == 0 and not l0_error and quote.codes_scanned > 0
-    return ok, detail
+    if blocking_count and not released:
+        return False, (f'critical 级违规 {blocking_count} 条拦截（'
+                       + '，'.join(f'{rule_id} {count}'
+                                  for rule_id, count in sorted(blocking.items()))
+                       + f'；放行用 --allow-quality-gate-violations）| {detail}')
+    if blocking_count and released:
+        detail = (f'critical 级违规 {blocking_count} 条已放行（'
+                  + '，'.join(f'{rule_id} {count}'
+                             for rule_id, count in sorted(blocking.items()))
+                  + f'；证据 {_rel_path(summary_path)}）| {detail}')
+    if total or l0_error or quote.codes_scanned == 0:
+        # 只有 warning 级违规 / 闸门自身无法自证：记告警，不改退出码。
+        return True, f'{WARNING_TAG}{detail}'
+    return True, detail
 
 
 def _step_live_reconcile(plan: _Plan, args: argparse.Namespace,
@@ -5646,6 +5777,8 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
     warnings = [item for item in outcomes if item.status == 'warning']
     skipped = [item for item in outcomes if item.status == 'skipped']
     lagged = [item for item in outcomes if item.category == 'source_lag']
+    missing_deps = [item for item in outcomes
+                    if item.category == DEPENDENCY_MISSING_CATEGORY]
     fatal = [item for item in failed if item.critical]
     report = state.get('report') or {}
     changed = len(state.get('changed') or ())
@@ -5656,6 +5789,8 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
         line += f' / 告警 {len(warnings)}'
     if skipped:
         line += f' / 跳过 {len(skipped)}'
+    if missing_deps:
+        line += f' / 依赖缺失·未执行 {len(missing_deps)}'
     if lagged:
         line += (f' | 源端 T+1 滞后 {len(lagged)} 步（本次基于 T-1 行情计算，'
                  f'{SOURCE_LAG_RETRY_HINT}）')
@@ -5686,11 +5821,27 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
         elif item.status == 'skipped':
             why = f'，原因 {item.category}' if item.category else ''
             print(f'[跳过] {item.name}（本轮未执行{why}，不计成功）| {item.detail}')
+    missing_deps = [item for item in outcomes
+                    if item.category == DEPENDENCY_MISSING_CATEGORY]
+    if missing_deps:
+        # 依赖缺失单独成行：与「跳过」区分，避免被看成「本轮按计划没排上」。
+        print(f'[日更] 依赖缺失·该步未执行 {len(missing_deps)} 步 | ' + ' | '.join(
+            f'{item.name}：{item.detail}' for item in missing_deps))
     gate = state.get('quality_gate')
     if gate:
         print(f"[日更] 质量闸门 | 违规 {gate.get('violations', 0)} 条"
-              f"（行情规则 {gate.get('rule_violations', 0)} / L0 体检 {gate.get('l0_violations', 0)}）"
+              f"（critical {gate.get('critical_violations', 0)} / warning 级 "
+              f"{gate.get('warning_violations', 0)}"
+              f"；行情规则 {gate.get('rule_violations', 0)}"
+              f" / L0 体检 {gate.get('l0_violations', 0)}）"
               f" | 清单 {gate.get('report') or '—'}")
+        released = gate.get('released') or {}
+        if released:
+            print(f"[日更] 质量闸门放行 | critical 违规 {released.get('violations', 0)} 条"
+                  '已放行（--allow-quality-gate-violations：'
+                  + '、'.join(f'{rule_id}={count}'
+                             for rule_id, count in (released.get('rules') or {}).items())
+                  + f"）| 清单 {released.get('report') or gate.get('report') or '—'}")
     l8 = state.get('live_reconcile')
     if l8:
         print(f"[日更] L8 对账 | 状态 {l8.get('state') or 'unknown'}"
@@ -5818,6 +5969,8 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
         'warning': len(warnings),
         'failed': len(failed),
         'failed_critical': sum(1 for item in failed if item.critical),
+        'dependency_missing': sum(1 for item in outcomes
+                                  if item.category == DEPENDENCY_MISSING_CATEGORY),
         'not_run': len(not_run),
     }
     card = {
@@ -5836,6 +5989,9 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
         'failed': [_step_entry(item, verbose=verbose) for item in failed],
         'warnings': [_step_entry(item, verbose=verbose) for item in warnings],
         'skipped': [_step_entry(item, verbose=verbose) for item in skipped],
+        'dependency_missing': [
+            _step_entry(item, verbose=verbose) for item in outcomes
+            if item.category == DEPENDENCY_MISSING_CATEGORY],
         'not_run': list(not_run),
         'changed_files': len(state.get('changed') or ()),
         'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
@@ -6253,9 +6409,11 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
     started = time.perf_counter()
     if skipped or stale_keys is not None:
         outcomes = _run_steps(steps, state, skipped=skipped, stale_keys=stale_keys,
-                              verbose=bool(getattr(args, 'verbose', False)))
+                              verbose=bool(getattr(args, 'verbose', False)),
+                              root=getattr(plan, 'root', None))
     else:
-        outcomes = _run_steps(steps, state, verbose=bool(getattr(args, 'verbose', False)))
+        outcomes = _run_steps(steps, state, verbose=bool(getattr(args, 'verbose', False)),
+                              root=getattr(plan, 'root', None))
     seconds = time.perf_counter() - started
 
     report = state.get('report') or {}
@@ -6352,7 +6510,13 @@ def main(argv: list[str] | None = None) -> int:
                         help='跳过涨跌停逐日增量（tools/build_limit_board.py，meta/limit/daily）')
     parser.add_argument('--skip-quality-gate', action='store_true',
                         help='跳过质量闸门（L0 体检 A1–A14 + 行情 15 条契约规则；'
-                             '默认开，有违规只记 warning 并落清单到 reports/，不阻断后续步骤）')
+                             '默认开，error 级违规拦截、该步失败并退出码非 0，'
+                             '放行用 --allow-quality-gate-violations）')
+    parser.add_argument('--allow-quality-gate-violations',
+                        dest='allow_quality_gate_violations', action='store_true',
+                        help='放行质量闸门的 critical（error 级规则）违规：默认拦截，'
+                             '放行时把被放行的规则与条数写进 reports 清单与 '
+                             'quality_gate_release 事件留证，退出码不受影响')
     parser.add_argument('--skip-live-reconcile', action='store_true',
                         help='跳过 L8 订单三方对账状态步（默认开，非致命；'
                              '未结算/不符只记 warning，汇总带状态与退出码）')

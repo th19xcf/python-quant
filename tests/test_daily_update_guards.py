@@ -330,9 +330,11 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys[-11:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
                           'live_reconcile', 'verdict_gate', 'table_invariants', 'ledger_gate',
                           'todo_scan', 'calendar_coverage', 'exchange_holiday_probe']
-    # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前，且非致命。
+    # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前；2026-12-19 起
+    # 按规则既有 severity 分级：error 级违规默认拦截，故本步升为致命步。
     assert keys.index('factor_cover') < keys.index('quality_gate') < keys.index('dividend_monthly')
-    assert not {key: critical for key, _, critical in du.STEP_PLAN}['quality_gate']
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['quality_gate']
+    assert 'quality_gate' not in du.WARNING_STEP_KEYS
     # L8 对账状态在门禁之后、verdict 统一门禁之前，非致命（只告警不改退出码）。
     assert keys.index('gate') < keys.index('live_reconcile') < keys.index('verdict_gate')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['live_reconcile']
@@ -2439,3 +2441,65 @@ def test_shares_heartbeat_refreshed_on_real_run(tmp_path: Path) -> None:
     assert payload['bootstrap'] is False
     assert payload['built_at'].startswith('20')  # 已刷新为运行当日
     assert payload['built_at'] != '2026-11-28T13:13:00+08:00'
+
+
+# ----------------------------------------------------------------------
+# 2026-12-19：外部依赖缺口不再静默跳过
+# ----------------------------------------------------------------------
+def test_dependency_gaps_reports_missing_module_and_table(tmp_path: Path,
+                                                         monkeypatch) -> None:
+    """模块与关键表两类缺口都要报出；表检查只在给了 root 时做。"""
+    monkeypatch.setattr(du, 'STEP_REQUIRED_MODULES',
+                        {'futures': ('definitely_missing_sdk',)})
+    assert du._dependency_gaps('futures', None) == ['未安装 definitely_missing_sdk']
+    # 无 root 不判表（测试与无 store 调用不因目录不存在误判）
+    assert du._dependency_gaps('quality_gate', None) == []
+    assert du._dependency_gaps('quality_gate', tmp_path) == [
+        '关键数据表缺失 quotes/stock']
+    (tmp_path / 'quotes' / 'stock').mkdir(parents=True)
+    assert du._dependency_gaps('quality_gate', tmp_path) == []
+    assert du._dependency_gaps('code_table', tmp_path) == []
+
+
+def test_dependency_missing_not_silently_skipped(monkeypatch) -> None:
+    """缺件 → 该步不执行、detail 显式标出；critical 记失败、非 critical 记告警，
+    且绝不归 skipped（那是「本轮按计划没排上」的语义）。"""
+    monkeypatch.setattr(du, 'STEP_REQUIRED_MODULES',
+                        {'futures': ('definitely_missing_sdk',),
+                         'margin': ('definitely_missing_sdk',)})
+    called: list[str] = []
+    outcomes = du._run_steps([
+        ('futures', '期货行情增量', False,
+         lambda: (called.append('futures') or True, 'ok')),
+        ('margin', '融资融券明细', True,
+         lambda: (called.append('margin') or True, 'ok')),
+    ])
+
+    assert called == []
+    assert [item.category for item in outcomes] == [
+        du.DEPENDENCY_MISSING_CATEGORY, du.DEPENDENCY_MISSING_CATEGORY]
+    assert all(item.skipped is False for item in outcomes)
+    assert all(du.DEPENDENCY_MISSING_PREFIX in item.detail for item in outcomes)
+    assert all('definitely_missing_sdk' in item.detail for item in outcomes)
+    assert outcomes[0].status == 'warning'
+    assert outcomes[1].status == 'failed'
+
+
+def test_step_card_exposes_dependency_gaps(tmp_path: Path, monkeypatch) -> None:
+    """步骤卡片把依赖缺失单列（counts + dependency_missing 明细），不混进 skipped。"""
+    monkeypatch.setattr(du, 'STEP_REQUIRED_MODULES',
+                        {'futures': ('definitely_missing_sdk',)})
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path)
+    outcomes = du._run_steps([
+        ('futures', '期货行情增量', False, lambda: (True, 'ok')),
+    ])
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 18),
+                                 range_label='2026-12-18 日更')
+    path = du._write_step_card(plan, outcomes, {}, 0.1, [], 0, ())
+    assert path is not None
+    card = json.loads(path.read_text(encoding='utf-8'))
+    assert card['counts']['dependency_missing'] == 1
+    assert card['counts']['skipped'] == 0
+    assert card['dependency_missing'][0]['step'] == 'futures'
+    assert card['dependency_missing'][0]['category'] == du.DEPENDENCY_MISSING_CATEGORY
+    assert 'definitely_missing_sdk' in card['dependency_missing'][0]['detail']

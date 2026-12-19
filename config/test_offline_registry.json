@@ -379,6 +379,7 @@
     "tests/test_single_window_diag.py",
     "tests/test_source_drift_probe.py",
     "tests/test_source_probe.py",
+    "tests/test_source_rate_limit.py",
     "tests/test_source_recovery.py",
     "tests/test_st_coverage_replay.py",
     "tests/test_st_gapfill_no_overwrite.py",
