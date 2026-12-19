@@ -106,6 +106,14 @@ BENCHMARK_FIXED = {
         'benchmark_weighting': 'equal_weight',
         'benchmark_dividend': 'reinvest_on_ex_date',
     },
+    # 低端做多线与高端做多线共用同一主基准（等权全市场、全收益、除息再投），
+    # 只换多头组（第 1 组）；见 tools/l3_cross_section.py 的 LONG_GROUP_INDEX。
+    'cs_bottom_decile_long': {
+        'benchmark_code': 'equal_weight_all_market',
+        'benchmark_return_type': 'total_return',
+        'benchmark_weighting': 'equal_weight',
+        'benchmark_dividend': 'reinvest_on_ex_date',
+    },
 }
 FORMULA_CANON_VERSION = 'L3-FORMULA-CANON-v1'
 FORMULA_DIGEST_ALGORITHM = 'sha256'

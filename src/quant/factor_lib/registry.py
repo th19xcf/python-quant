@@ -46,6 +46,9 @@ CATEGORY_LABELS: dict[str, str] = {
     'alpha158': 'Qlib Alpha158',
     'famafrench': 'Fama-French 风格',
     'technical': '技术指标',
+    # 2026-12-19 起该目录不再默认登记（7 条幽灵登记已下线），标签保留仅供
+    # 显式登记或历史产物渲染时给出中文名，不再代表任何在跑因子。
+    'technical_v2': '技术指标 v2',
     'strategy': '公开策略',
 }
 

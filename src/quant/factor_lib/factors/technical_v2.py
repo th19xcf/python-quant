@@ -9,6 +9,11 @@
   ``src/alpha`` 一致，分子仍用 ``close_t``（仅带错位，不是整体错位一期）。
 
 仅登记，不修改 v1；本模块未被 ``src/advice`` 或任何生产入口引用。
+
+**2026-12-19 下线**：7 条 ``*_v2`` 属幽灵登记（无任何消费方，且与 ``technical``
+的 BOLL/ATR/MA_GAP/MACD/VOL 是同一指标的不同口径，进了 ``evaluate_all()`` 会
+重复计算）。``factors/__init__.py`` 不再导入本模块，默认登记簿因此少 7 条
+（183 → 176，可计算 177 → 170）；文件留作口径对照，需要时显式导入即可重新登记。
 """
 
 from __future__ import annotations

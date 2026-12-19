@@ -83,6 +83,145 @@
       "lookback": 60,
       "canonical": "rolling_std(subtract(returns(x1),multiply(beta(x1,x2,window=60,min_periods=40),x2)),window=60,min_periods=40)",
       "formula_digest": "5dd9e62321777ea7967e0e8e1ce9b80cc746fb61de20bcff57174888a4e31127"
+    },
+    {
+      "formula_id": "v_cfp",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_cfp",
+      "input_fields": [
+        "operating_cf",
+        "total_mv"
+      ],
+      "lookback": 1,
+      "canonical": "divide(ttm_cumulative(operating_cf),total_mv)",
+      "formula_digest": "1134c6c168243712a35dba80d6566031f391063197f51e20b136f54fe1f68632"
+    },
+    {
+      "formula_id": "v_sp",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_sp",
+      "input_fields": [
+        "revenue",
+        "total_mv"
+      ],
+      "lookback": 1,
+      "canonical": "divide(ttm_cumulative(revenue),total_mv)",
+      "formula_digest": "ba88dc91d8fd486ac4ce891041f6bade093171dc6539b3baa2a67eb677406d93"
+    },
+    {
+      "formula_id": "q_roe_ttm",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "q_roe_ttm",
+      "input_fields": [
+        "parent_net_profit",
+        "total_equity"
+      ],
+      "lookback": 1,
+      "canonical": "divide(ttm_cumulative(parent_net_profit),total_equity)",
+      "formula_digest": "2362f2caa0bead0d2de9ebe0ffffe7c53d4a73c2bc988d0612f112ae4ce4606e"
+    },
+    {
+      "formula_id": "q_accruals",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "q_accruals",
+      "input_fields": [
+        "operating_cf",
+        "parent_net_profit",
+        "total_assets"
+      ],
+      "lookback": 1,
+      "canonical": "divide(subtract(ttm_cumulative(parent_net_profit),ttm_cumulative(operating_cf)),total_assets)",
+      "formula_digest": "abe08737b8e780a3e80be70f99e15feb5f9896fcb54eabe5b2f943e0aae8eda2"
+    },
+    {
+      "formula_id": "q_gross_margin",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "q_gross_margin",
+      "input_fields": [
+        "gross_profit",
+        "revenue"
+      ],
+      "lookback": 1,
+      "canonical": "divide(ttm_cumulative(gross_profit),ttm_cumulative(revenue))",
+      "formula_digest": "d548fc701f84da36ed0ee3c2fd662edaef8aeda2e3a0c6dc8bc48c9a74d1c646"
+    },
+    {
+      "formula_id": "g_revenue_yoy",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "g_revenue_yoy",
+      "input_fields": [
+        "revenue"
+      ],
+      "lookback": 1,
+      "canonical": "divide(revenue,lag_periods(revenue,4))-1",
+      "formula_digest": "b3a98b7411e9cc793a6653bd98c4af1d76fc5584ed97a79b07805020a2b9cbd7"
+    },
+    {
+      "formula_id": "g_profit_yoy",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "g_profit_yoy",
+      "input_fields": [
+        "parent_net_profit"
+      ],
+      "lookback": 1,
+      "canonical": "divide(subtract(parent_net_profit,lag_periods(parent_net_profit,4)),abs(lag_periods(parent_net_profit,4)))",
+      "formula_digest": "55730d8c6d4cbe748bb842b40f714ee02e4fc635c1e64799b549658376c915b7"
+    },
+    {
+      "formula_id": "v_max_5d_21",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_max_5d_21",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 21,
+      "canonical": "rolling_max(divide(close,shift(close,5))-1,window=21,min_periods=15)",
+      "formula_digest": "69e1a51a71bbc3e1ecb5e5c24a25d17d702368c0ea228d33da98c08d606f3d3b"
+    },
+    {
+      "formula_id": "v_skew_60",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_skew_60",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 60,
+      "canonical": "rolling_skew(returns(close),window=60)",
+      "formula_digest": "e0c878e10c410487cfab564affb446886c7361ba7f0d94a2ce837294c73e7864"
+    },
+    {
+      "formula_id": "l_amihud_20",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "l_amihud_20",
+      "input_fields": [
+        "amount",
+        "close"
+      ],
+      "lookback": 20,
+      "canonical": "rolling_mean(divide(abs(returns(close)),amount),window=20,min_periods=15)",
+      "formula_digest": "76e6c1ed3df8ea28bf00737271a7e6fd70fc27d4e564362efcb7a8e10742de38"
+    },
+    {
+      "formula_id": "m_dist_52w_high",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "m_dist_52w_high",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 252,
+      "canonical": "divide(close,rolling_max(close,window=252,min_periods=200))-1",
+      "formula_digest": "bd7fc20d193c4d09d7a5b26d390c254306771462d57de486c95f9e5f57d7d06b"
     }
   ]
 }

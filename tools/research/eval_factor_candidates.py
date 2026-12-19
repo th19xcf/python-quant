@@ -46,6 +46,9 @@ REPORTS.mkdir(parents=True, exist_ok=True)
 
 from src.advice.extended_factors import compute_extended_candidates  # noqa: E402
 
+# 候选因子唯一实现：价格类/财务类一律复用 L3 侧 research_candidates，本脚本只做薄封装
+from src.alpha.factors import research_candidates as candidates  # noqa: E402
+
 WARMUP_START = date(2013, 1, 1)
 EVAL_START = date(2015, 1, 5)
 END = date(2026, 10, 31)
@@ -155,7 +158,19 @@ def market_returns() -> pl.DataFrame:
 
 
 def compute_price_candidates(df: pl.DataFrame) -> pl.DataFrame:
-    """单批股票的价格类候选（内部按 ts_code 分组滚动）。"""
+    """单批股票的价格类候选（薄封装，实算在 ``research_candidates``）。
+
+    与 L3 侧 ``src.alpha.factors.research_candidates.compute_price_candidates``
+    同一实现，本函数只负责三件前置/后置工作：
+
+    1. 后复权因子还原到前复权价空间（``* hfq_factor``），并保留 ``raw_close``；
+    2. 注入 ``ret`` 并补算 12 个在用 extended 因子（生产同口径）；
+    3. 把候选列并回原表，保持 ``[ts_code, date]`` 行序。
+
+    唯一口径差异（非数值退化）：L3 实现对 ``var(mkt_ret) <= 0`` 的窗口按
+    预注册口径把 beta 记 0（``docs/L3候选筛选预注册_2026-12-19.md`` §二 第 8 行），
+    旧脚本为裸除法；正常波动窗口下两者逐值相同。
+    """
     g = 'ts_code'
     raw_close = pl.col('close')
     df = df.with_columns([
@@ -174,49 +189,12 @@ def compute_price_candidates(df: pl.DataFrame) -> pl.DataFrame:
     df = compute_extended_candidates(df, columns=tuple(EXTENDED_12))
     df = df.sort([g, 'date'])
 
-    r = pl.col('close') / pl.col('close').shift(1).over(g) - 1.0
-    m = pl.col('mkt_ret')
-    df = df.with_columns([r.alias('_r'), m.alias('_m')])
-
-    mean_r = pl.col('_r').rolling_mean(window_size=60, min_samples=40).over(g)
-    mean_m = pl.col('_m').rolling_mean(window_size=60, min_samples=40).over(g)
-    cov = (pl.col('_r') * pl.col('_m')).rolling_mean(window_size=60, min_samples=40).over(g) \
-        - mean_r * mean_m
-    var_m = (pl.col('_m') * pl.col('_m')).rolling_mean(window_size=60, min_samples=40).over(g) \
-        - mean_m * mean_m
-    beta60 = cov / var_m
-    resid60 = pl.col('_r') - beta60 * pl.col('_m')
-    ivol = resid60.rolling_std(window_size=60, min_samples=40).over(g)
-
-    mean_r120 = pl.col('_r').rolling_mean(window_size=120, min_samples=80).over(g)
-    mean_m120 = pl.col('_m').rolling_mean(window_size=120, min_samples=80).over(g)
-    cov120 = (pl.col('_r') * pl.col('_m')).rolling_mean(window_size=120, min_samples=80).over(g) \
-        - mean_r120 * mean_m120
-    var_m120 = (pl.col('_m') * pl.col('_m')).rolling_mean(window_size=120, min_samples=80).over(g) \
-        - mean_m120 * mean_m120
-    resid120 = pl.col('_r') - (cov120 / var_m120) * pl.col('_m')
-
-    ret5 = pl.col('close') / pl.col('close').shift(5).over(g) - 1.0
-    dr2 = pl.when(pl.col('_r') < 0).then(pl.col('_r') * pl.col('_r')).otherwise(0.0)
-    amihud = pl.when(pl.col('amount') > 0).then(
-        pl.col('_r').abs() / pl.col('amount')).otherwise(None)
-
-    df = df.with_columns([
-        ivol.alias('v_ivol_60'),
-        ret5.rolling_max(window_size=21, min_samples=15).over(g).alias('v_max_5d_21'),
-        dr2.rolling_mean(window_size=60, min_samples=40).over(g).sqrt()
-        .alias('v_downside_vol_60'),
-        pl.col('_r').rolling_skew(window_size=60).over(g).alias('v_skew_60'),
-        amihud.rolling_mean(window_size=20, min_samples=15).over(g).alias('l_amihud_20'),
-        (pl.col('close').shift(21).over(g) / pl.col('close').shift(252).over(g) - 1.0)
-        .alias('m_mom_12_1'),
-        resid120.rolling_sum(window_size=231, min_samples=200).over(g).shift(21).over(g)
-        .alias('m_resid_mom_12_1'),
-        (pl.col('close') / pl.col('close').rolling_max(window_size=252, min_samples=200)
-         .over(g) - 1.0).alias('m_dist_52w_high'),
-        ret5.alias('m_reversal_5'),
-    ])
-    return df
+    computed = candidates.compute_price_candidates(
+        df.select(['date', 'ts_code', 'open', 'high', 'low', 'close',
+                   'pre_close', 'volume', 'amount']),
+        df.select(['date', 'mkt_ret']).unique(),
+    )
+    return df.join(computed, on=['date', 'ts_code'], how='left').sort([g, 'date'])
 
 
 def stage_price(max_stocks: int | None = None, batch: int = 300) -> None:
@@ -270,146 +248,28 @@ def stage_price(max_stocks: int | None = None, batch: int = 300) -> None:
 # 2. 财务类因子（PIT）
 # ---------------------------------------------------------------------------
 def first_period(frame: pl.DataFrame, cols: list[str]) -> pl.DataFrame:
-    """同一 (ts_code, end_date) 只保留 ``ann_date`` 最新的一版（更正/重述覆盖旧版）。
-
-    PIT 口径：任意时点 T 可见的是 ``ann_date <= T`` 中公告日最新的一版；
-    ``ann_date`` 同时是可见性门槛，取最新版不会引入前视。与
-    ``build_new_factors.first_period`` / ``store.latest_announced_as_of`` /
-    ``fundamental_factors._dedupe_period`` / ``research_candidates._first_period``
-    一致（函数名 ``first`` 为历史命名，实际语义是「时点可见的最新版」）。
-    """
-    return (
-        frame.filter(pl.col('ann_date').is_not_null())
-        .sort(['ts_code', 'end_date', 'ann_date'])
-        .group_by(['ts_code', 'end_date'], maintain_order=True)
-        .agg([pl.col('ann_date').last(), *(pl.col(c).last() for c in cols)])
-    )
+    """薄封装：同一 (ts_code, end_date) 取 ``ann_date`` 最新一版（PIT 口径见实现）。"""
+    return candidates._first_period(frame, cols)
 
 
 def ttm(frame: pl.DataFrame, cols: list[str]) -> pl.DataFrame:
-    """年初至今累计 -> TTM；严格 PIT：所需历史公告日不得晚于本期公告日。"""
-    cur = first_period(frame, cols)
-    prev_q = cur.select([
-        'ts_code', pl.col('end_date').alias('_prev_end'),
-        pl.col('ann_date').alias('_prev_ann'),
-        *[pl.col(c).alias(f'{c}__prev_q') for c in cols]])
-    merged = cur.with_columns(
-        pl.col('end_date').dt.offset_by('-1y').alias('_prev_end')
-    ).join(prev_q, on=['ts_code', '_prev_end'], how='left')
-
-    annual = (
-        cur.filter(pl.col('end_date').dt.month() == 12)
-        .select(['ts_code', pl.col('end_date').alias('_annual_end'),
-                 pl.col('ann_date').alias('_annual_ann'),
-                 *[pl.col(c).alias(f'{c}__annual') for c in cols]])
-        .with_columns((pl.col('_annual_end').dt.year() + 1).alias('_fy'))
-        .select(['ts_code', '_fy', '_annual_ann',
-                 *[f'{c}__annual' for c in cols]]))
-    merged = merged.with_columns(pl.col('end_date').dt.year().alias('_fy')) \
-        .join(annual, on=['ts_code', '_fy'], how='left')
-
-    usable = (pl.col('_prev_ann') <= pl.col('ann_date')) \
-        & (pl.col('_annual_ann') <= pl.col('ann_date'))
-    expr = [
-        pl.when(pl.col('end_date').dt.month() == 12).then(pl.col(c))
-        .otherwise(pl.when(usable).then(
-            pl.col(c) + pl.col(f'{c}__annual') - pl.col(f'{c}__prev_q'))
-            .otherwise(None))
-        .alias(f'{c}__ttm') for c in cols]
-    return merged.with_columns(expr).select(
-        ['ts_code', 'ann_date', 'end_date', *[f'{c}__ttm' for c in cols]])
+    """薄封装：年初至今累计 -> TTM；严格 PIT 校验见实现。"""
+    return candidates._ttm(frame, cols)
 
 
 def build_financial_reports() -> pl.DataFrame:
+    """读取本地财务三表并组装报告级候选（实算在 ``build_pit_reports``）。"""
     store = ROOT / 'data/local_store/meta/financials'
     inc = pl.read_parquet(store / 'income.parquet', columns=[
         'ts_code', 'end_date', 'ann_date', 'revenue', 'gross_profit',
-        'parent_net_profit']).rename({'ann_date': 'ann_inc'})
+        'parent_net_profit'])
     bal = pl.read_parquet(store / 'balance.parquet', columns=[
         'ts_code', 'end_date', 'ann_date', 'total_assets', 'total_equity',
-    ]).rename({'ann_date': 'ann_bal'})
+    ])
     cf = pl.read_parquet(store / 'cashflow.parquet', columns=[
         'ts_code', 'end_date', 'ann_date', 'operating_cf',
-    ]).rename({'ann_date': 'ann_cf'})
-
-    m = inc.join(bal, on=['ts_code', 'end_date'], how='left') \
-           .join(cf, on=['ts_code', 'end_date'], how='left')
-    m = m.with_columns(
-        pl.max_horizontal([pl.col(c).cast(pl.Int32).fill_null(-719162)
-                           for c in ('ann_inc', 'ann_bal', 'ann_cf')])
-        .cast(pl.Date).alias('ann_date')
-    ).drop(['ann_inc', 'ann_bal', 'ann_cf'])
-
-    cols = ['revenue', 'gross_profit', 'parent_net_profit', 'operating_cf']
-    tt = ttm(m, cols)
-    base = first_period(m, cols + ['total_assets', 'total_equity'])
-    rep = tt.join(base, on=['ts_code', 'end_date', 'ann_date'], how='left')
-
-    # 上年同期累计（同比），要求上年同期公告日 <= 本期公告日
-    prev = base.select([
-        'ts_code', pl.col('end_date').alias('_prev_end'),
-        pl.col('ann_date').alias('_prev_ann'),
-        pl.col('revenue').alias('_rev_prev'),
-        pl.col('parent_net_profit').alias('_np_prev'),
     ])
-    rep = rep.with_columns(pl.col('end_date').dt.offset_by('-1y').alias('_prev_end')) \
-             .join(prev, on=['ts_code', '_prev_end'], how='left')
-    yoy_ok = pl.col('_prev_ann') <= pl.col('ann_date')
-    rep = rep.with_columns([
-        pl.when(yoy_ok & (pl.col('_rev_prev') > 0))
-        .then(pl.col('revenue') / pl.col('_rev_prev') - 1.0).otherwise(None)
-        .alias('g_revenue_yoy'),
-        pl.when(yoy_ok & (pl.col('_np_prev').abs() > 1e-6))
-        .then((pl.col('parent_net_profit') - pl.col('_np_prev'))
-              / pl.col('_np_prev').abs()).otherwise(None)
-        .alias('g_profit_yoy'),
-    ])
-
-    # 单季净利（累计差分），用于 SUE
-    rep = rep.sort(['ts_code', 'end_date'])
-    cum = pl.col('parent_net_profit')
-    prev_cum = cum.shift(1).over('ts_code')
-    same_fy = (pl.col('end_date').dt.year()
-               == pl.col('end_date').shift(1).over('ts_code').dt.year())
-    single = pl.when((pl.col('end_date').dt.month() != 3) & same_fy & prev_cum.is_not_null()) \
-        .then(cum - prev_cum).otherwise(cum).alias('_single_q')
-    rep = rep.with_columns(single)
-    diff = pl.col('_single_q') - pl.col('_single_q').shift(4).over('ts_code')
-    rep = rep.with_columns(diff.alias('_sdiff'))
-    sd8 = pl.col('_sdiff').rolling_std(window_size=8, min_samples=6).over('ts_code')
-    ann_max8 = pl.col('ann_date').cast(pl.Int32).rolling_max(
-        window_size=8, min_samples=1).over('ts_code')
-    rep = rep.with_columns([
-        pl.when((ann_max8 <= pl.col('ann_date').cast(pl.Int32)) & (sd8 > 0))
-        .then(pl.col('_sdiff') / sd8).otherwise(None).alias('g_sue'),
-        # 质量 / 价值
-        pl.when(pl.col('total_equity') > 0)
-        .then(pl.col('parent_net_profit__ttm') / pl.col('total_equity')).otherwise(None)
-        .alias('q_roe_ttm'),
-        pl.when(pl.col('total_assets') > 0)
-        .then(pl.col('parent_net_profit__ttm') / pl.col('total_assets')).otherwise(None)
-        .alias('q_roa_ttm'),
-        pl.when(pl.col('revenue__ttm') > 0)
-        .then(pl.col('gross_profit__ttm') / pl.col('revenue__ttm')).otherwise(None)
-        .alias('q_gross_margin'),
-        pl.when(pl.col('total_assets') > 0)
-        .then(pl.col('revenue__ttm') / pl.col('total_assets')).otherwise(None)
-        .alias('q_asset_turnover'),
-        pl.when(pl.col('total_assets') > 0)
-        .then((pl.col('parent_net_profit__ttm') - pl.col('operating_cf__ttm'))
-              / pl.col('total_assets')).otherwise(None).alias('q_accruals'),
-        pl.when(pl.col('parent_net_profit__ttm') > 0)
-        .then(pl.col('operating_cf__ttm') / pl.col('parent_net_profit__ttm'))
-        .otherwise(None).alias('q_ocf_to_profit'),
-    ])
-    keep = ['ts_code', 'ann_date', 'end_date', 'g_revenue_yoy', 'g_profit_yoy', 'g_sue',
-            'q_roe_ttm', 'q_roa_ttm', 'q_gross_margin', 'q_asset_turnover',
-            'q_accruals', 'q_ocf_to_profit',
-            'parent_net_profit__ttm', 'revenue__ttm', 'operating_cf__ttm']
-    rep = rep.select(keep).filter(pl.col('ann_date').is_not_null()) \
-             .sort(['ts_code', 'ann_date']) \
-             .unique(subset=['ts_code', 'ann_date'], keep='last') \
-             .sort(['ts_code', 'ann_date'])
+    rep = candidates.build_pit_reports(inc, bal, cf)
     log(f'财务报告表 {rep.height:,} 行 / {rep["ts_code"].n_unique()} 只')
     return rep
 
@@ -420,26 +280,15 @@ def stage_financial(base_cs: pl.DataFrame) -> None:
     rep.write_parquet(OUT / 'financial_reports.parquet')
 
     cross = base_cs.select(['ts_code', 'date']).unique().sort(['ts_code', 'date'])
-    j = cross.join_asof(rep, left_on='date', right_on='ann_date', by='ts_code',
-                        strategy='backward')
-
     val = pl.read_parquet(
         ROOT / 'data/local_store/meta/financials/valuation_daily.parquet',
         columns=['ts_code', 'trade_date', 'total_mv']
     ).filter((pl.col('trade_date') >= EVAL_START) & (pl.col('trade_date') <= END)) \
      .sort(['ts_code', 'trade_date'])
-    j = j.sort(['ts_code', 'date']).join_asof(
-        val, left_on='date', right_on='trade_date', by='ts_code', strategy='backward')
-
-    j = j.with_columns([
-        pl.when(pl.col('total_mv') > 0)
-        .then(pl.col('parent_net_profit__ttm') / pl.col('total_mv')).otherwise(None).alias('v_ep'),
-        pl.when(pl.col('total_mv') > 0)
-        .then(pl.col('operating_cf__ttm') / pl.col('total_mv')).otherwise(None).alias('v_cfp'),
-        pl.when(pl.col('total_mv') > 0)
-        .then(pl.col('revenue__ttm') / pl.col('total_mv')).otherwise(None).alias('v_sp'),
-    ])
-    out = j.select(['date', 'ts_code', *FIN_CANDIDATES])
+    # 本脚本为历史评估口径：不做财务时效守卫，故显式传 None（与 L3 主口径分开）
+    out = candidates.compute_financial_candidates(
+        cross, rep, val, max_staleness_months=None
+    ).select(['date', 'ts_code', *FIN_CANDIDATES])
     out.write_parquet(OUT / 'financial_cross.parquet')
     log(f'财务截面 {out.height:,} 行')
     _progress('financial', 'done', rows=out.height)

@@ -50,6 +50,12 @@ NEW_STOCK_DAYS = 60
 #: 默认因子回看交易日数。
 DEFAULT_LOOKBACK = 20
 N_GROUPS = 10
+#: 横截面线的多头组：第 10 组（高端做多）与第 1 组（低端做多）。
+#: 两条线共用同一套窗口、基准、成本与统计，只换多头组索引。
+CS_LINES = ('cs_top_decile_long', 'cs_bottom_decile_long')
+#: 横截面线 -> 多头组索引（组按信号值升序，第 0 组最低）。
+LONG_GROUP_INDEX = {'cs_top_decile_long': N_GROUPS - 1,
+                    'cs_bottom_decile_long': 0}
 LAG_MAX = 6
 TRADING_DAYS = 252
 
@@ -257,9 +263,11 @@ def build_cross_section(  # noqa: C901
         ``data_sufficient`` / ``reasons`` / ``metadata`` 的字典；``cost`` 由
         S4 实际成交经 ``attach_execution_costs`` 回填。
     """
-    if windows.get('line') != 'cs_top_decile_long':
+    line = windows.get('line')
+    if line not in CS_LINES:
         raise CrossSectionError(
-            f"windows.line 必须是 cs_top_decile_long，实际 {windows.get('line')!r}")
+            f'windows.line 必须取 {CS_LINES}，实际 {line!r}')
+    long_index = LONG_GROUP_INDEX[str(line)]
     if not isinstance(frames, Mapping):
         raise CrossSectionError('frames 必须是 {ts_code: DataFrame} 映射')
     conventions = _conventions(spec)
@@ -374,11 +382,12 @@ def build_cross_section(  # noqa: C901
             mean = _mean(values)
             group_excess.append(float('nan') if mean is None or benchmark is None
                                 else float(mean - benchmark))
-        top = groups[-1]
+        top = groups[long_index]
         top_values = [forwards[code] for code in top if code in forwards]
         top_mean = _mean(top_values)
         if top_mean is None or benchmark is None:
-            skipped.append(f'{window["window_id"]}:top_decile_empty')
+            label = 'top' if long_index == N_GROUPS - 1 else 'bottom'
+            skipped.append(f'{window["window_id"]}:{label}_decile_empty')
             continue
         excess = float(top_mean - benchmark)
 
@@ -428,6 +437,8 @@ def build_cross_section(  # noqa: C901
         'min_pairs': int(min_pairs),
         'min_valid_stocks': int(min_valid_stocks),
         'new_stock_days': NEW_STOCK_DAYS,
+        'line': line,
+        'long_group_index': int(long_index),
         'st_filter': 'unwired',
         'delisting_default_basis': '折价',
         'skipped_windows': skipped,
@@ -562,10 +573,12 @@ def attach_execution_costs(result: Mapping[str, Any],
     average = float(np.mean(costs)) if costs else 0.0
     decile_rows = result.get('decile_rows') or []
     if decile_rows:
+        long_index = int((result.get('metadata') or {}).get(
+            'long_group_index', N_GROUPS - 1))
         annual = []
         for index in range(N_GROUPS):
             value = _annualize([row[index] for row in decile_rows], h)
-            if index == N_GROUPS - 1 and value is not None:
+            if index == long_index and value is not None:
                 value -= average
             annual.append(float('nan') if value is None else value)
         result['decile_annual_net_excess'] = annual
@@ -580,6 +593,8 @@ def attach_execution_costs(result: Mapping[str, Any],
 
 
 __all__ = [
+    'CS_LINES',
+    'LONG_GROUP_INDEX',
     'CrossSectionError',
     'build_cross_section',
     'attach_execution_costs',
