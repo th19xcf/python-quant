@@ -73,13 +73,22 @@ class MarginMomentumFilter:
                 .sort('trade_date')['trade_date'].to_list())
 
     def _day_frame(self, day: date) -> pl.DataFrame | None:
+        """按月读一次（只取三列），当日过滤在内存里做。
+
+        实测：整月文件的行组按整月写，``trade_date`` 谓词无法跳读，逐日
+        ``scan + filter + collect`` 在多日回放里反而慢约 15 倍（见
+        ``work/fix-tradability-cache-scan-20261219``）；因此这里保留按月
+        缓存，只把列裁剪与 collect 显式放进扫描层。
+        """
         month = f'{day:%Y%m}'
         frame = self._months.get(month)
         if frame is None:
             path = self._dir / f'margin_detail_{month}.parquet'
             if not path.is_file():
                 return None
-            frame = pl.read_parquet(path, columns=['trade_date', 'ts_code', 'rzye'])
+            frame = (pl.scan_parquet(path)
+                     .select('trade_date', 'ts_code', 'rzye')
+                     .collect())
             self._months[month] = frame
         return frame.filter(pl.col('trade_date') == day).select('ts_code', 'rzye')
 

@@ -745,7 +745,11 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
     rules = ExecutionRules()
     cost_model = config.make_cost_model()
     dates = sorted(frame['date'].unique().to_list())
-    by_date = {day: frame.filter(pl.col('date') == day).to_dicts() for day in dates}
+    # 一次分组取代「按日整表切片」：分组内保持原行序，to_dicts 与
+    # `frame.filter(date == day)` 逐值一致；日期数 D 时不再做 D 次全表扫描。
+    by_date = {key[0]: part.to_dicts()
+               for key, part in frame.partition_by(
+                   'date', as_dict=True, maintain_order=True).items()}
     by_code_by_date = {
         day: {str(row['ts_code']): row for row in rows}
         for day, rows in by_date.items()
