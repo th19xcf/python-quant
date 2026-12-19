@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "doc": ".github/workflows/ci.yml offline-full job",
   "marker": "requires_data",
   "method": "在无 data/local_store 的独立 git worktree（detached HEAD 5f9a2ab）跑全量 pytest 得离线基线；失败按「缺真实列存 / 既有非数据型失败」两分类，逐 nodeid 记入 requires_data 与 known_failures",
@@ -478,7 +478,8 @@
     "tests/test_volume_unit_repair.py",
     "tests/test_workbench_shell.py",
     "tests/test_zero_cost_spec.py",
-    "tests/test_fundflow_valuation_wiring.py"
+    "tests/test_fundflow_valuation_wiring.py",
+    "tests/test_data_closure_check.py"
   ],
   "requires_data": {
     "tests/test_daily_update_guards.py::test_main_dry_run_resume_from_prints_skipped_steps": {

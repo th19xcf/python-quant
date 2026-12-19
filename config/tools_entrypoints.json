@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -638,6 +638,19 @@
       ],
       "callers": [
         "tools/daily_update.py（日更步骤 fundflow_valuation，需 --allow-remote）"
+      ]
+    },
+    {
+      "path": "tools/data_closure_check.py",
+      "category": "体检与校验",
+      "purpose": "数据收口只读核查：行业 PIT 覆盖率（交易日/标的双维度）、4 组无公告双真实值、001235 定性、缺除权日残留行与 7 行已被替代、603435/688835 的 ex_date；输出中文 Markdown 报告，缺件判 requires_data（退出码 3），不写 data/。",
+      "usage": [
+        "python tools/data_closure_check.py",
+        "python tools/data_closure_check.py --store data/local_store --asof 2026-12-19",
+        "python tools/data_closure_check.py --out reports/数据收口核查_2026-12-19.md"
+      ],
+      "callers": [
+        "人工本机收口核对（.venv 下运行）"
       ]
     }
   ],

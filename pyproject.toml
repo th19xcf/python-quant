@@ -363,6 +363,7 @@ files = [
     "tools/factor_report.py",
     "tools/performance_report.py",
     "tools/portfolio_optimize.py",
+    "tools/data_closure_check.py",
 ]
 follow_imports = "silent"
 
