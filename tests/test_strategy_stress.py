@@ -257,7 +257,7 @@ def test_optimize_strategy_enforces_oos_by_default():
     engine.set_strategy(MAStrategy(short_window=5, long_window=20))
     opt_out = engine.optimize_strategy(
         {'short_window': [3]}, initial_capital=1_000_000.0, max_workers=1,
-        validation='none',
+        validation='none', apply_best_params=False,
     )
     assert 'oos_validation' not in opt_out
 
@@ -270,7 +270,7 @@ def test_optimize_strategy_reports_disabled_oos_on_short_data():
     engine.set_strategy(MAStrategy(short_window=5, long_window=20))
     result = engine.optimize_strategy(
         {'short_window': [3]}, initial_capital=1_000_000.0, max_workers=1,
-        oos_ratio=0.3,
+        oos_ratio=0.3, apply_best_params=False,
     )
 
     oos = result['oos_validation']

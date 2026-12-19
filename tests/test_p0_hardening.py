@@ -268,7 +268,7 @@ def test_full_sample_grid_is_reference_only():
     assert optimized['selection_sample'] == 'in_sample'
     assert 'full_sample_best_params' in optimized['leakage_guard']
 
-    _, no_oos = _optimize(_osc_frame(), validation='none')
+    _, no_oos = _optimize(_osc_frame(), validation='none', apply_best_params=False)
     assert no_oos['selection_sample'] == 'full_sample_no_oos'
     assert no_oos['leakage_guard']['strict_in_sample_selection'] is False
     assert no_oos['in_sample_optimization_results'] == []
@@ -405,7 +405,7 @@ def test_failed_grid_combinations_are_counted_and_block_selection(monkeypatch):
     monkeypatch.setattr(engine, '_run_single_backtest', flaky)
     relaxed = engine.optimize_strategy(
         {'short_window': [3, 5, 8]}, max_workers=1, validation='none',
-        max_failed_ratio=1.0,
+        max_failed_ratio=1.0, apply_best_params=False,
     )
     assert relaxed['failed_combinations']
     assert relaxed['failed_ratio'] > 0

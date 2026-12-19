@@ -9,8 +9,13 @@
     --industry-caps      行业上限 JSON，如 ``{"银行": 0.3}``
 
 输出：JSON（默认 stdout，可用 ``--output`` 落盘），含权重、组合收益 /
-波动 / Sharpe、风险贡献与求解诊断。缺少输入或样本不足时输出
-``status=error`` 与 ``code=requires_data``，不伪造权重。
+波动 / Sharpe、风险贡献、收敛判定（``converged`` / ``convergence``）与求解诊断。
+缺少输入或样本不足时输出 ``status=error`` 与 ``code=requires_data``，不伪造权重。
+
+退出码：0 收敛成功（或 ``--allow-nonconverged`` 显式放行）、2 缺数据 / 输入
+非法、3 可选后端不可用、4 求解失败 / 约束不可行、5 未收敛（默认拦截）。
+未收敛时默认不给权重；``--allow-nonconverged`` 放行后 stdout（``--output``
+时）与 JSON 的 ``warnings`` / ``convergence`` 里同时留证。
 
 用法::
 
@@ -51,6 +56,7 @@ _EXIT_CODES = {
     'backend_unavailable': 3,
     'backend_method_unsupported': 3,
     'optimization_failed': 4,
+    'not_converged': 5,
 }
 
 
@@ -75,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--analytic-gradient', action='store_true',
         help='原生后端启用目标函数解析梯度（默认有限差分，与基线一致）')
+    parser.add_argument(
+        '--allow-nonconverged', action='store_true',
+        help='显式放行未收敛解（默认拦截并退出码 5）；放行时在输出中留证')
     parser.add_argument('--output', type=Path, help='结果 JSON 输出路径；缺省 stdout')
     return parser
 
@@ -218,6 +227,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         covariance_method=args.covariance_method,
         backend=args.backend,
         analytic_gradient=args.analytic_gradient,
+        require_convergence=not args.allow_nonconverged,
     )
     payload = {'status': 'ok', **result.as_dict()}
     payload['inputs'] = {
@@ -226,6 +236,15 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         'covariance_input': covariance is not None,
         'covariance_method': args.covariance_method,
     }
+    if not result.converged:
+        convergence = result.convergence
+        payload['warnings'] = [
+            '求解器未收敛（success=False，'
+            f'status={convergence["solver_status"]}，'
+            f'nit={convergence["iterations"]}，'
+            f'nfev={convergence["evaluations"]}）：已按 --allow-nonconverged '
+            '显式放行，输出权重可能不是最优解，不得当作收敛结果使用'
+        ]
     return payload
 
 
@@ -238,13 +257,30 @@ def _emit(payload: dict[str, Any], output: Path | None) -> None:
     output.write_text(text + '\n', encoding='utf-8')
 
 
+def _emit_warnings(payload: dict[str, Any], output: Path | None) -> None:
+    """把放行留证同时写到 stderr 与 stdout。
+
+    ``--output`` 缺省时 JSON 本身就在 stdout（留证随 JSON 一起输出），此时
+    stdout 只保留 JSON 不被污染；结果落盘时 stdout 补一行 WARNING 供人看。
+    """
+    for warning in payload.get('warnings') or []:
+        line = f'WARNING: {warning}'
+        print(line, file=sys.stderr)
+        if output is not None:
+            print(line)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         payload = _run(args)
     except PortfolioError as exc:
         code = getattr(exc, 'code', 'portfolio_error')
-        _emit({'status': 'error', 'code': code, 'message': str(exc)}, args.output)
+        error_payload: dict[str, Any] = {
+            'status': 'error', 'code': code, 'message': str(exc)}
+        if code == 'not_converged':
+            error_payload['converged'] = False
+        _emit(error_payload, args.output)
         return _EXIT_CODES.get(code, 1)
     except (OSError, json.JSONDecodeError) as exc:
         _emit(
@@ -254,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     _emit(payload, args.output)
+    _emit_warnings(payload, args.output)
     return 0
 
 

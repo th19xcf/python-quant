@@ -5,6 +5,8 @@
 
 - 输入：预期收益向量 + 协方差矩阵，或收益矩阵（用于估计协方差）；
 - 输出：权重、组合年化收益 / 波动 / Sharpe、风险贡献与求解诊断；
+- 收敛闸门：原生后端未收敛（``success=False``）时默认抛 ``not_converged`` 而不
+  返回权重，显式 ``require_convergence=False`` 才放行并留证；
 - 缺少数据或样本不足时抛 ``requires_data``，不填零、不伪造。
 
 默认后端为 numpy / scipy 的 SLSQP；``pypfopt`` / ``riskfolio`` 仅是惰性
@@ -54,7 +56,7 @@ def _industry_constraint_jacobian(size: int, indices: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class OptimizationResult:
-    """单次组合优化的权重、组合指标与诊断。"""
+    """单次组合优化的权重、组合指标、诊断与收敛判定。"""
 
     weights: np.ndarray
     asset_names: tuple[str, ...]
@@ -63,6 +65,28 @@ class OptimizationResult:
     sharpe: float
     risk_contributions: np.ndarray
     diagnostics: dict[str, Any]
+    converged: bool = True
+
+    @property
+    def convergence(self) -> dict[str, Any]:
+        """收敛判定证据块：求解器状态、迭代与目标评估次数、初值点收敛数。
+
+        ``converged=False`` 只可能出现在显式放行（``require_convergence=False``）
+        的情形；默认路径未收敛即抛错，不产出权重。
+        """
+        diagnostics = self.diagnostics
+        return {
+            'converged': bool(self.converged),
+            'solver_success': bool(diagnostics.get('solver_success', False)),
+            'solver_status': int(diagnostics.get('solver_status', 0)),
+            'solver_message': str(diagnostics.get('solver_message', '')),
+            'iterations': int(diagnostics.get('solver_iterations', 0)),
+            'evaluations': int(diagnostics.get('solver_evaluations', 0)),
+            'starts': int(diagnostics.get('solver_starts', 0)),
+            'converged_starts': int(diagnostics.get('solver_converged_starts', 0)),
+            'nonconverged_allowed': bool(
+                diagnostics.get('nonconverged_allowed', False)),
+        }
 
     def as_dict(self) -> dict[str, Any]:
         """转为可 JSON 序列化的字典（非有限标量转为 ``None``）。"""
@@ -79,6 +103,8 @@ class OptimizationResult:
                 for name, value in zip(
                     self.asset_names, self.risk_contributions, strict=True)
             },
+            'converged': bool(self.converged),
+            'convergence': self.convergence,
             'diagnostics': dict(self.diagnostics),
         }
 
@@ -103,6 +129,11 @@ class PortfolioOptimizer:
             1~2 个数量级，但 max_sharpe 在 n≥100 时可能触发 SLSQP 线搜索
             失败（已知问题，不在本补丁修求解器）。线性约束恒用解析
             Jacobian，不受该开关影响。
+        require_convergence: 原生后端是否要求求解器收敛；默认 ``True``。
+            未收敛（``success=False``，如 SLSQP ``status=8``）时抛
+            ``optimization_failed``（``code='not_converged'``），不返回权重；
+            置 ``False`` 为显式放行，结果 ``converged=False`` 并在
+            ``convergence`` / ``diagnostics`` 中留证。
     """
 
     method: str = 'max_sharpe'
@@ -116,6 +147,7 @@ class PortfolioOptimizer:
     annualize_covariance: bool = True
     periods_per_year: int = 252
     analytic_gradient: bool = False
+    require_convergence: bool = True
 
     def optimize(
         self,
@@ -163,11 +195,16 @@ class PortfolioOptimizer:
         industry = self._resolve_industry_constraints(names, lower)
 
         if self.backend == 'native':
-            weights, solver = self._solve_native(mu, cov, lower, upper, industry)
+            weights, solver, solve_stats = self._solve_native(
+                mu, cov, lower, upper, industry)
+            converged = bool(solver.success)
         else:
             weights = self._backend_weights(
                 mu, cov, names, lower, upper, industry, returns)
             solver = _BackendSolver(self.backend)
+            # 第三方后端在适配层内部已判定成功与否，失败会抛错而非返回权重。
+            solve_stats = {}
+            converged = True
 
         return self._build_result(
             weights, mu, cov, names,
@@ -178,6 +215,8 @@ class PortfolioOptimizer:
             lower=lower,
             upper=upper,
             solver=solver,
+            converged=converged,
+            solve_stats=solve_stats,
         )
 
     def _validate_method_and_backend(self) -> None:
@@ -285,7 +324,12 @@ class PortfolioOptimizer:
         lower: np.ndarray,
         upper: np.ndarray,
         industry: tuple[tuple[np.ndarray, float], ...],
-    ) -> tuple[np.ndarray, Any]:
+    ) -> tuple[np.ndarray, Any, dict[str, int]]:
+        """多初值 SLSQP；返回 ``(权重, 最优初值的 OptimizeResult, 初值统计)``。
+
+        默认在选中解未收敛（``success=False``）时抛 ``code='not_converged'``，
+        不把未收敛权重交给下游；``require_convergence=False`` 时放行并留证。
+        """
         bounds = [
             (float(low), float(high))
             for low, high in zip(lower, upper, strict=True)
@@ -310,6 +354,7 @@ class PortfolioOptimizer:
                 lambda w, idx=indices: _industry_constraint_jacobian(
                     int(np.size(w)), idx))
         best: tuple[float, np.ndarray, Any] | None = None
+        solve_stats = {'starts': 0, 'converged_starts': 0}
         for start in self._starting_points(mu, cov, lower, upper):
             outcome = minimize(
                 objective,
@@ -320,6 +365,9 @@ class PortfolioOptimizer:
                 constraints=constraints,
                 options={'maxiter': 500, 'ftol': 1e-12},
             )
+            solve_stats['starts'] += 1
+            if bool(outcome.success):
+                solve_stats['converged_starts'] += 1
             weights = np.asarray(outcome.x, dtype=float)
             penalty = self._infeasibility(weights, lower, upper, industry)
             value = float(outcome.fun) if np.isfinite(outcome.fun) else float('inf')
@@ -336,7 +384,18 @@ class PortfolioOptimizer:
         if violation > _FEASIBILITY_TOL:
             raise OptimizationFailedError(
                 f'组合约束不可行或求解失败（违反量 {violation:.3g}）：{outcome.message}')
-        return weights, outcome
+        if not bool(outcome.success) and self.require_convergence:
+            raise OptimizationFailedError(
+                f'求解器未收敛（success=False，status={int(outcome.status)}，'
+                f'nit={int(getattr(outcome, "nit", 0))}，'
+                f'nfev={int(getattr(outcome, "nfev", 0))}，'
+                f'约束违反量 {violation:.3g}）：{outcome.message}；'
+                f'{solve_stats["converged_starts"]}/{solve_stats["starts"]} 个初值收敛；'
+                '如需接受该解请显式放行 require_convergence=False'
+                '（CLI: --allow-nonconverged）',
+                code='not_converged',
+            )
+        return weights, outcome, solve_stats
 
     @staticmethod
     def _starting_points(
@@ -477,6 +536,8 @@ class PortfolioOptimizer:
         lower: np.ndarray,
         upper: np.ndarray,
         solver: Any,
+        converged: bool,
+        solve_stats: Mapping[str, int],
     ) -> OptimizationResult:
         array = np.asarray(weights, dtype=float)
         expected_return = float(array @ mu)
@@ -523,6 +584,11 @@ class PortfolioOptimizer:
             'solver_status': int(solver.status),
             'solver_message': str(solver.message),
             'solver_iterations': int(getattr(solver, 'nit', 0)),
+            'solver_evaluations': int(getattr(solver, 'nfev', 0)),
+            'solver_starts': int(solve_stats.get('starts', 0)),
+            'solver_converged_starts': int(solve_stats.get('converged_starts', 0)),
+            'converged': bool(converged),
+            'nonconverged_allowed': not self.require_convergence,
             'objective': _finite_or_none(float(getattr(solver, 'fun', float('nan')))),
         }
         return OptimizationResult(
@@ -533,6 +599,7 @@ class PortfolioOptimizer:
             sharpe=sharpe,
             risk_contributions=risk_contributions,
             diagnostics=diagnostics,
+            converged=bool(converged),
         )
 
 
@@ -564,6 +631,7 @@ def optimize_portfolio(
     annualize_covariance: bool = True,
     periods_per_year: int = 252,
     analytic_gradient: bool = False,
+    require_convergence: bool = True,
 ) -> OptimizationResult:
     """无状态便捷入口，参数语义见 :class:`PortfolioOptimizer`。"""
     optimizer = PortfolioOptimizer(
@@ -578,6 +646,7 @@ def optimize_portfolio(
         annualize_covariance=annualize_covariance,
         periods_per_year=periods_per_year,
         analytic_gradient=analytic_gradient,
+        require_convergence=require_convergence,
     )
     return optimizer.optimize(
         expected_returns, covariance, returns=returns, asset_names=asset_names)

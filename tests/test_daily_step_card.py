@@ -62,7 +62,8 @@ def test_step_card_fields_and_status(tmp_path, monkeypatch):
     assert card['exit'] == 1
     assert card['seconds'] == 20.5
     assert card['counts'] == {'steps': 3, 'ok': 1, 'skipped': 0, 'warning': 0,
-                             'failed': 2, 'failed_critical': 2, 'not_run': 1}
+                             'failed': 2, 'failed_critical': 2,
+                             'dependency_missing': 0, 'not_run': 1}
     # 状态口径与 _StepOutcome.status 同源：critical 步的 source_lag 记 failed
     assert {item['step']: item['status'] for item in card['steps']} == {
         'build': 'ok', 'manifest': 'failed', 'fund_quote': 'failed'}
