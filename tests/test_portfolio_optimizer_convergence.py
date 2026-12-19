@@ -58,31 +58,60 @@ def _factor_covariance(seed: int, n_assets: int) -> tuple[np.ndarray, np.ndarray
 
 @pytest.fixture(scope='module')
 def nonconverged_inputs() -> tuple[np.ndarray, np.ndarray]:
-    """n=60 时 SLSQP ``success=False`` / ``status=8``（本地实测，约 0.5 s）。"""
+    """n=60 / seed=42：3 个初值中 1 个收敛，2 个 ``status=8`` 但目标值低约 1.1e-10。
+
+    这是「未收敛解目标值略低」的选解判别场景（本地实测，约 0.5 s）。
+    """
     return _factor_covariance(42, 60)
 
 
-def test_nonconverged_is_blocked_by_default_without_weights(
+@pytest.fixture(scope='module')
+def all_nonconverged_inputs() -> tuple[np.ndarray, np.ndarray]:
+    """n=45 / seed=4：3 个初值全部 ``success=False``（本地实测）。"""
+    return _factor_covariance(4, 45)
+
+
+def test_converged_start_wins_over_slightly_better_nonconverged(
     nonconverged_inputs: tuple[np.ndarray, np.ndarray],
 ) -> None:
+    """要求收敛时只在收敛解里比目标值：目标值低 1e-10 的未收敛初值不得盖掉收敛解。"""
     expected, covariance = nonconverged_inputs
+    result = optimize_portfolio(expected, covariance, method='max_sharpe')
+
+    convergence = result.convergence
+    assert convergence['starts'] == 3
+    assert convergence['converged_starts'] == 1
+    assert result.converged is True
+    assert convergence['solver_success'] is True
+    assert convergence['solver_status'] == 0
+    assert convergence['nonconverged_allowed'] is False
+    assert result.diagnostics['converged'] is True
+    assert np.isclose(float(result.weights.sum()), 1.0, atol=1e-8)
+
+
+def test_all_nonconverged_is_blocked_by_default_without_weights(
+    all_nonconverged_inputs: tuple[np.ndarray, np.ndarray],
+) -> None:
+    expected, covariance = all_nonconverged_inputs
     with pytest.raises(OptimizationFailedError) as excinfo:
         optimize_portfolio(expected, covariance, method='max_sharpe')
 
     assert excinfo.value.code == 'not_converged'
     message = str(excinfo.value)
     assert 'success=False' in message
-    assert 'status=8' in message
     assert 'nit=' in message and 'nfev=' in message
+    assert '0/3 个初值收敛' in message
     assert '--allow-nonconverged' in message
 
 
 def test_nonconverged_allowed_returns_weights_with_evidence(
     nonconverged_inputs: tuple[np.ndarray, np.ndarray],
 ) -> None:
+    """显式放行时行为不变：仍按目标值取解（含未收敛解）并留证。"""
     expected, covariance = nonconverged_inputs
     result = optimize_portfolio(
         expected, covariance, method='max_sharpe', require_convergence=False)
+    strict = optimize_portfolio(expected, covariance, method='max_sharpe')
 
     assert result.converged is False
     convergence = result.convergence
@@ -92,11 +121,11 @@ def test_nonconverged_allowed_returns_weights_with_evidence(
     assert convergence['solver_message']
     assert convergence['iterations'] > 0
     assert convergence['evaluations'] > 0
-    assert convergence['starts'] >= 1
-    # 多初值起点中是否有收敛解随平台漂移（本机：3 个起点里 1 个 status=0、
-    # 选中解 status=8 且目标仅低 1.1e-10），故只断言「至少一个起点未收敛」。
-    assert 0 <= convergence['converged_starts'] < convergence['starts']
+    assert convergence['starts'] == 3
+    assert convergence['converged_starts'] == 1
     assert convergence['nonconverged_allowed'] is True
+    # 放行路径仍取目标值最优解：比收敛解的目标值更低（max_sharpe 目标值为 -Sharpe）。
+    assert result.diagnostics['objective'] < strict.diagnostics['objective']
 
     assert result.diagnostics['converged'] is False
     assert result.diagnostics['nonconverged_allowed'] is True
@@ -179,9 +208,9 @@ def _run_cli(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
 
 
 def test_cli_blocks_nonconverged_with_exit_code_5(
-    tmp_path: Path, nonconverged_inputs: tuple[np.ndarray, np.ndarray],
+    tmp_path: Path, all_nonconverged_inputs: tuple[np.ndarray, np.ndarray],
 ) -> None:
-    expected, covariance = nonconverged_inputs
+    expected, covariance = all_nonconverged_inputs
     covariance_path, expected_path = _write_inputs(tmp_path, expected, covariance)
     output = tmp_path / 'blocked.json'
 

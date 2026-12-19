@@ -327,8 +327,9 @@ class PortfolioOptimizer:
     ) -> tuple[np.ndarray, Any, dict[str, int]]:
         """多初值 SLSQP；返回 ``(权重, 最优初值的 OptimizeResult, 初值统计)``。
 
-        默认在选中解未收敛（``success=False``）时抛 ``code='not_converged'``，
-        不把未收敛权重交给下游；``require_convergence=False`` 时放行并留证。
+        ``require_convergence=True`` 时只在收敛初值之间比目标值，无收敛初值才退回
+        未收敛最优解并按 ``not_converged`` 抛错，不把未收敛权重交给下游；
+        ``require_convergence=False`` 时按目标值取解并放行、留证。
         """
         bounds = [
             (float(low), float(high))
@@ -354,6 +355,7 @@ class PortfolioOptimizer:
                 lambda w, idx=indices: _industry_constraint_jacobian(
                     int(np.size(w)), idx))
         best: tuple[float, np.ndarray, Any] | None = None
+        converged_best: tuple[float, np.ndarray, Any] | None = None
         solve_stats = {'starts': 0, 'converged_starts': 0}
         for start in self._starting_points(mu, cov, lower, upper):
             outcome = minimize(
@@ -377,9 +379,17 @@ class PortfolioOptimizer:
             score = value + excess * 1e6
             if best is None or score < best[0]:
                 best = (score, weights, outcome)
+            if bool(outcome.success) and (
+                    converged_best is None or score < converged_best[0]):
+                converged_best = (score, weights, outcome)
         if best is None:
             raise OptimizationFailedError('SLSQP 未返回任何解')
-        _, weights, outcome = best
+        # 要求收敛时只在收敛解之间比目标值：未收敛解的目标值常只低 ~1e-10（机器精度
+        # 噪声），若参与比较会盖掉已收敛解并触发误拦。全部未收敛才退回未收敛最优解，
+        # 交由下面的闸门按原语义报错。
+        pool = converged_best if (
+            self.require_convergence and converged_best is not None) else best
+        _, weights, outcome = pool
         violation = self._infeasibility(weights, lower, upper, industry)
         if violation > _FEASIBILITY_TOL:
             raise OptimizationFailedError(
