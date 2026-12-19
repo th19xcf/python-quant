@@ -855,28 +855,37 @@ def _index_gap_paths(backup_root: Path, paths: list[str]) -> set[str]:
 
 def classify_backup_paths(
     backup_root: Path, paths: list[str], *, source_root: Path = ROOT,
-) -> tuple[list[str], list[str], list[str]]:
-    """把待提交路径分成「正常 add / 强制 add / 跳过」，杜绝被 .gitignore 静默拦掉。
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """把待提交路径分成四组，杜绝被 .gitignore 静默拦掉或整批中断。
 
     两仓 .gitignore 一致，但源仓存在 ``git add -f`` 才入库的路径（如 ``work/`` 下的
-    前向记录）：备份仓里它们可能仍是未跟踪状态，``git add -A -- <path>`` 会整条
-    失败（``The following paths are ignored``），导致本次应同步的文件全部漏带。
-    判定顺序（2026-12-19 事故）：
+    前向记录、外置公告 PDF）：备份仓里它们可能仍是未跟踪状态，``git add -A -- <path>``
+    会整条失败（``The following paths are ignored``），导致本次应同步的文件全部漏带；
+    对「已跟踪但被忽略」的路径，``git add -A`` 同样报该错。判定顺序：
 
-    1. 备份仓已跟踪 → 正常 ``git add -A``（删除也走这组）；
-    2. 未跟踪且被忽略、但源仓已跟踪 → ``git add -f`` 强制入仓（备份仓要镜像
-       源仓的跟踪集），由调用方告警；
-    3. 未跟踪且被忽略、源仓也未跟踪 → 跳过并告警，不再静默丢文件。
+    1. 未被忽略 → 正常 ``git add -A``（普通新增 / 修改 / 删除都走这组）；
+    2. 被忽略且源仓已跟踪 → ``git add -f`` 强制入仓（备份仓镜像源仓跟踪集）；
+    3. 被忽略、源仓已取消跟踪、备份仓仍跟踪 → 源仓已明确不再入库，跳过并告警，
+       不再对备份仓执行 add（文件是否已删除由调用方决定 ``git rm --cached``）；
+    4. 被忽略、两仓都未跟踪 → 跳过并告警，不静默丢文件。
     """
     tracked = _tracked_paths(backup_root, paths)
-    ignored = _ignored_paths(backup_root, [rel for rel in paths if rel not in tracked])
+    ignored = _ignored_paths(backup_root, paths)
     src_tracked = _tracked_paths(source_root, sorted(ignored))
-    normal = [rel for rel in paths if rel in tracked or rel not in ignored]
+    normal = [rel for rel in paths if rel not in ignored]
     forced = [rel for rel in paths if rel in ignored and rel in src_tracked]
-    skipped = [rel for rel in paths if rel in ignored and rel not in src_tracked]
+    untracked = [
+        rel for rel in paths
+        if rel in ignored and rel not in src_tracked and rel in tracked
+    ]
+    skipped = [
+        rel for rel in paths
+        if rel in ignored and rel not in src_tracked and rel not in tracked
+    ]
     return (
         sorted(normal),
-        sorted(rel for rel in forced if rel not in tracked),
+        sorted(forced),
+        sorted(untracked),
         sorted(skipped),
     )
 
@@ -892,25 +901,40 @@ def commit_backup(
     """备份仓按路径限定提交并（可选）推送；只提交本次实际写入/删除的路径。
 
     逐文件显式 ``git add``（不做整批 ``add -A``），被备份仓 .gitignore 命中的路径
-    按 :func:`classify_backup_paths` 分三组处理，强制入仓与跳过都写 stderr 清单。
+    按 :func:`classify_backup_paths` 分四组处理：强制入仓、源仓已取消跟踪、两仓
+    均未跟踪都写 stderr 清单；源仓已取消跟踪的路径若盘上文件已删，改用
+    ``git rm --cached`` 只退索引（``git add`` 对该路径会报 ignored 并中断整批）。
     ``push=False`` 时只提交不推送，用于推送被拦截时留痕，绝不 force push。
     """
     paths = sorted(set(paths))
     short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
     if not paths:
         return short, '备份仓无实际写入，未提交'
-    normal, forced, skipped = classify_backup_paths(
+    normal, forced, untracked, skipped = classify_backup_paths(
         backup_root, paths, source_root=source_root,
     )
     for rel in forced:
         print(f'  备份强制入仓（源仓已跟踪，覆盖备份仓 .gitignore）：{rel}', file=sys.stderr)
     for rel in skipped:
         print(f'  备份跳过（备份仓 .gitignore 命中且源仓未跟踪）：{rel}', file=sys.stderr)
-    staged = [*normal, *forced]
+    retained = [rel for rel in untracked if (backup_root / rel).is_file()]
+    removed = [rel for rel in untracked if not (backup_root / rel).is_file()]
+    for rel in retained:
+        print(
+            f'  备份跳过（源仓已取消跟踪，备份仓保留盘上文件、不入库）：{rel}',
+            file=sys.stderr,
+        )
+    for rel in removed:
+        print(
+            f'  备份退索引（源仓已取消跟踪且文件已删）：{rel}', file=sys.stderr,
+        )
+    staged = [*normal, *forced, *removed]
     for rel in normal:
         _git(['add', '-A', '--', rel], cwd=backup_root)
     for rel in forced:
         _git(['add', '-f', '--', rel], cwd=backup_root)
+    for rel in removed:
+        _git(['rm', '--cached', '--ignore-unmatch', '--', rel], cwd=backup_root)
     if not staged:
         return short, '备份仓无新增变更，未推送'
     pending = _nul_items(

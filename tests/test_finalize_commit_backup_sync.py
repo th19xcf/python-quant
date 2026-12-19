@@ -200,3 +200,73 @@ def test_index_gap_paths_still_committed_when_content_same(tmp_path: Path) -> No
 
     assert [change.path for change in sweep] == ['work/records.csv']
     assert fc._index_gap_paths(dst, ['work/records.csv']) == {'work/records.csv'}
+
+
+def _pair_with_pdf_ignored(tmp_path: Path) -> tuple[Path, Path]:
+    """两仓都跟踪、且都被 ``/docs/pdf/`` 忽略的公告 PDF 基线对。"""
+    src, dst = _pair(tmp_path)
+    for repo in (src, dst):
+        _write(repo, '.gitignore', '/docs/pdf/\n')
+        _write(repo, 'docs/pdf/x.pdf', '%PDF-1.4 x\n')
+        _write(repo, 'a.txt', 'base\n')
+        _run(['git', 'add', '-A'], repo)
+        _run(['git', 'add', '-f', '--', 'docs/pdf/x.pdf'], repo)
+    _commit(src, '2026-12-06T09:00:00+0800')
+    _commit(dst, '2026-12-06T09:00:00+0800')
+    return src, dst
+
+
+def test_untracked_in_source_ignored_path_skipped_not_fatal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """源仓已取消跟踪且被忽略的路径：跳过并告警，同批正常文件仍同步入库。"""
+    src, dst = _pair_with_pdf_ignored(tmp_path)
+    _run(['git', 'rm', '--cached', '--', 'docs/pdf/x.pdf'], src)
+    _commit(src, '2026-12-06T10:00:00+0800')
+    _write(src, 'a.txt', 'new\n')
+    _commit(src, '2026-12-06T10:30:00+0800')
+    assert (src / 'docs/pdf/x.pdf').is_file()
+
+    fc.sync_backup(dst, [fc.Change('M', 'a.txt')], source_root=src)
+    _short, state = fc.commit_backup(
+        dst, ['a.txt', 'docs/pdf/x.pdf'], 'abcdef123456', push=False, source_root=src
+    )
+
+    err = capsys.readouterr().err
+    assert '备份跳过' in err
+    assert 'docs/pdf/x.pdf' in err
+    assert state == '已提交未推送（--no-push）'
+    assert (dst / 'a.txt').read_text(encoding='utf-8') == 'new\n'
+    published = subprocess.run(
+        ['git', 'show', 'HEAD:a.txt'], cwd=dst, check=True,
+        capture_output=True, text=True,
+    ).stdout
+    assert published == 'new\n'
+    assert (dst / 'docs/pdf/x.pdf').read_text(encoding='utf-8') == '%PDF-1.4 x\n'
+
+
+def test_ignored_path_with_changed_content_still_committed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """被忽略但源仓仍跟踪、内容有改动：强制入仓，不得误判成跳过。"""
+    src, dst = _pair_with_work_ignored(tmp_path)
+    _write(src, 'work/records.csv', 'v1\n')
+    _run(['git', 'add', '-f', '--', 'work/records.csv'], src)
+    _commit(src, '2026-12-06T10:00:00+0800')
+    _write(src, 'work/records.csv', 'v2\n')
+    _commit(src, '2026-12-06T10:30:00+0800')
+    _write(dst, 'work/records.csv', 'v2\n')
+
+    _short, state = fc.commit_backup(
+        dst, ['work/records.csv'], 'abcdef123456', push=False, source_root=src
+    )
+
+    err = capsys.readouterr().err
+    assert '备份强制入仓' in err
+    assert '备份跳过' not in err
+    assert state == '已提交未推送（--no-push）'
+    published = subprocess.run(
+        ['git', 'show', 'HEAD:work/records.csv'], cwd=dst, check=True,
+        capture_output=True, text=True,
+    ).stdout
+    assert published == 'v2\n'
