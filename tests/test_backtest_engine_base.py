@@ -243,7 +243,7 @@ class TestOptimizeDeterminism:
         engine.set_strategy(MAStrategy(short_window=5, long_window=20))
         return engine.optimize_strategy(
             {'short_window': [3, 5, 8], 'long_window': [15, 20, 30]},
-            validation='none', max_workers=2)
+            validation='none', max_workers=2, apply_best_params=False)
 
     def test_two_runs_select_identical_best_params(self):
         first = self._optimize()
