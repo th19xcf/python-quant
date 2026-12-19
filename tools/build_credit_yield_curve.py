@@ -39,17 +39,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import polars as pl
 
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic
-from src.data.dataset_contracts import contract_for_path, write_dataset
-from src.data.manifest_semantics import apply_semantics
-
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.dataset_contracts import contract_for_path, write_dataset  # noqa: E402
+from src.data.manifest_semantics import apply_semantics  # noqa: E402
+
 #: G-056 信用曲线任务的 staging（年报分片 + 增量分片 + progress.json）
 STAGE = ROOT / '_staging' / 'gap_close_20261111' / 'cbond'
 MACRO = ROOT / 'data' / 'local_store' / 'meta' / 'macro'

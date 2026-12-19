@@ -383,7 +383,8 @@ def _run_engine(args: argparse.Namespace) -> int:
     return 0 if rec['pass'] else 1
 
 
-#: ``--status`` 退出码：0 = 一致 / 空订单；1 = 其它不符；2 = 持仓不符；3 = 缺价
+#: ``--status`` 退出码：0 = 一致 / 空订单；1 = 其它不符（含未结算 awaiting_settlement）；
+#: 2 = 持仓不符；3 = 缺价
 STATUS_EXIT_OK = 0
 STATUS_EXIT_MISMATCH = 1
 STATUS_EXIT_POSITION_MISMATCH = 2
@@ -426,8 +427,8 @@ def _status(args: argparse.Namespace) -> int:
     优先读已落盘的对账表（``live/reconciliation/*.csv``）：全行一致返回 0，
     持仓不符（``position_mismatch``）返回 2，缺价（``missing_price``）返回 3，
     其它不符返回 1。没有对账表时按信号派生订单探缺价（缺价返回 3），派生通过
-    则仍标 ``awaiting_settlement`` 并返回 0（未对账不等于对账失败，不编造结果）。
-    空订单（无信号行且无对账行）返回 0。
+    但未结算（``awaiting_settlement``）返回 1：未完成即计入非 0，不再以 0 冒充
+    「已对账」。空订单（无信号行且无对账行）返回 0。
     """
     signals = load_signals(RECORD, on_date=args.date) if args.date else load_signals(RECORD)
     import csv as _csv
@@ -449,7 +450,9 @@ def _status(args: argparse.Namespace) -> int:
             reconcile_state, exit_code = 'requires_data', STATUS_EXIT_REQUIRES_DATA
             requires_data_reason = str(exc)
         else:
-            reconcile_state, exit_code = 'awaiting_settlement', STATUS_EXIT_OK
+            # 未结算属「本轮未完成」，按未完成计入 1（其它不符）；0 只留给
+            # 「一致 / 空订单」两种已闭环情形，避免日更与门禁把未结算读成通过。
+            reconcile_state, exit_code = 'awaiting_settlement', STATUS_EXIT_MISMATCH
     report = {
         'schema': 'l8-reconcile-status-v1',
         'state': 'awaiting_settlement' if filled == 0 else 'ready',
@@ -465,7 +468,7 @@ def _status(args: argparse.Namespace) -> int:
         'settle_requires': ['--actual <实际成交csv: date,ts_code,shares>',
                             '--r4 <R4回测csv: date,ts_code,shares>'],
         'note': '未回填真实收益/实际成交前，不做三方对账、不编造份额与收益数字；'
-                '退出码 2=持仓不符，3=缺价，1=其它不符，0=一致或空订单。',
+                '退出码 2=持仓不符，3=缺价，1=其它不符（含未结算），0=一致或空订单。',
     }
     if requires_data_reason:
         report['requires_data_reason'] = requires_data_reason

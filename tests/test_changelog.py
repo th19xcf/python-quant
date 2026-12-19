@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import os
 from pathlib import Path
 
 import pytest
@@ -203,7 +204,7 @@ def test_rejects_bad_action_and_out_of_repo_absolute_path(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="无法相对化为仓库内路径"):
         append_event(
             action="delete",
-            path=r"C:\Windows\System32\drivers\etc\hosts",
+            path=str(tmp_path.parent / "outside_repo" / "hosts"),
             task="t", reason="r", sha256="x" * 64, size_bytes=1, csv_file=csv_file,
         )
 
@@ -230,7 +231,7 @@ def test_path_normalized_to_repo_relative_forward_slash(tmp_path, monkeypatch):
 
     row2 = append_event(
         action="update",
-        path=r"data\local_store\y.parquet",
+        path=os.path.join("data", "local_store", "y.parquet"),
         task="t", reason="r", sha256="b" * 64, size_bytes=2, csv_file=csv_file,
         dedupe_window_seconds=0,
     )

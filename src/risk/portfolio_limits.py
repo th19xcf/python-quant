@@ -5,9 +5,9 @@
 （影子期）；``include_industry`` / ``include_liquidity`` 置 ``true``，
 装配总仓位、单票、行业集中度（权重 + HHI）、流动性（单日量比 + ADV 参与率）、
 现金保留与回撤熔断；``max_portfolio_volatility`` 仍为 ``null``（不启用）。
-回撤熔断带恢复出口：触发后须经过 ``drawdown_cooldown_days`` 个交易日冷却并回升到
-``-max_drawdown*(1-drawdown_recovery_ratio)`` 才恢复买入，不再是无出口的
-「只卖不买」。涨跌停 / 停牌等不可成交类硬拦截（``shadowable=False``）不受影子
+回撤熔断带恢复出口：触发后须经过 ``drawdown_cooldown_days`` 个交易日冷却（触发日
+次日为第 1 天）并回升到 ``-max_drawdown*(1-drawdown_recovery_ratio)`` 才恢复买入，
+不再是无出口的「只卖不买」。涨跌停 / 停牌等不可成交类硬拦截（``shadowable=False``）不受影子
 开关影响。
 
 行业与流动性两组的装配口径（2026-12-18 第二轮）
@@ -99,7 +99,11 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
     旧 ``MaxDrawdownCircuit`` 只在 ``dd < -limit`` 时拒买、回升过 ``-limit`` 即恢复；
     若净值长期横盘，策略会长期「只卖不买」且没有可见出口。本类增加两个条件：
 
-    - ``cooldown_days``：触发后至少再拒买这么多**不同交易日**（按权益曲线末日计）；
+    - ``cooldown_days``：触发后须再经过 N 个交易日才允许恢复，触发日次日为第 1 天。
+      触发落在第 T 个交易日时，冷却覆盖 T+1…T+N，最早 T+N+1 可恢复；``cooldown_days=1``
+      表示次日仍禁买、第 2 个交易日起可恢复，**不等于关闭**（旧实现 ``0`` 与 ``1``
+      行为完全相同）。冷却按权益曲线的交易日序推进，与「当天有没有买单被检查到」
+      无关；冷却期内再次触发（回撤继续扩大）从最近一次触发重算。
     - ``recovery_ratio``：回撤须回升到 ``-limit*(1-recovery_ratio)`` 之上。
 
     两个参数都为 0 时逐值等价于旧规则（回升过 ``-limit`` 即恢复），保证默认关闭态
@@ -121,18 +125,18 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
         self.cooldown_days = int(cooldown_days)
         self.recovery_ratio = float(recovery_ratio)
         self._blocked = False
-        self._blocked_days: set[str] = set()
+        #: 最近一次触发所在交易日在权益曲线中的序号；冷却从它起算。
+        self._trigger_index: int | None = None
 
     @staticmethod
-    def _current_day(portfolio: Portfolio) -> str:
-        """取权益曲线末日作为「今天」；缺日期时按调用序号区分以推进冷却期。"""
+    def _day_index(portfolio: Portfolio) -> int | None:
+        """当前交易日在权益曲线中的序号；曲线为空返回 ``None``。
+
+        引擎逐日 ``append`` 一条权益点，因此序号差就是经过的交易日数。旧实现用
+        「被检查过的日期集合」计数，当天没有买单就不会推进冷却（连冷却期都不会结束）。
+        """
         curve = portfolio.equity_curve
-        if curve:
-            last = curve[-1]
-            if isinstance(last, dict):
-                value = last.get('date')
-                return '' if value is None else str(value)
-        return ''
+        return None if not curve else len(curve) - 1
 
     def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
         if order.side != 'buy':
@@ -144,10 +148,10 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
                 False,
                 '权益曲线缺失或数据非法，无法评估回撤，停止开新仓'
             )
-        today = self._current_day(portfolio) or f'check-{len(self._blocked_days)}'
+        today = self._day_index(portfolio)
         if dd < -self.limit:
             self._blocked = True
-            self._blocked_days.add(today)
+            self._trigger_index = today
             extra = (f'；冷却 {self.cooldown_days} 个交易日' if self.cooldown_days
                      else '')
             return RuleResult(
@@ -157,13 +161,14 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
         if not self._blocked:
             return RuleResult(True)
 
-        self._blocked_days.add(today)
+        elapsed = (0 if today is None or self._trigger_index is None
+                   else max(today - self._trigger_index, 0))
         recovery_line = -self.limit * (1.0 - self.recovery_ratio)
         recovered = dd >= recovery_line
-        cooled = len(self._blocked_days) > self.cooldown_days
+        cooled = elapsed > self.cooldown_days
         if recovered and cooled:
             self._blocked = False
-            self._blocked_days.clear()
+            self._trigger_index = None
             return RuleResult(True)
 
         reasons = []
@@ -171,7 +176,7 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
             reasons.append(f"回撤 {dd:.2%} 未回升至 −{abs(recovery_line):.2%}")
         if not cooled:
             reasons.append(
-                f"冷却期未满（{len(self._blocked_days)}/{self.cooldown_days} 个交易日）")
+                f"冷却期未满（已过 {elapsed} / {self.cooldown_days} 个交易日）")
         return RuleResult(False, '回撤熔断恢复条件未满足：' + '；'.join(reasons))
 
 
@@ -196,7 +201,8 @@ class PortfolioRiskLimits:
     #: 回撤熔断恢复阈值比例：触发后须回升到 ``-max_drawdown*(1-ratio)``；
     #: 0 表示沿用旧行为（回升过 ``-max_drawdown`` 即恢复）。
     drawdown_recovery_ratio: float = 0.0
-    #: 回撤熔断冷却交易日数：触发后至少再拒买这么多交易日；0 表示无冷却。
+    #: 回撤熔断冷却交易日数：触发后须再经过这么多交易日（触发日次日为第 1 天，
+    #: 即冷却覆盖 T+1…T+N、最早 T+N+1 可恢复）才允许恢复；0 表示无冷却。
     drawdown_cooldown_days: int = 0
     min_cash_reserve: float = DEFAULT_RISK_LIMITS['min_cash_reserve']
     max_gross_exposure: float = DEFAULT_MAX_GROSS_EXPOSURE

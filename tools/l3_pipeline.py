@@ -282,11 +282,23 @@ def write_equity_curve(out_dir: Path, metrics: Mapping[str, Any]) -> Path:
     return path
 
 
+def _repo_relative(path: Path) -> str:
+    """仓库内文件记仓库相对 POSIX 路径，仓库外退回原样。
+
+    证据是跨机器复现材料，不能写 ``E:\\...`` 之类本机绝对路径：换平台后
+    ``Path(...).is_file()`` 必然落空（2026-12-18 自检 equity_drawdown 红）。
+    """
+    try:
+        return Path(path).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def drawdown_record(metrics: Mapping[str, Any], curve_path: Path) -> dict[str, Any]:
     """记录用（不含逐日数组）的回撤字段；落 run_summary 与 drawdown.json。"""
     record = {key: value for key, value in metrics.items()
               if key not in ("dates", "nav", "drawdown", "window_ids")}
-    record["equity_curve"] = str(curve_path)
+    record["equity_curve"] = _repo_relative(curve_path)
     return record
 
 

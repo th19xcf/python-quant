@@ -300,7 +300,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 需 --allow-remote，未放行跳过，非致命）：共 62 步。
     # 2026-12-19 新增 token_flush（口径见 tools/daily_update.py 注释）与
     # table_invariants（表级硬不变量守卫，fail 即致命）：共 64 步。
-    assert len(keys) == 64
+    # 2026-12-19 新增 quality_gate（L0 体检 + 行情 15 条规则，非致命）与
+    # live_reconcile（L8 对账状态，非致命）：共 66 步。
+    assert len(keys) == 66
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -325,9 +327,15 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-10:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
-                          'verdict_gate', 'table_invariants', 'ledger_gate', 'todo_scan',
-                          'calendar_coverage', 'exchange_holiday_probe']
+    assert keys[-11:] == ['backup_consistency', 'dataset_health', 'backup', 'gate',
+                          'live_reconcile', 'verdict_gate', 'table_invariants', 'ledger_gate',
+                          'todo_scan', 'calendar_coverage', 'exchange_holiday_probe']
+    # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前，且非致命。
+    assert keys.index('factor_cover') < keys.index('quality_gate') < keys.index('dividend_monthly')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['quality_gate']
+    # L8 对账状态在门禁之后、verdict 统一门禁之前，非致命（只告警不改退出码）。
+    assert keys.index('gate') < keys.index('live_reconcile') < keys.index('verdict_gate')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['live_reconcile']
     # 表级不变量任一 fail 必须阻断收尾，故为致命步，且排在只读收尾闸门段内。
     assert {key: critical for key, _, critical in du.STEP_PLAN}['table_invariants']
     assert keys.index('verdict_gate') < keys.index('table_invariants') < keys.index('ledger_gate')
@@ -1460,6 +1468,79 @@ def test_acquire_lock_force_takeover_records_holder_pid(tmp_path, monkeypatch):
     assert forced[0]['over_age'] is True
     assert forced[0]['reason'] == '--force-takeover（调用方确认原持有者已卡死）'
     assert list(tmp_path.glob('daily_update.lock.stale.*')), '原锁须归档留痕'
+
+
+def test_release_lock_keeps_new_holders_lock_after_takeover(tmp_path, monkeypatch):
+    """接管后原进程退出不得删新锁：只删自己持有的锁（pid + run_id 双重校验）。"""
+    lock = tmp_path / 'daily_update.lock'
+    log_file = tmp_path / 'daily_update.log'
+    started_at = (datetime.now() - timedelta(hours=du.LOCK_MAX_AGE_HOURS + 1)
+                  ).isoformat(timespec='seconds')
+    lock.write_text(json.dumps({'pid': 4242, 'started_at': started_at}),
+                    encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+    monkeypatch.setattr(du, '_pid_alive', lambda pid: True)
+
+    new_token = {'run_id': 'run-new', 'pid': os.getpid(),
+                 'started_at': datetime.now().isoformat(timespec='seconds')}
+    acquired = du._acquire_lock(new_token, target='2026-12-18', force_takeover=True)
+    assert json.loads(acquired.read_text(encoding='utf-8'))['run_id'] == 'run-new'
+
+    # 原持有者（pid 4242）在 finally 里退出：pid 不符，不得删新锁
+    du._release_lock(acquired, {'run_id': 'run-old', 'pid': 4242,
+                                'started_at': started_at})
+    # 同一 pid 的另一次运行（pid 复用）：run_id 不符，同样不删
+    du._release_lock(acquired, {'run_id': 'run-old', 'pid': os.getpid(),
+                                'started_at': started_at})
+    assert acquired.is_file(), '非自己持有的锁必须保留'
+    assert json.loads(acquired.read_text(encoding='utf-8'))['run_id'] == 'run-new'
+
+    events = [json.loads(line) for line in log_file.read_text(
+        encoding='utf-8').splitlines() if line.strip()]
+    skipped = [item for item in events if item.get('event') == 'lock_release_skipped']
+    assert len(skipped) == 2
+    assert all('run_id' in item['reason'] for item in skipped)
+    assert not [item for item in events if item.get('event') == 'lock_released']
+
+    # 真正的持有者自己释放才删
+    du._release_lock(acquired, new_token)
+    assert not acquired.exists()
+
+
+def test_release_lock_keeps_lock_held_by_other_pid(tmp_path, monkeypatch):
+    """锁内 pid 不是本进程（已被接管）→ 保留文件并记录 pid 不符。"""
+    lock = tmp_path / 'daily_update.lock'
+    log_file = tmp_path / 'daily_update.log'
+    lock.write_text(json.dumps({'pid': 4242, 'started_at': '2026-12-18T08:00:00',
+                                'run_id': 'run-other'}), encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+
+    du._release_lock(lock, {'run_id': 'run-old', 'pid': 4242,
+                            'started_at': '2026-12-18T08:00:00'})
+
+    assert lock.is_file()
+    events = [json.loads(line) for line in log_file.read_text(
+        encoding='utf-8').splitlines() if line.strip()]
+    assert [item['event'] for item in events] == ['lock_release_skipped']
+    assert '4242' in events[0]['reason'] and events[0]['holder_pid'] == 4242
+
+
+def test_release_lock_keeps_unreadable_lock(tmp_path, monkeypatch):
+    """锁内容不可解析时无法确认持有者 → 保留文件并告警，不做「猜着删」。"""
+    lock = tmp_path / 'daily_update.lock'
+    log_file = tmp_path / 'daily_update.log'
+    lock.write_text('{not-json', encoding='utf-8')
+    monkeypatch.setattr(du, 'LOCK_PATH', lock)
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+
+    du._release_lock(lock)
+
+    assert lock.is_file()
+    events = [json.loads(line) for line in log_file.read_text(
+        encoding='utf-8').splitlines() if line.strip()]
+    assert [item['event'] for item in events] == ['lock_release_skipped']
 
 
 # ----------------------------------------------------------------------
