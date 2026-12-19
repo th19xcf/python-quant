@@ -6,12 +6,19 @@
 收益的 RankIC，按 ``window_days`` 个交易日聚合成滚动窗口，交给
 ``factor_eval.ic_monitor`` 判定是否失效。
 
-点时约束：只用 t 日及以前的特征 + 已实现的未来收益；最后 h 个交易日的标签
-尚未实现（``shift(-h)`` 为 null），不参与统计，因此不会偷看未来。
+点时约束：只用 t 日及以前的特征 + 已实现的未来收益；最后 h+1 个交易日的标签
+尚未实现（需要 ``open[t+1]`` 与 ``open[t+1+h]``），不参与统计，因此不会偷看未来。
+
+标签口径（``label_basis=open_t1``）：``open[t+1+h] / open[t+1] - 1``，与
+``src/quant/factor_lib/evaluate.py::forward_returns`` 同口径——t 日信号按次日
+开盘成交，持有 h 日后开盘卖出。缺 ``open`` 列直接报错，不回退 close→close。
 
 输出：
 - ``reports/advice/ic_monitor/{YYYYMMDD}_{tier}.json``：当日快照（窗口序列+判定）
 - ``reports/advice/ic_monitor/history.jsonl``：逐日追加，便于事后追溯
+
+2026-12-19 前的历史快照与历史行按 close→close（``close_t0``）落库；``read_history``
+读入时补标原口径、不重算覆盖，同日同档位的旧口径快照也不会被新快照静默覆盖。
 """
 
 from __future__ import annotations
@@ -37,11 +44,41 @@ DEFAULT_MIN_DAYS: int | None = None
 #: 各档位的标签视界（交易日），与持有期而不是有效期对齐
 TIER_HORIZON: dict[str, int] = {'short': 5, 'mid': 20, 'long': 60}
 
+#: 标签口径版本：``open_t1`` = ``open[t+1+h]/open[t+1]-1``（次日开盘买、持有 h 日开盘卖）
+LABEL_BASIS = 'open_t1'
+#: 旧口径：2026-12-19 前按 ``close[t+h]/close[t]-1`` 落库，只用于标注历史记录
+LEGACY_LABEL_BASIS = 'close_t0'
+
 
 def _monitor_dir() -> Path:
     path = Path(__file__).resolve().parents[2] / 'reports' / 'advice' / 'ic_monitor'
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _existing_label_basis(path: Path) -> str | None:
+    """已有快照的标签口径；文件不存在返回 ``None``。
+
+    旧快照没有 ``label_basis`` 字段（2026-12-19 前按 close→close 落库），
+    一律视为 ``close_t0``——宁可另存新文件，也不覆盖无法确认口径的历史。
+    """
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        logger.warning(f'[IC监控] 已有快照无法解析，按旧口径处理：{path}')
+        return LEGACY_LABEL_BASIS
+    if not isinstance(payload, dict):
+        return LEGACY_LABEL_BASIS
+    return str(payload.get('label_basis') or LEGACY_LABEL_BASIS)
+
+
+def _forward_label(horizon: int) -> pl.Expr:
+    """``open[t+1+h] / open[t+1] - 1``：t 日信号次日开盘买入、持有 h 日后开盘卖出。"""
+    entry = pl.col('open').shift(-1).over('ts_code')
+    exit_ = pl.col('open').shift(-(horizon + 1)).over('ts_code')
+    return exit_ / entry - 1.0
 
 
 def rolling_ic_series(scored: pl.DataFrame, horizon: int,
@@ -58,14 +95,20 @@ def rolling_ic_series(scored: pl.DataFrame, horizon: int,
     Returns:
         (窗口明细, 参与判定的窗口 IC 均值列表)；明细含起止日期、天数、
         均值与最小/最大日 IC。
+
+    Raises:
+        ValueError: ``scored`` 缺 ``open`` 列。标签口径是
+            ``open[t+1+h]/open[t+1]-1``，缺列时不得回退 close→close
+            （两口径的 IC 不可比，静默回退会把旧口径混进新序列）。
     """
     if scored.is_empty() or 'score' not in scored.columns:
         return [], []
+    if 'open' not in scored.columns:
+        raise ValueError(
+            'IC 监控标签需要 open 列（open[t+1+h]/open[t+1]-1），不回退 close')
     label = '__fwd_monitor'
-    frame = scored.select(['date', 'ts_code', 'score', 'close']).sort(['ts_code', 'date'])
-    frame = frame.with_columns(
-        (pl.col('close').shift(-horizon).over('ts_code') / pl.col('close') - 1.0)
-        .alias(label))
+    frame = scored.select(['date', 'ts_code', 'score', 'open']).sort(['ts_code', 'date'])
+    frame = frame.with_columns(_forward_label(horizon).alias(label))
     ic = _rank_ic(frame, 'score', label)
     if ic.is_empty():
         return [], []
@@ -129,6 +172,7 @@ def run_ic_monitor(scored: pl.DataFrame, tier: str, *, trade_date: date,
         'trade_date': str(trade_date),
         'tier': tier,
         'horizon_days': label,
+        'label_basis': LABEL_BASIS,
         'window_days': window_days,
         'min_window_days': floor,
         'threshold': threshold,
@@ -153,12 +197,20 @@ def run_ic_monitor(scored: pl.DataFrame, tier: str, *, trade_date: date,
         directory = out_dir or _monitor_dir()
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f'{trade_date:%Y%m%d}_{tier}.json'
+        existing = _existing_label_basis(path)
+        if existing is not None and existing != LABEL_BASIS:
+            # 同日同档位的旧口径快照不能被新口径静默覆盖：新快照另存，
+            # 旧文件原样保留，两代结果都能按 label_basis 区分
+            path = directory / f'{trade_date:%Y%m%d}_{tier}.{LABEL_BASIS}.json'
+            logger.warning(f'[IC监控] {trade_date:%Y%m%d}_{tier}.json 为 '
+                           f'{existing} 口径，新快照另存为 {path.name}，旧记录保留')
         path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2),
                         encoding='utf-8')
         with (directory / 'history.jsonl').open('a', encoding='utf-8') as handle:
             handle.write(json.dumps({
                 'trade_date': snapshot['trade_date'], 'tier': tier,
-                'horizon_days': label, 'n_windows': len(windows),
+                'horizon_days': label, 'label_basis': LABEL_BASIS,
+                'n_windows': len(windows),
                 'n_usable_windows': len(values),
                 'recent_ic': snapshot['recent_ic'],
                 'failed': status['failed'], 'reason': status['reason'],
@@ -166,6 +218,35 @@ def run_ic_monitor(scored: pl.DataFrame, tier: str, *, trade_date: date,
             }, ensure_ascii=False) + '\n')
         snapshot['path'] = str(path)
     return snapshot
+
+
+def read_history(path: Path | None = None) -> list[dict[str, Any]]:
+    """读取 ``history.jsonl``（只读，不回写、不重算）。
+
+    旧记录（2026-12-19 前）没有 ``label_basis`` 字段，按原口径 ``close_t0``
+    补标并置 ``label_basis_inferred=True``：新旧口径的 IC 不可直接比较，
+    混用前必须先看这个字段。禁止用新口径重算后覆盖原记录。
+    """
+    target = path or (_monitor_dir() / 'history.jsonl')
+    if not target.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    for line in target.read_text(encoding='utf-8').splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            record = json.loads(text)
+        except json.JSONDecodeError:
+            logger.warning(f'[IC监控] 历史行无法解析，已跳过：{text[:80]}')
+            continue
+        if not isinstance(record, dict):
+            continue
+        if 'label_basis' not in record:
+            record['label_basis'] = LEGACY_LABEL_BASIS
+            record['label_basis_inferred'] = True
+        records.append(record)
+    return records
 
 
 def ic_gate_decision(snapshot: dict[str, Any]) -> tuple[bool, str]:
@@ -204,9 +285,12 @@ __all__ = [
     'DEFAULT_CONSECUTIVE',
     'DEFAULT_THRESHOLD',
     'DEFAULT_WINDOW_DAYS',
+    'LABEL_BASIS',
+    'LEGACY_LABEL_BASIS',
     'TIER_HORIZON',
     'ic_gate_decision',
     'monitor_note',
+    'read_history',
     'rolling_ic_series',
     'run_ic_monitor',
 ]

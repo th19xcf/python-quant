@@ -219,6 +219,7 @@
     "tests/test_gpu_acceleration_fallback.py",
     "tests/test_historical_rule_scope.py",
     "tests/test_hsl_thresholds.py",
+    "tests/test_ic_monitor_label_basis.py",
     "tests/test_implied_suspension_and_layers_weekly.py",
     "tests/test_incremental_batch_parity.py",
     "tests/test_index_daily_derived.py",
