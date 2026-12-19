@@ -5,10 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.ui.advice.tokens import TOKENS, palette_for
 from src.ui.base_task_page import BaseTaskPage
+from src.ui.data_market_renderer import (
+    UPDOWN_COLOR_DOWN,
+    UPDOWN_COLOR_FLAT,
+    UPDOWN_COLOR_UP,
+)
 from src.ui.sector.assembly import SectorPanel
 from src.ui.table_sizing import (
     TABLE_FONT_SIZE_PX,
@@ -71,6 +77,32 @@ QHeaderView::section {{
     font-weight: 600;
 }}
 """
+
+
+#: 需要按涨跌着色的列：列头含「涨跌幅%」（行业/概念/地域三页共用同一判定，
+#: 概念页的「等权涨跌幅%」「成交额加权涨跌幅%」与「成交额占比%」不会误命中）
+def is_pct_change_header(header: str) -> bool:
+    return '涨跌幅%' in str(header)
+
+
+def pct_text_color(text: str) -> QColor:
+    """涨跌幅文本 → 涨红 / 跌绿 / 平灰。
+
+    色值复用 ``data_market_renderer`` 的 A 股统一涨跌配色（``UPDOWN_COLOR_*``），
+    不另造一套；阈值为正数红、负数绿、零与空值（``—`` / ``-``）中性色。
+    """
+    raw = str(text).strip().replace('%', '').replace(',', '')
+    if raw in ('', '—', '-', '--'):
+        return QColor(UPDOWN_COLOR_FLAT)
+    try:
+        value = float(raw)
+    except ValueError:
+        return QColor(UPDOWN_COLOR_FLAT)
+    if value > 0:
+        return QColor(UPDOWN_COLOR_UP)
+    if value < 0:
+        return QColor(UPDOWN_COLOR_DOWN)
+    return QColor(UPDOWN_COLOR_FLAT)
 
 
 class SectorTablePage(BaseTaskPage, SizedTableMixin):
@@ -191,6 +223,8 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         self._loaded = True
         self._prepare_table(self.table)
         self.table.setRowCount(len(panel.rows))
+        pct_columns = {index for index, header in enumerate(panel.headers)
+                       if is_pct_change_header(header)}
         for row_index, row in enumerate(panel.rows):
             for column, text in enumerate(row):
                 alignment = (
@@ -198,7 +232,10 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
                     if column == 0
                     else Qt.AlignmentFlag.AlignRight
                 ) | Qt.AlignmentFlag.AlignVCenter
-                self.table.setItem(row_index, column, self._item(text, alignment))
+                item = self._item(text, alignment)
+                if column in pct_columns:
+                    item.setForeground(pct_text_color(text))
+                self.table.setItem(row_index, column, item)
 
         if panel.rows:
             self.table.show()

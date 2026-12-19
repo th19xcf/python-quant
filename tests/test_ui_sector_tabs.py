@@ -9,9 +9,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import polars as pl
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMainWindow
 
+from src.ui.data_market_renderer import (
+    UPDOWN_COLOR_DOWN,
+    UPDOWN_COLOR_FLAT,
+    UPDOWN_COLOR_UP,
+)
 from src.ui.main_window_menu_mixin import MainWindowMenuMixin
 from src.ui.main_window_navigation_mixin import MainWindowNavigationMixin
 from src.ui.sector import (
@@ -33,6 +39,7 @@ from src.ui.sector.assembly import (
     load_industry_panel,
     load_region_panel,
 )
+from src.ui.sector.base import pct_text_color
 
 
 # ----------------------------------------------------------------- 测试夹具
@@ -215,6 +222,55 @@ def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
     assert page.table.item(0, 1).text() == '1.50%'
     assert page.table.isHidden() is False
     assert page.empty_label.isHidden() is True
+
+
+def test_pct_text_color_maps_up_down_zero_and_empty():
+    # 复用行情表统一的涨跌配色：正红、负绿、零/空值中性
+    assert pct_text_color('1.50%').name() == UPDOWN_COLOR_UP
+    assert pct_text_color('-2.00%').name() == UPDOWN_COLOR_DOWN
+    assert pct_text_color('0.00%').name() == UPDOWN_COLOR_FLAT
+    assert pct_text_color('—').name() == UPDOWN_COLOR_FLAT
+    assert pct_text_color('').name() == UPDOWN_COLOR_FLAT
+    assert (UPDOWN_COLOR_UP, UPDOWN_COLOR_DOWN) == ('#ff0000', '#00ff00')
+
+
+def test_industry_page_colors_only_pct_change_columns(qapp):
+    panel = SectorPanel(
+        headers=INDUSTRY_HEADERS,
+        rows=(('银行', '1.50%', '120.00', '19.23%', '2'),
+              ('电子', '-2.00%', '80.00', '0.00%', '2'),
+              ('地产', '—', '—', '—', '1')),
+        as_of='2026-12-19',
+    )
+    page = IndustrySectorPage()
+    page.render_panel(panel)
+
+    assert page.table.item(0, 1).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(1, 1).foreground().color().name() == UPDOWN_COLOR_DOWN
+    assert page.table.item(1, 3).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 1).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 3).foreground().color().name() == UPDOWN_COLOR_FLAT
+    # 非涨跌列（成交额、家数）保持默认前景色，数值格式不变
+    assert page.table.item(0, 2).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 0).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 1).text() == '1.50%'
+
+
+def test_concept_page_pct_columns_share_same_colors(qapp):
+    panel = SectorPanel(
+        headers=CONCEPT_HEADERS,
+        rows=(('概念A', '10', '1.20%', '-0.80%', '6', '4', '30.00', '5.00%', '3.33%'),),
+        as_of='2026-12-19',
+    )
+    page = ConceptSectorPage()
+    page.render_panel(panel)
+
+    assert page.table.item(0, 2).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_DOWN
+    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_UP
+    # 成交额占比不是涨跌幅，不上色
+    assert page.table.item(0, 7).foreground().style() == Qt.BrushStyle.NoBrush
 
 
 def test_concept_page_empty_state_hides_table(qapp, tmp_path):
