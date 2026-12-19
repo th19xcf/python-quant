@@ -340,7 +340,21 @@ class MainWindowLayoutMixin:
         self.tab_widget.addTab(self.etf_timing_tab, "ETF仓位择时")
         self.create_etf_timing_tab()
 
+        # 添加沪深京板块标签页（追加在末尾，不改变既有页 index；内含行业/概念/地域三页签）
+        self.sector_tabs_tab = QWidget()
+        self.tab_widget.addTab(self.sector_tabs_tab, "沪深京板块")
+        self.create_sector_tabs_tab()
+
         parent.addWidget(center_widget)
+
+    def create_sector_tabs_tab(self) -> None:
+        """创建「沪深京板块」页签（行业 / 概念 / 地域三个独立页面）。"""
+        from src.ui.sector import SectorTabsPage
+
+        layout = QVBoxLayout(self.sector_tabs_tab)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.sector_tabs_page = SectorTabsPage(host=self)
+        layout.addWidget(self.sector_tabs_page)
 
     def create_market_tab(self) -> None:
         """

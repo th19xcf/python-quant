@@ -1,0 +1,422 @@
+"""「沪深京板块」三页签的只读数据装配层（行业 / 概念 / 地域）。
+
+口径与数据来源（见 ``docs`` 下两份核对报告）：
+
+- 行业：申万 PIT 区间表 ``meta/industry_pit/industry_pit_sw.parquet`` 取当前有效
+  一级行业与成分家数（剔退市），行情取申万一级行业指数
+  ``quotes/index/sh/8010xx.SH.parquet`` 的最新 ``pct_chg`` / ``amount`` 与
+  ``close`` 派生的 20 日涨跌。指数口径与「行业热度」页的个股等权口径不同，
+  页面脚注必须注明。
+- 概念：需要 ``meta/concept_members.parquet``（概念成分 PIT），本地不存在时
+  直接返回空态并给出所需表名，不用行情页数据冒充、不填 0。
+- 地域：需要 ``meta/stock_basic.parquet`` 的 ``area`` 与
+  ``meta/region/area_map.parquet``（area → 省/市映射）。``area`` 里被误写成
+  证监会行业门类的值在装配层过滤并计数，不回改历史数据。
+
+本模块只读本地列存、不写盘；所有函数都可用显式 ``store_root`` 指向测试夹具。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+import polars as pl
+
+#: 申万 PIT 区间表（L1/L2/L3）
+INDUSTRY_PIT_REL = Path('meta') / 'industry_pit' / 'industry_pit_sw.parquet'
+#: 证券基础信息（地域字段 area 与退市日期）
+STOCK_BASIC_REL = Path('meta') / 'stock_basic.parquet'
+#: 概念成分 PIT（本地不存在，缺表即空态）
+CONCEPT_MEMBERS_REL = Path('meta') / 'concept_members.parquet'
+#: 地域 area → 省/市映射（本地不存在，缺表即空态）
+REGION_MAP_REL = Path('meta') / 'region' / 'area_map.parquet'
+
+#: 行业页数据列（不含序号列）
+INDUSTRY_HEADERS: tuple[str, ...] = ('行业名', '涨跌幅%', '成交额(亿)', '20日涨跌幅%', '成分家数')
+#: 概念页数据列
+CONCEPT_HEADERS: tuple[str, ...] = (
+    '概念名', '成分家数', '等权涨跌幅%', '成交额加权涨跌幅%', '上涨家数',
+    '下跌家数', '成交额(亿)', '成交额占比%', '20日涨跌幅%',
+)
+#: 地域页数据列
+REGION_HEADERS: tuple[str, ...] = (
+    '地域', '成分家数', '等权涨跌幅%', '成交额(亿)', '上涨家数', '下跌家数', '20日涨跌幅%',
+)
+
+#: ``area`` 被误写成证监会行业门类的判据（与
+#: ``src/data/services/sync_stock.py::_is_industry_category_value`` 同口径：
+#: 单门类字母 + 空白 + 门类名，如 ``C 制造业``）。此处复制正则而不 import，
+#: 避免 UI 侧加载数据同步业务线（含 akshare / baostock）的整条依赖。
+_INDUSTRY_CATEGORY_REGEX = r'^\s*[A-Za-z]\s'
+_INDUSTRY_CATEGORY_PATTERN = re.compile(_INDUSTRY_CATEGORY_REGEX)
+
+_EMPTY_TEXT = '—'
+
+
+@dataclass(frozen=True)
+class SectorPanel:
+    """一次装配结果：列头 + 数据行 + 空态文案与所需表名。"""
+
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...] = ()
+    as_of: str = ''
+    empty_message: str = ''
+    required_tables: tuple[str, ...] = ()
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.rows
+
+
+# --------------------------------------------------------------------- 工具
+def _default_store_root() -> Path:
+    from src.data.local_store.store import resolve_store_root
+    from src.utils.config import get_config
+
+    return resolve_store_root(get_config())
+
+
+def _store_root(store_root: str | Path | None) -> Path:
+    return Path(store_root) if store_root is not None else _default_store_root()
+
+
+def is_industry_category_value(value: Any) -> bool:
+    """``area`` 值是否被误写成行业门类（如 ``C 制造业``）。"""
+    return bool(_INDUSTRY_CATEGORY_PATTERN.match(str(value or '')))
+
+
+def _fmt_pct(value: Any) -> str:
+    return _EMPTY_TEXT if value is None else f'{float(value):.2f}%'
+
+
+def _fmt_amount(value: Any) -> str:
+    return _EMPTY_TEXT if value is None else f'{float(value) / 1e8:.2f}'
+
+
+def _empty_panel(headers: tuple[str, ...], message: str,
+                 required: tuple[str, ...] = (),
+                 notes: tuple[str, ...] = ()) -> SectorPanel:
+    return SectorPanel(headers=headers, empty_message=message,
+                       required_tables=required, notes=notes)
+
+
+# --------------------------------------------------------------------- 行业
+def _industry_index_code(industry_l1: str) -> str:
+    """申万行业代码 → 本地指数分片代码（``801010.SI`` → ``801010.SH``）。"""
+    return f'{str(industry_l1).split(".")[0]}.SH'
+
+
+def _read_index_quote(path: Path) -> dict[str, Any] | None:
+    """读单只行业指数：最新涨跌幅/成交额与 20 日涨跌（close 派生）。"""
+    if not path.exists():
+        return None
+    frame = pl.read_parquet(
+        path, columns=['date', 'close', 'pct_chg', 'amount']).sort('date')
+    if frame.height == 0:
+        return None
+    last = frame.row(-1, named=True)
+    ret20 = None
+    closes = frame['close'].drop_nulls()
+    if closes.len() >= 21:
+        base = closes[-21]
+        if base:
+            ret20 = (closes[-1] / base - 1) * 100
+    return {
+        'date': last['date'],
+        'pct_chg': last['pct_chg'],
+        'amount': last['amount'],
+        'ret20': ret20,
+    }
+
+
+def load_industry_panel(store_root: str | Path | None = None,
+                        as_of: date | None = None) -> SectorPanel:
+    """行业板块：申万一级行业 + 指数行情 + 成分家数（默认涨跌幅降序）。"""
+    base = _store_root(store_root)
+    pit_path = base / INDUSTRY_PIT_REL
+    if not pit_path.exists():
+        return _empty_panel(
+            INDUSTRY_HEADERS,
+            '缺申万行业 PIT 区间表，需先补数',
+            (str(INDUSTRY_PIT_REL), 'quotes/index/sh/801xxx.SH.parquet'),
+        )
+
+    pit = pl.read_parquet(
+        pit_path,
+        columns=['ts_code', 'industry_l1', 'industry_l1_name', 'in_date', 'out_date'],
+    )
+
+    # 指数分片按 PIT 行业代码逐个定位，不用通配：申万代码是 801xxx，
+    # 通配 ``8010*`` 会漏掉 801710 以后的行业。
+    quotes_dir = base / 'quotes' / 'index' / 'sh'
+    quotes: dict[str, dict[str, Any]] = {}
+    latest_dates: list[date] = []
+    for industry_l1 in pit['industry_l1'].drop_nulls().unique().to_list():
+        code = _industry_index_code(industry_l1)
+        quote = _read_index_quote(quotes_dir / f'{code}.parquet')
+        if quote is None:
+            continue
+        quotes[code] = quote
+        latest_dates.append(quote['date'])
+
+    target = as_of or (max(latest_dates) if latest_dates else date.today())
+
+    active = pit.filter(
+        (pl.col('in_date').is_not_null())
+        & (pl.col('in_date') <= pl.lit(target))
+        & (pl.col('out_date').is_null() | (pl.col('out_date') >= pl.lit(target)))
+    )
+
+    stock_basic_path = base / STOCK_BASIC_REL
+    if stock_basic_path.exists():
+        basic = pl.read_parquet(stock_basic_path, columns=['ts_code', 'delist_date'])
+        alive = basic.filter(
+            pl.col('delist_date').is_null() | (pl.col('delist_date') > pl.lit(target)))
+        active = active.filter(pl.col('ts_code').is_in(alive['ts_code'].implode()))
+
+    counts = active.group_by('industry_l1').agg(
+        pl.col('industry_l1_name').drop_nulls().last().alias('name'),
+        pl.len().alias('n_stocks'),
+    )
+    if counts.height == 0:
+        return _empty_panel(
+            INDUSTRY_HEADERS,
+            f'申万 PIT 区间表在 {target} 无有效一级行业',
+            (str(INDUSTRY_PIT_REL),),
+        )
+
+    raw_rows = []
+    for record in counts.sort('industry_l1').iter_rows(named=True):
+        quote = quotes.get(_industry_index_code(record['industry_l1']))
+        raw_rows.append({
+            'name': record['name'] or str(record['industry_l1']),
+            'pct_chg': None if quote is None else quote['pct_chg'],
+            'amount': None if quote is None else quote['amount'],
+            'ret20': None if quote is None else quote['ret20'],
+            'n_stocks': record['n_stocks'],
+        })
+
+    # 默认排序：涨跌幅降序，无行情的行业排最后
+    raw_rows.sort(key=lambda row: (row['pct_chg'] is None, -(row['pct_chg'] or 0.0)))
+
+    rows = tuple(
+        (row['name'], _fmt_pct(row['pct_chg']), _fmt_amount(row['amount']),
+         _fmt_pct(row['ret20']), str(row['n_stocks']))
+        for row in raw_rows
+    )
+    notes = ['涨跌幅/成交额取申万一级行业指数（801xxx），与「行业热度」页的个股等权口径不同。']
+    if not quotes:
+        notes.append('缺申万一级行业指数行情（quotes/index/sh/801xxx.SH.parquet），'
+                     '涨跌幅与成交额列显示为空。')
+    return SectorPanel(
+        headers=INDUSTRY_HEADERS,
+        rows=rows,
+        as_of=str(target),
+        notes=tuple(notes),
+    )
+
+
+# --------------------------------------------------------------- 概念 / 地域
+def _active_members(members: pl.DataFrame, target: date,
+                    name_col: str) -> pl.DataFrame:
+    """按 PIT 区间过滤成分，并统一成 ``(group_id, group_name, ts_code)``。"""
+    columns = set(members.columns)
+    frame = members
+    if 'in_date' in columns:
+        frame = frame.filter(
+            pl.col('in_date').is_null() | (pl.col('in_date') <= pl.lit(target)))
+    if 'out_date' in columns:
+        frame = frame.filter(
+            pl.col('out_date').is_null() | (pl.col('out_date') >= pl.lit(target)))
+    name_expr = (
+        pl.col(name_col).drop_nulls().last().alias('group_name')
+        if name_col in columns else pl.col('group_id').cast(pl.String).alias('group_name')
+    )
+    return frame.select([
+        pl.col('group_id').cast(pl.String).alias('group_id'),
+        pl.col('ts_code').cast(pl.String).alias('ts_code'),
+        name_expr,
+    ])
+
+
+def _load_quote_summary(base: Path, target: date) -> pl.DataFrame:
+    """个股最新一根：``pct_chg`` / ``amount`` / 20 日收益（后复权）。"""
+    pattern = str(base / 'quotes' / 'stock' / '**' / '*.parquet')
+    start = target - timedelta(days=90)
+    quotes = (
+        pl.scan_parquet(pattern)
+        .select(['date', 'ts_code', 'close', 'pct_chg', 'amount', 'hfq_factor'])
+        .filter((pl.col('date') <= pl.lit(target)) & (pl.col('date') >= pl.lit(start)))
+        .collect()
+        .sort(['ts_code', 'date'])
+        .with_columns((pl.col('close') * pl.col('hfq_factor')).alias('adj'))
+        .with_columns(
+            (pl.col('adj') / pl.col('adj').shift(20).over('ts_code') - 1).alias('ret20'))
+    )
+    return (
+        quotes.group_by('ts_code').last()
+        .select(['ts_code', 'pct_chg', 'amount', 'ret20'])
+    )
+
+
+def _aggregate_groups(members: pl.DataFrame, quotes: pl.DataFrame) -> pl.DataFrame:
+    """按 group 聚合成分等权/加权涨跌、家数、成交额与 20 日涨跌。"""
+    joined = members.join(quotes, on='ts_code', how='inner').filter(
+        pl.col('pct_chg').is_not_null())
+    if joined.height == 0:
+        return joined
+    return (
+        joined.group_by('group_id')
+        .agg(
+            pl.col('group_name').last().alias('group_name'),
+            pl.len().alias('n_stocks'),
+            pl.col('pct_chg').mean().alias('eq_pct'),
+            ((pl.col('pct_chg') * pl.col('amount')).sum()
+             / pl.col('amount').sum()).alias('w_pct'),
+            (pl.col('pct_chg') > 0).sum().alias('up_n'),
+            (pl.col('pct_chg') < 0).sum().alias('down_n'),
+            pl.col('amount').sum().alias('amount'),
+            pl.col('ret20').mean().alias('ret20'),
+        )
+        .sort('eq_pct', descending=True)
+    )
+
+
+def load_concept_panel(store_root: str | Path | None = None,
+                       as_of: date | None = None) -> SectorPanel:
+    """概念板块：多对多成分；缺成分表时返回空态并列出所需表。"""
+    base = _store_root(store_root)
+    members_path = base / CONCEPT_MEMBERS_REL
+    if not members_path.exists():
+        return _empty_panel(
+            CONCEPT_HEADERS,
+            '缺概念成分表，需先补数',
+            (f'{CONCEPT_MEMBERS_REL}（concept_id, concept_name, ts_code, in_date, out_date）',
+             'quotes/stock/**/*.parquet'),
+        )
+
+    members = _active_members(
+        pl.read_parquet(members_path), as_of or date.today(), 'concept_name')
+    quotes = _load_quote_summary(base, as_of or date.today())
+    if quotes.height == 0:
+        return _empty_panel(
+            CONCEPT_HEADERS,
+            '缺个股行情（quotes/stock），无法计算概念涨跌',
+            (str(CONCEPT_MEMBERS_REL), 'quotes/stock/**/*.parquet'),
+        )
+
+    market_amount = float(quotes['amount'].sum() or 0.0)
+    grouped = _aggregate_groups(members, quotes)
+    rows = []
+    for record in grouped.iter_rows(named=True):
+        share = (record['amount'] / market_amount * 100) if market_amount else None
+        rows.append((
+            record['group_name'] or record['group_id'],
+            str(record['n_stocks']),
+            _fmt_pct(record['eq_pct']),
+            _fmt_pct(record['w_pct']),
+            str(record['up_n']),
+            str(record['down_n']),
+            _fmt_amount(record['amount']),
+            _fmt_pct(share),
+            _fmt_pct(None if record['ret20'] is None else record['ret20'] * 100),
+        ))
+    return SectorPanel(
+        headers=CONCEPT_HEADERS,
+        rows=tuple(rows),
+        as_of=str(as_of or date.today()),
+        empty_message='' if rows else '概念成分表在所选时点无有效成分',
+        required_tables=() if rows else (str(CONCEPT_MEMBERS_REL),),
+        notes=('概念为多对多标签：一股可计入多个概念，成分重复计入，合计不等于全市场。',),
+    )
+
+
+def load_region_panel(store_root: str | Path | None = None,
+                      as_of: date | None = None) -> SectorPanel:
+    """地域板块：area 唯一映射；缺映射表时返回空态并给出所需表名。"""
+    base = _store_root(store_root)
+    basic_path = base / STOCK_BASIC_REL
+    if not basic_path.exists():
+        return _empty_panel(
+            REGION_HEADERS,
+            '缺证券基础信息表（meta/stock_basic.parquet），无法取 area 地域字段',
+            (f'{STOCK_BASIC_REL}（ts_code, area）', 'meta/region/area_map.parquet'),
+        )
+
+    basic = pl.read_parquet(basic_path)
+    if 'area' not in basic.columns:
+        return _empty_panel(
+            REGION_HEADERS,
+            '证券基础信息缺 area 地域字段，需先补数',
+            (f'{STOCK_BASIC_REL}（ts_code, area）', 'meta/region/area_map.parquet'),
+        )
+
+    area_values = basic.select(['ts_code', 'area'])
+    dirty = area_values.filter(
+        pl.col('area').cast(pl.String).str.contains(_INDUSTRY_CATEGORY_REGEX))
+    cleaned = area_values.filter(~pl.col('ts_code').is_in(dirty['ts_code'].implode()))
+    notes = []
+    if dirty.height:
+        notes.append(f'已过滤 area 误写为行业门类 {dirty.height} 行（不回改历史数据）。')
+
+    map_path = base / REGION_MAP_REL
+    if not map_path.exists():
+        return _empty_panel(
+            REGION_HEADERS,
+            '缺地域省市映射表，需先补数',
+            (f'{REGION_MAP_REL}（area, province）',),
+            tuple(notes),
+        )
+
+    mapping = pl.read_parquet(map_path, columns=['area', 'province'])
+    members = (
+        cleaned.join(mapping, on='area', how='inner')
+        .select([
+            pl.col('province').cast(pl.String).alias('group_id'),
+            pl.col('province').cast(pl.String).alias('group_name'),
+            pl.col('ts_code').cast(pl.String),
+        ])
+    )
+    quotes = _load_quote_summary(base, as_of or date.today())
+    if quotes.height == 0:
+        return _empty_panel(
+            REGION_HEADERS,
+            '缺个股行情（quotes/stock），无法计算地域涨跌',
+            (str(REGION_MAP_REL), 'quotes/stock/**/*.parquet'),
+            tuple(notes),
+        )
+
+    grouped = _aggregate_groups(members, quotes)
+    rows = tuple(
+        (
+            record['group_name'] or record['group_id'],
+            str(record['n_stocks']),
+            _fmt_pct(record['eq_pct']),
+            _fmt_amount(record['amount']),
+            str(record['up_n']),
+            str(record['down_n']),
+            _fmt_pct(None if record['ret20'] is None else record['ret20'] * 100),
+        )
+        for record in grouped.iter_rows(named=True)
+    )
+    return SectorPanel(
+        headers=REGION_HEADERS,
+        rows=rows,
+        as_of=str(as_of or date.today()),
+        empty_message='' if rows else '地域映射后无有效成分',
+        required_tables=() if rows else (str(REGION_MAP_REL),),
+        notes=tuple(notes + ['地域为一对一映射（一股一地域），家数可加总并与全市场对账。']),
+    )
+
+
+#: 页面可直接复用的装配入口
+LOADERS: dict[str, Callable[..., SectorPanel]] = {
+    'industry': load_industry_panel,
+    'concept': load_concept_panel,
+    'region': load_region_panel,
+}
