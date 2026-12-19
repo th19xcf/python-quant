@@ -1,11 +1,20 @@
-"""滚动分位公共函数边界测试：全 NaN、样本不足、并列值、窗口大于序列。"""
+"""滚动分位公共函数测试：边界语义、快速内核与参考实现一致性、参数校验。"""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
+from src.quant.math import rolling as rolling_kernel
 from src.quant.math.rolling import rolling_percentile
+
+_PARITY_CASES: dict[str, np.ndarray] = {
+    'all_nan': np.full(30, np.nan),
+    'leading_nan': np.concatenate((np.full(20, np.nan), np.linspace(0.0, 1.0, 80))),
+    'ties': np.round(np.linspace(0.0, 10.0, 120), 1),
+    'window_gt_len': np.array([3.0, 1.0, 2.0, 2.0]),
+    'holes': np.array([1.0, np.nan, 3.0, 3.0, np.nan, 2.0, 5.0, 5.0, 4.0]),
+}
 
 
 def test_rolling_percentile_boundaries() -> None:
@@ -31,3 +40,27 @@ def test_rolling_percentile_boundaries() -> None:
     assert result[0] == pytest.approx(50.0)
     assert result[1] == pytest.approx(25.0)  # [3,1]：less=0, equal=1
     assert result[2] == pytest.approx(50.0)  # [3,1,2]：less=1, equal=1
+
+
+@pytest.mark.parametrize(('window', 'min_samples'), [(1, 1), (5, 1), (60, 60), (250, 250)])
+def test_fast_kernel_matches_reference(
+    monkeypatch: pytest.MonkeyPatch, window: int, min_samples: int
+) -> None:
+    """快速内核与参考实现逐值一致（含全 NaN、前导 NaN、并列值、窗口大于序列）。"""
+    for name, values in _PARITY_CASES.items():
+        fast = rolling_percentile(values, window=window, min_samples=min_samples)
+        monkeypatch.setattr(rolling_kernel, 'FAST_KERNEL_ENABLED', False)
+        reference = rolling_percentile(values, window=window, min_samples=min_samples)
+        monkeypatch.setattr(rolling_kernel, 'FAST_KERNEL_ENABLED', True)
+        assert np.array_equal(fast, reference, equal_nan=True), name
+
+
+@pytest.mark.parametrize(('window', 'min_samples'), [(0, 1), (-1, 1), (10, 0), (10, 11)])
+def test_rejects_invalid_window_bounds(window: int, min_samples: int) -> None:
+    with pytest.raises(ValueError):
+        rolling_percentile(np.arange(20.0), window=window, min_samples=min_samples)
+
+
+def test_rejects_non_1d_values() -> None:
+    with pytest.raises(ValueError):
+        rolling_percentile(np.zeros((3, 3)), window=2, min_samples=1)

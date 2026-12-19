@@ -215,11 +215,7 @@ for _spec in INDICATORS:
 
 def _percentiles_by_industry(frame: pl.DataFrame, column: str) -> np.ndarray:
     """按 ``industry_code`` 分组计算滚动分位；要求 frame 已按 (code, date) 排序。"""
-    values = np.asarray(
-        [math.nan if value is None else float(value)
-         for value in frame[column].cast(pl.Float64).to_list()],
-        dtype=float,
-    )
+    values = frame[column].cast(pl.Float64).fill_null(float('nan')).to_numpy()
     codes = frame['industry_code'].to_list()
     out = np.full(values.shape, np.nan, dtype=float)
     start = 0
