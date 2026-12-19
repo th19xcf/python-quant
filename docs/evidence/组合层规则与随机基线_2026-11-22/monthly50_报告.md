@@ -65,6 +65,6 @@ B 组策略与随机的换手几乎相同（21.0 vs 22.1），**成本已不是�
 
 ## 5. 产物
 
-`docs/evidence/组合层规则与随机基线_2026-11-22/`：`monthly50.py`、`monthly50_metrics.csv`、
+`docs/evidence/组合层规则与随机基线_2026-11-22/`（复跑脚本已归位 `tools/_oneshot/portfolio_monthly50_20261122.py`）：`monthly50_metrics.csv`、
 `monthly50_random_runs.csv`（400 次随机回测）、`monthly50_random_summary.csv`、
 `monthly50_decomposition.csv`、`monthly50_summary.json`、`monthly50_run.log`、本报告。

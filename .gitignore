@@ -259,6 +259,11 @@ _external_inputs/
 /docs/evidence/summary/summary.json
 /docs/evidence/volume_unit_repair_20261112/rows.csv
 
+# 公告原件 PDF 外置（2026-12-19，docs-layout 补丁 0003）：12 件已 git rm --cached 取消跟踪，
+# 磁盘文件保留，第二份拷贝靠备份仓镜像；只忽略该目录 PDF，同目录 .txt 抽取文本仍入库。
+# 清单、字节数与 SHA256 见 docs/附件索引.md。
+/docs/evidence/20261219/ann_pdf_text/*.pdf
+
 # L3 流程运行产物不入库（R19 第二节「不收：运行产物」）：tools/l3_pipeline.py 每次运行按
 # data_end 日期写出 docs/evidence/l3_pipeline_summary_<日期>.json，属运行产物、非可复现证据，
 # 一律忽略（口径见 .trae/rules/docs-content.md 第二节）；证据目录只收 README 与判定 CSV
