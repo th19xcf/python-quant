@@ -116,6 +116,9 @@ jobs:
         # 覆盖率棘轮拆成「整体 73 + 四块分档」，任一跌破即失败并打印块名、当前值、下限：
         #   --cov-fail-under=0 关掉 pytest 的单一合计判定（data 关键文件分母并入后
         #   合计会失真），整体 73 与四块下限统一由 --blocks 脚本按原 5 个前缀分别判定。
+        # 2026-12-19 采集范围补全：新增 --cov=src/alpha --cov=src/quant --cov=tools，
+        # L3 判决工具链（tools/l3_*）纳入采集；tools 其余脚本也会出现在 json，
+        # 但整体 73 与四块下限仍只按登记的 5 个前缀计算，门槛不因扩范围而变动。
         # 口径为语句 + 分支；实测与提升计划见
         # docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md。
         # 全量 68% 门禁仍由本地 `pytest --cov=src --cov-branch` 执行（见 pyproject）。
@@ -137,7 +140,8 @@ jobs:
             tests/test_l6_robustness.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov=src/usecases \
-            --cov=src/data/services --cov=src/data/quality --cov-branch \
+            --cov=src/data/services --cov=src/data/quality \
+            --cov=src/alpha --cov=src/quant --cov=tools --cov-branch \
             --cov-report=term-missing --cov-report=json:coverage.json \
             --cov-fail-under=0
           python tools/check_module_coverage.py --blocks --coverage-json coverage.json
