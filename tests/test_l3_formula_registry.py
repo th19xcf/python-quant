@@ -53,12 +53,13 @@ def _spec(formula_id: str, *, with_id: bool = True) -> dict:
     }
 
 
-def test_registry_lists_six_signals_with_recomputable_digests():
+def test_registry_keeps_legacy_six_signals_with_recomputable_digests():
+    """登记表只追加：最初 6 条必须在册且摘要可复算；新增条目见候选补齐用例。"""
     payload = registry.load_registry()
     table = registry.entries(payload)
-    assert set(table) == {('turnover_20', 1), ('ep', 1),
-                          ('buy_hold', 1), ('momentum_20', 1),
-                          ('ep_neutral', 1), ('v_ivol_60', 1)}
+    legacy = {('turnover_20', 1), ('ep', 1), ('buy_hold', 1),
+              ('momentum_20', 1), ('ep_neutral', 1), ('v_ivol_60', 1)}
+    assert legacy <= set(table)
     for entry in table.values():
         assert registry.formula_digest(entry['canonical']) == entry['formula_digest']
     assert table[('turnover_20', 1)]['status'] == 'economic'
