@@ -138,3 +138,62 @@ def test_get_status_intervals_filters_single_sided_ranges(service, monkeypatch):
         ['600000.SH'], end_date=date(2024, 5, 1))
     assert service.get_status_intervals(
         ['600000.SH'], end_date=date(2023, 12, 31)) == {}
+
+
+def test_normalize_ts_code_bj_prefix_and_exchange_suffix():
+    # 920xxx 北交所新股曾被标成 .SZ，统一改判 .BJ；0/3 开头为深市，1 开头为未知
+    assert normalize_ts_code('920001.SZ') == '920001.BJ'
+    assert normalize_ts_code('920001') == '920001.BJ'
+    assert normalize_ts_code('000001') == '000001.SZ'
+    assert normalize_ts_code('300750') == '300750.SZ'
+    assert normalize_ts_code('123456') is None
+
+
+def test_refresh_current_reports_apply_failure(monkeypatch):
+    class _BrokenSession:
+        def query(self, *args, **kwargs):
+            raise RuntimeError('db down')
+
+        def rollback(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        StStatusService, '_fetch_current_st_codes',
+        staticmethod(lambda: ['600000.SH']))
+    stats = StStatusService(session=_BrokenSession()).refresh_current(
+        as_of=date(2024, 2, 1))
+    assert stats['ok'] is False
+    assert stats['error'] == 'db down'
+    assert (stats['opened'], stats['closed']) == (0, 0)
+
+
+def test_refresh_current_skips_open_interval_and_recloses_removed(service, monkeypatch):
+    codes: list[str] = ['600000.SH']
+    monkeypatch.setattr(
+        StStatusService, '_fetch_current_st_codes', staticmethod(lambda: codes))
+
+    first = service.refresh_current(
+        as_of=date(2024, 2, 1), coverage_start=date(2024, 1, 1))
+    assert (first['opened'], first['closed']) == (1, 0)
+
+    # 已在开放区间内的代码不重复开区间
+    again = service.refresh_current(
+        as_of=date(2024, 2, 2), coverage_start=date(2024, 1, 1))
+    assert (again['opened'], again['closed']) == (0, 0)
+
+    # 名单消失：右端记为探测前一日
+    codes.clear()
+    removed = service.refresh_current(
+        as_of=date(2024, 2, 3), coverage_start=date(2024, 1, 1))
+    assert (removed['opened'], removed['closed']) == (0, 1)
+
+    # 重新戴帽：新开一段区间（起点必须晚于上一段，避免同起点唯一键冲突）
+    codes.append('600000.SH')
+    reopened = service.refresh_current(
+        as_of=date(2024, 2, 4), coverage_start=date(2024, 2, 4))
+    assert (reopened['opened'], reopened['closed']) == (1, 0)
+
+    intervals = service.get_status_intervals(['600000.SH'])['600000.SH']
+    assert len(intervals) == 2
+    assert intervals[0]['end_date'] == date(2024, 2, 2)
+    assert intervals[1]['start_date'] == date(2024, 2, 4)
