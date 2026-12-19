@@ -666,6 +666,35 @@
       "callers": [
         "人工巡检；数据治理不变量核查（docs/数据表不变量清单_2026-12-19.md）"
       ]
+    },
+    {
+      "path": "tools/fetch_sector_members.py",
+      "category": "数据修复与补数",
+      "purpose": "概念/地域板块成分快照采集（新浪 getHQNodeData 分页为主，东财 datacenter 为概念备用通道）：落 meta/concept_members.parquet 与 meta/region_members.parquet，带 in_date/out_date/snapshot_date；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。",
+      "usage": [
+        "python tools/fetch_sector_members.py --help",
+        "python tools/fetch_sector_members.py --dry-run",
+        "python tools/fetch_sector_members.py --apply",
+        "python tools/fetch_sector_members.py --scope region --apply",
+        "python tools/fetch_sector_members.py --source eastmoney --scope concept --apply"
+      ],
+      "callers": [
+        "人工补数（概念/地域板块成分首次全量与日更快照）"
+      ]
+    },
+    {
+      "path": "tools/build_area_map.py",
+      "category": "数据修复与补数",
+      "purpose": "地域映射生成：由 meta/stock_basic.parquet 的 area 生成 meta/region/area_map.parquet（area/province/province_code/level/source/updated_at），按 sync_stock 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘。",
+      "usage": [
+        "python tools/build_area_map.py --help",
+        "python tools/build_area_map.py --dry-run",
+        "python tools/build_area_map.py --apply",
+        "python tools/build_area_map.py --apply --min-coverage 0.98"
+      ],
+      "callers": [
+        "人工补数（地域页映射表生成/半年重建）"
+      ]
     }
   ],
   "legacy_groups": [
