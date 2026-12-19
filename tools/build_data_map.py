@@ -655,6 +655,25 @@ FILE_MAP_ROWS: tuple[tuple[str, str, str, str, str, str], ...] = (
      '体检/回测脚本', '属备份范围；不要手工改', 'project_rules 备份范围 ③'),
     ('logs/', '运行日志、任务台账、巡检状态（机器读）', '否（部分）', '工具与调度',
      '只追加；台账类不删行，状态类可覆盖', '00-core §四；patrol.md'),
+    ('.github/', 'CI 门禁：pytest 目标与独立检查 step', '是', '开发',
+     '新增校验须同提交接入 CI 或日更步骤表', 'project_rules「规则落地与门禁」'),
+    ('.trae/', '规则与技能：常驻规则、按需规则索引、技能包', '是', '规则治理',
+     '只增不重写；删旧留新，冲突以 00-core 为准', '00-core §一；99-index.md'),
+    ('examples/', '最小可运行示例与回测配方（demo / quickstart / recipes）', '是', '开发',
+     '只放能跑通的示例；运行产物落 examples/output/（已忽略）', 'README.md'),
+    ('migrations/', 'Alembic 迁移脚本与版本链', '是', '开发',
+     '只追加版本文件；禁止改写已应用版本', 'alembic.ini'),
+    ('outputs/', '回测与取证的中间输出（图表、明细 CSV、结论 md）', '否（部分）',
+     '回测 / 研究脚本', '仅 png 已忽略；结论 md 应迁 docs/evidence/，明细 CSV 不长期跟踪',
+     'docs-content.md §二'),
+    ('plugins/', '可选插件：指标与 K 线可视化', '是', '开发',
+     '随主链改；不得反向依赖 src/ui', 'README.md'),
+    ('quick/', '临时速查与一次性技术审查交付物', '是（待收敛）', '各任务会话',
+     '不应长期驻留；报告类迁 docs/evidence/，其余转 work/', 'docs-content.md §二'),
+    ('research/', '研究脚本与事件研究链（events/）', '是', '研究任务',
+     '脚本入库、数据不入库（parquet 已忽略）', 'docs-content.md R19；project_rules 数据边界'),
+    ('scripts/', '本地运维脚本与 git hooks（非正式入口）', '是', '维护',
+     '正式入口走 tools/；一次性脚本不得新增于此', 'docs/代码地图.md'),
 )
 
 
@@ -819,7 +838,9 @@ def _check_file_map(problems: list[str], file_md: str, root: Path) -> None:
         if not (root / rel).exists():
             problems.append(f'文件地图登记的目录已不存在：{rel}')
     for name in ('src', 'tools', 'tests', 'docs', 'work', 'data', 'config',
-                 'artifacts', 'logs'):
+                 'artifacts', 'logs', '.github', '.trae', 'examples',
+                 'migrations', 'outputs', 'plugins', 'quick', 'research',
+                 'scripts'):
         if (root / name).exists() and not any(
                 row[0].rstrip('/') == name for row in FILE_MAP_ROWS):
             problems.append(f'仓库顶层目录未在文件地图登记：{name}')
