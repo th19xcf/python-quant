@@ -180,6 +180,125 @@ def load_industry_map(codes: Iterable[str], as_of: Any) -> Dict[str, str]:
                     frame['industry_l1_name'].to_list(), strict=False))
 
 
+@dataclass(frozen=True)
+class IndustryPitLookup:
+    """PIT 区间表的逐日查询索引（只读）。
+
+    一次读表、按标的预排序，供 ``daily_point_in_time`` 模式逐交易日取当日
+    归属；``at`` 只返回当日已生效且有名称的映射，缺口由调用方显式处理。
+    """
+
+    _in_dates: Dict[str, List[date]]
+    _out_dates: Dict[str, List[date | None]]
+    _names: Dict[str, List[str]]
+
+    @classmethod
+    def load(cls, codes: Iterable[str]) -> IndustryPitLookup:
+        wanted = sorted(set(codes))
+        if not wanted or not INDUSTRY_PIT.is_file():
+            return cls({}, {}, {})
+        frame = (
+            read_parquet_frame(
+                INDUSTRY_PIT,
+                columns=['ts_code', 'industry_l1_name', 'in_date', 'out_date'])
+            .filter(pl.col('ts_code').is_in(wanted))
+            .filter(pl.col('industry_l1_name').is_not_null())
+            .sort(['ts_code', 'in_date'])
+        )
+        in_dates: Dict[str, List[date]] = {}
+        out_dates: Dict[str, List[date | None]] = {}
+        names: Dict[str, List[str]] = {}
+        for code, day, out, name in zip(
+                frame['ts_code'].to_list(), frame['in_date'].to_list(),
+                frame['out_date'].to_list(), frame['industry_l1_name'].to_list(),
+                strict=False):
+            in_dates.setdefault(code, []).append(day)
+            out_dates.setdefault(code, []).append(out)
+            names.setdefault(code, []).append(name)
+        return cls(in_dates, out_dates, names)
+
+    def _name_at(self, code: str, day: date) -> str | None:
+        starts = self._in_dates.get(code)
+        if not starts:
+            return None
+        idx = bisect_right(starts, day) - 1
+        if idx < 0:
+            return None
+        end = self._out_dates[code][idx]
+        if end is not None and end <= day:
+            return None
+        return self._names[code][idx]
+
+    def at(self, as_of: Any, codes: Iterable[str]) -> Dict[str, str]:
+        """取 ``as_of`` 当日已生效的一级行业；未覆盖的标的不出现在结果里。"""
+        day = as_date(as_of)
+        if day is None:
+            return {}
+        out: Dict[str, str] = {}
+        for code in codes:
+            name = self._name_at(code, day)
+            if name is not None:
+                out[code] = name
+        return out
+
+    def missing(self, as_of: Any, codes: Iterable[str]) -> List[str]:
+        """返回 ``as_of`` 当日没有有效 PIT 归属的标的（按输入顺序）。"""
+        day = as_date(as_of)
+        if day is None:
+            return list(codes)
+        return [code for code in codes if self._name_at(code, day) is None]
+
+
+def industry_map_coverage(codes: Iterable[str], mapping: Dict[str, str]) -> Dict[str, Any]:
+    """固定快照口径的覆盖率：请求标的数、命中数、未覆盖样本。"""
+    requested = sorted(set(codes))
+    mapped = [code for code in requested if mapping.get(code)]
+    unmapped = [code for code in requested if not mapping.get(code)]
+    return {
+        'requested': len(requested),
+        'mapped': len(mapped),
+        'ratio': round(len(mapped) / len(requested), 4) if requested else None,
+        'unmapped_sample': unmapped[:20],
+    }
+
+
+def industry_daily_coverage(
+    lookup: IndustryPitLookup, calendar: Iterable[date],
+    active_by_day: Dict[date, Set[str]],
+) -> Dict[str, Any]:
+    """逐交易日统计 PIT 覆盖：哪几天有缺口、首个缺口日与「标的×日」缺口数。"""
+    total_days = 0
+    missing_days = 0
+    missing_code_days = 0
+    first_missing_day: date | None = None
+    sample: List[Dict[str, str]] = []
+    for day in calendar:
+        total_days += 1
+        codes = sorted(active_by_day.get(day, ()))
+        if not codes:
+            continue
+        missing = lookup.missing(day, codes)
+        if not missing:
+            continue
+        missing_days += 1
+        missing_code_days += len(missing)
+        if first_missing_day is None:
+            first_missing_day = day
+            sample = [{'date': day.isoformat(), 'ts_code': code}
+                      for code in missing[:10]]
+    return {
+        'days': total_days,
+        'covered_days': total_days - missing_days,
+        'missing_days': missing_days,
+        'first_missing_day': first_missing_day.isoformat() if first_missing_day else None,
+        'missing_code_days': missing_code_days,
+        'ratio': (round((total_days - missing_days) / total_days, 4)
+                  if total_days else None),
+        'sample': sample,
+    }
+
+
+
 # ---------------------------------------------------------------------------
 # 计算上下文与缓存
 # ---------------------------------------------------------------------------
