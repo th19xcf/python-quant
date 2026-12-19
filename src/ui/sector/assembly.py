@@ -267,8 +267,9 @@ def _active_members(members: pl.DataFrame, target: date,
         pl.col(name_col).drop_nulls().last().alias('group_name')
         if name_col in columns else pl.col('group_id').cast(pl.String).alias('group_name')
     )
+    id_expr = pl.col('sector_id') if 'sector_id' in columns else pl.col('group_id')
     return frame.select([
-        pl.col('group_id').cast(pl.String).alias('group_id'),
+        id_expr.cast(pl.String).alias('group_id'),
         pl.col('ts_code').cast(pl.String).alias('ts_code'),
         name_expr,
     ])
@@ -326,12 +327,12 @@ def load_concept_panel(store_root: str | Path | None = None,
         return _empty_panel(
             CONCEPT_HEADERS,
             '缺概念成分表，需先补数',
-            (f'{CONCEPT_MEMBERS_REL.as_posix()}（concept_id, concept_name, ts_code, in_date, out_date）',
+            (f'{CONCEPT_MEMBERS_REL.as_posix()}（sector_type, sector_id, sector_name, ts_code, in_date, out_date）',
              'quotes/stock/**/*.parquet'),
         )
 
     members = _active_members(
-        pl.read_parquet(members_path), as_of or date.today(), 'concept_name')
+        pl.read_parquet(members_path), as_of or date.today(), 'sector_name')
     quotes = _load_quote_summary(base, as_of or date.today())
     if quotes.height == 0:
         return _empty_panel(

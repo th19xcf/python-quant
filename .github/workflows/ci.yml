@@ -59,7 +59,8 @@ jobs:
             tools/system_selfcheck.py \
             tools/factor_report.py tools/performance_report.py \
             tools/portfolio_optimize.py tools/data_closure_check.py \
-            tools/table_invariants.py
+            tools/table_invariants.py \
+            tools/fetch_sector_members.py tools/build_area_map.py
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见
