@@ -25,10 +25,10 @@
 3. 文件名不在上述白名单 → ``unknown``，并在 ``issues`` 里记一条。
 
 输出为长表「板块类型 × 板块名 × 成分代码」，列见 ``OUTPUT_COLUMNS``，与
-``tools/fetch_sector_members.py`` 约定的成分表口径一致（``sector_type`` /
-``sector_id`` / ``sector_name`` / ``ts_code`` / ``in_date`` / ``out_date`` /
-``snapshot_date`` / ``source``）。本地文件不含有效期，``in_date`` 取
-``snapshot_date``、``out_date`` 恒为空，由下游按 PIT 表口径使用。
+``tools/fetch_sector_members.py``（新浪 / 东财）共用
+``src/data/sector_schema.py`` 的统一 11 列，三路可直接纵向拼接。本地文件不含
+有效期，``in_date`` 取 ``snapshot_date``、``out_date`` 恒为空，由下游按 PIT
+表口径使用。``raw_type`` / ``block_file`` 是通达信专有列，另两路写空。
 
 本模块只解析、只写调用方显式指定的 ``--out`` 路径，不写 ``data/``。
 
@@ -49,6 +49,12 @@ from typing import Any, Iterable
 
 import polars as pl
 from loguru import logger
+
+from src.data.sector_schema import (
+    SECTOR_MEMBER_COLUMNS,
+    SECTOR_MEMBER_SCHEMA,
+    sector_id,
+)
 
 #: 通达信板块文件头长度
 HEADER_SIZE = 384
@@ -83,11 +89,8 @@ REGION_NAMES = (
     '甘肃', '青海', '宁夏', '新疆', '香港', '澳门', '台湾',
 )
 
-#: 输出列（长表，顺序即落盘列序）
-OUTPUT_COLUMNS: tuple[str, ...] = (
-    'sector_type', 'sector_id', 'sector_name', 'ts_code', 'market',
-    'raw_type', 'block_file', 'in_date', 'out_date', 'snapshot_date', 'source',
-)
+#: 输出列（长表，与新浪 / 东财两路共用的统一 schema，见 ``src/data/sector_schema.py``）
+OUTPUT_COLUMNS: tuple[str, ...] = SECTOR_MEMBER_COLUMNS
 
 #: 数据源标记（下游据此区分通达信板块与其它来源）
 SOURCE = 'tdx'
@@ -224,7 +227,7 @@ def parse_block_bytes(
             break
 
         sector_type = _classify(name, default_type)
-        sector_id = f'{sector_type}:{name}'
+        sector_key = sector_id(sector_type, name)
         for index in range(count):
             offset = members_start + index * MEMBER_SIZE
             member = _member_row(data[offset], data[offset + 1:offset + MEMBER_SIZE])
@@ -235,7 +238,7 @@ def parse_block_bytes(
             ts_code, market = member
             rows.append({
                 'sector_type': sector_type,
-                'sector_id': sector_id,
+                'sector_id': sector_key,
                 'sector_name': name,
                 'ts_code': ts_code,
                 'market': market,
@@ -253,19 +256,7 @@ def parse_block_bytes(
 
 
 def _schema() -> dict[str, Any]:
-    return {
-        'sector_type': pl.String,
-        'sector_id': pl.String,
-        'sector_name': pl.String,
-        'ts_code': pl.String,
-        'market': pl.String,
-        'raw_type': pl.Int32,
-        'block_file': pl.String,
-        'in_date': pl.Date,
-        'out_date': pl.Date,
-        'snapshot_date': pl.Date,
-        'source': pl.String,
-    }
+    return dict(SECTOR_MEMBER_SCHEMA)
 
 
 def _empty_frame() -> pl.DataFrame:

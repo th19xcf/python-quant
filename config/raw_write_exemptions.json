@@ -467,6 +467,18 @@
       "text": "merged_rv.write_parquet(RAW / 'reviewed_conflicts.parquet')",
       "count": 1,
       "reason": "ST 复核冲突区间入 meta/st/raw/，非契约数据集，供 build_store 覆盖层读取"
+    },
+    {
+      "file": "tools/fetch_sector_members.py",
+      "text": "write_parquet_atomic(frame, path)",
+      "count": 1,
+      "reason": "概念/地域成分快照为非契约新表（meta/concept_members.parquet、meta/region_members.parquet 尚无 dataset 契约），写入目标由 --scope 决定，故走原子写而不走 write_dataset"
+    },
+    {
+      "file": "tools/build_area_map.py",
+      "text": "write_parquet_atomic(frame, target)",
+      "count": 1,
+      "reason": "地域映射表 meta/region/area_map.parquet 为非契约静态映射表，UI 装配层直接读，故走原子写而不走 write_dataset"
     }
   ]
 }

@@ -365,6 +365,8 @@ files = [
     "tools/portfolio_optimize.py",
     "tools/data_closure_check.py",
     "tools/table_invariants.py",
+    "tools/fetch_sector_members.py",
+    "tools/build_area_map.py",
 ]
 follow_imports = "silent"
 
