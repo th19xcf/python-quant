@@ -126,6 +126,15 @@ ENV_SPECS: dict[str, EnvSpec] = {
                      '是 H 盘机械盘随机读，线程数继续加大不会线性加速，且要给'
                      '同一条日更链路的其它步骤留 IO'),
     ),
+    'QUANT_SOURCE_MIN_INTERVAL': EnvSpec(
+        name='QUANT_SOURCE_MIN_INTERVAL', kind='float', default=0.05,
+        description=('取数层相邻两次请求的最小间隔（秒），AkShare / BaoStock 取数'
+                     '共用同一口径；0=显式关闭节流（不建议）。默认 0.05 沿用仓库'
+                     '既有全局限速约定（TencentClient 默认 min_interval=0.05、'
+                     'docs/数据分层与维护说明「全局限速 min_interval=0.05s 不变」），'
+                     '两源均未公开 QPS 上限，故取既有约定值而非另猜；'
+                     '0.05s 即单源 ≤20 QPS，且单连接串行语义不变'),
+    ),
     'QUANT_MEM_TRACE': EnvSpec(
         name='QUANT_MEM_TRACE', kind='bool', default=False,
         description='显式开启 tracemalloc 内存跟踪（默认关闭，开启拖慢热路径）',
@@ -371,6 +380,16 @@ def daily_fill_workers() -> int:
 def build_workers() -> int:
     """本地行情构建主循环的并发线程数（≥1；1 表示串行）。"""
     return max(1, int(get_env('QUANT_BUILD_WORKERS')))
+
+
+def source_min_interval() -> float:
+    """取数层单源相邻请求最小间隔（秒）；0 表示显式关闭节流，负值报错。"""
+    value = float(get_env('QUANT_SOURCE_MIN_INTERVAL'))
+    if value < 0:
+        raise EnvConfigError(
+            f'环境变量 QUANT_SOURCE_MIN_INTERVAL={value!r} 不能为负'
+            '（取数层节流间隔，秒；0=关闭节流）')
+    return value
 
 
 def mem_trace_enabled() -> bool:

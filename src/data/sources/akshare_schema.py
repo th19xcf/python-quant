@@ -23,6 +23,7 @@ import requests
 from loguru import logger
 
 from src.data.rate_limit import RateLimiter
+from src.utils.env_settings import source_min_interval
 from src.utils.exceptions import DataIntegrityError
 
 
@@ -180,9 +181,13 @@ _RETRYABLE_ERRORS = (
 )
 
 #: 重试口径沿用 config.data 既有约定：最多重试 3 次、首次 1.0s、×2 退避、
-#: 单次上限 30s。min_interval=0 保持批量同步原有吞吐，不在取数层新增节流。
+#: 单次上限 30s。节流间隔取 ``QUANT_SOURCE_MIN_INTERVAL``（默认 0.05s）：
+#: 0.05s 是仓库既有全局限速口径（``tencent/client.py`` 默认 min_interval=0.05、
+#: ``docs/数据分层与维护说明_2026-11-15.md``「全局限速 min_interval=0.05s 不变」），
+#: AkShare 未公开 QPS 上限，故沿用该值而不另猜（单源 ≤20 QPS）；节流仍是
+#: 「全局限速 + 单连接串行」，并发不放大对端 QPS。
 REQUEST_LIMITER = RateLimiter(
-    min_interval=0.0, max_retries=3, backoff_base=1.0, max_delay=30.0,
+    min_interval=source_min_interval(), max_retries=3, backoff_base=1.0, max_delay=30.0,
     retry_on=_RETRYABLE_ERRORS, log_prefix='[akshare] ',
 )
 

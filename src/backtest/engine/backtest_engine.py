@@ -35,6 +35,43 @@ class WalkForwardDisabledWarning(UserWarning):
     """
 
 
+class ParamWritebackRejected(RuntimeError):
+    """参数写回闸门（Q-01）：非严格样本内选参的结果拒绝写入策略实例。
+
+    写回前置条件只有一条：``selection_sample == 'in_sample'``。样本外
+    不可用（``full_sample_oos_unavailable``）或调用方显式关闭验证
+    （``full_sample_no_oos``）时，``best_params`` 来自含样本外段的全样本
+    网格，写回即把信息泄漏带进后续回测/实盘信号，因此整批拒绝、不落任何
+    一个参数，并把拒绝条数与首条样例写进异常消息。
+
+    Attributes:
+        selection_sample: 本次实际选参样本标记
+        rejected_combinations: 被拒绝写回的候选参数组合条数
+        first_sample: 首条被拒绝的参数组合（无候选时为 ``None``）
+        reason: 拒绝原因（``sample_not_in_sample`` / ``empty_best_params``）
+    """
+
+    def __init__(self, selection_sample: str, rejected_combinations: int,
+                 first_sample: Dict[str, Any] | None, reason: str) -> None:
+        self.selection_sample = selection_sample
+        self.rejected_combinations = rejected_combinations
+        self.first_sample = first_sample
+        self.reason = reason
+        if reason == 'empty_best_params':
+            detail = (
+                f"选参样本 selection_sample={selection_sample!r} 未产出可写回的参数"
+                f"（候选 {rejected_combinations} 组）")
+        else:
+            detail = (
+                f"selection_sample={selection_sample!r} 不满足严格样本内选参前置条件"
+                f"（要求 'in_sample'），拒绝写回 {rejected_combinations} 组参数组合；"
+                f"首条样例 {first_sample!r}")
+        super().__init__(
+            f"参数写回被拒绝（Q-01）：{detail}；"
+            "策略实例参数保持原值未被改写。"
+            "如只需全样本描述性结果，请显式传 apply_best_params=False")
+
+
 class BacktestEngine(BaseBacktestEngine):
     """
     回测引擎类，提供单只股票的策略回测功能
@@ -160,7 +197,8 @@ class BacktestEngine(BaseBacktestEngine):
                           validation: str = 'oos', oos_ratio: float = 0.3,
                           walk_forward_windows: int = DEFAULT_WALK_FORWARD_WINDOWS,
                           oos_horizon: int = 10, oos_embargo: int = 20,
-                          max_failed_ratio: float = 0.0) -> Dict[str, Any]:
+                          max_failed_ratio: float = 0.0,
+                          apply_best_params: bool = True) -> Dict[str, Any]:
         """
         优化策略参数，并附带样本外（OOS）验证与参数稳定性报告。
 
@@ -179,6 +217,10 @@ class BacktestEngine(BaseBacktestEngine):
             oos_embargo: 训练窗与测试窗隔离带（交易日），默认 20，须 ≥ horizon
             max_failed_ratio: 允许失败的参数组合占比，默认 0.0（零容忍）。
                 超过比例直接抛 RuntimeError，避免在残缺网格上选最优参数。
+            apply_best_params: 是否把选出的参数写回 ``self.strategy``，默认 True。
+                写回前强制校验 ``selection_sample == 'in_sample'``，样本外不可用
+                或显式关闭验证时抛 :class:`ParamWritebackRejected`，不写任何一个
+                参数；只需全样本描述性网格的调用方显式传 False。
 
         Returns:
             Dict[str, Any]: 优化结果（含 oos_validation / walk_forward）
@@ -258,7 +300,6 @@ class BacktestEngine(BaseBacktestEngine):
         logger.info(
             f"参数优化完成: 最佳参数 = {best_params}, 最佳{objective} = {best_value:.4f}"
             f" (选参样本: {selection_sample})")
-        self.strategy.set_params(best_params)
 
         response: Dict[str, Any] = {
             'best_params': best_params,
@@ -309,7 +350,58 @@ class BacktestEngine(BaseBacktestEngine):
                 f"（{len(failed)}/{attempts} 组）；拒绝在残缺网格上选最优参数。"
                 "请修复失败原因，或显式调高 max_failed_ratio 并接受结果偏差"
             )
+        # Q-01 写回闸门：所有前置校验（失败占比、选参样本）全部通过后才写，
+        # 任一不通过即整批拒绝，保证失败路径不会留下部分写入的参数。
+        response['param_writeback'] = self._write_back_best_params(
+            best_params, selection_results, selection_sample, apply_best_params)
         return response
+
+    def _write_back_best_params(self, best_params: Dict[str, Any],
+                                selection_results: List[Dict[str, Any]],
+                                selection_sample: str,
+                                apply_best_params: bool) -> Dict[str, Any]:
+        """把严格样本内选参结果写回策略实例，写成返回写回台账。
+
+        Args:
+            best_params: 本次选出的参数
+            selection_results: 参与选参的候选网格结果
+            selection_sample: 选参样本标记
+            apply_best_params: 调用方是否要求写回
+
+        Returns:
+            Dict[str, Any]: 写回台账（applied / selection_sample / param_count / reason）
+
+        Raises:
+            ParamWritebackRejected: 选参样本不是 'in_sample' 或没有可写回参数
+        """
+        if not apply_best_params:
+            # 显式关闭写回不是静默跳过：调用方主动声明只要描述性网格，
+            # 同时在结果与日志中各留一条记录
+            logger.warning(
+                "apply_best_params=False：本次不写回策略参数"
+                f"（selection_sample={selection_sample}），结果仅作诊断参考")
+            return {
+                'applied': False,
+                'selection_sample': selection_sample,
+                'param_count': 0,
+                'reason': 'disabled_by_caller',
+            }
+        if selection_sample != 'in_sample':
+            raise ParamWritebackRejected(
+                selection_sample, len(selection_results),
+                (selection_results[0].get('params') if selection_results else None),
+                'sample_not_in_sample',
+            )
+        if not best_params:
+            raise ParamWritebackRejected(
+                selection_sample, len(selection_results), None, 'empty_best_params')
+        self.strategy.set_params(best_params)
+        return {
+            'applied': True,
+            'selection_sample': selection_sample,
+            'param_count': len(best_params),
+            'reason': None,
+        }
 
     def _validate_out_of_sample(self, param_ranges: Dict[str, List[float]],
                                 initial_capital: float, max_workers: int,
