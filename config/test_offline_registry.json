@@ -183,6 +183,7 @@
     "tests/test_fetch_raw_cache.py",
     "tests/test_factor_analysis.py",
     "tests/test_factor_audit.py",
+    "tests/test_factor_eval_fixed_hold.py",
     "tests/test_factor_eval_label_alignment.py",
     "tests/test_factor_lib.py",
     "tests/test_factor_lib_panel_cache_key.py",

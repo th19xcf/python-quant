@@ -42,6 +42,7 @@ from src.advice.extended_factors import (
 from src.advice.fundamental_factors import FUNDAMENTAL_CANDIDATES
 from src.alpha.cross_section.preprocess import standardize, winsorize_mad
 from src.backtest.costs.cost_model import CostModel
+from src.core.market_rules import finite_float
 from src.quant.factor_lib.registry import get_spec
 from src.quant.learning.config import MIN_HISTORY_ROWS, WalkForwardConfig
 from src.quant.learning.splits import make_walk_forward_windows
@@ -794,15 +795,85 @@ def combine_curves(curves: list[pl.DataFrame], initial: float = 1_000_000.0,
     return combined, _curve_stats(combined, initial, n_days or combined.height)
 
 
-def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.DataFrame, dict[str, Any]]:
+def _mark_to_market(today: dict[str, dict[str, Any]],
+                    positions: list[dict[str, Any]],
+                    cash: float) -> tuple[float, bool, int]:
+    """收盘估值：无有效收盘价按最后有效价，返回 (净值, 是否停牌估值, 停牌只数)。
+
+    停牌/退市/价格为 NaN 时**不**用买入价充数：沿用 ``pos['last_price']``
+    （首日为买入成交价，之后为最近一次有效收盘价），并把该持仓标为
+    ``stale_mark``，由调用方累计 ``suspended_mark_days`` 等披露字段。
+    """
+    mark = cash
+    stale_positions = 0
+    for pos in positions:
+        row = today.get(pos['ts_code'])
+        close = finite_float(row.get('close')) if row is not None else None
+        if close is not None and close > 0.0:
+            pos['last_price'] = close
+            pos['stale_mark'] = False
+        else:
+            stale_positions += 1
+            pos['stale_mark'] = True
+        mark += pos['shares'] * float(pos['last_price'])
+    return mark, stale_positions > 0, stale_positions
+
+
+def simulate_fixed_hold(
+    frame: pl.DataFrame,
+    config: SimConfig,
+    st_status: dict[str, Any] | None = None,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
     """每日按分数买 Top-K、固定持有 H 日、T+1 开盘成交、含成本的简化组合。
 
     可成交性：次日开盘相对当日原始收盘的涨跌停以内且次日 volume>0；
-    涨跌停幅度用 ``ExecutionRules.resolve_limit_pct``（ST 未知按板块常规幅度）。
+    涨跌停幅度用 ``ExecutionRules.resolve_limit_pct``。
+
+    ST 限额（2026-12-19 修正，P0-1）
+    --------------------------------
+    ``st_status`` 与回测内核同构：``{ts_code: True|False|None|区间列表}``，
+    区间项为 ``{start_date, end_date, is_st}``，通常由
+    ``panel_inputs.load_st_status`` 加载。已知 ``True``/``False`` 按实际状态
+    取幅度；**未知（未传该票、区间外或 None）不再当作非 ST 按 10% 判，而是
+    按 ST 的 5% 保守档**（``is_st=True`` 交给 ``resolve_limit_pct``，20%/30%
+    板块与 2026-07-06 起的主板 ST 本就与常规同幅，不受影响）。
+    理由：未知不等于非 ST；若该票实际是主板 5% 限制的 ST 股，开盘 +6% 早已
+    封涨停，旧口径判为可买 → 收益偏乐观。这与 ``src/data/limit_board.py``
+    对 ``unknown_board``「unknown_board，按最保守 5%（对策略不利方向）计算，
+    不静默默认 10%」的既有约定一致。影响面：未传 ST 时间维表时，非 ST 主板
+    股在开盘涨幅 ≥4.6% 的买入会被保守拒绝（跌停卖出同理更易顺延），方向上
+    低估收益、不放大；未知次数记在 ``st_unknown_orders``，调用方应尽量传入
+    ST 时间维表以缩小该区间。
+
+    停牌估值（2026-12-19 修正，P0-1）
+    --------------------------------
+    当日无有效收盘价（停牌/退市/价格为 NaN）时，按**最后有效收盘价**估值，
+    首日以买入成交价为最后有效价，之后无有效价则维持上一有效值；不再用
+    买入价 ``pos['price']`` 长期充数。旧口径把停牌段钉在买入价：停牌首日
+    出现一次伪跳变、停牌期日收益恒 0、期末停牌亏损不确认——亏损样本上
+    净收益与年化偏乐观（对拍实测 +11.4pp），Sharpe / 回撤含人为跳变、
+    不可解释（逐日证据见 ``work/fix-hold-valuation-20261219/``）。结果曲线
+    每日带 ``suspended_mark``（当日是否有持仓按停牌前价计价）与
+    ``stale_positions``（只数），汇总给 ``suspended_mark_days`` /
+    ``stale_mark_position_days`` / ``end_suspended_positions`` /
+    ``end_suspended_weight``（期末仍按停牌前价计价的持仓占净值比，供披露）。
     """
+    from src.backtest.engine.st_status_resolver import StStatusResolver
     from src.risk.execution_rules import ExecutionRules
 
     rules = ExecutionRules()
+    st_map = st_status or {}
+    unknown_st_orders = 0
+
+    def _st_limit_flag(code: str, day: date) -> bool:
+        """ST 三态 → 涨跌停幅度的 ST 入参：未知按 ST 保守档并计数。"""
+        nonlocal unknown_st_orders
+        value = StStatusResolver.resolve_for_date(st_map.get(code), day)
+        if value is None:
+            unknown_st_orders += 1
+            return True
+        return value
+
     cost_model = config.make_cost_model()
     dates = sorted(frame['date'].unique().to_list())
     # 一次分组取代「按日整表切片」：分组内保持原行序，to_dicts 与
@@ -821,6 +892,9 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
     trades = 0
     skipped = 0
     initial = cash
+    # 停牌估值披露：有持仓按停牌前价计价的天数 / 持仓·天合计
+    suspended_mark_days = 0
+    stale_mark_position_days = 0
 
     for index in range(1, len(dates)):
         day = dates[index]
@@ -842,7 +916,9 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
                     or row.get('volume', 0) <= 0 or prev_row is None):
                 still.append(pos)
                 continue
-            limit = rules.resolve_limit_pct(pos['ts_code'], is_st=None, trade_date=day)
+            limit = rules.resolve_limit_pct(
+                pos['ts_code'], is_st=_st_limit_flag(pos['ts_code'], day),
+                trade_date=day)
             move = float(row['raw_open']) / float(prev_row['raw_close']) - 1.0
             if move <= -limit + 0.004:
                 skipped += 1
@@ -876,7 +952,8 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
             if nrow is None or not nrow.get('raw_open') or nrow.get('volume', 0) <= 0:
                 skipped += 1
                 continue
-            limit = rules.resolve_limit_pct(code, is_st=None, trade_date=day)
+            limit = rules.resolve_limit_pct(
+                code, is_st=_st_limit_flag(code, day), trade_date=day)
             move = abs(float(nrow['raw_open']) / float(row['raw_close']) - 1.0)
             if move >= limit - 0.004:
                 skipped += 1
@@ -897,22 +974,30 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
             trades += 1
             positions.append({
                 'ts_code': code, 'shares': shares, 'price': price, 'held': 0,
+                # 最后有效价：买入成交价即首日已知有效价，停牌时沿用它
+                'last_price': price, 'stale_mark': False,
             })
 
-        # 3) 收盘估值（停牌按最近成交价）
-        mark = cash
-        for pos in positions:
-            row = today.get(pos['ts_code'])
-            mark += pos['shares'] * (
-                float(row['close']) if row else pos['price'])
-        equity_curve.append({'date': day, 'equity': mark})
+        # 3) 收盘估值：无有效收盘价（停牌/退市）按最后有效收盘价，不按买入价充数
+        mark, suspended_mark, stale_positions = _mark_to_market(
+            today, positions, cash)
+        if stale_positions:
+            suspended_mark_days += 1
+            stale_mark_position_days += stale_positions
+        equity_curve.append({
+            'date': day, 'equity': mark,
+            'suspended_mark': suspended_mark, 'stale_positions': stale_positions,
+        })
 
     curve = pl.DataFrame(equity_curve)
     stats = _curve_stats(curve, initial, len(dates))
     years = max(1e-9, len(dates) / 252.0)
     average_equity = _as_float(curve['equity'].mean()) if not curve.is_empty() else initial
+    final_equity = float(stats['final'])
+    end_stale = [pos for pos in positions if pos.get('stale_mark')]
+    end_stale_value = sum(pos['shares'] * float(pos['last_price']) for pos in end_stale)
     return curve, {
-        'initial': initial, 'final': stats['final'],
+        'initial': initial, 'final': final_equity,
         'net_return': stats['net_return'],
         'annualized': stats['annualized'], 'max_drawdown': stats['max_drawdown'],
         'calmar': stats['calmar'], 'sharpe': stats['sharpe'],
@@ -925,6 +1010,15 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
         'days': len(dates),
         'cost_params': dict(cost_model.params),
         'stress': config.stress,
+        # ST 三态：未知按 ST 保守档处理（见 docstring），此处记发生次数
+        'st_unknown_orders': unknown_st_orders,
+        'st_unknown_assumption': 'assume_st',
+        # 停牌估值披露（见 docstring）
+        'suspended_mark_days': suspended_mark_days,
+        'stale_mark_position_days': stale_mark_position_days,
+        'end_suspended_positions': len(end_stale),
+        'end_suspended_weight': (float(end_stale_value / final_equity)
+                                 if final_equity > 0 else 0.0),
     }
 
 
