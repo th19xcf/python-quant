@@ -230,3 +230,20 @@ def test_remote_rows_are_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.frame['ts_code'].to_list() == ['600000.SH']
     assert result.frame['sector_type'].to_list() == ['region']
     assert result.frame['source'].to_list() == ['tdx']
+
+
+# ------------------------------------------------------- 列存写入需显式许可
+def test_store_write_requires_explicit_flag(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    store = tmp_path / 'store'
+    (store / 'meta').mkdir(parents=True)
+    monkeypatch.setattr(tb, 'store_root', lambda: store)
+    frame = pl.DataFrame({'sector_id': ['region:广东省']})
+    target = store / 'meta' / 'region_members.parquet'
+
+    with pytest.raises(ValueError, match='allow-store-write'):
+        tb.write_output(frame, target)
+    assert not target.exists()
+
+    assert tb.write_output(frame, target, allow_store_write=True) == target
+    assert target.exists()

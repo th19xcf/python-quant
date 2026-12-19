@@ -674,6 +674,7 @@
       "usage": [
         "python tools/fetch_sector_members.py --help",
         "python tools/fetch_sector_members.py --dry-run",
+        "python tools/fetch_sector_members.py --dry-run --json",
         "python tools/fetch_sector_members.py --apply",
         "python tools/fetch_sector_members.py --scope region --apply",
         "python tools/fetch_sector_members.py --source eastmoney --scope concept --apply"
@@ -689,6 +690,7 @@
       "usage": [
         "python tools/build_area_map.py --help",
         "python tools/build_area_map.py --dry-run",
+        "python tools/build_area_map.py --dry-run --json",
         "python tools/build_area_map.py --apply",
         "python tools/build_area_map.py --apply --min-coverage 0.98"
       ],
