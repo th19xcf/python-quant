@@ -117,6 +117,11 @@ def test_coverage_ratchet_wired_with_current_scope():
     assert '--cov=src/usecases' in text, '覆盖率口径漏掉迁出的 src/usecases'
     assert '--cov=src/core' in text
     assert '--cov=src/data/services' in text, '数据口径分档缺少 data 读入口所在目录'
+    # 2026-12-19 采集范围补全：因子（src/alpha、src/quant）与 L3 判决工具链
+    # （tools/l3_*，由 pyproject include 收窄）必须在 CI 口径内，否则回归测不到。
+    assert '--cov=src/alpha' in text, '覆盖率口径漏掉 src/alpha'
+    assert '--cov=src/quant' in text, '覆盖率口径漏掉 src/quant'
+    assert '--cov=tools' in text, '覆盖率口径漏掉 tools/l3_*'
     assert '--cov-branch' in text
 
 

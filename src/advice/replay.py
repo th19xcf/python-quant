@@ -42,7 +42,6 @@ from src.advice.turnover import (
     update_holding,
 )
 from src.advice.universe import build_meta, list_local_stock_codes, load_name_map
-from src.data.local_store.store import read_parquet_frame
 from src.risk.execution_rules import ExecutionRules
 from src.utils.config import get_config
 
@@ -592,13 +591,18 @@ class _ReplayTier:
         if not path.is_file():
             return {'path': str(path), 'rows': 0, 'last_ex_date': None}
         try:
-            frame = read_parquet_frame(path, columns=['ex_date'])
+            summary = (pl.scan_parquet(path)
+                       .select(pl.len().alias('rows'),
+                               pl.col('ex_date').max().alias('last_ex_date'))
+                       .collect())
         except (OSError, pl.exceptions.PolarsError):
             return {'path': str(path), 'rows': 0, 'last_ex_date': None}
+        rows = int(summary['rows'][0])
         return {
             'path': str(path),
-            'rows': frame.height,
-            'last_ex_date': str(frame['ex_date'].max()) if frame.height else None,
+            'rows': rows,
+            'last_ex_date': (str(summary['last_ex_date'][0])
+                             if rows else None),
         }
 
     def _diagnostics(self) -> dict[str, Any]:

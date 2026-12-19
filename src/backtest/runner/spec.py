@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
 
 from .errors import SpecError
+from .industry_mode import IndustryMappingMode
 from .registry import CONDITIONS, FACTORS
 
 SPEC_VERSION = 'backtest_spec/v1'
@@ -35,7 +36,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     _reject_unknown(raw, {'spec_version', 'name', 'description', 'period', 'universe',
                           'factor', 'exclusions', 'tradability', 'rebalance',
                           'portfolio', 'cost', 'dividend_tax', 'experimental',
-                          'random_seed'}, '规格')
+                          'random_seed', 'industry_mapping_mode'}, '规格')
     if raw.get('spec_version') != SPEC_VERSION:
         raise SpecError(f"spec_version 必须是 '{SPEC_VERSION}'，收到 {raw.get('spec_version')!r}")
 
@@ -63,6 +64,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         raise SpecError('印花税固定千0 只允许用于零成本实验（experimental=true）；'
                         '正式 spec 或 formal run 不得使用 0 税率')
     dividend_tax = _dividend_tax(raw.get('dividend_tax'))
+    industry_mapping_mode = _industry_mapping_mode(raw.get('industry_mapping_mode'))
     seed = raw.get('random_seed')
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise SpecError(f'random_seed 必须是整数或 null，收到 {seed!r}')
@@ -83,6 +85,10 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'experimental': experimental,
         'random_seed': seed,
     }
+    # 默认 fixed_at_start：未显式配置时不写入公开 spec，保证既有配方的
+    # canonical 字节与 spec_sha256 逐字不变（结果口径由 _resolved 承载）。
+    if raw.get('industry_mapping_mode') is not None:
+        spec['industry_mapping_mode'] = industry_mapping_mode.value
     spec['_resolved'] = {
         'factor': factor['resolved'] if factor else None,
         'exclusions': [x['resolved'] for x in exclusions],
@@ -94,6 +100,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'dividend_tax': dividend_tax,
         'universe': universe,
         'random_seed': seed,
+        'industry_mapping_mode': industry_mapping_mode.value,
     }
     return spec
 
@@ -123,6 +130,7 @@ def summary(spec: Dict[str, Any]) -> Dict[str, Any]:
         'portfolio': resolved['portfolio'],
         'cost': resolved['cost'],
         'dividend_tax': resolved['dividend_tax'],
+        'industry_mapping_mode': resolved['industry_mapping_mode'],
         'random_seed': resolved['random_seed'],
         'registry': {'factors': FACTORS.names(), 'conditions': CONDITIONS.names()},
     }
@@ -346,6 +354,20 @@ def _cost(obj: Any) -> Dict[str, Any]:
     return {'slippage_bps': float(slip), 'impact_coef': float(impact),
             'commission_rate': float(commission),
             'min_commission': float(min_commission), 'stamp_tax_basis': basis}
+
+
+def _industry_mapping_mode(value: Any) -> IndustryMappingMode:
+    """行业映射模式：缺省固定起始日快照；非法取值直接报参数错误。"""
+    if value is None:
+        return IndustryMappingMode.FIXED_AT_START
+    if not isinstance(value, str):
+        raise SpecError(f'industry_mapping_mode 必须是字符串，收到 {value!r}')
+    try:
+        return IndustryMappingMode(value)
+    except ValueError as exc:
+        allowed = [m.value for m in IndustryMappingMode]
+        raise SpecError(
+            f'industry_mapping_mode 必须是 {allowed} 之一，收到 {value!r}') from exc
 
 
 def _dividend_tax(obj: Any) -> Dict[str, Any]:

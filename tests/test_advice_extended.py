@@ -377,19 +377,25 @@ def test_fundamentals_same_day_annual_and_q1_prefers_latest_period() -> None:
 
 
 def _scored_panel(days: int = 140, codes: int = 40) -> pl.DataFrame:
-    """分数 = -(未来 5 日收益)，刻意制造负 IC 以验证告警。"""
+    """分数 = -(未来 5 日收益)，刻意制造负 IC 以验证告警。
+
+    标签口径与 ``ic_monitor`` 一致：``open[t+1+5]/open[t+1]-1``，价格序列
+    同时充当 open 与 close（两者相同不影响 IC 的符号构造）。
+    """
     rng = np.random.default_rng(7)
     base = date(2025, 1, 2)
     steps = rng.normal(0.0, 0.02, size=(codes, days))
     prices = 10.0 * np.cumprod(1.0 + steps, axis=1)
     forward = np.full((codes, days), np.nan)
-    forward[:, :-5] = prices[:, 5:] / prices[:, :-5] - 1.0
+    forward[:, :days - 6] = prices[:, 6:] / prices[:, 1:days - 5] - 1.0
 
     frame = pl.DataFrame({
         'date': [base + timedelta(days=day) for _code in range(codes)
                  for day in range(days)],
         'ts_code': [f'{code:06d}.SZ' for code in range(codes)
                     for _day in range(days)],
+        'open': [float(prices[code, day])
+                 for code in range(codes) for day in range(days)],
         'close': [float(prices[code, day])
                   for code in range(codes) for day in range(days)],
         'score': [-float(forward[code, day])
@@ -423,10 +429,11 @@ def test_ic_monitor_normal_series_does_not_alert(tmp_path) -> None:
 
 def test_ic_monitor_ignores_trailing_partial_window(tmp_path) -> None:
     """尾部只剩 3 天的残窗不得参与判定，避免被单日噪声误触发告警。"""
-    scored = _scored_panel(days=68)
+    scored = _scored_panel(days=69)
     scored = scored.with_columns((-pl.col('score')).alias('score'))
     dates = sorted(scored['date'].unique().to_list())
-    tail = dates[-8:-5]  # 最后 5 天标签尚未实现，倒数第 6~8 天是最后 3 个可算日
+    # open[t+1+h] 口径下最后 6 天标签未实现，最后 3 个可算日是倒数第 7~9 天
+    tail = dates[-9:-6]
     scored = scored.with_columns(
         pl.when(pl.col('date').is_in(tail)).then(-pl.col('score'))
         .otherwise(pl.col('score')).alias('score'))
@@ -446,7 +453,8 @@ def test_ic_monitor_ignores_trailing_partial_window(tmp_path) -> None:
 
 def _ic_frame(sign: float, days: int = 12, codes: int = 30) -> pl.DataFrame:
     """构造与未来 5 日收益同向/反向的因子（sign=+1 正 IC，-1 负 IC）。"""
-    frame = _scored_panel(days=days, codes=codes).select(['date', 'ts_code', 'close'])
+    frame = _scored_panel(days=days, codes=codes).select(
+        ['date', 'ts_code', 'open', 'close'])
     frame = add_forward_returns(frame, [5])
     return frame.with_columns((sign * pl.col('fwd_5')).alias('f'))
 

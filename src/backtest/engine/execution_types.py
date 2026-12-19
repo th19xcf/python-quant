@@ -300,6 +300,10 @@ class AccountBook:
         """读取某标的当前持仓（0 表示空仓），替代直接访问原始 positions 字典。"""
         return self.positions.get(code, 0)
 
+    def update_industry_map(self, mapping: Dict[str, str]) -> None:
+        """逐日 PIT 部分更新行业归属（原地改，快照只读视图同步生效）。"""
+        self.industry_map.update(mapping)
+
     def mark(self, code: str, price: float | None) -> None:
         """更新盯市价（收盘后调用），同时维护增量权益。"""
         number = finite_float(price)
@@ -625,6 +629,10 @@ class RiskGate:
         self.shadow_rejections: List[Dict[str, Any]] = []
         #: 本次回测在「无风控」状态下放行的候选订单数（写入结果供审计）
         self.bypassed_orders = 0
+
+    def update_industry_map(self, mapping: Dict[str, str]) -> None:
+        """逐日 PIT 部分更新订单行业标签；未给出的标的保留最近一次归属。"""
+        self.industry_map.update(mapping)
 
     def _handle_missing_risk(self, ts_code: str) -> None:
         """无风控引擎时按策略处置一笔候选订单，返回 None 表示放行。

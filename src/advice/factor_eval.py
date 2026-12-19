@@ -3,10 +3,17 @@
 """因子有效性评估：覆盖率、RankIC、分组单调性、共线性、稳定性、BH 校正。
 
 口径：
-- 只用 t 日及以前数据计算因子；未来 h 日收益只做标签，不参与特征；
+- 只用 t 日及以前数据计算因子；未来收益只做标签，不参与特征；
 - 价格统一 hfq（``factor_lib.data.load_panel`` 已处理）；
-- RankIC = 每日截面 Spearman(factor, forward_return)；
+- 标签 = T+1 开盘入场、持有 h 个交易日后 T+1+h 开盘出场（open→open），
+  即 ``open[t+1+h] / open[t+1] - 1``；与 ``src/backtest/engine/execution_core.py``
+  「t 日信号延迟到 t+1 日以开盘价成交」的撮合口径一致，也与
+  ``tools/research/l1_baseline/open_to_open.py`` 的 ``fwd_{h}_oo`` 同口径；
+- RankIC = 每日截面 Spearman(factor, 未来 h 日 open→open 收益)；
 - IR = mean(IC) / std(IC)（不做年化，便于跨窗口比较）；
+- 显著性：h>1 时相邻交易日的标签窗口重叠 h-1 天，IC 序列存在自相关，
+  t 检验改用 Newey-West HAC 标准误（Bartlett 核，滞后阶 ``lag = h-1``）；
+  朴素 t 值仅保留在 ``t_stat_naive`` 供对照，不再用于入选判定；
 - 多重检验：对每个因子的 IC t 检验 p 值做 Benjamini-Hochberg 校正；
 - 稳定性：因子截面前 20% 排名在 t 与 t-1 的截面相关（抽样日期计算）；
 - 分组：每日按因子分 N 组（``EvalConfig.n_groups``，默认 5），统计各组未来收益均值
@@ -169,6 +176,11 @@ class FactorMetrics:
     reason: str = ''
     #: 未按登记方向对齐的原始 RankIC 均值（训练窗内）；权重符号只能由它决定
     ic_mean_raw: float = 0.0
+    #: 不处理重叠的朴素 t 值（仅对照用，不参与入选判定）
+    t_stat_naive: float = 0.0
+    p_value_naive: float = 1.0
+    #: Newey-West 滞后阶（= horizon-1，0 表示无重叠、未做调整）
+    hac_lag: int = 0
 
 
 @dataclass
@@ -188,14 +200,24 @@ def _as_pl_date(value: str | date) -> date:
     return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
 
 
-def add_forward_returns(frame: pl.DataFrame, horizons: Iterable[int]) -> pl.DataFrame:
-    """追加未来 h 日 hfq 收益（只做标签）。"""
+def add_forward_returns(frame: pl.DataFrame, horizons: Iterable[int],
+                        entry: str = 'open') -> pl.DataFrame:
+    """追加未来 h 日 hfq 收益标签（T+1 开盘入场，open→open）。
+
+    t 日收盘后生成信号，t+1 日开盘成交，持有 h 个交易日后于 t+1+h 日开盘卖出：
+    ``fwd_h = open[t+1+h] / open[t+1] - 1``。与回测撮合口径一致
+    （``src/backtest/engine/execution_core.py``：t 日信号延迟到 t+1 日以开盘价成交），
+    不再使用 close→close（旧口径把入场时点提前到 t 日收盘，等于给了 1 日免费信息）。
+    """
+    if entry not in frame.columns:
+        raise ValueError(f'标签需要开盘价列 {entry!r}，当前列: {frame.columns}')
     out = frame.sort(['ts_code', 'date'])
+    entry_px = pl.col(entry)
     exprs = []
     for h in horizons:
         exprs.append(
-            (pl.col('close').shift(-h).over('ts_code') / pl.col('close') - 1.0)
-            .alias(f'fwd_{h}'))
+            (entry_px.shift(-(h + 1)).over('ts_code')
+             / entry_px.shift(-1).over('ts_code') - 1.0).alias(f'fwd_{h}'))
     return out.with_columns(exprs)
 
 
@@ -213,8 +235,31 @@ def _rank_ic(frame: pl.DataFrame, factor: str, label: str) -> pl.DataFrame:
     )
 
 
-def _ic_stats(ic: pl.DataFrame) -> tuple[float, float, float, float, float, float]:
-    """mean / std / IR / 正比例 / t / p。"""
+def _newey_west_se(values: np.ndarray, lag: int) -> float:
+    """IC 均值的 Newey-West HAC 标准误（Bartlett 核，滞后 ``lag`` 阶）。
+
+    重叠 h 日标签让 IC_t 与 IC_{t-l} 相关至 l=h-1 阶，朴素 ``std/sqrt(n)``
+    会低估均值方差、放大 t 值。长期方差取
+    ``γ0 + 2Σ_{l=1..L}(1-l/(L+1))γ_l``，再 ``sqrt(·/n)`` 得均值标准误。
+    长期方差不正定（极端共线/常数序列）时退回同期限方差，避免虚高 t 值。
+    """
+    n = values.size
+    if n < 2:  # noqa: PLR2004
+        return float('nan')
+    resid = values - values.mean()
+    total = float(np.dot(resid, resid) / n)
+    for order in range(1, min(lag, n - 1) + 1):
+        weight = 1.0 - order / (lag + 1.0)
+        gamma = float(np.dot(resid[order:], resid[:-order]) / n)
+        total += 2.0 * weight * gamma
+    if not np.isfinite(total) or total <= 1e-18:
+        return float(np.std(values, ddof=1) / np.sqrt(n))
+    return float(np.sqrt(total / n))
+
+
+def _ic_stats(ic: pl.DataFrame,
+              hac_lag: int = 0) -> tuple[float, float, float, float, float, float]:
+    """mean / std / IR / 正比例 / t / p；``hac_lag>0`` 时 t/p 用 HAC 标准误。"""
     values = ic['ic'].to_numpy()
     n = len(values)
     if n < 2:  # noqa: PLR2004
@@ -226,6 +271,10 @@ def _ic_stats(ic: pl.DataFrame) -> tuple[float, float, float, float, float, floa
     if std <= 1e-12:
         return mean, std, ir, positive, 0.0, 1.0
     t_stat = mean / (std / np.sqrt(n))
+    if hac_lag > 0:
+        hac_se = _newey_west_se(values, hac_lag)
+        if np.isfinite(hac_se) and hac_se > 1e-12:
+            t_stat = mean / hac_se
     p_value = float(2.0 * stats.t.sf(abs(t_stat), df=n - 1))
     return mean, std, ir, positive, float(t_stat), p_value
 
@@ -325,7 +374,15 @@ def evaluate_factor(frame: pl.DataFrame, factor: str, style: str, direction: flo
     """单因子单窗口指标（IC 已按方向对齐；``n_groups`` 决定单调性的分组数）。"""
     label = label or f'fwd_{horizon}'
     ic = _rank_ic(frame, factor, label)
-    mean, std, ir, positive, t_stat, p_value = _ic_stats(ic)
+    # 重叠调整：h 日标签使 IC 序列相邻自相关至 h-1 阶，h=1 时无重叠不调整
+    hac_lag = max(horizon - 1, 0)
+    mean, std, ir, positive, t_stat, p_value = _ic_stats(ic, hac_lag)
+    t_stat_naive = 0.0
+    p_value_naive = 1.0
+    if ic.height >= 2 and std > 1e-12:  # noqa: PLR2004
+        t_stat_naive = mean / (std / np.sqrt(ic.height))
+        p_value_naive = float(
+            2.0 * stats.t.sf(abs(t_stat_naive), df=ic.height - 1))
     signed_mean = direction * mean
     signed_ir = direction * ir
     monotonic, long_short = _monotonic_stats(frame, factor, label, n_groups)
@@ -347,6 +404,9 @@ def evaluate_factor(frame: pl.DataFrame, factor: str, style: str, direction: flo
         long_short=long_short,
         stability=_stability(frame, factor, sample_dates),
         ic_mean_raw=mean,
+        t_stat_naive=float(t_stat_naive),
+        p_value_naive=p_value_naive,
+        hac_lag=hac_lag,
     )
 
 
@@ -745,7 +805,11 @@ def simulate_fixed_hold(frame: pl.DataFrame, config: SimConfig) -> tuple[pl.Data
     rules = ExecutionRules()
     cost_model = config.make_cost_model()
     dates = sorted(frame['date'].unique().to_list())
-    by_date = {day: frame.filter(pl.col('date') == day).to_dicts() for day in dates}
+    # 一次分组取代「按日整表切片」：分组内保持原行序，to_dicts 与
+    # `frame.filter(date == day)` 逐值一致；日期数 D 时不再做 D 次全表扫描。
+    by_date = {key[0]: part.to_dicts()
+               for key, part in frame.partition_by(
+                   'date', as_dict=True, maintain_order=True).items()}
     by_code_by_date = {
         day: {str(row['ts_code']): row for row in rows}
         for day, rows in by_date.items()

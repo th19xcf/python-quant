@@ -171,6 +171,38 @@ class TradabilityFilter:
         self._names: dict[str, list[tuple[date, date | None, str]]] | None = None
         self._names_missing = False
 
+    #: 除按月切的涨跌停表外，本模块读取的全部数据文件（相对 store）
+    DATA_FILES = ('meta/name_history.parquet', 'factors/stock_turnover.parquet')
+
+    def data_version(self, day: date) -> tuple:
+        """当日判定所依赖数据文件的版本签名 ``(路径, mtime_ns, size)``。
+
+        文件缺失时该条记 ``None``，与「读不到就跳过该项」的判定一致；文件被
+        替换（mtime/size 变化）即视为版本变化，供上层缓存键判失效。
+        """
+        paths = [
+            self._store / 'meta' / 'limit' / 'daily'
+            / f'limit_daily_{day.strftime("%Y%m")}.parquet',
+            *(self._store / rel for rel in self.DATA_FILES),
+        ]
+        stamp: list[tuple] = []
+        for path in paths:
+            try:
+                info = path.stat()
+            except OSError:
+                stamp.append((str(path), None))
+            else:
+                stamp.append((str(path), info.st_mtime_ns, info.st_size))
+        return tuple(stamp)
+
+    def reset_data_cache(self) -> None:
+        """丢弃已装载的数据表，让下一次 ``filter_day`` 重新读盘。"""
+        self._limit_month = ''
+        self._limit_rows = {}
+        self._limit_missing = False
+        self._names = None
+        self._names_missing = False
+
     # ------------------------------------------------------------------
     # 数据装载（按开关懒加载）
     # ------------------------------------------------------------------

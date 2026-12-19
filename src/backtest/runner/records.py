@@ -316,6 +316,7 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
         'cost_note': ('零成本实验，不得用于正式结论'
                       if resolved['cost']['stamp_tax_basis'] == 'fixed_0.0%' else ''),
         'metrics': result['metrics'],
+        'industry_mapping': result.get('industry_mapping'),
         'timing': result.get('timing', {}),
         'skipped': result['skipped'],
         'contract_violations': result['contract_violations'],

@@ -30,6 +30,7 @@ from src.risk.tradability import latest_mean_amount
 from src.utils.dates import as_date
 
 from . import compute
+from .industry_mode import IndustryCoverageError, IndustryMappingMode
 from .registry import CONDITIONS
 
 
@@ -265,12 +266,60 @@ def _assert_industry_rules_ready(risk_engine: Any, industry_map: Dict[str, str],
             f'（{missing[:10]}）；拒绝静默按空行业放行，请先补齐行业映射')
 
 
+def resolve_industry_mapping(
+    mode: IndustryMappingMode, codes: List[str], period_start: str,
+    calendar: List[date], active_by_day: Dict[date, Set[str]],
+) -> Tuple[Dict[str, str], Any, Dict[str, Any]]:
+    """按模式装配行业映射：固定起始日快照或逐交易日 PIT。
+
+    Returns:
+        ``(init_map, provider, meta)``。``provider`` 仅逐日模式非空，签名为
+        ``(trade_day, codes) -> {ts_code: industry}``；``meta`` 写入结果与日志，
+        固定模式同样记录 ``as_of`` 与覆盖率，便于事后核对。
+    """
+    from src.core.market_rules import ExecutionRules
+
+    if mode is IndustryMappingMode.FIXED_AT_START:
+        mapping = compute.load_industry_map(codes, period_start)
+        coverage = compute.industry_map_coverage(codes, mapping)
+        return mapping, None, {
+            'industry_mapping_mode': mode.value,
+            'as_of': period_start,
+            'coverage': coverage,
+        }
+
+    # 场内基金没有申万一级行业，与 ``_assert_industry_rules_ready`` 同口径跳过。
+    lookup_codes = sorted(code for code in codes
+                          if not ExecutionRules.is_fund(code))
+    lookup = compute.IndustryPitLookup.load(lookup_codes)
+    lookup_set = set(lookup_codes)
+    active = {day: set(active_by_day.get(day, ())) & lookup_set
+              for day in calendar}
+    coverage = compute.industry_daily_coverage(lookup, calendar, active)
+    meta = {
+        'industry_mapping_mode': mode.value,
+        'as_of': {'start': calendar[0].isoformat(),
+                  'end': calendar[-1].isoformat()},
+        'coverage': coverage,
+    }
+    if coverage['missing_days']:
+        raise IndustryCoverageError(
+            missing_days=coverage['missing_days'],
+            first_missing_day=coverage['first_missing_day'],
+            missing_code_days=coverage['missing_code_days'],
+            sample=coverage['sample'],
+        )
+    init_map = lookup.at(calendar[0], lookup_codes)
+    return init_map, lookup.at, meta
+
+
 def run_engine(data: Dict[str, pl.DataFrame],
                schedules: Dict[str, Dict[date, Any]],
                spec: Dict[str, Any], dividends: Any, st_status: Any,
                industry_map: Dict[str, str] | None = None,
                constraints: str = 'full',
                risk_limits: PortfolioRiskLimits | None = None,
+               industry_map_provider: Any = None,
                ) -> Tuple[Dict[str, Any], int, float]:
     """装配并运行组合引擎。
 
@@ -330,12 +379,16 @@ def run_engine(data: Dict[str, pl.DataFrame],
     engine.set_strategies(strategies)
     engine.set_cost_model(SpecCostModel(spec['_resolved']['cost']))
     resolved_industry = dict(industry_map or {})
-    _assert_industry_rules_ready(engine.risk_engine, resolved_industry, list(used))
+    # 逐日 PIT 模式的覆盖已由调用方按交易日校验过，不能再拿单一快照做
+    # 「全标的都必须有标签」的静态断言（未上市标的首日无归属是合法的）。
+    if industry_map_provider is None:
+        _assert_industry_rules_ready(engine.risk_engine, resolved_industry, list(used))
     t0 = time.perf_counter()
     result = engine.run_backtest(
         initial_capital=portfolio['initial_capital'],
         lot_size=lot_size,
         industry_map=resolved_industry,
+        industry_map_provider=industry_map_provider,
         st_status=st_status,
         dividends=dividends,
         dividend_tax=dividend_tax,
@@ -455,12 +508,20 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     if not data:
         raise RuntimeError('行情为空：契约预筛后没有可用标的')
 
-    _, month_ends, prev_day = compute.build_calendar(data)
+    calendar, month_ends, prev_day = compute.build_calendar(data)
     days = compute.rebalance_days(month_ends, resolved['rebalance']['frequency'],
                                   date.fromisoformat(resolved['rebalance']['first_date']))
     if not days:
         raise RuntimeError('调仓日为空：请检查 rebalance.first_date 与行情覆盖区间')
-    quoted = compute.quoted_sets(data, days)
+    mode = IndustryMappingMode(resolved['industry_mapping_mode'])
+    if mode is IndustryMappingMode.DAILY_POINT_IN_TIME:
+        # 逐日模式需要全部交易日 × 当日有行情标的的覆盖情况，一次算出后
+        # 再取调仓日子集；固定模式仍只算调仓日，默认路径零额外开销。
+        active_by_day = compute.quoted_sets(data, calendar)
+        quoted = {day: active_by_day[day] for day in days}
+    else:
+        active_by_day = {}
+        quoted = compute.quoted_sets(data, days)
     st_status = load_st_status(None, data, None, period['warmup_start'],
                                 period['end'], None, None)
     allowed = None
@@ -483,17 +544,24 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     schedules = build_schedules(path, prev_day,
                                 resolved['portfolio']['cash_buffer'])
     dividends = load_local_dividends(list(data), None, None)
-    # 行业映射按回测起点可见的申万 PIT 区间取值（不做前视）；当前装配的
-    # 风控规则不依赖行业，映射只影响「行业类规则一旦装配」时的可用性。
-    industry_map = compute.load_industry_map(list(data), period['start'])
+    # 行业映射口径显式化（R-03）：固定起始日快照仍为默认；逐日 PIT 在任一
+    # 交易日缺覆盖时抛 IndustryCoverageError，由入口返回 requires_data。
+    industry_map, industry_map_provider, industry_meta = resolve_industry_mapping(
+        mode, list(data), period['start'], calendar, active_by_day)
+    logger.info('行业映射：mode={} as_of={} coverage={}',
+                industry_meta['industry_mapping_mode'], industry_meta['as_of'],
+                {key: industry_meta['coverage'].get(key)
+                 for key in ('ratio', 'days', 'missing_days', 'first_missing_day')})
     if reporter is not None:
         from .progress import progress_scope
         with progress_scope(reporter):
             result, _used, engine_seconds = run_engine(
-                data, schedules, spec, dividends, st_status, industry_map)
+                data, schedules, spec, dividends, st_status, industry_map,
+                industry_map_provider=industry_map_provider)
     else:
         result, _used, engine_seconds = run_engine(
-            data, schedules, spec, dividends, st_status, industry_map)
+            data, schedules, spec, dividends, st_status, industry_map,
+            industry_map_provider=industry_map_provider)
 
     curve = [(d.isoformat(), float(e)) for d, e in
              ((to_date(r['date']), r['equity']) for r in result['equity_curve'])
@@ -515,4 +583,5 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'contract_violations': violations,
         'factor': resolved['factor'],
         'exclusions': resolved['exclusions'],
+        'industry_mapping': industry_meta,
     }

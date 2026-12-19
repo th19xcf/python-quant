@@ -14,7 +14,9 @@
 - 指标计算：``src.advice.factor_panel.compute_factor_panel``（与因子评估、回测同源）；
 - 换手率等外部指标：直接读 ``data/local_store/factors/stock_turnover.parquet``；
 - 流动性票池：``src.quant.factor_lib.data.pick_liquid_universe``；
-- 前向收益口径：与 ``src.advice.factor_eval.add_forward_returns`` 一致（hfq 收盘到收盘）。
+- 前向收益口径：本工具仍用 hfq 收盘到收盘（旧口径）；
+  ``src.advice.factor_eval.add_forward_returns`` 已改为 T+1 开盘入场，
+  两者数字不可直接对比（见 work/fix-factor-label-scoring-20261219）。
 
 四个结论成立的前提，本工具逐一处理（报告里也会显式写出）：
 

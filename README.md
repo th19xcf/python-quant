@@ -376,9 +376,16 @@ cp .env.example .env
   - 全量覆盖率（仅本地，依赖本地数据产物；判定以 `coverage.json` 的 `totals` 为准，仓库根的 `.coverage` 可能来自某次局部运行，不能当全量证据）：
 
     ```
-    .\.venv\Scripts\python.exe -m pytest tests -q --cov=src --cov-report=json:coverage.json --cov-fail-under=0
+    .\.venv\Scripts\python.exe -m pytest tests -q --cov=src --cov=tools --cov-report= --cov-fail-under=0
+    .\.venv\Scripts\python.exe -m coverage json --include="src/*,tools/l3_*" -o coverage.json
     .\.venv\Scripts\python.exe tools/check_module_coverage.py --coverage-json coverage.json
     ```
+
+    2026-12-19 起采集范围补全 `src/alpha`、`src/quant`、`tools/l3_*`（因子与 L3 判决核心）。
+    `[tool.coverage.run] include` 在设置了 source 时会被 coverage 忽略（`include-ignored`），
+    所以收窄动作放在报告阶段：第二条 `coverage json --include` 只保留 `src/*` 与 `tools/l3_*`，
+    其余运维脚本不计入分母；未被执行到的 `tools/l3_*.py` 仍按 0% 计入（source 目录枚举），
+    不会因「没被导入」而从分母消失。`fail_under = 68` 由第二条命令按过滤后的 totals 判定，门槛不变。
 
     第一条产出全量报告（`--cov-fail-under=0` 只为让报告先落盘），第二条按 `[tool.coverage-gates]` 逐模块判定。
     2026-11-23 起 `[tool.coverage.run] branch = true`，覆盖率按「语句 + 分支」计：全量实测 68.05%（行口径 70.95%），门禁按新口径重新定基为 `[tool.coverage.report] fail_under = 68`，此后只许上调。（2026-11-22 行口径复测为 70.54%。）

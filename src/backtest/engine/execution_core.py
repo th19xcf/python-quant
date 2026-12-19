@@ -191,6 +191,7 @@ class EventBacktestRunner:
     def run(self, universe: Dict[str, pl.DataFrame], strategies: Dict[str, Any],
             initial_capital: float = 1_000_000.0, lot_size: int = 100,
             industry_map: Dict[str, str] | None = None,
+            industry_map_provider: Any = None,
             result_meta: Dict[str, Any] | None = None,
             st_status: StStatus | None = None,
             portfolio_strategy: Any | None = None,
@@ -344,6 +345,7 @@ class EventBacktestRunner:
             bar_columns=bar_columns, st_status=st_status,
             signal_columns=signal_columns,
             st_intervals=st_intervals, st_starts=st_starts,
+            industry_map_provider=industry_map_provider,
         )
         # 区间模式下，区间外日期仍为未知；loop 内逐 bar 判定并回传该标记
         loop_st_unknown, st_unknown_bars = loop
@@ -742,6 +744,7 @@ class EventBacktestRunner:
         st_status: StStatus, signal_columns: Dict[str, list],
         st_intervals: Dict[str, List[Tuple[date, date | None, bool]]] | None = None,
         st_starts: Dict[str, List[date]] | None = None,
+        industry_map_provider: Any = None,
     ) -> tuple[bool, List[Tuple[str, Any]]]:
         """逐日推进主循环：执行挂单、记账信号、更新 prev_close/盯市价、追加权益。
 
@@ -756,6 +759,12 @@ class EventBacktestRunner:
         for day_index, trade_day in enumerate(sorted_dates):
             codes_today = day_codes[day_index]
             positions_today = day_positions[day_index]
+            # 逐日 PIT：当日归属只覆盖当日有行情的标的（部分更新），未活跃的
+            # 持仓保留最近一次已知归属；provider=None 时整段跳过、行为不变。
+            if industry_map_provider is not None:
+                day_map = industry_map_provider(trade_day, codes_today)
+                ctx.book.update_industry_map(day_map)
+                ctx.gate.update_industry_map(day_map)
             # 记录层钩子：仅统计当日是否有成交，用于收盘持仓快照
             trades_before_day = len(ctx.trades)
             # 现金计息：按上一交易日收盘现金余额、按**自然日间隔**计提（年化/365 × 天数）。
