@@ -392,6 +392,9 @@ def _scored_panel(days: int = 140, codes: int = 40) -> pl.DataFrame:
                     for _day in range(days)],
         'close': [float(prices[code, day])
                   for code in range(codes) for day in range(days)],
+        # 标签口径为 T+1 开盘入场，需要 open 列：取前一交易日收盘价
+        'open': [float(prices[code, max(day - 1, 0)])
+                 for code in range(codes) for day in range(days)],
         'score': [-float(forward[code, day])
                   for code in range(codes) for day in range(days)],
     })
@@ -446,7 +449,8 @@ def test_ic_monitor_ignores_trailing_partial_window(tmp_path) -> None:
 
 def _ic_frame(sign: float, days: int = 12, codes: int = 30) -> pl.DataFrame:
     """构造与未来 5 日收益同向/反向的因子（sign=+1 正 IC，-1 负 IC）。"""
-    frame = _scored_panel(days=days, codes=codes).select(['date', 'ts_code', 'close'])
+    frame = _scored_panel(days=days, codes=codes).select(
+        ['date', 'ts_code', 'open', 'close'])
     frame = add_forward_returns(frame, [5])
     return frame.with_columns((sign * pl.col('fwd_5')).alias('f'))
 
