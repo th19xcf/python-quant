@@ -62,8 +62,8 @@
 | 46 | `tools/refresh_fundflow_valuation_daily.py` | 日更与数据管线 | 指数日估值 / 个股资金流 / 北向资金三张日表增量维护（tushare）：只补本地末日之后的交易日，既有主键行不覆盖，受控写入并同步各自数据集侧车 manifest。 | 人工补跑三张日表；`src/data/dataset_contracts.py` 契约键 |
 | 47 | `tools/data_closure_check.py` | 体检与校验 | 数据收口只读核查：行业 PIT 覆盖率（交易日 / 标的双维度）、4 组无公告双真实值、001235 定性、缺除权日残留行与 7 行已被替代、603435/688835 的 `ex_date`；输出中文 Markdown 报告，缺件判 `requires_data`（退出码 3），不写 `data/`。 | 人工本机收口核对（`.venv` 下运行）；用法见 `docs/工具说明/数据收口核查工具说明_2026-12-19.md` |
 | 48 | `tools/table_invariants.py` | 体检与校验 | 核心表级硬不变量守卫（只读 `data/`）：行情、复权、分红、行业 PIT、财务三表、两融、停复牌与交易日历逐表判定 pass/unknown/fail，分母为 0 一律 unknown，只写 `logs/table_invariants_baseline.json` 覆盖率基线。 | 人工巡检；数据治理不变量核查 |
-| 49 | `tools/fetch_sector_members.py` | 数据修复与补数 | 概念/地域板块成分快照采集（新浪 `getHQNodeData` 分页为主，东财 datacenter 为概念备用通道）：落 `meta/concept_members.parquet` 与 `meta/region_members.parquet`，带 `in_date`/`out_date`/`snapshot_date`；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。 | 人工补数（首次全量与日更快照） |
-| 50 | `tools/build_area_map.py` | 数据修复与补数 | 地域映射生成：由 `meta/stock_basic.parquet` 的 `area` 生成 `meta/region/area_map.parquet`（`area/province/province_code/level/source/updated_at`），按 `sync_stock` 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘。 | 人工补数（地域页映射表生成/半年重建） |
+| 49 | `tools/fetch_sector_members.py` | 数据修复与补数 | 概念/地域板块成分快照采集（新浪 `getHQNodeData` 分页为主，东财 datacenter 为概念备用通道）：落 `meta/concept_members.parquet` 与 `meta/region_members.parquet`，带 `in_date`/`out_date`/`snapshot_date`；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。`--store` 默认取 `default_store_root()` 绝对路径（与 cwd 无关），`--dry-run` 打印表名/行数/覆盖率/目标绝对路径且不写盘（退出码 0）。 | 人工补数（首次全量与日更快照） |
+| 50 | `tools/build_area_map.py` | 数据修复与补数 | 地域映射生成：由 `meta/stock_basic.parquet` 的 `area` 生成 `meta/region/area_map.parquet`（`area/province/province_code/level/source/updated_at`），按 `sync_stock` 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘。`--store` 默认取 `default_store_root()` 绝对路径，`--dry-run` 打印表名/行数/覆盖率/目标绝对路径且不写盘（退出码 0）。 | 人工补数（地域页映射表生成/半年重建） |
 
 常用命令：
 

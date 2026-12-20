@@ -26,6 +26,10 @@
 
     python tools/build_area_map.py --dry-run
     python tools/build_area_map.py --apply
+
+``--store`` 默认取 ``default_store_root()`` 的绝对路径（与 cwd 无关，显式传参
+优先）。``--dry-run`` 打印将写入的表、行数、覆盖率与目标绝对路径后退出 0，
+不写盘；不带 ``--apply`` 时行为相同。
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ if str(ROOT) not in sys.path:
 import polars as pl  # noqa: E402
 
 from src.data.atomic_write import write_parquet_atomic  # noqa: E402
+from src.data.local_store.paths import default_store_root  # noqa: E402
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -170,14 +175,17 @@ def coverage(stats: dict[str, int]) -> float:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description='由 stock_basic.area 生成 meta/region/area_map.parquet（静态映射）')
-    parser.add_argument('--store', default='data/local_store',
-                        help='列存根目录（默认 data/local_store）')
+    parser.add_argument('--store', default=str(default_store_root()),
+                        help='列存根目录（默认 default_store_root() 绝对路径，与 cwd 无关；显式传参优先）')
     parser.add_argument('--min-coverage', type=float, default=0.98,
                         help='最低映射覆盖率（默认 0.98，低于即非零退出）')
     parser.add_argument('--updated-at', default=None,
                         help='写入 updated_at 的日期 YYYY-MM-DD（默认今天）')
-    parser.add_argument('--apply', action='store_true',
-                        help='实际落盘（缺省 dry-run，只打印统计）')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true',
+                      help='实际落盘（缺省只打印统计，不写盘）')
+    mode.add_argument('--dry-run', action='store_true',
+                      help='打印将写入的表、行数、覆盖率与目标绝对路径，不写盘')
     parser.add_argument('--json', action='store_true', help='以 JSON 输出摘要')
     return parser
 
@@ -220,6 +228,9 @@ def run(argv: Sequence[str] | None = None) -> int:
         summary['path'] = str(target)
         print(f'[applied] {target}')
     else:
+        summary['path'] = str(target.resolve())
+        print(f'[dry-run] 表={AREA_MAP_REL.as_posix()} 行数={frame.height} '
+              f'覆盖率={ratio:.4f} 目标={target.resolve()}')
         print('[dry-run] 未写盘（加 --apply 落盘）')
     if args.json:
         print(json.dumps(summary, ensure_ascii=False))

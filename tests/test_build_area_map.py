@@ -93,3 +93,25 @@ def test_dry_run_does_not_write(tmp_path: Path):
     _write_stock_basic(tmp_path, ['广东', '江苏'])
     assert bam.run(['--store', str(tmp_path)]) == bam.EXIT_OK
     assert not (tmp_path / 'meta' / 'region' / 'area_map.parquet').exists()
+
+
+def test_store_default_is_absolute_and_cwd_independent(tmp_path: Path,
+                                                      monkeypatch) -> None:
+    from src.data.local_store.paths import default_store_root
+    monkeypatch.chdir(tmp_path)
+    args = bam.build_parser().parse_args([])
+    assert Path(args.store).is_absolute()
+    assert Path(args.store) == default_store_root()
+
+
+def test_explicit_dry_run_prints_plan_without_writing(tmp_path: Path, capsys) -> None:
+    _write_stock_basic(tmp_path, ['广东', '江苏'])
+    code = bam.run(['--store', str(tmp_path), '--dry-run'])
+    assert code == bam.EXIT_OK
+    out = capsys.readouterr().out
+    target = (tmp_path / 'meta' / 'region' / 'area_map.parquet').resolve()
+    assert '表=meta/region/area_map.parquet' in out
+    assert f'目标={target}' in out
+    assert '行数=2' in out
+    assert '覆盖率=1.0000' in out
+    assert not target.exists()

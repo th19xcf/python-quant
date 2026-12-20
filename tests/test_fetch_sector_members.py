@@ -312,3 +312,30 @@ def test_client_interval_follows_env(monkeypatch: pytest.MonkeyPatch):
     assert fsm.SerialHttpClient.from_env().min_interval == pytest.approx(0.25)
     monkeypatch.setenv('QUANT_SOURCE_MIN_INTERVAL', '0')
     assert fsm.SerialHttpClient.from_env().min_interval == 0.0
+
+
+# ------------------------------------------------------- store 默认 / dry-run
+def test_store_default_is_absolute_and_cwd_independent(tmp_path: Path,
+                                                       monkeypatch) -> None:
+    from src.data.local_store.paths import default_store_root
+    monkeypatch.chdir(tmp_path)
+    args = fsm.build_parser().parse_args([])
+    assert Path(args.store).is_absolute()
+    assert Path(args.store) == default_store_root()
+
+
+def test_explicit_dry_run_prints_plan_without_writing(tmp_path: Path, capsys) -> None:
+    client = FakeClient({
+        'param=area': _board_list({'diyu_650000': '新疆维吾尔自治区,1,0.0,1'}),
+        'node=diyu_650000': _member_page(['600000']),
+    })
+    code = fsm.run(['--store', str(tmp_path), '--scope', 'region',
+                    '--dry-run', '--snapshot-date', '2026-12-19'], client=client)
+    assert code == fsm.EXIT_OK
+    out = capsys.readouterr().out
+    target = (tmp_path / 'meta' / 'region_members.parquet').resolve()
+    assert '表=meta/region_members.parquet' in out
+    assert f'目标={target}' in out
+    assert '行数=1' in out
+    assert '覆盖率=未测量' in out
+    assert not target.exists()

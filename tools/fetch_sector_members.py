@@ -15,7 +15,8 @@
 - 备用通道：东财 datacenter ``RPT_F10_CORETHEME_BOARDTYPE``
   （``--source eastmoney``，**仅概念**；该接口没有地域板块）。
 
-产物（相对 ``--store``，默认 ``data/local_store``）::
+产物（相对 ``--store``；默认取 ``default_store_root()`` 的绝对路径，
+与 cwd 无关）::
 
     meta/concept_members.parquet
     meta/region_members.parquet
@@ -45,6 +46,9 @@
     python tools/fetch_sector_members.py --apply
     python tools/fetch_sector_members.py --scope region --apply
     python tools/fetch_sector_members.py --source eastmoney --scope concept --apply
+
+``--dry-run`` 会打印将要写入的表名、行数、覆盖率与目标绝对路径后退出 0，
+**不写盘**；不带 ``--apply`` 时行为与之相同，便于无副作用试跑。
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ if str(ROOT) not in sys.path:
 import polars as pl  # noqa: E402
 
 from src.data.atomic_write import write_parquet_atomic  # noqa: E402
+from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.sector_schema import (  # noqa: E402
     SECTOR_KEYS,
     SECTOR_MEMBER_COLUMNS,
@@ -470,8 +475,8 @@ def _upgrade_legacy(frame: pl.DataFrame | None, sector_type: str,
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description='概念/地域板块成分快照采集（不含历史；东财 datacenter 为概念备用通道）')
-    parser.add_argument('--store', default='data/local_store',
-                        help='列存根目录（默认 data/local_store）')
+    parser.add_argument('--store', default=str(default_store_root()),
+                        help='列存根目录（默认 default_store_root() 绝对路径，与 cwd 无关；显式传参优先）')
     parser.add_argument('--scope', choices=('all', 'concept', 'region'), default='all',
                         help='采集范围（默认 all；地域建议周更）')
     parser.add_argument('--source', choices=('sina', 'eastmoney'), default='sina',
@@ -487,8 +492,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--min-interval', type=float, default=None,
                         help='相邻请求最小间隔秒；缺省读 QUANT_SOURCE_MIN_INTERVAL')
     parser.add_argument('--timeout', type=float, default=10.0, help='单次请求超时秒')
-    parser.add_argument('--apply', action='store_true',
-                        help='实际落盘（缺省 dry-run，只打印计划与统计）')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true',
+                      help='实际落盘（缺省只打印计划，不写盘）')
+    mode.add_argument('--dry-run', action='store_true',
+                      help='打印将写入的表、行数、覆盖率与目标绝对路径，不写盘')
     parser.add_argument('--json', action='store_true', help='以 JSON 输出摘要')
     return parser
 
@@ -628,6 +636,16 @@ def run(argv: Sequence[str] | None = None,
             summary['written'].append(str(path))
         summary['applied'] = True
     else:
+        planned = []
+        for frame, path in writes:
+            rel = path.relative_to(store).as_posix()
+            cov = summary['coverage'] if rel == CONCEPT_REL.as_posix() else None
+            cov_text = '未测量' if cov is None else f'{cov:.4f}'
+            planned.append({'table': rel, 'rows': frame.height,
+                            'coverage': cov, 'target': str(path.resolve())})
+            print(f'[dry-run] 表={rel} 行数={frame.height} 覆盖率={cov_text} '
+                  f'目标={path.resolve()}')
+        summary['planned'] = planned
         print('[dry-run] 未写盘（加 --apply 落盘）')
 
     print(f"[summary] snapshot={snapshot} source={args.source} scope={args.scope} "

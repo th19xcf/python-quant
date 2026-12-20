@@ -50,6 +50,7 @@ from typing import Any, Iterable
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import store_root
 from src.data.sector_schema import (
     SECTOR_MEMBER_COLUMNS,
     SECTOR_MEMBER_SCHEMA,
@@ -422,12 +423,23 @@ def _remote_member(code: str) -> tuple[str, str] | None:
     return None
 
 
-def write_output(frame: pl.DataFrame, out: str | Path) -> Path:
-    """把长表写到调用方指定路径（拒绝写仓库 ``data/``）。"""
+def write_output(frame: pl.DataFrame, out: str | Path, *,
+                 allow_store_write: bool = False) -> Path:
+    """把长表写到调用方指定路径。
+
+    仓库 ``data/`` 一律拒绝；若目标位于列存根（``store_root()``）下，默认
+    也拒绝，必须显式 ``allow_store_write=True``（CLI 为 ``--allow-store-write``）。
+    """
     path = Path(str(out))
     resolved = path.resolve()
     data_root = (Path(__file__).resolve().parents[3] / 'data').resolve()
-    if data_root in resolved.parents:
+    store_path = store_root().resolve()
+    if store_path == resolved or store_path in resolved.parents:
+        if not allow_store_write:
+            raise ValueError(
+                f'禁止写入 data/ 列存目录：{resolved}'
+                '（确认要写入列存请显式加 --allow-store-write）')
+    elif data_root in resolved.parents:
         raise ValueError(f'禁止写入 data/: {resolved}')
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.suffix == '.parquet':
@@ -445,7 +457,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--remote', action='store_true',
                         help='从行情服务器拉板块信息（需 pytdx，仅取数不落库）')
     parser.add_argument('--out', default=None,
-                        help='可选输出路径（.parquet/.csv），不得位于 data/')
+                        help='可选输出路径（.parquet/.csv）；仓库 data/ 默认拒绝，'
+                             '列存根下需配 --allow-store-write')
+    parser.add_argument('--allow-store-write', action='store_true',
+                        help='允许 --out 写入列存根目录（默认拒绝并提示）')
     parser.add_argument('--snapshot-date', default=None, help='快照日期 YYYY-MM-DD')
     return parser.parse_args(argv)
 
@@ -488,7 +503,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f'行数={result.frame.height} 板块={result.frame["sector_id"].n_unique() if result.frame.height else 0}'
           f' 类型={counts} 异常={len(result.issues)} 来源={SOURCE}')
     if args.out:
-        print(f'已写出 {write_output(result.frame, args.out)}')
+        try:
+            print(f'已写出 {write_output(result.frame, args.out, allow_store_write=args.allow_store_write)}')
+        except ValueError as exc:
+            print(f'错误：{exc}', file=sys.stderr)
+            return EXIT_ARGS
     return EXIT_OK
 
 

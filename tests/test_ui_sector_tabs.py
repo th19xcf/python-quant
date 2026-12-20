@@ -355,3 +355,106 @@ def test_menu_sector_item_enabled(qapp):
 
     action.trigger()
     assert triggers == [0]
+
+
+# ------------------------------------------------- 地域数据源优先级与空态区分
+def _write_region_members(root: Path, rows: list[tuple[str, str]]) -> None:
+    target = root / 'meta' / 'region_members.parquet'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'sector_type': ['region'] * len(rows),
+        'sector_id': [f'region:{name}' for name, _code in rows],
+        'sector_name': [name for name, _code in rows],
+        'ts_code': [code for _name, code in rows],
+        'in_date': [date(2026, 1, 1)] * len(rows),
+        'out_date': [None] * len(rows),
+        'snapshot_date': [date(2026, 12, 19)] * len(rows),
+        'source': ['sina_area'] * len(rows),
+    }, schema={
+        'sector_type': pl.String, 'sector_id': pl.String, 'sector_name': pl.String,
+        'ts_code': pl.String, 'in_date': pl.Date, 'out_date': pl.Date,
+        'snapshot_date': pl.Date, 'source': pl.String,
+    }).write_parquet(target)
+
+
+def _write_region_quotes(root: Path, codes: list[str]) -> None:
+    target = root / 'quotes' / 'stock' / '2026' / 'q.parquet'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'date': [date(2026, 12, 19)] * len(codes),
+        'ts_code': codes,
+        'close': [10.0] * len(codes),
+        'pct_chg': [1.0] * len(codes),
+        'amount': [1000.0] * len(codes),
+        'hfq_factor': [1.0] * len(codes),
+    }).write_parquet(target)
+
+
+def test_region_prefers_region_members_over_area_map(tmp_path: Path) -> None:
+    _write_region_members(tmp_path, [('广东省', '600000.SH')])
+    _write_region_quotes(tmp_path, ['600000.SH'])
+    map_dir = tmp_path / 'meta' / 'region'
+    map_dir.mkdir(parents=True)
+    pl.DataFrame({'area': ['火星'], 'province': ['火星省']}).write_parquet(
+        map_dir / 'area_map.parquet')
+
+    panel = load_region_panel(tmp_path, date(2026, 12, 19))
+
+    assert not panel.is_empty
+    assert panel.rows[0][0] == '广东省'
+    assert any('region_members.parquet' in note for note in panel.notes)
+
+
+def test_region_falls_back_to_area_map_when_members_absent(tmp_path: Path) -> None:
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({
+        'ts_code': ['600000.SH'], 'area': ['广东'],
+    }).write_parquet(tmp_path / 'meta' / 'stock_basic.parquet')
+    map_dir = tmp_path / 'meta' / 'region'
+    map_dir.mkdir(parents=True)
+    pl.DataFrame({'area': ['广东'], 'province': ['广东省']}).write_parquet(
+        map_dir / 'area_map.parquet')
+    _write_region_quotes(tmp_path, ['600000.SH'])
+
+    panel = load_region_panel(tmp_path, date(2026, 12, 19))
+
+    assert not panel.is_empty
+    assert panel.rows[0][0] == '广东省'
+    assert any('area_map.parquet' in note for note in panel.notes)
+
+
+def test_region_empty_states_are_distinct_and_actionable(tmp_path: Path) -> None:
+    missing = load_region_panel(tmp_path / 'none')
+
+    empty_root = tmp_path / 'empty'
+    target = empty_root / 'meta' / 'region_members.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({'sector_name': [], 'ts_code': []},
+                 schema={'sector_name': pl.String, 'ts_code': pl.String}).write_parquet(target)
+    empty = load_region_panel(empty_root)
+
+    broken_root = tmp_path / 'broken'
+    target = broken_root / 'meta' / 'region_members.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600000.SH']}).write_parquet(target)
+    broken = load_region_panel(broken_root)
+
+    low_root = tmp_path / 'low'
+    (low_root / 'meta').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['600000.SH', '600001.SH'], 'area': ['广东', '新疆'],
+    }).write_parquet(low_root / 'meta' / 'stock_basic.parquet')
+    map_dir = low_root / 'meta' / 'region'
+    map_dir.mkdir(parents=True)
+    pl.DataFrame({'area': ['广东'], 'province': ['广东省']}).write_parquet(
+        map_dir / 'area_map.parquet')
+    low = load_region_panel(low_root)
+
+    messages = [panel.empty_message for panel in (missing, empty, broken, low)]
+    assert len(set(messages)) == 4
+    assert all(panel.is_empty for panel in (missing, empty, broken, low))
+    assert '缺证券基础信息表' in missing.empty_message
+    assert '为 0 行' in empty.empty_message
+    assert '缺必需列' in broken.empty_message
+    assert '覆盖率不足' in low.empty_message
+    assert all('python tools/' in message for message in messages)
