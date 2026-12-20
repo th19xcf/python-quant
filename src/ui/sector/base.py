@@ -322,8 +322,7 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
             load_sector_members(codes, store_root=self._store_root,
                                 as_of=self._panel_as_of()),
             parent=self,
-            store_root=self._store_root,
-            as_of=self._panel_as_of(),
+            host=self._host,
         )
         self._members_dialog = dialog
         dialog.show()

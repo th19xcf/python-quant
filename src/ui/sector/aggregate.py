@@ -1,6 +1,6 @@
-"""板块列表六列聚合与个股 K 线 / 分时数据装配（行业 / 概念 / 地域共用）。
+"""板块列表六列聚合（行业 / 概念 / 地域共用）。
 
-本模块只做两件事，页面与弹窗都不再自算：
+本模块只做两件事，页面不再自算：
 
 1. **板块六列聚合**：把一个交易日的个股快照（涨跌幅 / 成交额 / 总市值 /
    流通市值 / 名称）按板块成分聚合。口径固定为：
@@ -21,9 +21,7 @@
 2. **按交易日缓存**：个股快照按 ``(列存根, 交易日)`` 缓存，切页签或点
    「重新加载」不会重复扫描全市场 parquet。缓存键只用交易日，跨日自然失效。
 
-3. **个股 K 线 / 分时数据**：日线取 ``quotes/stock`` 并按 qfq 因子归一
-   （末点 = 最新原始价）；分时只读 ``quotes/minute``，本地没有就返回
-   ``minute_available=False`` 与 ``requires_data``，绝不用日线插值冒充分时。
+个股 K 线 / 分时不在本模块实现：双击成分股直接复用顶层「技术分析」页。
 """
 
 from __future__ import annotations
@@ -56,12 +54,8 @@ STOCK_BASIC_REL = Path('meta') / 'stock_basic.parquet'
 VALUATION_REL = Path('meta') / 'financials' / 'valuation_daily.parquet'
 #: 个股日线（按市场分目录）
 STOCK_QUOTE_GLOB = 'quotes/stock/**/*.parquet'
-#: 个股分钟线（本地通常没有；有才允许打开分时）
-MINUTE_QUOTE_REL = Path('quotes') / 'minute'
 #: 快照回看窗口：覆盖 20 日收益 + 长假
 SNAPSHOT_LOOKBACK_DAYS = 90
-#: K 线默认根数
-CHART_BARS = 120
 
 _EMPTY_TEXT = '—'
 
@@ -330,154 +324,6 @@ def group_members(members: pl.DataFrame) -> pl.DataFrame:
         pl.col('ts_code').cast(pl.String).alias('ts_code'),
     ])
 
-
-# --------------------------------------------------------------- K 线 / 分时
-@dataclass(frozen=True)
-class StockChartData:
-    """单只个股的 K 线与分时数据（绘图只在对话框里做）。"""
-
-    code: str
-    name: str = ''
-    as_of: str = ''
-    dates: tuple[str, ...] = ()
-    open: tuple[float, ...] = ()
-    high: tuple[float, ...] = ()
-    low: tuple[float, ...] = ()
-    close: tuple[float, ...] = ()
-    minute_times: tuple[str, ...] = ()
-    minute_prices: tuple[float, ...] = ()
-    minute_available: bool = False
-    required_tables: tuple[str, ...] = ()
-    notes: tuple[str, ...] = ()
-
-    @property
-    def has_daily(self) -> bool:
-        return bool(self.dates)
-
-
-def _stock_quote_path(base: Path, code: str) -> Path:
-    from src.data.local_store.store import market_of
-
-    return base / 'quotes' / 'stock' / market_of(code) / f'{code}.parquet'
-
-
-def _minute_quote_path(base: Path, code: str) -> Path:
-    from src.data.local_store.store import market_of
-
-    return base / MINUTE_QUOTE_REL / market_of(code) / f'{code}.parquet'
-
-
-def _member_name(base: Path, code: str) -> str:
-    path = base / STOCK_BASIC_REL
-    if not path.exists():
-        return ''
-    frame = pl.read_parquet(path)
-    if 'ts_code' not in frame.columns or 'name' not in frame.columns:
-        return ''
-    hit = frame.filter(pl.col('ts_code').cast(pl.String) == code)
-    if hit.height == 0:
-        return ''
-    return str(hit['name'][0] or '')
-
-
-def load_stock_chart(code: str, store_root: str | Path | None = None,
-                     as_of: date | None = None,
-                     bars: int = CHART_BARS) -> StockChartData:
-    """个股 K 线（日线前复权，末点=最新价）与分时；分时缺数据即降级。"""
-    base = resolve_store_root_arg(store_root)
-    target = as_of or date.today()
-    name = _member_name(base, code)
-    required: list[str] = []
-    notes: list[str] = []
-
-    path = _stock_quote_path(base, code)
-    daily = pl.DataFrame()
-    if not path.is_file():
-        required.append(f'quotes/stock/**/{code}.parquet')
-        notes.append('缺该股日线行情，K 线不可用。')
-    else:
-        frame = pl.read_parquet(path)
-        needed = [name_ for name_ in
-                  ('date', 'open', 'high', 'low', 'close', 'qfq_factor')
-                  if name_ in frame.columns]
-        if 'date' not in needed or 'close' not in needed:
-            required.append(f'quotes/stock/**/{code}.parquet（date, open, high, low, close）')
-        else:
-            frame = frame.select(needed).filter(
-                pl.col('date') <= pl.lit(target)).sort('date')
-            if frame.height:
-                adj = pl.col('qfq_factor') if 'qfq_factor' in frame.columns else pl.lit(1.0)
-                anchor = frame.select(adj.alias('factor')).to_series()[-1]
-                scale = (adj / pl.lit(anchor or 1.0)) if anchor else pl.lit(1.0)
-                frame = frame.with_columns([
-                    (pl.col('open') * scale).alias('open'),
-                    (pl.col('high') * scale).alias('high'),
-                    (pl.col('low') * scale).alias('low'),
-                    (pl.col('close') * scale).alias('close'),
-                ])
-                daily = frame.tail(bars)
-
-    minute_times: tuple[str, ...] = ()
-    minute_prices: tuple[float, ...] = ()
-    minute_available = False
-    minute_path = _minute_quote_path(base, code)
-    if not minute_path.is_file():
-        required.append(f'{MINUTE_QUOTE_REL.as_posix()}/{code.split(".")[-1].lower()}/'
-                        f'{code}.parquet')
-        notes.append('本地无分钟数据，分时页不可用；不用日线插值冒充分时。')
-    else:
-        frame = pl.read_parquet(minute_path)
-        time_col = next((col for col in ('datetime', 'time', 'datetime_str')
-                         if col in frame.columns), None)
-        if time_col is None or 'close' not in frame.columns:
-            required.append(f'{MINUTE_QUOTE_REL.as_posix()}/{code}.parquet（datetime, close）')
-            notes.append('分钟数据缺 datetime / close 列，分时页不可用。')
-        else:
-            # 时间列可能是 Date/Datetime，也可能是字符串：只有时间类型才按
-            # target 过滤（字符串列由源端保证只含当日及以前）
-            if frame.schema[time_col].is_temporal():
-                frame = frame.filter(pl.col(time_col) <= pl.lit(target))
-            frame = frame.sort(time_col)
-            frame = frame.filter(pl.col('close').is_not_null()).tail(240)
-            if frame.height:
-                minute_available = True
-                minute_times = tuple(str(value) for value in frame[time_col].to_list())
-                minute_prices = tuple(float(value) for value in frame['close'].to_list())
-
-    dates = tuple(str(value) for value in daily['date'].to_list()) if daily.height else ()
-
-    def _column(name_: str) -> tuple[float, ...]:
-        if not daily.height or name_ not in daily.columns:
-            return ()
-        return tuple(float(value) for value in daily[name_].to_list())
-
-    if daily.height:
-        notes.insert(0, 'K 线为前复权（末点等于最新原始价），成交量为源端原值；'
-                        '数据取自本地列存快照，不自动刷新（重新打开才重读）。')
-    return StockChartData(
-        code=code,
-        name=name,
-        as_of=str(daily['date'][-1]) if daily.height else '',
-        dates=dates,
-        open=_column('open'),
-        high=_column('high'),
-        low=_column('low'),
-        close=_column('close'),
-        minute_times=minute_times,
-        minute_prices=minute_prices,
-        minute_available=minute_available,
-        required_tables=tuple(required),
-        notes=tuple(notes),
-    )
-
-
-def chart_ohlc(data: StockChartData) -> list[tuple[float, float, float, float, float]]:
-    """``StockChartData`` → ``CandleStickItem`` 需要的 ``[(x, open, high, low, close)]``。"""
-    return [
-        (float(index), o, h, low, c)
-        for index, (o, h, low, c)
-        in enumerate(zip(data.open, data.high, data.low, data.close, strict=False))
-    ]
 
 
 def iter_codes(codes: Iterable[str]) -> list[str]:

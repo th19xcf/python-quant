@@ -1,7 +1,7 @@
-"""板块六列聚合与个股 K 线数据：合成数据验算、剔除规则、缺数据降级。
+"""板块六列聚合：合成数据验算、剔除规则、缺数据降级与按交易日缓存。
 
 本文件不依赖 Qt：只测装配层与聚合模块，可在没有 PySide6 运行库的离线环境跑。
-弹窗双击与图表对话框的离屏用例见 ``test_ui_sector_chart_dialog.py``。
+弹窗双击切技术分析页的离屏用例见 ``test_ui_sector_members_dialog.py``。
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from src.ui.sector.aggregate import (
     AGGREGATE_HEADERS,
     clear_snapshot_cache,
     load_market_snapshot,
-    load_stock_chart,
 )
 from src.ui.sector.assembly import CONCEPT_HEADERS, load_concept_panel
 
@@ -162,48 +161,3 @@ def test_snapshot_uses_latest_quote_date_not_calendar_today(tmp_path):
     assert snapshot.trade_date == _LAST
     # 停牌股不在当日快照里
     assert '600001.SH' not in snapshot.rows['ts_code'].to_list()
-
-
-# --------------------------------------------------------------- K 线 / 分时
-def test_chart_degrades_without_minute_data(tmp_path):
-    _write_store(tmp_path)
-
-    data = load_stock_chart('000001.SZ', tmp_path, as_of=_LAST)
-
-    assert data.has_daily and len(data.dates) == 25 and len(data.close) == 25
-    assert data.minute_available is False and data.minute_prices == ()
-    assert any('quotes/minute' in table for table in data.required_tables)
-    assert any('不用日线插值' in note for note in data.notes)
-    assert data.as_of == str(_LAST)
-
-
-def test_chart_reads_local_minute_data_when_present(tmp_path):
-    _write_store(tmp_path)
-    minute_dir = tmp_path / 'quotes' / 'minute' / 'sz'
-    minute_dir.mkdir(parents=True)
-    pl.DataFrame({
-        'datetime': ['2026-12-18 09:30', '2026-12-18 09:35', '2026-12-18 09:40'],
-        'close': [10.1, 10.2, 10.3],
-    }).write_parquet(minute_dir / '000001.SZ.parquet')
-
-    data = load_stock_chart('000001.SZ', tmp_path, as_of=_LAST)
-
-    assert data.minute_available is True
-    assert data.minute_prices == (10.1, 10.2, 10.3)
-    assert data.minute_times[0].startswith('2026-12-18')
-
-
-def test_chart_normalises_qfq_to_latest_price(tmp_path):
-    _write_store(tmp_path)
-    # 前 20 根 qfq=2、末 5 根 qfq=1：早期价格按比例放大，末点等于原始价
-    from src.data.local_store.store import market_of
-
-    path = tmp_path / 'quotes' / 'stock' / market_of('000001.SZ') / '000001.SZ.parquet'
-    frame = pl.read_parquet(path)
-    frame = frame.with_columns(pl.Series('qfq_factor', [2.0] * 20 + [1.0] * 5))
-    frame.write_parquet(path)
-
-    data = load_stock_chart('000001.SZ', tmp_path, as_of=_LAST)
-
-    assert data.close[0] == pytest.approx(20.0)
-    assert data.close[-1] == pytest.approx(10.0)

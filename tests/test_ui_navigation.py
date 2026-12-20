@@ -1039,3 +1039,69 @@ def test_on_data_read_completed_empty_frame_without_bar():
 
     assert messages == [('贵州茅台(600519.SH) 没有数据', 5000)]
     assert not hasattr(window, 'market_progress_bar')
+
+
+class _FakeButton:
+    def __init__(self) -> None:
+        self.enabled = True
+
+    def setEnabled(self, state: bool) -> None:
+        self.enabled = state
+
+
+def _make_nav_host(members, current):
+    host = _make_host()
+    host.current_stock_code = current
+    host.prev_stock_btn = _FakeButton()
+    host.next_stock_btn = _FakeButton()
+    host.action_manager = SimpleNamespace(_load_stock_chart=_Recorder())
+    host.set_sector_nav_context(members, current)
+    return host
+
+
+_NAV_MEMBERS = [
+    ('600000.SH', '浦发银行'),
+    ('000001.SZ', '平安银行'),
+    ('600519.SH', '贵州茅台'),
+]
+
+
+def test_sector_nav_context_moves_within_members():
+    host = _make_nav_host(_NAV_MEMBERS, '000001.SZ')
+
+    host._switch_to_adjacent_stock('next')
+
+    args, kwargs = host.action_manager._load_stock_chart.calls[0]
+    assert args == ('600519.SH', '贵州茅台')
+    assert kwargs['nav_context'].index == 2
+    assert host.next_stock_btn.enabled is False
+    assert host.prev_stock_btn.enabled is True
+
+
+def test_sector_nav_context_head_and_tail_do_not_wrap():
+    host = _make_nav_host(_NAV_MEMBERS, '600000.SH')
+    assert host.prev_stock_btn.enabled is False
+
+    host._switch_to_adjacent_stock('prev')
+    assert not host.action_manager._load_stock_chart.calls
+
+    tail = _make_nav_host(_NAV_MEMBERS, '600519.SH')
+    assert tail.next_stock_btn.enabled is False
+    tail._switch_to_adjacent_stock('next')
+    assert not tail.action_manager._load_stock_chart.calls
+    assert tail.prev_stock_btn.enabled is True
+
+
+def test_clear_sector_nav_context_restores_default_list():
+    host = _make_nav_host(_NAV_MEMBERS, '000001.SZ')
+    host.stock_table = _FakeTable([('600519', '贵州茅台'), ('000001', '平安银行')])
+
+    host.clear_sector_nav_context()
+
+    assert host.prev_stock_btn.enabled is True
+    assert host.next_stock_btn.enabled is True
+    host._switch_to_adjacent_stock('next')
+    args, kwargs = host.action_manager._load_stock_chart.calls[0]
+    # 回到默认列表：名单内最后一只循环到第一只，且不带上下文
+    assert args == ('600519.SH', '贵州茅台')
+    assert kwargs == {}
