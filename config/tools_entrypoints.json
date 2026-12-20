@@ -677,6 +677,7 @@
         "python tools/fetch_sector_members.py --dry-run --json",
         "python tools/fetch_sector_members.py --apply",
         "python tools/fetch_sector_members.py --scope region --apply",
+        "python tools/fetch_sector_members.py --rebuild --apply",
         "python tools/fetch_sector_members.py --source eastmoney --scope concept --apply"
       ],
       "callers": [

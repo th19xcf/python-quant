@@ -14,6 +14,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from tools import build_area_map as bam
 from tools import fetch_sector_members as fsm
 
 
@@ -297,7 +298,8 @@ def test_eastmoney_concept_channel():
 # ------------------------------------------------------- 串行 + 节流 + 环境变量
 def test_serial_client_throttles_after_first_request():
     sleeps: list[float] = []
-    client = fsm.SerialHttpClient(min_interval=0.3, opener=lambda url, timeout: 'x',
+    client = fsm.SerialHttpClient(min_interval=0.3,
+                                  opener=lambda url, timeout: (b'x', None),
                                   sleep=sleeps.append)
     client.get_text('https://example.invalid/a')
     assert sleeps == [], '首个请求不节流'
@@ -339,3 +341,123 @@ def test_explicit_dry_run_prints_plan_without_writing(tmp_path: Path, capsys) ->
     assert '行数=1' in out
     assert '覆盖率=未测量' in out
     assert not target.exists()
+
+
+# ------------------------------------------------- 2026-12-20 GBK 编码回归
+def _gbk_area_list() -> str:
+    """31 个省级板块清单（名称取 build_area_map 的规范省名）。"""
+    mapping = {f'diyu_{code}': f'{name},1,0.0,1' for name, code in bam.PROVINCES}
+    return _board_list(mapping)
+
+
+def test_decode_response_uses_header_charset():
+    payload = '山东省'.encode('gbk')
+    assert fsm.decode_response(payload, 'gbk') == '山东省'
+    assert fsm.decode_response(payload, 'gb2312') == '山东省'
+
+
+def test_decode_response_defaults_to_gb18030():
+    text = '内蒙古自治区,新疆维吾尔自治区,山东省'
+    assert fsm.decode_response(text.encode('gbk'), None) == text
+
+
+def test_decode_response_never_uses_ignore_or_replace():
+    """两个候选都失败即抛错（退出码 4），不得用 ignore/replace 写脏值。"""
+    with pytest.raises(fsm.SourceBlocked):
+        fsm.decode_response(b'\x80\x80', 'utf-8')
+
+
+def test_region_board_list_gbk_31_provinces_unique_and_mappable():
+    text = fsm.decode_response(_gbk_area_list().encode('gbk'), 'gb2312')
+    boards = fsm.parse_board_list(text)
+    names = [name for _node, name, _count in boards]
+    assert len(names) == 31
+    assert len(set(names)) == 31, f'省级板块名塌缩重复：{len(set(names))} 个不同值'
+    codes = dict(bam.PROVINCES)
+    for name in names:
+        bucket, province, code, source = bam.classify_area(name)
+        assert bucket == 'mapped' and source == 'sina_area'
+        assert province == name and code == codes[name]
+
+
+def test_run_region_decodes_gbk_end_to_end(tmp_path: Path):
+    """列表页与 getHQNodeData 分页都走按头解码：端点返回 GBK + charset 头。"""
+    area_list = _gbk_area_list()
+
+    def opener(url: str, timeout: float) -> tuple[bytes, str | None]:
+        if 'param=area' in url:
+            return area_list.encode('gbk'), 'text/html; charset=gb2312'
+        return _member_page(['600000']).encode('gbk'), 'text/html; charset=gbk'
+
+    client = fsm.SerialHttpClient(opener=opener, min_interval=0.0)
+    code = fsm.run(['--store', str(tmp_path), '--scope', 'region', '--apply',
+                    '--snapshot-date', '2026-12-19'], client=client)
+    assert code == fsm.EXIT_OK
+    table = pl.read_parquet(tmp_path / 'meta' / 'region_members.parquet')
+    assert table['sector_name'].n_unique() == 31
+    assert '山东省' in table['sector_name'].to_list()
+    assert '内蒙古自治区' in table['sector_name'].to_list()
+    assert table.height == 31
+
+
+def test_eastmoney_channel_decodes_utf8_by_header():
+    payload = json.dumps({'result': {'pages': 0, 'data': []}}).encode('utf-8')
+    client = fsm.SerialHttpClient(
+        opener=lambda url, timeout: (payload, 'application/json; charset=UTF-8'))
+    assert '"pages"' in client.get_text('https://datacenter-web.eastmoney.com/x')
+
+
+def test_region_blocked_on_mojibake_names(tmp_path: Path):
+    """乱码省名不得落盘：直接判编码错误（退出码 4）。"""
+    client = FakeClient({
+        'param=area': _board_list({'diyu_370000': 'ɽ��ʡ,61,0.0,1'}),
+        'node=diyu_370000': _member_page(['600000']),
+    })
+    code = fsm.run(['--store', str(tmp_path), '--scope', 'region', '--apply',
+                    '--snapshot-date', '2026-12-20'], client=client)
+    assert code == fsm.EXIT_BLOCKED
+    assert not (tmp_path / 'meta' / 'region_members.parquet').exists()
+
+
+def _stale_region_table(path: Path, ts_code: str = '600519.SH') -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame([{
+        'sector_type': 'region', 'sector_id': 'region:ɽ��ʡ', 'sector_name': 'ɽ��ʡ',
+        'ts_code': ts_code, 'market': 'SH', 'raw_type': None, 'block_file': None,
+        'in_date': date(2026, 12, 19), 'out_date': None, 'source': 'sina_area',
+        'snapshot_date': date(2026, 12, 19),
+    }], schema=fsm.REGION_SCHEMA).write_parquet(path)
+
+
+def test_rebuild_discards_stale_garbled_rows(tmp_path: Path):
+    target = tmp_path / 'meta' / 'region_members.parquet'
+    _stale_region_table(target)
+    client = FakeClient({
+        'param=area': _board_list({'diyu_370000': '山东省,1,0.0,1'}),
+        'node=diyu_370000': _member_page(['600000']),
+    })
+    code = fsm.run(['--store', str(tmp_path), '--scope', 'region', '--apply',
+                    '--rebuild', '--snapshot-date', '2026-12-20'], client=client)
+    assert code == fsm.EXIT_OK
+    table = pl.read_parquet(target)
+    assert table.height == 1
+    assert table['sector_name'].to_list() == ['山东省']
+    assert table['out_date'].to_list() == [None]
+
+
+def test_default_merge_keeps_stale_row_so_rebuild_is_required(tmp_path: Path):
+    """说明性回归：不带 --rebuild 时旧乱码行只会被标 out_date，仍留在表里。"""
+    target = tmp_path / 'meta' / 'region_members.parquet'
+    _stale_region_table(target)
+    client = FakeClient({
+        'param=area': _board_list({'diyu_370000': '山东省,1,0.0,1'}),
+        'node=diyu_370000': _member_page(['600000']),
+    })
+    code = fsm.run(['--store', str(tmp_path), '--scope', 'region', '--apply',
+                    '--snapshot-date', '2026-12-20'], client=client)
+    assert code == fsm.EXIT_OK
+    table = pl.read_parquet(target)
+    assert table.height == 2
+    stale = table.filter(pl.col('sector_name') == 'ɽ��ʡ')
+    assert stale.height == 1
+    assert stale['out_date'].to_list() == [date(2026, 12, 20)]
