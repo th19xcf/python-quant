@@ -367,6 +367,7 @@ files = [
     "tools/table_invariants.py",
     "tools/fetch_sector_members.py",
     "tools/build_area_map.py",
+    "tools/backtest_trust_benchmark.py",
     "tools/run_backtest_spec.py",
     "tools/repro/repro_manifest.py",
     "tools/repro/walk_forward.py",

@@ -716,6 +716,20 @@
         "tests/test_runner_foundation_extensions.py",
         "人工回测"
       ]
+    },
+    {
+      "path": "tools/backtest_trust_benchmark.py",
+      "category": "回测与评估",
+      "purpose": "回测信任基准：用写死的固定 spec（区间 2023-01-03~2025-12-31、7 只大蓝筹显式等权月频、滑点 10bp/佣金万2.5/历史印花税、引擎默认撮合档）经统一 runner 跑真实本地列存，落运行记录 + manifest（数据版本/代码 commit/生效参数/逐产物 rows/bytes/sha256）+ 中文摘要；--verify 复跑逐产物比对指纹；缺数据只报 requires_data 与下一步，不编造数值。",
+      "usage": [
+        "python tools/backtest_trust_benchmark.py",
+        "python tools/backtest_trust_benchmark.py --apply",
+        "python tools/backtest_trust_benchmark.py --verify <manifest.json>"
+      ],
+      "callers": [
+        "tests/test_backtest_trust_benchmark.py",
+        "人工回测可置信性验收"
+      ]
     }
   ],
   "legacy_groups": [
@@ -889,11 +903,10 @@
     {
       "category": "研究与回测试验（只读，冻结）",
       "replacement": null,
-      "count": 60,
+      "count": 58,
       "scripts": [
         "tools/advice_stateful_backtest.py",
         "tools/alpha_authenticity_check.py",
-        "tools/backtest_trust_benchmark.py",
         "tools/baseline_pv_val_equal_weight.py",
         "tools/benchmark_alignment.py",
         "tools/benchmark_reconcile.py",
