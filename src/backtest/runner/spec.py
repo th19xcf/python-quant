@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 
 from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
 
+from . import extensions
 from .errors import SpecError
 from .industry_mode import IndustryMappingMode
 from .registry import CONDITIONS, FACTORS
@@ -36,7 +37,8 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     _reject_unknown(raw, {'spec_version', 'name', 'description', 'period', 'universe',
                           'factor', 'exclusions', 'tradability', 'rebalance',
                           'portfolio', 'cost', 'dividend_tax', 'experimental',
-                          'random_seed', 'industry_mapping_mode'}, '规格')
+                          'random_seed', 'industry_mapping_mode', 'weighting',
+                          'constraints'}, '规格')
     if raw.get('spec_version') != SPEC_VERSION:
         raise SpecError(f"spec_version 必须是 '{SPEC_VERSION}'，收到 {raw.get('spec_version')!r}")
 
@@ -65,6 +67,12 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
                         '正式 spec 或 formal run 不得使用 0 税率')
     dividend_tax = _dividend_tax(raw.get('dividend_tax'))
     industry_mapping_mode = _industry_mapping_mode(raw.get('industry_mapping_mode'))
+    weighting = extensions.resolve_weighting(raw.get('weighting'))
+    constraints = extensions.resolve_constraints(raw.get('constraints'))
+    ext = extensions.resolve(weighting, rebalance['frequency'],
+                             raw.get('constraints'))
+    if weighting['method'] == 'score' and factor is None:
+        raise SpecError('weighting=score 需要 factor 截面（factor 不能为 null）')
     seed = raw.get('random_seed')
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise SpecError(f'random_seed 必须是整数或 null，收到 {seed!r}')
@@ -89,6 +97,16 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     # canonical 字节与 spec_sha256 逐字不变（结果口径由 _resolved 承载）。
     if raw.get('industry_mapping_mode') is not None:
         spec['industry_mapping_mode'] = industry_mapping_mode.value
+    # 扩展点同理：未显式配置不写入公开 spec，保证既有配方 canonical 字节不变；
+    # 实际生效值与执行状态一律由 _resolved['extensions'] 承载。字符串形式保持
+    # 原样（只写方法名），对象形式写全量参数，便于 spec_sha256 区分口径。
+    if raw.get('weighting') is not None:
+        if isinstance(raw.get('weighting'), str):
+            spec['weighting'] = weighting['method']
+        else:
+            spec['weighting'] = dict(weighting)
+    if raw.get('constraints') is not None:
+        spec['constraints'] = constraints
     spec['_resolved'] = {
         'factor': factor['resolved'] if factor else None,
         'exclusions': [x['resolved'] for x in exclusions],
@@ -101,6 +119,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'universe': universe,
         'random_seed': seed,
         'industry_mapping_mode': industry_mapping_mode.value,
+        'extensions': ext,
     }
     return spec
 
@@ -131,6 +150,7 @@ def summary(spec: Dict[str, Any]) -> Dict[str, Any]:
         'cost': resolved['cost'],
         'dividend_tax': resolved['dividend_tax'],
         'industry_mapping_mode': resolved['industry_mapping_mode'],
+        'extensions': resolved['extensions'],
         'random_seed': resolved['random_seed'],
         'registry': {'factors': FACTORS.names(), 'conditions': CONDITIONS.names()},
     }
@@ -275,19 +295,36 @@ def _tradability(obj: Any) -> Dict[str, Any]:
     return dict(conf.__dict__)
 
 
-def _rebalance(obj: Any, warmup_start: str) -> Dict[str, str]:
+def _rebalance(obj: Any, warmup_start: str) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         raise SpecError('rebalance 必须是对象')
-    _reject_unknown(obj, {'frequency', 'first_date'}, 'rebalance')
+    _reject_unknown(obj, {'frequency', 'first_date', 'threshold'}, 'rebalance')
     freq = obj.get('frequency')
-    if freq not in ('monthly', 'quarterly', 'semi'):
+    if freq not in extensions.REBALANCE_FREQUENCIES:
         raise SpecError(
-            f"rebalance.frequency 必须是 'monthly' / 'quarterly' / 'semi'，收到 {freq!r}")
+            f'rebalance.frequency 必须是 {list(extensions.REBALANCE_FREQUENCIES)} 之一，'
+            f'收到 {freq!r}')
     first = obj.get('first_date', warmup_start)
     first = _iso(first, 'rebalance.first_date')
     if first < warmup_start:
         raise SpecError(f'rebalance.first_date={first} 早于预热起点 {warmup_start}')
-    return {'frequency': freq, 'first_date': first}
+    out: Dict[str, Any] = {'frequency': freq, 'first_date': first}
+    threshold = obj.get('threshold')
+    if freq == 'threshold':
+        if not isinstance(threshold, dict):
+            raise SpecError('rebalance.frequency=threshold 时必须给出 threshold 对象')
+        _reject_unknown(threshold, {'max_drift'}, 'rebalance.threshold')
+        drift = threshold.get('max_drift')
+        if isinstance(drift, bool) or not isinstance(drift, (int, float)) \
+                or not (0 < drift < 1):
+            raise SpecError(f'rebalance.threshold.max_drift 必须在 (0, 1) 内，收到 {drift!r}')
+        # threshold 执行态由 extensions 标 executed，触发逻辑见 threshold.py。
+        out['threshold'] = {'max_drift': float(drift)}
+    elif threshold is not None:
+        raise SpecError(
+            "rebalance.threshold 只在 frequency='threshold' 时有效（语义冲突，"
+            '不静默忽略）')
+    return out
 
 
 def _portfolio(obj: Any) -> Dict[str, Any]:

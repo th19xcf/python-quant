@@ -119,6 +119,8 @@ def _summary_section(report: PerformanceReport) -> str:
         ['单日最优 / 最差',
          f"{_pct(summary['best_day'])} / {_pct(summary['worst_day'])}"],
         ['上涨日占比', _pct(summary['positive_day_ratio'])],
+        ['偏度', _fmt(summary['skew'], 3)],
+        ['峰度（超额）', _fmt(summary['kurtosis'], 3)],
     ]
     note = ''
     if summary['days'] < 365:
@@ -182,6 +184,71 @@ def _turnover_section(report: PerformanceReport) -> str:
         ['交易笔数', _fmt(cost['trade_rows'], 0)],
     ]
     return '## 五、换手与成本\n\n' + _table(['指标', '值'], rows)
+
+
+def _relative_section(report: PerformanceReport) -> str:
+    """IR / TE / PBO：基准缺失标 requires_data，PBO 缺失标 not_executed。"""
+    block = report.metrics['benchmark']
+    pbo = report.metrics.get('pbo') or {}
+    rows = [
+        ['信息比率 IR', _fmt(block.get('ir'), 3)],
+        ['跟踪误差 TE', _pct(block.get('te'))],
+        ['年化超额收益', _pct(block.get('excess_annual'))],
+        ['基准对齐观测数', _fmt(block.get('observations'), 0)],
+        ['PBO', _fmt(pbo.get('pbo'), 3)],
+        ['PBO 状态', pbo.get('status') or 'not_executed'],
+        ['PBO 来源', pbo.get('source') or '—'],
+    ]
+    parts = ['## 九、IR/TE/PBO', '']
+    if block.get('status') != 'executed':
+        parts.append(f"requires_data：{block.get('reason', '基准缺失')}；"
+                     'IR/TE 不填 0。')
+        parts.append('')
+    if pbo.get('status') != 'executed':
+        parts.extend([
+            f"not_executed：{pbo.get('reason', '未找到本地 PBO 计算结果')}；"
+            f"生成命令：`{pbo.get('generate_command')}`。",
+            '',
+        ])
+    parts.append(_table(['指标', '值'], rows))
+    return '\n'.join(parts)
+
+
+def _capacity_section(report: PerformanceReport) -> str:
+    block = report.metrics['capacity']
+    head = '## 十、容量估算（ADV × 参与率上限）\n\n'
+    if block.get('status') != 'executed':
+        return (head + f"requires_data：{block.get('reason', '缺少 ADV 输入')}；"
+                '容量不估算、不填 0。')
+    rows = [
+        ['ADV 参与率上限', _pct(block['participation_cap'])],
+        ['组合容量', _fmt(block['portfolio_capacity'])],
+        ['绑定个股', block['binding_stock'] or '—'],
+        ['覆盖个股数', _fmt(block['stock_count'], 0)],
+    ]
+    stock_rows = [
+        [item['stock_code'], _pct(item['weight']), _fmt(item['adv']),
+         _fmt(item['capacity'])]
+        for item in block['stocks']]
+    return (head + _table(['指标', '值'], rows)
+            + '\n\n' + _table(['个股', '权重', 'ADV', '单票容量'], stock_rows))
+
+
+def _slippage_section(report: PerformanceReport) -> str:
+    block = report.metrics['slippage']
+    head = '## 十一、滑点敏感性（成本 0.5× / 1× / 2×）\n\n'
+    if block.get('status') != 'executed':
+        return head + f"requires_data：{block.get('reason', '缺少交易记录')}；不填 0。"
+    rows = [
+        [f"{item['cost_multiplier']:g}×", _pct(item['annual_return']),
+         _pct(item['volatility']), _fmt(item['sharpe'], 2),
+         _pct(item['max_drawdown']),
+         'ok' if item['status'] == 'executed' else item['status']]
+        for item in block['tiers']]
+    return (head + _table(['成本倍数', '年化收益', '年化波动', 'Sharpe',
+                           '最大回撤', '状态'], rows)
+            + '\n\n口径：净值扣减（倍数 − 1）× 累计成本后按原频率重算；'
+            '1× 档与核心指标同口径。')
 
 
 def _quality_section(report: PerformanceReport) -> str:
@@ -262,12 +329,21 @@ def render_markdown(report: PerformanceReport) -> str:
     if compare:
         sections.append(compare)
     sections.append(_crosscheck_section(report))
-    footer = ('## 九、口径说明\n\n'
+    sections.append(_relative_section(report))
+    sections.append(_capacity_section(report))
+    sections.append(_slippage_section(report))
+    footer = ('## 十二、口径说明\n\n'
               '- 收益/波动/回撤/换手/成本均为小数口径，表格按百分数展示；\n'
               '- 年化收益与最大回撤复用 `performance_analyzer` 的唯一实现'
               '（365.25 日历天）；\n'
               '- Sharpe/Sortino 按频率年化，无风险利率折算到单期；\n'
+              '- Sortino = 超额均值 / 下行偏差 × √年化因子；Calmar = 年化收益 / 最大回撤；\n'
+              '- IR = 超额均值 / 超额标准差 × √年化因子；TE = 超额标准差 × √年化因子；\n'
+              '- 偏度/峰度为收益序列三阶/四阶标准化矩（峰度为超额峰度）；\n'
               '- 换手 = 成交额 / 平均权益 / 年（单边用买入，双边用买卖合计）；\n'
               '- 成本占比 = 成本 / 成交额(bps)、成本 / 毛利、年化成本 / 平均权益；\n'
+              '- 单票容量 = ADV × 参与率上限 / 组合内权重；组合容量取各票最小值；\n'
+              '- 滑点敏感性按净值扣减（倍数 − 1）× 累计成本重算，1× 与核心指标一致；\n'
+              '- 基准/ADV/PBO 结果缺失时标 requires_data / not_executed，不填 0；\n'
               '- 净值不足两点的输入只输出 requires_data 提示，不补造数值。')
     return '\n'.join(header + [''] + sections + ['', footer]) + '\n'

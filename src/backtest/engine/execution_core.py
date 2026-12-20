@@ -82,6 +82,19 @@ from src.backtest.engine.execution_types import (
     StStatus,
     StStatusEntry,
 )
+from src.backtest.engine.fills import (
+    DEFAULT_FILL_MODEL,
+    DEFAULT_MAX_DAYS,
+    DEFAULT_MAX_PARTICIPATION,
+    FILL_MODEL_ALL_OR_NONE,
+    FILL_MODEL_PARTIAL,
+    FILL_MODELS,
+    PartialOrder,
+    daily_capacity_shares,
+    daily_turnover_amount,
+    participation_used,
+    plan_fill,
+)
 from src.backtest.engine.input_contract import (
     BAR_CONTRACT,
     OUT_DATE,
@@ -142,7 +155,10 @@ class EventBacktestRunner:
                  input_contract: FrameContract = BAR_CONTRACT,
                  price_basis: str = 'auto',
                  blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
-                 limit_table: bool = False, constraints: str = 'full'):
+                 limit_table: bool = False, constraints: str = 'full',
+                 fill_model: str = DEFAULT_FILL_MODEL,
+                 max_participation: float = DEFAULT_MAX_PARTICIPATION,
+                 max_days: int = DEFAULT_MAX_DAYS):
         """
         Args:
             risk_engine: 风控规则集。None 时按 ``on_missing_risk`` 处置：
@@ -160,12 +176,29 @@ class EventBacktestRunner:
             constraints: 'full'（默认，涨跌停/停牌拦截开启）或 'none'
                 （仅执行阶梯 R0–R2 对照用：关闭拦截，见
                 ``NoConstraintExecutionRules``）。
+            fill_model: 撮合模式。'all_or_none'（默认，整笔成交或整笔不成交，
+                与改动前逐位一致）/ 'partial'（按当日可成交额 × 参与率上限
+                切片，未成交部分转次日续做）。
+            max_participation: 'partial' 模式下单日成交量占当日可成交额上限。
+            max_days: 'partial' 模式下剩余委托最大存活交易日数，超过即撤单
+                并计入结果的 ``unfilled``。
         """
         if blocked_sell_ttl_days < 0:
             raise ValueError(
                 f'blocked_sell_ttl_days 必须 ≥ 0，实际 {blocked_sell_ttl_days}')
         if constraints not in ('full', 'none'):
             raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
+        if fill_model not in FILL_MODELS:
+            raise ValueError(
+                f"fill_model 必须是 {FILL_MODELS} 之一，实际 {fill_model!r}")
+        if not 0 < max_participation <= 1:
+            raise ValueError(
+                f'max_participation 必须在 (0, 1]，实际 {max_participation}')
+        if max_days < 1:
+            raise ValueError(f'max_days 必须 ≥ 1，实际 {max_days}')
+        self.fill_model = fill_model
+        self.max_participation = float(max_participation)
+        self.max_days = int(max_days)
         self.constraints = constraints
         self.cost_model = cost_model
         self.costs = ExecutionCostCalculator(cost_model)
@@ -525,6 +558,9 @@ class EventBacktestRunner:
             buy_scale_sum=0.0,
             position_snapshots=[],
             cash_annual_rate=cash_annual_rate,
+            fill_model=self.fill_model,
+            max_participation=self.max_participation,
+            max_days=self.max_days,
         )
         if ctx.corporate_actions is not None:
             events_by_code = (
@@ -862,13 +898,19 @@ class EventBacktestRunner:
             ctx.st_unknown_bars.append((code, trade_day))
 
         pending_intent = ctx.pending.get(code)
+        # partial 模式：即使当日没有新挂单，只要还有未成交的剩余委托，
+        # 也要在该标的的下一根 bar 上继续撮合
+        has_partial = (ctx.fill_model == FILL_MODEL_PARTIAL
+                       and ctx.partial_orders.get(code) is not None)
         # 池模式 target_weight 买单：本笔推迟到全部卖出腿执行后统一缩量。
         # 信号记账也随之推迟（_execute_pending 会清空挂单槽位，若先记
         # 次日信号再执行今日买单，会把新挂单误清成 None）。
-        defer_buy = (pending_intent is not None
+        # partial 模式不走同日池预分配，剩余委托按自身的续做节奏撮合。
+        defer_buy = (ctx.fill_model == FILL_MODEL_ALL_OR_NONE
+                     and pending_intent is not None
                      and pooled_desired is not None
                      and code in pooled_desired)
-        if pending_intent is not None:
+        if pending_intent is not None or has_partial:
             bar = self._build_bar(
                 ctx, code, prices, is_st, suspended_today)
             if defer_buy:
@@ -1044,6 +1086,11 @@ class EventBacktestRunner:
         无 raw 列时退回复权开盘价。
         """
         intent = self.orders.consume(ctx, code)
+        if ctx.fill_model == FILL_MODEL_PARTIAL:
+            self._execute_pending_partial(
+                ctx, intent=intent, code=code, date=date, bar=bar,
+                day_index=day_index, budget_override=budget_override)
+            return
         if intent is None:
             return
         position = ctx.book.position(code)
@@ -1132,7 +1179,9 @@ class EventBacktestRunner:
         exec_price: float, intent: SignalIntent, order_confidence: str,
         prev_close: float | None, board: str,
         budget_override: float | None = None,
-    ) -> None:
+        shares_override: int | None = None,
+        suppress_expired: bool = False,
+    ) -> int:
         """买入执行：按目标仓位/资金比例估算整手、逐手回退成本、风控、记账。
 
         A12：``fraction`` 控制本次使用该桶可用现金的比例（默认 1.0 全仓），
@@ -1146,6 +1195,13 @@ class EventBacktestRunner:
         ``budget_override``：池模式同日预分配给出的预算（已含统一缩放比例），
         非 None 时直接作为买入预算，不再按本笔执行时点的组合权益重算，
         保证同一开盘内各标的预算口径一致；其余路径保持原计算。
+
+        ``shares_override``：partial 模式按剩余委托给出的当日可成交股数，
+        非 None 时跳过预算估算，只做资金逐手回退；``suppress_expired``
+        为 True 时账本拒绝不写作废记录（由 partial 状态机自行归因）。
+
+        Returns:
+            实际成交股数；0 表示本笔未成交。
         """
         book = ctx.book
         available = book.cash.get(code, 0.0)
@@ -1165,38 +1221,48 @@ class EventBacktestRunner:
         cost_rate = self.costs.buy_cost_rate(
             trade_date=date, ts_code=code, slip_inputs=slip_inputs)
 
-        if budget_override is not None:
-            # 池模式同日预分配：预算 = desired_i × 当日统一缩放比例
-            budget = budget_override
-        elif intent.target_weight is not None:
-            held = book.position(code)
-            bucket_equity = (
-                book.total_equity() if book.pooled_cash
-                else available + held * exec_price)
-            target_value = bucket_equity * intent.target_weight
-            budget = target_value - held * exec_price
+        if shares_override is not None:
+            # partial 模式：目标股数由剩余委托状态给出；仍按真实可用现金
+            # 逐手回退，避免跨日价格/费用变化导致账本越界
+            shares = self.costs.fit_to_cash(
+                shares=max(int(shares_override), 0), price=exec_price,
+                available=available, trade_date=date, ts_code=code, bar=bar,
+                slip_inputs=slip_inputs, lot_size=ctx.lot_size)
         else:
-            budget = available * intent.fraction
-        budget = min(budget, available)
+            if budget_override is not None:
+                # 池模式同日预分配：预算 = desired_i × 当日统一缩放比例
+                budget = budget_override
+            elif intent.target_weight is not None:
+                held = book.position(code)
+                bucket_equity = (
+                    book.total_equity() if book.pooled_cash
+                    else available + held * exec_price)
+                target_value = bucket_equity * intent.target_weight
+                budget = target_value - held * exec_price
+            else:
+                budget = available * intent.fraction
+            budget = min(budget, available)
 
-        # 目标权重已满足（budget ≤ 0）时应成为零单而不是负股数：池模式月度
-        # 再平衡会持续对已达权重的标的重发 target_weight 买单。
-        shares = self.costs.affordable_shares(
-            budget=budget, price=exec_price, cost_rate=cost_rate,
-            lot_size=ctx.lot_size)
-        # 费率估算不含 min_commission 下限，小单实际成本可能超估算：
-        # 按实际成本逐手回退，而不是整笔静默作废
-        shares = self.costs.fit_to_cash(
-            shares=shares, price=exec_price, available=available,
-            trade_date=date, ts_code=code, bar=bar,
-            slip_inputs=slip_inputs, lot_size=ctx.lot_size)
+            # 目标权重已满足（budget ≤ 0）时应成为零单而不是负股数：池模式月度
+            # 再平衡会持续对已达权重的标的重发 target_weight 买单。
+            shares = self.costs.affordable_shares(
+                budget=budget, price=exec_price, cost_rate=cost_rate,
+                lot_size=ctx.lot_size)
+            # 费率估算不含 min_commission 下限，小单实际成本可能超估算：
+            # 按实际成本逐手回退，而不是整笔静默作废
+            shares = self.costs.fit_to_cash(
+                shares=shares, price=exec_price, available=available,
+                trade_date=date, ts_code=code, bar=bar,
+                slip_inputs=slip_inputs, lot_size=ctx.lot_size)
+            if shares == 0:
+                self._append_expired(
+                    ctx.expired_orders, date=date, side='buy', code=code,
+                    reason=self.rejection.unaffordable_buy_reason(budget),
+                    fill_confidence=order_confidence,
+                )
+                return 0
         if shares == 0:
-            self._append_expired(
-                ctx.expired_orders, date=date, side='buy', code=code,
-                reason=self.rejection.unaffordable_buy_reason(budget),
-                fill_confidence=order_confidence,
-            )
-            return
+            return 0
 
         buy_cost = self.costs.buy_cost(
             shares=shares, price=exec_price, trade_date=date, ts_code=code,
@@ -1210,19 +1276,20 @@ class EventBacktestRunner:
         )
         if rejection is not None:
             ctx.rejected_orders.append(rejection)
-            return
+            return 0
         try:
             book.buy(code, exec_price, shares, buy_cost, trade_date=date)
         except ValueError as exc:
             # 账本层资金/股数校验失败不应中断整次回测：作废该单并留痕，
             # 否则一次浮点越界会让数千 bar 的结果整体丢失。
             logger.warning(f"{code} 买入记账被账本拒绝: {exc}")
-            self._append_expired(
-                ctx.expired_orders, date=date, side='buy', code=code,
-                reason='ledger_rejected', qty=shares,
-                fill_confidence=order_confidence,
-            )
-            return
+            if not suppress_expired:
+                self._append_expired(
+                    ctx.expired_orders, date=date, side='buy', code=code,
+                    reason='ledger_rejected', qty=shares,
+                    fill_confidence=order_confidence,
+                )
+            return 0
         ctx.trades.append({
             OUT_DATE: date,
             'stock_code': code,
@@ -1236,12 +1303,15 @@ class EventBacktestRunner:
             'slippage_rate': self.costs.slippage_rate(code, slip_inputs),
             'fill_confidence': order_confidence,
         })
+        return shares
 
     def _execute_sell(
         self, ctx: RunContext, *, code: str, date: Any, bar: Bar,
         exec_price: float, intent: SignalIntent, order_confidence: str,
         prev_close: float | None, board: str,
-    ) -> None:
+        shares_override: int | None = None,
+        suppress_expired: bool = False,
+    ) -> int:
         """卖出执行：按 fraction / target_weight 计算卖出股数，风控通过后记账。
 
         A12：``fraction`` 控制本次卖出占当前持仓的比例；部分卖出按整手向下取整，
@@ -1251,10 +1321,18 @@ class EventBacktestRunner:
         ``权益基数 × target_weight`` 的部分卖出，target_weight=0 等价清仓。
         权益基数与 ``_execute_buy`` 同源——池模式取组合总权益，逐票桶模式取
         该票桶权益（现金 + 持仓市值）。
+
+        ``shares_override``：partial 模式给出的当日可成交股数，非 None 时跳过
+        目标计算；``suppress_expired`` 同 ``_execute_buy``。
+
+        Returns:
+            实际成交股数；0 表示本笔未成交。
         """
         book = ctx.book
         position = book.position(code)
-        if intent.target_weight is not None:
+        if shares_override is not None:
+            shares = max(min(int(shares_override), position), 0)
+        elif intent.target_weight is not None:
             equity_basis = (
                 book.total_equity() if book.pooled_cash
                 else book.cash.get(code, 0.0) + position * exec_price)
@@ -1274,11 +1352,12 @@ class EventBacktestRunner:
         else:
             shares = int((position * intent.fraction) // ctx.lot_size) * ctx.lot_size
         if shares <= 0:
-            self._append_expired(
-                ctx.expired_orders, date=date, side='sell', code=code,
-                reason='zero_order', fill_confidence=order_confidence,
-            )
-            return
+            if shares_override is None:
+                self._append_expired(
+                    ctx.expired_orders, date=date, side='sell', code=code,
+                    reason='zero_order', fill_confidence=order_confidence,
+                )
+            return 0
 
         # P0-1：与 _execute_buy 同源，三处成本口径必须一致
         slip_inputs = self.costs.slippage_inputs(bar)
@@ -1296,17 +1375,18 @@ class EventBacktestRunner:
         )
         if rejection is not None:
             ctx.rejected_orders.append(rejection)
-            return
+            return 0
         try:
             book.sell(code, exec_price, shares, sell_cost, trade_date=date)
         except ValueError as exc:
             logger.warning(f"{code} 卖出记账被账本拒绝: {exc}")
-            self._append_expired(
-                ctx.expired_orders, date=date, side='sell', code=code,
-                reason='ledger_rejected', qty=shares,
-                fill_confidence=order_confidence,
-            )
-            return
+            if not suppress_expired:
+                self._append_expired(
+                    ctx.expired_orders, date=date, side='sell', code=code,
+                    reason='ledger_rejected', qty=shares,
+                    fill_confidence=order_confidence,
+                )
+            return 0
         ctx.trades.append({
             OUT_DATE: date,
             'stock_code': code,
@@ -1319,3 +1399,254 @@ class EventBacktestRunner:
             'slippage_rate': self.costs.slippage_rate(code, slip_inputs),
             'fill_confidence': order_confidence,
         })
+        return shares
+
+    # ------------------------------------------------------------------
+    # fill_model='partial'：部分成交状态机
+    # ------------------------------------------------------------------
+
+    def _execute_pending_partial(
+        self, ctx: RunContext, *, intent: SignalIntent | None, code: str,
+        date: Any, bar: Bar, day_index: int = -1,
+        budget_override: float | None = None,
+    ) -> None:
+        """partial 模式下的挂单撮合：按当日可成交额切片，剩余转次日续做。"""
+        position = ctx.book.position(code)
+        order = ctx.partial_orders.get(code)
+        if intent is not None:
+            order = self._apply_partial_intent(
+                ctx, intent=intent, order=order, code=code, date=date,
+                bar=bar, budget_override=budget_override, position=position)
+            if order is None:
+                return
+            ctx.partial_orders[code] = order
+        if order is None:
+            return
+
+        order_confidence = 'low' if bar.is_st is None else 'high'
+        trade_day = to_trade_date(date)
+        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
+                      else bar.open_price)
+        reason = self.rejection.executable_reason(
+            code=code, intent=SignalIntent(order.action, explicit=True),
+            position=position, rules=ctx.rules, bar=bar,
+            exec_price=exec_price, trade_date=trade_day,
+        )
+        if reason == 'not_tradable':
+            # 涨跌停/停牌当日不可成交：保留剩余委托，计入存活天数
+            self._touch_partial_order(
+                ctx, code=code, date=date, order=order, filled=0,
+                reason='not_tradable')
+            return
+        if reason is not None:
+            self._close_partial_order(
+                ctx, code=code, date=date, order=order,
+                status='cancelled', reason=reason)
+            return
+
+        assert exec_price is not None
+        turnover = daily_turnover_amount(bar, exec_price)
+        capacity = daily_capacity_shares(
+            turnover=turnover, exec_price=exec_price,
+            max_participation=ctx.max_participation, lot_size=ctx.lot_size)
+        fill_shares = plan_fill(
+            remaining=order.remaining, capacity=capacity, lot_size=ctx.lot_size,
+            allow_odd_close=(order.action == 'sell'),
+        )
+        filled = 0
+        if fill_shares > 0:
+            filled = self._dispatch_partial_fill(
+                ctx, order=order, code=code, date=date, bar=bar,
+                exec_price=exec_price, order_confidence=order_confidence,
+                shares=fill_shares)
+        if filled > 0:
+            order.filled_shares += filled
+            order.last_price = exec_price
+            trade = ctx.trades[-1]
+            trade['filled_qty'] = filled
+            trade['remaining_qty'] = order.remaining
+            trade['fill_days'] = order.days + 1
+            trade['participation_used'] = participation_used(
+                shares=filled, exec_price=exec_price, turnover=turnover)
+        self._touch_partial_order(
+            ctx, code=code, date=date, order=order, filled=filled,
+            reason='capacity_below_lot' if filled <= 0 else None)
+
+    def _apply_partial_intent(
+        self, ctx: RunContext, *, intent: SignalIntent,
+        order: PartialOrder | None, code: str, date: Any, bar: Bar,
+        budget_override: float | None, position: int,
+    ) -> PartialOrder | None:
+        """把新意图并入剩余委托：同向续做，反向则先撤旧单再建新单。"""
+        if order is not None and order.action != intent.action:
+            self._close_partial_order(
+                ctx, code=code, date=date, order=order,
+                status='cancelled', reason='superseded')
+            order = None
+        if order is not None:
+            return order
+
+        order_confidence = 'low' if bar.is_st is None else 'high'
+        if intent.action == 'buy' and position > 0 and not intent.explicit:
+            self._append_expired(
+                ctx.expired_orders, date=date, side='buy', code=code,
+                reason='already_holding', fill_confidence=order_confidence)
+            return None
+        if intent.action == 'sell' and position == 0:
+            self._append_expired(
+                ctx.expired_orders, date=date, side='sell', code=code,
+                reason='no_position', fill_confidence=order_confidence)
+            return None
+
+        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
+                      else bar.open_price)
+        if intent.action == 'buy':
+            target, reason = self._partial_buy_target(
+                ctx, code=code, date=date, bar=bar, exec_price=exec_price,
+                intent=intent, budget_override=budget_override)
+        else:
+            target, reason = self._partial_sell_target(
+                ctx, code=code, intent=intent, position=position,
+                exec_price=exec_price)
+        if target <= 0:
+            reason = reason or 'zero_order'
+            self._append_expired(
+                ctx.expired_orders, date=date, side=intent.action, code=code,
+                reason=reason, fill_confidence=order_confidence)
+            empty = PartialOrder(
+                code=code, action=intent.action, target_shares=0,
+                start_date=date)
+            self._close_partial_order(
+                ctx, code=code, date=date, order=empty,
+                status='cancelled', reason=reason)
+            return None
+        return PartialOrder(
+            code=code, action=intent.action, target_shares=target,
+            start_date=date)
+
+    def _partial_buy_target(
+        self, ctx: RunContext, *, code: str, date: Any, bar: Bar,
+        exec_price: float | None, intent: SignalIntent,
+        budget_override: float | None,
+    ) -> tuple[int, str | None]:
+        """partial 模式的买入目标股数（与 all_or_none 同一预算/整手口径）。
+
+        预算换算后不足一手时单独标记 ``odd_lot``，避免与「资金不足」混淆。
+        """
+        if exec_price is None or exec_price <= 0:
+            return 0, 'price_missing'
+        book = ctx.book
+        available = book.cash.get(code, 0.0)
+        slip_inputs = self.costs.slippage_inputs(bar)
+        cost_rate = self.costs.buy_cost_rate(
+            trade_date=date, ts_code=code, slip_inputs=slip_inputs)
+        if budget_override is not None:
+            budget = budget_override
+        elif intent.target_weight is not None:
+            held = book.position(code)
+            bucket_equity = (
+                book.total_equity() if book.pooled_cash
+                else available + held * exec_price)
+            budget = bucket_equity * intent.target_weight - held * exec_price
+        else:
+            budget = available * intent.fraction
+        budget = min(budget, available)
+        raw_shares = (
+            budget / (exec_price * (1 + cost_rate)) if budget > 0 else 0.0)
+        shares = self.costs.affordable_shares(
+            budget=budget, price=exec_price, cost_rate=cost_rate,
+            lot_size=ctx.lot_size)
+        shares = self.costs.fit_to_cash(
+            shares=shares, price=exec_price, available=available,
+            trade_date=date, ts_code=code, bar=bar,
+            slip_inputs=slip_inputs, lot_size=ctx.lot_size)
+        if shares > 0:
+            return shares, None
+        if budget > 0 and 0 < raw_shares < ctx.lot_size:
+            return 0, 'odd_lot'
+        return 0, self.rejection.unaffordable_buy_reason(budget)
+
+    def _partial_sell_target(
+        self, ctx: RunContext, *, code: str, intent: SignalIntent,
+        position: int, exec_price: float | None,
+    ) -> tuple[int, str | None]:
+        """partial 模式的卖出目标股数（与 all_or_none 同一目标权重口径）。"""
+        if exec_price is None or exec_price <= 0:
+            return 0, 'price_missing'
+        book = ctx.book
+        if intent.target_weight is not None:
+            equity_basis = (
+                book.total_equity() if book.pooled_cash
+                else book.cash.get(code, 0.0) + position * exec_price)
+            target_value = equity_basis * intent.target_weight
+            if target_value <= 0:
+                return position, None
+            excess_value = position * exec_price - target_value
+            shares = (
+                int(math.floor(excess_value / exec_price / ctx.lot_size
+                               + CASH_EPS)) * ctx.lot_size
+                if excess_value > 0 else 0)
+            return min(shares, position), None
+        if intent.fraction >= 1.0:
+            return position, None
+        return int((position * intent.fraction) // ctx.lot_size) * ctx.lot_size, None
+
+    def _dispatch_partial_fill(
+        self, ctx: RunContext, *, order: PartialOrder, code: str, date: Any,
+        bar: Bar, exec_price: float, order_confidence: str, shares: int,
+    ) -> int:
+        """把当日可成交股数派发给买/卖执行；成本只按实际成交股数计。"""
+        risk_prev_close = (
+            bar.pre_close if bar.pre_close is not None and bar.pre_close > 0
+            else (bar.prev_close_raw if bar.prev_close_raw is not None
+                  else bar.prev_close))
+        board = (ctx.rules.resolve_board_label(code)
+                 if ctx.gate.risk_engine is not None else '')
+        if order.action == 'buy':
+            return self._execute_buy(
+                ctx, code=code, date=date, bar=bar, exec_price=exec_price,
+                intent=SignalIntent('buy', explicit=True),
+                order_confidence=order_confidence, prev_close=risk_prev_close,
+                board=board, shares_override=shares, suppress_expired=True)
+        return self._execute_sell(
+            ctx, code=code, date=date, bar=bar, exec_price=exec_price,
+            intent=SignalIntent('sell', explicit=True),
+            order_confidence=order_confidence, prev_close=risk_prev_close,
+            board=board, shares_override=shares, suppress_expired=True)
+
+    def _touch_partial_order(
+        self, ctx: RunContext, *, code: str, date: Any, order: PartialOrder,
+        filled: int, reason: str | None,
+    ) -> None:
+        """推进一个交易日：累计天数、判定完成或超过 max_days 撤单。"""
+        order.days += 1
+        order.last_date = date
+        if order.remaining <= 0:
+            self._close_partial_order(
+                ctx, code=code, date=date, order=order,
+                status='filled', reason=None)
+        elif order.days >= ctx.max_days:
+            self._close_partial_order(
+                ctx, code=code, date=date, order=order,
+                status='cancelled',
+                reason='max_days' if filled > 0 or reason is None
+                else reason)
+
+    def _close_partial_order(
+        self, ctx: RunContext, *, code: str, date: Any, order: PartialOrder,
+        status: str, reason: str | None,
+    ) -> None:
+        """结束一笔部分成交委托：写订单日志，撤单时写 unfilled 记录。"""
+        order.status = status
+        order.cancel_reason = reason
+        ctx.partial_order_log.append(order.to_record(date=date))
+        if status == 'cancelled':
+            ctx.unfilled_orders.append({
+                OUT_DATE: date, OUT_SIDE: order.action, OUT_TS_CODE: code,
+                'reason': reason or 'max_days',
+                'target_shares': order.target_shares,
+                'filled_shares': order.filled_shares,
+                'remaining_qty': order.remaining,
+                'fill_days': order.days,
+            })
+        ctx.partial_orders.pop(code, None)

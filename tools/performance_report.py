@@ -7,7 +7,10 @@
 1. ``--result``：回测结果 JSON，净值按 ``equity_curve`` → ``nav`` → ``equity``
    顺序取第一个非空列表，交易取 ``trades``；
 2. ``--equity``：净值 CSV（列 ``date,equity``，覆盖 JSON 里的净值）；
-3. ``--trades``：交易 CSV（列 ``date,signal,price,shares[,cost,stock_code]``）。
+3. ``--trades``：交易 CSV（列 ``date,signal,price,shares[,cost,stock_code,adv]``）；
+4. ``--benchmark``：基准净值 CSV（IR/TE）；缺失时不填 0，标 ``requires_data``；
+5. ``--pbo``：本地 PBO 结果 JSON（默认 ``reports/pbo/pbo_result.json``），
+   缺失时标 ``not_executed`` 并给生成命令，不自行重算。
 
 无可用净值时输出 ``status=requires_data`` 并退出码 3，报告只含提示与数据质量，
 不补造任何指标数值。
@@ -37,10 +40,13 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.backtest.reporting import (  # noqa: E402
     build_performance_report,
+    load_benchmark_csv,
+    load_pbo_payload,
     load_result_payload,
     render_html,
     render_markdown,
 )
+from src.backtest.reporting.extended_metrics import DEFAULT_PBO_PATH  # noqa: E402
 from src.backtest.reporting.report import run_metrics_from_meta  # noqa: E402
 from src.data.atomic_write import write_text_atomic  # noqa: E402
 
@@ -57,7 +63,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--equity', type=Path,
                         help='净值 CSV（列 date,equity），覆盖 JSON 内净值')
     parser.add_argument('--trades', type=Path,
-                        help='交易 CSV（列 date,signal,price,shares[,cost,stock_code]）')
+                        help='交易 CSV（列 date,signal,price,shares[,cost,stock_code,adv]）')
+    parser.add_argument('--benchmark', type=Path,
+                        help='基准净值 CSV（列 date 与 equity/nav/close 之一），'
+                             '用于 IR/TE；缺失时这两项标 requires_data')
+    parser.add_argument('--pbo', type=Path,
+                        help='本地 PBO 计算结果 JSON（默认取 '
+                             f'{DEFAULT_PBO_PATH}）；缺失时标 not_executed 并给生成命令')
     parser.add_argument('--out-html', type=Path, help='HTML 输出路径')
     parser.add_argument('--out-md', type=Path, help='Markdown 输出路径')
     parser.add_argument('--title', default='回测绩效报告', help='报告标题')
@@ -115,6 +127,13 @@ def _describe(report: Any) -> str:
             f"max_drawdown={summary['max_drawdown']:.4f}",
             f"sharpe={_fmt_optional(summary['sharpe'])}",
         ])
+        benchmark = report.metrics.get('benchmark') or {}
+        pbo = report.metrics.get('pbo') or {}
+        parts.extend([
+            f"ir={_fmt_optional(benchmark.get('ir'))}",
+            f"te={_fmt_optional(benchmark.get('te'))}",
+            f"pbo={pbo.get('status', 'not_executed')}",
+        ])
     return ' '.join(parts)
 
 
@@ -135,10 +154,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f'错误：读取输入失败 —— {exc}', file=sys.stderr)
         return EXIT_INPUT_ERROR
 
+    benchmark_series = None
+    benchmark_source = None
+    try:
+        if args.benchmark is not None:
+            benchmark_series = load_benchmark_csv(args.benchmark).series
+            benchmark_source = str(args.benchmark)
+            sources.append(str(args.benchmark))
+        pbo_path = args.pbo or (REPO_ROOT / DEFAULT_PBO_PATH)
+        pbo_payload = None
+        if Path(pbo_path).is_file():
+            pbo_payload = load_pbo_payload(pbo_path)
+            sources.append(str(pbo_path))
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'错误：读取基准/PBO 输入失败 —— {exc}', file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
     title = args.title or meta.get('title') or meta.get('strategy_name') or '回测绩效报告'
     try:
         report = build_performance_report(
             equity_records, trades=trades_records, title=title,
+            benchmark=benchmark_series, benchmark_source=benchmark_source,
+            pbo=pbo_payload,
+            pbo_source=str(pbo_path) if pbo_payload is not None else None,
             frequency=args.frequency, risk_free_rate=args.risk_free,
             rolling_window=args.rolling_window,
             top_drawdowns=args.top_drawdowns,

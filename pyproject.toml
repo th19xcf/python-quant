@@ -314,7 +314,7 @@ files = [
     "src/recommendation", "src/ui", "src/usecases", "src/advice", "src/portfolio",
     "src/main.py",
     # tools 正式入口（config/tools_entrypoints.json 的 official_entrypoints）。
-    # 精确到清单而非整个 tools/：197 个 legacy 脚本只保证 compileall 可编译，
+    # 精确到清单而非整个 tools/：199 个 legacy 脚本只保证 compileall 可编译，
     # 不纳入类型门禁，边界见 docs/tools正式入口与legacy清单_2026-12-05.md。
     # 新增正式入口必须同步此清单，tests/test_tools_entrypoints.py 会校验一致性。
     "tools/maintenance_entry.py",
@@ -367,6 +367,10 @@ files = [
     "tools/table_invariants.py",
     "tools/fetch_sector_members.py",
     "tools/build_area_map.py",
+    "tools/run_backtest_spec.py",
+    "tools/repro/repro_manifest.py",
+    "tools/repro/walk_forward.py",
+    "tools/repro/grid_scan.py",
 ]
 follow_imports = "silent"
 

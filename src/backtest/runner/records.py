@@ -317,11 +317,18 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
                       if resolved['cost']['stamp_tax_basis'] == 'fixed_0.0%' else ''),
         'metrics': result['metrics'],
         'industry_mapping': result.get('industry_mapping'),
+        # 实际生效的扩展配置（权重 / 调仓频率 / 组合约束）与执行状态，
+        # 未实现能力在 not_executed 中显式登记。
+        'extensions': result.get('extensions') or resolved.get('extensions'),
         'timing': result.get('timing', {}),
         'skipped': result['skipped'],
         'contract_violations': result['contract_violations'],
         'nav_rows': len(result['nav']),
     }
+    # 非默认配置（非等权 / 组合约束 / threshold）才追加报告，默认结果键集合不变。
+    for key in ('weights_report', 'constraints_report', 'rebalance_events'):
+        if result.get(key) is not None:
+            payload[key] = result[key]
     payload['positions'] = _write_positions(
         run_dir, result.get('position_snapshots'))
     (run_dir / 'metrics.json').write_text(

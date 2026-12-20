@@ -318,3 +318,222 @@ def test_cli_returns_requires_data_code(tmp_path: Path):
 
 def test_cli_rejects_missing_inputs():
     assert cli.main([]) == 1
+
+
+def _equity_from_returns(returns: list[float]) -> list[dict[str, object]]:
+    """已知收益序列 → 净值曲线（首点 100，末尾收益数与输入一一对应）。"""
+    index = pd.bdate_range('2024-01-02', periods=len(returns) + 1)
+    values = np.concatenate([[100.0], 100.0 * np.cumprod(1.0 + np.asarray(returns))])
+    return [{'date': day.strftime('%Y-%m-%d'), 'equity': float(value)}
+            for day, value in zip(index, values, strict=True)]
+
+
+def test_distribution_and_risk_metrics_known_sequence():
+    """已知收益序列 [1%,2%,3%,10%]：偏度/峰度/波动/Sharpe 与手算一致。"""
+    report = _report(_equity_from_returns([0.01, 0.02, 0.03, 0.10]),
+                     crosscheck=False)
+    summary = report.metrics['summary']
+
+    assert summary['skew'] == pytest.approx(1.7636326148038883)
+    assert summary['kurtosis'] == pytest.approx(3.2280000000000015)
+    assert summary['annual_return'] == pytest.approx(12240.787823162138)
+    assert summary['volatility'] == pytest.approx(0.6480740698407866)
+    assert summary['sharpe'] == pytest.approx(15.553777676178864)
+    assert summary['max_drawdown'] == pytest.approx(0.0)
+    # 全正收益：无回撤 → Calmar 无定义；无下行偏差 → Sortino 无定义（不填 0）
+    assert summary['calmar'] is None
+    assert summary['sortino'] is None
+
+
+def test_sortino_and_calmar_known_sequence():
+    """已知含负收益序列：Sortino=9.5247、Calmar=177.7538（手算固定值）。"""
+    report = _report(_equity_from_returns([0.02, -0.01, 0.03, -0.02, 0.01]),
+                     crosscheck=False)
+    summary = report.metrics['summary']
+
+    assert summary['sortino'] == pytest.approx(9.524704719832526)
+    assert summary['calmar'] == pytest.approx(177.75383109873727)
+    assert summary['annual_return'] == pytest.approx(3.5550766219747487)
+    assert summary['max_drawdown'] == pytest.approx(0.02)
+    assert summary['skew'] == pytest.approx(-0.23551393640880594)
+    assert summary['kurtosis'] == pytest.approx(-1.9632233639805303)
+
+
+def test_zero_volatility_metrics_stay_none():
+    """零波动净值：波动记 0，Sharpe/Sortino/Calmar/偏度/峰度均 None（不填 0）。"""
+    records = [{'date': day, 'equity': 100.0} for day in
+               ('2024-01-02', '2024-01-03', '2024-01-04', '2024-01-05',
+                '2024-01-08')]
+    report = _report(records, crosscheck=False)
+    summary = report.metrics['summary']
+
+    assert summary['volatility'] == pytest.approx(0.0)
+    assert summary['sharpe'] is None
+    assert summary['sortino'] is None
+    assert summary['calmar'] is None
+    assert summary['skew'] is None
+    assert summary['kurtosis'] is None
+
+
+def test_benchmark_missing_marks_requires_data_and_pbo_not_executed():
+    report = _report(_equity_from_returns([0.01, -0.02, 0.03]), crosscheck=False)
+
+    block = report.metrics['benchmark']
+    assert block['status'] == 'requires_data'
+    assert block['ir'] is None
+    assert block['te'] is None
+
+    pbo = report.metrics['pbo']
+    assert pbo['status'] == 'not_executed'
+    assert pbo['pbo'] is None
+    assert 'l6_robustness' in pbo['generate_command']
+
+    markdown = render_markdown(report)
+    page = render_html(report, plotly_mode='cdn')
+    assert 'requires_data' in markdown
+    assert 'not_executed' in markdown
+    assert 'IR/TE/PBO' in page
+    assert 'not_executed' in page
+
+
+def test_benchmark_relative_ir_te_known_values():
+    """基准恒为 100（零收益）：IR/TE 等于策略自身的 Sharpe/波动，观测数按对齐计。"""
+    returns = [0.02, -0.01, 0.03, -0.02, 0.01]
+    bench_days = pd.bdate_range('2024-01-01', periods=7)
+    benchmark = [{'date': day.strftime('%Y-%m-%d'), 'equity': 100.0}
+                 for day in bench_days]
+    report = _report(_equity_from_returns(returns), benchmark=benchmark,
+                     crosscheck=False)
+
+    block = report.metrics['benchmark']
+    assert block['status'] == 'executed'
+    assert block['observations'] == 5
+    assert block['te'] == pytest.approx(0.3291808013842849)
+    assert block['ir'] == pytest.approx(4.593220484431882)
+    assert block['excess_annual'] == pytest.approx(1.512)
+
+
+def test_slippage_sensitivity_three_tiers_anchor_to_base():
+    report = _report(_equity_records(periods=120), _trades_records(),
+                     crosscheck=False)
+    block = report.metrics['slippage']
+    summary = report.metrics['summary']
+
+    assert block['status'] == 'executed'
+    assert [item['cost_multiplier'] for item in block['tiers']] == [0.5, 1.0, 2.0]
+    base = block['tiers'][1]
+    assert base['annual_return'] == pytest.approx(summary['annual_return'])
+    assert base['max_drawdown'] == pytest.approx(summary['max_drawdown'])
+    assert base['volatility'] == pytest.approx(summary['volatility'])
+    assert base['sharpe'] == pytest.approx(summary['sharpe'])
+    assert block['tiers'][2]['annual_return'] < block['tiers'][0]['annual_return']
+
+
+def test_capacity_estimate_uses_adv_and_participation_cap():
+    trades = [
+        {'date': '2024-01-03', 'signal': 'buy', 'price': 10.0, 'shares': 100,
+         'cost': 1.0, 'stock_code': 'A', 'adv': 100_000.0},
+        {'date': '2024-01-03', 'signal': 'buy', 'price': 10.0, 'shares': 100,
+         'cost': 1.0, 'stock_code': 'A', 'adv': 100_000.0},
+        {'date': '2024-01-04', 'signal': 'buy', 'price': 20.0, 'shares': 100,
+         'cost': 1.0, 'stock_code': 'B', 'adv': 50_000.0},
+    ]
+    report = _report(_equity_from_returns([0.01, 0.02, 0.03, 0.01, 0.02]),
+                     trades=trades, crosscheck=False)
+    block = report.metrics['capacity']
+
+    assert block['status'] == 'executed'
+    assert block['participation_cap'] == pytest.approx(0.10)
+    assert block['portfolio_capacity'] == pytest.approx(10_000.0)
+    assert block['binding_stock'] == 'B'
+    by_stock = {item['stock_code']: item for item in block['stocks']}
+    assert by_stock['A']['weight'] == pytest.approx(0.5)
+    assert by_stock['B']['weight'] == pytest.approx(0.5)
+    assert by_stock['A']['capacity'] == pytest.approx(20_000.0)
+
+
+def test_capacity_requires_adv_column():
+    trades = [{'date': '2024-01-03', 'signal': 'buy', 'price': 10.0,
+               'shares': 100, 'cost': 1.0, 'stock_code': 'A'}]
+    report = _report(_equity_from_returns([0.01, 0.02, 0.03]), trades=trades,
+                     crosscheck=False)
+
+    block = report.metrics['capacity']
+    assert block['status'] == 'requires_data'
+    assert block['portfolio_capacity'] is None
+    assert 'adv' in block['reason']
+    assert 'requires_data' in render_markdown(report)
+
+
+def test_report_contains_extended_blocks_and_snake_case_fields():
+    report = _report(_equity_records(periods=120), _trades_records(),
+                     crosscheck=False)
+    metrics = report.metrics
+
+    assert {'distribution', 'benchmark', 'capacity', 'slippage', 'pbo'} <= set(metrics)
+    for key in ('sortino', 'calmar', 'skew', 'kurtosis'):
+        assert key in metrics['summary']
+    for key in ('status', 'ir', 'te', 'excess_annual', 'observations',
+                'annualization_factor'):
+        assert key in metrics['benchmark']
+    for key in ('status', 'tiers', 'multipliers'):
+        assert key in metrics['slippage']
+    for key in ('status', 'participation_cap', 'portfolio_capacity',
+                'binding_stock', 'stock_count', 'stocks'):
+        assert key in metrics['capacity']
+    for key in ('status', 'pbo', 'pbo_state', 'source', 'generate_command'):
+        assert key in metrics['pbo']
+    for block in (metrics['benchmark'], metrics['slippage'],
+                  metrics['capacity'], metrics['pbo']):
+        assert all(isinstance(key, str) and key == key.lower() for key in block)
+
+    markdown = render_markdown(report)
+    page = render_html(report, plotly_mode='cdn')
+    assert '## 九、IR/TE/PBO' in markdown
+    assert '## 十、容量估算' in markdown
+    assert '## 十一、滑点敏感性' in markdown
+    for token in ('IR/TE/PBO', '容量估算', '滑点敏感性'):
+        assert token in page
+
+
+def test_pbo_block_reads_local_result_file(tmp_path: Path):
+    pbo_path = tmp_path / 'pbo_result.json'
+    pbo_path.write_text(json.dumps({
+        'schema': 'l6-robustness-verdict-v2', 'pbo': 0.25,
+        'pbo_state': 'executed', 'excess_dsr': 0.9,
+    }), encoding='utf-8')
+    payload = json.loads(pbo_path.read_text(encoding='utf-8'))
+    report = _report(_equity_from_returns([0.01, 0.02, 0.03]),
+                     pbo=payload, pbo_source=str(pbo_path), crosscheck=False)
+
+    pbo = report.metrics['pbo']
+    assert pbo['status'] == 'executed'
+    assert pbo['pbo'] == pytest.approx(0.25)
+    assert pbo['excess_dsr'] == pytest.approx(0.9)
+    assert str(pbo_path) in render_markdown(report)
+
+
+def test_cli_accepts_benchmark_and_pbo_inputs(tmp_path: Path):
+    result_path = tmp_path / 'run.json'
+    result_path.write_text(json.dumps({
+        'equity_curve': _equity_records(periods=120),
+        'trades': _trades_records(),
+    }), encoding='utf-8')
+    bench_path = tmp_path / 'bench.csv'
+    pd.DataFrame({
+        'date': pd.bdate_range('2023-01-02', periods=130).strftime('%Y-%m-%d'),
+        'close': 100.0,
+    }).to_csv(bench_path, index=False)
+    pbo_path = tmp_path / 'pbo.json'
+    pbo_path.write_text(json.dumps({'pbo': 0.2, 'pbo_state': 'executed'}),
+                        encoding='utf-8')
+
+    code = cli.main(['--result', str(result_path), '--benchmark', str(bench_path),
+                     '--pbo', str(pbo_path), '--plotly', 'cdn'])
+
+    assert code == 0
+    page = (tmp_path / 'run_performance.html').read_text(encoding='utf-8')
+    markdown = (tmp_path / 'run_performance.md').read_text(encoding='utf-8')
+    assert 'IR/TE/PBO' in page
+    assert '| PBO |' in markdown
+    assert '0.200' in markdown
