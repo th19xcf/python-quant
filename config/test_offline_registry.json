@@ -355,6 +355,7 @@
     "tests/test_portfolio_risk_wiring.py",
     "tests/test_pre2018_valuation_backfill.py",
     "tests/test_price_limit_rules.py",
+    "tests/test_price_tick_execution.py",
     "tests/test_provisional_calendar.py",
     "tests/test_pull_index_weight.py",
     "tests/test_quality_cli.py",

@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from src.backtest.engine.price_tick import describe_tick_policy
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.paths import backtest_runs_dir
 from src.utils.hashing import sha256_bytes, sha256_file
@@ -279,6 +280,24 @@ def collect_repro(spec_bytes: bytes, script_path: Path,
     }
 
 
+def _execution_assumptions(portfolio: Dict[str, Any]) -> Dict[str, Any]:
+    """执行假设标注：最小变动价位与现金计息的口径、开关与来源。
+
+    两项都会实质改变净值，且默认值等于历史口径（tick 自动推断、计息 0），
+    因此必须随 run 记录输出，读者不必回读 spec 即可判断本次数值的可比性。
+    """
+    rate = float(portfolio.get('cash_annual_rate') or 0.0)
+    return {
+        'tick_size': describe_tick_policy(portfolio.get('tick_size')),
+        'cash_annual_rate': {
+            'value': rate,
+            'enabled': rate != 0.0,
+            'convention': '闲置现金按自然日间隔计息：年化 / 365 × 间隔天数',
+            'source': 'spec.portfolio.cash_annual_rate（未填默认 0 = 不计息）',
+        },
+    }
+
+
 def make_run_id(name: str, head: str, now: datetime | None = None) -> str:
     stamp = (now or datetime.now()).strftime('%Y%m%d-%H%M%S')
     return f'{stamp}_{name}_{head[:7]}'
@@ -312,6 +331,10 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
         'rebalance': resolved['rebalance'],
         'portfolio': resolved['portfolio'],
         'cost': resolved['cost'],
+        # 执行假设：最小变动价位与现金计息都是「会实质改变数值」的口径开关，
+        # 必须在 run 记录里连同取值来源一起标注，读者不必回读 spec 才能判断
+        # 本次净值的执行口径（默认 0 计息 / auto 推断 = 与历史口径一致）。
+        'execution_assumptions': _execution_assumptions(resolved['portfolio']),
         'experimental': bool(spec.get('experimental', False)),
         'cost_note': ('零成本实验，不得用于正式结论'
                       if resolved['cost']['stamp_tax_basis'] == 'fixed_0.0%' else ''),

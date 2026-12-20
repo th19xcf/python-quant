@@ -127,6 +127,7 @@ from src.backtest.engine.pending_order_book import (
     append_expired_record,
 )
 from src.backtest.engine.pooled_allocator import PooledAllocator
+from src.backtest.engine.price_tick import resolve_price_tick, round_to_tick
 from src.backtest.engine.result_builder import ResultBuilder
 from src.backtest.engine.signal_assembler import SignalAssembler
 from src.backtest.engine.st_status_resolver import StStatusResolver
@@ -234,7 +235,8 @@ class EventBacktestRunner:
             dividend_tax: DividendTaxPolicy | None = None,
             rights_policy: str = 'partial',
             pooled_cash: bool = DEFAULT_POOLED_CASH,
-            cash_annual_rate: float = 0.0) -> Dict[str, Any]:
+            cash_annual_rate: float = 0.0,
+            tick_size: float | None = None) -> Dict[str, Any]:
         """
         执行回测并返回结果字典。
 
@@ -260,6 +262,10 @@ class EventBacktestRunner:
                 月度再平衡」这类需要跨标的划转资金的组合策略。
             cash_annual_rate: 现金年化收益率（默认 0，不改变既有结果）。
                 每个交易日按 ``cash_annual_rate/365`` 对现金余额计息。
+            tick_size: 最小变动价位（元）覆盖。默认 None 表示按标的类型自动
+                推断（股票 0.01、场内基金与债券 0.001，见 ``price_tick``），
+                撮合价四舍五入到该价位后再进入成本与预算计算；行情价本身
+                已是合法价位时取整为恒等变换，结果逐位不变。
 
         st_status 为 (标的名 → ST 三态) 映射：True=ST、False=明确非 ST、
         未出现在映射中=状态未知。未知标的涨跌停按板块默认幅度判定（与
@@ -370,7 +376,8 @@ class EventBacktestRunner:
                                      float(dividend_tax_rate or 0.0), rights_policy,
                                      cash_annual_rate=cash_annual_rate,
                                      code_days=code_days,
-                                     dividend_tax_policy=dividend_tax)
+                                     dividend_tax_policy=dividend_tax,
+                                     tick_size=tick_size)
 
         loop = self._run_trading_loop(
             ctx=ctx, sorted_dates=sorted_dates, day_codes=day_codes,
@@ -520,7 +527,8 @@ class EventBacktestRunner:
                           rights_policy: str = 'partial',
                           cash_annual_rate: float = 0.0,
                           code_days: Dict[str, List[int]] | None = None,
-                          dividend_tax_policy: DividendTaxPolicy | None = None) -> RunContext:
+                          dividend_tax_policy: DividendTaxPolicy | None = None,
+                          tick_size: float | None = None) -> RunContext:
         """初始化挂单、前收盘、成交与权益曲线等可变状态。
 
         A11：同时把除权事件一次性装入按 ex_date 排序的最小堆，主循环每日
@@ -558,6 +566,7 @@ class EventBacktestRunner:
             buy_scale_sum=0.0,
             position_snapshots=[],
             cash_annual_rate=cash_annual_rate,
+            tick_size_override=(float(tick_size) if tick_size is not None else None),
             fill_model=self.fill_model,
             max_participation=self.max_participation,
             max_days=self.max_days,
@@ -1098,8 +1107,7 @@ class EventBacktestRunner:
         order_confidence = 'low' if bar.is_st is None else 'high'
         trade_day = to_trade_date(date)
 
-        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
-                      else bar.open_price)
+        exec_price = self._exec_price(ctx, code, bar)
         reason = self.rejection.executable_reason(
             code=code, intent=intent, position=position, rules=ctx.rules, bar=bar,
             exec_price=exec_price, trade_date=trade_day,
@@ -1173,6 +1181,32 @@ class EventBacktestRunner:
         return OrderRejectionPolicy.select_check_prices(
             open_price, prev_close, close, open_raw, prev_close_raw, close_raw,
             pre_close)
+
+    def _exec_price(self, ctx: RunContext, code: str, bar: Bar) -> float | None:
+        """成交价：原始价优先（A16），再按最小变动价位归位（``price_tick``）。
+
+        取整只在此一处发生：成交价既用于撮合（涨跌停/可交易性判定、整手与
+        预算），也用于成交额与成本计算，天然覆盖「撮合价与成本」两侧。
+        标的的最小变动价位按类型推断并缓存在 ``ctx.tick_cache``；spec 覆盖
+        通过 ``ctx.tick_size_override`` 生效。
+
+        只在**原始价**口径下取整：最小变动价位是交易所对名义报价的约束，
+        复权价/合成价（无 raw_* 列且未显式覆盖）不具备该语义，取整反而会
+        破坏价格精度，故此类输入原样返回。行情价本身已是合法价位时取整为
+        恒等变换，既有结果逐位不变。
+        """
+        raw_open = (bar.raw_open
+                    if self.rejection.is_valid_price(bar.raw_open) else None)
+        price = raw_open if raw_open is not None else bar.open_price
+        if price is None:
+            return None
+        if raw_open is None and ctx.tick_size_override is None:
+            return price
+        tick = ctx.tick_cache.get(code)
+        if tick is None:
+            tick = resolve_price_tick(code, ctx.tick_size_override)
+            ctx.tick_cache[code] = tick
+        return round_to_tick(price, tick)
 
     def _execute_buy(
         self, ctx: RunContext, *, code: str, date: Any, bar: Bar,
@@ -1425,8 +1459,7 @@ class EventBacktestRunner:
 
         order_confidence = 'low' if bar.is_st is None else 'high'
         trade_day = to_trade_date(date)
-        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
-                      else bar.open_price)
+        exec_price = self._exec_price(ctx, code, bar)
         reason = self.rejection.executable_reason(
             code=code, intent=SignalIntent(order.action, explicit=True),
             position=position, rules=ctx.rules, bar=bar,
@@ -1498,8 +1531,7 @@ class EventBacktestRunner:
                 reason='no_position', fill_confidence=order_confidence)
             return None
 
-        exec_price = (bar.raw_open if self.rejection.is_valid_price(bar.raw_open)
-                      else bar.open_price)
+        exec_price = self._exec_price(ctx, code, bar)
         if intent.action == 'buy':
             target, reason = self._partial_buy_target(
                 ctx, code=code, date=date, bar=bar, exec_price=exec_price,
