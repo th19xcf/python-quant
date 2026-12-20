@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
-"""地域映射表生成：``stock_basic.area`` → ``meta/region/area_map.parquet``。
+"""地域映射表生成：省份来源自动探测 → ``meta/region/area_map.parquet``。
 
 规则来源：探源报告《概念与地域数据探源_2026-12-19.md》3.2 节。
+
+来源探测（按优先级，命中即停，命中项写进输出与 ``--json``）
+============================================================
+1. ``meta/stock_basic.parquet`` 的 ``area`` / ``province`` / ``region`` /
+   ``area_name`` / ``省份`` / ``地区``（tushare 口径为 ``area``）；
+2. ``meta/region_members.parquet`` 的 ``sector_name``（新浪 ``param=area``
+   地域板块成分，一股一省；只取 ``sector_type=region`` 且未退出 ``out_date`` 的行）。
+
+本地 ``meta/stock_basic.parquet`` 由 ``tools/build_stock_basic.py`` 从行情/简称
+推导，**没有** ``area`` 列（列见该脚本 ``COLUMNS``），故只剩第 2 条可用；
+两条都未命中时报错并列出已尝试的表/列与下一步同步命令，不猜省份。
 
 - 基准省份清单取自新浪 ``param=area`` 的 31 个省级板块（2026-12-19 快照，
   行政区划码为键），在本文以静态表固化，不在本工具里联网。
@@ -19,13 +30,15 @@
 
 产物列：``area, province, province_code, level, source, updated_at``。
 
-退出码：0 成功；2 参数错误；3 缺 ``meta/stock_basic.parquet`` 或 ``area`` 列；
+退出码：0 成功；2 参数错误；3 未找到省份来源（已尝试表/列会逐条打印）；
 4 覆盖率低于阈值（不落盘）。
 
 用法::
 
     python tools/build_area_map.py --dry-run
     python tools/build_area_map.py --apply
+    python tools/build_area_map.py --source-table meta/region_members.parquet \
+        --column sector_name --apply
 
 ``--store`` 默认取 ``default_store_root()`` 的绝对路径（与 cwd 无关，显式传参
 优先）。``--dry-run`` 打印将写入的表、行数、覆盖率与目标绝对路径后退出 0，
@@ -39,6 +52,7 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -58,7 +72,26 @@ EXIT_NO_DATA = 3
 EXIT_COVERAGE = 4
 
 STOCK_BASIC_REL = Path('meta') / 'stock_basic.parquet'
+REGION_MEMBERS_REL = Path('meta') / 'region_members.parquet'
 AREA_MAP_REL = Path('meta') / 'region' / 'area_map.parquet'
+
+#: 省份列候选名（按优先级）；``area`` 为 tushare ``stock_basic`` 口径
+AREA_COLUMNS: tuple[str, ...] = ('area', 'province', 'region', 'area_name', '省份', '地区')
+#: 地址列：整串地址不是省级值，不自动采用，只在报错里提示可用 ``--column`` 显式指定
+ADDRESS_COLUMNS: tuple[str, ...] = ('addr', 'address')
+#: 探测顺序：先名录同表，再地域板块成分快照；命中即停
+PROBE_ORDER: tuple[tuple[Path, tuple[str, ...]], ...] = (
+    (STOCK_BASIC_REL, AREA_COLUMNS),
+    (REGION_MEMBERS_REL, ('sector_name', *AREA_COLUMNS)),
+)
+#: 下一步建议里的同步命令（找不到任何来源时原样打印）
+NEXT_STEPS: tuple[str, ...] = (
+    'python tools/fetch_sector_members.py --scope region --apply'
+    '  # 生成 meta/region_members.parquet（新浪 param=area，一股一省）',
+    'python tools/build_area_map.py --apply  # 再生成 meta/region/area_map.parquet',
+    'python tools/build_area_map.py --source-table <表路径> --column <列名> --apply'
+    '  # 本机已有含省份列的表时显式指定',
+)
 
 AREA_MAP_SCHEMA: dict[str, Any] = {
     'area': pl.String, 'province': pl.String, 'province_code': pl.String,
@@ -174,13 +207,19 @@ def coverage(stats: dict[str, int]) -> float:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description='由 stock_basic.area 生成 meta/region/area_map.parquet（静态映射）')
+        description='由本地省份来源（stock_basic 的 area/province/region 等，'
+                    '或 region_members.sector_name）生成 meta/region/area_map.parquet')
     parser.add_argument('--store', default=str(default_store_root()),
                         help='列存根目录（默认 default_store_root() 绝对路径，与 cwd 无关；显式传参优先）')
     parser.add_argument('--min-coverage', type=float, default=0.98,
                         help='最低映射覆盖率（默认 0.98，低于即非零退出）')
     parser.add_argument('--updated-at', default=None,
                         help='写入 updated_at 的日期 YYYY-MM-DD（默认今天）')
+    parser.add_argument('--source-table', default=None,
+                        help='显式指定来源表（相对 store 根目录或绝对路径；'
+                             '缺省按 stock_basic → region_members 顺序探测）')
+    parser.add_argument('--column', default=None,
+                        help='显式指定省份列名（缺省按 area/province/region/... 顺序探测）')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true',
                       help='实际落盘（缺省只打印统计，不写盘）')
@@ -190,30 +229,143 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@dataclass(frozen=True)
+class Probe:
+    """一次来源探测的结果（全部写进输出与 ``--json``，便于本机自证）。"""
+    table: str
+    path: str
+    exists: bool
+    columns: tuple[str, ...]
+    matched: str | None
+    status: str
+    note: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'table': self.table, 'path': self.path, 'exists': self.exists,
+            'matched_columns': list(self.columns),
+            'matched': self.matched, 'status': self.status, 'note': self.note,
+        }
+
+
+@dataclass(frozen=True)
+class AreaSource:
+    """命中的省份来源：表、列、展示名与逐行取值。"""
+
+    table: str
+    column: str
+    origin: str
+    values: list[str | None]
+
+
+def _extract_values(frame: pl.DataFrame,
+                    column: str) -> tuple[list[str | None] | None, str]:
+    """取省份取值；``sector_name`` 只取地域行，无法确认地域即返回 ``None``。"""
+    data = frame
+    if column == 'sector_name':
+        if 'sector_type' in data.columns:
+            data = data.filter(pl.col('sector_type') == 'region')
+        elif 'sector_id' in data.columns:
+            data = data.filter(
+                pl.col('sector_id').cast(pl.String).str.starts_with('region:'))
+        else:
+            return None, '缺 sector_type / sector_id，无法确认是地域板块行'
+        if 'out_date' in data.columns:
+            data = data.filter(pl.col('out_date').is_null())
+    if data.height == 0:
+        return None, '可用行为 0'
+    return data[column].cast(pl.String).to_list(), 'ok'
+
+
+def _probe_candidates(table: str | None,
+                      column: str | None) -> list[tuple[Path, tuple[str, ...]]]:
+    """显式指定优先，否则用 ``PROBE_ORDER`` 的默认探测顺序。"""
+    if table:
+        columns = (column,) if column else (*AREA_COLUMNS, 'sector_name')
+        return [(Path(table), columns)]
+    if column:
+        return [(STOCK_BASIC_REL, (column,))]
+    return list(PROBE_ORDER)
+
+
+def probe_sources(store: Path, *, column: str | None = None,
+                  table: str | None = None) -> tuple[AreaSource | None, list[Probe]]:
+    """按优先级探测省份来源；返回 (命中来源或 ``None``, 探测记录列表)。"""
+    probes: list[Probe] = []
+    for rel, columns in _probe_candidates(table, column):
+        path = rel if rel.is_absolute() else Path(store) / rel
+        display = rel.as_posix()
+        if not path.is_file():
+            probes.append(Probe(display, str(path), False, (), None, 'missing',
+                                '文件不存在'))
+            continue
+        frame = pl.read_parquet(path)
+        present = tuple(name for name in columns if name in frame.columns)
+        missing = [name for name in columns if name not in frame.columns]
+        if not present:
+            addresses = [name for name in ADDRESS_COLUMNS if name in frame.columns]
+            hint = (f'；含 {" / ".join(addresses)} 列（整串地址不是省级值，'
+                    '如确认可用请 --column 显式指定）' if addresses else '')
+            probes.append(Probe(
+                display, str(path), True, (), None, 'no_column',
+                f'无 {" / ".join(columns)} 列；'
+                f'实际列 {" / ".join(frame.columns) or "（无列）"}{hint}'))
+            continue
+        for name in present:
+            values, note = _extract_values(frame, name)
+            if values is None:
+                probes.append(Probe(display, str(path), True, present, name,
+                                    'unusable', note))
+                continue
+            probes.append(Probe(
+                display, str(path), True, present, name, 'used',
+                f'命中；未探测列 {" / ".join(missing) or "-"}'))
+            return AreaSource(display, name, f'{Path(display).stem}.{name}', values), probes
+    return None, probes
+
+
+def _report_no_source(store: Path, probes: Sequence[Probe], as_json: bool) -> None:
+    """一个来源都没命中：列清已尝试的表/列与下一步命令，不猜省份。"""
+    probes = list(probes)
+    print(f"[requires_data] 未找到省份来源（根目录 {store}），已尝试：")
+    for index, probe in enumerate(probes, start=1):
+        state = '存在' if probe.exists else '不存在'
+        print(f'  {index}. {probe.table}：{state}；{probe.note}')
+    print('下一步（按顺序执行）：')
+    for index, step in enumerate(NEXT_STEPS, start=1):
+        print(f'  {index}) {step}')
+    if as_json:
+        print(json.dumps({
+            'status': 'requires_data',
+            'probes': [probe.as_dict() for probe in probes],
+            'next_steps': list(NEXT_STEPS),
+        }, ensure_ascii=False))
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
-    basic_path = Path(args.store) / STOCK_BASIC_REL
-    if not basic_path.exists():
-        print(f'[requires_data] 缺 {STOCK_BASIC_REL.as_posix()}：{basic_path}')
-        return EXIT_NO_DATA
-    basic = pl.read_parquet(basic_path)
-    if 'area' not in basic.columns:
-        print(f'[requires_data] {STOCK_BASIC_REL.as_posix()} 缺 area 列')
-        return EXIT_NO_DATA
-    if basic.height == 0:
-        print('[requires_data] stock_basic 为空表，无法统计覆盖率')
+    store = Path(args.store)
+    source, probes = probe_sources(
+        store, column=args.column, table=args.source_table)
+    if source is None:
+        _report_no_source(store, probes, args.json)
         return EXIT_NO_DATA
 
     updated_at = date.today() if not args.updated_at else date.fromisoformat(args.updated_at)
-    areas = basic['area'].cast(pl.String).to_list()
-    frame, stats = build_area_map(areas, updated_at)
+    frame, stats = build_area_map(source.values, updated_at)
     ratio = coverage(stats)
+    print(f'source={source.origin}({source.table}:{source.column}) rows_in={len(source.values)}')
     print(f'total={stats["total"]} dirty_industry={stats["dirty_industry"]} '
           f'dirty_empty={stats["dirty_empty"]} unmapped={stats["unmapped"]} '
           f'mapped={stats["mapped"]} coverage={ratio:.4f} rows={frame.height}')
 
-    summary = {**stats, 'coverage': round(ratio, 4), 'rows': frame.height,
-               'updated_at': str(updated_at), 'applied': False}
+    summary: dict[str, Any] = {
+        **stats, 'coverage': round(ratio, 4), 'rows': frame.height,
+        'source': source.origin, 'source_table': source.table,
+        'source_column': source.column,
+        'probes': [probe.as_dict() for probe in probes],
+        'updated_at': str(updated_at), 'applied': False,
+    }
     if ratio < args.min_coverage:
         print(f'[blocked] 覆盖率 {ratio:.4f} < {args.min_coverage}，'
               '不落盘（先修 area 脏值或补别名）')

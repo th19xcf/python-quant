@@ -1,4 +1,4 @@
-"""「沪深京板块 → 地域板块」页：7 列；缺 area 映射表时显示空态与所需表名。"""
+"""「沪深京板块 → 地域板块」页：7 列；area_map 与地域成分都缺时显示空态与所需表名。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,6 @@ class RegionSectorPage(SectorTablePage):
     OBJECT_NAME = 'regionSectorPage'
     TITLE = '地域板块'
     SUBTITLE = ('地域为一对一映射（一股一地域），家数可加总并与全市场对账；'
-                '缺 area 或省市映射表时只显示空态与所需表名。')
+                '省份优先取 area_map 映射，缺失时回退地域成分快照，两者都缺才显示空态。')
     HEADERS = REGION_HEADERS
     LOADER = staticmethod(load_region_panel)

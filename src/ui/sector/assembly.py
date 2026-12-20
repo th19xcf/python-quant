@@ -12,9 +12,12 @@
   不是指数代码；指数分片按 ``SW_L1_INDEX_CODE`` 换算成 ``801xxx.SH`` 后定位。
 - 概念：需要 ``meta/concept_members.parquet``（概念成分 PIT），本地不存在时
   直接返回空态并给出所需表名，不用行情页数据冒充、不填 0。
-- 地域：需要 ``meta/stock_basic.parquet`` 的 ``area`` 与
-  ``meta/region/area_map.parquet``（area → 省/市映射）。``area`` 里被误写成
-  证监会行业门类的值在装配层过滤并计数，不回改历史数据。
+- 地域：``meta/region/area_map.parquet``（area → 省/市映射）优先：个股地域值取
+  ``meta/stock_basic.parquet`` 的 ``area`` / ``province`` / ``region`` 等列，经
+  映射归一为省；stock_basic 无地域列或映射后为空时，回退
+  ``meta/region_members.parquet`` 的地域成分省份（sina ``param=area``，一股一省）。
+  两者都缺才空态。``area`` 里被误写成证监会行业门类的值在装配层过滤并计数，
+  不回改历史数据。
 
 本模块只读本地列存、不写盘；所有函数都可用显式 ``store_root`` 指向测试夹具。
 """
@@ -35,10 +38,17 @@ INDUSTRY_PIT_REL = Path('meta') / 'industry_pit' / 'industry_pit_sw.parquet'
 STOCK_BASIC_REL = Path('meta') / 'stock_basic.parquet'
 #: 概念成分 PIT（本地不存在，缺表即空态）
 CONCEPT_MEMBERS_REL = Path('meta') / 'concept_members.parquet'
-#: 地域 area → 省/市映射（本地不存在，缺表即空态）
+#: 地域 area → 省/市映射
 REGION_MAP_REL = Path('meta') / 'region' / 'area_map.parquet'
-#: 地域成分快照（``fetch_sector_members --scope region`` 产出，优先于映射表）
+#: 地域板块成分快照（sina ``param=area``，一股一省；area_map 覆盖不到时兜底）
 REGION_MEMBERS_REL = Path('meta') / 'region_members.parquet'
+#: stock_basic 的个股地域列候选（与 ``tools/build_area_map.py`` 同口径，按优先级）
+STOCK_AREA_COLUMNS: tuple[str, ...] = ('area', 'province', 'region', 'area_name', '省份', '地区')
+#: 地域页两者都缺时的补数顺序提示
+REGION_BACKFILL_HINT = ('先跑 python tools/fetch_sector_members.py --scope region --apply，'
+                        '再跑 python tools/build_area_map.py --apply')
+#: ``region_members`` 地域行判据（缺 ``sector_type`` 时退用 ``sector_id`` 前缀）
+REGION_SECTOR_ID_PREFIX = 'region:'
 #: 地域映射覆盖率下限（与 ``tools/build_area_map.py`` 默认 ``--min-coverage`` 一致）
 REGION_MAP_MIN_COVERAGE = 0.98
 #: 地域空态统一下一步命令
@@ -261,7 +271,11 @@ def load_industry_panel(store_root: str | Path | None = None,
 # --------------------------------------------------------------- 概念 / 地域
 def _active_members(members: pl.DataFrame, target: date,
                     name_col: str) -> pl.DataFrame:
-    """按 PIT 区间过滤成分，并统一成 ``(group_id, group_name, ts_code)``。"""
+    """按 PIT 区间过滤成分，并统一成 ``(group_id, group_name, ts_code)``。
+
+    ``group_name`` 逐行取本行所属板块名：不能用整表聚合（``last()``），
+    那会把同一名字广播给全部分组。名字空白或缺失时回退到 ``group_id``。
+    """
     columns = set(members.columns)
     frame = members
     if 'in_date' in columns:
@@ -270,15 +284,18 @@ def _active_members(members: pl.DataFrame, target: date,
     if 'out_date' in columns:
         frame = frame.filter(
             pl.col('out_date').is_null() | (pl.col('out_date') >= pl.lit(target)))
-    name_expr = (
-        pl.col(name_col).drop_nulls().last().alias('group_name')
-        if name_col in columns else pl.col('group_id').cast(pl.String).alias('group_name')
-    )
-    id_expr = pl.col('sector_id') if 'sector_id' in columns else pl.col('group_id')
+    group = pl.col('sector_id') if 'sector_id' in columns else pl.col('group_id')
+    group_expr = group.cast(pl.String)
+    if name_col in columns:
+        name_expr = pl.col(name_col).cast(pl.String).str.strip_chars()
+        name_expr = (pl.when(name_expr.is_null() | (name_expr == ''))
+                     .then(group_expr).otherwise(name_expr))
+    else:
+        name_expr = group_expr
     return frame.select([
-        id_expr.cast(pl.String).alias('group_id'),
+        group_expr.alias('group_id'),
         pl.col('ts_code').cast(pl.String).alias('ts_code'),
-        name_expr,
+        name_expr.alias('group_name'),
     ])
 
 
@@ -374,70 +391,83 @@ def load_concept_panel(store_root: str | Path | None = None,
     )
 
 
+def _stock_area_frame(base: Path) -> tuple[pl.DataFrame | None, str | None]:
+    """stock_basic 的 ``(ts_code, area)`` 与命中的地域列名；缺表或无地域列返回空。"""
+    path = base / STOCK_BASIC_REL
+    if not path.exists():
+        return None, None
+    basic = pl.read_parquet(path)
+    column = next((name for name in STOCK_AREA_COLUMNS if name in basic.columns), None)
+    if column is None or 'ts_code' not in basic.columns:
+        return None, None
+    frame = basic.select([
+        pl.col('ts_code').cast(pl.String).alias('ts_code'),
+        pl.col(column).cast(pl.String).alias('area'),
+    ])
+    return frame, column
+
+
+def _region_members_frame(base: Path, target: date) -> pl.DataFrame | None:
+    """地域成分快照的有效 ``(ts_code, area)``；缺表或无法确认地域行返回 ``None``。
+
+    不走 ``_active_members``：那里 ``group_name`` 是整表聚合（末个非空值），
+    会把同一省份广播给所有行；地域需要逐行板块名，故在此按行过滤 PIT 区间。
+    """
+    path = base / REGION_MEMBERS_REL
+    if not path.exists():
+        return None
+    frame = pl.read_parquet(path)
+    if 'sector_name' not in frame.columns or 'ts_code' not in frame.columns:
+        return None
+    if 'sector_type' in frame.columns:
+        frame = frame.filter(pl.col('sector_type') == 'region')
+    elif 'sector_id' in frame.columns:
+        frame = frame.filter(
+            pl.col('sector_id').cast(pl.String).str.starts_with(REGION_SECTOR_ID_PREFIX))
+    else:
+        return None
+    if 'in_date' in frame.columns:
+        frame = frame.filter(
+            pl.col('in_date').is_null() | (pl.col('in_date') <= pl.lit(target)))
+    if 'out_date' in frame.columns:
+        frame = frame.filter(
+            pl.col('out_date').is_null() | (pl.col('out_date') >= pl.lit(target)))
+    trimmed = (frame.select([
+        pl.col('ts_code').cast(pl.String).alias('ts_code'),
+        pl.col('sector_name').cast(pl.String).alias('area'),
+    ]).filter(pl.col('area').is_not_null()))
+    return trimmed.unique('ts_code', keep='last') if trimmed.height else None
+
+
 def load_region_panel(store_root: str | Path | None = None,
                       as_of: date | None = None) -> SectorPanel:
-    """地域板块：优先 ``meta/region_members.parquet``，缺失时回退 area 映射。
+    """地域板块：stock_basic 地域列经 area_map 归一，覆盖不到时回退地域成分。
 
-    四种空态文案互不相同且都带下一步命令：表不存在 / 表为空 / 缺必需列 /
-    area_map 覆盖率不足。
+    ``area_map`` 只给 area → province，个股归属仍需一个逐股地域值：优先取
+    ``stock_basic`` 的地域列（``area``/``province``/...）经映射归一为省；
+    stock_basic 无地域列或映射后为空时，用 ``region_members`` 的地域成分
+    兜底（一股一省）。四种空态文案互不相同且都带下一步命令：表不存在 /
+    表为空 / 缺必需列 / area_map 覆盖率不足。
     """
     base = _store_root(store_root)
     target = as_of or date.today()
     members_path = base / REGION_MEMBERS_REL
     map_path = base / REGION_MAP_REL
     notes: list[str] = []
+    source_table = REGION_MAP_REL.as_posix()
 
-    if members_path.exists():
-        raw = pl.read_parquet(members_path)
-        missing = {'sector_name', 'ts_code'} - set(raw.columns)
-        if missing:
-            return _empty_panel(
-                REGION_HEADERS,
-                f'地域成分表缺必需列 {sorted(missing)}：需先跑 {REGION_NEXT_STEP}',
-                (f'{REGION_MEMBERS_REL.as_posix()}（sector_name, ts_code, in_date, out_date）',))
-        if raw.height == 0:
-            return _empty_panel(
-                REGION_HEADERS,
-                f'地域成分表为 0 行（表存在但无成分）：需先跑 {REGION_NEXT_STEP}',
-                (REGION_MEMBERS_REL.as_posix(),))
-        members = _active_members(raw, target, 'sector_name').select([
-            pl.col('group_name').alias('group_id'),
-            pl.col('group_name'),
-            pl.col('ts_code'),
-        ])
-        source_table = REGION_MEMBERS_REL.as_posix()
-        notes.append('地域成分取自 meta/region_members.parquet（单时点快照）。')
-    else:
-        basic_path = base / STOCK_BASIC_REL
-        if not basic_path.exists():
-            return _empty_panel(
-                REGION_HEADERS,
-                f'缺证券基础信息表（meta/stock_basic.parquet）且无地域成分表：需先跑 {REGION_NEXT_STEP}',
-                (f'{STOCK_BASIC_REL.as_posix()}（ts_code, area）',
-                 f'{REGION_MEMBERS_REL.as_posix()}（sector_name, ts_code）',
-                 f'{REGION_MAP_REL.as_posix()}（area, province）'))
-        basic = pl.read_parquet(basic_path)
-        if 'area' not in basic.columns:
-            return _empty_panel(
-                REGION_HEADERS,
-                f'证券基础信息缺 area 地域字段：需先跑 {REGION_NEXT_STEP}',
-                (f'{STOCK_BASIC_REL.as_posix()}（ts_code, area）',
-                 f'{REGION_MAP_REL.as_posix()}（area, province）'))
-
-        area_values = basic.select(['ts_code', 'area'])
-        dirty = area_values.filter(
+    stock, column = _stock_area_frame(base)
+    total = 0
+    if stock is not None:
+        total = stock.height
+        dirty = stock.filter(
             pl.col('area').cast(pl.String).str.contains(_INDUSTRY_CATEGORY_REGEX))
-        cleaned = area_values.filter(~pl.col('ts_code').is_in(dirty['ts_code'].implode()))
         if dirty.height:
-            notes.append(f'已过滤 area 误写为行业门类 {dirty.height} 行（不回改历史数据）。')
+            stock = stock.filter(~pl.col('ts_code').is_in(dirty['ts_code'].implode()))
+            notes.append(f'已过滤 {column} 误写为行业门类 {dirty.height} 行（不回改历史数据）。')
 
-        if not map_path.exists():
-            return _empty_panel(
-                REGION_HEADERS,
-                f'缺地域省市映射表（meta/region/area_map.parquet 不存在）：需先跑 {REGION_NEXT_STEP}',
-                (f'{REGION_MAP_REL.as_posix()}（area, province）',),
-                tuple(notes))
-
+    members: pl.DataFrame | None = None
+    if stock is not None and map_path.exists():
         mapping = pl.read_parquet(map_path, columns=['area', 'province'])
         if mapping.height == 0:
             return _empty_panel(
@@ -445,10 +475,16 @@ def load_region_panel(store_root: str | Path | None = None,
                 f'地域映射表为 0 行（表存在但无映射）：需先跑 {REGION_NEXT_STEP}',
                 (f'{REGION_MAP_REL.as_posix()}（area, province）',),
                 tuple(notes))
-        joined = cleaned.join(mapping, on='area', how='inner')
-        total = area_values.height
-        ratio = joined.height / total if total else 0.0
-        if ratio < REGION_MAP_MIN_COVERAGE:
+        mapped = (
+            stock.join(mapping, on='area', how='inner')
+            .select([
+                pl.col('province').cast(pl.String).alias('group_id'),
+                pl.col('province').cast(pl.String).alias('group_name'),
+                pl.col('ts_code').cast(pl.String),
+            ])
+        )
+        ratio = mapped.height / total if total else 0.0
+        if total and ratio < REGION_MAP_MIN_COVERAGE:
             return _empty_panel(
                 REGION_HEADERS,
                 f'地域映射覆盖率不足（{ratio:.2%} < {REGION_MAP_MIN_COVERAGE:.0%}）：'
@@ -456,13 +492,65 @@ def load_region_panel(store_root: str | Path | None = None,
                 '--min-coverage 0.98',
                 (f'{REGION_MAP_REL.as_posix()}（area, province）',),
                 tuple(notes))
-        members = joined.select([
-            pl.col('province').cast(pl.String).alias('group_id'),
-            pl.col('province').cast(pl.String).alias('group_name'),
-            pl.col('ts_code').cast(pl.String),
-        ])
-        source_table = REGION_MAP_REL.as_posix()
-        notes.append('地域映射取自 meta/region/area_map.parquet。')
+        if mapped.height:
+            members = mapped
+            notes.append('地域映射取自 meta/region/area_map.parquet。')
+
+    if members is None and members_path.exists():
+        raw = pl.read_parquet(members_path)
+        missing_columns = {'sector_name', 'ts_code'} - set(raw.columns)
+        if missing_columns:
+            return _empty_panel(
+                REGION_HEADERS,
+                f'地域成分表缺必需列 {sorted(missing_columns)}：需先跑 {REGION_NEXT_STEP}',
+                (f'{REGION_MEMBERS_REL.as_posix()}'
+                 '（sector_name, ts_code, in_date, out_date）',))
+        if raw.height == 0:
+            return _empty_panel(
+                REGION_HEADERS,
+                f'地域成分表为 0 行（表存在但无成分）：需先跑 {REGION_NEXT_STEP}',
+                (REGION_MEMBERS_REL.as_posix(),))
+        fallback = _region_members_frame(base, target)
+        if fallback is not None:
+            province: Any = pl.col('area')
+            if map_path.exists():
+                mapping = pl.read_parquet(map_path, columns=['area', 'province'])
+                fallback = fallback.join(mapping, on='area', how='left')
+                province = pl.coalesce([pl.col('province'), pl.col('area')])
+            members = fallback.select([
+                province.cast(pl.String).alias('group_id'),
+                province.cast(pl.String).alias('group_name'),
+                pl.col('ts_code').cast(pl.String),
+            ])
+            source_table = REGION_MEMBERS_REL.as_posix()
+            notes.append(f'回退 {REGION_MEMBERS_REL.as_posix()} 成分（一股一省）。')
+
+    if members is None:
+        if not (base / STOCK_BASIC_REL).exists():
+            return _empty_panel(
+                REGION_HEADERS,
+                f'缺证券基础信息表（meta/stock_basic.parquet）且无地域成分表：'
+                f'需先跑 {REGION_NEXT_STEP}',
+                (f'{STOCK_BASIC_REL.as_posix()}（ts_code, area）',
+                 f'{REGION_MEMBERS_REL.as_posix()}（sector_name, ts_code）',
+                 f'{REGION_MAP_REL.as_posix()}（area, province）'))
+        missing = []
+        required = []
+        if stock is None:
+            missing.append(f'{STOCK_BASIC_REL.as_posix()} 地域列')
+            required.append(f'{STOCK_BASIC_REL.as_posix()}（ts_code, area/province）')
+        if not map_path.exists():
+            missing.append(REGION_MAP_REL.as_posix())
+            required.append(f'{REGION_MAP_REL.as_posix()}（area, province）')
+        missing.append(REGION_MEMBERS_REL.as_posix())
+        required.append(
+            f'{REGION_MEMBERS_REL.as_posix()}（sector_type=region, sector_name, ts_code）')
+        return _empty_panel(
+            REGION_HEADERS,
+            f'缺地域省市映射表，需先补数（缺 {"、".join(missing)}）',
+            tuple(required),
+            tuple(notes + [REGION_BACKFILL_HINT]),
+        )
 
     quotes = _load_quote_summary(base, target)
     if quotes.height == 0:
@@ -470,7 +558,8 @@ def load_region_panel(store_root: str | Path | None = None,
             REGION_HEADERS,
             '缺个股行情（quotes/stock），无法计算地域涨跌',
             (source_table, 'quotes/stock/**/*.parquet'),
-            tuple(notes))
+            tuple(notes),
+        )
 
     grouped = _aggregate_groups(members, quotes)
     rows = tuple(

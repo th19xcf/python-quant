@@ -187,6 +187,52 @@ def test_concept_and_region_empty_states_name_required_tables(tmp_path):
     assert 'meta/stock_basic.parquet' in ' '.join(region.required_tables)
 
 
+def _write_concepts(root: Path, rows: list[tuple[str, str | None, str]]) -> None:
+    """概念成分夹具：``rows`` 为 ``(sector_id, sector_name, ts_code)``。"""
+    target = root / 'meta'
+    target.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'sector_type': ['concept'] * len(rows),
+        'sector_id': [row[0] for row in rows],
+        'sector_name': [row[1] for row in rows],
+        'ts_code': [row[2] for row in rows],
+        'in_date': [date(2026, 1, 1)] * len(rows),
+        'out_date': [None] * len(rows),
+    }, schema={'sector_type': pl.String, 'sector_id': pl.String,
+               'sector_name': pl.String, 'ts_code': pl.String,
+               'in_date': pl.Date, 'out_date': pl.Date}).write_parquet(
+        target / 'concept_members.parquet')
+
+
+def test_concept_names_follow_each_concept_not_broadcast(tmp_path):
+    """两个概念各 2 只成分：概念名与成分一一对应，不得把末个名字广播给全表。"""
+    _write_concepts(tmp_path, [
+        ('concept:甲', '甲', '000001.SZ'),
+        ('concept:甲', '甲', '000002.SZ'),
+        ('concept:乙', '乙', '600000.SH'),
+        ('concept:乙', '乙', '600001.SH'),
+    ])
+    _write_stock_quotes(tmp_path, dict.fromkeys(
+        ('000001.SZ', '000002.SZ', '600000.SH', '600001.SH'), (1.0, 1e9)))
+
+    panel = load_concept_panel(tmp_path)
+
+    assert {row[0]: int(row[1]) for row in panel.rows} == {'甲': 2, '乙': 2}
+
+
+def test_concept_name_falls_back_to_sector_id_when_blank(tmp_path):
+    """``sector_name`` 全为空：回退到 ``sector_id``，不显示空名。"""
+    _write_concepts(tmp_path, [
+        ('concept:甲', None, '000001.SZ'),
+        ('concept:乙', None, '600000.SH'),
+    ])
+    _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 1e9)})
+
+    panel = load_concept_panel(tmp_path)
+
+    assert [row[0] for row in panel.rows] == ['concept:甲', 'concept:乙']
+
+
 def test_region_filters_area_written_as_industry_category(tmp_path):
     (tmp_path / 'meta').mkdir()
     pl.DataFrame({
@@ -201,6 +247,119 @@ def test_region_filters_area_written_as_industry_category(tmp_path):
     assert panel.is_empty
     assert '缺地域省市映射表' in panel.empty_message
     assert any('已过滤 area 误写为行业门类 2 行' in note for note in panel.notes)
+
+
+def _write_stock_quotes(root: Path, specs: dict[str, tuple[float, float]]) -> None:
+    """个股行情夹具：``specs`` 为 ``ts_code -> (pct_chg, amount)``，各 25 根。"""
+    today = date.today()
+    dates = [today - timedelta(days=offset) for offset in range(24, -1, -1)]
+    target = root / 'quotes' / 'stock' / 'sh'
+    target.mkdir(parents=True, exist_ok=True)
+    for code, (pct_chg, amount) in specs.items():
+        pl.DataFrame({
+            'date': dates,
+            'ts_code': [code] * 25,
+            'close': [10.0 + index for index in range(25)],
+            'pct_chg': [pct_chg] * 25,
+            'amount': [amount] * 25,
+            'hfq_factor': [1.0] * 25,
+        }).write_parquet(target / f'{code}.parquet')
+
+
+def _write_area_map(root: Path, rows: list[tuple[str, str, str, str]]) -> None:
+    """``rows`` 为 ``(area, province, province_code, level)``。"""
+    target = root / 'meta' / 'region'
+    target.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'area': [row[0] for row in rows],
+        'province': [row[1] for row in rows],
+        'province_code': [row[2] for row in rows],
+        'level': [row[3] for row in rows],
+        'source': ['sina_area'] * len(rows),
+        'updated_at': [date(2026, 12, 20)] * len(rows),
+    }).write_parquet(target / 'area_map.parquet')
+
+
+def test_region_panel_maps_stock_area_through_area_map(tmp_path):
+    """主路径：stock_basic 有 area，经 area_map 归一并按省聚合。"""
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '600000.SH'],
+        'area': ['深圳', '上海市'],
+    }).write_parquet(tmp_path / 'meta' / 'stock_basic.parquet')
+    _write_area_map(tmp_path, [('深圳', '深圳市', '440300', 'city'),
+                               ('上海市', '上海市', '310000', 'province')])
+    _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 2e9)})
+
+    panel = load_region_panel(tmp_path)
+
+    assert [row[0] for row in panel.rows] == ['深圳市', '上海市']
+    assert sum(int(row[1]) for row in panel.rows) == 2
+    assert panel.rows[0][2] == '1.00%'
+
+
+def test_region_panel_falls_back_to_region_members_without_stock_area(tmp_path):
+    """stock_basic 无 area：area_map 在、成分快照在时地域页仍有内容。"""
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({
+        'ts_code': ['000001.SZ', '600000.SH'],
+        'name': ['平安银行', '浦发银行'],
+        'board': ['深市主板', '沪市主板'],
+    }).write_parquet(tmp_path / 'meta' / 'stock_basic.parquet')
+    _write_area_map(tmp_path, [('广东', '广东省', '440000', 'province'),
+                               ('上海市', '上海市', '310000', 'province')])
+    pl.DataFrame({
+        'sector_type': ['region', 'region'],
+        'sector_id': ['region:广东省', 'region:上海市'],
+        'sector_name': ['广东', '上海市'],
+        'ts_code': ['000001.SZ', '600000.SH'],
+        'in_date': [date(2026, 1, 1)] * 2,
+        'out_date': [None, None],
+    }).write_parquet(tmp_path / 'meta' / 'region_members.parquet')
+    _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 2e9)})
+
+    panel = load_region_panel(tmp_path)
+
+    assert not panel.is_empty
+    assert {row[0] for row in panel.rows} == {'广东省', '上海市'}
+    assert any('回退 meta/region_members.parquet 成分' in note for note in panel.notes)
+
+
+def test_region_panel_uses_region_members_when_area_map_missing(tmp_path):
+    """area_map 缺但成分快照在：退化为成分省份，不再要求 stock_basic.area。"""
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({'ts_code': ['000001.SZ']}).write_parquet(
+        tmp_path / 'meta' / 'stock_basic.parquet')
+    pl.DataFrame({
+        'sector_type': ['region'],
+        'sector_name': ['广东省'],
+        'ts_code': ['000001.SZ'],
+        'out_date': [None],
+    }).write_parquet(tmp_path / 'meta' / 'region_members.parquet')
+    _write_stock_quotes(tmp_path, {'000001.SZ': (0.5, 1e9)})
+
+    panel = load_region_panel(tmp_path)
+
+    assert [row[0] for row in panel.rows] == ['广东省']
+    assert panel.rows[0][1] == '1'
+
+
+def test_region_empty_state_hints_backfill_order(tmp_path):
+    """两者都缺：空态列所需表，并给出补数命令顺序。"""
+    (tmp_path / 'meta').mkdir()
+    pl.DataFrame({'ts_code': ['000001.SZ'], 'name': ['平安银行']}).write_parquet(
+        tmp_path / 'meta' / 'stock_basic.parquet')
+
+    panel = load_region_panel(tmp_path)
+
+    assert panel.is_empty
+    assert '缺地域省市映射表' in panel.empty_message
+    assert any('meta/region/area_map.parquet' in table for table in panel.required_tables)
+    assert any('meta/region_members.parquet' in table for table in panel.required_tables)
+    assert any('fetch_sector_members.py --scope region --apply' in note
+               for note in panel.notes)
+    assert any('build_area_map.py --apply' in note for note in panel.notes)
+
 
 
 # ----------------------------------------------------------------- 页面渲染
