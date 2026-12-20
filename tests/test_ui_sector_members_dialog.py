@@ -136,6 +136,7 @@ def test_double_click_opens_dialog_with_matching_member_codes(qapp, tmp_path):
     assert {dialog.table.item(index, 0).text()
             for index in range(dialog.table.rowCount())} == set(expected)
     assert '共 2 只成分' in dialog.status_label.text()
+    assert '未复权' in dialog.notes_label.text()
 
 
 def test_double_click_ignores_out_of_range_row(qapp, tmp_path, monkeypatch):

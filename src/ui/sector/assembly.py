@@ -800,7 +800,8 @@ def load_sector_members(codes: Iterable[str], store_root: str | Path | None = No
         for row in raw_rows
     )
 
-    notes = ['行情取本地列存 quotes/stock 每只标的最新一根日线，不做盘中刷新。']
+    notes = ['行情取本地列存 quotes/stock 每只标的最新一根日线，不做盘中刷新；'
+             '价格为未复权原始价，除权除息日前后不可直接比较。']
     required: list[str] = []
     if not quotes:
         notes.append('缺个股行情（quotes/stock），价格、涨跌幅、成交量与成交额列留空。')
