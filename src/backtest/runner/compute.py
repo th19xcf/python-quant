@@ -130,7 +130,21 @@ def build_calendar(data: Dict[str, pl.DataFrame]
 
 
 def rebalance_days(month_ends: List[date], frequency: str,
-                   first_date: date) -> List[date]:
+                   first_date: date,
+                   calendar: List[date] | None = None) -> List[date]:
+    """调仓日：月/季/半年取频率月最后一个交易日；周频取每周最后一个交易日。"""
+    if frequency == 'weekly':
+        if not calendar:
+            raise SpecError('rebalance.frequency=weekly 需要传入交易日历')
+        week_ends: Dict[Tuple[int, int], date] = {}
+        for day in calendar:
+            iso = day.isocalendar()
+            week_ends[(iso[0], iso[1])] = day
+        return [d for d in sorted(week_ends.values()) if d >= first_date]
+    if frequency not in FREQUENCY_MONTHS:
+        raise SpecError(
+            f'rebalance.frequency 不支持 {frequency!r}；'
+            f'可用：{list(FREQUENCY_MONTHS) + ["weekly", "threshold"]}')
     months = FREQUENCY_MONTHS[frequency]
     return [d for d in month_ends if d.month in months and d >= first_date]
 
