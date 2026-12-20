@@ -213,6 +213,37 @@ def _coverage_snapshot(intervals: dict[str, list[Interval]],
     }
 
 
+def _daily_coverage(intervals: dict[str, list[Interval]],
+                    basic: pl.DataFrame, sessions: list[date]) -> dict[str, Any]:
+    """逐交易日统计「当日活跃但无 L1 名称」的天数与标的×日数。"""
+    missing_days = 0
+    missing_code_days = 0
+    first_missing: str | None = None
+    sample: list[dict[str, str]] = []
+    for day in sessions:
+        active = _active_codes(basic, day)
+        covered = _labels_at(intervals, day, active, inclusive=True)
+        missing = active - covered
+        if not missing:
+            continue
+        missing_days += 1
+        missing_code_days += len(missing)
+        if first_missing is None:
+            first_missing = day.isoformat()
+            sample = [{'date': day.isoformat(), 'ts_code': code}
+                      for code in sorted(missing)[:10]]
+    return {
+        'days': len(sessions),
+        'covered_days': len(sessions) - missing_days,
+        'missing_days': missing_days,
+        'first_missing_day': first_missing,
+        'missing_code_days': missing_code_days,
+        'ratio': _ratio(len(sessions) - missing_days, len(sessions)),
+        'sample': sample,
+        'note': '仅在显式 --daily 时计算；逐日遍历，耗时高于月末快照',
+    }
+
+
 def _annual_coverage(intervals: dict[str, list[Interval]], basic: pl.DataFrame,
                      start_year: int, end_year: int) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -586,7 +617,8 @@ def probe(store_root: Path | str, *,
           threshold: float = DEFAULT_THRESHOLD,
           as_of: date | None = None,
           history_start: date | None = None,
-          codes: Iterable[str] | None = None) -> dict[str, Any]:
+          codes: Iterable[str] | None = None,
+          daily: bool = False) -> dict[str, Any]:
     """执行只读探测，返回可直接 JSON 序列化的结果。"""
     root = Path(store_root)
     as_of = as_of or date.today()
@@ -685,6 +717,8 @@ def probe(store_root: Path | str, *,
                 '每月最后一个交易日（无交易日台账时退回月末自然日）按当日活跃代码统计；'
                 '缺失月份=覆盖率低于阈值'),
             'cell': '「标的×月」一格；gap=当日活跃但无有效 L1 名称',
+            'daily': ('可选 --daily：按交易日台账逐日遍历，统计缺失天数与'
+                      '「标的×日」缺口；无台账时跳过'),
             'boundary': (
                 '本探针按表内权威语义 in_date<=day<=out_date 计覆盖；'
                 'reader_exclusive_missing 另报读侧 out_date>day 少算的标的数'),
@@ -732,6 +766,7 @@ def probe(store_root: Path | str, *,
                     row['reader_exclusive_missing'] for row in monthly),
                 'note': '回测/量化读侧用 out_date>day，区间末日少算；本探针不改代码',
             },
+            'daily': _daily_coverage(intervals, basic, sessions) if daily else None,
         },
         'sources': _source_estimates(root, gap_df, pit),
         'gap_reasons': _gap_reasons(gaps, intervals),
@@ -774,6 +809,13 @@ def _render_text(payload: dict[str, Any]) -> str:
         f"  代码清单来源           : {cov['universe_source']}",
         f"  读侧 out_date>day 少算 : "
         f"{cov['reader_boundary']['exclusive_missing_cells']} 个「标的×月」",
+    ]
+    if cov.get('daily'):
+        daily = cov['daily']
+        lines.append(
+            f"  逐日（交易日）         : {daily['covered_days']}/{daily['days']} 天，"
+            f"缺 {daily['missing_days']} 天 / {daily['missing_code_days']} 个「标的×日」")
+    lines += [
         '',
         f"[2] 低于阈值的年份: {cov['missing_years'] or '无'}",
         f"[3] 低于阈值的月份数: {len(cov['missing_months'])}"
@@ -817,6 +859,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         '--codes-file', default=None,
         help='规格代码清单（JSON 数组或每行一个）；用于精确复现 16.8% 的分母')
+    parser.add_argument('--daily', action='store_true',
+                        help='额外按交易日逐日统计（无交易日台账时跳过）')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
 
@@ -829,6 +873,7 @@ def main(argv: list[str] | None = None) -> int:
         history_start=date.fromisoformat(args.history_start)
         if args.history_start else None,
         codes=_load_codes(Path(args.codes_file)) if args.codes_file else None,
+        daily=args.daily,
     )
     if args.json:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False,

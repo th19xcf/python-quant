@@ -118,6 +118,22 @@ def test_null_label_reason_and_sw2003_hint(tmp_path: Path) -> None:
     assert source['sw2003_l1_transcript']['rows'] > 0
 
 
+def test_daily_coverage_uses_session_ledger(tmp_path: Path) -> None:
+    _write_store(tmp_path)
+    calendar = tmp_path / 'meta' / 'trading_calendar'
+    calendar.mkdir(parents=True)
+    pl.DataFrame({
+        'date': [date(2010, 1, 4), date(2015, 1, 5)],
+        'status': ['session', 'session'],
+    }).write_parquet(calendar / 'session_ledger.parquet')
+    payload = probe(tmp_path, as_of=date(2017, 12, 31), daily=True)
+    daily = payload['coverage']['daily']
+    assert daily['days'] == 2
+    assert daily['missing_days'] == 1
+    assert daily['missing_code_days'] == 1
+    assert daily['first_missing_day'] == '2015-01-05'
+
+
 def test_codes_file_restricts_denominator(tmp_path: Path) -> None:
     _write_store(tmp_path)
     payload = probe(
