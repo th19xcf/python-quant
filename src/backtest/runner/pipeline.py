@@ -674,6 +674,9 @@ def run_engine(data: Dict[str, pl.DataFrame],
         dividend_tax=dividend_tax,
         pooled_cash=portfolio['pooled_cash'],
         cash_annual_rate=portfolio['cash_annual_rate'],
+        # None = 按标的类型自动推断最小变动价位（price_tick，仅原始价口径生效）；
+        # 数值为 spec 覆盖
+        tick_size=portfolio.get('tick_size'),
     )
     if limits.enabled:
         # 仅启用时落盘配置快照；关闭时不新增结果键，保证结果逐值不变。

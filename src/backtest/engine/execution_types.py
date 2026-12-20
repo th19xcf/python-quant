@@ -787,6 +787,10 @@ class RunContext:
     position_snapshots: List[Dict[str, Any]]
     #: 现金年化收益率（0 = 不计息，与既有行为逐位一致）
     cash_annual_rate: float = 0.0
+    #: 最小变动价位覆盖（None = 按标的类型自动推断，见 price_tick）
+    tick_size_override: float | None = None
+    #: 标的 → 最小变动价位缓存（每次回测一份，按 code 惰性解析）
+    tick_cache: Dict[str, float] = field(default_factory=dict)
     # ---- fill_model='partial'：部分成交剩余委托与统计 ----
     #: 撮合模式：'all_or_none'（默认）/ 'partial'
     fill_model: str = DEFAULT_FILL_MODEL

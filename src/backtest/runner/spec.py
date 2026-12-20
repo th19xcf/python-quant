@@ -331,7 +331,7 @@ def _portfolio(obj: Any) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         raise SpecError('portfolio 必须是对象')
     _reject_unknown(obj, {'initial_capital', 'lot_size', 'cash_buffer', 'pooled_cash',
-                          'cash_annual_rate'},
+                          'cash_annual_rate', 'tick_size'},
                     'portfolio')
     capital = obj.get('initial_capital')
     if isinstance(capital, bool) or not isinstance(capital, (int, float)) or capital <= 0:
@@ -351,9 +351,19 @@ def _portfolio(obj: Any) -> Dict[str, Any]:
     cash_rate = obj.get('cash_annual_rate', 0.0)
     if isinstance(cash_rate, bool) or not isinstance(cash_rate, (int, float)):
         raise SpecError(f'portfolio.cash_annual_rate 必须是数字，收到 {cash_rate!r}')
+    # 最小变动价位：'auto'（默认，按标的类型推断）或正数（整份覆盖，单位元）。
+    # 与 lot_size 同处：两者都是报单微观结构参数，且都直接改变撮合价与成本。
+    tick = obj.get('tick_size', 'auto')
+    if isinstance(tick, str):
+        if tick != 'auto':
+            raise SpecError(f"portfolio.tick_size 只接受 'auto' 或正数，收到 {tick!r}")
+        tick = None
+    elif isinstance(tick, bool) or not isinstance(tick, (int, float)) or tick <= 0:
+        raise SpecError(f'portfolio.tick_size 必须是正数或 auto，收到 {tick!r}')
     return {'initial_capital': float(capital), 'lot_size': lot,
             'cash_buffer': float(buffer), 'pooled_cash': pooled,
-            'cash_annual_rate': float(cash_rate)}
+            'cash_annual_rate': float(cash_rate),
+            'tick_size': (float(tick) if tick is not None else None)}
 
 
 def _cost(obj: Any) -> Dict[str, Any]:

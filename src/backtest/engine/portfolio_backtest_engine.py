@@ -115,6 +115,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
                      rights_policy: str = 'partial',
                      pooled_cash: bool = DEFAULT_POOLED_CASH,
                      cash_annual_rate: float = 0.0,
+                     tick_size: float | None = None,
                      **params: Any) -> Dict[str, Any]:
         """
         运行组合回测
@@ -147,6 +148,8 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
                 「全市场单账户等权、月度再平衡」这类需要跨标的划转的策略
             cash_annual_rate: 现金年化收益率，默认 0（不计息，既有结果不变）；
                 每个交易日按 ``cash_annual_rate/365`` 对现金余额计提
+            tick_size: 最小变动价位（元）覆盖，默认 None 表示按标的类型自动
+                推断（股票 0.01、场内基金与债券 0.001，见 ``price_tick``）
 
         Returns:
             Dict[str, Any]: 回测结果
@@ -202,6 +205,7 @@ class PortfolioBacktestEngine(BaseBacktestEngine):
             rights_policy=rights_policy,
             pooled_cash=pooled_cash,
             cash_annual_rate=cash_annual_rate,
+            tick_size=tick_size,
         )
 
         self.trades = result.get('trades', [])
