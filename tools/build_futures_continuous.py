@@ -42,8 +42,8 @@ from pathlib import Path
 
 import polars as pl
 
+from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import contract_for_path, write_dataset
-from src.data.atomic_write import write_parquet_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / 'data' / 'local_store'
@@ -72,6 +72,61 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+#: G-106 逐分片侧车（``<ts_code>.manifest.json``）固定文案；分片落盘的同一处写入，
+#: 免去每次有新合约上市都要手工补登记（见 2026-12-20 补登记记录）。
+SIDECAR_SOURCE = (
+    '由 tools/build_futures_continuous.py 从 staging 单合约日线 1:1 落盘'
+    '（_staging/multi_asset_tier2_20261110/daily/{exchange}/{ts_code}.parquet，'
+    '与正式件逐字节同源），上游为 tools/fetch_futures_daily.py 采集的 '
+    'tushare:fut_daily，合约白名单取 fut_basic(fut_type=1) 并已进入 '
+    'meta/multi_asset/futures_contracts.parquet（list_date/delist_date 可查）。'
+    '本侧车只记录该分片的磁盘实测统计（rows/bytes/sha256），不重建逐行来源。')
+
+SIDECAR_AUTHORITY = (
+    'docs/数据权威路径清单.md 的期货分合约日线口径 + meta/multi_asset/futures_manifest.json：'
+    'quotes/futures/{cffex,shfe,ine}/<ts_code>.parquet 是唯一分合约日线层，'
+    '交易所口径含 settle 与 oi，新浪主力连续不得替代；本侧车是该正式层的分片记账，'
+    '不自立权威。')
+
+SIDECAR_SEMANTICS = (
+    '一行 = 一个合约的一个交易日；与 futures_continuous.parquet（按换月规则派生的连续序列）'
+    '语义不同，不得互换。')
+
+
+def _iso_date(raw: str) -> str:
+    return raw if '-' in raw else f'{raw[:4]}-{raw[4:6]}-{raw[6:8]}'
+
+
+def sync_sidecar(rel: str, code: str, facts: dict[str, object]) -> bool:
+    """写 ``<ts_code>.manifest.json`` 侧车；已存在且实测值一致即跳过（幂等）。"""
+    sidecar = (STORE / rel).with_suffix('.manifest.json')
+    payload = {
+        'path': rel,
+        'ts_code': code,
+        'dataset': (f'{code} 单合约日线（{facts["rows"]} 行 / {facts["start"]}~{facts["end"]}）：'
+                    '一行 = 一个合约的一个交易日，字段为交易所口径（含 settle 与 oi）。'),
+        'source': SIDECAR_SOURCE.format(exchange=Path(rel).parts[2], ts_code=code),
+        'authority': SIDECAR_AUTHORITY,
+        'semantics': SIDECAR_SEMANTICS,
+        'rows': facts['rows'],
+        'bytes': facts['bytes'],
+        'sha256': facts['sha256'],
+        'columns': facts['columns'],
+        'stats': {'rows': facts['rows'], 'start': facts['start'], 'end': facts['end']},
+        'generated_at': datetime.now().isoformat(timespec='seconds'),
+    }
+    if sidecar.is_file():
+        try:
+            old = json.loads(sidecar.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            old = None
+        keys = ('path', 'ts_code', 'rows', 'bytes', 'sha256', 'columns', 'stats')
+        if isinstance(old, dict) and all(old.get(k) == payload[k] for k in keys):
+            return False
+    write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', sidecar)
+    return True
+
+
 def load_contracts() -> pl.DataFrame:
     frames = []
     for ex in ('cffex', 'shfe', 'ine'):
@@ -94,14 +149,23 @@ def load_contracts() -> pl.DataFrame:
     return df.sort('ts_code')
 
 
-def load_daily() -> tuple[pl.DataFrame, dict[str, int]]:
+def load_daily() -> tuple[pl.DataFrame, dict[str, int], dict[tuple[str, str], dict[str, object]]]:
     frames = []
     counts: dict[str, int] = {}
+    shard_stats: dict[tuple[str, str], dict[str, object]] = {}
     for ex in ('cffex', 'shfe', 'ine'):
         files = sorted((DAILY / ex).glob('*.parquet'))
         counts[ex] = len(files)
         for f in files:
-            frames.append(pl.read_parquet(f))
+            frame = pl.read_parquet(f)
+            dates = frame['trade_date'].cast(pl.Utf8)
+            shard_stats[(ex, f.name)] = {
+                'rows': frame.height,
+                'columns': list(frame.columns),
+                'start': _iso_date(str(dates.min())),
+                'end': _iso_date(str(dates.max())),
+            }
+            frames.append(frame)
     if not frames:
         raise SystemExit('staging/daily 为空，先跑采集')
     df = pl.concat(frames, how='vertical_relaxed').unique(subset=['ts_code', 'trade_date'])
@@ -109,7 +173,7 @@ def load_daily() -> tuple[pl.DataFrame, dict[str, int]]:
         pl.col('trade_date').cast(pl.Utf8).str.strptime(pl.Date, '%Y%m%d', strict=False),
         *[pl.col(c).cast(pl.Float64) for c in NUM_COLS],
     )
-    return df, counts
+    return df, counts, shard_stats
 
 
 def pick_main(daily: pl.DataFrame) -> tuple[pl.DataFrame, int]:
@@ -256,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     contracts = load_contracts()
-    daily, file_counts = load_daily()
+    daily, file_counts, shard_stats = load_daily()
     print(f'staging 合约文件数: {file_counts}，日线总行数: {daily.height}')
 
     meta = contracts.select([
@@ -301,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     # 1) 分合约日线（内容一致即不重写，保证无新交易日时零改动）
     written = 0
     copied = 0
+    sidecars = 0
     for ex in ('cffex', 'shfe', 'ine'):
         target_dir = QUOTES_DIR / ex
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -308,10 +373,14 @@ def main(argv: list[str] | None = None) -> int:
             dst = target_dir / f.name
             payload = f.read_bytes()
             copied += 1
-            if dst.is_file() and dst.read_bytes() == payload:
-                continue
-            dst.write_bytes(payload)
-            written += 1
+            if not (dst.is_file() and dst.read_bytes() == payload):
+                dst.write_bytes(payload)
+                written += 1
+            # 分片落盘同一处维护 G-106 侧车：新合约首日落盘即自动登记，不再手工补
+            facts = {**shard_stats[(ex, f.name)], 'bytes': len(payload),
+                     'sha256': hashlib.sha256(payload).hexdigest()}
+            rel = f'quotes/futures/{ex}/{f.name}'
+            sidecars += int(sync_sidecar(rel, f.stem, facts))
     # 2) 元数据表（内容一致即不重写）
     tables = (
         ('futures_contracts.parquet', contracts),
@@ -339,7 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         table_changes += 1
         hashes[name] = _sha256(target)
     if written == 0 and table_changes == 0:
-        print('无新数据：合约文件与三张元数据表均无变化，跳过落盘（manifest 保持原 built_at）')
+        print(f'无新数据：合约文件与三张元数据表均无变化，跳过落盘（manifest 保持原 built_at）；'
+              f'本次补写侧车 {sidecars} 份')
         return 0
 
     manifest = {
@@ -387,7 +457,8 @@ def main(argv: list[str] | None = None) -> int:
     apply_semantics(manifest, 'meta/multi_asset/futures_manifest.json')
     (OUT_DIR / 'futures_manifest.json').write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(f'落盘完成：改写 {written} 个合约文件，重写 {table_changes} 张元数据表')
+    print(f'落盘完成：改写 {written} 个合约文件，重写 {table_changes} 张元数据表，'
+          f'补写 {sidecars} 份侧车')
     print(json.dumps(hashes, ensure_ascii=False, indent=2))
     return 0
 

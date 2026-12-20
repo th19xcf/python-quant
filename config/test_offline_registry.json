@@ -79,6 +79,7 @@
     "tests/test_build_data_map_coverage.py",
     "tests/test_build_factor_gate.py",
     "tests/test_build_fund_corporate_actions.py",
+    "tests/test_build_futures_sidecars.py",
     "tests/test_build_implied_suspension.py",
     "tests/test_build_name_history_sz_supplement.py",
     "tests/test_build_names_json.py",
