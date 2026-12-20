@@ -198,6 +198,19 @@ def test_dividend_dup_key_excludes_cross_year_rows(tmp_path: Path) -> None:
     assert statuses['stock_dividend.no_exact_dup'].observed == 0
 
 
+def test_industry_pit_overlap_on_equal_boundary_fails(tmp_path: Path) -> None:
+    """out_date 含末日：等于下一段 in_date 即同日双覆盖。"""
+    root = tmp_path / 'store'
+    _write(root, 'meta/industry_pit/industry_pit_sw.parquet', {
+        'ts_code': ['000001.SZ', '000001.SZ'],
+        'in_date': [dt.date(2020, 1, 1), dt.date(2020, 6, 1)],
+        'out_date': [dt.date(2020, 6, 1), None],
+    })
+    statuses = _by_key(root)
+    assert statuses['industry_pit_sw.intervals_disjoint'].observed == 1
+    assert statuses['industry_pit_sw.intervals_disjoint'].status == 'fail'
+
+
 def test_industry_pit_overlap_and_shrink_fail(tmp_path: Path) -> None:
     root = tmp_path / 'store'
     _write(root, 'meta/industry_pit/industry_pit_sw.parquet', {

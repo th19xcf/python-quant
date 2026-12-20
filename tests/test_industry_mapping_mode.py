@@ -214,3 +214,71 @@ def test_cli_returns_requires_data_exit_code(tmp_path, monkeypatch, capsys):
     assert payload['status'] == 'requires_data'
     assert payload['missing_days'] == 2
     assert payload['first_missing_day'] == '2021-05-31'
+
+
+_BOUNDARY_ROWS = [
+    ('A', '银行', date(2020, 1, 1), date(2020, 12, 31)),
+    ('A', '电子', date(2021, 1, 1), None),
+    ('B', '化工', date(2020, 1, 1), date(2020, 6, 30)),
+]
+
+
+def _write_boundary_pit(tmp_path):
+    path = tmp_path / 'industry_pit_sw.parquet'
+    pl.DataFrame(
+        _BOUNDARY_ROWS,
+        schema={'ts_code': pl.Utf8, 'industry_l1_name': pl.Utf8,
+                'in_date': pl.Date, 'out_date': pl.Date},
+        orient='row',
+    ).write_parquet(path)
+    return path
+
+
+def test_out_date_is_inclusive_for_map_and_lookup(tmp_path, monkeypatch):
+    """段末日归属正确、段后一日不归属、跨段切换。"""
+    path = _write_boundary_pit(tmp_path)
+    monkeypatch.setattr(compute, 'INDUSTRY_PIT', path)
+
+    # 段末日 out_date 当天仍归属
+    assert compute.load_industry_map(['A'], '2020-12-31') == {'A': '银行'}
+    # 跨段切换日归属新段
+    assert compute.load_industry_map(['A'], '2021-01-01') == {'A': '电子'}
+    assert compute.load_industry_map(['A'], '2021-01-02') == {'A': '电子'}
+    # 无后继段的段后一日不归属
+    assert compute.load_industry_map(['B'], '2020-06-30') == {'B': '化工'}
+    assert compute.load_industry_map(['B'], '2020-07-01') == {}
+
+    lookup = compute.IndustryPitLookup.load(['A', 'B'])
+    assert lookup.at(date(2020, 6, 30), ['B']) == {'B': '化工'}
+    assert lookup.at(date(2020, 12, 31), ['A', 'B']) == {'A': '银行'}
+    assert lookup.missing(date(2020, 7, 1), ['A', 'B']) == ['B']
+    assert lookup.at(date(2021, 1, 1), ['A']) == {'A': '电子'}
+
+
+def test_other_industry_readers_share_inclusive_out_date(tmp_path):
+    """组合风险、归因与集中度对比读侧与回测同口径。"""
+    pit_dir = tmp_path / 'meta' / 'industry_pit'
+    pit_dir.mkdir(parents=True)
+    path = pit_dir / 'industry_pit_sw.parquet'
+    pl.DataFrame(
+        _BOUNDARY_ROWS,
+        schema={'ts_code': pl.Utf8, 'industry_l1_name': pl.Utf8,
+                'in_date': pl.Date, 'out_date': pl.Date},
+        orient='row',
+    ).write_parquet(path)
+
+    from src.quant.analysis.attribution_local import _industry_asof
+    from src.quant.analysis.portfolio_risk_local import industry_map
+    from tools.concentration_compare import industry_at
+
+    assert industry_map(tmp_path, ['A', 'B'], '2020-06-30') == {
+        'A': '银行', 'B': '化工'}
+    assert industry_map(tmp_path, ['A'], '2021-01-01') == {'A': '电子'}
+
+    frame = pl.read_parquet(path)
+    assert _industry_asof(frame, date(2020, 12, 31)) == {'A': '银行'}
+    assert _industry_asof(frame, date(2021, 1, 1)) == {'A': '电子'}
+
+    by_code = {'A': [(date(2020, 1, 1), date(2020, 12, 31), '银行')]}
+    assert industry_at('A', date(2020, 12, 31), by_code) == '银行'
+    assert industry_at('A', date(2021, 1, 1), by_code) == '__UNKNOWN__'

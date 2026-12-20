@@ -243,6 +243,7 @@
     "tests/test_industry_heat_state.py",
     "tests/test_industry_mapping_mode.py",
     "tests/test_industry_pit.py",
+    "tests/test_industry_pit_probe.py",
     "tests/test_industry_pit_tls.py",
     "tests/test_industry_universe.py",
     "tests/test_kline_quality.py",
