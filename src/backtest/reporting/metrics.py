@@ -24,6 +24,14 @@ from src.backtest.performance.performance_analyzer import (
 )
 from src.utils.dates import as_date
 
+from .extended_metrics import (
+    DEFAULT_PARTICIPATION_CAP,
+    benchmark_relative,
+    capacity_estimate,
+    distribution_stats,
+    slippage_sensitivity,
+)
+
 CALENDAR_DAYS_PER_YEAR = 365.25
 
 
@@ -101,18 +109,23 @@ def _period_returns(returns: pd.Series, by: list[np.ndarray]) -> pd.Series:
 
 
 def compute_metrics(equity: pd.Series, *, trades: pd.DataFrame | None = None,
+                    benchmark: pd.Series | None = None,
                     frequency: str = 'daily', risk_free_rate: float = 0.0,
                     rolling_window: int = 252,
-                    top_drawdowns: int = 5) -> dict[str, Any]:
+                    top_drawdowns: int = 5,
+                    participation_cap: float = DEFAULT_PARTICIPATION_CAP
+                    ) -> dict[str, Any]:
     """计算报告所需全部指标（小数口径），净值不足两点时由调用方判 ``requires_data``。
 
     Args:
         equity: 升序、日期唯一、严格为正的净值序列。
         trades: 归一化交易记录；``None`` 表示未提供（换手与成本返回 ``None``）。
+        benchmark: 基准净值序列（可选）；缺失时 IR/TE 标 ``requires_data``。
         frequency: ``daily`` / ``weekly`` / ``monthly``，决定风险指标年化因子。
         risk_free_rate: 年化无风险利率（小数），折算到单期后再算 Sharpe/Sortino。
         rolling_window: 滚动回撤观察窗口（按期数计，日频默认 252）。
         top_drawdowns: 返回的最差回撤区间条数。
+        participation_cap: 容量估算的 ADV 参与率上限（小数）。
     """
     resolved, factor = resolve_periods_per_year(frequency)
     returns = daily_returns(equity)
@@ -154,6 +167,7 @@ def compute_metrics(equity: pd.Series, *, trades: pd.DataFrame | None = None,
 
     monthly = _period_returns(returns, [returns.index.year, returns.index.month])
     annual = _period_returns(returns, [returns.index.year])
+    distribution = distribution_stats(returns)
 
     summary: dict[str, Any] = {
         'start': start_day.date().isoformat(),
@@ -187,6 +201,8 @@ def compute_metrics(equity: pd.Series, *, trades: pd.DataFrame | None = None,
                            if len(returns) else None),
         'positive_day_ratio': (float((returns > 0).mean())
                                if len(returns) else None),
+        'skew': distribution['skew'],
+        'kurtosis': distribution['kurtosis'],
     }
 
     drawdown_block: dict[str, Any] = {
@@ -216,6 +232,12 @@ def compute_metrics(equity: pd.Series, *, trades: pd.DataFrame | None = None,
         'drawdown': drawdown_block,
         'turnover': _turnover_block(trades, equity, years),
         'cost': _cost_block(trades, equity, years, initial_equity, final_equity),
+        'distribution': distribution,
+        'benchmark': benchmark_relative(equity, returns, benchmark, factor),
+        'capacity': capacity_estimate(trades,
+                                      participation_cap=participation_cap),
+        'slippage': slippage_sensitivity(equity, trades, factor,
+                                         risk_free_rate),
     }
 
 

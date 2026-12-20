@@ -183,6 +183,9 @@ def trades_to_frame(records: Any) -> TradeTable:
     shares = pd.to_numeric(frame['shares'], errors='coerce').astype(float)
     costs = (pd.to_numeric(frame['cost'], errors='coerce').fillna(0.0).astype(float)
              if 'cost' in frame.columns else pd.Series(0.0, index=frame.index))
+    advs = (pd.to_numeric(frame['adv'], errors='coerce').astype(float)
+            if 'adv' in frame.columns
+            else pd.Series(np.nan, index=frame.index))
     signals = frame['signal'].astype(str).str.strip().str.lower()
 
     valid_date = parsed_dates.notna()
@@ -201,6 +204,7 @@ def trades_to_frame(records: Any) -> TradeTable:
         'price': prices[keep].to_numpy(),
         'shares': shares[keep].to_numpy(),
         'cost': costs[keep].to_numpy(),
+        'adv': advs[keep].to_numpy(),
         'stock_code': (frame['stock_code'].astype(str).to_numpy()[keep.to_numpy()]
                        if 'stock_code' in frame.columns else ''),
     })
@@ -219,6 +223,7 @@ def _empty_trade_frame() -> pd.DataFrame:
         'price': pd.Series(dtype=float),
         'shares': pd.Series(dtype=float),
         'cost': pd.Series(dtype=float),
+        'adv': pd.Series(dtype=float),
         'stock_code': pd.Series(dtype=str),
     })
 
@@ -246,3 +251,32 @@ def load_result_payload(path: Path | str) -> tuple[Any, Any, dict[str, Any]]:
             ('title', 'strategy_name', 'start', 'end', 'metrics', 'performance')
             if key in payload}
     return equity_records, trades, meta
+
+
+#: 基准 CSV 的日期列候选（按顺序取第一个命中）
+BENCHMARK_DATE_COLUMNS = ('date', 'trade_date', '日期')
+#: 基准 CSV 的净值列候选（按顺序取第一个命中）
+BENCHMARK_VALUE_COLUMNS = ('equity', 'nav', 'close', '收盘')
+
+
+def load_benchmark_csv(path: Path | str) -> EquitySeries:
+    """基准净值 CSV → 归一化序列；列名从既有候选里按顺序识别，不做插值。"""
+    frame = pd.read_csv(path)
+    date_col = next((name for name in BENCHMARK_DATE_COLUMNS
+                     if name in frame.columns), None)
+    value_col = next((name for name in BENCHMARK_VALUE_COLUMNS
+                      if name in frame.columns), None)
+    if date_col is None or value_col is None:
+        raise ValueError(
+            f'{path} 缺少基准净值列：日期列候选 {list(BENCHMARK_DATE_COLUMNS)}、'
+            f'净值列候选 {list(BENCHMARK_VALUE_COLUMNS)}；实际列 {list(frame.columns)}')
+    return equity_curve_to_series(frame[[date_col, value_col]].rename(
+        columns={value_col: 'equity'}))
+
+
+def load_pbo_payload(path: Path | str) -> dict[str, Any]:
+    """读取本地 PBO 计算结果 JSON（``tools/l6_robustness.py --out`` 产物）。"""
+    payload = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(payload, dict):
+        raise TypeError(f'{path} 的顶层必须是 JSON 对象，实际 {type(payload).__name__}')
+    return payload
