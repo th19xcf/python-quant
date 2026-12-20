@@ -189,19 +189,11 @@ class MainWindowNavigationMixin:
         if child is not None:
             tree.setCurrentItem(child)
 
-    def _remember_top_tab(self, index: int) -> None:
-        """记录上一顶层页签，供 :meth:`_on_top_tab_clicked` 判断是否跨页返回。
-
-        ``tabBarClicked`` 晚于 ``currentChanged`` 触发，点击时已无法从
-        ``currentWidget()`` 看出点击前的页签，因此在这里留存历史。
-        """
-        previous = getattr(self, '_active_top_tab_index', None)
-        if previous is not None and previous != index:
-            self._previous_top_tab_index = previous
-        self._active_top_tab_index = index
-
     def _on_top_tab_clicked(self, index: int) -> None:
         """顶层页签被点击：点「行情」时按来源决定是否重置行情页内部堆叠。
+
+        ``QTabBar.tabBarClicked`` 先于 ``currentChanged`` 触发，本处理器执行时
+        容器仍停在点击前的页签，因此用 ``currentWidget()`` 即可区分来源：
 
         - 已在「行情」页内再点一次：回到原行情内容并清掉导航选中态（原行为）；
         - 从「技术分析」等其它页签点「行情」：不重置堆叠，保持进入前所在的
@@ -213,13 +205,7 @@ class MainWindowNavigationMixin:
             return
         if tab_widget.widget(index) is not market_tab:
             return
-        previous = getattr(self, '_previous_top_tab_index', None)
-        came_from_other_tab = (
-            previous is not None and previous != index
-            and tab_widget.widget(previous) is not market_tab)
-        # 本次点击已消费页签历史，避免下一次在行情页内重复触发「跨页返回」
-        self._previous_top_tab_index = index
-        if not came_from_other_tab:
+        if tab_widget.currentWidget() is market_tab:
             self.show_market_content(clear_nav_selection=True)
             return
         page = getattr(self, 'market_stack_page', None)

@@ -622,8 +622,7 @@ def test_nav_market_item_returns_to_market_content():
 
 def test_top_tab_click_returns_to_market_content():
     host = _NavHost()
-    host.tab_widget.current_widget = host.market_tab
-    host._previous_top_tab_index = 0  # 已在行情页内，再点一次顶层「行情」
+    host.tab_widget.current_widget = host.market_tab  # 已在行情页内，再点一次顶层「行情」
     host.market_stack_page.show_sector(1)
 
     host._on_top_tab_clicked(0)
@@ -648,9 +647,8 @@ def test_top_tab_click_from_tech_keeps_sector_page_and_expanded_members(qapp, mo
         monkeypatch.setattr(sub_page, 'load_async', lambda refresh=False: None)
     page.show_sector(0)
     page.industry_page.members_pane.show()
-    # tabBarClicked 晚于 currentChanged：此时容器已切到行情，历史里记着上一页是技术分析
-    host.tab_widget.current_widget = host.market_tab
-    host._previous_top_tab_index = 1
+    # tabBarClicked 先于 currentChanged：处理器执行时容器仍停在技术分析页
+    host.tab_widget.current_widget = 'tech'
 
     host._on_top_tab_clicked(0)
 
@@ -661,14 +659,68 @@ def test_top_tab_click_from_tech_keeps_sector_page_and_expanded_members(qapp, mo
     assert host.nav_tree.cleared == 0
 
 
-def test_remember_top_tab_records_previous_tab():
-    host = _NavHost()
+def test_real_chain_member_double_click_then_market_tab_keeps_sector_page(qapp, tmp_path, monkeypatch):
+    """真实调用链：双击成分股 → 技术分析 → 鼠标点击顶层「行情」→ 回到原板块子页。
 
-    host._remember_top_tab(0)
-    host._remember_top_tab(1)
+    构造真实 ``MainWindow``，用 ``QTest`` 发出双击与页签点击事件，不走处理器直调。
+    """
+    from PySide6.QtTest import QTest
 
-    assert host._previous_top_tab_index == 0
-    assert host._active_top_tab_index == 1
+    from src.ui.main_window import MainWindow
+    from src.ui.sector import base as sector_base
+    from src.ui.sector.assembly import MEMBER_HEADERS, SectorMembersPanel
+
+    config = SimpleNamespace(data=SimpleNamespace(tdx_data_path=str(tmp_path)))
+    window = MainWindow(config, SimpleNamespace(db_manager=None))
+    try:
+        # 双击只验证切页与堆叠保持，不触发真实读盘与指标计算
+        monkeypatch.setattr(window, 'process_stock_data', lambda *args, **kwargs: None)
+        page = window.market_stack_page.industry_page
+        monkeypatch.setattr(page, 'load_async', lambda refresh=False: None)
+        monkeypatch.setattr(
+            sector_base, 'load_sector_members',
+            lambda codes, store_root=None, as_of=None: SectorMembersPanel(
+                headers=MEMBER_HEADERS,
+                rows=(('600036.SH', '招商银行', '10.00', '1.00%', '1.00', '1.00',
+                       '1.00%', '100.00'),),
+                as_of='2026-12-19'))
+        page.render_panel(SectorPanel(
+            headers=INDUSTRY_HEADERS,
+            rows=(('银行', '1', '1.00%', '10.00', '1.00%', '100.00', '1/0',
+                   '招商银行 +1.00%', '0.00%'),),
+            as_of='2026-12-19', row_keys=('480000',),
+            member_index={'480000': ('600036.SH',)}))
+        window.show_sector_page(0)
+        page.open_members(0)
+        window.show()
+        qapp.processEvents()
+        assert page.members_pane.isHidden() is False
+
+        item = page.members_table.item(0, 0)
+        assert item is not None and item.text() == '600036.SH'
+        position = page.members_table.visualItemRect(item).center()
+        # 先单击落点再双击：QAbstractItemView 的 doubleClicked 依赖按下时记录的索引
+        QTest.mouseClick(page.members_table.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, position)
+        QTest.mouseDClick(page.members_table.viewport(), Qt.MouseButton.LeftButton,
+                          Qt.KeyboardModifier.NoModifier, position)
+        qapp.processEvents()
+        assert window.tab_widget.currentWidget() is window.tech_tab
+
+        tab_index = window.tab_widget.indexOf(window.market_tab)
+        QTest.mouseClick(window.tab_bar, Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier,
+                         window.tab_bar.tabRect(tab_index).center())
+        qapp.processEvents()
+
+        assert window.tab_widget.currentWidget() is window.market_tab
+        assert window.market_stack_page.current_page() is page
+        assert page.members_pane.isHidden() is False
+        assert window.nav_tree.currentItem().text(0) == '行业板块'
+    finally:
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()
 
 
 def test_menu_has_no_sector_item(qapp):
