@@ -169,7 +169,7 @@ def test_industry_panel_columns_sort_and_counts(tmp_path):
     panel = load_industry_panel(tmp_path)
 
     assert panel.headers == INDUSTRY_HEADERS
-    assert len(panel.headers) == 9
+    assert len(panel.headers) == 10
     # 食品饮料唯一成分已退市、房地产 out_date 过期：只剩银行与电子
     assert [row[0] for row in panel.rows] == ['银行', '电子']
     rows = {row[0]: row for row in panel.rows}
@@ -225,13 +225,13 @@ def test_industry_panel_keeps_row_when_index_shard_missing(tmp_path):
 
 def test_concept_and_region_empty_states_name_required_tables(tmp_path):
     concept = load_concept_panel(tmp_path)
-    assert concept.headers == CONCEPT_HEADERS and len(concept.headers) == 9
+    assert concept.headers == CONCEPT_HEADERS and len(concept.headers) == 10
     assert concept.is_empty
     assert '缺概念成分表' in concept.empty_message
     assert any('meta/concept_members.parquet' in table for table in concept.required_tables)
 
     region = load_region_panel(tmp_path)
-    assert region.headers == REGION_HEADERS and len(region.headers) == 9
+    assert region.headers == REGION_HEADERS and len(region.headers) == 10
     assert region.is_empty
     assert 'meta/stock_basic.parquet' in ' '.join(region.required_tables)
 
@@ -458,11 +458,12 @@ def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
     headers = [page.table.horizontalHeaderItem(i).text()
                for i in range(page.table.columnCount())]
     assert headers == list(INDUSTRY_HEADERS)
-    assert page.table.columnCount() == 9
-    assert page.table.item(0, 0).text() == '银行'
-    assert page.table.item(0, 2).text() == '1.50%'
-    assert page.table.item(0, 5).text() == '500.00'
-    assert page.table.item(0, 6).text() == '2/0'
+    assert page.table.columnCount() == 10
+    assert page.table.item(0, 0).text() == '1'
+    assert page.table.item(0, 1).text() == '银行'
+    assert page.table.item(0, 3).text() == '1.50%'
+    assert page.table.item(0, 6).text() == '500.00'
+    assert page.table.item(0, 7).text() == '2/0'
     assert page.table.isHidden() is False
     assert page.empty_label.isHidden() is True
 
@@ -491,17 +492,19 @@ def test_industry_page_colors_only_pct_change_columns(qapp):
     page.render_panel(panel)
 
     # 只有两列「涨跌幅%」（加权涨跌幅与 20 日）上色
-    assert page.table.item(0, 2).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(1, 2).foreground().color().name() == UPDOWN_COLOR_DOWN
-    assert page.table.item(1, 8).foreground().color().name() == UPDOWN_COLOR_FLAT
-    assert page.table.item(2, 2).foreground().color().name() == UPDOWN_COLOR_FLAT
-    assert page.table.item(2, 8).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(0, 9).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(1, 3).foreground().color().name() == UPDOWN_COLOR_DOWN
+    assert page.table.item(1, 9).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 3).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 9).foreground().color().name() == UPDOWN_COLOR_FLAT
     # 非涨跌列（成交额、家数、领涨股）保持默认前景色
-    assert page.table.item(0, 3).foreground().style() == Qt.BrushStyle.NoBrush
-    assert page.table.item(0, 6).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 4).foreground().style() == Qt.BrushStyle.NoBrush
     assert page.table.item(0, 7).foreground().style() == Qt.BrushStyle.NoBrush
-    assert page.table.item(0, 2).text() == '1.50%'
+    assert page.table.item(0, 8).foreground().style() == Qt.BrushStyle.NoBrush
+    # 序号列不上色
+    assert page.table.item(0, 0).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 3).text() == '1.50%'
 
 
 def test_concept_page_pct_columns_share_same_colors(qapp):
@@ -514,10 +517,10 @@ def test_concept_page_pct_columns_share_same_colors(qapp):
     page = ConceptSectorPage()
     page.render_panel(panel)
 
-    assert page.table.item(0, 2).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_DOWN
+    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(0, 9).foreground().color().name() == UPDOWN_COLOR_DOWN
     # 成交额不是涨跌幅，不上色
-    assert page.table.item(0, 3).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 4).foreground().style() == Qt.BrushStyle.NoBrush
 
 def test_concept_page_empty_state_hides_table(qapp, tmp_path):
     page = ConceptSectorPage()
@@ -746,3 +749,48 @@ def test_region_empty_states_are_distinct_and_actionable(tmp_path: Path) -> None
     assert '缺必需列' in broken.empty_message
     assert '覆盖率不足' in low.empty_message
     assert all('python tools/' in message for message in messages)
+
+
+_SERIAL_ROWS = (
+    ('A板块', '1', '1.00%', '10.00', '1.00%', '100.00', '1/0', '甲 +1.00%', '0.00%'),
+    ('B板块', '2', '2.00%', '20.00', '2.00%', '200.00', '2/0', '乙 +2.00%', '1.00%'),
+    ('C板块', '3', '3.00%', '30.00', '3.00%', '300.00', '3/0', '丙 +3.00%', '2.00%'),
+)
+
+
+def _serial_page():
+    page = ConceptSectorPage()
+    page.render_panel(SectorPanel(headers=CONCEPT_HEADERS, rows=_SERIAL_ROWS))
+    return page
+
+
+def test_serial_column_is_first_readonly_and_narrow(qapp):
+    page = _serial_page()
+
+    assert page.table.horizontalHeaderItem(0).text() == '序号'
+    assert page.table.columnCount() == len(CONCEPT_HEADERS)
+    assert [page.table.item(row, 0).text() for row in range(3)] == ['1', '2', '3']
+    assert page.table.item(0, 0).textAlignment() & Qt.AlignmentFlag.AlignRight
+    assert not page.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEditable
+    assert page.table.columnWidth(0) == page.SERIAL_COLUMN_WIDTH
+
+
+def test_serial_renumbers_after_sort(qapp):
+    page = _serial_page()
+
+    page.table.sortItems(1, Qt.SortOrder.DescendingOrder)
+
+    assert [page.table.item(row, 1).text() for row in range(3)] == [
+        'C板块', 'B板块', 'A板块']
+    assert [page.table.item(row, 0).text() for row in range(3)] == ['1', '2', '3']
+
+
+def test_serial_renumbers_after_filter(qapp):
+    page = _serial_page()
+
+    page.table.setRowHidden(1, True)
+    page.renumber_serial_rows()
+
+    visible = [(row, page.table.item(row, 0).text())
+               for row in range(3) if not page.table.isRowHidden(row)]
+    assert visible == [(0, '1'), (2, '2')]
