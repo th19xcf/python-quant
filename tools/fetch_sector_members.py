@@ -44,8 +44,18 @@
 
     python tools/fetch_sector_members.py --dry-run
     python tools/fetch_sector_members.py --apply
+    python tools/fetch_sector_members.py --scope concept --apply --min-coverage 0.5
     python tools/fetch_sector_members.py --scope region --apply
     python tools/fetch_sector_members.py --source eastmoney --scope concept --apply
+
+``--min-coverage`` 是「成分代码 ∩ 本地在市名录」的覆盖率闸门，用来挡住半截
+抓取；两类的真实上限不同，不能用同一个数：概念是多标签分类，新浪概念清单
+（2026-12-20 实测 172 个板块、10,226 行、213 次请求全部成功）对在市名录的
+覆盖率只有 0.54，用默认 0.95 会让每次全量刷新都退出码 5；地域是一股一省，
+覆盖率接近 1。故概念全量请显式给 ``--min-coverage 0.5``（不要为此改默认值，
+默认值对地域仍有效）。东财备用通道 2026-12-20 实测 958 个板块混有「2026 一季报
+预增」等财报事件板块且含非 A 股代码（``A19082``），语义不等价于概念板块，
+仅作应急，不并入新浪口径。
 
 ``--dry-run`` 会打印将要写入的表名、行数、覆盖率与目标绝对路径后退出 0，
 **不写盘**；不带 ``--apply`` 时行为与之相同，便于无副作用试跑。

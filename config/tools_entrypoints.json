@@ -670,12 +670,13 @@
     {
       "path": "tools/fetch_sector_members.py",
       "category": "数据修复与补数",
-      "purpose": "概念/地域板块成分快照采集（新浪 getHQNodeData 分页为主，东财 datacenter 为概念备用通道）：落 meta/concept_members.parquet 与 meta/region_members.parquet，带 in_date/out_date/snapshot_date；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。",
+      "purpose": "概念/地域板块成分快照采集（新浪 getHQNodeData 分页为主，东财 datacenter 为概念备用通道）：落 meta/concept_members.parquet 与 meta/region_members.parquet，带 in_date/out_date/snapshot_date；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。2026-12-20 实测：新浪概念 172 个板块 / 10,226 行 / 对在市名录覆盖率 0.54（概念多标签分类的真实上限，非抓取残缺），故概念全量落盘须显式 --min-coverage 0.5；地域一股一省，覆盖率接近 1，沿用默认 0.95。",
       "usage": [
         "python tools/fetch_sector_members.py --help",
         "python tools/fetch_sector_members.py --dry-run",
         "python tools/fetch_sector_members.py --dry-run --json",
         "python tools/fetch_sector_members.py --apply",
+        "python tools/fetch_sector_members.py --scope concept --apply --min-coverage 0.5",
         "python tools/fetch_sector_members.py --scope region --apply",
         "python tools/fetch_sector_members.py --rebuild --apply",
         "python tools/fetch_sector_members.py --source eastmoney --scope concept --apply"
