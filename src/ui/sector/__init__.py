@@ -2,14 +2,13 @@
 
 from src.ui.sector.concept_page import ConceptSectorPage
 from src.ui.sector.industry_page import IndustrySectorPage
-from src.ui.sector.page import MARKET_TAB_LABEL, TAB_LABELS, MarketTabsPage
+from src.ui.sector.page import TAB_LABELS, MarketStackPage
 from src.ui.sector.region_page import RegionSectorPage
 
 __all__ = [
-    'MARKET_TAB_LABEL',
     'TAB_LABELS',
     'ConceptSectorPage',
     'IndustrySectorPage',
-    'MarketTabsPage',
+    'MarketStackPage',
     'RegionSectorPage',
 ]

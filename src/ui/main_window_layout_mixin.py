@@ -228,6 +228,9 @@ class MainWindowLayoutMixin:
         self.add_nav_item(self.nav_tree, "自选股", ["我的自选", "自定义板块1", "自定义板块2"])
         self.add_nav_item(self.nav_tree, "全景图", ["大盘指数", "行业板块", "概念板块"])
         self.add_nav_item(self.nav_tree, "沪深京指数", ["沪市指数", "深市指数", "京市指数", "创业板指", "科创板指"])
+        # 板块三页在行情页内部用堆叠容器显示，这里保留导航节点供直接跳转
+        self.sector_nav_node = self.add_nav_item(
+            self.nav_tree, "沪深京板块", ["行业板块", "概念板块", "地域板块"])
         self.add_nav_item(self.nav_tree, "沪深京个股", ["全部A股", "上证A股", "深证A股", "京市个股", "创业板", "科创板"])
         self.add_nav_item(self.nav_tree, "热点主题", ["热门概念", "资金流入", "涨跌幅榜"])
         self.add_nav_item(self.nav_tree, "新股", ["新股申购", "新股上市", "次新股"])
@@ -264,6 +267,7 @@ class MainWindowLayoutMixin:
         # 展开第一项
         if title == "自选股":
             item.setExpanded(True)
+        return item
 
     def create_center_area(self, parent):
         """
@@ -283,6 +287,8 @@ class MainWindowLayoutMixin:
         # 这里不再保留 QTabWidget 顶部标签条，页面区因此多出约一条标签栏高度。
         self.tab_widget = TabbedPageContainer(self.tab_bar)
         center_layout.addWidget(self.tab_widget)
+        # 再次点击顶层「行情」标签时回到原行情内容（同时清掉导航选中态）
+        self.tab_bar.tabBarClicked.connect(self._on_top_tab_clicked)
 
         # 添加行情标签页
         self.market_tab = QWidget()
@@ -343,16 +349,16 @@ class MainWindowLayoutMixin:
 
     def create_market_tab(self) -> None:
         """
-        创建行情标签页：行情主内容 + 行业 / 概念 / 地域三个板块子页签
+        创建行情标签页：原行情内容 + 行业 / 概念 / 地域三个板块页（堆叠切换，无二级标签栏）
         """
-        from src.ui.sector import MarketTabsPage
+        from src.ui.sector import MarketStackPage
 
         outer_layout = QVBoxLayout(self.market_tab)
         # 与左侧导航面板同顶同底：上下外边距归零，左右保留原边距
         margins = outer_layout.contentsMargins()
         outer_layout.setContentsMargins(margins.left(), 0, margins.right(), 0)
 
-        # 原行情内容整体作为内部第 0 个页签（默认选中），其后追加三个板块子页
+        # 原行情内容整体作为堆叠容器第 0 页（默认显示），其后追加三个板块页
         self.market_content = QWidget()
         market_layout = QVBoxLayout(self.market_content)
         market_layout.setContentsMargins(0, 0, 0, 0)
@@ -440,9 +446,9 @@ class MainWindowLayoutMixin:
 
         market_layout.addWidget(self.stock_table)
 
-        # 行情内容装配完成后作为内部第 0 个页签挂进容器
-        self.market_tabs_page = MarketTabsPage(self.market_content, host=self)
-        outer_layout.addWidget(self.market_tabs_page)
+        # 行情内容装配完成后作为堆叠容器第 0 页挂进行情页
+        self.market_stack_page = MarketStackPage(self.market_content, host=self)
+        outer_layout.addWidget(self.market_stack_page)
 
     def create_finance_tab(self) -> None:
         """

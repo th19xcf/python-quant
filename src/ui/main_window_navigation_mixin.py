@@ -87,7 +87,14 @@ class MainWindowNavigationMixin:
                 logger.warning("财务分析入口不可用：财务页尚未初始化")
             return
 
-        # 「沪深京板块」已并入「行情」页内部页签，导航不再有独立板块节点
+        # 「沪深京板块」下的行业/概念/地域：切到行情页内的对应板块页，不回落原行情内容
+        sector_pages = {"行业板块": 0, "概念板块": 1, "地域板块": 2}
+        parent = item.parent() if hasattr(item, 'parent') else None
+        parent_text = parent.text(0) if parent is not None else ''
+        if text in sector_pages and parent_text == "沪深京板块":
+            self.show_sector_page(sector_pages[text])
+            return
+
         market_view_items = {
             "沪深京指数", "沪市指数", "深市指数", "京市指数", "创业板指", "科创板指",
             "沪深京个股", "沪深京A股", "全部A股", "上证A股", "深证A股",
@@ -100,8 +107,11 @@ class MainWindowNavigationMixin:
                 self.table_interaction_manager.reset_sort_state()
             self.current_market_view = text
 
-        # Switch to market tab
+        # Switch to market tab：导航落到行情页时统一显示原行情内容（堆叠第 0 页）
         self.tab_widget.setCurrentIndex(0)
+        page = getattr(self, 'market_stack_page', None)
+        if page is not None:
+            page.show_market()
 
         try:
             # Handle index items
@@ -143,6 +153,50 @@ class MainWindowNavigationMixin:
                 self.fund_section.show_graded_funds()
         except (OSError, RuntimeError, ValueError) as e:
             logger.exception(f"Failed to handle nav item click: {e}")
+
+    def show_sector_page(self, index: int) -> None:
+        """切到顶层「行情」页并显示对应板块页（0 行业 / 1 概念 / 2 地域）。"""
+        page = getattr(self, 'market_stack_page', None)
+        if page is None:
+            logger.warning("板块页面不可用：行情页尚未初始化")
+            return
+        self.tab_widget.setCurrentWidget(self.market_tab)
+        page.show_sector(index)
+        self._sync_sector_nav_selection(index)
+
+    def show_market_content(self, clear_nav_selection: bool = False) -> None:
+        """切到顶层「行情」页并显示原行情内容（堆叠第 0 页）。"""
+        page = getattr(self, 'market_stack_page', None)
+        if page is not None:
+            page.show_market()
+        tab_widget = getattr(self, 'tab_widget', None)
+        market_tab = getattr(self, 'market_tab', None)
+        if tab_widget is not None and market_tab is not None:
+            tab_widget.setCurrentWidget(market_tab)
+        if clear_nav_selection:
+            tree = getattr(self, 'nav_tree', None)
+            if tree is not None:
+                tree.clearSelection()
+                tree.setCurrentItem(None)
+
+    def _sync_sector_nav_selection(self, index: int) -> None:
+        """左侧导航选中态跟随当前板块页。"""
+        node = getattr(self, 'sector_nav_node', None)
+        tree = getattr(self, 'nav_tree', None)
+        if node is None or tree is None:
+            return
+        child = node.child(index)
+        if child is not None:
+            tree.setCurrentItem(child)
+
+    def _on_top_tab_clicked(self, index: int) -> None:
+        """顶层页签被点击：点「行情」时回到原行情内容并清掉导航选中态。"""
+        tab_widget = getattr(self, 'tab_widget', None)
+        market_tab = getattr(self, 'market_tab', None)
+        if tab_widget is None or market_tab is None:
+            return
+        if tab_widget.widget(index) is market_tab:
+            self.show_market_content(clear_nav_selection=True)
 
     def _handle_tech_tab_arrow_key(self, key) -> bool:
         """
@@ -327,7 +381,7 @@ class MainWindowNavigationMixin:
         if key == Qt.Key_Escape:
             if self.tab_widget.currentWidget() == self.tech_tab:
                 logger.info("ESC pressed, returning to market tab")
-                self.tab_widget.setCurrentWidget(self.market_tab)
+                self.show_market_content(clear_nav_selection=True)
             return
 
         # 上下箭头键：在技术分析界面切换相邻股票

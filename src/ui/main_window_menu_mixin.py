@@ -47,7 +47,7 @@ class MainWindowMenuMixin:
         self.add_menu_actions(market_menu, [
             ("自选股", None),
             ("全景图", None),
-            ("沪深京指数", self.data_view_manager.show_index_overview),
+            ("沪深京指数", self.open_market_overview),
             ("沪深京个股", None),
         ])
 
@@ -191,6 +191,12 @@ class MainWindowMenuMixin:
             else:
                 action.triggered.connect(callback)
             menu.addAction(action)
+
+    def open_market_overview(self) -> None:
+        """菜单「行情 → 沪深京指数」：回到原行情内容后展示指数总览。"""
+        if hasattr(self, 'show_market_content'):
+            self.show_market_content(clear_nav_selection=True)
+        self.data_view_manager.show_index_overview()
 
     def open_quant_workbench(self) -> None:
         """打开「回测工作台」标签页（新建回测 / 运行队列 / 结果看板 / 运行清单）。

@@ -1,4 +1,4 @@
-"""行情页内板块子页签：装配层、列头/默认排序、空态与页面切换（离屏）。"""
+"""行情页内板块堆叠页：装配层、列头/默认排序、空态与页面切换（离屏）。"""
 
 import pytest
 
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import polars as pl
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMainWindow, QWidget
+from PySide6.QtWidgets import QMainWindow, QTabBar, QTabWidget, QWidget
 
 from src.ui.data_market_renderer import (
     UPDOWN_COLOR_DOWN,
@@ -21,11 +21,10 @@ from src.ui.data_market_renderer import (
 from src.ui.main_window_menu_mixin import MainWindowMenuMixin
 from src.ui.main_window_navigation_mixin import MainWindowNavigationMixin
 from src.ui.sector import (
-    MARKET_TAB_LABEL,
     TAB_LABELS,
     ConceptSectorPage,
     IndustrySectorPage,
-    MarketTabsPage,
+    MarketStackPage,
     RegionSectorPage,
 )
 from src.ui.sector.assembly import (
@@ -45,15 +44,31 @@ from src.ui.sector.base import pct_text_color
 
 # ----------------------------------------------------------------- 测试夹具
 class _FakeTabs:
-    def __init__(self) -> None:
+    def __init__(self, widgets=None) -> None:
         self.current_widget = None
         self.current_index = None
+        self.widgets = list(widgets or [])
+
+    def widget(self, index: int):
+        return self.widgets[index]
 
     def setCurrentWidget(self, widget) -> None:
         self.current_widget = widget
 
     def setCurrentIndex(self, index) -> None:
         self.current_index = index
+
+
+class _FakeStackPage:
+    def __init__(self) -> None:
+        self.shown: list[int] = []
+        self.market_shown = 0
+
+    def show_sector(self, index: int) -> None:
+        self.shown.append(index)
+
+    def show_market(self) -> None:
+        self.market_shown += 1
 
 
 class _NavItem:
@@ -68,9 +83,32 @@ class _NavItem:
         return self._parent
 
 
+class _FakeTree:
+    def __init__(self) -> None:
+        self.current = None
+        self.cleared = 0
+
+    def setCurrentItem(self, item) -> None:
+        self.current = item
+
+    def clearSelection(self) -> None:
+        self.cleared += 1
+
+
+class _FakeNode:
+    """导航树父节点：只提供 child()，用来验证选中态跟随。"""
+
+    def child(self, index: int) -> str:
+        return f'child-{index}'
+
+
 class _NavHost(MainWindowNavigationMixin):
     def __init__(self) -> None:
-        self.tab_widget = _FakeTabs()
+        self.market_tab = 'market'
+        self.tab_widget = _FakeTabs([self.market_tab])
+        self.market_stack_page = _FakeStackPage()
+        self.sector_nav_node = _FakeNode()
+        self.nav_tree = _FakeTree()
         self.current_market_view = None
 
 
@@ -463,33 +501,58 @@ def test_region_page_empty_state_hides_table(qapp, tmp_path):
     assert page.table.columnCount() == len(REGION_HEADERS)
 
 
-def test_market_tabs_switches_pages_without_market_table(qapp, monkeypatch):
-    page = MarketTabsPage(QWidget())
+def test_market_stack_switches_pages_without_tab_bar(qapp, monkeypatch):
+    page = MarketStackPage(QWidget())
     loaded = []
     for sub_page in (page.industry_page, page.concept_page, page.region_page):
         monkeypatch.setattr(
             sub_page, 'load_async', lambda refresh=False, _p=sub_page: loaded.append(_p))
 
-    labels = [page.tabs.tabText(i) for i in range(page.tabs.count())]
-    assert labels == [MARKET_TAB_LABEL, *TAB_LABELS]
-    # 行情主内容默认选中
-    assert page.tabs.currentIndex() == 0
-    page.show_tab(2)
-    assert page.tabs.currentIndex() == 3
+    # 行情页内部不得出现二级标签栏
+    assert page.findChildren(QTabWidget) == []
+    assert page.findChildren(QTabBar) == []
+    assert page.stack.count() == 1 + len(TAB_LABELS)
+    # 原行情内容默认显示
+    assert page.stack.currentIndex() == 0
+    page.show_sector(2)
+    assert page.stack.currentIndex() == 3
     assert page.current_page() is page.region_page
     assert loaded == [page.region_page]
     page.show_market()
-    assert page.tabs.currentIndex() == 0
+    assert page.stack.currentIndex() == 0
 
 
 # ------------------------------------------------------------- 导航与菜单
-def test_nav_sector_text_still_goes_market_page():
-    """导航树里的「行业板块」不再有独立板块页，点击只回落行情页。"""
+def test_nav_sector_items_show_sector_page_in_market_tab():
     host = _NavHost()
 
-    host._on_nav_item_clicked_impl(_NavItem('行业板块', _NavItem('全景图')), 0)
+    host._on_nav_item_clicked_impl(_NavItem('地域板块', _NavItem('沪深京板块')), 0)
 
+    assert host.market_stack_page.shown == [2]
+    assert host.tab_widget.current_widget is host.market_tab
+    # 左侧选中态跟随到对应子项
+    assert host.nav_tree.current == 'child-2'
+
+
+def test_nav_market_item_returns_to_market_content():
+    host = _NavHost()
+    host.market_stack_page.shown.append(1)
+
+    host._on_nav_item_clicked_impl(_NavItem('沪深京个股', _NavItem('沪深京个股')), 0)
+
+    assert host.market_stack_page.market_shown == 1
     assert host.tab_widget.current_index == 0
+
+
+def test_top_tab_click_returns_to_market_content():
+    host = _NavHost()
+    host.market_stack_page.show_sector(1)
+
+    host._on_top_tab_clicked(0)
+
+    assert host.market_stack_page.market_shown == 1
+    assert host.nav_tree.cleared == 1
+    assert host.tab_widget.current_widget is host.market_tab
 
 
 def test_menu_has_no_sector_item(qapp):
@@ -511,6 +574,35 @@ def test_menu_has_no_sector_item(qapp):
 
     assert not [action for action in window.findChildren(QAction)
                 if action.text().endswith('沪深京板块')]
+
+
+def test_menu_market_item_returns_to_market_content(qapp):
+    class _MenuWindow(MainWindowMenuMixin, QMainWindow):
+        pass
+
+    window = _MenuWindow()
+    overview = []
+    window.data_view_manager = SimpleNamespace(
+        show_index_overview=lambda: overview.append(1))
+    window.action_manager = SimpleNamespace(
+        on_strategy_backtest=lambda: None,
+        on_stock_recommendation=lambda: None,
+        on_factor_analysis=lambda: None,
+        on_exit=lambda: None,
+    )
+    window.open_quant_workbench = lambda: None
+    window.open_strategy_lab = lambda: None
+    resets = []
+    window.show_market_content = lambda clear_nav_selection=False: resets.append(
+        clear_nav_selection)
+
+    window.create_menu_bar()
+    action = next(action for action in window.findChildren(QAction)
+                  if action.text().endswith('沪深京指数'))
+    action.trigger()
+
+    assert resets == [True]
+    assert overview == [1]
 
 
 # ------------------------------------------------- 地域数据源优先级与空态区分

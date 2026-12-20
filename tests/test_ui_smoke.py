@@ -8,6 +8,7 @@ pytest.importorskip("PySide6.QtWidgets")
 from types import SimpleNamespace
 
 from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtWidgets import QTabWidget
 
 from src.ui.window_event_manager import WindowEventManager
 
@@ -132,12 +133,13 @@ def test_main_window_constructs_with_empty_market_table(qapp, tmp_path):
         # 不写死标签总数：只锚定分析页尾部的名称与顺序，新增页不会打破用例
         assert texts[-7:] == ['市场趋势', '风格轮动', '行业热度', '仓位与风控', '收益归因',
                               '模型操作清单', 'ETF仓位择时']
-        # 板块已并入行情页内部页签，顶层不再有独立标签
+        # 板块已并入行情页内部堆叠页，顶层不再有独立标签
         assert '沪深京板块' not in texts
-        market_tabs = window.market_tabs_page.tabs
-        assert [market_tabs.tabText(index) for index in range(market_tabs.count())] == [
-            '行情', '行业板块', '概念板块', '地域板块']
-        assert market_tabs.currentIndex() == 0
+        stack_page = window.market_stack_page
+        # 行情页内部不出现二级标签栏，原行情内容默认显示
+        assert stack_page.findChildren(QTabWidget) == []
+        assert stack_page.stack.count() == 1 + 3
+        assert stack_page.stack.currentIndex() == 0
         assert window.stock_table.columnCount() == 13
         # 示例假数据已移除，启动时行情表应为空
         assert window.stock_table.rowCount() == 0
