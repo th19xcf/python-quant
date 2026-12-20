@@ -387,7 +387,10 @@ def load_concept_panel(store_root: str | Path | None = None,
         as_of=str(as_of or date.today()),
         empty_message='' if rows else '概念成分表在所选时点无有效成分',
         required_tables=() if rows else (CONCEPT_MEMBERS_REL.as_posix(),),
-        notes=('概念为多对多标签：一股可计入多个概念，成分重复计入，合计不等于全市场。',),
+        notes=('概念为多对多标签：一股可计入多个概念，成分重复计入，合计不等于全市场。',
+               '涨跌幅、成交额与 20 日涨跌幅由成分股行情聚合（成分等权，20 日取后复权收盘派生），'
+               '不是概念指数行情，与行业页的申万指数口径不同。',
+               '成分为当期快照（in_date 为快照日、out_date 全空），历史成分不可得。'),
     )
 
 

@@ -143,6 +143,8 @@ def test_industry_panel_columns_sort_and_counts(tmp_path):
     # 20 日涨跌由收盘价派生：124 / 104 - 1
     assert panel.rows[0][3] == '19.23%'
     assert panel.rows[0][2] == '120.00'
+    # 行业页脚注须说明与个股等权口径不同
+    assert any('个股等权口径不同' in note for note in panel.notes)
 
 
 def test_sw_l1_code_map_maps_pit_codes_to_index_shards():
@@ -202,6 +204,22 @@ def _write_concepts(root: Path, rows: list[tuple[str, str | None, str]]) -> None
                'sector_name': pl.String, 'ts_code': pl.String,
                'in_date': pl.Date, 'out_date': pl.Date}).write_parquet(
         target / 'concept_members.parquet')
+
+
+def test_concept_footnote_states_component_weights_and_snapshot_basis(qapp, tmp_path):
+    """概念页脚注须标注「成分等权聚合、非概念指数」与「当期快照、历史成分不可得」。"""
+    _write_concepts(tmp_path, [('concept:甲', '甲', '000001.SZ')])
+    _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9)})
+
+    page = ConceptSectorPage()
+    page.render_panel(load_concept_panel(tmp_path))
+
+    notes = page.notes_label.text()
+    assert '成分等权' in notes
+    assert '申万指数' in notes
+    assert '快照' in notes and '历史成分不可得' in notes
+    # 列头保持不含「成分等权」：口径只在一处（脚注）说明，不重复标注
+    assert not any('成分等权' in header for header in CONCEPT_HEADERS)
 
 
 def test_concept_names_follow_each_concept_not_broadcast(tmp_path):
