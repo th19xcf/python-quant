@@ -317,6 +317,9 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
                       if resolved['cost']['stamp_tax_basis'] == 'fixed_0.0%' else ''),
         'metrics': result['metrics'],
         'industry_mapping': result.get('industry_mapping'),
+        # 实际生效的扩展配置（权重 / 调仓频率 / 组合约束）与执行状态，
+        # 未实现能力在 not_executed 中显式登记。
+        'extensions': result.get('extensions') or resolved.get('extensions'),
         'timing': result.get('timing', {}),
         'skipped': result['skipped'],
         'contract_violations': result['contract_violations'],

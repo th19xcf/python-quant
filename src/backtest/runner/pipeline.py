@@ -29,7 +29,8 @@ from src.risk import (
 from src.risk.tradability import latest_mean_amount
 from src.utils.dates import as_date
 
-from . import compute
+from . import compute, extensions
+from .errors import SpecError
 from .industry_mode import IndustryCoverageError, IndustryMappingMode
 from .registry import CONDITIONS
 
@@ -194,7 +195,8 @@ def build_path(ctx: compute.Context, spec: Dict[str, Any],  # noqa: C901 - 待�
 
 
 def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
-                    cash_buffer: float) -> Dict[str, Dict[date, Tuple[str, float]]]:
+                    cash_buffer: float,
+                    weighting: str = 'equal') -> Dict[str, Dict[date, Tuple[str, float]]]:
     """把成分路径转成两腿信号表：前一日收盘卖、调仓日收盘买（引擎次日开盘撮合）。
 
     语义已定案（2026-11-30，不在运行期再分支）：
@@ -211,6 +213,10 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
     的调用方应自行改信号，不在本函数加开关。
     """
     schedules: Dict[str, Dict[date, Tuple[str, float]]] = {}
+    if weighting != 'equal':
+        # 非等权尚未实现（spec 层已登记 not_executed 并在执行前拒绝），
+        # 这里再挡一次，防止直接调用方产出与标注不符的权重。
+        raise SpecError(f'weighting={weighting} 尚未实现（not_executed），只支持 equal')
     prev: Set[str] = set()
     for day in sorted(path):
         codes = path[day]
@@ -502,6 +508,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     """读规格 → 装数据 → 构造成分与信号 → 调引擎 → 指标与净值。"""
     t0 = time.perf_counter()
     resolved = spec['_resolved']
+    ext = resolved['extensions']
+    extensions.assert_executable(ext)
     period = resolved['period']
     data = compute.load_universe(period, resolved['universe'])
     data, violations = compute.drop_contract_violations(data)
@@ -510,7 +518,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
 
     calendar, month_ends, prev_day = compute.build_calendar(data)
     days = compute.rebalance_days(month_ends, resolved['rebalance']['frequency'],
-                                  date.fromisoformat(resolved['rebalance']['first_date']))
+                                  date.fromisoformat(resolved['rebalance']['first_date']),
+                                  calendar=calendar)
     if not days:
         raise RuntimeError('调仓日为空：请检查 rebalance.first_date 与行情覆盖区间')
     mode = IndustryMappingMode(resolved['industry_mapping_mode'])
@@ -542,7 +551,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         raise RuntimeError(f'成分路径为空；跳过统计：{skipped}')
 
     schedules = build_schedules(path, prev_day,
-                                resolved['portfolio']['cash_buffer'])
+                                resolved['portfolio']['cash_buffer'],
+                                ext['weighting']['effective'])
     dividends = load_local_dividends(list(data), None, None)
     # 行业映射口径显式化（R-03）：固定起始日快照仍为默认；逐日 PIT 在任一
     # 交易日缺覆盖时抛 IndustryCoverageError，由入口返回 requires_data。
@@ -584,4 +594,5 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'factor': resolved['factor'],
         'exclusions': resolved['exclusions'],
         'industry_mapping': industry_meta,
+        'extensions': ext,
     }
