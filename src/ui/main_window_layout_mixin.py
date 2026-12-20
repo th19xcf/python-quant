@@ -228,7 +228,6 @@ class MainWindowLayoutMixin:
         self.add_nav_item(self.nav_tree, "自选股", ["我的自选", "自定义板块1", "自定义板块2"])
         self.add_nav_item(self.nav_tree, "全景图", ["大盘指数", "行业板块", "概念板块"])
         self.add_nav_item(self.nav_tree, "沪深京指数", ["沪市指数", "深市指数", "京市指数", "创业板指", "科创板指"])
-        self.add_nav_item(self.nav_tree, "沪深京板块", ["行业板块", "概念板块", "地域板块"])
         self.add_nav_item(self.nav_tree, "沪深京个股", ["全部A股", "上证A股", "深证A股", "京市个股", "创业板", "科创板"])
         self.add_nav_item(self.nav_tree, "热点主题", ["热门概念", "资金流入", "涨跌幅榜"])
         self.add_nav_item(self.nav_tree, "新股", ["新股申购", "新股上市", "次新股"])
@@ -340,30 +339,23 @@ class MainWindowLayoutMixin:
         self.tab_widget.addTab(self.etf_timing_tab, "ETF仓位择时")
         self.create_etf_timing_tab()
 
-        # 添加沪深京板块标签页（追加在末尾，不改变既有页 index；内含行业/概念/地域三页签）
-        self.sector_tabs_tab = QWidget()
-        self.tab_widget.addTab(self.sector_tabs_tab, "沪深京板块")
-        self.create_sector_tabs_tab()
-
         parent.addWidget(center_widget)
-
-    def create_sector_tabs_tab(self) -> None:
-        """创建「沪深京板块」页签（行业 / 概念 / 地域三个独立页面）。"""
-        from src.ui.sector import SectorTabsPage
-
-        layout = QVBoxLayout(self.sector_tabs_tab)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.sector_tabs_page = SectorTabsPage(host=self)
-        layout.addWidget(self.sector_tabs_page)
 
     def create_market_tab(self) -> None:
         """
-        创建行情标签页
+        创建行情标签页：行情主内容 + 行业 / 概念 / 地域三个板块子页签
         """
-        market_layout = QVBoxLayout(self.market_tab)
+        from src.ui.sector import MarketTabsPage
+
+        outer_layout = QVBoxLayout(self.market_tab)
         # 与左侧导航面板同顶同底：上下外边距归零，左右保留原边距
-        margins = market_layout.contentsMargins()
-        market_layout.setContentsMargins(margins.left(), 0, margins.right(), 0)
+        margins = outer_layout.contentsMargins()
+        outer_layout.setContentsMargins(margins.left(), 0, margins.right(), 0)
+
+        # 原行情内容整体作为内部第 0 个页签（默认选中），其后追加三个板块子页
+        self.market_content = QWidget()
+        market_layout = QVBoxLayout(self.market_content)
+        market_layout.setContentsMargins(0, 0, 0, 0)
 
         # 创建进度条
         self.market_progress_bar = QProgressBar()
@@ -447,6 +439,10 @@ class MainWindowLayoutMixin:
 
 
         market_layout.addWidget(self.stock_table)
+
+        # 行情内容装配完成后作为内部第 0 个页签挂进容器
+        self.market_tabs_page = MarketTabsPage(self.market_content, host=self)
+        outer_layout.addWidget(self.market_tabs_page)
 
     def create_finance_tab(self) -> None:
         """

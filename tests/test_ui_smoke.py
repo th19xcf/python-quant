@@ -130,8 +130,14 @@ def test_main_window_constructs_with_empty_market_table(qapp, tmp_path):
             for index in range(window.tab_widget.count())
         ]
         # 不写死标签总数：只锚定分析页尾部的名称与顺序，新增页不会打破用例
-        assert texts[-8:] == ['市场趋势', '风格轮动', '行业热度', '仓位与风控', '收益归因',
-                              '模型操作清单', 'ETF仓位择时', '沪深京板块']
+        assert texts[-7:] == ['市场趋势', '风格轮动', '行业热度', '仓位与风控', '收益归因',
+                              '模型操作清单', 'ETF仓位择时']
+        # 板块已并入行情页内部页签，顶层不再有独立标签
+        assert '沪深京板块' not in texts
+        market_tabs = window.market_tabs_page.tabs
+        assert [market_tabs.tabText(index) for index in range(market_tabs.count())] == [
+            '行情', '行业板块', '概念板块', '地域板块']
+        assert market_tabs.currentIndex() == 0
         assert window.stock_table.columnCount() == 13
         # 示例假数据已移除，启动时行情表应为空
         assert window.stock_table.rowCount() == 0
