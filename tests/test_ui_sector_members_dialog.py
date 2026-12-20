@@ -211,3 +211,69 @@ def test_empty_member_panel_renders_hint_instead_of_rows(qapp):
     assert dialog.table.isHidden() is True
     assert '无有效成分' in dialog.empty_label.text()
     assert dialog.status_label.text() == '无成分'
+
+
+class _FakeActionManager:
+    """记录主窗口既有入口的调用，并模拟「载入 → 切技术分析页」。"""
+
+    def __init__(self, host) -> None:
+        self.host = host
+        self.calls: list[tuple[str, str]] = []
+
+    def _load_stock_chart(self, ts_code: str, stock_name: str) -> None:
+        self.calls.append((ts_code, stock_name))
+        self.host.current_stock_code = ts_code
+
+    def on_technical_analysis(self) -> None:
+        self.host.tab_widget.setCurrentIndex(1)
+
+
+def _fake_host(qapp):
+    from PySide6.QtWidgets import QTabWidget, QWidget
+
+    class _Host:
+        def __init__(self) -> None:
+            self.tab_widget = QTabWidget()
+            self.tab_widget.addTab(QWidget(), '行情')
+            self.tab_widget.addTab(QWidget(), '技术分析')
+            self.tab_widget.setCurrentIndex(0)
+            self.current_stock_code = ''
+            self.action_manager = _FakeActionManager(self)
+
+    return _Host()
+
+
+def test_double_click_member_switches_to_technical_analysis(qapp, tmp_path):
+    from src.ui.sector.members_dialog import SectorMembersDialog
+
+    _write_stock_quotes(tmp_path, {'000001.SZ': (10.0, 2.0, 1e8),
+                                   '600000.SH': (8.0, -1.0, 2e8)})
+    panel = load_sector_members(['000001.SZ', '600000.SH'], store_root=tmp_path)
+    host = _fake_host(qapp)
+    dialog = SectorMembersDialog('甲', panel, host=host)
+    dialog.show()
+
+    dialog.table.cellDoubleClicked.emit(0, 0)
+
+    code = dialog.table.item(0, 0).text()
+    # 复用既有入口载入所选股票，而不是在弹窗里另开一套图
+    assert host.action_manager.calls == [(code, dialog.table.item(0, 1).text())]
+    assert host.current_stock_code == code
+    assert host.tab_widget.tabText(host.tab_widget.currentIndex()) == '技术分析'
+    # 未再打开独立 K 线窗口，且按主流习惯关闭成分弹窗
+    assert not hasattr(dialog, '_chart_dialog')
+    assert dialog.isHidden() is True
+
+
+def test_double_click_without_action_manager_keeps_dialog(qapp, tmp_path):
+    from src.ui.sector.members_dialog import SectorMembersDialog
+
+    _write_stock_quotes(tmp_path, {'000001.SZ': (10.0, 2.0, 1e8)})
+    panel = load_sector_members(['000001.SZ'], store_root=tmp_path)
+    dialog = SectorMembersDialog('甲', panel, host=object())
+    dialog.show()
+
+    assert dialog.open_technical_analysis(0) is False
+    assert dialog.isHidden() is False
+    assert dialog.hint_label.isHidden() is False
+    assert '动作管理器未就绪' in dialog.hint_label.text()
