@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 from loguru import logger
 
+from src.backtest.engine.fills import FILL_MODEL_PARTIAL, summarize_partial_fills
 from src.backtest.engine.input_contract import (
     OUT_DATE,
     OUT_TS_CODE,
@@ -111,6 +112,13 @@ class ResultBuilder:
                 if ctx.dividend_tax_policy is not None
                 else {'mode': 'flat', 'flat_rate': ctx.dividend_tax_rate}),
         }
+        if ctx.fill_model == FILL_MODEL_PARTIAL:
+            # 部分成交专属键：默认 all_or_none 模式下不产出，旧结果键集合逐位不变
+            result['unfilled'] = ctx.unfilled_orders
+            result['partial_fill_stats'] = summarize_partial_fills(
+                self._partial_records(ctx),
+                max_participation=ctx.max_participation,
+                max_days=ctx.max_days)
         if isinstance(ctx.rules, LimitTableRules):
             # D4：涨跌停表/自算回退与命中拦截计数随结果导出，使「本次回测实际
             # 用的是表还是 A 侧自算、回退多少」可从产物直接读出，不再只存在于
@@ -145,6 +153,13 @@ class ResultBuilder:
 
         self._log_completion(ctx, total_return, risk_summary)
         return result
+
+    @staticmethod
+    def _partial_records(ctx: RunContext) -> List[Dict[str, Any]]:
+        """已结束委托日志 + 回测结束时仍在续做的剩余委托（status='open'）。"""
+        records = list(ctx.partial_order_log)
+        records.extend(order.to_record(date=None) for order in ctx.partial_orders.values())
+        return records
 
     def _build_risk_summary(self, ctx: RunContext) -> Dict[str, Any] | None:
         """汇总生效风控的规则集与逐笔拒单明细；风控未启用时返回 None。"""

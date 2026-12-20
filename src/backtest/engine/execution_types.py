@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Iterator, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from types import MappingProxyType
 from typing import Any, Dict, List, NamedTuple, Set, Tuple, TypedDict
@@ -23,6 +23,11 @@ from src.backtest.engine.corporate_actions import (
 )
 from src.backtest.engine.dividend_tax import DividendTaxPolicy
 from src.backtest.engine.execution_constants import CASH_EPS, DEFAULT_POOLED_CASH
+from src.backtest.engine.fills import (
+    DEFAULT_FILL_MODEL,
+    DEFAULT_MAX_DAYS,
+    DEFAULT_MAX_PARTICIPATION,
+)
 from src.backtest.engine.input_contract import (
     OUT_DATE,
     OUT_SIDE,
@@ -782,6 +787,19 @@ class RunContext:
     position_snapshots: List[Dict[str, Any]]
     #: 现金年化收益率（0 = 不计息，与既有行为逐位一致）
     cash_annual_rate: float = 0.0
+    # ---- fill_model='partial'：部分成交剩余委托与统计 ----
+    #: 撮合模式：'all_or_none'（默认）/ 'partial'
+    fill_model: str = DEFAULT_FILL_MODEL
+    #: 部分成交的参与率上限（占当日可成交额比例）
+    max_participation: float = DEFAULT_MAX_PARTICIPATION
+    #: 部分成交委托的最大存活交易日数，超过即撤单并计入 unfilled
+    max_days: int = DEFAULT_MAX_DAYS
+    #: 当前仍在续做的部分成交委托（code → PartialOrder）
+    partial_orders: Dict[str, Any] = field(default_factory=dict)
+    #: 已结束（全部成交 / 撤单）的部分成交委托记录，供汇总统计
+    partial_order_log: List[Dict[str, Any]] = field(default_factory=list)
+    #: 撤单记录（剩余未成交部分），等价于 expired_orders 的 partial 版本
+    unfilled_orders: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class BarPrices(NamedTuple):
