@@ -67,6 +67,7 @@
     "tests/test_backtest_input_contract.py",
     "tests/test_backtest_run_index_page.py",
     "tests/test_backtest_stale_filter.py",
+    "tests/test_backtest_trust_benchmark.py",
     "tests/test_backup_consistency_check.py",
     "tests/test_backup_critical_assets_archive.py",
     "tests/test_backup_root.py",
