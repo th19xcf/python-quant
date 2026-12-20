@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from src.ui.advice.tokens import TOKENS, palette_for
 from src.ui.base_task_page import BaseTaskPage
@@ -15,7 +23,7 @@ from src.ui.data_market_renderer import (
     UPDOWN_COLOR_FLAT,
     UPDOWN_COLOR_UP,
 )
-from src.ui.sector.assembly import SectorPanel
+from src.ui.sector.assembly import SectorPanel, load_sector_members
 from src.ui.table_sizing import (
     TABLE_FONT_SIZE_PX,
     SizedTableMixin,
@@ -121,14 +129,19 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
     #: 表格高度交给外层布局拉伸
     TABLE_FIXED_HEIGHT = False
 
-    def __init__(self, host: Any = None, parent: QWidget | None = None) -> None:
+    def __init__(self, host: Any = None, parent: QWidget | None = None,
+                 store_root: Any = None) -> None:
         super().__init__(parent)
         self.setObjectName(self.OBJECT_NAME)
         self._host = host
+        #: 装配与双击弹窗共用的本地列存根目录（None 走全局配置，测试可指向夹具）
+        self._store_root = store_root
         self.theme = 'dark' if is_dark_palette() else 'light'
         self._pal = palette_for(self.theme)
         self._panel: SectorPanel | None = None
         self._loaded = False
+        #: 当前打开的成分股行情弹窗（同一时刻只保留一个）
+        self._members_dialog: Any = None
         self._build_ui()
         self.setStyleSheet(_qss(self.theme, self.OBJECT_NAME))
         self._connect_task_signals()
@@ -163,6 +176,7 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
 
         self.table = self._make_table(list(self.HEADERS))
         self.table.hide()
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         root.addWidget(self.table, 1)
 
         self.empty_label = QLabel('尚未加载')
@@ -258,3 +272,48 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         if panel.required_tables:
             lines.append('所需数据表：' + '；'.join(panel.required_tables))
         return '\n\n'.join(lines)
+
+    # ------------------------------------------------------- 成分股行情弹窗
+    def _on_cell_double_clicked(self, row: int, _column: int) -> None:
+        """双击板块行 → 该板块成分股行情弹窗；空行或空成分只给提示。"""
+        self.open_members(row)
+
+    def open_members(self, row: int) -> Any:
+        """打开第 ``row`` 行对应板块的成分股行情弹窗。
+
+        成分直接取装配层已算好的 ``member_index``（沿用各板块 in_date /
+        out_date 的 PIT 口径），只在这个板块当前有效成分为空时给提示，
+        不打开空表、不填假值。返回打开的对话框，未打开时返回 ``None``。
+        """
+        from src.ui.sector.members_dialog import SectorMembersDialog
+
+        panel = self._panel
+        if panel is None or not panel.rows:
+            QMessageBox.information(self, '暂无板块数据', '板块数据尚未加载完成，请稍后再试。')
+            return None
+        if row < 0 or row >= len(panel.rows):
+            return None
+        key = panel.row_keys[row] if row < len(panel.row_keys) else ''
+        name = panel.rows[row][0] or key
+        codes = panel.member_index.get(key, ()) if key else ()
+        if not codes:
+            QMessageBox.information(
+                self, f'{name} 无成分',
+                f'{name} 当前无有效成分（或本地缺该板块成分表），无法展示成分股行情。')
+            return None
+        if self._members_dialog is not None:
+            self._members_dialog.close()
+            self._members_dialog = None
+        dialog = SectorMembersDialog(name, load_sector_members(
+            codes, store_root=self._store_root, as_of=self._panel_as_of()), parent=self)
+        self._members_dialog = dialog
+        dialog.show()
+        return dialog
+
+    def _panel_as_of(self) -> date | None:
+        """装配结果的快照日（行业取指数最新日，概念/地域取当日）。"""
+        as_of = self._panel.as_of if self._panel is not None else ''
+        try:
+            return date.fromisoformat(as_of)
+        except (TypeError, ValueError):
+            return None
