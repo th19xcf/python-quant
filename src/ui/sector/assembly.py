@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import polars as pl
 
@@ -66,6 +66,16 @@ CONCEPT_HEADERS: tuple[str, ...] = (
 REGION_HEADERS: tuple[str, ...] = (
     '地域', '成分家数', '等权涨跌幅%', '成交额(亿)', '上涨家数', '下跌家数', '20日涨跌幅%',
 )
+#: 成分股行情弹窗列（成交量按手、成交额与总市值按亿元；换手率与总市值取本地因子/估值表）
+MEMBER_HEADERS: tuple[str, ...] = (
+    '代码', '名称', '最新价', '涨跌幅%', '成交量(万手)', '成交额(亿)', '换手率%', '总市值(亿)',
+)
+#: 成分股行情只用到的行情列（按存在列读取，缺列留空）
+MEMBER_QUOTE_COLUMNS: tuple[str, ...] = ('date', 'close', 'pct_chg', 'volume', 'amount')
+#: 换手率事实表（与 ``src.data.local_store.turnover`` 同一路径口径）
+TURNOVER_REL = Path('factors') / 'stock_turnover.parquet'
+#: 估值日频快照（总市值，单位万元）
+VALUATION_REL = Path('meta') / 'financials' / 'valuation_daily.parquet'
 
 #: ``area`` 被误写成证监会行业门类的判据（与
 #: ``src/data/services/sync_stock.py::_is_industry_category_value`` 同口径：
@@ -87,10 +97,36 @@ class SectorPanel:
     empty_message: str = ''
     required_tables: tuple[str, ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
+    #: 与 ``rows`` 同序的板块键（行业 PIT 行业代码 / ``sector_type:name`` / 省份）
+    row_keys: tuple[str, ...] = ()
+    #: 板块键 → 当前有效成分 ``ts_code``（双击弹窗直接取用，不再重读成分表）
+    member_index: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def is_empty(self) -> bool:
         return not self.rows
+
+
+@dataclass(frozen=True)
+class SectorMembersPanel:
+    """单个板块的成分股行情：列头 + 数据行 + 缺失提示。"""
+
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...] = ()
+    as_of: str = ''
+    notes: tuple[str, ...] = field(default_factory=tuple)
+    required_tables: tuple[str, ...] = ()
+    #: 无行情（价格列留空）的成分数
+    missing_quotes: int = 0
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.rows
+
+    @property
+    def requires_data(self) -> tuple[str, ...]:
+        """缺数据时给出所需表路径；数据齐全时为空元组。"""
+        return self.required_tables
 
 
 # --------------------------------------------------------------------- 工具
@@ -123,6 +159,19 @@ def _empty_panel(headers: tuple[str, ...], message: str,
                  notes: tuple[str, ...] = ()) -> SectorPanel:
     return SectorPanel(headers=headers, empty_message=message,
                        required_tables=required, notes=notes)
+
+
+def _member_index(members: pl.DataFrame,
+                  group_column: str) -> dict[str, tuple[str, ...]]:
+    """板块键 → 有效成分代码（升序、去重），供双击成分股弹窗直接取用。"""
+    if members.height == 0 or group_column not in members.columns:
+        return {}
+    grouped = members.group_by(group_column).agg(
+        pl.col('ts_code').cast(pl.String).unique().sort().alias('codes'))
+    return {
+        str(record[group_column]): tuple(record['codes'])
+        for record in grouped.iter_rows(named=True)
+    }
 
 
 # --------------------------------------------------------------------- 行业
@@ -241,6 +290,7 @@ def load_industry_panel(store_root: str | Path | None = None,
         code = _industry_index_code(record['industry_l1'])
         quote = quotes.get(code) if code else None
         raw_rows.append({
+            'key': str(record['industry_l1']),
             'name': record['name'] or str(record['industry_l1']),
             'pct_chg': None if quote is None else quote['pct_chg'],
             'amount': None if quote is None else quote['amount'],
@@ -265,6 +315,8 @@ def load_industry_panel(store_root: str | Path | None = None,
         rows=rows,
         as_of=str(target),
         notes=tuple(notes),
+        row_keys=tuple(row['key'] for row in raw_rows),
+        member_index=_member_index(active, 'industry_l1'),
     )
 
 
@@ -368,8 +420,10 @@ def load_concept_panel(store_root: str | Path | None = None,
     market_amount = float(quotes['amount'].sum() or 0.0)
     grouped = _aggregate_groups(members, quotes)
     rows = []
+    row_keys = []
     for record in grouped.iter_rows(named=True):
         share = (record['amount'] / market_amount * 100) if market_amount else None
+        row_keys.append(str(record['group_id']))
         rows.append((
             record['group_name'] or record['group_id'],
             str(record['n_stocks']),
@@ -391,6 +445,8 @@ def load_concept_panel(store_root: str | Path | None = None,
                '涨跌幅、成交额与 20 日涨跌幅由成分股行情聚合（成分等权，20 日取后复权收盘派生），'
                '不是概念指数行情，与行业页的申万指数口径不同。',
                '成分为当期快照（in_date 为快照日、out_date 全空），历史成分不可得。'),
+        row_keys=tuple(row_keys),
+        member_index=_member_index(members, 'group_id'),
     )
 
 
@@ -565,8 +621,11 @@ def load_region_panel(store_root: str | Path | None = None,
         )
 
     grouped = _aggregate_groups(members, quotes)
-    rows = tuple(
-        (
+    rows = []
+    row_keys = []
+    for record in grouped.iter_rows(named=True):
+        row_keys.append(str(record['group_id']))
+        rows.append((
             record['group_name'] or record['group_id'],
             str(record['n_stocks']),
             _fmt_pct(record['eq_pct']),
@@ -574,17 +633,195 @@ def load_region_panel(store_root: str | Path | None = None,
             str(record['up_n']),
             str(record['down_n']),
             _fmt_pct(None if record['ret20'] is None else record['ret20'] * 100),
-        )
-        for record in grouped.iter_rows(named=True)
-    )
+        ))
     return SectorPanel(
         headers=REGION_HEADERS,
-        rows=rows,
+        rows=tuple(rows),
         as_of=str(target),
         empty_message='' if rows else (
             f'地域成分在所选时点无有效成分：需先跑 {REGION_NEXT_STEP}'),
         required_tables=() if rows else (source_table,),
         notes=tuple(notes + ['地域为一对一映射（一股一地域），家数可加总并与全市场对账。']),
+        row_keys=tuple(row_keys),
+        member_index=_member_index(members, 'group_id'),
+    )
+
+
+# ------------------------------------------------------------- 成分股行情
+def _last_member_quote(base: Path, code: str,
+                       target: date) -> dict[str, Any] | None:
+    """读单只成分股不晚于 ``target`` 的最后一根日线（路径口径同 LocalQuoteStore）。"""
+    from src.data.local_store.store import market_of
+
+    path = base / 'quotes' / 'stock' / market_of(code) / f'{code}.parquet'
+    if not path.is_file():
+        return None
+    frame = pl.read_parquet(path)
+    columns = [name for name in MEMBER_QUOTE_COLUMNS if name in frame.columns]
+    if 'date' not in columns:
+        return None
+    frame = frame.select(columns).filter(pl.col('date') <= pl.lit(target))
+    if frame.height == 0:
+        return None
+    return frame.sort('date').row(-1, named=True)
+
+
+def _member_names(base: Path, codes: Iterable[str]) -> tuple[dict[str, str], bool]:
+    """``ts_code`` → 名称；返回 ``(映射, stock_basic 是否可用)``。"""
+    path = base / STOCK_BASIC_REL
+    if not path.exists():
+        return {}, False
+    frame = pl.read_parquet(path)
+    if 'name' not in frame.columns or 'ts_code' not in frame.columns:
+        return {}, False
+    wanted = set(codes)
+    frame = frame.filter(pl.col('ts_code').cast(pl.String).is_in(list(wanted)))
+    return {
+        str(record['ts_code']): str(record['name'])
+        for record in frame.select(['ts_code', 'name']).iter_rows(named=True)
+        if record['name']
+    }, True
+
+
+def _member_turnover(base: Path, codes: Iterable[str],
+                     target: date) -> tuple[dict[str, float], bool]:
+    """``ts_code`` → 最新换手率（%）；返回 ``(映射, 换手率表是否可用)``。
+
+    读法复用 :func:`src.data.local_store.turnover.read_turnover`（按票惰性扫描
+    + LRU），不整表读入内存。
+    """
+    if not (base / TURNOVER_REL).exists():
+        return {}, False
+    from src.data.local_store.turnover import read_turnover
+
+    out: dict[str, float] = {}
+    for code in codes:
+        try:
+            frame = read_turnover(code, base, columns=('trade_date', 'turn'))
+        except (OSError, pl.exceptions.PolarsError):
+            return {}, False
+        if frame is None or frame.height == 0:
+            continue
+        frame = frame.filter(pl.col('trade_date') <= pl.lit(target))
+        if frame.height == 0:
+            continue
+        value = frame.sort('trade_date').row(-1, named=True)['turn']
+        if value is not None:
+            out[code] = float(value)
+    return out, True
+
+
+def _member_total_mv(base: Path, codes: Iterable[str],
+                     target: date) -> tuple[dict[str, float], bool]:
+    """``ts_code`` → 最新总市值（亿元，源表单位万元）；返回 ``(映射, 估值表是否可用)``。"""
+    path = base / VALUATION_REL
+    if not path.exists():
+        return {}, False
+    wanted = list(dict.fromkeys(codes))
+    try:
+        frame = (
+            pl.scan_parquet(path)
+            .select(['ts_code', 'trade_date', 'total_mv'])
+            .filter((pl.col('ts_code').is_in(wanted))
+                    & (pl.col('trade_date') <= pl.lit(target)))
+            .collect()
+            .sort('trade_date')
+            .group_by('ts_code').last()
+        )
+    except (OSError, pl.exceptions.PolarsError):
+        return {}, False
+    return {
+        str(record['ts_code']): float(record['total_mv']) / 1e4
+        for record in frame.iter_rows(named=True)
+        if record['total_mv'] is not None
+    }, True
+
+
+def load_sector_members(codes: Iterable[str], store_root: str | Path | None = None,
+                        as_of: date | None = None) -> SectorMembersPanel:
+    """单个板块的成分股行情（双击弹窗数据源）。
+
+    成分代码由页面从 ``SectorPanel.member_index`` 直接传入（沿用各板块
+    ``in_date`` / ``out_date`` 的 PIT 口径），本函数只补个股行情与名录，
+    不再重算成分。行情取本地列存每只标的最新一根日线，换手率取
+    ``factors/stock_turnover.parquet``，总市值取 ``meta/financials``
+    估值快照；任一表缺失时对应列留空并在 ``required_tables`` 中列出。
+    """
+    base = _store_root(store_root)
+    target = as_of or date.today()
+    ordered = list(dict.fromkeys(str(code) for code in codes))
+    if not ordered:
+        return SectorMembersPanel(headers=MEMBER_HEADERS)
+
+    quotes: dict[str, dict[str, Any]] = {}
+    latest: date | None = None
+    for code in ordered:
+        quote = _last_member_quote(base, code, target)
+        if quote is None:
+            continue
+        quotes[code] = quote
+        quote_date = quote['date']
+        if latest is None or quote_date > latest:
+            latest = quote_date
+
+    names, has_basic = _member_names(base, ordered)
+    turnover, has_turnover = _member_turnover(base, ordered, target)
+    total_mv, has_valuation = _member_total_mv(base, ordered, target)
+
+    raw_rows: list[dict[str, Any]] = []
+    for code in ordered:
+        quote = quotes.get(code)
+        raw_rows.append({
+            'code': code,
+            'name': names.get(code, _EMPTY_TEXT),
+            'pct_chg': None if quote is None else quote.get('pct_chg'),
+            'close': None if quote is None else quote.get('close'),
+            'volume': None if quote is None else quote.get('volume'),
+            'amount': None if quote is None else quote.get('amount'),
+            'turn': turnover.get(code),
+            'total_mv': total_mv.get(code),
+        })
+
+    # 与板块页一致：涨跌幅降序，无行情的成分排最后
+    raw_rows.sort(key=lambda row: (
+        row['pct_chg'] is None, -(row['pct_chg'] or 0.0), row['code']))
+
+    rows = tuple(
+        (
+            row['code'],
+            row['name'],
+            _EMPTY_TEXT if row['close'] is None else f'{float(row["close"]):.2f}',
+            _fmt_pct(row['pct_chg']),
+            _EMPTY_TEXT if row['volume'] is None else f'{float(row["volume"]) / 1e4:.2f}',
+            _fmt_amount(row['amount']),
+            _fmt_pct(row['turn']),
+            _EMPTY_TEXT if row['total_mv'] is None else f'{float(row["total_mv"]):.2f}',
+        )
+        for row in raw_rows
+    )
+
+    notes = ['行情取本地列存 quotes/stock 每只标的最新一根日线，不做盘中刷新。']
+    required: list[str] = []
+    if not quotes:
+        notes.append('缺个股行情（quotes/stock），价格、涨跌幅、成交量与成交额列留空。')
+        required.append('quotes/stock/**/*.parquet')
+    if not has_basic:
+        notes.append('缺 meta/stock_basic.parquet（ts_code, name），名称列留空。')
+        required.append(f'{STOCK_BASIC_REL.as_posix()}（ts_code, name）')
+    if not has_turnover:
+        notes.append('缺 factors/stock_turnover.parquet，换手率列留空。')
+        required.append(TURNOVER_REL.as_posix())
+    if not has_valuation:
+        notes.append('缺 meta/financials/valuation_daily.parquet，总市值列留空。')
+        required.append(VALUATION_REL.as_posix())
+
+    return SectorMembersPanel(
+        headers=MEMBER_HEADERS,
+        rows=rows,
+        as_of=str(latest or target),
+        notes=tuple(notes),
+        required_tables=tuple(required),
+        missing_quotes=len(ordered) - len(quotes),
     )
 
 
