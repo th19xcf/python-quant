@@ -685,12 +685,13 @@
     {
       "path": "tools/build_area_map.py",
       "category": "数据修复与补数",
-      "purpose": "地域映射生成：由 meta/stock_basic.parquet 的 area 生成 meta/region/area_map.parquet（area/province/province_code/level/source/updated_at），按 sync_stock 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘。",
+      "purpose": "地域映射生成：按优先级自动探测省份来源（meta/stock_basic.parquet 的 area/province/region/area_name/省份/地区 → meta/region_members.parquet 的 sector_name 地域成分），生成 meta/region/area_map.parquet（area/province/province_code/level/source/updated_at），按 sync_stock 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘；命中来源与探测顺序打进终端与 --json，全部未命中时列清已尝试表/列与下一步同步命令。",
       "usage": [
         "python tools/build_area_map.py --help",
         "python tools/build_area_map.py --dry-run",
         "python tools/build_area_map.py --apply",
-        "python tools/build_area_map.py --apply --min-coverage 0.98"
+        "python tools/build_area_map.py --apply --min-coverage 0.98",
+        "python tools/build_area_map.py --source-table meta/region_members.parquet --column sector_name --apply"
       ],
       "callers": [
         "人工补数（地域页映射表生成/半年重建）"
