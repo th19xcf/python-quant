@@ -25,6 +25,13 @@ from .report import (
     PerformanceReport,
     build_performance_report,
 )
+from .robustness import (
+    ReturnsMatrix,
+    cscv_pbo_dsr,
+    load_returns_matrix,
+    matrix_from_equity_map,
+    monthly_returns_from_equity,
+)
 
 __all__ = [
     'RECON_COLUMNS',
@@ -32,11 +39,16 @@ __all__ = [
     'STATUS_OK',
     'STATUS_REQUIRES_DATA',
     'PerformanceReport',
+    'ReturnsMatrix',
     'build_performance_report',
+    'cscv_pbo_dsr',
     'equity_curve_to_series',
     'load_benchmark_csv',
     'load_pbo_payload',
     'load_result_payload',
+    'load_returns_matrix',
+    'matrix_from_equity_map',
+    'monthly_returns_from_equity',
     'reconcile_result',
     'render_html',
     'render_markdown',

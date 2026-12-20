@@ -39,6 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--workers', type=int, default=1, help='并行进程数')
     parser.add_argument('--check-serial', action='store_true',
                         help='同批点再串行跑一遍逐值比对（不一致退出 6）')
+    parser.add_argument('--with-nav', action='store_true',
+                        help='成功点额外保留净值序列（供 performance_report '
+                             '--pbo-matrix 直出 PBO/DSR）')
     parser.add_argument('--csv', type=Path, default=None,
                         help='汇总 CSV 落点（缺省不写）')
     parser.add_argument('--apply', action='store_true', help='实跑；缺省只展开网格')
@@ -89,7 +92,8 @@ def main(argv=None, *, runner=None) -> int:
     try:
         payload = grid_mod.run_grid(spec, parsed, workers=args.workers,
                                     runner=runner,
-                                    check_serial=args.check_serial)
+                                    check_serial=args.check_serial,
+                                    include_nav=args.with_nav)
     except ValueError as exc:
         print(f'错误：{exc}', file=sys.stderr)
         return exits.EXIT_USAGE

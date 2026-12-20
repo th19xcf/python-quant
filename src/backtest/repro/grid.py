@@ -123,11 +123,14 @@ def _point_metrics(result: Dict[str, Any] | None) -> Dict[str, Any]:
 
 def run_grid(spec: Dict[str, Any], grid: Dict[str, List[Any]], *,
              workers: int = 1, runner: Runner | None = None,
-             check_serial: bool = False) -> Dict[str, Any]:
+             check_serial: bool = False,
+             include_nav: bool = False) -> Dict[str, Any]:
     """执行网格：逐点隔离失败，返回结果行 + 汇总。
 
     ``check_serial`` 为真时同一批点再串行跑一遍，逐值比对并行结果，
     不一致即把首个差异写进 ``consistency``（由 CLI 转成退出码 6）。
+    ``include_nav`` 为真时每个成功点额外保留净值序列（供 PBO/DSR 的收益矩阵
+    直出使用）；默认不写，避免结果 JSON 体积膨胀。
     """
     points = expand_grid(grid)
     built = build_point_specs(spec, points)
@@ -168,6 +171,8 @@ def run_grid(spec: Dict[str, Any], grid: Dict[str, List[Any]], *,
         digests = artifact_digests(outcome.result or {})
         row['trades_sha256'] = digests['trades']['sha256']
         row['metrics_sha256'] = digests['metrics']['sha256']
+        if include_nav:
+            row['nav'] = (outcome.result or {}).get('nav') or []
         statuses.append(outcome.status)
         rows.append(row)
 

@@ -20,6 +20,7 @@ import pandas as pd
 from .extended_metrics import DEFAULT_PARTICIPATION_CAP, pbo_block
 from .inputs import equity_curve_to_series, trades_to_frame
 from .metrics import compute_metrics
+from .robustness import DEFAULT_N_BLOCKS
 
 STATUS_OK = 'ok'
 STATUS_REQUIRES_DATA = 'requires_data'
@@ -73,6 +74,11 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
                              benchmark_source: str | None = None,
                              pbo: dict[str, Any] | None = None,
                              pbo_source: str | None = None,
+                             pbo_matrix: pd.DataFrame | None = None,
+                             pbo_matrix_source: str | None = None,
+                             pbo_n_blocks: int = DEFAULT_N_BLOCKS,
+                             pbo_n_trials: int | None = None,
+                             pbo_periods_per_year: int = 12,
                              title: str = '回测绩效报告',
                              frequency: str = 'daily',
                              risk_free_rate: float = 0.0,
@@ -94,6 +100,12 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
         pbo: 本地 PBO 计算结果（``tools/l6_robustness.py --out`` 产物）；
             缺失时报告写 ``not_executed`` 并给生成命令，不自行重算。
         pbo_source: PBO 结果文件路径。
+        pbo_matrix: 多试验收益矩阵（行 = 期间，列 = 试验）；给出时现场算
+            CSCV PBO 与 DSR，优先级高于 ``pbo`` 结果文件。
+        pbo_matrix_source: 收益矩阵来源描述（文件路径）。
+        pbo_n_blocks: CSCV 块数（偶数，短样本自动降块）。
+        pbo_n_trials: DSR 的试验数 N；缺省取矩阵列数。
+        pbo_periods_per_year: 收益频率（月频 12，仅记录）。
         title: 报告标题。
         frequency: 净值频率，决定风险指标年化因子。
         risk_free_rate: 年化无风险利率（小数）。
@@ -146,7 +158,10 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
             frequency=frequency, risk_free_rate=risk_free_rate,
             rolling_window=rolling_window, top_drawdowns=top_drawdowns,
             participation_cap=participation_cap)
-        metrics['pbo'] = pbo_block(pbo, pbo_source)
+        metrics['pbo'] = pbo_block(
+            pbo, pbo_source, matrix=pbo_matrix, matrix_source=pbo_matrix_source,
+            n_blocks=pbo_n_blocks, n_trials=pbo_n_trials,
+            periods_per_year=pbo_periods_per_year)
 
     computed_crosscheck = None
     if crosscheck and metrics:
