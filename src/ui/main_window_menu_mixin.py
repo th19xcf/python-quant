@@ -48,7 +48,6 @@ class MainWindowMenuMixin:
             ("自选股", None),
             ("全景图", None),
             ("沪深京指数", self.data_view_manager.show_index_overview),
-            ("沪深京板块", self.open_sector_tabs),
             ("沪深京个股", None),
         ])
 
@@ -128,7 +127,6 @@ class MainWindowMenuMixin:
             "自选股": "📋",
             "全景图": "🌐",
             "沪深京指数": "📊",
-            "沪深京板块": "🏢",
             "沪深京个股": "📈",
 
             # 交易菜单图标
@@ -193,11 +191,6 @@ class MainWindowMenuMixin:
             else:
                 action.triggered.connect(callback)
             menu.addAction(action)
-
-    def open_sector_tabs(self) -> None:
-        """菜单「沪深京板块」：切到板块页签的行业板块子页。"""
-        if hasattr(self, 'show_sector_tab'):
-            self.show_sector_tab(0)
 
     def open_quant_workbench(self) -> None:
         """打开「回测工作台」标签页（新建回测 / 运行队列 / 结果看板 / 运行清单）。

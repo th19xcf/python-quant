@@ -166,8 +166,13 @@ def test_main_launches_window_and_cleans_up(monkeypatch, qapp, tmp_path, windows
     assert window.maximized is True
     # 不写死标签总数：新增页时只需确认新页已挂载且位于末尾
     assert window.etf_timing_page is not None
-    assert window.sector_tabs_page is not None
-    assert window.tab_widget.tabText(window.tab_widget.count() - 1) == '沪深京板块'
+    assert window.market_tabs_page is not None
+    assert window.tab_widget.tabText(window.tab_widget.count() - 1) == 'ETF仓位择时'
+    top_texts = [
+        window.tab_widget.tabText(index) for index in range(window.tab_widget.count())
+    ]
+    # 板块页签已并入行情页内部，顶层不再有独立标签
+    assert '沪深京板块' not in top_texts
     assert window.advice_page is not None
 
     app = records.apps[0]

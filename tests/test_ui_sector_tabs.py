@@ -1,4 +1,4 @@
-"""「沪深京板块」三页签：装配层、列头/默认排序、空态与导航分发（离屏）。"""
+"""行情页内板块子页签：装配层、列头/默认排序、空态与页面切换（离屏）。"""
 
 import pytest
 
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import polars as pl
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QMainWindow, QWidget
 
 from src.ui.data_market_renderer import (
     UPDOWN_COLOR_DOWN,
@@ -21,11 +21,12 @@ from src.ui.data_market_renderer import (
 from src.ui.main_window_menu_mixin import MainWindowMenuMixin
 from src.ui.main_window_navigation_mixin import MainWindowNavigationMixin
 from src.ui.sector import (
+    MARKET_TAB_LABEL,
     TAB_LABELS,
     ConceptSectorPage,
     IndustrySectorPage,
+    MarketTabsPage,
     RegionSectorPage,
-    SectorTabsPage,
 )
 from src.ui.sector.assembly import (
     CONCEPT_HEADERS,
@@ -55,14 +56,6 @@ class _FakeTabs:
         self.current_index = index
 
 
-class _FakeSectorPage:
-    def __init__(self) -> None:
-        self.shown: list[int] = []
-
-    def show_tab(self, index: int) -> None:
-        self.shown.append(index)
-
-
 class _NavItem:
     def __init__(self, text: str, parent=None) -> None:
         self._text = text
@@ -78,8 +71,6 @@ class _NavItem:
 class _NavHost(MainWindowNavigationMixin):
     def __init__(self) -> None:
         self.tab_widget = _FakeTabs()
-        self.sector_tabs_page = _FakeSectorPage()
-        self.sector_tabs_tab = object()
         self.current_market_view = None
 
 
@@ -472,43 +463,36 @@ def test_region_page_empty_state_hides_table(qapp, tmp_path):
     assert page.table.columnCount() == len(REGION_HEADERS)
 
 
-def test_sector_tabs_switches_pages_without_market_table(qapp, monkeypatch):
-    page = SectorTabsPage()
+def test_market_tabs_switches_pages_without_market_table(qapp, monkeypatch):
+    page = MarketTabsPage(QWidget())
     loaded = []
     for sub_page in (page.industry_page, page.concept_page, page.region_page):
         monkeypatch.setattr(
             sub_page, 'load_async', lambda refresh=False, _p=sub_page: loaded.append(_p))
 
-    assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == list(TAB_LABELS)
+    labels = [page.tabs.tabText(i) for i in range(page.tabs.count())]
+    assert labels == [MARKET_TAB_LABEL, *TAB_LABELS]
+    # 行情主内容默认选中
+    assert page.tabs.currentIndex() == 0
     page.show_tab(2)
-    assert page.tabs.currentIndex() == 2
+    assert page.tabs.currentIndex() == 3
     assert page.current_page() is page.region_page
     assert loaded == [page.region_page]
+    page.show_market()
+    assert page.tabs.currentIndex() == 0
 
 
 # ------------------------------------------------------------- 导航与菜单
-def test_nav_dispatch_sector_items_to_sector_page():
-    host = _NavHost()
-    parent = _NavItem('沪深京板块')
-
-    host._on_nav_item_clicked_impl(_NavItem('地域板块', parent), 0)
-
-    assert host.sector_tabs_page.shown == [2]
-    assert host.tab_widget.current_widget is host.sector_tabs_tab
-    # 不得回落行情页
-    assert host.tab_widget.current_index is None
-
-
-def test_nav_same_text_under_other_parent_still_goes_market():
+def test_nav_sector_text_still_goes_market_page():
+    """导航树里的「行业板块」不再有独立板块页，点击只回落行情页。"""
     host = _NavHost()
 
     host._on_nav_item_clicked_impl(_NavItem('行业板块', _NavItem('全景图')), 0)
 
-    assert host.sector_tabs_page.shown == []
     assert host.tab_widget.current_index == 0
 
 
-def test_menu_sector_item_enabled(qapp):
+def test_menu_has_no_sector_item(qapp):
     class _MenuWindow(MainWindowMenuMixin, QMainWindow):
         pass
 
@@ -522,16 +506,11 @@ def test_menu_sector_item_enabled(qapp):
     )
     window.open_quant_workbench = lambda: None
     window.open_strategy_lab = lambda: None
-    triggers = []
-    window.show_sector_tab = lambda index: triggers.append(index)
 
     window.create_menu_bar()
-    action = next(action for action in window.findChildren(QAction)
-                  if action.text().endswith('沪深京板块'))
-    assert action.isEnabled()
 
-    action.trigger()
-    assert triggers == [0]
+    assert not [action for action in window.findChildren(QAction)
+                if action.text().endswith('沪深京板块')]
 
 
 # ------------------------------------------------- 地域数据源优先级与空态区分
