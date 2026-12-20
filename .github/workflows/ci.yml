@@ -143,6 +143,10 @@ jobs:
             tests/test_st_status_service_offline.py \
             tests/test_verdict_gate.py tests/test_l3_lineage_check.py \
             tests/test_l6_robustness.py \
+            tests/test_partial_fill.py tests/test_runner_foundation_extensions.py \
+            tests/test_runner_portfolio_construction.py \
+            tests/test_performance_report.py tests/test_repro_manifest.py \
+            tests/test_repro_walkforward_grid.py \
             --cov=src/backtest/costs --cov=src/backtest/engine --cov=src/risk \
             --cov=src/core --cov=src/usecases \
             --cov=src/data/services --cov=src/data/quality \

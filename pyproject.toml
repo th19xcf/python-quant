@@ -368,6 +368,9 @@ files = [
     "tools/fetch_sector_members.py",
     "tools/build_area_map.py",
     "tools/run_backtest_spec.py",
+    "tools/repro/repro_manifest.py",
+    "tools/repro/walk_forward.py",
+    "tools/repro/grid_scan.py",
 ]
 follow_imports = "silent"
 
