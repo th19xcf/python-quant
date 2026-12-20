@@ -303,6 +303,27 @@ def make_run_id(name: str, head: str, now: datetime | None = None) -> str:
     return f'{stamp}_{name}_{head[:7]}'
 
 
+def random_record(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """本次运行的随机种子：请求值、实际生效值、注入结果与来源。
+
+    未指定种子时 ``effective_seed`` 为 ``null``、``seeded`` 为 ``false``，
+    表示未改动任何随机源（默认数值行为与改动前一致）。旧字段
+    ``random_seed`` 作为惰性元数据原样记录，不参与消费。
+    """
+    resolved = spec.get('_resolved') or {}
+    block = resolved.get('random') or {}
+    applied = block.get('applied')
+    return {
+        'requested_seed': block.get('requested'),
+        'effective_seed': block.get('effective'),
+        'source': block.get('source', 'default'),
+        'seeded': applied is not None,
+        'applied': applied,
+        'legacy_random_seed': resolved.get('random_seed'),
+        'note': block.get('note', ''),
+    }
+
+
 def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
               repro: Dict[str, Any], spec: Dict[str, Any],
               recipe_bytes: bytes | None = None,
@@ -336,6 +357,8 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
         # 本次净值的执行口径（默认 0 计息 / auto 推断 = 与历史口径一致）。
         'execution_assumptions': _execution_assumptions(resolved['portfolio']),
         'experimental': bool(spec.get('experimental', False)),
+        # 随机种子入口：请求值 / 实际生效值 / 注入的 RNG 源，未指定即不注入。
+        'random': random_record(spec),
         'cost_note': ('零成本实验，不得用于正式结论'
                       if resolved['cost']['stamp_tax_basis'] == 'fixed_0.0%' else ''),
         'metrics': result['metrics'],
