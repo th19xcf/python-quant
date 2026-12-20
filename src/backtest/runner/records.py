@@ -325,6 +325,10 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
         'contract_violations': result['contract_violations'],
         'nav_rows': len(result['nav']),
     }
+    # 非默认配置（非等权 / 组合约束 / threshold）才追加报告，默认结果键集合不变。
+    for key in ('weights_report', 'constraints_report', 'rebalance_events'):
+        if result.get(key) is not None:
+            payload[key] = result[key]
     payload['positions'] = _write_positions(
         run_dir, result.get('position_snapshots'))
     (run_dir / 'metrics.json').write_text(

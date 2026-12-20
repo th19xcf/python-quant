@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+import numpy as np
 import polars as pl
 from loguru import logger
 
@@ -18,6 +19,7 @@ from src.backtest.engine.input_contract import BAR_CONTRACT
 from src.backtest.engine.limit_table_rules import limit_table_enabled
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
 from src.backtest.strategies.base_strategy import BaseStrategy
+from src.data.local_store.paths import store_root
 from src.data.services.panel_inputs import load_local_dividends, load_st_status
 from src.risk import (
     NoSuspendedTrade,
@@ -29,7 +31,7 @@ from src.risk import (
 from src.risk.tradability import latest_mean_amount
 from src.utils.dates import as_date
 
-from . import compute, extensions
+from . import compute, constraints, extensions, portfolio, threshold
 from .errors import SpecError
 from .industry_mode import IndustryCoverageError, IndustryMappingMode
 from .registry import CONDITIONS
@@ -196,12 +198,14 @@ def build_path(ctx: compute.Context, spec: Dict[str, Any],  # noqa: C901 - 待�
 
 def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
                     cash_buffer: float,
-                    weighting: str = 'equal') -> Dict[str, Dict[date, Tuple[str, float]]]:
+                    weighting: str = 'equal',
+                    weights_by_day: Dict[date, Dict[str, float]] | None = None
+                    ) -> Dict[str, Dict[date, Tuple[str, float]]]:
     """把成分路径转成两腿信号表：前一日收盘卖、调仓日收盘买（引擎次日开盘撮合）。
 
     语义已定案（2026-11-30，不在运行期再分支）：
 
-    - **调仓日买腿**：当日全部成分按 ``weight=(1-cash_buffer)/N`` 下
+    - **调仓日买腿**：当日全部成分按 ``weight=(1-cash_buffer)*w`` 下
       ``target_weight`` 买单，把不足目标权重的部分补到目标；
     - **前一日卖腿**：同一批成分按同一 ``weight`` 下 ``target_weight`` 卖单，
       只把**超出**新目标权重的部分减到目标（缩量，不是全清）；新进成分当日
@@ -211,25 +215,42 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
     卖腿比买腿早一个交易日，目的是让卖出现金在买入腿执行前入账；保留成分
     因此可能短暂低于目标权重，由次日买腿补回。需要「调仓日一次性换仓」
     的调用方应自行改信号，不在本函数加开关。
+
+    ``weights_by_day`` 给出每个调仓日归一化到 1 的目标权重（score /
+    inverse_vol / risk_parity / 约束调整后）；缺省时按 ``equal`` 逐值计算，
+    与解冻前完全一致。非 equal 方法缺显式权重直接报错，不回退等权。
     """
     schedules: Dict[str, Dict[date, Tuple[str, float]]] = {}
-    if weighting != 'equal':
-        # 非等权尚未实现（spec 层已登记 not_executed 并在执行前拒绝），
-        # 这里再挡一次，防止直接调用方产出与标注不符的权重。
-        raise SpecError(f'weighting={weighting} 尚未实现（not_executed），只支持 equal')
+    if weighting != 'equal' and weights_by_day is None:
+        raise SpecError(
+            f'weighting={weighting} 需要显式的每日目标权重（weights_by_day），'
+            '不得静默回退等权')
     prev: Set[str] = set()
     for day in sorted(path):
         codes = path[day]
         if not codes:
             continue
-        weight = (1.0 - cash_buffer) / len(codes)
+        if weights_by_day is None:
+            day_weights = {code: (1.0 - cash_buffer) / len(codes) for code in codes}
+        else:
+            source = weights_by_day.get(day)
+            if source is None:
+                raise SpecError(f'weights_by_day 缺少调仓日 {day} 的目标权重')
+            missing = [code for code in codes if code not in source]
+            if missing:
+                raise SpecError(
+                    f'weights_by_day[{day}] 缺少成分权重：{missing[:5]}')
+            day_weights = {code: float(source[code]) * (1.0 - cash_buffer)
+                           for code in codes}
         sell_day = prev_day.get(day)
         current = set(codes)
         for code in codes:
             sig = schedules.setdefault(code, {})
-            if sell_day is not None:
-                sig[sell_day] = ('sell', weight)
-            sig[day] = ('buy', weight)
+            # 卖腿日若本身也是调仓日（threshold 连续触发），只留买腿避免
+            # 同一天同一标的被卖/买信号互相覆盖。
+            if sell_day is not None and sell_day not in path:
+                sig[sell_day] = ('sell', day_weights[code])
+            sig[day] = ('buy', day_weights[code])
         for code in prev - current:
             if sell_day is not None:
                 schedules.setdefault(code, {})[sell_day] = ('sell', 0.0)
@@ -240,6 +261,259 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
 # ---------------------------------------------------------------------------
 # 引擎调用
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 目标权重与组合约束
+# ---------------------------------------------------------------------------
+
+STYLE_LABELS_FILE = store_root() / 'meta' / 'style_labels.parquet'
+BENCHMARK_DAILY_FILE = store_root() / 'meta' / 'benchmark_daily.parquet'
+
+
+def _simple_return_maps(data: Dict[str, pl.DataFrame],
+                        codes: Set[str] | None = None) -> Dict[str, Dict[date, float]]:
+    """逐标的日收益映射（``close_t/close_{t-1}-1``），供风险平价与约束使用。
+
+    ``codes`` 非空时只计算这些标的：权重与约束只消费成分内的收益，避免
+    全市场回测把整池收益摊成字典。
+    """
+    out: Dict[str, Dict[date, float]] = {}
+    for code, df in data.items():
+        if codes is not None and code not in codes:
+            continue
+        days = df['date'].to_list()
+        close = df['close'].to_numpy().astype('float64')
+        series: Dict[date, float] = {}
+        for i in range(1, close.size):
+            prev, cur = close[i - 1], close[i]
+            if prev > 0 and cur > 0:
+                series[days[i]] = float(cur / prev - 1.0)
+        out[code] = series
+    return out
+
+
+def _load_optional_frame(path: Any, columns: List[str]) -> pl.DataFrame | None:
+    if not path.is_file():
+        return None
+    from src.data.local_store import read_parquet_frame
+
+    try:
+        return read_parquet_frame(path, columns=columns)
+    except (OSError, ValueError, KeyError, pl.exceptions.PolarsError) as exc:
+        logger.warning('可选标签/基准文件不可读，按 requires_data 处理：{}（{}）',
+                       path, type(exc).__name__)
+        return None
+
+
+def _load_style_labels() -> Dict[str, str] | None:
+    """可选风格标签（``ts_code, style``）；文件缺失即视为无标签来源。"""
+    frame = _load_optional_frame(STYLE_LABELS_FILE, ['ts_code', 'style'])
+    if frame is None:
+        return None
+    return dict(zip(frame['ts_code'].to_list(), frame['style'].to_list(),
+                    strict=False))
+
+
+def _load_benchmark_returns() -> Dict[date, float] | None:
+    """可选基准日收益（``date/trade_date, close``）；缺失即无基准。"""
+    from src.data.local_store import read_parquet_frame
+
+    if not BENCHMARK_DAILY_FILE.is_file():
+        return None
+    try:
+        columns = read_parquet_frame(BENCHMARK_DAILY_FILE).columns
+        date_col = 'trade_date' if 'trade_date' in columns else 'date'
+        frame = read_parquet_frame(BENCHMARK_DAILY_FILE,
+                                   columns=[date_col, 'close']).sort(date_col)
+    except (OSError, ValueError, KeyError, pl.exceptions.PolarsError):
+        return None
+    days = [as_date(d) for d in frame[date_col].to_list()]
+    close = frame['close'].to_numpy().astype('float64')
+    out: Dict[date, float] = {}
+    for i in range(1, close.size):
+        day = days[i]
+        if day is None or close[i - 1] <= 0 or close[i] <= 0:
+            continue
+        out[day] = float(close[i] / close[i - 1] - 1.0)
+    return out
+
+
+def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
+                 path: Dict[date, List[str]],
+                 returns: Dict[str, Dict[date, float]] | None
+                 ) -> Tuple[Dict[date, Dict[str, float]], int]:
+    """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。"""
+    info = spec['_resolved']['extensions']['weighting']
+    method = info['effective']
+    params = info.get('parameters') or {}
+    window = int(params.get('vol_window') or portfolio.DEFAULT_VOL_WINDOW)
+    fallback = 0
+    out: Dict[date, Dict[str, float]] = {}
+    if method == 'equal':
+        return {day: portfolio.equal_weights(codes) for day, codes in path.items()}, 0
+    if method == 'score':
+        factor = spec['_resolved']['factor']
+        if factor is None:
+            raise SpecError('weighting=score 需要 factor 截面（factor 不能为 null）')
+        panel = ctx.factor(factor['name'], factor['params'])
+        direction = factor['quantile']['direction']
+        for day, codes in path.items():
+            values = panel.get(day, {})
+            scores = {code: values[code] for code in codes if code in values}
+            weights = portfolio.score_weights(scores, direction)
+            if not weights:
+                weights = portfolio.equal_weights(codes)
+                fallback += 1
+            out[day] = {code: weights.get(code, 0.0) for code in codes}
+        return out, fallback
+    if method == 'inverse_vol':
+        panel = ctx.factor('vol', {'window': window})
+        for day, codes in path.items():
+            values = panel.get(day, {})
+            vols = {code: values[code] for code in codes if code in values}
+            weights = portfolio.inverse_vol_weights(vols)
+            if not weights:
+                weights = portfolio.equal_weights(codes)
+                fallback += 1
+            out[day] = {code: weights.get(code, 0.0) for code in codes}
+        return out, fallback
+    for day, codes in path.items():
+        weights, _usable, _reason = portfolio.risk_parity_weights(
+            returns or {}, codes, day, window)
+        if not weights:
+            weights = portfolio.equal_weights(codes)
+            fallback += 1
+        out[day] = {code: weights.get(code, 0.0) for code in codes}
+    return out, fallback
+
+
+def _constraints_enabled(conf: Dict[str, Any]) -> bool:
+    if any(bool(conf.get(name)) for name in extensions.CONSTRAINT_FLAGS):
+        return True
+    return any(conf.get(name) is not None for name in extensions.CONSTRAINT_LIMITS)
+
+
+def _apply_constraints(
+    weights_by_day: Dict[date, Dict[str, float]], spec: Dict[str, Any],
+    returns: Dict[str, Dict[date, float]] | None,
+    benchmark: Dict[date, float] | None,
+    industry_lookup: Any, style_labels: Dict[str, str] | None,
+) -> Tuple[Dict[date, Dict[str, float]], Dict[date, Dict[str, Any]], int]:
+    """逐调仓日施加组合约束与单票上限，返回权重、逐日报告与触顶天数。"""
+    conf = spec['_resolved']['extensions']['constraints']['requested']
+    info = spec['_resolved']['extensions']['weighting']
+    cap = (info.get('parameters') or {}).get('max_weight')
+    reports: Dict[date, Dict[str, Any]] = {}
+    prev: Dict[str, float] | None = None
+    cap_days = 0
+    for day in sorted(weights_by_day):
+        weights = dict(weights_by_day[day])
+        labels = (industry_lookup.at(day, list(weights))
+                  if industry_lookup is not None else None)
+        weights, report = constraints.apply_constraints(
+            weights, conf, day=day, industry_labels=labels,
+            style_labels=style_labels, returns=returns,
+            benchmark_returns=benchmark, prev_weights=prev)
+        weights, binding, _cash = portfolio.apply_position_cap(weights, cap)
+        cap_days += int(binding)
+        weights_by_day[day] = weights
+        if report:
+            reports[day] = report
+        prev = weights
+    return weights_by_day, reports, cap_days
+
+
+def _weights_report(method: str, spec: Dict[str, Any],
+                    weights_by_day: Dict[date, Dict[str, float]],
+                    fallback_days: int, cap_days: int,
+                    data: Dict[str, pl.DataFrame]) -> Dict[str, Any]:
+    """权重报告：方法、集中度、有效持仓数、上限触顶与整手现金残差。"""
+    info = spec['_resolved']['extensions']['weighting']
+    params = info.get('parameters') or {}
+    days = sorted(weights_by_day)
+    stats = [portfolio.concentration(weights_by_day[day]) for day in days]
+    sums = [item['weight_sum'] for item in stats]
+    hhi = [item['hhi'] for item in stats if item['hhi'] is not None]
+    eff = [item['effective_n'] for item in stats if item['effective_n'] is not None]
+    maxima = [item['max_weight'] for item in stats
+              if item['max_weight'] is not None]
+    report: Dict[str, Any] = {
+        'method': method,
+        'max_weight': params.get('max_weight'),
+        'vol_window': (params.get('vol_window') if method != 'equal' else None),
+        'rebalances': len(days),
+        'weight_sum_min': round(min(sums), 8) if sums else None,
+        'weight_sum_max': round(max(sums), 8) if sums else None,
+        'max_weight_actual': round(max(maxima), 6) if maxima else None,
+        'hhi_mean': round(sum(hhi) / len(hhi), 6) if hhi else None,
+        'effective_n_mean': round(sum(eff) / len(eff), 4) if eff else None,
+        'cap_binding_days': cap_days,
+        'fallback_days': fallback_days,
+    }
+    if days:
+        first = days[0]
+        prices: Dict[str, float] = {}
+        for code in weights_by_day[first]:
+            df = data.get(code)
+            if df is None:
+                continue
+            dates = df['date'].to_numpy()
+            idx = int(np.searchsorted(dates, np.datetime64(first)))
+            if idx < dates.size and dates[idx] == np.datetime64(first):
+                prices[code] = float(df['close'].to_numpy()[idx])
+        portfolio_conf = spec['_resolved']['portfolio']
+        lots = portfolio.round_to_lots(weights_by_day[first], prices,
+                                       portfolio_conf['initial_capital'],
+                                       portfolio_conf['lot_size'])
+        report['lot_rounding'] = {
+            'lot_size': portfolio_conf['lot_size'],
+            'reference_date': first.isoformat(),
+            'reference_capital': portfolio_conf['initial_capital'],
+            'invested_weight': round(lots['invested_weight'], 8),
+            'residual_cash_weight': round(lots['residual_cash_weight'], 8),
+        }
+    return report
+
+
+def _constraints_report(per_day: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
+    """把逐日约束报告汇总为「是否生效 / 实际值 / 限额 / 是否放松」。"""
+    names = sorted({name for report in per_day.values() for name in report})
+    out: Dict[str, Any] = {'days': len(per_day)}
+    for name in names:
+        items = [report[name] for report in per_day.values() if name in report]
+        statuses = [item['status'] for item in items]
+        values = [item['value'] for item in items if item['value'] is not None]
+        notes = [item.get('note') for item in items if item.get('note')]
+        if statuses and all(status == 'requires_data' for status in statuses):
+            status = 'requires_data'
+        elif 'applied' in statuses:
+            status = 'applied'
+        else:
+            status = 'not_binding'
+        out[name] = {
+            'status': status,
+            'value': max(values) if values else None,
+            'limit': items[-1].get('limit'),
+            'relaxed': any(bool(item.get('relaxed')) for item in items),
+            'days': len(items),
+            'applied_days': statuses.count('applied'),
+            'not_binding_days': statuses.count('not_binding'),
+            'requires_data_days': statuses.count('requires_data'),
+            'note': notes[-1] if notes else '',
+        }
+    return out
+
+
+def _latest_refresh_map(triggers: List[date], refresh: List[date]) -> Dict[date, date]:
+    """触发日 → 最近一个目标刷新日。"""
+    out: Dict[date, date] = {}
+    index = 0
+    for day in triggers:
+        while index + 1 < len(refresh) and refresh[index + 1] <= day:
+            index += 1
+        out[day] = refresh[index]
+    return out
+
 
 def _assert_industry_rules_ready(risk_engine: Any, industry_map: Dict[str, str],
                                  codes: List[str]) -> None:
@@ -504,6 +778,61 @@ def performance_metrics(result: Dict[str, Any], spec: Dict[str, Any],
 # 编排
 # ---------------------------------------------------------------------------
 
+def _plan_schedules(
+    ctx: compute.Context, spec: Dict[str, Any], data: Dict[str, pl.DataFrame],
+    calendar: List[date], prev_day: Dict[date, date], path: Dict[date, List[str]],
+    days: List[date], first_date: date, frequency: str,
+    constraints_on: bool,
+) -> Tuple[Dict[str, Dict[date, Any]], List[date],
+           Dict[date, Dict[str, float]] | None, int,
+           Dict[date, Dict[str, Any]], int, Dict[str, Any] | None]:
+    """权重 → 约束 → 调仓日 → 信号表；返回信号表与全部报告原料。"""
+    resolved = spec['_resolved']
+    method = resolved['extensions']['weighting']['effective']
+    constraint_conf = resolved['extensions']['constraints']['requested']
+    need_weights = (method != 'equal' or constraints_on
+                    or frequency == 'threshold')
+    members = set().union(*(set(codes) for codes in path.values())) if path else set()
+    returns = _simple_return_maps(data, members) \
+        if (method == 'risk_parity' or constraints_on) else None
+    reports: Dict[date, Dict[str, Any]] = {}
+    cap_days = 0
+    fallback_days = 0
+    events: Dict[str, Any] | None = None
+    if not need_weights:
+        schedules = build_schedules(path, prev_day,
+                                    resolved['portfolio']['cash_buffer'])
+        return schedules, sorted(path), None, 0, reports, 0, None
+
+    weights_by_day, fallback_days = _weight_maps(ctx, spec, path, returns)
+    weighted_days: List[date] = sorted(path)
+    if frequency == 'threshold':
+        drift = resolved['rebalance']['threshold']['max_drift']
+        triggers, trigger_events, checks = threshold.simulate(
+            calendar, threshold.price_series(data), weights_by_day, drift, first_date)
+        if not triggers:
+            raise RuntimeError('threshold 调仓未产生任何触发日')
+        latest = _latest_refresh_map(triggers, days)
+        weights_by_day = {t: dict(weights_by_day[latest[t]]) for t in triggers}
+        weighted_days = triggers
+        events = {'frequency': 'threshold', 'max_drift': drift,
+                  'checks': checks, 'triggers': trigger_events}
+    industry_lookup = (compute.IndustryPitLookup.load(list(data))
+                       if constraint_conf.get('industry_neutral') else None)
+    style_labels = _load_style_labels() \
+        if constraint_conf.get('style_neutral') else None
+    benchmark = _load_benchmark_returns() \
+        if constraint_conf.get('te_limit') is not None else None
+    weights_by_day, reports, cap_days = _apply_constraints(
+        weights_by_day, spec, returns, benchmark, industry_lookup, style_labels)
+    days_for_path = {day: sorted(weights_by_day[day]) for day in weighted_days}
+    schedules = build_schedules(days_for_path, prev_day,
+                                resolved['portfolio']['cash_buffer'],
+                                method, weights_by_day)
+    return (schedules, weighted_days, weights_by_day, fallback_days,
+            reports, cap_days, events)
+
+
 def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     """读规格 → 装数据 → 构造成分与信号 → 调引擎 → 指标与净值。"""
     t0 = time.perf_counter()
@@ -517,9 +846,18 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         raise RuntimeError('行情为空：契约预筛后没有可用标的')
 
     calendar, month_ends, prev_day = compute.build_calendar(data)
-    days = compute.rebalance_days(month_ends, resolved['rebalance']['frequency'],
-                                  date.fromisoformat(resolved['rebalance']['first_date']),
-                                  calendar=calendar)
+    first_date = date.fromisoformat(resolved['rebalance']['first_date'])
+    frequency = resolved['rebalance']['frequency']
+    weight_info = ext['weighting']
+    method = weight_info['effective']
+    constraint_conf = ext['constraints']['requested']
+    constraints_on = _constraints_enabled(constraint_conf)
+    if frequency == 'threshold':
+        # 目标成分按「首个交易日 + 自然月末」刷新，触发日由逐日漂移决定。
+        days = threshold.refresh_days(calendar, month_ends, first_date)
+    else:
+        days = compute.rebalance_days(month_ends, frequency, first_date,
+                                      calendar=calendar)
     if not days:
         raise RuntimeError('调仓日为空：请检查 rebalance.first_date 与行情覆盖区间')
     mode = IndustryMappingMode(resolved['industry_mapping_mode'])
@@ -550,9 +888,13 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     if not path:
         raise RuntimeError(f'成分路径为空；跳过统计：{skipped}')
 
-    schedules = build_schedules(path, prev_day,
-                                resolved['portfolio']['cash_buffer'],
-                                ext['weighting']['effective'])
+    (schedules, weighted_days, weights_by_day, fallback_days,
+     constraint_reports, cap_days, rebalance_events) = _plan_schedules(
+        ctx, spec, data, calendar, prev_day, path, days, first_date, frequency,
+        constraints_on)
+    if method != 'equal':
+        logger.info('目标权重：method={} 调仓日 {} 个 fallback {} 个',
+                    method, len(weighted_days), fallback_days)
     dividends = load_local_dividends(list(data), None, None)
     # 行业映射口径显式化（R-03）：固定起始日快照仍为默认；逐日 PIT 在任一
     # 交易日缺覆盖时抛 IndustryCoverageError，由入口返回 requires_data。
@@ -576,11 +918,23 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
     curve = [(d.isoformat(), float(e)) for d, e in
              ((to_date(r['date']), r['equity']) for r in result['equity_curve'])
              if d is not None]
-    metrics = performance_metrics(result, spec, [len(v) for v in path.values()])
+    if weights_by_day is not None:
+        path_sizes = [len(weights_by_day[day]) for day in weighted_days]
+    else:
+        path_sizes = [len(v) for v in path.values()]
+    metrics = performance_metrics(result, spec, path_sizes)
     timing = {
         'engine_seconds': round(engine_seconds, 1),
         'elapsed_seconds': round(time.perf_counter() - t0, 1),
     }
+    extras: Dict[str, Any] = {}
+    if weights_by_day is not None:
+        extras['weights_report'] = _weights_report(
+            method, spec, weights_by_day, fallback_days, cap_days, data)
+    if constraints_on:
+        extras['constraints_report'] = _constraints_report(constraint_reports)
+    if rebalance_events is not None:
+        extras['rebalance_events'] = rebalance_events
     return {
         'metrics': metrics,
         'timing': timing,
@@ -595,4 +949,5 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'exclusions': resolved['exclusions'],
         'industry_mapping': industry_meta,
         'extensions': ext,
+        **extras,
     }

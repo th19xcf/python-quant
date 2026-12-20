@@ -71,6 +71,8 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     constraints = extensions.resolve_constraints(raw.get('constraints'))
     ext = extensions.resolve(weighting, rebalance['frequency'],
                              raw.get('constraints'))
+    if weighting['method'] == 'score' and factor is None:
+        raise SpecError('weighting=score 需要 factor 截面（factor 不能为 null）')
     seed = raw.get('random_seed')
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise SpecError(f'random_seed 必须是整数或 null，收到 {seed!r}')
@@ -96,9 +98,13 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     if raw.get('industry_mapping_mode') is not None:
         spec['industry_mapping_mode'] = industry_mapping_mode.value
     # 扩展点同理：未显式配置不写入公开 spec，保证既有配方 canonical 字节不变；
-    # 实际生效值与执行状态一律由 _resolved['extensions'] 承载。
+    # 实际生效值与执行状态一律由 _resolved['extensions'] 承载。字符串形式保持
+    # 原样（只写方法名），对象形式写全量参数，便于 spec_sha256 区分口径。
     if raw.get('weighting') is not None:
-        spec['weighting'] = weighting
+        if isinstance(raw.get('weighting'), str):
+            spec['weighting'] = weighting['method']
+        else:
+            spec['weighting'] = dict(weighting)
     if raw.get('constraints') is not None:
         spec['constraints'] = constraints
     spec['_resolved'] = {
@@ -312,7 +318,7 @@ def _rebalance(obj: Any, warmup_start: str) -> Dict[str, Any]:
         if isinstance(drift, bool) or not isinstance(drift, (int, float)) \
                 or not (0 < drift < 1):
             raise SpecError(f'rebalance.threshold.max_drift 必须在 (0, 1) 内，收到 {drift!r}')
-        # threshold 只做结构校验，执行状态由 extensions 标 not_executed。
+        # threshold 执行态由 extensions 标 executed，触发逻辑见 threshold.py。
         out['threshold'] = {'max_drift': float(drift)}
     elif threshold is not None:
         raise SpecError(
