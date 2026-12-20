@@ -468,6 +468,26 @@ def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
     assert page.empty_label.isHidden() is True
 
 
+def test_industry_page_footnote_labels_each_column_weighting(qapp, tmp_path):
+    """行业页脚注逐列标注加权口径，并把 20 日列与成分聚合列区分开。"""
+    _write_industry_store(tmp_path)
+    _write_stock_quotes(tmp_path, {
+        '000001.SZ': (2.0, 1e10), '600036.SH': (1.0, 2e10),
+        '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
+    })
+    _write_valuation(tmp_path, dict.fromkeys(
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
+
+    page = IndustrySectorPage()
+    page.render_panel(load_industry_panel(tmp_path))
+
+    notes = page.notes_label.text()
+    assert '流通市值加权' in notes
+    assert '20 日' in notes
+    # 领涨股除「涨幅最大」外还要写明同幅取流通市值最大
+    assert '同幅取流通市值最大' in notes
+
+
 def test_pct_text_color_maps_up_down_zero_and_empty():
     # 复用行情表统一的涨跌配色：正红、负绿、零/空值中性
     assert pct_text_color('1.50%').name() == UPDOWN_COLOR_UP
