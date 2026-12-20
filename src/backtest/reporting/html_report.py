@@ -303,6 +303,11 @@ def _relative_table(report: PerformanceReport) -> str:
         ('PBO', _fmt(pbo.get('pbo'), 3)),
         ('PBO 状态', html.escape(pbo.get('status') or 'not_executed')),
         ('PBO 来源', html.escape(pbo.get('source') or '—')),
+        ('DSR（选中试验）', _fmt(pbo.get('dsr'), 3)),
+        ('DSR 状态', html.escape(pbo.get('dsr_state') or '—')),
+        ('试验数 / 收益期数',
+         f"{_fmt(pbo.get('n_candidates'), 0)} / {_fmt(pbo.get('n_periods'), 0)}"),
+        ('CSCV 块数', _fmt(pbo.get('n_blocks'), 0)),
     ]
     body = ''.join(f'<tr><td>{html.escape(k)}</td><td>{v}</td></tr>'
                    for k, v in rows)

@@ -343,6 +343,7 @@
     "tests/test_partial_fill.py",
     "tests/test_partition_manifest_dir.py",
     "tests/test_patrol_local.py",
+    "tests/test_pbo_dsr_report.py",
     "tests/test_pending_items.py",
     "tests/test_perf_vectorize_equivalence.py",
     "tests/test_performance.py",

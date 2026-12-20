@@ -235,6 +235,14 @@ def test_spec_tick_size_defaults_to_auto() -> None:
     assert resolved['cash_annual_rate'] == pytest.approx(0.0)
 
 
+def test_spec_tick_size_explicit_none_equals_auto() -> None:
+    """显式 None 等同 'auto'：归一化输出可二次校验（grid 回灌 spec 场景）。"""
+    resolved = validate_spec(_raw_spec(tick_size=None))['_resolved']['portfolio']
+    assert resolved['tick_size'] is None
+    assert (validate_spec(_raw_spec(tick_size=None))['_resolved']
+            == validate_spec(_raw_spec())['_resolved'])
+
+
 def test_spec_tick_size_override_and_cash_rate() -> None:
     resolved = validate_spec(
         _raw_spec(tick_size=0.001, cash_annual_rate=0.015)

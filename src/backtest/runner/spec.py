@@ -354,6 +354,10 @@ def _portfolio(obj: Any) -> Dict[str, Any]:
     # 最小变动价位：'auto'（默认，按标的类型推断）或正数（整份覆盖，单位元）。
     # 与 lot_size 同处：两者都是报单微观结构参数，且都直接改变撮合价与成本。
     tick = obj.get('tick_size', 'auto')
+    # 显式 None 等同 'auto'：validate_spec 的输出本身就是归一化后的 None，
+    # 二次校验（如 grid.build_point_specs 回灌 spec）不能因此被拒。
+    if tick is None:
+        tick = 'auto'
     if isinstance(tick, str):
         if tick != 'auto':
             raise SpecError(f"portfolio.tick_size 只接受 'auto' 或正数，收到 {tick!r}")

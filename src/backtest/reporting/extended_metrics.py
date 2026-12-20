@@ -6,8 +6,8 @@
   ``resolve_periods_per_year`` 结果，不另设一套。
 - 数据不足一律返回 ``None`` + ``status=requires_data``，**不填 0**：
   基准缺失不把 IR/TE 记 0，ADV 缺失不把容量记 0。
-- PBO 不在此重算，只做本地结果文件的归一化展示；文件缺失标
-  ``not_executed`` 并给出生成命令。
+- PBO/DSR 优先用多试验收益矩阵现场算（``robustness.cscv_pbo_dsr``）；未给矩阵
+  时只做本地结果文件的归一化展示，文件缺失标 ``not_executed`` 并给生成命令。
 
 公式（逐项一句话）
 ------------------
@@ -35,6 +35,8 @@ from src.backtest.performance.performance_analyzer import (
 )
 from src.risk.rules import DEFAULT_RISK_LIMITS
 
+from .robustness import DEFAULT_N_BLOCKS, cscv_pbo_dsr
+
 STATUS_EXECUTED = 'executed'
 STATUS_REQUIRES_DATA = 'requires_data'
 STATUS_NOT_EXECUTED = 'not_executed'
@@ -49,6 +51,10 @@ SLIPPAGE_MULTIPLIERS = (0.5, 1.0, 2.0)
 DEFAULT_PBO_PATH = 'reports/pbo/pbo_result.json'
 PBO_GENERATE_COMMAND = ('python tools/l6_robustness.py --family-id <family_id> '
                         f'--out {DEFAULT_PBO_PATH}')
+
+#: 收益矩阵直出的命令提示（``--pbo-matrix`` 路径）
+PBO_MATRIX_COMMAND = ('python tools/performance_report.py --result <run.json> '
+                      '--pbo-matrix <收益矩阵.csv>')
 
 #: 容量估算表最多展示的个股条数
 CAPACITY_TABLE_LIMIT = 20
@@ -213,8 +219,22 @@ def capacity_estimate(trades: pd.DataFrame | None, *,
     return block
 
 
-def pbo_block(payload: dict[str, Any] | None, source: str | None) -> dict[str, Any]:
-    """本地 PBO 结果 → 报告区块；文件缺失或 PBO 未算出标 ``not_executed``。"""
+def pbo_block(payload: dict[str, Any] | None, source: str | None, *,
+              matrix: pd.DataFrame | None = None,
+              matrix_source: str | None = None,
+              n_blocks: int = DEFAULT_N_BLOCKS,
+              n_trials: int | None = None,
+              periods_per_year: int = 12) -> dict[str, Any]:
+    """PBO / DSR 区块：优先用收益矩阵直出，其次读本地结果文件。
+
+    - ``matrix`` 给出时现场算 CSCV PBO 与 DSR（``robustness.cscv_pbo_dsr``），
+      算不出仍标 ``not_executed`` + 原因；
+    - 未给矩阵时沿用本地结果文件（``tools/l6_robustness.py --out`` 产物），
+      文件缺失或 PBO 为空标 ``not_executed``，不自行重算。
+
+    既有键（``status`` / ``pbo`` / ``pbo_state`` / ``excess_dsr`` / ``source`` /
+    ``generate_command``）顺序不变，新增键一律追加在后。
+    """
     block: dict[str, Any] = {
         'status': STATUS_NOT_EXECUTED,
         'pbo': None,
@@ -222,10 +242,32 @@ def pbo_block(payload: dict[str, Any] | None, source: str | None) -> dict[str, A
         'excess_dsr': None,
         'source': source,
         'generate_command': PBO_GENERATE_COMMAND,
+        'dsr': None,
+        'dsr_state': None,
+        'n_trials': None,
+        'n_candidates': None,
+        'n_periods': None,
+        'n_blocks': None,
+        'n_blocks_requested': None,
+        'selected_trial': None,
+        'method': 'cscv',
     }
+    if matrix is not None:
+        computed = cscv_pbo_dsr(matrix, n_blocks=n_blocks, n_trials=n_trials,
+                                periods_per_year=periods_per_year)
+        for key in ('status', 'pbo', 'pbo_state', 'dsr', 'dsr_state', 'n_trials',
+                    'n_candidates', 'n_periods', 'n_blocks', 'selected_trial'):
+            block[key] = computed[key]
+        block['n_blocks_requested'] = computed['n_blocks_requested']
+        block['source'] = matrix_source
+        block['generate_command'] = PBO_MATRIX_COMMAND
+        if computed['status'] != STATUS_EXECUTED:
+            block['reason'] = computed['reason'] or '收益矩阵无法算出 PBO/DSR'
+        return block
     if payload is None:
         block['reason'] = ('未找到本地 PBO 计算结果文件'
-                           f'（默认 {DEFAULT_PBO_PATH}），报告不自行重算')
+                           f'（默认 {DEFAULT_PBO_PATH}），也未提供收益矩阵'
+                           '（--pbo-matrix），报告不自行重算')
         return block
     pbo = payload.get('pbo')
     block['pbo_state'] = payload.get('pbo_state')
