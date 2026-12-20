@@ -208,7 +208,11 @@ from src.data.local_store.store import (  # noqa: E402
     LocalQuoteStore,
     verify_quote_factor_consistency,
 )
-from src.data.manifest_refresh import file_facts, refresh_manifest_files  # noqa: E402
+from src.data.manifest_refresh import (  # noqa: E402
+    file_facts,
+    refresh_manifest_files,
+    register_manifest_files,
+)
 from src.utils.dates import as_date  # noqa: E402
 from src.utils.entry_lock import (  # noqa: E402
     assess_lock,
@@ -3051,6 +3055,40 @@ def _refresh(root: Path, changed: dict[str, int],
     return refreshed
 
 
+def _register_missing_entries(root: Path, facts: dict[str, dict[str, Any]],
+                              index: _ManifestIndex) -> int:
+    """把本次写盘新增、目录 manifest 尚无条目的实体表按实测补登（只追加）。
+
+    处理范围限 ``meta/`` / ``factors/`` 的 parquet：行情件按侧车逐件登记，往
+    ``quotes/`` 总账补散条目会破坏其目录级汇总口径；CSV / JSON 是审计与台账件，
+    不是数据集。目标取同目录 ``manifest.json`` → 上级目录 ``manifest.json``，
+    两处都没有时保持原有的「未登记」告警，不凭空造 manifest。
+    """
+    grouped: dict[Path, list[Path]] = {}
+    for rel in sorted(facts):
+        if not rel.endswith('.parquet') or not rel.startswith(('meta/', 'factors/')):
+            continue
+        path = root / rel
+        for directory in (path.parent, path.parent.parent):
+            candidate = directory / 'manifest.json'
+            if candidate.is_file():
+                grouped.setdefault(candidate, []).append(path)
+                break
+    added = 0
+    for manifest, paths in sorted(grouped.items()):
+        loaded = index.get(manifest)
+        new = register_manifest_files(manifest, root, paths,
+                                      facts=facts, preloaded=loaded)
+        if not new:
+            continue
+        # 补登改写了 manifest，丢弃索引缓存，让对账读到更新后的内容。
+        index.invalidate(manifest)
+        for rel in new:
+            logger.info('[daily] manifest 补登缺失条目：{}', rel)
+        added += len(new)
+    return added
+
+
 def _summary_problems(root: Path) -> list[str]:
     """同级 manifest 汇总字段对账（只核自洽：分块求和 == 合计）。"""
     problems: list[str] = []
@@ -4445,6 +4483,9 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
                              index=index)
     t_refresh = time.perf_counter()
     _record_sidecar_refresh(refreshed, started, datetime.now(), root)
+    # 新表（如地域成分 / 地域映射）此前只告警「未登记」而不入账：补登放在对账之前，
+    # 本轮就能核到，且只追加缺失条目，已有条目与统计值一律不动。
+    registered = _register_missing_entries(root, data_facts, index)
     report = _verify(root, changed, plan.expected, plan.coverage, _coverage(root),
                      cache, data_facts, workers=workers, index=index)
     t_verify = time.perf_counter()
@@ -4474,6 +4515,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     cache.save()
     t_end = time.perf_counter()
     detail = (f'变更 {len(changed)} 件 | manifest 回写 {refreshed} 条 | '
+              f'补登 {registered} 条 | '
               f"+{report['added']:,}/-{report['deleted']:,} 行 | 差异 {len(report['problems'])} | "
               f'哈希 重算 {cache.recomputed}/复用 {cache.hits} | 并发 {workers}')
     if report['problems']:
@@ -4489,7 +4531,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
         'workers': workers,
         'changed_files': len(changed),
         'data_files': len(data_facts),
-        'refresh': {'manifests': refreshed},
+        'refresh': {'manifests': refreshed, 'registered': registered},
         'verify': {
             'checked': report['checked'],
             'passed': report['checked'] - report['failed'],

@@ -17,8 +17,8 @@ from datetime import date
 import polars as pl
 import pytest
 
-from src.data.manifest_refresh import refresh_manifest_files
-from tools.manifest_tool import FactsCache, check_manifest
+from src.data.manifest_refresh import refresh_manifest_files, register_manifest_files
+from tools.manifest_tool import FactsCache, check_manifest, register_missing
 
 STALE = {'rows': 1, 'bytes': 1, 'sha256': '0' * 64}
 
@@ -220,3 +220,84 @@ def test_missing_manifest_is_silent(tmp_path):
     assert refresh_manifest_files(target.parent / 'manifest.json', root,
                                   [target], required=True) == []
     assert not (target.parent / 'manifest.json').exists()
+
+
+def test_register_missing_entry_writes_full_fields(tmp_path):
+    """新表补登：manifest 出现完整条目，且 --check 直接 PASS。"""
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'region_members.parquet'
+    target.parent.mkdir(parents=True)
+    manifest = target.parent / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'meta', 'files': []})
+    pl.DataFrame({'ts_code': ['000001.SZ'], 'sector_name': ['浙江省']}).write_parquet(target)
+
+    added = register_manifest_files(manifest, root, [target])
+
+    assert added == ['meta/region_members.parquet']
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][0]
+    assert entry['path'] == 'meta/region_members.parquet'
+    assert entry['rows'] == 1
+    assert entry['bytes'] == target.stat().st_size
+    assert entry['sha256'] == _sha(target)
+    assert entry['columns'] == ['ts_code', 'sector_name']
+    assert entry['note']
+    after = _check(root, 'meta/manifest.json')
+    assert after.bad == 0, after.issues
+    assert after.ok_records == 1
+
+
+def test_register_is_idempotent(tmp_path):
+    """重复补登不产生重复条目，也不改写文件（幂等）。"""
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'region' / 'area_map.parquet'
+    target.parent.mkdir(parents=True)
+    manifest = root / 'meta' / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'meta', 'files': []})
+    pl.DataFrame({'area': ['浙江省'], 'province': ['浙江省']}).write_parquet(target)
+
+    assert register_manifest_files(manifest, root, [target]) == ['meta/region/area_map.parquet']
+    before = manifest.read_bytes()
+    assert register_manifest_files(manifest, root, [target]) == []
+    assert manifest.read_bytes() == before
+    entries = json.loads(manifest.read_text(encoding='utf-8'))['files']
+    assert [entry['path'] for entry in entries] == ['meta/region/area_map.parquet']
+
+
+def test_register_skips_missing_file(tmp_path):
+    """文件不存在时不写「登记了路径、磁盘上没有」的脏条目。"""
+    root = tmp_path / 'store'
+    root.mkdir()
+    manifest = root / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'meta', 'files': []})
+    before = manifest.read_bytes()
+
+    assert register_manifest_files(manifest, root, [root / 'meta' / 'ghost.parquet']) == []
+    assert manifest.read_bytes() == before
+
+
+def test_register_missing_scans_to_nearest_directory_manifest(tmp_path):
+    """--write 扫描：未登记的 parquet 补到最近的目录级 manifest（无则跳过不造文件）。"""
+    root = tmp_path / 'store'
+    (root / 'meta' / 'region').mkdir(parents=True)
+    _write_manifest(root / 'meta' / 'manifest.json', {'dataset': 'meta', 'files': []})
+    pl.DataFrame({'a': [1, 2]}).write_parquet(root / 'meta' / 'region_members.parquet')
+    pl.DataFrame({'a': [1]}).write_parquet(root / 'meta' / 'region' / 'area_map.parquet')
+
+    added, skipped = register_missing(root)
+
+    assert sorted(added) == ['meta/region/area_map.parquet', 'meta/region_members.parquet']
+    assert skipped == []
+    assert register_missing(root) == ([], [])
+
+
+def test_register_missing_reports_files_without_target_manifest(tmp_path):
+    """没有任何可追加 manifest 时不落盘，只列入跳过清单。"""
+    root = tmp_path / 'store'
+    (root / 'meta').mkdir(parents=True)
+    pl.DataFrame({'a': [1]}).write_parquet(root / 'meta' / 'orphan.parquet')
+
+    added, skipped = register_missing(root)
+
+    assert added == []
+    assert skipped == ['meta/orphan.parquet']
+    assert not any(root.rglob('manifest.json'))

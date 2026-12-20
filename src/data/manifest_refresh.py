@@ -336,6 +336,89 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
     return refreshed
 
 
+#: 补登条目固定写入的 ``note``：说明该条目不是产者手写，而是登记步按磁盘实测补的。
+REGISTER_NOTE = '自动补登：manifest 原无该件条目，由登记步按磁盘实测写入统计字段'
+
+
+def register_manifest_files(manifest_path: Path | str, store_root: Path | str,
+                            paths: Iterable[Path | str], *,
+                            facts_cache: FactsCache | None = None,
+                            facts: dict[str, dict[str, Any]] | None = None,
+                            note: str = REGISTER_NOTE,
+                            preloaded: tuple[str, dict[str, Any]] | None = None,
+                            ) -> list[str]:
+    """把磁盘上尚未登记的文件按实测**追加**进 manifest，返回本次新增的相对路径。
+
+    与 :func:`refresh_manifest_files` 的分工：后者只改已有条目的统计值，本函数只补
+    缺条目。判定与写入口径：
+
+    * 已声明即跳过：命中任何嵌套节点（含 ``files`` 以文件名为键的写法）都不新增，
+      避免同一文件出现两条登记；
+    * 文件不存在即跳过：不写「登记了路径、磁盘上没有」的脏条目；
+    * 幂等：同一批重复调用第二次起返回空列表，且不重写文件（与回写同口径，
+      内容无变化不落盘）；
+    * ``files`` 只支持 list / dict 两种容器；顶层自述（无 ``files`` 容器，如
+      ``meta/breadth``）不追加，交其产者维护。
+
+    ``facts`` 可复用调用方已算好的 ``{相对 store 根路径: file_facts 结果}``。
+    """
+    target = Path(manifest_path)
+    if preloaded is not None:
+        original, payload = preloaded
+    else:
+        if not target.is_file():
+            return []
+        original = target.read_text(encoding='utf-8')
+        payload = json.loads(original)
+    if not isinstance(payload, dict):
+        raise TypeError(f'{target} 顶层不是 JSON 对象，无法补登条目')
+    container = payload.get('files')
+    if not isinstance(container, (list, dict)):
+        return []
+    root = Path(store_root)
+    nodes = _candidates(payload, root)
+    added: list[str] = []
+    appended: set[str] = set()
+    for item in paths:
+        path = Path(item)
+        if not path.is_file():
+            continue
+        if not isinstance(container, list) and path.parent != target.parent:
+            # files 字典布局以文件名为键、只覆盖本目录；子目录件补进来会与同名文件冲突。
+            continue
+        target_key = _path_key(path)
+        if target_key is not None and target_key in appended:
+            continue
+        if any(_declares(node, fallback, path, root, base, target_key)
+               for node, fallback, base in nodes):
+            continue
+        rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
+        known = facts.get(rel) if facts else None
+        data = known if known is not None else file_facts(path, facts_cache)
+        entry: dict[str, Any] = {
+            'path': rel,
+            'rows': data.get('rows'),
+            'bytes': data.get('bytes'),
+            'sha256': data.get('sha256'),
+        }
+        if data.get('columns') is not None:
+            entry['columns'] = list(data['columns'])
+        entry['note'] = note
+        if isinstance(container, list):
+            container.append(entry)
+        else:
+            container[path.name] = {k: v for k, v in entry.items() if k != 'path'}
+        if target_key is not None:
+            appended.add(target_key)
+        added.append(rel)
+    if not added:
+        return []
+    text = _dump_payload(payload, original)
+    if text != original:
+        write_text_atomic(text, target)
+    return added
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='按磁盘实测回写 manifest 统计字段')
     parser.add_argument('--store-root', default=None, help='local_store 根（默认按项目定位）')

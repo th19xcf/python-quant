@@ -7,6 +7,7 @@
 4. 新增两步位于构建之后、洁净集之前，备份与门禁仍是末尾两步。
 """
 
+import inspect
 import json
 import os
 import re
@@ -2509,3 +2510,31 @@ def test_step_card_exposes_dependency_gaps(tmp_path: Path, monkeypatch) -> None:
     assert card['dependency_missing'][0]['step'] == 'futures'
     assert card['dependency_missing'][0]['category'] == du.DEPENDENCY_MISSING_CATEGORY
     assert 'definitely_missing_sdk' in card['dependency_missing'][0]['detail']
+
+
+def test_manifest_step_registers_unregistered_meta_tables(tmp_path: Path) -> None:
+    """日更 manifest 步给新增的 meta 表补登条目，且必须真的接在该步里。"""
+    root = tmp_path / 'store'
+    (root / 'meta' / 'region').mkdir(parents=True)
+    manifest = root / 'meta' / 'manifest.json'
+    manifest.write_text(json.dumps({'dataset': 'meta', 'files': []}, ensure_ascii=False),
+                        encoding='utf-8')
+    frame = pl.DataFrame({'ts_code': ['000001.SZ'], 'sector_name': ['浙江省']})
+    frame.write_parquet(root / 'meta' / 'region_members.parquet')
+    frame.write_parquet(root / 'meta' / 'region' / 'area_map.parquet')
+    facts = {
+        rel: du.file_facts(root / rel)
+        for rel in ('meta/region_members.parquet', 'meta/region/area_map.parquet')
+    }
+
+    added = du._register_missing_entries(root, facts, du._ManifestIndex(root))
+
+    assert added == 2
+    entries = json.loads(manifest.read_text(encoding='utf-8'))['files']
+    assert sorted(entry['path'] for entry in entries) == [
+        'meta/region/area_map.parquet', 'meta/region_members.parquet']
+    for entry in entries:
+        assert set(entry) >= {'path', 'rows', 'bytes', 'sha256', 'columns', 'note'}
+    assert du._register_missing_entries(root, facts, du._ManifestIndex(root)) == 0
+    assert '_register_missing_entries(root, data_facts, index)' in inspect.getsource(
+        du._step_manifest)

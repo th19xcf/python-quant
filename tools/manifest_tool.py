@@ -9,6 +9,8 @@
     python tools/manifest_tool.py --check                  # 只读核对全库
     python tools/manifest_tool.py --check --json out.json  # 附带机读明细
     python tools/manifest_tool.py --check --only factors   # 只看指定子树
+    python tools/manifest_tool.py --write                  # 扫全库补登缺失条目
+    python tools/manifest_tool.py --write --only meta      # 只补登 meta 子树
 
 设计口径（与项目数据治理规则一致）：
 
@@ -35,6 +37,10 @@
   ``local_adjustments`` / ``known_gaps`` / ``caveats`` 及任何未知字段一律
   原样透传，本工具不删除、不改写任何登记内容。
 * **只读**：``--check`` 全程不写任何文件（``--json`` 指定的输出文件除外）。
+* **补登**：``--write`` 只给「磁盘上有、任何 manifest 都未声明」的 ``.parquet``
+  实体表追加条目（rows / bytes / sha256 / columns），目标取同目录
+  ``manifest.json`` → 上级目录 ``manifest.json``；已有条目与不存在的文件一律不写，
+  重复执行幂等（实现见 :func:`src.data.manifest_refresh.register_manifest_files`）。
 """
 
 from __future__ import annotations
@@ -880,6 +886,77 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
     return gaps
 
 
+def registered_paths(root: Path) -> set[str]:
+    """所有 manifest（目录级 + 侧车）已定位到的文件绝对路径（小写）。"""
+    covered: set[str] = set()
+    for manifest in discover(root):
+        try:
+            data = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        records = collect_records(data, manifest.parent, root)
+        own = self_describing_record(data, root)
+        if own is not None:
+            records.insert(0, own)
+        for record in records:
+            if record.resolved is None:
+                continue
+            try:
+                covered.add(str(record.resolved.resolve()).lower())
+            except OSError:
+                continue
+    return covered
+
+
+def registration_target(path: Path, root: Path) -> Path | None:
+    """未登记文件应当补登到哪份 manifest：同目录 → 上级目录的 ``manifest.json``。"""
+    for directory in (path.parent, path.parent.parent):
+        if not directory.is_dir() or not _is_under(directory, root):
+            continue
+        candidate = directory / 'manifest.json'
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def register_missing(root: Path, prefixes: tuple[str, ...] | None = None
+                     ) -> tuple[list[str], list[str]]:
+    """把未被任何 manifest 声明的 parquet 实体表补登到最近的目录级 manifest。
+
+    只扫 ``.parquet``：CSV / JSON 里的审计记录与台账不是数据集，补登会污染登记面。
+    返回 ``(已补登的相对路径, 无法补登的相对路径)``；后者是没有可追加目录 manifest
+    的文件，只报不改。
+    """
+    repo = Path(__file__).resolve().parents[1]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from src.data.manifest_refresh import register_manifest_files  # noqa: PLC0415
+
+    covered = registered_paths(root)
+    added: list[str] = []
+    skipped: list[str] = []
+    for path in sorted(root.rglob('*.parquet')):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith('backtest_runs/') or in_intermediate_dir(rel):
+            continue
+        if prefixes and not rel.startswith(prefixes):
+            continue
+        if str(path.resolve()).lower() in covered:
+            continue
+        manifest = registration_target(path, root)
+        if manifest is None:
+            skipped.append(rel)
+            continue
+        written = register_manifest_files(manifest, root, [path])
+        if written:
+            added.extend(written)
+        else:
+            skipped.append(rel)
+    return added, skipped
+
+
 # --------------------------------------------------------------------------- #
 # 主流程
 # --------------------------------------------------------------------------- #
@@ -1126,26 +1203,33 @@ def render(results: list[ManifestResult], gaps: dict[str, dict[str, list[str]]],
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='manifest 通用核对 / 重算工具（当前仅实现只读 --check）')
+    parser = argparse.ArgumentParser(description='manifest 通用核对 / 补登工具（--check 只读核对，--write 补登缺失条目）')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='只读核对全库（默认）')
-    mode.add_argument('--write', action='store_true', help='回写 manifest（尚未接线）')
+    mode.add_argument('--write', action='store_true',
+                      help='给未登记的数据表补登条目（只追加，不改已有条目）')
     parser.add_argument('--only', action='append', default=None,
-                        help='只核对指定子树，可重复，如 --only factors --only meta/macro')
+                        help='只核对/补登指定子树，可重复，如 --only factors --only meta/macro')
     parser.add_argument('--json', dest='json_path', default=None,
                         help='把完整明细写成 JSON（唯一的写文件动作）')
     parser.add_argument('--max-details', type=int, default=8,
                         help='每份 manifest 打印的明细条数上限（默认 8）')
     args = parser.parse_args(argv)
 
-    if args.write:
-        print('--write 尚未接线：本工具当前只有 --check。')
-        return 2
-
     root = store_root()
     if not root.is_dir():
         print(f'找不到数据根目录：{root}')
         return 2
+
+    if args.write:
+        prefixes = tuple(p.strip('/') for p in args.only) if args.only else None
+        added, skipped = register_missing(root, prefixes)
+        print(f'补登完成：新增 {len(added)} 条，无法补登 {len(skipped)} 个')
+        for rel in added:
+            print(f'  + {rel}')
+        for rel in skipped:
+            print(f'  - {rel}（无可追加的 manifest：缺文件或 files 容器不支持追加）')
+        return 0
 
     manifests = discover(root)
     if args.only:
