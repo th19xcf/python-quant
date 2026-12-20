@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-19",
+  "updated": "2026-12-20",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -699,6 +699,22 @@
       "callers": [
         "人工补数（地域页映射表生成/半年重建）"
       ]
+    },
+    {
+      "path": "tools/run_backtest_spec.py",
+      "category": "回测与评估",
+      "purpose": "唯一正式回测入口（2026-12-20 解冻）：中文配方 / spec.json → 既有引擎 → 运行记录；权重、调仓频率与组合约束按扩展点解析，未实现能力显式 not_executed 并拒绝执行。",
+      "usage": [
+        "python tools/run_backtest_spec.py --help",
+        "python tools/run_backtest_spec.py --recipe examples/backtest_recipes/v3_monthly.recipe.txt --parse-only",
+        "python tools/run_backtest_spec.py --recipe examples/backtest_recipes/v3_monthly.recipe.txt --apply",
+        "python tools/run_backtest_spec.py --spec <spec.json> --apply"
+      ],
+      "callers": [
+        "src/ui/workbench/server.py 队列子进程",
+        "tests/test_runner_foundation_extensions.py",
+        "人工回测"
+      ]
     }
   ],
   "legacy_groups": [
@@ -925,7 +941,6 @@
         "tools/p0_benchmark_audit.py",
         "tools/position_management_sim.py",
         "tools/risk_metrics_benchmark.py",
-        "tools/run_backtest_spec.py",
         "tools/run_supertrend_backtest.py",
         "tools/signal_sweep.py",
         "tools/single_window_diag.py",

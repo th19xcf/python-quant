@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（250 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（250 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，正式入口 51 / legacy 199，总数 250 不变）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 50 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 51 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（50 个）
+## 二、正式入口（51 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -64,6 +64,7 @@
 | 48 | `tools/table_invariants.py` | 体检与校验 | 核心表级硬不变量守卫（只读 `data/`）：行情、复权、分红、行业 PIT、财务三表、两融、停复牌与交易日历逐表判定 pass/unknown/fail，分母为 0 一律 unknown，只写 `logs/table_invariants_baseline.json` 覆盖率基线。 | 人工巡检；数据治理不变量核查 |
 | 49 | `tools/fetch_sector_members.py` | 数据修复与补数 | 概念/地域板块成分快照采集（新浪 `getHQNodeData` 分页为主，东财 datacenter 为概念备用通道）：落 `meta/concept_members.parquet` 与 `meta/region_members.parquet`，带 `in_date`/`out_date`/`snapshot_date`；四通道均无成分历史，只从首次运行日前向累积，历史回测不得引用。`--store` 默认取 `default_store_root()` 绝对路径（与 cwd 无关），`--dry-run` 打印表名/行数/覆盖率/目标绝对路径且不写盘（退出码 0）。 | 人工补数（首次全量与日更快照） |
 | 50 | `tools/build_area_map.py` | 数据修复与补数 | 地域映射生成：按优先级自动探测省份来源（`meta/stock_basic.parquet` 的 `area`/`province`/`region`/`area_name`/`省份`/`地区` → `meta/region_members.parquet` 的 `sector_name` 地域成分），生成 `meta/region/area_map.parquet`（`area/province/province_code/level/source/updated_at`），按 `sync_stock` 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘；命中来源与探测顺序打进终端与 `--json`，全部未命中时列清已尝试表/列与下一步同步命令，另支持 `--source-table`/`--column` 显式覆盖。`--store` 默认取 `default_store_root()` 绝对路径，`--dry-run` 打印表名/行数/覆盖率/目标绝对路径且不写盘（退出码 0）。 | 人工补数（地域页映射表生成/半年重建） |
+| 51 | `tools/run_backtest_spec.py` | 回测与评估 | 唯一正式回测入口（2026-12-20 解冻）：中文配方 / spec.json → 既有引擎 → 运行记录；权重（weighting）、调仓频率（monthly/quarterly/semi/weekly/threshold）与组合约束按扩展点解析，默认等于现状，未实现能力显式 `not_executed` 并拒绝执行。 | `src/ui/workbench/server.py` 队列子进程；`tests/test_runner_foundation_extensions.py`；人工回测 |
 
 常用命令：
 
@@ -143,11 +144,11 @@ python tools/token_weekly_review.py --log <token_log.csv> --out-dir work
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
-### 3.1 已知边界（legacy 197 个）
+### 3.1 已知边界（legacy 199 个）
 
 - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
-- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 29 个正式入口，不列本清单；冒烟测试同理。
-- **为什么不整目录放开**：一次性把 197 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
+- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 51 个正式入口，不列本清单；冒烟测试同理。
+- **为什么不整目录放开**：一次性把 199 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
 - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
 - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。
 
@@ -158,7 +159,7 @@ python tools/token_weekly_review.py --log <token_log.csv> --out-dir work
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
-| 研究与回测试验（只读，冻结） | 60 | 无 |
+| 研究与回测试验（只读，冻结） | 59 | 无 |
 | 报告与展示（非运维周报） | 3 | 无 |
 | 一次性迁移与内部工具 | 3 | 无 |
 
@@ -227,7 +228,7 @@ backup_critical_assets  backup_lock  backup_root  data_asset_snapshot  finalize_
 patrol_local  sync_daily_non_git  sync_work_backup
 ```
 
-### 研究与回测试验（只读，冻结）（60 个）
+### 研究与回测试验（只读，冻结）（59 个）
 
 替代入口：无替代（冻结保留）
 
@@ -240,7 +241,7 @@ factor_event_exclusion  factor_exclusion_combo  factor_exclusion_list  factor_lo
 factor_lowvol_variants  factor_tax_regime  factor_turnover_lowvol  factor_v3_cap_beta  factor_value_excl_combo  factor_value_precheck
 factor_value_quantile  factor_weighting  index_pool_classify  index_pool_sigma  macd_combo_event_study  nobuy_forward_weekly
 oos_forward_monthly  oversold_rebound  oversold_rebound_exposure  oversold_rebound_portfolio  oversold_rebound_staged  oversold_rebound_strength
-p0_benchmark_audit  position_management_sim  risk_metrics_benchmark  run_backtest_spec  run_supertrend_backtest  signal_sweep
+p0_benchmark_audit  position_management_sim  risk_metrics_benchmark  run_supertrend_backtest  signal_sweep
 single_window_diag  st_filter_ab  target_holdings  three_min_flow_backtest  tune_advice  v3_risk_overlay
 ```
 

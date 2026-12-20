@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
-# 正式入口：无（只读研究/展示/一次性工具，冻结保留）
-# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
-"""统一回测 runner：中文配方为人工唯一入口，spec.json 为机器中间产物。
+# 唯一正式回测入口（2026-12-20 解冻，缺口 #24）：人工用 --recipe，机器用 --spec。
+# 扩展点（权重 / 调仓频率 / 组合约束）见 src/backtest/runner/extensions.py；
+# 入口清单见 docs/tools正式入口与legacy清单_2026-12-05.md
+"""唯一正式回测 runner：中文配方为人工唯一入口，spec.json 为机器中间产物。
 
 用法::
 
@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
 
 from loguru import logger
 
+from src.backtest.runner import extensions as ext_mod
 from src.backtest.runner import pipeline, records
 from src.backtest.runner import recipe as recipe_mod
 from src.backtest.runner import spec as spec_mod
@@ -99,6 +100,14 @@ def main(argv=None) -> int:
         return 2
 
     runs_dir = args.runs_dir if args.runs_dir.is_absolute() else ROOT / args.runs_dir
+    ext = spec['_resolved']['extensions']
+    if args.apply:
+        # 未实现能力（not_executed）在建 run 目录前拒绝，不落半成品。
+        try:
+            ext_mod.assert_executable(ext)
+        except SpecError as exc:
+            print(f'错误：{exc}', file=sys.stderr)
+            return 2
     if args.parse_only:
         payload = spec_mod.summary(spec)
         payload['spec_sha256'] = recipe_mod.spec_sha256(spec)
@@ -128,6 +137,7 @@ def main(argv=None) -> int:
         'exclusion_chain': [x['name'] for x in spec['_resolved']['exclusions']],
         'factor': spec['_resolved']['factor'],
         'industry_mapping_mode': spec['_resolved']['industry_mapping_mode'],
+        'extensions': ext,
         'progress': not args.no_progress,
         'repro': repro,
         'data_basis': {k: data_basis.get(k) for k in
