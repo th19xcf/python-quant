@@ -266,7 +266,11 @@ def load_industry_panel(store_root: str | Path | None = None,
 # --------------------------------------------------------------- 概念 / 地域
 def _active_members(members: pl.DataFrame, target: date,
                     name_col: str) -> pl.DataFrame:
-    """按 PIT 区间过滤成分，并统一成 ``(group_id, group_name, ts_code)``。"""
+    """按 PIT 区间过滤成分，并统一成 ``(group_id, group_name, ts_code)``。
+
+    ``group_name`` 逐行取本行所属板块名：不能用整表聚合（``last()``），
+    那会把同一名字广播给全部分组。名字空白或缺失时回退到 ``group_id``。
+    """
     columns = set(members.columns)
     frame = members
     if 'in_date' in columns:
@@ -275,15 +279,18 @@ def _active_members(members: pl.DataFrame, target: date,
     if 'out_date' in columns:
         frame = frame.filter(
             pl.col('out_date').is_null() | (pl.col('out_date') >= pl.lit(target)))
-    name_expr = (
-        pl.col(name_col).drop_nulls().last().alias('group_name')
-        if name_col in columns else pl.col('group_id').cast(pl.String).alias('group_name')
-    )
-    id_expr = pl.col('sector_id') if 'sector_id' in columns else pl.col('group_id')
+    group = pl.col('sector_id') if 'sector_id' in columns else pl.col('group_id')
+    group_expr = group.cast(pl.String)
+    if name_col in columns:
+        name_expr = pl.col(name_col).cast(pl.String).str.strip_chars()
+        name_expr = (pl.when(name_expr.is_null() | (name_expr == ''))
+                     .then(group_expr).otherwise(name_expr))
+    else:
+        name_expr = group_expr
     return frame.select([
-        id_expr.cast(pl.String).alias('group_id'),
+        group_expr.alias('group_id'),
         pl.col('ts_code').cast(pl.String).alias('ts_code'),
-        name_expr,
+        name_expr.alias('group_name'),
     ])
 
 

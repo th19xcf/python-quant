@@ -187,6 +187,52 @@ def test_concept_and_region_empty_states_name_required_tables(tmp_path):
     assert 'meta/stock_basic.parquet' in ' '.join(region.required_tables)
 
 
+def _write_concepts(root: Path, rows: list[tuple[str, str | None, str]]) -> None:
+    """概念成分夹具：``rows`` 为 ``(sector_id, sector_name, ts_code)``。"""
+    target = root / 'meta'
+    target.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'sector_type': ['concept'] * len(rows),
+        'sector_id': [row[0] for row in rows],
+        'sector_name': [row[1] for row in rows],
+        'ts_code': [row[2] for row in rows],
+        'in_date': [date(2026, 1, 1)] * len(rows),
+        'out_date': [None] * len(rows),
+    }, schema={'sector_type': pl.String, 'sector_id': pl.String,
+               'sector_name': pl.String, 'ts_code': pl.String,
+               'in_date': pl.Date, 'out_date': pl.Date}).write_parquet(
+        target / 'concept_members.parquet')
+
+
+def test_concept_names_follow_each_concept_not_broadcast(tmp_path):
+    """两个概念各 2 只成分：概念名与成分一一对应，不得把末个名字广播给全表。"""
+    _write_concepts(tmp_path, [
+        ('concept:甲', '甲', '000001.SZ'),
+        ('concept:甲', '甲', '000002.SZ'),
+        ('concept:乙', '乙', '600000.SH'),
+        ('concept:乙', '乙', '600001.SH'),
+    ])
+    _write_stock_quotes(tmp_path, dict.fromkeys(
+        ('000001.SZ', '000002.SZ', '600000.SH', '600001.SH'), (1.0, 1e9)))
+
+    panel = load_concept_panel(tmp_path)
+
+    assert {row[0]: int(row[1]) for row in panel.rows} == {'甲': 2, '乙': 2}
+
+
+def test_concept_name_falls_back_to_sector_id_when_blank(tmp_path):
+    """``sector_name`` 全为空：回退到 ``sector_id``，不显示空名。"""
+    _write_concepts(tmp_path, [
+        ('concept:甲', None, '000001.SZ'),
+        ('concept:乙', None, '600000.SH'),
+    ])
+    _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 1e9)})
+
+    panel = load_concept_panel(tmp_path)
+
+    assert [row[0] for row in panel.rows] == ['concept:甲', 'concept:乙']
+
+
 def test_region_filters_area_written_as_industry_category(tmp_path):
     (tmp_path / 'meta').mkdir()
     pl.DataFrame({
