@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -81,6 +82,7 @@ from src.data.sector_schema import (  # noqa: E402
 )
 from src.utils.code_converter import to_ts_code  # noqa: E402
 from src.utils.env_settings import source_min_interval  # noqa: E402
+from tools.build_area_map import classify_area  # noqa: E402
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -130,29 +132,66 @@ class TextClient(Protocol):
 
 
 # ------------------------------------------------------------------ HTTP
-def _http_get_text(url: str, timeout: float) -> str:
-    """单次 GET，失败直接抛 ``SourceBlocked``（不重试、不加压）。"""
+#: 响应头无 charset 时的缺省编码：新浪板块接口实际返回 GBK/gb2312，gb18030 是其超集
+FALLBACK_CHARSET = 'gb18030'
+
+
+def _charset_from_header(content_type: str | None) -> str | None:
+    """从 ``Content-Type`` 里取 charset（大小写不敏感），无则返回 None。"""
+    if not content_type:
+        return None
+    match = re.search(r'charset\s*=\s*["\']?([\w.:-]+)', content_type, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def decode_response(payload: bytes, charset: str | None = None) -> str:
+    """按响应头 charset 解码，缺省 ``gb18030``；失败即抛错，不用 ignore/replace 掩盖。
+
+    2026-12-20 事故：新浪板块接口返回 GBK，旧实现固定 UTF-8 + ``errors='replace'``，
+    得到 ``ɽ��ʡ`` 一类乱码，31 个省级板块塌缩成 16 个不同值、``area_map`` 映射率
+    归零。此处先按头解码、再退 ``gb18030``；两者都失败说明响应体异常或编码变更，
+    走退出码 4，而不是静默写脏值。
+    """
+    candidates = [charset] if charset else []
+    if FALLBACK_CHARSET not in candidates:
+        candidates.append(FALLBACK_CHARSET)
+    tried: list[str] = []
+    for encoding in candidates:
+        if encoding is None:
+            continue
+        tried.append(encoding)
+        try:
+            return payload.decode(encoding)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    raise SourceBlocked(
+        f'响应体解码失败（已尝试 {",".join(tried) or "无"}），拒绝用 ignore/replace 掩盖')
+
+
+def _http_get_bytes(url: str, timeout: float) -> tuple[bytes, str | None]:
+    """单次 GET，返回 ``(原始字节, Content-Type 原值)``；失败直接抛 ``SourceBlocked``。"""
     # noqa 说明：URL 全部是本模块内的 https 常量模板，不接受外部输入
     request = Request(url, headers={'User-Agent': USER_AGENT})  # noqa: S310
     try:
         with urlopen(request, timeout=timeout) as response:  # noqa: S310
             payload: bytes = response.read()
+            content_type = response.headers.get('Content-Type')
     except HTTPError as exc:
         raise SourceBlocked(f'HTTP {exc.code} {exc.reason}: {url}') from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise SourceBlocked(f'连接失败 {exc!r}: {url}') from exc
-    return payload.decode('utf-8', errors='replace')
+    return payload, content_type
 
 
 class SerialHttpClient:
     """单连接串行客户端：相邻请求按 ``min_interval`` 节流，失败不重试。"""
 
     def __init__(self, *, min_interval: float = 0.0, timeout: float = 10.0,
-                 opener: Callable[[str, float], str] = _http_get_text,
+                 opener: Callable[[str, float], tuple[bytes, str | None]] = _http_get_bytes,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.min_interval = min_interval
         self.timeout = timeout
-        self.opener = opener
+        self.opener = opener  # 返回 (字节, Content-Type 原值)，解码在 get_text 内统一做
         self.sleep = sleep
         self.requests = 0
         self._last = 0.0
@@ -164,17 +203,18 @@ class SerialHttpClient:
         return cls(min_interval=source_min_interval(), timeout=timeout)
 
     def get_text(self, url: str) -> str:
-        """串行取一次文本；间隔不足时先 sleep 补足。"""
+        """串行取一次文本；间隔不足时先 sleep 补足，再按 charset 解码。"""
         if self._started and self.min_interval > 0:
             wait = self.min_interval - (time.monotonic() - self._last)
             if wait > 0:
                 self.sleep(wait)
         self.requests += 1
         try:
-            return self.opener(url, self.timeout)
+            payload, content_type = self.opener(url, self.timeout)
         finally:
             self._last = time.monotonic()
             self._started = True
+        return decode_response(payload, _charset_from_header(content_type))
 
 
 # -------------------------------------------------------------- 解析
@@ -498,6 +538,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument('--dry-run', action='store_true',
                       help='打印将写入的表、行数、覆盖率与目标绝对路径，不写盘')
     parser.add_argument('--json', action='store_true', help='以 JSON 输出摘要')
+    parser.add_argument('--rebuild', action='store_true',
+                        help='忽略本地已有表、按本次快照整表重建（修复历史脏值/编码事故用；'
+                             '缺省与旧表做 diff 保留历史进出日期）')
     return parser
 
 
@@ -547,10 +590,16 @@ def _concept_snapshot(client: TextClient, args: argparse.Namespace,
     if not rows:
         print('[blocked] 概念成分全为空：源端无数据')
         return None, 0, EXIT_NO_DATA
-    existing = _upgrade_legacy(
+    existing = None if args.rebuild else _upgrade_legacy(
         _load_optional(store / CONCEPT_REL), 'concept', 'concept_id', 'concept_name')
     frame = to_frame(merge_history(existing, rows, CONCEPT_KEYS, snapshot), CONCEPT_SCHEMA)
     return frame, len(boards), EXIT_OK
+
+
+def _validate_region_names(boards: Sequence[tuple[str, str, str, int]]) -> list[str]:
+    """地域板块名必须能被省份归一化命中，否则判编码错误 / 口径变更。"""
+    return sorted({name for _code, name, _node, _count in boards
+                   if classify_area(name)[0] != 'mapped'})
 
 
 def _region_snapshot(client: TextClient, args: argparse.Namespace,
@@ -560,11 +609,17 @@ def _region_snapshot(client: TextClient, args: argparse.Namespace,
     if not boards:
         print('[blocked] 地域板块清单为空：源端无数据')
         return None, 0, EXIT_NO_DATA
+    unknown = _validate_region_names(boards)
+    if unknown:
+        joined = '、'.join(unknown[:5])
+        print('[blocked] 地域板块名未命中省份归一化（疑似编码错误或源端口径变更），'
+              f'本次不落盘：{joined}（共 {len(unknown)} 个）')
+        return None, 0, EXIT_BLOCKED
     rows = region_rows(boards, codes, snapshot, 'sina_area')
     if not rows:
         print('[blocked] 地域成分全为空：源端无数据')
         return None, 0, EXIT_NO_DATA
-    existing = _upgrade_legacy(
+    existing = None if args.rebuild else _upgrade_legacy(
         _load_optional(store / REGION_REL), 'region', 'province_code', 'province')
     frame = to_frame(merge_history(existing, rows, REGION_KEYS, snapshot), REGION_SCHEMA)
     return frame, len(boards), EXIT_OK
