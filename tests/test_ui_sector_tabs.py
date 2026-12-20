@@ -159,21 +159,31 @@ def _write_industry_store(root: Path) -> None:
 # ----------------------------------------------------------------- 装配层
 def test_industry_panel_columns_sort_and_counts(tmp_path):
     _write_industry_store(tmp_path)
+    _write_stock_quotes(tmp_path, {
+        '000001.SZ': (2.0, 1e10), '600036.SH': (1.0, 2e10),
+        '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
+    })
+    _write_valuation(tmp_path, dict.fromkeys(
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
 
     panel = load_industry_panel(tmp_path)
 
     assert panel.headers == INDUSTRY_HEADERS
-    assert len(panel.headers) == 5
+    assert len(panel.headers) == 9
     # 食品饮料唯一成分已退市、房地产 out_date 过期：只剩银行与电子
     assert [row[0] for row in panel.rows] == ['银行', '电子']
-    assert panel.rows[0][1] == '1.50%'
-    assert panel.rows[1][1] == '-2.00%'
-    assert panel.rows[0][4] == '2'
-    # 20 日涨跌由收盘价派生：124 / 104 - 1
-    assert panel.rows[0][3] == '19.23%'
-    assert panel.rows[0][2] == '120.00'
-    # 行业页脚注须说明与个股等权口径不同
-    assert any('个股等权口径不同' in note for note in panel.notes)
+    rows = {row[0]: row for row in panel.rows}
+    # 六列聚合：流通市值加权涨跌幅 / 成分家数 / 20 日（申万指数派生）
+    assert rows['银行'][1] == '2'
+    assert rows['银行'][2] == '1.50%'
+    assert rows['银行'][3] == '300.00'
+    assert rows['银行'][6] == '2/0'
+    assert rows['银行'][7] == '平安银行 +2.00%'
+    assert rows['银行'][8] == '19.23%'
+    assert rows['电子'][2] == '-2.00%'
+    # 行业页脚注须说明六列口径与指数派生列不同
+    assert any('流通市值加权' in note for note in panel.notes)
+    assert any('申万一级行业指数' in note for note in panel.notes)
 
 
 def test_sw_l1_code_map_maps_pit_codes_to_index_shards():
@@ -189,19 +199,27 @@ def test_sw_l1_code_map_maps_pit_codes_to_index_shards():
 
 def test_industry_panel_keeps_row_when_index_shard_missing(tmp_path):
     _write_industry_store(tmp_path)
+    _write_stock_quotes(tmp_path, {
+        '000001.SZ': (2.0, 1e10), '600036.SH': (1.0, 2e10),
+        '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
+    })
+    _write_valuation(tmp_path, dict.fromkeys(
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
     (tmp_path / 'quotes' / 'index' / 'sh' / '801780.SH.parquet').unlink()
 
     panel = load_industry_panel(tmp_path)
 
     rows = {row[0]: row for row in panel.rows}
-    assert rows['银行'][1] == '—' and rows['银行'][4] == '2'
-    assert rows['电子'][1] == '-2.00%'
+    # 缺指数分片只影响 20 日列，六列聚合照常
+    assert rows['银行'][8] == '—' and rows['银行'][1] == '2'
+    assert rows['银行'][2] == '1.50%'
+    assert rows['电子'][8] == '-10.20%'
 
-    # 两只指数分片全缺：列全空并追加缺表脚注，行与家数照旧保留
+    # 两只指数分片全缺：20 日列全空并追加缺表脚注，行与家数照旧保留
     (tmp_path / 'quotes' / 'index' / 'sh' / '801080.SH.parquet').unlink()
     panel = load_industry_panel(tmp_path)
-    assert [row[1] for row in panel.rows] == ['—', '—']
-    assert [row[4] for row in panel.rows] == ['2', '2']
+    assert [row[8] for row in panel.rows] == ['—', '—']
+    assert [row[1] for row in panel.rows] == ['2', '2']
     assert any('缺申万一级行业指数行情' in note for note in panel.notes)
 
 
@@ -213,7 +231,7 @@ def test_concept_and_region_empty_states_name_required_tables(tmp_path):
     assert any('meta/concept_members.parquet' in table for table in concept.required_tables)
 
     region = load_region_panel(tmp_path)
-    assert region.headers == REGION_HEADERS and len(region.headers) == 7
+    assert region.headers == REGION_HEADERS and len(region.headers) == 9
     assert region.is_empty
     assert 'meta/stock_basic.parquet' in ' '.join(region.required_tables)
 
@@ -244,8 +262,8 @@ def test_concept_footnote_states_component_weights_and_snapshot_basis(qapp, tmp_
     page.render_panel(load_concept_panel(tmp_path))
 
     notes = page.notes_label.text()
-    assert '成分等权' in notes
-    assert '申万指数' in notes
+    assert '流通市值加权' in notes
+    assert '多对多' in notes
     assert '快照' in notes and '历史成分不可得' in notes
     # 列头保持不含「成分等权」：口径只在一处（脚注）说明，不重复标注
     assert not any('成分等权' in header for header in CONCEPT_HEADERS)
@@ -274,6 +292,7 @@ def test_concept_name_falls_back_to_sector_id_when_blank(tmp_path):
         ('concept:乙', None, '600000.SH'),
     ])
     _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 1e9)})
+    _write_valuation(tmp_path, {'000001.SZ': (2e5, 1e5), '600000.SH': (2e5, 1e5)})
 
     panel = load_concept_panel(tmp_path)
 
@@ -313,6 +332,18 @@ def _write_stock_quotes(root: Path, specs: dict[str, tuple[float, float]]) -> No
         }).write_parquet(target / f'{code}.parquet')
 
 
+def _write_valuation(root: Path, specs: dict[str, tuple[float, float]]) -> None:
+    """估值夹具：``ts_code -> (total_mv, circ_mv)``，单位万元，日期为当日。"""
+    target = root / 'meta' / 'financials'
+    target.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'ts_code': list(specs),
+        'trade_date': [date.today()] * len(specs),
+        'total_mv': [value[0] for value in specs.values()],
+        'circ_mv': [value[1] for value in specs.values()],
+    }).write_parquet(target / 'valuation_daily.parquet')
+
+
 def _write_area_map(root: Path, rows: list[tuple[str, str, str, str]]) -> None:
     """``rows`` 为 ``(area, province, province_code, level)``。"""
     target = root / 'meta' / 'region'
@@ -337,12 +368,14 @@ def test_region_panel_maps_stock_area_through_area_map(tmp_path):
     _write_area_map(tmp_path, [('深圳', '深圳市', '440300', 'city'),
                                ('上海市', '上海市', '310000', 'province')])
     _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 2e9)})
+    _write_valuation(tmp_path, {'000001.SZ': (2e5, 1e5), '600000.SH': (2e5, 1e5)})
 
     panel = load_region_panel(tmp_path)
 
     assert [row[0] for row in panel.rows] == ['深圳市', '上海市']
     assert sum(int(row[1]) for row in panel.rows) == 2
     assert panel.rows[0][2] == '1.00%'
+    assert panel.rows[0][3] == '10.00'
 
 
 def test_region_panel_falls_back_to_region_members_without_stock_area(tmp_path):
@@ -413,8 +446,10 @@ def test_region_empty_state_hints_backfill_order(tmp_path):
 def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
     panel = SectorPanel(
         headers=INDUSTRY_HEADERS,
-        rows=(('银行', '1.50%', '120.00', '19.23%', '2'),
-              ('电子', '-2.00%', '80.00', '-5.00%', '2')),
+        rows=(('银行', '2', '1.50%', '120.00', '3.00%', '500.00', '2/0',
+               '平安银行 +2.00%', '19.23%'),
+              ('电子', '2', '-2.00%', '80.00', '2.00%', '300.00', '0/2',
+               '京东方A -3.00%', '-5.00%')),
         as_of='2026-12-19',
     )
     page = IndustrySectorPage()
@@ -423,9 +458,11 @@ def test_industry_page_headers_default_sort_and_no_empty_state(qapp):
     headers = [page.table.horizontalHeaderItem(i).text()
                for i in range(page.table.columnCount())]
     assert headers == list(INDUSTRY_HEADERS)
-    assert page.table.columnCount() == 5
+    assert page.table.columnCount() == 9
     assert page.table.item(0, 0).text() == '银行'
-    assert page.table.item(0, 1).text() == '1.50%'
+    assert page.table.item(0, 2).text() == '1.50%'
+    assert page.table.item(0, 5).text() == '500.00'
+    assert page.table.item(0, 6).text() == '2/0'
     assert page.table.isHidden() is False
     assert page.empty_label.isHidden() is True
 
@@ -443,41 +480,44 @@ def test_pct_text_color_maps_up_down_zero_and_empty():
 def test_industry_page_colors_only_pct_change_columns(qapp):
     panel = SectorPanel(
         headers=INDUSTRY_HEADERS,
-        rows=(('银行', '1.50%', '120.00', '19.23%', '2'),
-              ('电子', '-2.00%', '80.00', '0.00%', '2'),
-              ('地产', '—', '—', '—', '1')),
+        rows=(('银行', '2', '1.50%', '120.00', '3.00%', '500.00', '2/0',
+               '平安银行 +2.00%', '19.23%'),
+              ('电子', '2', '-2.00%', '80.00', '2.00%', '300.00', '0/2',
+               '京东方A -3.00%', '0.00%'),
+              ('地产', '1', '—', '—', '—', '—', '—', '—', '—')),
         as_of='2026-12-19',
     )
     page = IndustrySectorPage()
     page.render_panel(panel)
 
-    assert page.table.item(0, 1).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(1, 1).foreground().color().name() == UPDOWN_COLOR_DOWN
-    assert page.table.item(1, 3).foreground().color().name() == UPDOWN_COLOR_FLAT
-    assert page.table.item(2, 1).foreground().color().name() == UPDOWN_COLOR_FLAT
-    assert page.table.item(2, 3).foreground().color().name() == UPDOWN_COLOR_FLAT
-    # 非涨跌列（成交额、家数）保持默认前景色，数值格式不变
-    assert page.table.item(0, 2).foreground().style() == Qt.BrushStyle.NoBrush
-    assert page.table.item(0, 0).foreground().style() == Qt.BrushStyle.NoBrush
-    assert page.table.item(0, 1).text() == '1.50%'
+    # 只有两列「涨跌幅%」（加权涨跌幅与 20 日）上色
+    assert page.table.item(0, 2).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_UP
+    assert page.table.item(1, 2).foreground().color().name() == UPDOWN_COLOR_DOWN
+    assert page.table.item(1, 8).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 2).foreground().color().name() == UPDOWN_COLOR_FLAT
+    assert page.table.item(2, 8).foreground().color().name() == UPDOWN_COLOR_FLAT
+    # 非涨跌列（成交额、家数、领涨股）保持默认前景色
+    assert page.table.item(0, 3).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 6).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 7).foreground().style() == Qt.BrushStyle.NoBrush
+    assert page.table.item(0, 2).text() == '1.50%'
 
 
 def test_concept_page_pct_columns_share_same_colors(qapp):
     panel = SectorPanel(
         headers=CONCEPT_HEADERS,
-        rows=(('概念A', '10', '1.20%', '-0.80%', '6', '4', '30.00', '5.00%', '3.33%'),),
+        rows=(('概念A', '10', '1.20%', '30.00', '5.00%', '100.00', '6/4',
+               '甲 +2.00%', '-3.33%'),),
         as_of='2026-12-19',
     )
     page = ConceptSectorPage()
     page.render_panel(panel)
 
     assert page.table.item(0, 2).foreground().color().name() == UPDOWN_COLOR_UP
-    assert page.table.item(0, 3).foreground().color().name() == UPDOWN_COLOR_DOWN
-    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_UP
-    # 成交额占比不是涨跌幅，不上色
-    assert page.table.item(0, 7).foreground().style() == Qt.BrushStyle.NoBrush
-
+    assert page.table.item(0, 8).foreground().color().name() == UPDOWN_COLOR_DOWN
+    # 成交额不是涨跌幅，不上色
+    assert page.table.item(0, 3).foreground().style() == Qt.BrushStyle.NoBrush
 
 def test_concept_page_empty_state_hides_table(qapp, tmp_path):
     page = ConceptSectorPage()

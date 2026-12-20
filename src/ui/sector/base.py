@@ -190,6 +190,12 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         self.notes_label.setWordWrap(True)
         root.addWidget(self.notes_label)
 
+        self.hint_label = QLabel('')
+        self.hint_label.setObjectName('sectorStatus')
+        self.hint_label.setWordWrap(True)
+        self.hint_label.hide()
+        root.addWidget(self.hint_label)
+
     # ------------------------------------------------------------- 后台任务
     def _task_title(self, token: int) -> str:
         return f'{self.TITLE}装配#{token}'
@@ -198,8 +204,8 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         return self._fetch_panel
 
     def _fetch_panel(self, token: int = 0, **_kwargs: Any) -> dict[str, Any]:
-        """后台线程：只读本地列存装配面板。"""
-        return {'token': token, 'state': self.LOADER()}
+        """后台线程：只读本地列存装配面板（缓存与双击弹窗共用同一 ``store_root``）。"""
+        return {'token': token, 'state': self.LOADER(store_root=self._store_root)}
 
     def _task_kwargs(self, token: int, refresh: bool) -> dict[str, Any]:
         return {'token': token}
@@ -265,6 +271,13 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
             self.empty_label.show()
             self.status_label.setText('无数据')
         self.notes_label.setText('\n'.join(panel.notes))
+        if panel.requires_data:
+            self.hint_label.setText(
+                'requires_data：' + '；'.join(panel.requires_data))
+            self.hint_label.show()
+        else:
+            self.hint_label.setText('')
+            self.hint_label.hide()
 
     @staticmethod
     def _empty_text(panel: SectorPanel) -> str:
@@ -304,8 +317,14 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         if self._members_dialog is not None:
             self._members_dialog.close()
             self._members_dialog = None
-        dialog = SectorMembersDialog(name, load_sector_members(
-            codes, store_root=self._store_root, as_of=self._panel_as_of()), parent=self)
+        dialog = SectorMembersDialog(
+            name,
+            load_sector_members(codes, store_root=self._store_root,
+                                as_of=self._panel_as_of()),
+            parent=self,
+            store_root=self._store_root,
+            as_of=self._panel_as_of(),
+        )
         self._members_dialog = dialog
         dialog.show()
         return dialog
