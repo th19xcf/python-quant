@@ -17,6 +17,7 @@ from typing import Any
 
 import pandas as pd
 
+from .extended_metrics import DEFAULT_PARTICIPATION_CAP, pbo_block
 from .inputs import equity_curve_to_series, trades_to_frame
 from .metrics import compute_metrics
 
@@ -52,6 +53,10 @@ class PerformanceReport:
     diagnostics: dict[str, Any] = field(default_factory=dict)
     equity: pd.Series | None = None
     trades: pd.DataFrame | None = None
+    benchmark: pd.Series | None = None
+    benchmark_source: str | None = None
+    pbo: dict[str, Any] | None = None
+    pbo_source: str | None = None
     generated_at: str = ''
     source: str | None = None
     crosscheck: dict[str, Any] | None = None
@@ -64,11 +69,16 @@ class PerformanceReport:
 
 
 def build_performance_report(equity_curve: Any, *, trades: Any = None,
+                             benchmark: Any = None,
+                             benchmark_source: str | None = None,
+                             pbo: dict[str, Any] | None = None,
+                             pbo_source: str | None = None,
                              title: str = '回测绩效报告',
                              frequency: str = 'daily',
                              risk_free_rate: float = 0.0,
                              rolling_window: int = 252,
                              top_drawdowns: int = 5,
+                             participation_cap: float = DEFAULT_PARTICIPATION_CAP,
                              source: str | None = None,
                              crosscheck: bool = True,
                              run_metrics: dict[str, Any] | None = None
@@ -78,6 +88,12 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
     Args:
         equity_curve: 净值曲线（list[dict] / list[[date, equity]] / Series / DataFrame）。
         trades: 交易记录；``None`` 表示未提供，``[]`` 表示提供了但无成交。
+        benchmark: 基准净值（归一化 Series 或与净值同形态的记录）；缺失时
+            IR/TE 标 ``requires_data``，不填 0。
+        benchmark_source: 基准来源描述（文件路径）。
+        pbo: 本地 PBO 计算结果（``tools/l6_robustness.py --out`` 产物）；
+            缺失时报告写 ``not_executed`` 并给生成命令，不自行重算。
+        pbo_source: PBO 结果文件路径。
         title: 报告标题。
         frequency: 净值频率，决定风险指标年化因子。
         risk_free_rate: 年化无风险利率（小数）。
@@ -114,12 +130,23 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
         trade_frame = normalized_trades.frame
         diagnostics['trades'] = {'provided': True, **normalized_trades.diagnostics}
 
+    normalized_benchmark: pd.Series | None = None
+    if benchmark is not None:
+        if isinstance(benchmark, pd.Series):
+            normalized_benchmark = benchmark if not benchmark.empty else None
+        else:
+            parsed_benchmark = equity_curve_to_series(benchmark).series
+            normalized_benchmark = parsed_benchmark if not parsed_benchmark.empty \
+                else None
+
     metrics: dict[str, Any] = {}
     if 'equity_curve' not in missing:
         metrics = compute_metrics(
-            equity, trades=trade_frame, frequency=frequency,
-            risk_free_rate=risk_free_rate, rolling_window=rolling_window,
-            top_drawdowns=top_drawdowns)
+            equity, trades=trade_frame, benchmark=normalized_benchmark,
+            frequency=frequency, risk_free_rate=risk_free_rate,
+            rolling_window=rolling_window, top_drawdowns=top_drawdowns,
+            participation_cap=participation_cap)
+        metrics['pbo'] = pbo_block(pbo, pbo_source)
 
     computed_crosscheck = None
     if crosscheck and metrics:
@@ -138,6 +165,10 @@ def build_performance_report(equity_curve: Any, *, trades: Any = None,
         diagnostics=diagnostics,
         equity=equity if not equity.empty else None,
         trades=trade_frame,
+        benchmark=normalized_benchmark,
+        benchmark_source=benchmark_source,
+        pbo=pbo,
+        pbo_source=pbo_source,
         generated_at=datetime.now().astimezone().isoformat(timespec='seconds'),
         source=source,
         crosscheck=computed_crosscheck,

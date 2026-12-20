@@ -10,7 +10,13 @@
 """
 
 from .html_report import render_html
-from .inputs import equity_curve_to_series, load_result_payload, trades_to_frame
+from .inputs import (
+    equity_curve_to_series,
+    load_benchmark_csv,
+    load_pbo_payload,
+    load_result_payload,
+    trades_to_frame,
+)
 from .markdown_report import render_markdown
 from .order_adapter import RECON_COLUMNS, STATUS_EMPTY, reconcile_result
 from .report import (
@@ -28,6 +34,8 @@ __all__ = [
     'PerformanceReport',
     'build_performance_report',
     'equity_curve_to_series',
+    'load_benchmark_csv',
+    'load_pbo_payload',
     'load_result_payload',
     'reconcile_result',
     'render_html',

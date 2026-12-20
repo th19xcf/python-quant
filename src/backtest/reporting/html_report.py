@@ -171,6 +171,8 @@ def _summary_table(report: PerformanceReport) -> str:
         ('单日最优 / 最差', f"{_pct(summary['best_day'])} / "
                             f"{_pct(summary['worst_day'])}"),
         ('上涨日占比', _pct(summary['positive_day_ratio'])),
+        ('偏度', _fmt(summary['skew'], 3)),
+        ('峰度（超额）', _fmt(summary['kurtosis'], 3)),
     ]
     body = ''.join(f'<tr><td>{html.escape(k)}</td><td>{v}</td></tr>'
                    for k, v in rows)
@@ -289,6 +291,78 @@ def _crosscheck_table(report: PerformanceReport) -> str:
             f'<p class="muted">来源：{html.escape(crosscheck["source"])}</p>')
 
 
+def _relative_table(report: PerformanceReport) -> str:
+    """IR / TE / PBO 区块：基准缺失标 requires_data，PBO 缺失标 not_executed。"""
+    block = report.metrics['benchmark']
+    pbo = report.metrics.get('pbo') or {}
+    rows = [
+        ('信息比率 IR', _fmt(block.get('ir'), 3)),
+        ('跟踪误差 TE', _pct(block.get('te'))),
+        ('年化超额收益', _pct(block.get('excess_annual'))),
+        ('基准对齐观测数', _fmt(block.get('observations'), 0)),
+        ('PBO', _fmt(pbo.get('pbo'), 3)),
+        ('PBO 状态', html.escape(pbo.get('status') or 'not_executed')),
+        ('PBO 来源', html.escape(pbo.get('source') or '—')),
+    ]
+    body = ''.join(f'<tr><td>{html.escape(k)}</td><td>{v}</td></tr>'
+                   for k, v in rows)
+    notes = []
+    if block.get('status') != 'executed':
+        notes.append('<div class="notice">requires_data：'
+                     f"{html.escape(block.get('reason', '基准缺失'))}；"
+                     'IR/TE 不填 0。</div>')
+    if pbo.get('status') != 'executed':
+        notes.append('<div class="notice">not_executed：'
+                     f"{html.escape(pbo.get('reason', '未找到本地 PBO 计算结果'))}<br>"
+                     '生成命令：<code>'
+                     f"{html.escape(pbo.get('generate_command') or '')}"
+                     '</code></div>')
+    return ''.join(notes) + f'<table>{body}</table>'
+
+
+def _capacity_table(report: PerformanceReport) -> str:
+    block = report.metrics['capacity']
+    if block.get('status') != 'executed':
+        return ('<div class="notice">requires_data：'
+                f"{html.escape(block.get('reason', '缺少 ADV 输入'))}；"
+                '容量不估算、不填 0。</div>')
+    rows = [
+        ('ADV 参与率上限', _pct(block['participation_cap'])),
+        ('组合容量', _fmt(block['portfolio_capacity'])),
+        ('绑定个股', html.escape(block['binding_stock'] or '—')),
+        ('覆盖个股数', _fmt(block['stock_count'], 0)),
+    ]
+    body = ''.join(f'<tr><td>{k}</td><td>{v}</td></tr>' for k, v in rows)
+    stock_rows = ''.join(
+        f'<tr><td>{html.escape(item["stock_code"])}</td>'
+        f'<td>{_pct(item["weight"])}</td><td>{_fmt(item["adv"])}</td>'
+        f'<td>{_fmt(item["capacity"])}</td></tr>'
+        for item in block['stocks'])
+    return (f'<table>{body}</table><div style="margin-top:12px"><table>'
+            '<tr><th>个股</th><th>权重</th><th>ADV</th><th>单票容量</th></tr>'
+            f'{stock_rows}</table></div>')
+
+
+def _slippage_table(report: PerformanceReport) -> str:
+    block = report.metrics['slippage']
+    if block.get('status') != 'executed':
+        return ('<div class="notice">requires_data：'
+                f"{html.escape(block.get('reason', '缺少交易记录'))}；不填 0。</div>")
+    rows = ''.join(
+        f'<tr><td>{item["cost_multiplier"]:g}×</td>'
+        f'<td>{_pct(item["annual_return"])}</td>'
+        f'<td>{_pct(item["volatility"])}</td>'
+        f'<td>{_fmt(item["sharpe"], 2)}</td>'
+        f'<td>{_pct(item["max_drawdown"])}</td>'
+        f'<td>{html.escape("ok" if item["status"] == "executed" else item["status"])}'
+        '</td></tr>'
+        for item in block['tiers'])
+    return ('<table><tr><th>成本倍数</th><th>年化收益</th><th>年化波动</th>'
+            '<th>Sharpe</th><th>最大回撤</th><th>状态</th></tr>'
+            + rows + '</table><p class="muted">口径：净值扣减（倍数 − 1）× '
+            '累计成本后按原频率重算；1× 档与核心指标同口径。</p>')
+
+
 def _equity_figure(report: PerformanceReport) -> go.Figure:
     equity = report.equity
     if equity is None:
@@ -381,14 +455,26 @@ def render_html(report: PerformanceReport, *, plotly_mode: str = 'inline') -> st
             blocks.append(f'<section><h2>与 run 记录对照</h2>{compare}</section>')
         blocks.append('<section><h2>QuantStats 交叉校验（可选）</h2>'
                       f'{_crosscheck_table(report)}</section>')
+        blocks.append('<section><h2>IR/TE/PBO</h2>'
+                      f'{_relative_table(report)}</section>')
+        blocks.append('<section><h2>容量估算（ADV × 参与率上限）</h2>'
+                      f'{_capacity_table(report)}</section>')
+        blocks.append('<section><h2>滑点敏感性（成本 0.5× / 1× / 2×）</h2>'
+                      f'{_slippage_table(report)}</section>')
 
     footer = (
         '<footer><strong>口径</strong>：收益/波动/回撤/换手/成本均为小数口径，'
         '页面按百分数展示；年化收益与最大回撤复用 '
         '<code>performance_analyzer</code> 的唯一实现（365.25 日历天）；'
         'Sharpe/Sortino 按频率年化，无风险利率折算到单期；'
+        'Sortino = 超额均值 / 下行偏差 × √年化因子；Calmar = 年化收益 / 最大回撤；'
+        'IR = 超额均值 / 超额标准差 × √年化因子；TE = 超额标准差 × √年化因子；'
+        '偏度/峰度为收益序列三阶/四阶标准化矩（峰度为超额峰度）；'
         '换手 = 成交额 / 平均权益 / 年（单边用买入，双边用买卖合计）；'
-        '成本占比 = 成本 / 成交额(bps)、成本 / 毛利、年化成本 / 平均权益。'
+        '成本占比 = 成本 / 成交额(bps)、成本 / 毛利、年化成本 / 平均权益；'
+        '单票容量 = ADV × 参与率上限 / 组合内权重，组合容量取各票最小值；'
+        '滑点敏感性按净值扣减（倍数 − 1）× 累计成本重算，1× 与核心指标一致；'
+        '基准/ADV/PBO 结果缺失时标 requires_data / not_executed，不填 0。'
         '净值不足两点的输入只输出 requires_data 提示，不补造数值。</footer>')
 
     return ('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
