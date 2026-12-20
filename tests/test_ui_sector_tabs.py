@@ -53,6 +53,9 @@ class _FakeTabs:
     def widget(self, index: int):
         return self.widgets[index]
 
+    def currentWidget(self):
+        return self.current_widget
+
     def setCurrentWidget(self, widget) -> None:
         self.current_widget = widget
 
@@ -64,12 +67,18 @@ class _FakeStackPage:
     def __init__(self) -> None:
         self.shown: list[int] = []
         self.market_shown = 0
+        self.current = None
 
     def show_sector(self, index: int) -> None:
         self.shown.append(index)
+        self.current = index
 
     def show_market(self) -> None:
         self.market_shown += 1
+        self.current = None
+
+    def current_sector_index(self):
+        return self.current
 
 
 class _NavItem:
@@ -582,9 +591,11 @@ def test_market_stack_switches_pages_without_tab_bar(qapp, monkeypatch):
     page.show_sector(2)
     assert page.stack.currentIndex() == 3
     assert page.current_page() is page.region_page
+    assert page.current_sector_index() == 2
     assert loaded == [page.region_page]
     page.show_market()
     assert page.stack.currentIndex() == 0
+    assert page.current_sector_index() is None
 
 
 # ------------------------------------------------------------- 导航与菜单
@@ -611,6 +622,8 @@ def test_nav_market_item_returns_to_market_content():
 
 def test_top_tab_click_returns_to_market_content():
     host = _NavHost()
+    host.tab_widget.current_widget = host.market_tab
+    host._previous_top_tab_index = 0  # 已在行情页内，再点一次顶层「行情」
     host.market_stack_page.show_sector(1)
 
     host._on_top_tab_clicked(0)
@@ -618,6 +631,44 @@ def test_top_tab_click_returns_to_market_content():
     assert host.market_stack_page.market_shown == 1
     assert host.nav_tree.cleared == 1
     assert host.tab_widget.current_widget is host.market_tab
+
+
+def test_top_tab_click_from_tech_keeps_sector_page_and_expanded_members(qapp, monkeypatch):
+    """从技术分析点「行情」返回：子页、成分栏展开与左侧选中态原样保留。"""
+
+    class _RealStackHost(_NavHost):
+        def __init__(self) -> None:
+            super().__init__()
+            self.market_stack_page = MarketStackPage(QWidget(), host=self)
+            self.tab_widget.widgets = [self.market_tab, 'tech']
+
+    host = _RealStackHost()
+    page = host.market_stack_page
+    for sub_page in (page.industry_page, page.concept_page, page.region_page):
+        monkeypatch.setattr(sub_page, 'load_async', lambda refresh=False: None)
+    page.show_sector(0)
+    page.industry_page.members_pane.show()
+    # tabBarClicked 晚于 currentChanged：此时容器已切到行情，历史里记着上一页是技术分析
+    host.tab_widget.current_widget = host.market_tab
+    host._previous_top_tab_index = 1
+
+    host._on_top_tab_clicked(0)
+
+    assert page.current_page() is page.industry_page
+    assert page.current_sector_index() == 0
+    assert page.industry_page.members_pane.isHidden() is False
+    assert host.nav_tree.current == 'child-0'
+    assert host.nav_tree.cleared == 0
+
+
+def test_remember_top_tab_records_previous_tab():
+    host = _NavHost()
+
+    host._remember_top_tab(0)
+    host._remember_top_tab(1)
+
+    assert host._previous_top_tab_index == 0
+    assert host._active_top_tab_index == 1
 
 
 def test_menu_has_no_sector_item(qapp):

@@ -287,6 +287,10 @@ class MainWindowLayoutMixin:
         # 这里不再保留 QTabWidget 顶部标签条，页面区因此多出约一条标签栏高度。
         self.tab_widget = TabbedPageContainer(self.tab_bar)
         center_layout.addWidget(self.tab_widget)
+        # 记录顶层页签历史：点「行情」时据此区分「页内返回总览」与「从技术分析返回板块页」
+        self._active_top_tab_index = None
+        self._previous_top_tab_index = None
+        self.tab_widget.currentChanged.connect(self._remember_top_tab)
         # 再次点击顶层「行情」标签时回到原行情内容（同时清掉导航选中态）
         self.tab_bar.tabBarClicked.connect(self._on_top_tab_clicked)
 

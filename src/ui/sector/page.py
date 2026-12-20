@@ -55,5 +55,10 @@ class MarketStackPage(QWidget):
         """回到原行情内容页。"""
         self.stack.setCurrentIndex(0)
 
+    def current_sector_index(self) -> int | None:
+        """当前显示的板块页下标（0 行业 / 1 概念 / 2 地域）；原行情内容页返回 ``None``。"""
+        index = self.stack.currentIndex() - self.sector_offset
+        return index if 0 <= index < len(TAB_LABELS) else None
+
     def current_page(self) -> QWidget:
         return self.stack.currentWidget()
