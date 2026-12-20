@@ -10,7 +10,7 @@
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（52 个）
+## 二、正式入口（53 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -66,6 +66,7 @@
 | 50 | `tools/build_area_map.py` | 数据修复与补数 | 地域映射生成：按优先级自动探测省份来源（`meta/stock_basic.parquet` 的 `area`/`province`/`region`/`area_name`/`省份`/`地区` → `meta/region_members.parquet` 的 `sector_name` 地域成分），生成 `meta/region/area_map.parquet`（`area/province/province_code/level/source/updated_at`），按 `sync_stock` 同口径过滤行业门类误写与空值，输出 total/dirty_industry/dirty_empty/unmapped 四项统计，覆盖率低于 98% 非零退出且不落盘；命中来源与探测顺序打进终端与 `--json`，全部未命中时列清已尝试表/列与下一步同步命令，另支持 `--source-table`/`--column` 显式覆盖。`--store` 默认取 `default_store_root()` 绝对路径，`--dry-run` 打印表名/行数/覆盖率/目标绝对路径且不写盘（退出码 0）。 | 人工补数（地域页映射表生成/半年重建） |
 | 51 | `tools/run_backtest_spec.py` | 回测与评估 | 唯一正式回测入口（2026-12-20 解冻）：中文配方 / spec.json → 既有引擎 → 运行记录；权重（weighting）、调仓频率（monthly/quarterly/semi/weekly/threshold）与组合约束按扩展点解析，默认等于现状，未实现能力显式 `not_executed` 并拒绝执行。 | `src/ui/workbench/server.py` 队列子进程；`tests/test_runner_foundation_extensions.py`；人工回测 |
 | 52 | `tools/backtest_trust_benchmark.py` | 回测与评估 | 回测信任基准（2026-12-20 解冻）：固定 spec（2023-01-03~2025-12-31、7 只大蓝筹显式等权月频、滑点 10bp/佣金万 2.5/历史印花税、引擎默认撮合档）经统一 runner 跑真实本地列存，落运行记录 + `manifest.json`（数据版本 / 代码 commit / 生效参数 / 逐产物 rows、bytes、sha256）+ 中文摘要；`--verify <manifest.json>` 复跑逐产物比对；缺数据只报 `requires_data` 与下一步，不编造数值。 | `tests/test_backtest_trust_benchmark.py`；人工回测可置信性验收 |
+| 53 | `tools/patch_ingest.py` | 记账与账本 | 补丁包判重与增量落地（只读）：`--inspect` 给哈希 / 台账命中 / 包内文件 / 与 HEAD 三态与建议动作，`--plan` 在 `work/_patch_plan/<hash8>/` 临时树试叠并报冲突文件与 hunk，`--tests` 按模块映射给最小测试集。 | 规则 `.trae/rules/20-patch-landing.md`；人工补丁落地 |
 
 常用命令：
 
