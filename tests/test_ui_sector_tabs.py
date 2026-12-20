@@ -40,6 +40,7 @@ from src.ui.sector.assembly import (
     load_region_panel,
 )
 from src.ui.sector.base import pct_text_color
+from src.ui.table_sizing import FIXED_ROW_HEIGHT
 
 
 # ----------------------------------------------------------------- 测试夹具
@@ -791,9 +792,21 @@ def test_serial_column_is_first_readonly_and_narrow(qapp):
     assert page.table.horizontalHeaderItem(0).text() == '序号'
     assert page.table.columnCount() == len(CONCEPT_HEADERS)
     assert [page.table.item(row, 0).text() for row in range(3)] == ['1', '2', '3']
-    assert page.table.item(0, 0).textAlignment() & Qt.AlignmentFlag.AlignRight
+    # 序号列内容与表头都居中
+    assert page.table.item(0, 0).textAlignment() & Qt.AlignmentFlag.AlignHCenter
+    assert (page.table.horizontalHeaderItem(0).textAlignment()
+            & Qt.AlignmentFlag.AlignHCenter)
     assert not page.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEditable
     assert page.table.columnWidth(0) == page.SERIAL_COLUMN_WIDTH
+
+
+def test_table_reuses_quote_cell_padding_and_row_height(qapp):
+    """单元格内边距与行高取行情表口径：padding 4px 6px + 固定行高 32。"""
+    page = _serial_page()
+
+    assert 'QTableWidget::item' in page.styleSheet()
+    assert 'padding: 4px 6px' in page.styleSheet()
+    assert page.table.verticalHeader().defaultSectionSize() == FIXED_ROW_HEIGHT
 
 
 def test_serial_renumbers_after_sort(qapp):

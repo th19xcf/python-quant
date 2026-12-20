@@ -76,6 +76,10 @@ QTableWidget {{
     gridline-color: {palette.faint};
     selection-background-color: {palette.selection};
 }}
+QTableWidget::item {{
+    background-color: {palette.card};
+    padding: 4px 6px;
+}}
 QHeaderView::section {{
     background: {palette.card};
     color: {palette.muted};
@@ -176,6 +180,10 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         root.addLayout(header)
 
         self.table = self._make_table(list(self.HEADERS))
+        # 序号列表头与单元格一样居中（其余列表头保持默认左对齐）
+        serial_header = self.table.horizontalHeaderItem(0)
+        if serial_header is not None:
+            serial_header.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.hide()
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         # 排序/重排后按当前可见顺序重新编号，不沿用原始索引
@@ -247,7 +255,7 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         """
 
     def _apply_serial_column_width(self) -> None:
-        """序号列固定窄宽、右对齐；不随内容宽度撑开。"""
+        """序号列固定窄宽、内容居中；不随内容宽度撑开。"""
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(0, self.SERIAL_COLUMN_WIDTH)
@@ -266,8 +274,7 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
             item = self.table.item(row, 0)
             if item is None:
                 item = self._item(str(visible),
-                                  Qt.AlignmentFlag.AlignRight
-                                  | Qt.AlignmentFlag.AlignVCenter)
+                                  Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(row, 0, item)
             else:
                 item.setText(str(visible))
@@ -286,8 +293,7 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         self.table.setRowCount(len(panel.rows))
         pct_columns = {index for index, header in enumerate(panel.headers)
                        if is_pct_change_header(header)}
-        serial_alignment = (Qt.AlignmentFlag.AlignRight
-                            | Qt.AlignmentFlag.AlignVCenter)
+        serial_alignment = Qt.AlignmentFlag.AlignCenter
         for row_index, row in enumerate(panel.rows):
             # 第 0 列是只读序号，按当前可见顺序从 1 开始
             self.table.setItem(row_index, 0,
