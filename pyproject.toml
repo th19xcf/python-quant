@@ -324,6 +324,7 @@ files = [
     "tools/task_ledger.py",
     "tools/todo_ledger.py",
     "tools/todo_scan.py",
+    "tools/patch_ingest.py",
     "tools/repair_quote_anomalies.py",
     "tools/dispatch_cost_report.py",
     "tools/token_cost_report.py",

@@ -35,6 +35,7 @@ jobs:
           ruff check tools/maintenance_entry.py tools/daily_update.py \
             tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
             tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py tools/token_cost_report.py \
+            tools/patch_ingest.py \
             tools/token_log_append.py tools/token_budget.py \
             tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
             tools/ruff_blind_except_check.py \

@@ -730,6 +730,20 @@
         "tests/test_backtest_trust_benchmark.py",
         "人工回测可置信性验收"
       ]
+    },
+    {
+      "path": "tools/patch_ingest.py",
+      "category": "记账与账本",
+      "purpose": "补丁包判重与增量落地助手（只读）：--inspect 输出哈希/台账命中/包内文件/与 HEAD 三态与建议动作，--plan 在 work/_patch_plan 临时树试叠并报冲突文件与 hunk，--tests 按模块映射给最小测试集；不改真实工作区。",
+      "usage": [
+        "python tools/patch_ingest.py --inspect <包>",
+        "python tools/patch_ingest.py --plan <包>",
+        "python tools/patch_ingest.py --tests <包>"
+      ],
+      "callers": [
+        "规则 .trae/rules/20-patch-landing.md",
+        "人工补丁落地"
+      ]
     }
   ],
   "legacy_groups": [
