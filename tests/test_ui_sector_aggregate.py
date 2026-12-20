@@ -1,7 +1,8 @@
 """板块六列聚合：合成数据验算、剔除规则、缺数据降级与按交易日缓存。
 
 本文件不依赖 Qt：只测装配层与聚合模块，可在没有 PySide6 运行库的离线环境跑。
-弹窗双击切技术分析页的离屏用例见 ``test_ui_sector_members_dialog.py``。
+页内成分栏双击切技术分析页复用 ``action_manager._load_stock_chart``，
+导航上下文用例见 ``test_ui_navigation.py``。
 """
 
 from __future__ import annotations

@@ -176,7 +176,6 @@ jobs:
             tests/test_ui_chart_renderers.py tests/test_ui_chip_panel.py \
             tests/test_ui_index_controller.py tests/test_ui_market_info_async.py \
             tests/test_ui_navigation.py \
-            tests/test_ui_sector_members_dialog.py \
             tests/test_ui_sector_tabs.py \
             tests/test_ui_smoke.py tests/test_ui_stock_controller.py \
             tests/test_ui_table_sizing_shared.py tests/test_ui_task_page_base.py \

@@ -1,1 +1,2 @@
 包名,sha256,字节数,落地提交号,落地时间,触碰模块,跑过的测试集,备注
+"板块六列聚合与个股K线_2026-12-20.zip","98A3A679FD9E7C5B45B3B0B4323EF47C6328AAC5B9C1B4894C7717382760460A","30488","8492b253","2026-12-20","src/ui/sector、tests、config、.github","tests/test_ui_sector_tabs.py tests/test_ui_sector_aggregate.py tests/test_ui_sector_navigation.py tests/test_ui_navigation.py tests/test_ci_quality_gates.py","按 HEAD 重做 hunk；只落页内分栏与删弹窗，双击跳转与序号列、脚注保留"
