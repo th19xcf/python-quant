@@ -455,6 +455,23 @@ class MainWindowNavigationMixin:
             current_code = self.current_stock_code
             logger.info(f"切换到{direction}，当前: {current_code}")
 
+            # 板块成分导航上下文优先：只在弹窗那份有序名单内前后移动
+            context = getattr(self, 'sector_nav_context', None)
+            if context is not None and context.contains(current_code):
+                target = context.target(direction)
+                if target is None:
+                    logger.info(f"已在板块成分名单{'首' if direction == 'prev' else '末'}端，不循环")
+                    self._sync_sector_nav_buttons()
+                    return
+                target_code, target_name = target
+                next_context = context.with_current(target_code)
+                self.sector_nav_context = next_context
+                self._sync_sector_nav_buttons()
+                if hasattr(self, 'action_manager'):
+                    self.action_manager._load_stock_chart(
+                        target_code, target_name, nav_context=next_context)
+                return
+
             # 判断当前是股票还是指数
             is_index = self._is_index_code(current_code)
 
@@ -498,6 +515,39 @@ class MainWindowNavigationMixin:
 
         except (OSError, RuntimeError, ValueError) as e:
             logger.exception(f"切换失败: {e}")
+
+    # --------------------------------------------- 板块成分导航上下文
+    def set_sector_nav_context(self, members, current_code: str = '') -> None:
+        """接管「上一只 / 下一只」：只在板块弹窗那份有序成分名单内移动。
+
+        ``members`` 为有序 ``(ts_code, 名称)``（顺序与成分弹窗表格一致），
+        也可直接传已有的 :class:`SectorNavContext`；仅切页签再回来不会清除，
+        从其它入口载入股票时由 ``clear_sector_nav_context`` 恢复默认列表。
+        """
+        from src.ui.sector.navigation import SectorNavContext
+
+        if isinstance(members, SectorNavContext):
+            self.sector_nav_context = members.with_current(current_code)
+        else:
+            self.sector_nav_context = SectorNavContext.from_members(members, current_code)
+        self._sync_sector_nav_buttons()
+
+    def clear_sector_nav_context(self) -> None:
+        """清除板块导航上下文，恢复技术分析页默认的上一只 / 下一只列表。"""
+        if getattr(self, 'sector_nav_context', None) is None:
+            return
+        self.sector_nav_context = None
+        self._sync_sector_nav_buttons()
+
+    def _sync_sector_nav_buttons(self) -> None:
+        """按上下文边界置灰按钮：首只禁用上一只、末只禁用下一只，不循环。"""
+        context = getattr(self, 'sector_nav_context', None)
+        for name, direction in (('prev_stock_btn', 'prev'), ('next_stock_btn', 'next')):
+            button = getattr(self, name, None)
+            if button is None:
+                continue
+            button.setEnabled(
+                True if context is None else context.can_move(direction))
 
     def _normalize_adjacent_code(self, current_code):
         """

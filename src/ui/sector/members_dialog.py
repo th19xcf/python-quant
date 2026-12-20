@@ -164,6 +164,20 @@ class SectorMembersDialog(QDialog, SizedTableMixin):
         item = self.table.item(row, 0)
         return item.text().strip() if item is not None else ''
 
+    def nav_members(self) -> tuple[tuple[str, str], ...]:
+        """表格顺序的有序 ``(ts_code, 名称)``，作为技术分析页上一只/下一只的名单。"""
+        return tuple(
+            (self.member_code(row), self.member_name(row))
+            for row in range(self.table.rowCount())
+            if self.member_code(row) and self.member_code(row) != '—'
+        )
+
+    def member_name(self, row: int) -> str:
+        if row < 0 or row >= self.table.rowCount():
+            return ''
+        item = self.table.item(row, 1)
+        return item.text().strip() if item is not None else ''
+
     def open_technical_analysis(self, row: int) -> bool:
         """双击第 ``row`` 只成分股 → 载入并切到顶层「技术分析」页。
 
@@ -183,7 +197,7 @@ class SectorMembersDialog(QDialog, SizedTableMixin):
         if loader is None:
             self._show_hint('无法打开技术分析：主窗口动作管理器未就绪。')
             return False
-        loader(code, name or code)
+        loader(code, name or code, nav_context=self.nav_members())
         switch = getattr(action_manager, 'on_technical_analysis', None)
         if switch is not None:
             switch()

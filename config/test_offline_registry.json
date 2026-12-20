@@ -493,6 +493,7 @@
     "tests/test_ui_navigation.py",
     "tests/test_ui_sector_aggregate.py",
     "tests/test_ui_sector_members_dialog.py",
+    "tests/test_ui_sector_navigation.py",
     "tests/test_ui_sector_tabs.py",
     "tests/test_ui_smoke.py",
     "tests/test_ui_stock_controller.py",

@@ -219,9 +219,11 @@ class _FakeActionManager:
     def __init__(self, host) -> None:
         self.host = host
         self.calls: list[tuple[str, str]] = []
+        self.contexts: list[tuple[tuple[str, str], ...]] = []
 
-    def _load_stock_chart(self, ts_code: str, stock_name: str) -> None:
+    def _load_stock_chart(self, ts_code: str, stock_name: str, nav_context=None) -> None:
         self.calls.append((ts_code, stock_name))
+        self.contexts.append(tuple(nav_context or ()))
         self.host.current_stock_code = ts_code
 
     def on_technical_analysis(self) -> None:
@@ -258,6 +260,10 @@ def test_double_click_member_switches_to_technical_analysis(qapp, tmp_path):
     code = dialog.table.item(0, 0).text()
     # 复用既有入口载入所选股票，而不是在弹窗里另开一套图
     assert host.action_manager.calls == [(code, dialog.table.item(0, 1).text())]
+    # 导航上下文顺序与弹窗表格一致，供技术分析页上一只/下一只使用
+    assert host.action_manager.contexts[0] == tuple(
+        (dialog.table.item(row, 0).text(), dialog.table.item(row, 1).text())
+        for row in range(dialog.table.rowCount()))
     assert host.current_stock_code == code
     assert host.tab_widget.tabText(host.tab_widget.currentIndex()) == '技术分析'
     # 未再打开独立 K 线窗口，且按主流习惯关闭成分弹窗

@@ -46,16 +46,27 @@ class ActionManager:
         logger.info("点击了技术分析按钮")
         self.window.tab_widget.setCurrentIndex(1)
 
-    def _load_stock_chart(self, ts_code: str, stock_name: str):
+    def _load_stock_chart(self, ts_code: str, stock_name: str, nav_context=None):
         """
         加载股票K线图
 
         Args:
             ts_code: 股票代码 (如: 600519.SH)
             stock_name: 股票名称
+            nav_context: 板块成分导航上下文（有序 ``(代码, 名称)``）；为空表示
+                从其它入口载入，需清除上下文、恢复默认的上一只 / 下一只列表
         """
         try:
             window = self.window
+
+            if nav_context is None:
+                clear = getattr(window, 'clear_sector_nav_context', None)
+                if clear is not None:
+                    clear()
+            else:
+                setter = getattr(window, 'set_sector_nav_context', None)
+                if setter is not None:
+                    setter(nav_context, ts_code)
 
             # 使用 process_stock_data 方法加载数据，确保应用正确的复权类型
             window.process_stock_data(ts_code, stock_name)
