@@ -32,6 +32,22 @@ from typing import Any, Callable, Iterable
 
 import polars as pl
 
+from src.ui.sector.aggregate import (
+    CONCEPT_HEADERS as AGGREGATE_CONCEPT_HEADERS,
+)
+from src.ui.sector.aggregate import (
+    INDUSTRY_HEADERS as AGGREGATE_INDUSTRY_HEADERS,
+)
+from src.ui.sector.aggregate import (
+    REGION_HEADERS as AGGREGATE_REGION_HEADERS,
+)
+from src.ui.sector.aggregate import (
+    aggregate_sector_metrics,
+    format_metrics,
+    load_market_snapshot,
+    metrics_by_group,
+)
+
 #: 申万 PIT 区间表（L1/L2/L3）
 INDUSTRY_PIT_REL = Path('meta') / 'industry_pit' / 'industry_pit_sw.parquet'
 #: 证券基础信息（地域字段 area 与退市日期）
@@ -55,17 +71,12 @@ REGION_MAP_MIN_COVERAGE = 0.98
 REGION_NEXT_STEP = ('python tools/fetch_sector_members.py --scope region --apply '
                     '或 python tools/build_area_map.py --apply')
 
-#: 行业页数据列（不含序号列）
-INDUSTRY_HEADERS: tuple[str, ...] = ('行业名', '涨跌幅%', '成交额(亿)', '20日涨跌幅%', '成分家数')
+#: 行业页数据列（六列聚合列头定义在 ``aggregate.AGGREGATE_HEADERS``，此处不再重复）
+INDUSTRY_HEADERS: tuple[str, ...] = AGGREGATE_INDUSTRY_HEADERS
 #: 概念页数据列
-CONCEPT_HEADERS: tuple[str, ...] = (
-    '概念名', '成分家数', '等权涨跌幅%', '成交额加权涨跌幅%', '上涨家数',
-    '下跌家数', '成交额(亿)', '成交额占比%', '20日涨跌幅%',
-)
+CONCEPT_HEADERS: tuple[str, ...] = AGGREGATE_CONCEPT_HEADERS
 #: 地域页数据列
-REGION_HEADERS: tuple[str, ...] = (
-    '地域', '成分家数', '等权涨跌幅%', '成交额(亿)', '上涨家数', '下跌家数', '20日涨跌幅%',
-)
+REGION_HEADERS: tuple[str, ...] = AGGREGATE_REGION_HEADERS
 #: 成分股行情弹窗列（成交量按手、成交额与总市值按亿元；换手率与总市值取本地因子/估值表）
 MEMBER_HEADERS: tuple[str, ...] = (
     '代码', '名称', '最新价', '涨跌幅%', '成交量(万手)', '成交额(亿)', '换手率%', '总市值(亿)',
@@ -96,6 +107,8 @@ class SectorPanel:
     as_of: str = ''
     empty_message: str = ''
     required_tables: tuple[str, ...] = ()
+    #: 列可显示但缺源表时的提示（如缺估值表 → 加权涨跌幅/换手率/总市值为空）
+    requires_data: tuple[str, ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
     #: 与 ``rows`` 同序的板块键（行业 PIT 行业代码 / ``sector_type:name`` / 省份）
     row_keys: tuple[str, ...] = ()
@@ -285,35 +298,57 @@ def load_industry_panel(store_root: str | Path | None = None,
             (INDUSTRY_PIT_REL.as_posix(),),
         )
 
+    # 六列聚合按当前有效成分（剔退市）逐日计算，走 aggregate 模块的按交易日缓存
+    members = active.select([
+        pl.col('industry_l1').cast(pl.String).alias('group_id'),
+        pl.col('industry_l1_name').cast(pl.String).alias('group_name'),
+        pl.col('ts_code').cast(pl.String).alias('ts_code'),
+    ])
+    snapshot = load_market_snapshot(base, as_of or target)
+    metrics = metrics_by_group(aggregate_sector_metrics(members, snapshot))
+
     raw_rows = []
     for record in counts.sort('industry_l1').iter_rows(named=True):
         code = _industry_index_code(record['industry_l1'])
         quote = quotes.get(code) if code else None
+        key = str(record['industry_l1'])
         raw_rows.append({
-            'key': str(record['industry_l1']),
-            'name': record['name'] or str(record['industry_l1']),
-            'pct_chg': None if quote is None else quote['pct_chg'],
-            'amount': None if quote is None else quote['amount'],
+            'key': key,
+            'name': record['name'] or key,
             'ret20': None if quote is None else quote['ret20'],
             'n_stocks': record['n_stocks'],
+            'metrics': metrics.get(key),
         })
 
-    # 默认排序：涨跌幅降序，无行情的行业排最后
-    raw_rows.sort(key=lambda row: (row['pct_chg'] is None, -(row['pct_chg'] or 0.0)))
+    # 默认排序：加权涨跌幅降序，无有效成分行情的行业排最后
+    raw_rows.sort(key=lambda row: (
+        (row['metrics'] or {}).get('pct_chg') is None,
+        -((row['metrics'] or {}).get('pct_chg') or 0.0),
+    ))
 
     rows = tuple(
-        (row['name'], _fmt_pct(row['pct_chg']), _fmt_amount(row['amount']),
-         _fmt_pct(row['ret20']), str(row['n_stocks']))
+        (row['name'], str(row['n_stocks']))
+        + format_metrics(row['metrics'])
+        + (_fmt_pct(row['ret20']),)
         for row in raw_rows
     )
-    notes = ['涨跌幅/成交额取申万一级行业指数（801xxx），与「行业热度」页的个股等权口径不同。']
+    notes = [
+        '六列由当日有效成分聚合：涨跌幅为流通市值加权（停牌/当日无行情剔除），'
+        '成交额为成分求和，换手率=Σ成交额÷Σ流通市值，总市值为成分求和，'
+        '涨/跌家数为上涨/下跌家数（平盘不计），领涨股为当日涨幅最大的成分。',
+        '20日涨跌幅仍取申万一级行业指数（801xxx）收盘派生，与六列的成分聚合口径不同；'
+        '也与「行业热度」页的个股等权口径不同。',
+        '成分全停牌或全无当日行情时，该行六列显示 —，不填 0、不用昨日行情顶替。',
+    ]
+    notes.extend(snapshot.notes)
     if not quotes:
         notes.append('缺申万一级行业指数行情（quotes/index/sh/801xxx.SH.parquet），'
-                     '涨跌幅与成交额列显示为空。')
+                     '20日涨跌幅列显示为空。')
     return SectorPanel(
         headers=INDUSTRY_HEADERS,
         rows=rows,
-        as_of=str(target),
+        as_of=str(snapshot.trade_date or target),
+        requires_data=snapshot.required_tables,
         notes=tuple(notes),
         row_keys=tuple(row['key'] for row in raw_rows),
         member_index=_member_index(active, 'industry_l1'),
@@ -351,53 +386,50 @@ def _active_members(members: pl.DataFrame, target: date,
     ])
 
 
-def _load_quote_summary(base: Path, target: date) -> pl.DataFrame:
-    """个股最新一根：``pct_chg`` / ``amount`` / 20 日收益（后复权）。"""
-    pattern = str(base / 'quotes' / 'stock' / '**' / '*.parquet')
-    start = target - timedelta(days=90)
-    quotes = (
-        pl.scan_parquet(pattern)
-        .select(['date', 'ts_code', 'close', 'pct_chg', 'amount', 'hfq_factor'])
-        .filter((pl.col('date') <= pl.lit(target)) & (pl.col('date') >= pl.lit(start)))
-        .collect()
-        .sort(['ts_code', 'date'])
-        .with_columns((pl.col('close') * pl.col('hfq_factor')).alias('adj'))
-        .with_columns(
-            (pl.col('adj') / pl.col('adj').shift(20).over('ts_code') - 1).alias('ret20'))
-    )
-    return (
-        quotes.group_by('ts_code').last()
-        .select(['ts_code', 'pct_chg', 'amount', 'ret20'])
+def _group_summary(members: pl.DataFrame) -> pl.DataFrame:
+    """成分表 → 每板块一行的 ``(group_id, group_name, n_stocks)``。
+
+    家数按**当前有效成分**计（含当日无行情者），六列聚合里无行情的成分
+    单独剔除；两者分开，避免缺行情时家数被悄悄改小。
+    """
+    if members.height == 0:
+        return pl.DataFrame()
+    return members.group_by('group_id').agg(
+        pl.col('group_name').last().alias('group_name'),
+        pl.col('ts_code').n_unique().alias('n_stocks'),
     )
 
 
-def _aggregate_groups(members: pl.DataFrame, quotes: pl.DataFrame) -> pl.DataFrame:
-    """按 group 聚合成分等权/加权涨跌、家数、成交额与 20 日涨跌。"""
-    joined = members.join(quotes, on='ts_code', how='inner').filter(
-        pl.col('pct_chg').is_not_null())
-    if joined.height == 0:
-        return joined
-    return (
-        joined.group_by('group_id')
-        .agg(
-            pl.col('group_name').last().alias('group_name'),
-            pl.len().alias('n_stocks'),
-            pl.col('pct_chg').mean().alias('eq_pct'),
-            ((pl.col('pct_chg') * pl.col('amount')).sum()
-             / pl.col('amount').sum()).alias('w_pct'),
-            (pl.col('pct_chg') > 0).sum().alias('up_n'),
-            (pl.col('pct_chg') < 0).sum().alias('down_n'),
-            pl.col('amount').sum().alias('amount'),
-            pl.col('ret20').mean().alias('ret20'),
-        )
-        .sort('eq_pct', descending=True)
-    )
+def _panel_rows(summary: pl.DataFrame, metrics: dict[str, dict[str, Any]]) -> list[dict]:
+    """把板块汇总与六列原料拼成行字典，按加权涨跌幅降序（无数据排最后）。"""
+    rows: list[dict[str, Any]] = []
+    for record in summary.iter_rows(named=True):
+        key = str(record['group_id'])
+        metric = metrics.get(key)
+        rows.append({
+            'key': key,
+            'name': record['group_name'] or key,
+            'n_stocks': record['n_stocks'],
+            'metrics': metric,
+            'pct': (metric or {}).get('pct_chg'),
+            'ret20': (metric or {}).get('ret20'),
+        })
+    rows.sort(key=lambda row: (row['pct'] is None, -(row['pct'] or 0.0), row['key']))
+    return rows
+
+
+def _row_text(row: dict[str, Any]) -> tuple[str, ...]:
+    ret20 = row['ret20']
+    return ((row['name'], str(row['n_stocks']))
+            + format_metrics(row['metrics'])
+            + (_fmt_pct(None if ret20 is None else ret20 * 100),))
 
 
 def load_concept_panel(store_root: str | Path | None = None,
                        as_of: date | None = None) -> SectorPanel:
     """概念板块：多对多成分；缺成分表时返回空态并列出所需表。"""
     base = _store_root(store_root)
+    target = as_of or date.today()
     members_path = base / CONCEPT_MEMBERS_REL
     if not members_path.exists():
         return _empty_panel(
@@ -407,45 +439,38 @@ def load_concept_panel(store_root: str | Path | None = None,
              'quotes/stock/**/*.parquet'),
         )
 
-    members = _active_members(
-        pl.read_parquet(members_path), as_of or date.today(), 'sector_name')
-    quotes = _load_quote_summary(base, as_of or date.today())
-    if quotes.height == 0:
+    members = _active_members(pl.read_parquet(members_path), target, 'sector_name')
+    snapshot = load_market_snapshot(base, as_of)
+    if snapshot.is_empty:
         return _empty_panel(
             CONCEPT_HEADERS,
-            '缺个股行情（quotes/stock），无法计算概念涨跌',
+            '缺个股行情（quotes/stock），六列聚合无法计算',
             (CONCEPT_MEMBERS_REL.as_posix(), 'quotes/stock/**/*.parquet'),
         )
 
-    market_amount = float(quotes['amount'].sum() or 0.0)
-    grouped = _aggregate_groups(members, quotes)
-    rows = []
-    row_keys = []
-    for record in grouped.iter_rows(named=True):
-        share = (record['amount'] / market_amount * 100) if market_amount else None
-        row_keys.append(str(record['group_id']))
-        rows.append((
-            record['group_name'] or record['group_id'],
-            str(record['n_stocks']),
-            _fmt_pct(record['eq_pct']),
-            _fmt_pct(record['w_pct']),
-            str(record['up_n']),
-            str(record['down_n']),
-            _fmt_amount(record['amount']),
-            _fmt_pct(share),
-            _fmt_pct(None if record['ret20'] is None else record['ret20'] * 100),
-        ))
+    metrics = metrics_by_group(aggregate_sector_metrics(members, snapshot))
+    summary = _group_summary(members)
+    raw_rows = _panel_rows(summary, metrics)
+    rows = tuple(_row_text(row) for row in raw_rows)
+    notes = [
+        '六列由当日有效成分聚合：涨跌幅为流通市值加权（停牌/当日无行情剔除），'
+        '成交额为成分求和，换手率=Σ成交额÷Σ流通市值，总市值为成分求和，'
+        '涨/跌家数为上涨/下跌家数（平盘不计），领涨股为当日涨幅最大的成分。',
+        '概念为多对多标签：一股可计入多个概念，成分重复计入，合计不等于全市场。',
+        '20日涨跌幅取成分股后复权收盘派生的均值；成分为当期快照'
+        '（in_date 为快照日、out_date 全空），历史成分不可得。',
+        '成分全停牌或全无当日行情时，该行六列显示 —，不填 0、不用昨日行情顶替。',
+    ]
+    notes.extend(snapshot.notes)
     return SectorPanel(
         headers=CONCEPT_HEADERS,
-        rows=tuple(rows),
-        as_of=str(as_of or date.today()),
+        rows=rows,
+        as_of=str(snapshot.trade_date or target),
         empty_message='' if rows else '概念成分表在所选时点无有效成分',
         required_tables=() if rows else (CONCEPT_MEMBERS_REL.as_posix(),),
-        notes=('概念为多对多标签：一股可计入多个概念，成分重复计入，合计不等于全市场。',
-               '涨跌幅、成交额与 20 日涨跌幅由成分股行情聚合（成分等权，20 日取后复权收盘派生），'
-               '不是概念指数行情，与行业页的申万指数口径不同。',
-               '成分为当期快照（in_date 为快照日、out_date 全空），历史成分不可得。'),
-        row_keys=tuple(row_keys),
+        requires_data=snapshot.required_tables,
+        notes=tuple(notes),
+        row_keys=tuple(row['key'] for row in raw_rows),
         member_index=_member_index(members, 'group_id'),
     )
 
@@ -611,38 +636,33 @@ def load_region_panel(store_root: str | Path | None = None,
             tuple(notes + [REGION_BACKFILL_HINT]),
         )
 
-    quotes = _load_quote_summary(base, target)
-    if quotes.height == 0:
+    snapshot = load_market_snapshot(base, as_of)
+    if snapshot.is_empty:
         return _empty_panel(
             REGION_HEADERS,
-            '缺个股行情（quotes/stock），无法计算地域涨跌',
+            '缺个股行情（quotes/stock），六列聚合无法计算',
             (source_table, 'quotes/stock/**/*.parquet'),
             tuple(notes),
         )
 
-    grouped = _aggregate_groups(members, quotes)
-    rows = []
-    row_keys = []
-    for record in grouped.iter_rows(named=True):
-        row_keys.append(str(record['group_id']))
-        rows.append((
-            record['group_name'] or record['group_id'],
-            str(record['n_stocks']),
-            _fmt_pct(record['eq_pct']),
-            _fmt_amount(record['amount']),
-            str(record['up_n']),
-            str(record['down_n']),
-            _fmt_pct(None if record['ret20'] is None else record['ret20'] * 100),
-        ))
+    metrics = metrics_by_group(aggregate_sector_metrics(members, snapshot))
+    raw_rows = _panel_rows(_group_summary(members), metrics)
+    rows = tuple(_row_text(row) for row in raw_rows)
     return SectorPanel(
         headers=REGION_HEADERS,
-        rows=tuple(rows),
-        as_of=str(target),
+        rows=rows,
+        as_of=str(snapshot.trade_date or target),
         empty_message='' if rows else (
             f'地域成分在所选时点无有效成分：需先跑 {REGION_NEXT_STEP}'),
         required_tables=() if rows else (source_table,),
-        notes=tuple(notes + ['地域为一对一映射（一股一地域），家数可加总并与全市场对账。']),
-        row_keys=tuple(row_keys),
+        requires_data=snapshot.required_tables,
+        notes=tuple(notes + [
+            '六列由当日有效成分聚合（涨跌幅流通市值加权、成交额求和、'
+            '换手率=Σ成交额÷Σ流通市值、总市值求和、涨/跌家数、领涨股）。',
+            '地域为一对一映射（一股一地域），家数可加总并与全市场对账；'
+            '成分全停牌时该行六列显示 —。',
+        ]),
+        row_keys=tuple(row['key'] for row in raw_rows),
         member_index=_member_index(members, 'group_id'),
     )
 

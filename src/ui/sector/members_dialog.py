@@ -12,31 +12,42 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from src.ui.advice.tokens import palette_for
+from src.ui.sector.aggregate import StockChartData, load_stock_chart
 from src.ui.sector.assembly import SectorMembersPanel
 from src.ui.table_sizing import SizedTableMixin, apply_content_widths
 from src.ui.theme_manager import is_dark_palette
 
 
 class SectorMembersDialog(QDialog, SizedTableMixin):
-    """可关闭的成分股行情对话框（非模态，同一板块只保留一个实例）。"""
+    """可关闭的成分股行情对话框（非模态，同一板块只保留一个实例）。
+
+    双击某只成分股 → 打开该股的 K 线 / 分时对话框；图表是独立窗口，
+    关闭或返回不影响本弹窗与板块页的行、列与选中状态。
+    """
 
     OBJECT_NAME = 'sectorMembersDialog'
     TABLE_FIXED_HEIGHT = False
 
     def __init__(self, sector_name: str, panel: SectorMembersPanel,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, store_root: object = None,
+                 as_of: object = None) -> None:
         super().__init__(parent)
         from src.ui.sector.base import _qss
 
         self.setObjectName(self.OBJECT_NAME)
         self.sector_name = sector_name
         self.panel = panel
+        #: 与板块页同一列存根与快照日，双击个股时只读同一份数据
+        self._store_root = store_root
+        self._as_of = as_of
+        self._chart_dialog: object = None
         self.theme = 'dark' if is_dark_palette() else 'light'
         self._pal = palette_for(self.theme)
         self.setWindowTitle(f'{sector_name} 成分股行情')
@@ -70,6 +81,7 @@ class SectorMembersDialog(QDialog, SizedTableMixin):
         root.addLayout(header)
 
         self.table = self._make_table([])
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         root.addWidget(self.table, 1)
 
         self.empty_label = QLabel('')
@@ -137,7 +149,7 @@ class SectorMembersDialog(QDialog, SizedTableMixin):
             self.status_label.setText('无成分')
 
         self.subtitle_label.setText('行情列口径：最新价 / 涨跌幅 / 成交量 / 成交额取本地日线，'
-                                    '换手率与总市值分别取因子表与估值快照。')
+                                    '换手率与总市值分别取因子表与估值快照；双击个股看 K 线。')
         if panel.requires_data:
             self.hint_label.setText('requires_data：' + '；'.join(panel.requires_data))
             self.hint_label.show()
@@ -145,3 +157,37 @@ class SectorMembersDialog(QDialog, SizedTableMixin):
             self.hint_label.setText('')
             self.hint_label.hide()
         self.notes_label.setText('\n'.join(panel.notes))
+
+    # ------------------------------------------------------- 双击进 K 线/分时
+    def _on_cell_double_clicked(self, row: int, _column: int) -> None:
+        self.open_stock_chart(row)
+
+    def member_code(self, row: int) -> str:
+        """第 ``row`` 行的代码（第 0 列）；越界或空行返回空串。"""
+        if row < 0 or row >= self.table.rowCount():
+            return ''
+        item = self.table.item(row, 0)
+        return item.text().strip() if item is not None else ''
+
+    def open_stock_chart(self, row: int) -> object:
+        """打开第 ``row`` 只成分股的 K 线/分时；缺日线时提示而不开空窗口。"""
+        from src.ui.sector.stock_chart_dialog import StockChartDialog
+
+        code = self.member_code(row)
+        if not code or code == '—':
+            return None
+        data: StockChartData = load_stock_chart(
+            code, store_root=self._store_root, as_of=self._as_of)
+        if not data.has_daily:
+            QMessageBox.information(
+                self, f'{code} 无 K 线数据',
+                f'本地缺该股日线行情，无法打开 K 线。\n'
+                f'requires_data：{"；".join(data.required_tables) or "quotes/stock"}')
+            return None
+        if self._chart_dialog is not None:
+            self._chart_dialog.close()
+            self._chart_dialog = None
+        dialog = StockChartDialog(data, parent=self)
+        self._chart_dialog = dialog
+        dialog.show()
+        return dialog
