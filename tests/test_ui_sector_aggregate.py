@@ -107,7 +107,7 @@ def test_six_columns_use_float_mv_weight_and_drop_suspended(tmp_path):
     panel = load_concept_panel(tmp_path, as_of=_LAST)
 
     assert panel.headers == CONCEPT_HEADERS
-    assert len(panel.headers) == 2 + len(AGGREGATE_HEADERS) + 1
+    assert len(panel.headers) == 3 + len(AGGREGATE_HEADERS) + 1
     # 甲：(10×10亿 + (-5)×30亿 + 2×60亿) / 100亿 = 0.70%
     assert _row(panel, '甲') == (
         '甲', '3', '0.70%', '6.00', '6.00%', '140.00', '2/1', '平安银行 +10.00%', '0.00%')

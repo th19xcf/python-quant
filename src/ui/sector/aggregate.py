@@ -38,14 +38,14 @@ import polars as pl
 AGGREGATE_HEADERS: tuple[str, ...] = (
     '涨跌幅%', '成交额(亿)', '换手率%', '总市值(亿)', '涨/跌家数', '领涨股',
 )
-#: 行业页列头：板块名 + 成分家数 + 六列 + 20 日涨跌幅
-INDUSTRY_HEADERS: tuple[str, ...] = ('行业名', '成分家数') + AGGREGATE_HEADERS + (
+#: 行业页列头：序号 + 板块名 + 成分家数 + 六列 + 20 日涨跌幅
+INDUSTRY_HEADERS: tuple[str, ...] = ('序号', '行业名', '成分家数') + AGGREGATE_HEADERS + (
     '20日涨跌幅%',)
 #: 概念页列头
-CONCEPT_HEADERS: tuple[str, ...] = ('概念名', '成分家数') + AGGREGATE_HEADERS + (
+CONCEPT_HEADERS: tuple[str, ...] = ('序号', '概念名', '成分家数') + AGGREGATE_HEADERS + (
     '20日涨跌幅%',)
 #: 地域页列头
-REGION_HEADERS: tuple[str, ...] = ('地域', '成分家数') + AGGREGATE_HEADERS + (
+REGION_HEADERS: tuple[str, ...] = ('序号', '地域', '成分家数') + AGGREGATE_HEADERS + (
     '20日涨跌幅%',)
 
 #: 证券基础信息（名称）

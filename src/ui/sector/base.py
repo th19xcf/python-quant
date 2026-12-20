@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -177,6 +178,10 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         self.table = self._make_table(list(self.HEADERS))
         self.table.hide()
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        # 排序/重排后按当前可见顺序重新编号，不沿用原始索引
+        self.table.model().layoutChanged.connect(self.renumber_serial_rows)
+        self.table.horizontalHeader().sortIndicatorChanged.connect(
+            lambda *_args: self.renumber_serial_rows())
         root.addWidget(self.table, 1)
 
         self.empty_label = QLabel('尚未加载')
@@ -231,6 +236,42 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
             self.load_async()
 
     # ------------------------------------------------------------- 渲染
+    #: 序号列宽度（够放 3 位数即可，尽量窄）
+    SERIAL_COLUMN_WIDTH = 44
+
+    def _prepare_table(self, table) -> None:
+        """保留表头的「序号」列：本页序号属于 ``HEADERS``，重填时不能删。
+
+        通用收尾只在 ``_finalize_table`` 的页面里补序号列，此处若沿用其
+        「先删序号列」的逻辑，重填（重新加载 / 再渲染）会让数据列整体左移。
+        """
+
+    def _apply_serial_column_width(self) -> None:
+        """序号列固定窄宽、右对齐；不随内容宽度撑开。"""
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(0, self.SERIAL_COLUMN_WIDTH)
+
+    def renumber_serial_rows(self) -> None:
+        """按当前**可见**行顺序把序号重排为 1..N（隐藏/筛掉的行不占号）。
+
+        排序（表头点击或 ``sortItems``）、筛选（``setRowHidden`` 后调用本方法）
+        都走这一入口，不沿用装配阶段的原始索引。
+        """
+        visible = 0
+        for row in range(self.table.rowCount()):
+            if self.table.isRowHidden(row):
+                continue
+            visible += 1
+            item = self.table.item(row, 0)
+            if item is None:
+                item = self._item(str(visible),
+                                  Qt.AlignmentFlag.AlignRight
+                                  | Qt.AlignmentFlag.AlignVCenter)
+                self.table.setItem(row, 0, item)
+            else:
+                item.setText(str(visible))
+
     def _render_result(self, state: SectorPanel, result: Any) -> None:
         self.render_panel(state)
 
@@ -245,17 +286,23 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
         self.table.setRowCount(len(panel.rows))
         pct_columns = {index for index, header in enumerate(panel.headers)
                        if is_pct_change_header(header)}
+        serial_alignment = (Qt.AlignmentFlag.AlignRight
+                            | Qt.AlignmentFlag.AlignVCenter)
         for row_index, row in enumerate(panel.rows):
-            for column, text in enumerate(row):
+            # 第 0 列是只读序号，按当前可见顺序从 1 开始
+            self.table.setItem(row_index, 0,
+                               self._item(str(row_index + 1), serial_alignment))
+            for column, text in enumerate(row, start=1):
                 alignment = (
                     Qt.AlignmentFlag.AlignLeft
-                    if column == 0
+                    if column == 1
                     else Qt.AlignmentFlag.AlignRight
                 ) | Qt.AlignmentFlag.AlignVCenter
                 item = self._item(text, alignment)
                 if column in pct_columns:
                     item.setForeground(pct_text_color(text))
                 self.table.setItem(row_index, column, item)
+        self._apply_serial_column_width()
 
         if panel.rows:
             self.table.show()
@@ -263,6 +310,8 @@ class SectorTablePage(BaseTaskPage, SizedTableMixin):
             self._unify_table_surface(self.table)
             apply_content_widths(self.table, self.CELL_PADDING_H)
             self._apply_row_height_mode(self.table)
+            # 内容宽度计算会改列宽模式，序号列固定窄宽放在最后再压一次
+            self._apply_serial_column_width()
             suffix = f'（{panel.as_of}）' if panel.as_of else ''
             self.status_label.setText(f'已加载 {len(panel.rows)} 行{suffix}')
         else:
