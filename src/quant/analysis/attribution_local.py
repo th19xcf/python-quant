@@ -201,7 +201,7 @@ def _industry_asof(pit: pl.DataFrame | None, day: date) -> dict[str, str]:
         return {}
     frame = (
         pit.filter(pl.col('in_date') <= day)
-        .filter(pl.col('out_date').is_null() | (pl.col('out_date') > day))
+        .filter(pl.col('out_date').is_null() | (pl.col('out_date') >= day))
         .filter(pl.col('industry_l1_name').is_not_null())
         .unique(subset=['ts_code'], keep='last')
     )
@@ -422,7 +422,7 @@ def _industry_share(base: Path, asof: str | None) -> dict[str, float]:
     frame = (
         pl.read_parquet(path, columns=['ts_code', 'industry_l1_name', 'in_date', 'out_date'])
         .filter(pl.col('in_date') <= day)
-        .filter(pl.col('out_date').is_null() | (pl.col('out_date') > day))
+        .filter(pl.col('out_date').is_null() | (pl.col('out_date') >= day))
         .filter(pl.col('industry_l1_name').is_not_null())
         .unique(subset=['ts_code'], keep='last')
     )

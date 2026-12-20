@@ -123,7 +123,7 @@ def industry_map(base: Path, codes: list[str], asof: str | None) -> dict[str, st
             'ts_code', 'industry_l1_name', 'in_date', 'out_date'])
         .filter(pl.col('ts_code').is_in(codes))
         .filter(pl.col('in_date') <= day)
-        .filter(pl.col('out_date').is_null() | (pl.col('out_date') > day))
+        .filter(pl.col('out_date').is_null() | (pl.col('out_date') >= day))
         .filter(pl.col('industry_l1_name').is_not_null())
         .unique(subset=['ts_code'], keep='last')
     )

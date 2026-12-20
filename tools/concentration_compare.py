@@ -97,7 +97,7 @@ def industry_at(code: str, day: date,
                 by_code: Dict[str, List[Tuple[date, date | None, str]]]) -> str:
     best: Tuple[date, str] | None = None
     for in_d, out_d, name in by_code.get(code, ()):
-        if in_d <= day and (out_d is None or out_d > day):
+        if in_d <= day and (out_d is None or out_d >= day):
             if best is None or in_d > best[0]:
                 best = (in_d, name)
     return best[1] if best else '__UNKNOWN__'

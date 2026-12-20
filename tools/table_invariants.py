@@ -328,7 +328,7 @@ def _metric_pit(ctx: _Ctx) -> Metric:
     overlap = ordered.filter(
         pl.col('next_in').is_not_null()
         & (pl.col('out_date').fill_null(date(9999, 12, 31))
-           > pl.col('next_in'))).height
+           >= pl.col('next_in'))).height
     values = {
         'in_null': int(df['in_date'].is_null().sum()),
         'range_bad': df.filter(

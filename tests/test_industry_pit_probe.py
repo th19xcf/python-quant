@@ -103,11 +103,12 @@ def test_cninfo_fillable_estimate(tmp_path: Path) -> None:
     assert source['cninfo_change_pit']['can_restore_history'] is True
 
 
-def test_reader_boundary_reports_off_by_one(tmp_path: Path) -> None:
+def test_legacy_reader_boundary_reports_off_by_one(tmp_path: Path) -> None:
     _write_store(tmp_path)
     payload = probe(tmp_path, as_of=date(2017, 12, 31))
-    # 000001.SZ 的 2009~2014 段在 2014-12-31 当日仍生效，读侧 out_date>day 会漏
-    assert payload['coverage']['reader_boundary']['exclusive_missing_cells'] >= 1
+    # 000001.SZ 的 2009~2014 段在 2014-12-31 当日仍生效；旧 > 写法的差值仅作度量
+    assert payload['coverage']['legacy_reader_boundary'][
+        'exclusive_missing_cells'] >= 1
 
 
 def test_null_label_reason_and_sw2003_hint(tmp_path: Path) -> None:

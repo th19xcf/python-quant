@@ -122,8 +122,8 @@ def _labels_at(intervals: dict[str, list[Interval]], day: date,
     """按区间取当日有非空标签的标的。
 
     ``inclusive=True`` 用表内权威语义 ``in_date <= day <= out_date``；
-    ``inclusive=False`` 复现回测读侧 ``out_date > day`` 的边界写法，用于量化
-    两者差异（只报不改）。
+    ``inclusive=False`` 复现旧读侧 ``out_date > day`` 的边界写法（2026-12-20
+    已修为 ``>=``），仅用于量化旧写法会少算多少。
     """
     covered: set[str] = set()
     for code in codes:
@@ -208,8 +208,8 @@ def _coverage_snapshot(intervals: dict[str, list[Interval]],
         'active': len(active),
         'covered': len(inclusive),
         'ratio': _ratio(len(inclusive), len(active)),
-        # 读侧 `out_date > day` 在区间末日少算的标的数（只报不改）
-        'reader_exclusive_missing': len(inclusive - exclusive),
+        # 旧读侧 `out_date > day` 在区间末日少算的标的数（已修为 >=）
+        'legacy_exclusive_missing': len(inclusive - exclusive),
     }
 
 
@@ -721,7 +721,8 @@ def probe(store_root: Path | str, *,
                       '「标的×日」缺口；无台账时跳过'),
             'boundary': (
                 '本探针按表内权威语义 in_date<=day<=out_date 计覆盖；'
-                'reader_exclusive_missing 另报读侧 out_date>day 少算的标的数'),
+                '读侧已于 2026-12-20 统一为 out_date>=day，'
+                'legacy_reader_boundary 仅保留旧 > 写法的差值'),
             'sources': (
                 '可补估计=来源区间能覆盖的 gap 格数；同源交叉不计独立证据，'
                 '日快照/概念/地域只向前累积，历史补 0'),
@@ -761,10 +762,11 @@ def probe(store_root: Path | str, *,
                 'first': gaps[0][1].isoformat() if gaps else None,
                 'last': gaps[-1][1].isoformat() if gaps else None,
             },
-            'reader_boundary': {
+            'legacy_reader_boundary': {
                 'exclusive_missing_cells': sum(
-                    row['reader_exclusive_missing'] for row in monthly),
-                'note': '回测/量化读侧用 out_date>day，区间末日少算；本探针不改代码',
+                    row['legacy_exclusive_missing'] for row in monthly),
+                'note': ('旧读侧 out_date>day 会少算区间末日；2026-12-20 已修为 '
+                         'out_date>=day，此处仅留作回归度量'),
             },
             'daily': _daily_coverage(intervals, basic, sessions) if daily else None,
         },
@@ -807,8 +809,8 @@ def _render_text(payload: dict[str, Any]) -> str:
         f"  年度最低               : "
         f"{_pct(min((row['ratio'] for row in cov['annual'] if row['ratio'] is not None), default=None))}",
         f"  代码清单来源           : {cov['universe_source']}",
-        f"  读侧 out_date>day 少算 : "
-        f"{cov['reader_boundary']['exclusive_missing_cells']} 个「标的×月」",
+        f"  旧 out_date>day 少算（已修）: "
+        f"{cov['legacy_reader_boundary']['exclusive_missing_cells']} 个「标的×月」",
     ]
     if cov.get('daily'):
         daily = cov['daily']

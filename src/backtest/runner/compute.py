@@ -172,7 +172,7 @@ def load_trading_days() -> List[date]:
 def load_industry_map(codes: Iterable[str], as_of: Any) -> Dict[str, str]:
     """按申万 PIT 区间表取 ``as_of`` 当日的一级行业名称。
 
-    只使用 ``as_of`` 当时已生效的区间（``in_date <= as_of < out_date``），
+    只使用 ``as_of`` 当时已生效的区间（``in_date <= as_of <= out_date``），
     不把后续行业归属回填到历史；PIT 表缺失或标的未覆盖时如实返回空/部分
     映射，是否允许缺标签由调用方决定（行业类风控会显式报错）。
     """
@@ -186,7 +186,7 @@ def load_industry_map(codes: Iterable[str], as_of: Any) -> Dict[str, str]:
             columns=['ts_code', 'industry_l1_name', 'in_date', 'out_date'])
         .filter(pl.col('ts_code').is_in(codes))
         .filter(pl.col('in_date') <= day)
-        .filter(pl.col('out_date').is_null() | (pl.col('out_date') > day))
+        .filter(pl.col('out_date').is_null() | (pl.col('out_date') >= day))
         .filter(pl.col('industry_l1_name').is_not_null())
         .unique(subset=['ts_code'], keep='last')
     )
@@ -239,7 +239,8 @@ class IndustryPitLookup:
         if idx < 0:
             return None
         end = self._out_dates[code][idx]
-        if end is not None and end <= day:
+        # out_date 是区间末日（含当日）= 下一条 in_date - 1
+        if end is not None and end < day:
             return None
         return self._names[code][idx]
 
