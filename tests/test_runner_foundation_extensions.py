@@ -61,7 +61,7 @@ def test_default_equal_weight_schedules_unchanged():
     assert got['C'][date(2020, 2, 28)] == ('buy', (1.0 - 0.01) / 3)
     assert got['A'][date(2020, 3, 30)] == ('sell', (1.0 - 0.01) / 2)
     assert got['B'][date(2020, 3, 30)] == ('sell', 0.0)
-    with pytest.raises(SpecError, match='not_executed'):
+    with pytest.raises(SpecError, match='weights_by_day'):
         build_schedules(path, prev_day, 0.01, 'score')
 
 
@@ -138,41 +138,50 @@ def test_threshold_requires_object_and_valid_drift():
 
 
 # ---------------------------------------------------------------------------
-# 未实现能力：显式 not_executed，不静默忽略
+# 新增能力：三种非等权与 threshold / constraints 均已实现
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('method', ['score', 'inverse_vol', 'risk_parity'])
-def test_unimplemented_weighting_marks_not_executed(method):
-    spec = validate_spec(_raw(weighting=method))
+def test_weighting_methods_execute(method):
+    over: dict = {'weighting': method}
+    if method == 'score':
+        over['factor'] = {'name': 'vol', 'params': {'window': 60},
+                          'quantile': {'buckets': 5, 'direction': 'asc',
+                                       'action': 'hold_bucket', 'bucket': 1}}
+    spec = validate_spec(_raw(**over))
     ext = spec['_resolved']['extensions']
     assert spec['weighting'] == method
-    assert ext['weighting']['status'] == 'not_executed'
-    assert f'weighting={method}' in ext['not_executed']
-    with pytest.raises(SpecError, match='not_executed'):
-        extensions.assert_executable(ext)
+    assert ext['weighting']['status'] == 'executed'
+    assert ext['weighting']['parameters'] == {'max_weight': None,
+                                             'vol_window': 60}
+    assert ext['not_executed'] == []
+    extensions.assert_executable(ext)
 
 
-def test_threshold_rebalance_marks_not_executed():
+def test_score_weighting_requires_factor():
+    with pytest.raises(SpecError, match='weighting=score'):
+        validate_spec(_raw(weighting='score'))
+
+
+def test_threshold_rebalance_executes():
     spec = validate_spec(_raw(rebalance={'frequency': 'threshold',
                                          'first_date': '2020-02-01',
                                          'threshold': {'max_drift': 0.05}}))
     ext = spec['_resolved']['extensions']
     assert spec['rebalance']['threshold'] == {'max_drift': 0.05}
-    assert ext['rebalance_frequency']['status'] == 'not_executed'
-    assert 'rebalance.frequency=threshold' in ext['not_executed']
-    with pytest.raises(SpecError, match='not_executed'):
-        extensions.assert_executable(ext)
+    assert ext['rebalance_frequency']['status'] == 'executed'
+    assert ext['not_executed'] == []
+    extensions.assert_executable(ext)
 
 
-def test_enabled_constraints_mark_not_executed():
+def test_enabled_constraints_execute():
     spec = validate_spec(_raw(constraints={'industry_neutral': True,
                                            'te_limit': 0.05}))
     ext = spec['_resolved']['extensions']
-    assert ext['constraints']['status'] == 'not_executed'
+    assert ext['constraints']['status'] == 'enabled'
     assert ext['constraints']['enabled'] == ['industry_neutral', 'te_limit=0.05']
-    assert 'constraints.industry_neutral' in ext['not_executed']
-    with pytest.raises(SpecError, match='not_executed'):
-        extensions.assert_executable(ext)
+    assert ext['not_executed'] == []
+    extensions.assert_executable(ext)
 
 
 # ---------------------------------------------------------------------------
