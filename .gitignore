@@ -9,6 +9,9 @@ __pycache__/
 # 回滚快照根（在 data/ 之外，不进入任何取数链路；data/ 只放正式数据）
 /_backup/
 
+# 公告原件等归档区（在 data/ 之外，避免与数仓镜像混淆；只靠备份仓磁盘留存，不入 Git）
+/_archive/
+
 # Distribution / packaging
 .Python
 build/
