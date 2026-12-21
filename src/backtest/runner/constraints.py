@@ -2,8 +2,12 @@
 
 每项约束都是「目标权重 → 调整后权重 + 报告」的映射，不涉及撮合与成本：
 
-- ``industry_neutral`` / ``style_neutral``：按标签把总权重均分到各组（组内按
-  原权重比例分配），缺标签即 ``requires_data``，不按 0 暴露处理。
+- ``industry_neutral``：按标签把总权重均分到各组（组内按原权重比例分配），
+  缺标签即 ``requires_data``，不按 0 暴露处理。
+- ``style_neutral``：默认（``style_neutral_method='equal_group'``）沿用旧的
+  按风格标签均分组行为，历史结果逐位不变；改为 ``'regression'`` 时对当前
+  权重做「行业哑变量 + 指定风格暴露」的截面 OLS，取正残差归一为新权重，
+  使组合对控制风格无净暴露（缺暴露/行业标签即 ``requires_data``）。
 - ``var_limit`` / ``cvar_limit``：历史模拟法，取该日为止 ``var_window`` 个
   交易日组合收益的 ``var_confidence`` 分位（CVaR 取尾部均值）；超限按线性
   比例整体缩仓（现金残差自然增加）。
@@ -18,7 +22,7 @@ from __future__ import annotations
 
 import math
 from datetime import date
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
@@ -33,6 +37,89 @@ DEFAULT_PERIODS_PER_YEAR = 252.0
 def _requires(limit: float | None, note: str) -> Dict[str, Any]:
     return {'status': 'requires_data', 'value': None, 'limit': limit,
             'relaxed': False, 'scale': None, 'note': note}
+
+
+def neutralize_regression(
+    weights: Mapping[str, float],
+    exposures: Mapping[str, Mapping[str, float]] | None,
+    *,
+    industry_labels: Mapping[str, str] | None = None,
+    controls: Sequence[str] = (),
+) -> Tuple[Dict[str, float], Dict[str, Any]]:
+    """回归中性化：对当前权重做「行业 + 指定风格」OLS，取正残差归一。
+
+    模型 ``w = α + Σ_j γ_j·1[行业=j] + Σ_s β_s·exposure_s + ε``；把残差
+    （截断为 0）归一回原总权重，使新组合对控制风格与行业均无净暴露。
+    缺暴露面板、缺行业标签或权重标的缺暴露一律 ``requires_data``，不退回
+    均权、也不按 0 暴露处理。
+    """
+    active = {code: float(weight) for code, weight in weights.items() if weight > 0}
+    if not active:
+        return dict(weights), _requires(0.0, '权重为空，无法回归中性化')
+    if not exposures:
+        return dict(weights), _requires(
+            0.0, '缺少风格暴露面板（requires_data）：先用 '
+            'src.risk.style_exposure 生成 local_style_* 暴露')
+    if not industry_labels:
+        return dict(weights), _requires(
+            0.0, '回归中性化需要行业标签（requires_data）')
+    codes = sorted(active)
+    missing_industry = [c for c in codes if not industry_labels.get(c)]
+    if missing_industry:
+        return dict(weights), _requires(
+            0.0, f'{len(missing_industry)} 只标的缺少行业标签：{missing_industry[:5]}')
+    missing_exposure = [c for c in codes if not exposures.get(c)]
+    if missing_exposure:
+        return dict(weights), _requires(
+            0.0, f'{len(missing_exposure)} 只标的缺少风格暴露：'
+                 f'{missing_exposure[:5]}')
+    controls = tuple(controls)
+    if controls:
+        incomplete = [c for c in codes
+                      if any(exposures[c].get(style) is None for style in controls)]
+        if incomplete:
+            return dict(weights), _requires(
+                0.0, f'{len(incomplete)} 只标的缺少控制风格暴露：{incomplete[:5]}')
+
+    y = np.array([active[code] for code in codes], dtype=float)
+    columns = [np.ones(len(codes))]
+    industries = sorted({industry_labels[code] for code in codes})
+    for industry in industries[1:]:
+        columns.append(np.array([1.0 if industry_labels[code] == industry else 0.0
+                                 for code in codes]))
+    for style in controls:
+        columns.append(np.array([float(exposures[code][style])
+                                 for code in codes]))
+    design = np.column_stack(columns)
+    beta, *_ = np.linalg.lstsq(design, y, rcond=None)
+    residual = y - design @ beta
+    positive = np.clip(residual, 0.0, None)
+    if positive.sum() <= 0.0:
+        return dict(weights), {
+            'status': 'not_binding', 'value': 0.0, 'limit': 0.0,
+            'relaxed': False, 'scale': None,
+            'note': '残差全非正，无可行重分配，保留原权重'}
+    positive *= float(y.sum() / positive.sum())
+    adjusted = {code: float(value) for code, value in zip(codes, positive,
+                                                          strict=True)}
+    before = _max_net_exposure(active, exposures, controls)
+    after = _max_net_exposure(adjusted, exposures, controls)
+    status = 'applied' if after <= max(before, 0.0) - 1e-12 else 'not_binding'
+    return adjusted, {'status': status, 'value': before, 'limit': 0.0,
+                      'relaxed': False, 'scale': None,
+                      'note': (f'{len(controls)} 个控制风格 + {len(industries)} '
+                               f'个行业；净暴露 {before:.6g} → {after:.6g}')}
+
+
+def _max_net_exposure(weights: Mapping[str, float],
+                      exposures: Mapping[str, Mapping[str, float]],
+                      controls: Sequence[str]) -> float:
+    total = sum(weights.values())
+    if total <= 0 or not controls:
+        return 0.0
+    return max(abs(sum(weight * float(exposures[code][style])
+                       for code, weight in weights.items()) / total)
+               for style in controls)
 
 
 def neutralize(weights: Mapping[str, float], labels: Mapping[str, str] | None,
@@ -180,20 +267,35 @@ def apply_constraints(
     day: date,
     industry_labels: Mapping[str, str] | None = None,
     style_labels: Mapping[str, str] | None = None,
+    style_exposures: Mapping[str, Mapping[str, float]] | None = None,
     returns: Mapping[str, Mapping[date, float]] | None = None,
     benchmark_returns: Mapping[date, float] | None = None,
     prev_weights: Mapping[str, float] | None = None,
     periods_per_year: float = DEFAULT_PERIODS_PER_YEAR,
 ) -> Tuple[Dict[str, float], Dict[str, Any]]:
-    """依次施加已启用的约束，返回调整后权重与逐项报告。"""
+    """依次施加已启用的约束，返回调整后权重与逐项报告。
+
+    ``style_neutral_method`` 缺省 ``'equal_group'``（旧行为，历史结果逐位不变）；
+    显式设为 ``'regression'`` 才走 :func:`neutralize_regression`，控制风格取
+    ``style_neutral_controls``（如 ``['local_style_size', 'local_style_value']``）。
+    """
     current: Dict[str, float] = {c: float(w) for c, w in weights.items() if w > 0}
     report: Dict[str, Any] = {}
     if config.get('industry_neutral'):
         current, report['industry_neutral'] = neutralize(
             current, industry_labels, '行业')
     if config.get('style_neutral'):
-        current, report['style_neutral'] = neutralize(
-            current, style_labels, '风格')
+        method = str(config.get('style_neutral_method', 'equal_group'))
+        if method == 'regression':
+            current, report['style_neutral'] = neutralize_regression(
+                current, style_exposures, industry_labels=industry_labels,
+                controls=tuple(config.get('style_neutral_controls') or ()))
+        elif method == 'equal_group':
+            current, report['style_neutral'] = neutralize(
+                current, style_labels, '风格')
+        else:
+            current, report['style_neutral'] = current, _requires(
+                0.0, f'未知 style_neutral_method：{method!r}')
     if config.get('var_limit') is not None:
         current, report['var_limit'] = apply_var(
             current, float(config['var_limit']), returns, day,

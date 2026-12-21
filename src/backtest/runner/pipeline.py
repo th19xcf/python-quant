@@ -267,6 +267,7 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
 # ---------------------------------------------------------------------------
 
 STYLE_LABELS_FILE = store_root() / 'meta' / 'style_labels.parquet'
+STYLE_EXPOSURE_FILE = store_root() / 'meta' / 'style_exposure.parquet'
 BENCHMARK_DAILY_FILE = store_root() / 'meta' / 'benchmark_daily.parquet'
 
 
@@ -364,14 +365,64 @@ def _require_benchmark_returns() -> Dict[date, float]:
     return benchmark
 
 
+def _load_style_exposures() -> Dict[date, Dict[str, Dict[str, float]]] | None:
+    """可选风格暴露面板（``date/trade_date, ts_code, local_style_*``）。"""
+    from src.data.local_store import read_parquet_frame
+    from src.risk.style_exposure import STYLE_PREFIX
+
+    if not STYLE_EXPOSURE_FILE.is_file():
+        return None
+    try:
+        columns = read_parquet_frame(STYLE_EXPOSURE_FILE).columns
+        date_col = 'trade_date' if 'trade_date' in columns else 'date'
+        styles = [c for c in columns if c.startswith(STYLE_PREFIX)]
+        if 'ts_code' not in columns or date_col not in columns or not styles:
+            return None
+        frame = read_parquet_frame(
+            STYLE_EXPOSURE_FILE, columns=[date_col, 'ts_code', *styles])
+    except (OSError, ValueError, KeyError, pl.exceptions.PolarsError):
+        return None
+    out: Dict[date, Dict[str, Dict[str, float]]] = {}
+    for row in frame.iter_rows(named=True):
+        day = as_date(row[date_col])
+        if day is None:
+            continue
+        values = {style: float(row[style]) for style in styles
+                  if row[style] is not None}
+        if values:
+            out.setdefault(day, {})[str(row['ts_code'])] = values
+    return out
+
+
+def _require_style_exposures() -> Dict[date, Dict[str, Dict[str, float]]]:
+    """回归中性化打开时的暴露面板：文件缺失或为空即显式失败，不静默退回。"""
+    hint = (f'constraints.style_neutral_method=regression 需要风格暴露面板：'
+            f'{STYLE_EXPOSURE_FILE}（列 date/trade_date, ts_code, local_style_*）；'
+            '可用 src.risk.style_exposure.load_local_style_features + '
+            'build_style_exposure 生成后落盘')
+    if not STYLE_EXPOSURE_FILE.is_file():
+        raise SpecError(f'{hint}。补齐后重跑，或将 style_neutral_method 改回 '
+                        'equal_group 或关闭 style_neutral')
+    exposures = _load_style_exposures()
+    if not exposures:
+        raise SpecError(f'{hint}（文件为空或不可读）。补齐后重跑，或将 '
+                        'style_neutral_method 改回 equal_group')
+    return exposures
+
+
 def _constraint_inputs(constraint_conf: Dict[str, Any]
-                       ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None]:
+                       ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None,
+                                  Dict[date, Dict[str, Dict[str, float]]] | None]:
     """按开关取约束依赖：关闭即返回 None 且不碰文件，开启则要求依赖可用。"""
-    style_labels = _require_style_labels() \
-        if constraint_conf.get('style_neutral') else None
+    style_on = bool(constraint_conf.get('style_neutral'))
+    method = str(constraint_conf.get('style_neutral_method', 'equal_group'))
+    style_labels = _require_style_labels() if style_on and method == 'equal_group' \
+        else None
+    style_exposures = _require_style_exposures() \
+        if style_on and method == 'regression' else None
     benchmark = _require_benchmark_returns() \
         if constraint_conf.get('te_limit') is not None else None
-    return style_labels, benchmark
+    return style_labels, benchmark, style_exposures
 
 
 def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
@@ -434,6 +485,7 @@ def _apply_constraints(
     returns: Dict[str, Dict[date, float]] | None,
     benchmark: Dict[date, float] | None,
     industry_lookup: Any, style_labels: Dict[str, str] | None,
+    style_exposures: Dict[date, Dict[str, Dict[str, float]]] | None = None,
 ) -> Tuple[Dict[date, Dict[str, float]], Dict[date, Dict[str, Any]], int]:
     """逐调仓日施加组合约束与单票上限，返回权重、逐日报告与触顶天数。"""
     conf = spec['_resolved']['extensions']['constraints']['requested']
@@ -448,7 +500,9 @@ def _apply_constraints(
                   if industry_lookup is not None else None)
         weights, report = constraints.apply_constraints(
             weights, conf, day=day, industry_labels=labels,
-            style_labels=style_labels, returns=returns,
+            style_labels=style_labels,
+            style_exposures=style_exposures.get(day) if style_exposures else None,
+            returns=returns,
             benchmark_returns=benchmark, prev_weights=prev)
         weights, binding, _cash = portfolio.apply_position_cap(weights, cap)
         cap_days += int(binding)
@@ -858,9 +912,10 @@ def _plan_schedules(
                   'checks': checks, 'triggers': trigger_events}
     industry_lookup = (compute.IndustryPitLookup.load(list(data))
                        if constraint_conf.get('industry_neutral') else None)
-    style_labels, benchmark = _constraint_inputs(constraint_conf)
+    style_labels, benchmark, style_exposures = _constraint_inputs(constraint_conf)
     weights_by_day, reports, cap_days = _apply_constraints(
-        weights_by_day, spec, returns, benchmark, industry_lookup, style_labels)
+        weights_by_day, spec, returns, benchmark, industry_lookup, style_labels,
+        style_exposures)
     days_for_path = {day: sorted(weights_by_day[day]) for day in weighted_days}
     schedules = build_schedules(days_for_path, prev_day,
                                 resolved['portfolio']['cash_buffer'],

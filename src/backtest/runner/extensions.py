@@ -24,8 +24,11 @@ CONSTRAINT_FLAGS: Tuple[str, ...] = ('industry_neutral', 'style_neutral')
 CONSTRAINT_LIMITS: Tuple[str, ...] = (
     'var_limit', 'cvar_limit', 'te_limit', 'turnover_limit')
 CONSTRAINT_TUNING: Tuple[str, ...] = ('var_window', 'te_window', 'var_confidence')
+STYLE_NEUTRAL_METHODS: Tuple[str, ...] = ('equal_group', 'regression')
+CONSTRAINT_OPTIONS: Tuple[str, ...] = (
+    'style_neutral_method', 'style_neutral_controls')
 CONSTRAINT_FIELDS: Tuple[str, ...] = (
-    CONSTRAINT_FLAGS + CONSTRAINT_LIMITS + CONSTRAINT_TUNING)
+    CONSTRAINT_FLAGS + CONSTRAINT_LIMITS + CONSTRAINT_TUNING + CONSTRAINT_OPTIONS)
 
 DEFAULT_VOL_WINDOW = 60
 DEFAULT_VAR_WINDOW = 60
@@ -38,6 +41,8 @@ def constraint_defaults() -> Dict[str, Any]:
     """组合约束缺省值：中性化关闭、四类限额未设（均等价于不约束）。"""
     defaults: Dict[str, Any] = dict.fromkeys(CONSTRAINT_FLAGS, False)
     defaults.update(dict.fromkeys(CONSTRAINT_LIMITS))
+    defaults['style_neutral_method'] = 'equal_group'
+    defaults['style_neutral_controls'] = []
     return defaults
 
 
@@ -127,6 +132,32 @@ def resolve_constraints(obj: Any) -> Dict[str, Any]:
         if name not in obj:
             continue
         conf[name] = _tuning_value(name, obj[name])
+    return _style_option_values(conf, obj)
+
+
+def _style_option_values(conf: Dict[str, Any], obj: Dict[str, Any],
+                         ) -> Dict[str, Any]:
+    """校验风格中性化的两个选项字段，并保证 controls 不被静默忽略。"""
+    if 'style_neutral_method' in obj:
+        method = obj['style_neutral_method']
+        if method not in STYLE_NEUTRAL_METHODS:
+            raise SpecError(
+                f'constraints.style_neutral_method 必须是 '
+                f'{list(STYLE_NEUTRAL_METHODS)} 之一，收到 {method!r}')
+        conf['style_neutral_method'] = method
+    if 'style_neutral_controls' in obj:
+        controls = obj['style_neutral_controls']
+        if not isinstance(controls, (list, tuple)) or not all(
+                isinstance(item, str) and item for item in controls):
+            raise SpecError(
+                'constraints.style_neutral_controls 必须是风格名列表，'
+                f'收到 {controls!r}')
+        conf['style_neutral_controls'] = list(controls)
+    if conf['style_neutral_controls'] \
+            and conf['style_neutral_method'] != 'regression':
+        raise SpecError(
+            'style_neutral_controls 只在 style_neutral_method=regression 下生效，'
+            '不为 equal_group 静默忽略')
     return conf
 
 
@@ -177,6 +208,12 @@ def resolve(weighting: Any, rebalance_frequency: str,
     tuning = {name: limits[name] for name in CONSTRAINT_TUNING if name in limits}
     if tuning:
         constraints_info['parameters'] = tuning
+    if (limits['style_neutral_method'] != 'equal_group'
+            or limits['style_neutral_controls']):
+        constraints_info['options'] = {
+            'style_neutral_method': limits['style_neutral_method'],
+            'style_neutral_controls': list(limits['style_neutral_controls']),
+        }
     return {
         'weighting': weighting_info,
         'rebalance_frequency': {

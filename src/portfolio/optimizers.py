@@ -119,6 +119,10 @@ class PortfolioOptimizer:
         max_weight: 单票上限，叠加在 ``weight_bounds`` 上界之上。
         industry_map: ``资产名 -> 行业``，与 ``industry_caps`` 同时提供时生效。
         industry_caps: ``行业 -> 权重上限``；未列出的行业不加上限。
+        style_exposures: ``资产名 -> {风格名: 暴露}``，与 ``style_exposure_caps``
+            同时提供时生效（如 ``local_style_size``）。
+        style_exposure_caps: ``风格名 -> |组合净暴露| 上限``；关闭（``None``）时
+            不添加任何约束，结果与加入该能力前逐位一致。
         risk_free_rate: 年化无风险利率，仅 Sharpe 与诊断使用。
         covariance_method: 由收益矩阵估计协方差的方法（``sample`` / ``ledoit_wolf``）。
         backend: ``native``（默认）或惰性可选的 ``pypfopt`` / ``riskfolio``。
@@ -141,6 +145,8 @@ class PortfolioOptimizer:
     max_weight: float | None = None
     industry_map: Mapping[str, str] | None = None
     industry_caps: Mapping[str, float] | None = None
+    style_exposures: Mapping[str, Mapping[str, float]] | None = None
+    style_exposure_caps: Mapping[str, float] | None = None
     risk_free_rate: float = 0.0
     covariance_method: str = 'sample'
     backend: str = 'native'
@@ -193,14 +199,19 @@ class PortfolioOptimizer:
         cov, regularized = stabilize_covariance(cov)
         lower, upper = self._resolve_bounds(n_assets)
         industry = self._resolve_industry_constraints(names, lower)
+        style = self._resolve_style_constraints(names)
+        if style and self.backend != 'native':
+            raise PortfolioInputError(
+                '风格暴露上限目前只在 native 后端实现，'
+                f'当前 backend={self.backend!r}')
 
         if self.backend == 'native':
             weights, solver, solve_stats = self._solve_native(
-                mu, cov, lower, upper, industry)
+                mu, cov, lower, upper, industry, style)
             converged = bool(solver.success)
         else:
             weights = self._backend_weights(
-                mu, cov, names, lower, upper, industry, returns)
+                mu, cov, names, lower, upper, industry, returns, style)
             solver = _BackendSolver(self.backend)
             # 第三方后端在适配层内部已判定成功与否，失败会抛错而非返回权重。
             solve_stats = {}
@@ -317,6 +328,32 @@ class PortfolioOptimizer:
                 raise PortfolioInputError('全部行业上限之和 < 1，权重和无法达到 1')
         return tuple(constraints)
 
+    def _resolve_style_constraints(
+        self, names: tuple[str, ...],
+    ) -> tuple[tuple[np.ndarray, float, str], ...]:
+        """风格暴露上限：``|Σ w_i·e_i| <= cap``，与行业 caps 并列的线性约束。"""
+        if self.style_exposure_caps is None:
+            return ()
+        if self.style_exposures is None:
+            raise PortfolioInputError(
+                '风格暴露上限需同时提供 style_exposures 与 style_exposure_caps')
+        missing = [name for name in names if name not in self.style_exposures]
+        if missing:
+            raise PortfolioInputError(f'风格暴露缺少资产：{missing}')
+        constraints: list[tuple[np.ndarray, float, str]] = []
+        for style in sorted(self.style_exposure_caps):
+            cap = float(self.style_exposure_caps[style])
+            if not np.isfinite(cap) or cap <= 0.0:
+                raise PortfolioInputError(
+                    f'风格 {style!r} 暴露上限须为正数，实际 {cap}')
+            vector = np.array(
+                [float(self.style_exposures[name].get(style, float('nan')))
+                 for name in names], dtype=float)
+            if not np.all(np.isfinite(vector)):
+                raise PortfolioInputError(f'风格 {style!r} 暴露含缺失或非有限值')
+            constraints.append((vector, cap, style))
+        return tuple(constraints)
+
     def _solve_native(
         self,
         mu: np.ndarray,
@@ -324,6 +361,7 @@ class PortfolioOptimizer:
         lower: np.ndarray,
         upper: np.ndarray,
         industry: tuple[tuple[np.ndarray, float], ...],
+        style: tuple[tuple[np.ndarray, float, str], ...] = (),
     ) -> tuple[np.ndarray, Any, dict[str, int]]:
         """多初值 SLSQP；返回 ``(权重, 最优初值的 OptimizeResult, 初值统计)``。
 
@@ -344,16 +382,31 @@ class PortfolioOptimizer:
                 'type': 'ineq',
                 'fun': lambda w, idx=indices, limit=cap: limit - float(np.sum(w[idx])),
             })
+        offset = len(constraints)
+        for vector, cap, _style in style:
+            constraints.append({
+                'type': 'ineq',
+                'fun': lambda w, vec=vector, limit=cap: limit - float(w @ vec),
+            })
+            constraints.append({
+                'type': 'ineq',
+                'fun': lambda w, vec=vector, limit=cap: limit + float(w @ vec),
+            })
         objective = self._objective(mu, cov)
         gradient = self._gradient(mu, cov) if self.analytic_gradient else None
         # 约束均为线性，恒用解析 Jacobian：既省去无意义的有限差分，
         # 也避免约束梯度噪声污染解；目标梯度仍可按开关退回有限差分。
         constraints[0]['jac'] = lambda w: np.ones(int(np.size(w)))
         for constraint, (indices, _cap) in zip(
-                constraints[1:], industry, strict=True):
+                constraints[1:offset], industry, strict=True):
             constraint['jac'] = (
                 lambda w, idx=indices: _industry_constraint_jacobian(
                     int(np.size(w)), idx))
+        for index, (vector, _cap, _style) in enumerate(style):
+            constraints[offset + 2 * index]['jac'] = (
+                lambda w, vec=vector: -vec)
+            constraints[offset + 2 * index + 1]['jac'] = (
+                lambda w, vec=vector: vec)
         best: tuple[float, np.ndarray, Any] | None = None
         converged_best: tuple[float, np.ndarray, Any] | None = None
         solve_stats = {'starts': 0, 'converged_starts': 0}
@@ -371,7 +424,7 @@ class PortfolioOptimizer:
             if bool(outcome.success):
                 solve_stats['converged_starts'] += 1
             weights = np.asarray(outcome.x, dtype=float)
-            penalty = self._infeasibility(weights, lower, upper, industry)
+            penalty = self._infeasibility(weights, lower, upper, industry, style)
             value = float(outcome.fun) if np.isfinite(outcome.fun) else float('inf')
             # 容差内的约束残差视为 0，避免机器精度噪声（~1e-16）压过目标差（~1e-12）
             # 主导多初值点选择；超出容差仍按 1e6 重罚。
@@ -390,7 +443,7 @@ class PortfolioOptimizer:
         pool = converged_best if (
             self.require_convergence and converged_best is not None) else best
         _, weights, outcome = pool
-        violation = self._infeasibility(weights, lower, upper, industry)
+        violation = self._infeasibility(weights, lower, upper, industry, style)
         if violation > _FEASIBILITY_TOL:
             raise OptimizationFailedError(
                 f'组合约束不可行或求解失败（违反量 {violation:.3g}）：{outcome.message}')
@@ -440,6 +493,7 @@ class PortfolioOptimizer:
         lower: np.ndarray,
         upper: np.ndarray,
         industry: tuple[tuple[np.ndarray, float], ...],
+        style: tuple[tuple[np.ndarray, float, str], ...] = (),
     ) -> float:
         array = np.asarray(weights, dtype=float)
         violation = abs(float(array.sum()) - 1.0)
@@ -447,6 +501,8 @@ class PortfolioOptimizer:
         violation += float(np.maximum(array - upper, 0.0).sum())
         for indices, cap in industry:
             violation += max(0.0, float(array[indices].sum()) - cap)
+        for vector, cap, _style in style:
+            violation += max(0.0, abs(float(array @ vector)) - cap)
         return violation
 
     def _objective(self, mu: np.ndarray, cov: np.ndarray) -> Callable[[np.ndarray], float]:
@@ -507,6 +563,7 @@ class PortfolioOptimizer:
         upper: np.ndarray,
         industry: tuple[tuple[np.ndarray, float], ...],
         returns: Any,
+        style: tuple[tuple[np.ndarray, float, str], ...] = (),
     ) -> np.ndarray:
         from src.portfolio.adapters import optimize_with_backend
 
@@ -526,7 +583,7 @@ class PortfolioOptimizer:
         if array.size != mu.size:
             raise OptimizationFailedError(
                 f'后端 {self.backend} 返回权重数量 {array.size} 与资产数 {mu.size} 不一致')
-        violation = self._infeasibility(array, lower, upper, industry)
+        violation = self._infeasibility(array, lower, upper, industry, style)
         if violation > _BACKEND_TOL:
             raise OptimizationFailedError(
                 f'后端 {self.backend} 返回的权重不满足约束（违反量 {violation:.3g}）')
@@ -635,6 +692,8 @@ def optimize_portfolio(
     max_weight: float | None = None,
     industry_map: Mapping[str, str] | None = None,
     industry_caps: Mapping[str, float] | None = None,
+    style_exposures: Mapping[str, Mapping[str, float]] | None = None,
+    style_exposure_caps: Mapping[str, float] | None = None,
     risk_free_rate: float = 0.0,
     covariance_method: str = 'sample',
     backend: str = 'native',
@@ -650,6 +709,8 @@ def optimize_portfolio(
         max_weight=max_weight,
         industry_map=industry_map,
         industry_caps=industry_caps,
+        style_exposures=style_exposures,
+        style_exposure_caps=style_exposure_caps,
         risk_free_rate=risk_free_rate,
         covariance_method=covariance_method,
         backend=backend,
