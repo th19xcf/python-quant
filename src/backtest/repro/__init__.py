@@ -36,13 +36,17 @@ from .neighborhood import (
     summarize_returns,
     write_neighbor_csv,
 )
+from .reconcile import DEFAULT_REL_TOLERANCE, METRIC_ITEMS, ReconcileError
 from .windows import build_windows, run_walk_forward, window_spec
 
 __all__ = [
     'BOOT_SCHEMA',
+    'DEFAULT_REL_TOLERANCE',
     'MANIFEST_SCHEMA',
+    'METRIC_ITEMS',
     'NEIGHBOR_SCHEMA',
     'Outcome',
+    'ReconcileError',
     'artifact_digests',
     'build_manifest',
     'build_windows',

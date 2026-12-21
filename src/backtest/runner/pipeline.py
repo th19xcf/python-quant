@@ -36,6 +36,9 @@ from .errors import SpecError
 from .industry_mode import IndustryCoverageError, IndustryMappingMode
 from .registry import CONDITIONS
 
+#: 消费协方差估计器的权重方法（与 extensions 同一份定义，不另立清单）。
+COVARIANCE_WEIGHTING: Tuple[str, ...] = extensions.COV_ESTIMATOR_METHODS
+
 
 class SpecCostModel(CostModel):
     """规格成本适配器：只覆盖费率选择，成本计算仍走引擎 ``CostModel``。
@@ -217,8 +220,9 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
     的调用方应自行改信号，不在本函数加开关。
 
     ``weights_by_day`` 给出每个调仓日归一化到 1 的目标权重（score /
-    inverse_vol / risk_parity / 约束调整后）；缺省时按 ``equal`` 逐值计算，
-    与解冻前完全一致。非 equal 方法缺显式权重直接报错，不回退等权。
+    inverse_vol / risk_parity / erc / mean_variance / 约束调整后）；缺省时按
+    ``equal`` 逐值计算，与解冻前完全一致。非 equal 方法缺显式权重直接报错，
+    不回退等权。
     """
     schedules: Dict[str, Dict[date, Tuple[str, float]]] = {}
     if weighting != 'equal' and weights_by_day is None:
@@ -461,7 +465,12 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
                  path: Dict[date, List[str]],
                  returns: Dict[str, Dict[date, float]] | None
                  ) -> Tuple[Dict[date, Dict[str, float]], int]:
-    """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。"""
+    """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。
+
+    ``score`` / ``inverse_vol`` / ``risk_parity`` 在数据缺失时退化为等权并计入
+    ``fallback_days``（既有口径）；``erc`` / ``mean_variance`` 不退化为等权，
+    任一调仓日窗口不足或样本退化即抛 ``SpecError``（原因码随消息给出）。
+    """
     info = spec['_resolved']['extensions']['weighting']
     method = info['effective']
     params = info.get('parameters') or {}
@@ -496,6 +505,22 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
                 fallback += 1
             out[day] = {code: weights.get(code, 0.0) for code in codes}
         return out, fallback
+    if method in COVARIANCE_WEIGHTING:
+        estimator = str(params.get('cov_estimator') or
+                        portfolio.DEFAULT_COV_ESTIMATOR)
+        solver = (portfolio.erc_weights if method == 'erc'
+                  else portfolio.mean_variance_weights)
+        for day, codes in path.items():
+            weights, _usable, reason = solver(returns or {}, codes, day, window,
+                                              estimator)
+            if not weights:
+                raise SpecError(
+                    f'weighting={method} 在 {day.isoformat()} 无法求解：{reason}；'
+                    f'窗口={window} 协方差={estimator}。该口径不做退化回退，'
+                    '请延长预热窗口、补收益数据，或改用 cov_estimator=ledoit_wolf'
+                    '（秩亏时）')
+            out[day] = {code: weights.get(code, 0.0) for code in codes}
+        return out, 0
     for day, codes in path.items():
         weights, _usable, _reason = portfolio.risk_parity_weights(
             returns or {}, codes, day, window)
@@ -572,6 +597,12 @@ def _weights_report(method: str, spec: Dict[str, Any],
         'cap_binding_days': cap_days,
         'fallback_days': fallback_days,
     }
+    if method in COVARIANCE_WEIGHTING:
+        # 协方差口径与目标函数必须进记录：同方法不同估计器产出不同权重。
+        report['cov_estimator'] = info.get('parameters', {}).get('cov_estimator')
+        if info.get('objective'):
+            report['objective'] = info['objective']
+            report['objective_note'] = info.get('note', '')
     if days:
         first = days[0]
         prices: Dict[str, float] = {}
@@ -919,7 +950,8 @@ def _plan_schedules(
                     or frequency == 'threshold')
     members = set().union(*(set(codes) for codes in path.values())) if path else set()
     returns = _simple_return_maps(data, members) \
-        if (method == 'risk_parity' or constraints_on) else None
+        if (method == 'risk_parity' or method in COVARIANCE_WEIGHTING
+            or constraints_on) else None
     reports: Dict[date, Dict[str, Any]] = {}
     cap_days = 0
     fallback_days = 0
