@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（252 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项），正式入口 54 / legacy 198，总数 252）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（254 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`，正式入口 56 / legacy 198，总数 254）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 54 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 56 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（54 个）
+## 二、正式入口（56 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -69,6 +69,7 @@
 | 53 | `tools/patch_ingest.py` | 记账与账本 | 补丁包判重与增量落地（只读）：`--inspect` 给哈希 / 台账命中 / 包内文件 / 与 HEAD 三态与建议动作，`--plan` 在 `work/_patch_plan/<hash8>/` 临时树试叠并报冲突文件与 hunk，`--tests` 按模块映射给最小测试集。 | 规则 `.trae/rules/20-patch-landing.md`；人工补丁落地 |
 | 54 | `tools/backtest_queue.py` | 回测与评估 | 回测任务队列与失败重跑：读 JSON/YAML 队列（spec 路径 + 覆盖参数 + 名字）按序执行，并发上限默认 1（最多 4），每任务独立 `state.json` / `task.log`（pending/running/succeeded/failed/cancelled），支持 `--resume` / `--only` / `--dry-run`，队列级锁防同目录并发，退出码区分全成功 0 / 部分失败 1 / 配置错误 2。 | `tests/test_backtest_queue.py`；人工批量回测与失败重跑 |
 | 55 | `tools/style_attribution.py` | 回测与评估 | 类 Barra 自建风格模型的收益归因（只读）：本地列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 `work/`；`unavailable` 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 `data/`。 | `tests/test_style_attribution.py`；人工归因复盘与回测报告风格拆解 |
+| 56 | `tools/factor_ic.py` | 回测与评估 | 因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（`shift(-1)`）禁止前视，缺数据或缺列返回 `requires_data` 与退出码 3，不产假数值。 | `tests/test_factor_ic.py`；人工因子初筛与分层单调性复核 |
 
 常用命令：
 
@@ -151,7 +152,7 @@ python tools/token_weekly_review.py --log <token_log.csv> --out-dir work
 ### 3.1 已知边界（legacy 198 个）
 
 - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
-- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 54 个正式入口，不列本清单；冒烟测试同理。
+- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 56 个正式入口，不列本清单；冒烟测试同理。
 - **为什么不整目录放开**：一次性把 198 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
 - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
 - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。

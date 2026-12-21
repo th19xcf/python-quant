@@ -774,6 +774,20 @@
         "tests/test_style_attribution.py",
         "人工归因复盘与回测报告风格拆解"
       ]
+    },
+    {
+      "path": "tools/factor_ic.py",
+      "category": "回测与评估",
+      "purpose": "因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（shift(-1)）禁止前视，缺数据或缺列返回 requires_data 与退出码 3，不产假数值。",
+      "usage": [
+        "python tools/factor_ic.py --help",
+        "python tools/factor_ic.py --factor factor_panel.parquet --returns ret_panel.parquet",
+        "python tools/factor_ic.py --factor f.csv --factor-col ep --returns r.csv --ret-col ret --quantiles 10 --output-dir work/factor_ic"
+      ],
+      "callers": [
+        "tests/test_factor_ic.py",
+        "人工因子初筛与分层单调性复核"
+      ]
     }
   ],
   "legacy_groups": [
