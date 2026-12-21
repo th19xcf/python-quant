@@ -338,6 +338,42 @@ def _load_benchmark_returns() -> Dict[date, float] | None:
     return out
 
 
+def _require_style_labels() -> Dict[str, str]:
+    """开关打开时的风格标签：文件缺失或为空即显式失败，不得静默退回。"""
+    hint = (f'constraints.style_neutral 已开启，但风格标签不可用：{STYLE_LABELS_FILE}；'
+            '该约束需要该文件（列 ts_code, style）')
+    if not STYLE_LABELS_FILE.is_file():
+        raise SpecError(f'{hint}。补齐该文件后重跑，或将 constraints.style_neutral 设为 false')
+    labels = _load_style_labels()
+    if not labels:
+        raise SpecError(f'{hint}（文件为空或不可读）。补齐后重跑，'
+                        '或将 constraints.style_neutral 设为 false')
+    return labels
+
+
+def _require_benchmark_returns() -> Dict[date, float]:
+    """开关打开时的基准日收益：文件缺失或为空即显式失败，不得静默退回。"""
+    hint = (f'constraints.te_limit 已开启，但基准日行情不可用：{BENCHMARK_DAILY_FILE}；'
+            '该约束需要该文件（列 date/trade_date 与 close）')
+    if not BENCHMARK_DAILY_FILE.is_file():
+        raise SpecError(f'{hint}。补齐该文件后重跑，或将 constraints.te_limit 设为 null')
+    benchmark = _load_benchmark_returns()
+    if not benchmark:
+        raise SpecError(f'{hint}（文件为空或不可读）。补齐后重跑，'
+                        '或将 constraints.te_limit 设为 null')
+    return benchmark
+
+
+def _constraint_inputs(constraint_conf: Dict[str, Any]
+                       ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None]:
+    """按开关取约束依赖：关闭即返回 None 且不碰文件，开启则要求依赖可用。"""
+    style_labels = _require_style_labels() \
+        if constraint_conf.get('style_neutral') else None
+    benchmark = _require_benchmark_returns() \
+        if constraint_conf.get('te_limit') is not None else None
+    return style_labels, benchmark
+
+
 def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
                  path: Dict[date, List[str]],
                  returns: Dict[str, Dict[date, float]] | None
@@ -822,10 +858,7 @@ def _plan_schedules(
                   'checks': checks, 'triggers': trigger_events}
     industry_lookup = (compute.IndustryPitLookup.load(list(data))
                        if constraint_conf.get('industry_neutral') else None)
-    style_labels = _load_style_labels() \
-        if constraint_conf.get('style_neutral') else None
-    benchmark = _load_benchmark_returns() \
-        if constraint_conf.get('te_limit') is not None else None
+    style_labels, benchmark = _constraint_inputs(constraint_conf)
     weights_by_day, reports, cap_days = _apply_constraints(
         weights_by_day, spec, returns, benchmark, industry_lookup, style_labels)
     days_for_path = {day: sorted(weights_by_day[day]) for day in weighted_days}

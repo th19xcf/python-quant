@@ -414,6 +414,47 @@ def test_execute_default_result_keys_unchanged(monkeypatch):
     assert result['metrics']['rebalances'] == 2
 
 
+def test_style_neutral_te_limit_fail_when_dependency_missing(
+        monkeypatch, tmp_path: Path):
+    """开关打开 + 依赖文件缺失 → 显式失败；开关关闭 → 照常跑完。"""
+    _patch_runner(monkeypatch)
+    monkeypatch.setattr(pipeline, 'STYLE_LABELS_FILE',
+                        tmp_path / 'style_labels.parquet')
+    monkeypatch.setattr(pipeline, 'BENCHMARK_DAILY_FILE',
+                        tmp_path / 'benchmark_daily.parquet')
+    with pytest.raises(SpecError, match='style_neutral') as style_err:
+        pipeline.execute(validate_spec(_raw(constraints={'style_neutral': True})))
+    assert 'style_labels.parquet' in str(style_err.value)
+    with pytest.raises(SpecError, match='te_limit') as te_err:
+        pipeline.execute(validate_spec(_raw(constraints={'te_limit': 0.05})))
+    assert 'benchmark_daily.parquet' in str(te_err.value)
+    result = pipeline.execute(validate_spec(
+        _raw(constraints={'style_neutral': False, 'te_limit': None})))
+    assert 'constraints_report' not in result
+
+
+def test_style_neutral_te_limit_use_dependency_when_present(
+        monkeypatch, tmp_path: Path):
+    """依赖文件存在时开关生效：不报错且报告落盘。"""
+    _patch_runner(monkeypatch)
+    labels = tmp_path / 'style_labels.parquet'
+    pl.DataFrame({'ts_code': ['000001.SZ', '000002.SZ'],
+                  'style': ['growth', 'value']}).write_parquet(labels)
+    days = _frames(date(2020, 1, 1), date(2020, 3, 31),
+                   ['000001.SZ'])['000001.SZ']['date'].to_list()
+    bench = tmp_path / 'benchmark_daily.parquet'
+    pl.DataFrame({'trade_date': days,
+                  'close': [100.0 + i for i in range(len(days))]}).write_parquet(bench)
+    monkeypatch.setattr(pipeline, 'STYLE_LABELS_FILE', labels)
+    monkeypatch.setattr(pipeline, 'BENCHMARK_DAILY_FILE', bench)
+    result = pipeline.execute(validate_spec(
+        _raw(constraints={'style_neutral': True, 'te_limit': 0.5,
+                          'te_window': 20})))
+    report = result['constraints_report']
+    assert report['style_neutral']['status'] in {'applied', 'not_binding'}
+    assert report['te_limit']['status'] in {'applied', 'not_binding'}
+
+
 def test_execute_non_default_adds_reports(monkeypatch):
     _patch_runner(monkeypatch)
     spec = validate_spec(_raw(weighting='inverse_vol',
