@@ -249,8 +249,8 @@ _external_inputs/
 /scripts/verify_advice_backtest.py
 /scripts/correct_stock_basic.py
 
-# 派单前检查留痕（审计线索需入库，覆盖上面的 *.log 忽略；2026-11-29）
-!docs/ops/dispatch_precheck.log
+# 2026-12-21：取消 docs/ops/dispatch_precheck.log 的入库豁免（原 2026-11-29 的 ! 规则），
+# 该文件为运行日志、非审计线索，回归上面 *.log 忽略；已 git rm --cached，磁盘保留。
 
 # 2026-12-05~06 一批历史文档与证据明细取消 Git 跟踪，磁盘一律保留，留存靠 G:\git\python-quant 镜像保障；
 # 一律按精确路径忽略（factor_constant 目录只忽略 3 个 CSV，同目录 .md 仍跟踪），勿改成整目录通配误伤其它证据
@@ -280,3 +280,7 @@ _external_inputs/
 /live/reconciliation/*.csv
 # git commit -F 的临时提交消息文件，提交后即删，不入库
 /_msg_backup.txt
+
+# 2026-12-21：备份仓曾跟踪 12 件公告 PDF（主仓已 git rm --cached），本次一并撤出跟踪，磁盘保留。
+# 上面 /docs/evidence/20261219/ann_pdf_text/*.pdf 只覆盖该目录，此处补全局兜底，防其它 PDF 再入库。
+*.pdf
