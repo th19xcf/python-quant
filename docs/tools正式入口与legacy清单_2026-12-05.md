@@ -68,6 +68,7 @@
 | 52 | `tools/backtest_trust_benchmark.py` | 回测与评估 | 回测信任基准（2026-12-20 解冻）：固定 spec（2023-01-03~2025-12-31、7 只大蓝筹显式等权月频、滑点 10bp/佣金万 2.5/历史印花税、引擎默认撮合档）经统一 runner 跑真实本地列存，落运行记录 + `manifest.json`（数据版本 / 代码 commit / 生效参数 / 逐产物 rows、bytes、sha256）+ 中文摘要；`--verify <manifest.json>` 复跑逐产物比对；缺数据只报 `requires_data` 与下一步，不编造数值。 | `tests/test_backtest_trust_benchmark.py`；人工回测可置信性验收 |
 | 53 | `tools/patch_ingest.py` | 记账与账本 | 补丁包判重与增量落地（只读）：`--inspect` 给哈希 / 台账命中 / 包内文件 / 与 HEAD 三态与建议动作，`--plan` 在 `work/_patch_plan/<hash8>/` 临时树试叠并报冲突文件与 hunk，`--tests` 按模块映射给最小测试集。 | 规则 `.trae/rules/20-patch-landing.md`；人工补丁落地 |
 | 54 | `tools/backtest_queue.py` | 回测与评估 | 回测任务队列与失败重跑：读 JSON/YAML 队列（spec 路径 + 覆盖参数 + 名字）按序执行，并发上限默认 1（最多 4），每任务独立 `state.json` / `task.log`（pending/running/succeeded/failed/cancelled），支持 `--resume` / `--only` / `--dry-run`，队列级锁防同目录并发，退出码区分全成功 0 / 部分失败 1 / 配置错误 2。 | `tests/test_backtest_queue.py`；人工批量回测与失败重跑 |
+| 55 | `tools/style_attribution.py` | 回测与评估 | 类 Barra 自建风格模型的收益归因（只读）：本地列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 `work/`；`unavailable` 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 `data/`。 | `tests/test_style_attribution.py`；人工归因复盘与回测报告风格拆解 |
 
 常用命令：
 

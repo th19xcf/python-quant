@@ -445,6 +445,7 @@
     "tests/test_strategy_signal_truncation.py",
     "tests/test_strategy_stress.py",
     "tests/test_stress_windows.py",
+    "tests/test_style_attribution.py",
     "tests/test_style_exposure.py",
     "tests/test_style_neutral_regression.py",
     "tests/test_style_rotation_state.py",

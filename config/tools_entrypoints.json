@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-20",
+  "updated": "2026-12-21",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -759,6 +759,20 @@
       "callers": [
         "tests/test_backtest_queue.py",
         "人工批量回测与失败重跑"
+      ]
+    },
+    {
+      "path": "tools/style_attribution.py",
+      "category": "回测与评估",
+      "purpose": "类 Barra 自建风格模型的收益归因（只读）：本地正式列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 work/；unavailable 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 data/。",
+      "usage": [
+        "python tools/style_attribution.py --help",
+        "python tools/style_attribution.py --start 2024-01-01 --end 2024-06-30",
+        "python tools/style_attribution.py --run-dir data/local_store/backtest_runs/<run_id> --json"
+      ],
+      "callers": [
+        "tests/test_style_attribution.py",
+        "人工归因复盘与回测报告风格拆解"
       ]
     }
   ],
