@@ -20,6 +20,10 @@
 
     # 机器中间产物入口（调试用，人工请用 --recipe）
     .venv\\Scripts\\python.exe tools/run_backtest_spec.py --spec <spec.json> --apply
+
+    # 指定随机种子（注入 random / numpy.random，并写进 spec 快照与 run 记录）
+    .venv\\Scripts\\python.exe tools/run_backtest_spec.py \\
+        --spec <spec.json> --seed 20261220 --apply
 """
 from __future__ import annotations
 
@@ -57,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--parse-only', action='store_true',
                         help='只解析并打印规格摘要与剔除链顺序，不跑回测')
     parser.add_argument('--apply', action='store_true', help='实跑并写运行记录')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='随机种子（覆盖 spec.random.seed；注入 random / numpy.random）')
     parser.add_argument('--runs-dir', type=Path, default=backtest_runs_dir(),
                         help='运行记录根目录（默认 data/local_store/backtest_runs）')
     parser.add_argument('--no-progress', action='store_true',
@@ -95,6 +101,10 @@ def main(argv=None) -> int:
 
     try:
         spec, spec_bytes, recipe_bytes, source_path = load_input(args)
+        # --seed 写回公开 spec 后再取规范化字节：spec.json 快照、spec_sha256 与
+        # 实际注入值同源，不会出现「记录一个种子、执行另一个种子」。
+        spec = spec_mod.apply_seed(spec, args.seed)
+        spec_bytes = spec_mod.dump_spec(spec)
     except SpecError as exc:
         print(f'错误：{exc}', file=sys.stderr)
         return 2
@@ -138,6 +148,7 @@ def main(argv=None) -> int:
         'factor': spec['_resolved']['factor'],
         'industry_mapping_mode': spec['_resolved']['industry_mapping_mode'],
         'extensions': ext,
+        'random': records.random_record(spec),
         'progress': not args.no_progress,
         'repro': repro,
         'data_basis': {k: data_basis.get(k) for k in
@@ -161,6 +172,9 @@ def main(argv=None) -> int:
                                 data_basis=data_basis)
     logger.info('run 开始：{}（配方/规格 {}）', run_dir.name, records.rel(source_path))
     try:
+        # 入口统一注入：--seed / spec.random.seed 解析完成后、任何计算开始前
+        # 一次性把种子写入 Python random 与 numpy.random 全局随机源。
+        spec_mod.activate_random(spec)
         result = pipeline.execute(spec, reporter)
         payload = records.write_run(run_dir, spec_bytes, result, repro, spec,
                                     recipe_bytes, data_basis=data_basis)

@@ -23,23 +23,47 @@ from .fingerprint import (
     verify_manifest,
 )
 from .grid import expand_grid, parse_grid, run_grid
+from .neighborhood import (
+    BOOT_SCHEMA,
+    NEIGHBOR_SCHEMA,
+    bootstrap_ci,
+    bootstrap_report,
+    build_neighbor_points,
+    load_returns_file,
+    load_run_returns,
+    neighbor_values,
+    run_neighborhood,
+    summarize_returns,
+    write_neighbor_csv,
+)
 from .windows import build_windows, run_walk_forward, window_spec
 
 __all__ = [
+    'BOOT_SCHEMA',
     'MANIFEST_SCHEMA',
+    'NEIGHBOR_SCHEMA',
     'Outcome',
     'artifact_digests',
     'build_manifest',
     'build_windows',
+    'bootstrap_ci',
+    'bootstrap_report',
+    'build_neighbor_points',
     'canonical_bytes',
     'check_consistency',
     'compare_results',
     'expand_grid',
+    'load_returns_file',
+    'load_run_returns',
+    'neighbor_values',
     'parse_grid',
     'run_grid',
+    'run_neighborhood',
     'run_spec',
     'run_specs',
     'run_walk_forward',
+    'summarize_returns',
     'verify_manifest',
     'window_spec',
+    'write_neighbor_csv',
 ]

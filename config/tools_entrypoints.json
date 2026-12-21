@@ -744,6 +744,22 @@
         "规则 .trae/rules/20-patch-landing.md",
         "人工补丁落地"
       ]
+    },
+    {
+      "path": "tools/backtest_queue.py",
+      "category": "回测与评估",
+      "purpose": "回测任务队列与失败重跑：读 JSON/YAML 队列（spec 路径 + 覆盖参数 + 名字）按序执行，并发上限默认 1（最多 4），每任务独立 state.json / task.log（pending/running/succeeded/failed/cancelled），支持 --resume / --only / --dry-run，队列级锁防同目录并发，退出码区分全成功 0 / 部分失败 1 / 配置错误 2。",
+      "usage": [
+        "python tools/backtest_queue.py --help",
+        "python tools/backtest_queue.py --queue work/queue.json --dry-run",
+        "python tools/backtest_queue.py --queue work/queue.json",
+        "python tools/backtest_queue.py --queue work/queue.json --resume",
+        "python tools/backtest_queue.py --queue work/queue.json --only <name> --concurrency 2"
+      ],
+      "callers": [
+        "tests/test_backtest_queue.py",
+        "人工批量回测与失败重跑"
+      ]
     }
   ],
   "legacy_groups": [

@@ -19,6 +19,8 @@ from .registry import CONDITIONS, FACTORS
 
 SPEC_VERSION = 'backtest_spec/v1'
 _NAME_CHARS = set('abcdefghijklmnopqrstuvwxyz0123456789_')
+#: ``numpy.random.seed`` 只接受 [0, 2**32) 的整数；负数与大整数按模映射。
+NUMPY_SEED_MODULUS = 2 ** 32
 
 
 def load_spec(path: Path) -> Dict[str, Any]:
@@ -37,8 +39,8 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     _reject_unknown(raw, {'spec_version', 'name', 'description', 'period', 'universe',
                           'factor', 'exclusions', 'tradability', 'rebalance',
                           'portfolio', 'cost', 'dividend_tax', 'experimental',
-                          'random_seed', 'industry_mapping_mode', 'weighting',
-                          'constraints'}, '规格')
+                          'random', 'random_seed', 'industry_mapping_mode',
+                          'weighting', 'constraints'}, '规格')
     if raw.get('spec_version') != SPEC_VERSION:
         raise SpecError(f"spec_version 必须是 '{SPEC_VERSION}'，收到 {raw.get('spec_version')!r}")
 
@@ -76,6 +78,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
     seed = raw.get('random_seed')
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise SpecError(f'random_seed 必须是整数或 null，收到 {seed!r}')
+    random_block = _random_config(raw.get('random'), seed)
 
     spec: Dict[str, Any] = {
         'spec_version': SPEC_VERSION,
@@ -93,6 +96,10 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'experimental': experimental,
         'random_seed': seed,
     }
+    # ``random.seed`` 是唯一被消费的随机种子入口；未显式配置时不写入公开
+    # spec，保证既有配方的 canonical 字节与 spec_sha256 逐字不变。
+    if raw.get('random') is not None:
+        spec['random'] = {'seed': random_block['effective']}
     # 默认 fixed_at_start：未显式配置时不写入公开 spec，保证既有配方的
     # canonical 字节与 spec_sha256 逐字不变（结果口径由 _resolved 承载）。
     if raw.get('industry_mapping_mode') is not None:
@@ -118,6 +125,7 @@ def validate_spec(raw: Any) -> Dict[str, Any]:
         'dividend_tax': dividend_tax,
         'universe': universe,
         'random_seed': seed,
+        'random': random_block,
         'industry_mapping_mode': industry_mapping_mode.value,
         'extensions': ext,
     }
@@ -152,8 +160,107 @@ def summary(spec: Dict[str, Any]) -> Dict[str, Any]:
         'industry_mapping_mode': resolved['industry_mapping_mode'],
         'extensions': resolved['extensions'],
         'random_seed': resolved['random_seed'],
+        'random': resolved['random'],
         'registry': {'factors': FACTORS.names(), 'conditions': CONDITIONS.names()},
     }
+
+
+# ---------------------------------------------------------------------------
+# 随机种子：解析 → 入口注入 → 实际生效值回写
+# ---------------------------------------------------------------------------
+
+def _random_config(obj: Any, legacy_seed: int | None) -> Dict[str, Any]:
+    """解析可选 ``random.seed``；未配置即不注入任何随机源。
+
+    旧的顶层 ``random_seed`` 保留为惰性元数据（只记录、不消费），避免既有
+    规格因本改动产生行为漂移；真正驱动 RNG 的只有 ``random.seed`` 或 CLI
+    ``--seed``。
+    """
+    base: Dict[str, Any] = {
+        'requested': None,
+        'effective': None,
+        'source': 'default',
+        'applied': None,
+        'legacy_seed': legacy_seed,
+        'note': '未指定 random.seed：不注入 RNG，数值行为与改动前一致',
+    }
+    if obj is None:
+        return base
+    if not isinstance(obj, dict):
+        raise SpecError(f'random 必须是对象或省略，收到 {obj!r}')
+    _reject_unknown(obj, {'seed'}, 'random')
+    seed = obj.get('seed')
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise SpecError(f'random.seed 必须是整数或 null，收到 {seed!r}')
+    if seed is None:
+        return base
+    return {
+        'requested': seed,
+        'effective': seed,
+        'source': 'spec',
+        'applied': None,
+        'legacy_seed': legacy_seed,
+        'note': '由 spec.random.seed 指定',
+    }
+
+
+def apply_seed(spec: Dict[str, Any], seed: int | None) -> Dict[str, Any]:
+    """把 CLI ``--seed`` 合入规格：写回公开 ``random.seed`` 并更新 ``_resolved``。
+
+    ``None`` 表示未传 ``--seed``，原样返回。写回公开块后 ``dump_spec`` 的
+    规范化字节与 ``spec_sha256`` 都会包含该种子，run 记录里的规格快照与
+    实际执行口径不再分叉。
+    """
+    if seed is None:
+        return spec
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise SpecError(f'--seed 必须是整数，收到 {seed!r}')
+    out = dict(spec)
+    out['random'] = {'seed': seed}
+    resolved = dict(spec['_resolved'])
+    block = dict(resolved.get('random') or {})
+    block['effective'] = seed
+    block['source'] = 'cli'
+    block.setdefault('requested', None)
+    block.setdefault('applied', None)
+    block['note'] = '由命令行 --seed 覆盖'
+    resolved['random'] = block
+    out['_resolved'] = resolved
+    return out
+
+
+def seed_everything(seed: int | None) -> Dict[str, Any] | None:
+    """把种子注入进程级随机源；``None`` 时不做任何事并返回 ``None``。
+
+    覆盖 Python ``random``（MT19937）与 ``numpy.random`` 的全局 legacy
+    RandomState。回测主链当前没有随机成分，这两处是既有与未来随机位置
+    （bootstrap / 抽样 / 优化初始化）的统一入口；显式构造的
+    ``numpy.random.default_rng(seed)`` 自带种子，不受全局状态影响。
+    """
+    if seed is None:
+        return None
+    import random as py_random
+
+    import numpy as np
+
+    py_random.seed(seed)
+    numpy_seed = seed % NUMPY_SEED_MODULUS
+    np.random.seed(numpy_seed)
+    return {
+        'python_random': seed,
+        'numpy_random_global': numpy_seed,
+        'generator': 'MT19937/RandomState(legacy)',
+        'sources': ['random', 'numpy.random'],
+    }
+
+
+def activate_random(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """按已解析规格注入随机源，并把实际生效值回写 ``_resolved['random']``。"""
+    block = spec['_resolved']['random']
+    applied = seed_everything(block.get('effective'))
+    if applied is not None:
+        block['applied'] = applied
+    return block
 
 
 # ---------------------------------------------------------------------------
