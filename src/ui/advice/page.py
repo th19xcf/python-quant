@@ -607,10 +607,16 @@ class AdvicePage(BaseTaskPage):
         if dto is None or self.host is None:
             return
         try:
-            if hasattr(self.host, 'tab_widget'):
-                self.host.tab_widget.setCurrentIndex(1)
-            if hasattr(self.host, 'process_stock_data'):
+            # 统一入口：写跨页状态 + 载入 K 线，再按页身份切到技术分析
+            loader = getattr(getattr(self.host, 'action_manager', None),
+                             '_load_stock_chart', None)
+            if loader is not None:
+                loader(dto.ts_code, dto.name)
+            elif hasattr(self.host, 'process_stock_data'):
                 self.host.process_stock_data(dto.ts_code, dto.name)
+            opener = getattr(self.host, '_open_tech_tab', None)
+            if opener is not None:
+                opener()
             if hasattr(self.host, 'statusBar'):
                 self.host.statusBar().showMessage(
                     f'跳转 {dto.name}({dto.ts_code}) K 线', 3000)

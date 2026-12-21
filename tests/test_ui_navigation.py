@@ -48,7 +48,11 @@ class _Dispatcher:
 
 
 class _FakeTabs:
-    def __init__(self):
+    """最小页签容器：只实现被导航 Mixin 用到的 ``TabbedPageContainer`` 子集。"""
+
+    def __init__(self, widgets=(), titles=()):
+        self.widgets = list(widgets)
+        self.titles = list(titles)
         self.current = None
         self.index = None
 
@@ -57,9 +61,20 @@ class _FakeTabs:
 
     def setCurrentWidget(self, widget):
         self.current = widget
+        if widget in self.widgets:
+            self.index = self.widgets.index(widget)
 
     def setCurrentIndex(self, index):
         self.index = index
+
+    def count(self):
+        return len(self.widgets)
+
+    def widget(self, index):
+        return self.widgets[index]
+
+    def tabText(self, index):
+        return self.titles[index] if index < len(self.titles) else ''
 
 
 class _Cell:
@@ -94,7 +109,7 @@ def _make_host(frame=None):
     host.statusBar = lambda: SimpleNamespace(
         showMessage=lambda msg, timeout=0: host.status_messages.append((msg, timeout))
     )
-    host.tab_widget = _FakeTabs()
+    host.tab_widget = _FakeTabs(['market', 'tech'], ['行情', '技术分析'])
     host.tech_tab = 'tech'
     host.market_tab = 'market'
     host.current = frame
@@ -154,7 +169,7 @@ def test_on_stock_double_clicked_switches_tab_and_processes():
 
     host.on_stock_double_clicked(SimpleNamespace(row=lambda: 0))
 
-    assert host.tab_widget.index == 1
+    assert host.tab_widget.current == 'tech'
     assert processed.calls == [(('600519', '贵州茅台'), {})]
 
 
@@ -164,7 +179,7 @@ def test_on_stock_double_clicked_without_process_method():
 
     host.on_stock_double_clicked(SimpleNamespace(row=lambda: 0))
 
-    assert host.tab_widget.index == 1
+    assert host.tab_widget.current == 'tech'
 
 
 def test_on_stock_double_clicked_without_items_keeps_tab():
@@ -264,7 +279,8 @@ def test_nav_item_click_unknown_text_does_nothing():
 
     assert host.data_view_manager.names == []
     assert host.fund_section.names == []
-    assert host.tab_widget.index == 0
+    # 未实现入口不再静默回落到行情页（P0-3）：页签与视图都不动
+    assert host.tab_widget.index is None
 
 
 def test_nav_item_click_without_managers_is_safe():

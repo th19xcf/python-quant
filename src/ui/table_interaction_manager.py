@@ -131,7 +131,9 @@ class TableInteractionManager:
                 return
 
             window.statusBar().showMessage(f"正在加载 {name}({code}) 数据...", 0)
-            window.tab_widget.setCurrentIndex(1)
+            opener = getattr(window, '_open_tech_tab', None)
+            if opener is not None:
+                opener()
 
             # 显示进度条
             if hasattr(window, 'market_progress_bar'):

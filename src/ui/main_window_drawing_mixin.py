@@ -224,6 +224,11 @@ class MainWindowDrawingMixin:
         self.current_stock_name = stock_name
         self.current_stock_code = stock_code
 
+        # 跨页状态唯一写入口（GUI 线程）：窗口属性保留为旧调用方的镜像
+        from src.ui.state import app_state
+
+        app_state.set_stock(stock_code, stock_name, source='draw')
+
         # 创建OHLC列表
         ohlc_list = self._data_preparer.create_ohlc_data(opens, highs, lows, closes)
 

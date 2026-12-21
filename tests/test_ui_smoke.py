@@ -418,3 +418,123 @@ def test_status_bar_index_colors_follow_pct_change(qapp):
     finally:
         stub.market_info_label.deleteLater()
         qapp.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# P0：跨页状态 / 未实现入口 / 加入回测草稿（见 docs/界面重设计建议_2026-12-21.md）
+# ---------------------------------------------------------------------------
+
+
+def _build_window(qapp, tmp_path):
+    from src.ui.main_window import MainWindow
+
+    config = SimpleNamespace(data=SimpleNamespace(tdx_data_path=str(tmp_path)))
+    return MainWindow(config, SimpleNamespace(db_manager=None))
+
+
+def test_status_bar_shares_stock_and_data_basis(qapp, tmp_path):
+    """状态栏两字段读 AppState：设置后同值，清空后回落「—」。"""
+    from src.ui.state import app_state
+
+    app_state.reset()
+    window = _build_window(qapp, tmp_path)
+    try:
+        assert window.stock_context_label.text() == '标的：—'
+        assert window.data_basis_label.text() == '数据基准日：—'
+
+        app_state.set_stock('600519.SH', '贵州茅台')
+        assert window.stock_context_label.text() == '标的：贵州茅台(600519.SH)'
+
+        app_state.set_data_basis('2026-12-19')
+        assert window.data_basis_label.text() == '数据基准日：2026-12-19'
+
+        app_state.clear_stock()
+        assert window.stock_context_label.text() == '标的：—'
+    finally:
+        app_state.reset()
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_nav_tree_greys_unimplemented_items(qapp, tmp_path):
+    """导航树未实现条目置灰并带统一提示，已实现条目保持可点。"""
+    from PySide6.QtCore import Qt
+
+    from src.ui.state import app_state
+
+    app_state.reset()
+    window = _build_window(qapp, tmp_path)
+    try:
+        found = {}
+
+        def _walk(item):
+            for index in range(item.childCount()):
+                child = item.child(index)
+                found[child.text(0)] = child
+                _walk(child)
+
+        _walk(window.nav_tree.invisibleRootItem())
+        for text in ('我的自选', '热门概念', '港股通', '研报中心'):
+            item = found[text]
+            assert not (item.flags() & Qt.ItemFlag.ItemIsEnabled), text
+            assert '未实现' in item.toolTip(0), text
+        for text in ('全部A股', '行业板块', '财务分析'):
+            assert found[text].flags() & Qt.ItemFlag.ItemIsEnabled, text
+    finally:
+        app_state.reset()
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_add_to_backtest_button_writes_draft(qapp, tmp_path):
+    """「加入回测」按当前标的写草稿；无标的时置灰且不写空草稿。"""
+    from src.ui.state import app_state
+
+    app_state.reset()
+    window = _build_window(qapp, tmp_path)
+    try:
+        assert not window.add_to_backtest_btn.isEnabled()
+        window.add_to_backtest_btn.click()
+        assert app_state.backtest_draft is None
+
+        app_state.set_stock('600519.SH', '贵州茅台')
+        app_state.set_data_basis('2026-12-19')
+        assert window.add_to_backtest_btn.isEnabled()
+
+        window.add_to_backtest_btn.click()
+        draft = app_state.backtest_draft
+        assert draft is not None
+        assert draft['ts_code'] == '600519.SH'
+        assert draft['period'] == window.current_period
+        assert draft['adjustment'] == window.adjustment_type
+        assert draft['data_basis'] == '2026-12-19'
+    finally:
+        app_state.reset()
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_attribution_benchmark_uses_shared_state(qapp, tmp_path):
+    """收益归因基准与 AppState 双向同步，不再各存一份。"""
+    from src.ui.state import app_state
+
+    app_state.reset()
+    window = _build_window(qapp, tmp_path)
+    page = window.attribution_page
+    try:
+        assert page._benchmark_mode() == 'equal_all'
+
+        app_state.set_benchmark('csi_all')
+        assert page.benchmark_box.currentData() == 'csi_all'
+
+        page.benchmark_box.setCurrentIndex(
+            page.benchmark_box.findData('equal_industry'))
+        assert app_state.benchmark == 'equal_industry'
+    finally:
+        app_state.reset()
+        window.hide()
+        window.deleteLater()
+        qapp.processEvents()

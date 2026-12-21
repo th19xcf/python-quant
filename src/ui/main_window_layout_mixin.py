@@ -35,6 +35,8 @@ from src.ui.data_market_renderer import (
     UPDOWN_COLOR_FLAT,
     UPDOWN_COLOR_UP,
 )
+from src.ui.navigation_entries import UNIMPLEMENTED_TOOLTIP, is_nav_item_supported
+from src.ui.state import app_state
 from src.ui.tabbed_page_container import TabbedPageContainer
 from src.ui.table_sizing import FIXED_ROW_HEIGHT, SEQ_COLUMN_WIDTH
 from src.ui.theme_manager import SidebarItemDelegate, is_dark_palette, sidebar_qss
@@ -263,6 +265,10 @@ class MainWindowLayoutMixin:
         for child in children:
             child_item = QTreeWidgetItem(item)
             child_item.setText(0, child)
+            # 未接实现的条目置灰并给统一提示：避免"看起来可点、点了静默回到行情页"
+            if not is_nav_item_supported(child, title):
+                child_item.setFlags(child_item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                child_item.setToolTip(0, UNIMPLEMENTED_TOOLTIP)
 
         # 展开第一项
         if title == "自选股":
@@ -544,6 +550,15 @@ class MainWindowLayoutMixin:
         # 富文本只为给数值与涨跌幅上色，指数名与日期保持中性色
         self.market_info_label.setTextFormat(Qt.RichText)
         status_bar.addWidget(self.market_info_label)
+
+        # 当前标的：与行情页/技术分析页/收益归因页共用 AppState，页面间不再各存一份
+        stock_separator = QLabel(" | ")
+        status_bar.addWidget(stock_separator)
+        self.stock_context_label = QLabel("标的：—")
+        self.stock_context_label.setObjectName('statusStockContext')
+        self.stock_context_label.setToolTip("当前选中标的（跨页共用同一份状态）")
+        status_bar.addWidget(self.stock_context_label)
+
         self._refresh_market_info()
         self._market_info_timer = QTimer(self)
         self._market_info_timer.setInterval(self.STATUS_BAR_REFRESH_MS)
@@ -570,6 +585,14 @@ class MainWindowLayoutMixin:
         # 添加连接状态：按本地指数日线可读性与新鲜度判定，不写死
         self.connection_label = QLabel("检测中…")
         status_bar.addWidget(self.connection_label)
+
+        # 数据基准日：取本地指数日线最新日期（与连接状态同一次读取，不额外读盘）
+        data_basis_separator = QLabel(" | ")
+        status_bar.addWidget(data_basis_separator)
+        self.data_basis_label = QLabel("数据基准日：—")
+        self.data_basis_label.setObjectName('statusDataBasis')
+        self.data_basis_label.setToolTip("本地日线最新日期；回测/归因引用同一口径")
+        status_bar.addWidget(self.data_basis_label)
         self._refresh_connection_status()
         self._connection_timer = QTimer(self)
         self._connection_timer.setInterval(self.STATUS_BAR_CONNECTION_REFRESH_MS)
@@ -588,6 +611,61 @@ class MainWindowLayoutMixin:
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(False)  # 初始隐藏
         status_bar.addWidget(self.progress_bar)
+
+        # 状态栏建好后订阅一次跨页状态，并立刻同步一次现值
+        self._wire_app_state()
+
+    # -------------------------------------------------- 跨页状态（AppState）
+    def _wire_app_state(self) -> None:
+        """订阅 AppState 并同步一次现值；窗口销毁时自动退订。"""
+        self._app_state = app_state
+        unsubscribe = app_state.subscribe(self._on_app_state_event)
+        self._app_state_unsubscribe = unsubscribe
+        destroyed = getattr(self, 'destroyed', None)
+        if destroyed is not None:
+            try:
+                destroyed.connect(lambda *_: unsubscribe())
+            except (RuntimeError, TypeError):
+                pass
+        self._on_app_state_event('all')
+
+    def _on_app_state_event(self, event: str) -> None:
+        """按事件只刷新对应控件：标的 chip / 加入回测按钮 / 状态栏两字段。"""
+        try:
+            state = self._app_state
+            if event in ('all', 'stock'):
+                stock = state.stock
+                label = getattr(self, 'stock_context_label', None)
+                if label is not None:
+                    label.setText(f"标的：{stock.label() if stock else '—'}")
+                button = getattr(self, 'add_to_backtest_btn', None)
+                if button is not None:
+                    button.setEnabled(stock is not None)
+                self._apply_nav_context(state)
+            if event in ('all', 'data_basis'):
+                basis = state.data_basis
+                label = getattr(self, 'data_basis_label', None)
+                if label is not None:
+                    label.setText(f"数据基准日：{basis.as_of if basis else '—'}")
+        except RuntimeError:
+            # 控件已销毁（窗口关闭/测试 deleteLater 后仍收到事件）：退订并放弃本轮
+            unsubscribe = getattr(self, '_app_state_unsubscribe', None)
+            if unsubscribe is not None:
+                unsubscribe()
+
+    def _apply_nav_context(self, state) -> None:
+        """把 AppState 里的板块导航上下文落到主窗口（None 表示恢复默认列表）。"""
+        context = state.nav_context
+        stock = state.stock
+        code = stock.code if stock is not None else ''
+        if context is None:
+            clear = getattr(self, 'clear_sector_nav_context', None)
+            if clear is not None:
+                clear()
+            return
+        setter = getattr(self, 'set_sector_nav_context', None)
+        if setter is not None:
+            setter(context, code)
 
     def _refresh_market_info(self) -> None:
         """盘中取实时快照、其余时段读日线收盘；全部取数失败时显示离线状态。
@@ -726,6 +804,9 @@ class MainWindowLayoutMixin:
             label.setText("数据异常")
             label.setToolTip("读取本地指数日线出错或日期无法解析")
             return
+
+        # 同一份读取结果同时作为「数据基准日」的唯一来源（不额外读盘）
+        app_state.set_data_basis(latest)
 
         if (date.today() - latest).days > self.STATUS_BAR_STALE_DAYS:
             label.setText(f"数据异常（最新 {quote['date']}）")

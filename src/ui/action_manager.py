@@ -44,7 +44,9 @@ class ActionManager:
 
     def on_technical_analysis(self) -> None:
         logger.info("点击了技术分析按钮")
-        self.window.tab_widget.setCurrentIndex(1)
+        opener = getattr(self.window, '_open_tech_tab', None)
+        if opener is not None:
+            opener()
 
     def _load_stock_chart(self, ts_code: str, stock_name: str, nav_context=None):
         """
@@ -59,14 +61,12 @@ class ActionManager:
         try:
             window = self.window
 
-            if nav_context is None:
-                clear = getattr(window, 'clear_sector_nav_context', None)
-                if clear is not None:
-                    clear()
-            else:
-                setter = getattr(window, 'set_sector_nav_context', None)
-                if setter is not None:
-                    setter(nav_context, ts_code)
+            # 跨页状态唯一写入口：上下文由窗口订阅 AppState 后统一落盘，
+            # 本处不再直接调用 set/clear_sector_nav_context（两处写会分叉）。
+            from src.ui.state import app_state
+
+            app_state.set_stock(ts_code, stock_name,
+                                nav_context=nav_context, source='action_manager')
 
             # 使用 process_stock_data 方法加载数据，确保应用正确的复权类型
             window.process_stock_data(ts_code, stock_name)
