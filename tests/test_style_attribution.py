@@ -164,3 +164,41 @@ def test_min_names_days_are_skipped_and_recorded():
     result = estimate_factor_returns(panel, exposures, min_names=MIN_NAMES + 21)
     assert result.daily.is_empty()
     assert result.skipped_days == (DAY_ONE,)
+
+
+def test_constant_and_collinear_styles_dropped_not_crash():
+    """全常量和强共线的风格列当日剔除：不抛 LinAlgError，也不产出该因子。"""
+    panel, _ = prepare_universe(_weighted_panel(), min_list_trading_days=0)
+    exposures = (panel.select('date', 'ts_code').unique()
+                 .with_columns(
+                     (pl.col('ts_code').str.slice(1).cast(pl.Int64) / 40.0)
+                     .alias('local_style_value'),
+                     pl.lit(5.0, dtype=pl.Float64).alias('local_style_size'),
+                     *[pl.lit(None, dtype=pl.Float64).alias(column)
+                       for column in STYLE_COLUMNS.values()
+                       if column not in ('local_style_value', 'local_style_size')]))
+    exposures = exposures.with_columns(
+        pl.col('local_style_value').alias('local_style_momentum'))
+    result = estimate_factor_returns(panel, exposures)
+
+    factors = set(result.daily['factor'].to_list())
+    assert f'{STYLE_FACTOR_PREFIX}local_style_value' in factors
+    assert f'{STYLE_FACTOR_PREFIX}local_style_size' not in factors
+    assert {'local_style_size', 'local_style_momentum'} <= set(result.degraded_styles)
+
+
+def test_string_dates_in_positions_are_normalized():
+    panel, _ = prepare_universe(_multi_day_panel(), min_list_trading_days=0)
+    exposures = _exposure_frame(panel, {'local_style_value': 0.25})
+    factors = estimate_factor_returns(panel, exposures)
+    codes = panel['ts_code'].unique().to_list()
+    weight = 1.0 / len(codes)
+    weights = pl.DataFrame({
+        'date': [DAY_ONE.isoformat()] * len(codes),
+        'code': codes,
+        'weight': [weight] * len(codes),
+    })
+    assert weights.schema['date'] == pl.Utf8
+    result = attribute_portfolio(weights, panel, exposures, factors)
+    assert result.daily.height == 3
+    assert result.closure_error <= 1e-12

@@ -200,11 +200,12 @@ def run(run_dir: Path | None, start: str | None, end: str | None,
         factors.used_styles, factors.excluded_styles,
         len(factors.skipped_days))
     (out_dir / 'report.md').write_text(report, encoding='utf-8')
-    return {
+    summary: dict[str, object] = {
         'run_dir': str(run_dir) if run_dir else None,
         'start': start, 'end': end,
         'used_styles': list(factors.used_styles),
         'excluded_styles': list(factors.excluded_styles),
+        'degraded_styles': list(factors.degraded_styles),
         'skipped_days': len(factors.skipped_days),
         'factor_days': factors.daily['date'].n_unique() if not factors.daily.is_empty() else 0,
         'universe_rows': universe_stats.get('in_universe', 0),
@@ -212,6 +213,17 @@ def run(run_dir: Path | None, start: str | None, end: str | None,
         'closure_error': result.closure_error if result is not None else None,
         'out_dir': str(out_dir),
     }
+    if result is not None:
+        summary['closure_mean'] = float(
+            result.daily.select(
+                (pl.col('industry_contrib') + pl.col('style_contrib')
+                 + pl.col('specific') - pl.col('portfolio_return')).abs()
+                .mean()).item() or 0.0)
+        last = result.cumulative.row(-1, named=True)
+        summary['compounding_gap'] = last['compounding_gap']
+        summary['cum_portfolio_return'] = last['cum_portfolio_return']
+        summary['cum_specific'] = last['cum_specific']
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -75,6 +75,7 @@ class FactorReturnResult:
     summary: pl.DataFrame
     used_styles: tuple[str, ...]
     excluded_styles: tuple[str, ...]
+    degraded_styles: tuple[str, ...] = field(default_factory=tuple)
     skipped_days: tuple[date, ...] = field(default_factory=tuple)
     n_universe: int = 0
 
@@ -232,19 +233,52 @@ def _as_style_frame(exposures: StyleExposureResult | pl.DataFrame
 
 def _wls(y: np.ndarray, x: np.ndarray,
          w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """加权最小二乘：返回 ``(beta, t_stat)``，标准差用加权残差方差估计。"""
-    root = np.sqrt(w)
+    """加权最小二乘：权重按最大值归一，``lstsq`` 失败时退回 ``pinv``。
+
+    真实全窗口下市值平方和可达 1e13 量级，未归一化的 ``X'WX`` 会让 LAPACK 的
+    SVD 不收敛（``LinAlgError``）；这里先把 √权重归一到 ≤1，再求最小二乘，
+    仍失败才退回 Gram 矩阵伪逆，保证 2010 起的长窗口可跑。
+    """
+    scale = float(w.max()) if w.size else 0.0
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise ValueError('WLS 权重无效：全为非正或非有限值')
+    root = np.sqrt(w / scale)
     xw = x * root[:, None]
     yw = y * root
-    beta, _, rank, _ = np.linalg.lstsq(xw, yw, rcond=None)
+    gram = xw.T @ xw
+    try:
+        beta, _, rank, _ = np.linalg.lstsq(xw, yw, rcond=None)
+        if not np.all(np.isfinite(beta)):
+            raise np.linalg.LinAlgError('lstsq 解非有限')
+        xtx_inv = np.linalg.pinv(gram)
+    except np.linalg.LinAlgError:
+        beta = np.linalg.pinv(gram) @ (xw.T @ yw)
+        rank = int(np.linalg.matrix_rank(gram))
+        xtx_inv = np.linalg.pinv(gram)
     resid = yw - xw @ beta
     dof = max(int(x.shape[0]) - int(rank), 1)
     sigma2 = float(resid @ resid) / dof
-    xtx_inv = np.linalg.pinv(xw.T @ xw)
     se = np.sqrt(np.maximum(np.diag(xtx_inv) * sigma2, 0.0))
     with np.errstate(divide='ignore', invalid='ignore'):
         t_stat = np.where(se > 0, beta / se, np.nan)
     return beta, t_stat
+
+
+def _independent_columns(design: np.ndarray,
+                         tol: float = 1e-10) -> list[int]:
+    """剔除全常量与强共线列：按 QR 的 ``|R_ii|`` 相对阈值判定。
+
+    行业哑变量排在前面，因此被剔除的一定是后加的风格列（常量或与行业/其它
+    风格完全共线）。
+    """
+    if design.size == 0:
+        return []
+    _q, r = np.linalg.qr(design)
+    diag = np.abs(np.diag(r))
+    if diag.size == 0:
+        return []
+    threshold = float(diag.max()) * tol
+    return [int(index) for index, value in enumerate(diag) if value > threshold]
 
 
 def _summarize(daily: pl.DataFrame) -> pl.DataFrame:
@@ -305,11 +339,11 @@ def estimate_factor_returns(
                  and column in joined.columns
                  and bool(joined[column].is_not_null().any()))
     excluded = tuple(column for column in style_columns if column not in used)
-    work = joined.drop_nulls(['ret', 'industry_l1', 'sqrt_mv', *used]) \
-        if used else joined.drop_nulls(['ret', 'industry_l1', 'sqrt_mv'])
+    work = joined.drop_nulls(['ret', 'industry_l1', 'sqrt_mv'])
 
     rows: list[dict[str, Any]] = []
     skipped: list[date] = []
+    degraded: set[str] = set()
     for key, day_frame in work.partition_by('date', as_dict=True).items():
         day = key[0] if isinstance(key, tuple) else key
         if day_frame.height < min_names:
@@ -326,12 +360,35 @@ def estimate_factor_returns(
             design[row, index[name]] = 1.0
         names = [f'{INDUSTRY_FACTOR_PREFIX}{name}' for name in industries]
         kinds = ['industry'] * len(industries)
-        if used:
-            style_matrix = np.column_stack(
-                [day_frame[column].to_numpy().astype(float) for column in used])
-            design = np.hstack([design, style_matrix])
-            names.extend(f'{STYLE_FACTOR_PREFIX}{column}' for column in used)
-            kinds.extend(['style'] * len(used))
+        style_blocks: list[np.ndarray] = []
+        for column in used:
+            values = day_frame[column]
+            if values.null_count() > 0:
+                degraded.add(column)  # 当日有缺失：整列当日剔除，不填 0
+                continue
+            array = values.to_numpy().astype(float)
+            if not np.all(np.isfinite(array)) or float(np.ptp(array)) <= 0.0:
+                degraded.add(column)  # 当日为常量：与行业哑变量共线，剔除
+                continue
+            style_blocks.append(array)
+            names.append(f'{STYLE_FACTOR_PREFIX}{column}')
+            kinds.append('style')
+        if style_blocks:
+            design = np.hstack([design, np.column_stack(style_blocks)])
+        keep = _independent_columns(design)
+        if len(keep) < 2:
+            skipped.append(day)
+            continue
+        design = design[:, keep]
+        names = [names[position] for position in keep]
+        kinds = [kinds[position] for position in keep]
+        kept_styles = {name for name, kind in zip(names, kinds, strict=False)
+                       if kind == 'style'}
+        degraded.update(column for column in used
+                        if f'{STYLE_FACTOR_PREFIX}{column}' not in kept_styles)
+        if kinds.count('industry') < 2:
+            skipped.append(day)
+            continue
         beta, t_stat = _wls(
             day_frame['ret'].to_numpy().astype(float), design,
             day_frame['sqrt_mv'].to_numpy().astype(float))
@@ -352,8 +409,8 @@ def estimate_factor_returns(
     })
     return FactorReturnResult(
         daily=daily, summary=_summarize(daily), used_styles=used,
-        excluded_styles=excluded, skipped_days=tuple(sorted(skipped)),
-        n_universe=work.height)
+        excluded_styles=excluded, degraded_styles=tuple(sorted(degraded)),
+        skipped_days=tuple(sorted(skipped)), n_universe=work.height)
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +424,14 @@ def _carry_forward_weights(weights: pl.DataFrame) -> dict[date, dict[str, float]
     missing = [c for c in ('date', 'ts_code', 'weight') if c not in frame.columns]
     if missing:
         raise ValueError(f'持仓权重缺少列: {missing}')
+    # 输入侧类型归一：positions.parquet 的 date 常为字符串，直接与面板日期比较
+    # 会抛 ``TypeError: '<=' not supported between str and datetime.date``。
+    if frame.schema['date'] != pl.Date:
+        if frame.schema['date'] == pl.Utf8:
+            frame = frame.with_columns(pl.col('date').str.to_date(strict=False))
+        else:
+            frame = frame.with_columns(pl.col('date').cast(pl.Date))
+    frame = frame.drop_nulls(['date', 'weight'])
     out: dict[date, dict[str, float]] = {}
     for key, group in frame.partition_by('date', as_dict=True).items():
         day = key[0] if isinstance(key, tuple) else key
@@ -551,6 +616,11 @@ def attribute_portfolio(
         f'因子收益估计跳过 {len(factors.skipped_days)} 个交易日'
         f'（样本 < {MIN_NAMES} 或行业 < 2）；风格窗口不足的早期日期以 '
         'coverage.n_obs 判定。')
+    if factors.degraded_styles:
+        notes.append(
+            '部分日期因风格缺失 / 当日常量 / 强共线被临时剔除（不填 0），'
+            '当日对应贡献计入特质收益：'
+            + '、'.join(factors.degraded_styles) + '。')
     return StyleAttributionResult(
         daily=daily, industry=industry_summary, styles=style_summary,
         cumulative=cumulative, closure_error=float(closure.max() or 0.0),
