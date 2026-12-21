@@ -142,8 +142,6 @@ SYNC_LOG_DIR = ROOT / 'work' / 'logs'
 TOKEN_LOG = token_log.LEDGER_PATH
 #: token 门禁的只读账本：与 TOKEN_LOG 同一账本；账本不可读即 fail-closed 拒绝提交。
 TOKEN_GATE_LOG = TOKEN_LOG
-#: ``g:`` 盘那份只是唯一账本的单向镜像副本：门禁不读它，镜像写不进只告警、不阻断提交。
-TOKEN_LOG_MIRROR = token_log.MIRROR_LOG
 #: 账本不可写时的受管排队文件；单列常量便于测试注入临时路径，避免污染真实队列。
 TOKEN_PENDING = token_log.PENDING_QUEUE
 #: token 记账门禁：传入调用数 > 该值时必须先有 ``work/progress.md`` 且含本主题记录。

@@ -339,28 +339,15 @@ def test_cli_flush_twice_is_idempotent(tmp_path: Path):
     assert not pending.exists()
 
 
-def test_mirror_only_for_default_ledger_and_failure_is_warn(tmp_path: Path,
-                                                            monkeypatch, capsys):
-    mirror = tmp_path / 'mirror' / 'token_log.csv'
-    monkeypatch.setattr(tool, 'MIRROR_LOG', mirror)
-    # 非默认账本（测试临时文件）不镜像。
-    other = tmp_path / 'other.csv'
-    tool.append_row(other, tool.validate_row(_queue_raw()), apply=True)
-    assert not mirror.exists()
-
+def test_append_writes_only_repo_ledger_without_mirror(tmp_path: Path, monkeypatch):
+    """账本只写仓库内 logs/token_log.csv，不再向仓库外镜像。"""
     default = tmp_path / 'default.csv'
     monkeypatch.setattr(tool, 'DEFAULT_LOG', default)
     monkeypatch.setattr(tool, 'LEDGER_PATH', default)
     tool.append_row(default, tool.validate_row(_queue_raw()), apply=True)
-    assert _read(mirror)[1][0]['task_id'] == '排队单'
-
-    # 镜像目标不可写（父路径是文件）只告警，不阻断主账本写入。
-    blocker = tmp_path / 'blocker'
-    blocker.write_text('x', encoding='utf-8')
-    monkeypatch.setattr(tool, 'MIRROR_LOG', blocker / 'sub' / 'token_log.csv')
-    tool.append_row(default, tool.validate_row(_queue_raw('第二单')), apply=True)
-    assert '账本镜像失败' in capsys.readouterr().err
-    assert len(_read(default)[1]) == 2
+    assert len(_read(default)[1]) == 1
+    assert not hasattr(tool, 'MIRROR_LOG')
+    assert not hasattr(tool, 'mirror_log')
 
 
 def test_engineering_class_registered_and_overrun_judged():

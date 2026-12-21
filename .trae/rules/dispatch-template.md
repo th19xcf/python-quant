@@ -46,14 +46,14 @@ python tools/dispatch_precheck.py --session-id <目标会话id> --goal "<本单�
 ⑨ 预算必须写死数字，缺省取 `config/token_class_budgets.json` 的类预算（`budget`，不含提交/备份/门禁往返）；低于该类 `baseline` 的覆盖必须用 `--budget-reason` 写明理由，未写即记 `budget_reason:missing` 且该单超支只判 `structural`；核对 / 确认 / 复核 / 对拍 / 备份仓类任务预算 ≥10 次；实际调用达到预算 120% 立即硬停，只回「已用 X/N + 已完成 + 剩余步骤」，不得再试（R8 / R9）。固定交接开销（`submit_overhead`，默认 6 次）单独计，不计入任务预算。
 ⑩ 涉及「多少个文件 / 数据集 / 条目」时必须先列举对象再报数，派单与回报同规；禁止用 grep 命中数、目录 tree 行数或经验估计代替清点。
 ⑪ 新立判定条件（如「备份独有即异常」）前先检索 `.trae/rules/`，已有规定就按规则执行并在回报里引用文件名与行号，不得自立一套。
-⑫ 收口前必须自行向 `g:\data\资产中心\work\token_log.csv`（唯一账本）追加本单流水行（`python tools/token_log_append.py ... --apply`），缺失即判本单不合格（R22 落盘）。
+⑫ 收口前必须自行向 `logs/token_log.csv`（唯一账本）追加本单流水行（`python tools/token_log_append.py ... --apply`），缺失即判本单不合格（R22 落盘）；不向 `G:\data\资产中心` 镜像或写入。
 ⑬ 新建 `tools/` 下脚本必须在同一提交登记 `config/tools_entrypoints.json`（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），同提交补 CI ruff 清单、入口清单文档与 `tests/test_tools_entrypoints.py` 计数；未登记即判本单不合格。
 ⑭ 禁止 `git reset`（任何形式，含 `--soft/--mixed/--hard`）、禁止 `git add -A` / `git add .`、禁止清空或改写他单已暂存内容、禁止删除 `.git/index.lock` 等锁文件与 `_locks/*.lock`；锁冲突或暂存异常只报不动，由主控处置。
 ⑮ 长跑任务与输出落盘按 §C、§D 执行：超单次工具超时的计算不得以「后台已启动」交棒，回报只给判决数字。
 ⑯ 禁止按进程名或通配过滤终止进程：只能 `StopCommand` 自己启动的 `command_id`，定位不到目标就停手并上报主控，不得用 `*pytest*`、`python*` 之类通配批量杀。理由：项目内多会话共享同一工作区与进程表，通配会命中他人正在产证据的长命令（2026-12-13 已有实例：两次外部 pytest 被误杀，一次全量验证作废）。
 ⑰ 本机跑全量测试或重压测前先确认无人并行：若无法确认其他会话是否在跑重活，先报告再跑，不得直接开跑抢资源（2026-12-13 已有实例：全量套件被资源竞争 SIGTERM）。
 ⑱ 派单正文只写必要信息（R1 引用化）：背景、口径、既有结论一律写「引用 <报告/结论文件路径>」，派单正文不重述背景、不粘贴 CSV / 日志 / 长清单 / 完整参数表；出现成段背景复述即判该单不合格，改为一行路径引用。
-⑲ 超预算（达预算 120% 或同类均值 1.5 倍）必须归因到固定四类之一——重复摸底 / 上下文重建 / 回报灌水 / 无效重试，并写入 `g:\data\资产中心\work\token_log.csv`（唯一账本）的 `归因类别` 列（`python tools/token_log_append.py ... --apply`）；四类定义与合并规则见 `.trae/rules/token-loop.md`，本单不复写；归因写「其他 / 待查 / -」即判不合格（R22）。本仓 `logs/token_log.csv` 为历史草稿、非账本，只保留文件不删、不再作为账本引用。超支二分：有浪费证据（四类归因或命中坑位编号）记 `waste` 计红灯，无证据记 `structural` 只提示基线需调整。
+⑲ 超预算（达预算 120% 或同类均值 1.5 倍）必须归因到固定四类之一——重复摸底 / 上下文重建 / 回报灌水 / 无效重试，并写入 `logs/token_log.csv`（唯一账本）的 `归因类别` 列（`python tools/token_log_append.py ... --apply`）；四类定义与合并规则见 `.trae/rules/token-loop.md`，本单不复写；归因写「其他 / 待查 / -」即判不合格（R22）。超支二分：有浪费证据（四类归因或命中坑位编号）记 `waste` 计红灯，无证据记 `structural` 只提示基线需调整。
 ⑳ 派单须附与本单相关的坑位编号（清单唯一出处 `config/known_pitfalls.md`），命中即写「相关坑位：KP-xx」，不重述坑位内容；踩到未登记的新坑，受单方同轮补登该文件后再收口。
 ㉑ 同一根因一周内出现两次不得只记录，须当轮立项派单；每轮收尾先跑 `python tools/system_selfcheck.py --days 7` 扫候选清单，本地可做的直接派（判定口径见该脚本与 `docs/evidence/<日期>/系统自查_<日期>.md`）。
 ㉒ 需定位数据表或路径的派单，受单方开工前必须先读 `docs/数据地图.md`（生成器 `tools/build_data_map.py`，`--check` 校验漂移）与 `docs/文件地图.md`；地图里查不到的才允许定向 glob，禁止直接整树摸底。

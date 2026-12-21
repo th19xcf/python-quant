@@ -69,10 +69,8 @@ except ImportError:  # pragma: no cover - 脚本直跑时的 sys.path[0] 是 too
     import todo_ledger  # type: ignore[no-redef]
     import token_budget  # type: ignore[no-redef]
 # 唯一账本 = 仓库内 logs/token_log.csv（沙箱可写，日更 flush 与 finalize 都写这里）；
-# g:/data/资产中心/work/token_log.csv 只是它的单向镜像副本，不再被当作数据源读取。
+# 不再向 G:\data\资产中心 镜像，所有读写都只针对仓库内这一张表。
 DEFAULT_LOG = ROOT / 'logs' / 'token_log.csv'
-#: 单向镜像副本路径；镜像失败只告警，不影响主账本写入（见 token_log_append.mirror_log）。
-MIRROR_LOG = Path('g:/data/资产中心/work/token_log.csv')
 DEFAULT_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
 DEFAULT_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 

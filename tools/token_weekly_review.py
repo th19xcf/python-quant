@@ -13,7 +13,7 @@
 数据源默认本仓 `logs/token_log.csv`（唯一账本，16 列英文表头
 `date,task_id,topic,task_class,source,model,tool_calls,duration_min,input_tokens,output_tokens,total_tokens,overrun,attribution,missing_reason,project,legacy_kind`，
 字段以账本实际表头为准、`tools/token_cost_report.py` 的 `COLUMNS` 为唯一真源），可用 `--log` 覆盖。
-`g:/data/资产中心/work/token_log.csv` 只是该账本的单向镜像副本，不作为数据源。
+唯一账本为仓库内 ``logs/token_log.csv``，不再向仓库外镜像。
 本脚本只读流水，不回写。
 
 用法::

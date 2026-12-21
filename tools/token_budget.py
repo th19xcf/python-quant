@@ -34,7 +34,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / 'config' / 'token_class_budgets.json'
 #: 今晚回放用的唯一账本与派单台账（只读统计，写入仍走 ``token_log_append.py``）。
-DEFAULT_TOKEN_LOG = Path(r'g:\data\资产中心\work\token_log.csv')
+DEFAULT_TOKEN_LOG = ROOT / 'logs' / 'token_log.csv'
 DEFAULT_TASK_LEDGER = ROOT / 'logs' / 'task_ledger.csv'
 
 #: 预算档位（调用数）。下调只在档位表内取值，不做连续缩放。

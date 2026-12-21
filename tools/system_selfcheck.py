@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - 脚本直跑时 sys.path[0] 是 tools/
     import token_budget  # type: ignore[no-redef]
     import token_cost_report  # type: ignore[no-redef]
 
-LEDGER = Path('g:/data/资产中心/work/token_log.csv')
+LEDGER = ROOT / 'logs' / 'token_log.csv'
 GATE_SKIP_LOG = ROOT / 'work' / 'logs' / 'token_gate_skip.log'
 REMINDER_STATE = ROOT / 'logs' / 'token_cost_reminder_state.json'
 TASK_LEDGER = ROOT / 'logs' / 'task_ledger.csv'

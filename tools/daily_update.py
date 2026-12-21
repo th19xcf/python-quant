@@ -576,8 +576,8 @@ _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 #: 采集与构建，不被任何股票派生步骤消费。
 STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 2026-12-19：token 流水写账本此前直连 g:/data/...（沙箱只读 → 写被拒、度量缺失）。
-    # 账本改为仓库 logs/token_log.csv，日更开头先把 token_pending.jsonl 排队行幂等补写
-    # （同 date+task_id 只算重复），再单向镜像到 g: 副本；失败只告警，不改退出码。
+    # 账本统一为仓库 logs/token_log.csv，日更开头先把 token_pending.jsonl 排队行幂等
+    # 补写（同 date+task_id 只算重复），不向仓库外镜像，失败不改退出码。
     ('token_flush', 'token 流水队列补写（pending → logs/token_log.csv，非致命）', False),
     ('code_table', '证券码表（names.json / name_history / stock_basic）', False),
     ('industry', '行业快照', False),

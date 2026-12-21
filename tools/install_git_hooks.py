@@ -41,9 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER_SCRIPT = Path(__file__).resolve().with_name('task_ledger.py')
 TOKEN_SCRIPT = Path(__file__).resolve().with_name('token_log_append.py')
-#: token 流水唯一账本（与 finalize_commit / token_cost_report 同源）：钩子兜底写账本，
-#: 本仓 logs/token_log.csv 只保留为历史草稿，不再被任何生产路径写入。
-TOKEN_LEDGER = Path('g:/data/资产中心/work/token_log.csv')
+#: token 流水唯一账本（与 finalize_commit / token_cost_report 同源）：仓库内
+#: ``logs/token_log.csv``，不向仓库外镜像。
+TOKEN_LEDGER = ROOT / 'logs' / 'token_log.csv'
 MARKER = '# QUANT_TASK_LEDGER_HOOK'
 HOOK_NAME = 'post-commit'
 PRE_COMMIT_MARKER = '# QUANT_FINALIZE_GUARD_HOOK'

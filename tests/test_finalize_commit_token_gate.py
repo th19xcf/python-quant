@@ -174,21 +174,18 @@ def test_skip_requires_reason_and_returns_note(tmp_path):
 
 
 def test_default_gate_reads_repo_ledger():
-    """门禁读取与收尾写入同一唯一账本 logs/token_log.csv；g: 盘那份只作镜像。"""
+    """门禁读取与收尾写入同一唯一账本 logs/token_log.csv，不再向仓库外镜像。"""
     assert fc.TOKEN_GATE_LOG == fc.ROOT / 'logs' / 'token_log.csv'
     assert fc.TOKEN_LOG == fc.TOKEN_GATE_LOG
-    assert fc.TOKEN_LOG_MIRROR == Path('g:/data/资产中心/work/token_log.csv')
-    assert fc.TOKEN_GATE_LOG != fc.TOKEN_LOG_MIRROR
+    assert not hasattr(fc, 'TOKEN_LOG_MIRROR')
+    assert not hasattr(token_log, 'MIRROR_LOG')
 
 
-def test_gate_and_write_survive_unwritable_mirror(tmp_path, monkeypatch, capsys):
-    """G 盘镜像不可写：门禁读仓库账本照常放行，写账本只告警留痕、不阻断。"""
+def test_gate_and_write_use_repo_ledger_only(tmp_path, monkeypatch):
+    """门禁读仓库账本放行，收尾写入只落该账本、不产生任何仓库外镜像。"""
     ledger = tmp_path / 'logs' / 'token_log.csv'
     _write_log(ledger, [_row(TOPIC, '12')])
-    blocker = tmp_path / 'blocked'
-    blocker.write_text('占位文件：让镜像目录无法创建', encoding='utf-8')
     monkeypatch.setattr(token_log, 'LEDGER_PATH', ledger)
-    monkeypatch.setattr(token_log, 'MIRROR_LOG', blocker / 'token_log.csv')
     monkeypatch.setattr(fc, 'TOKEN_LOG', ledger)
 
     gate = fc.check_token_gate(_args(calls=12), MESSAGE, token_log_path=ledger,
@@ -196,15 +193,15 @@ def test_gate_and_write_survive_unwritable_mirror(tmp_path, monkeypatch, capsys)
     assert gate.skipped is False
 
     raw = _row(TOPIC, '12')
-    raw[token_log.COLUMNS['task_id']] = 'commit_mirror01'
+    raw[token_log.COLUMNS['task_id']] = 'commit_repo01'
     raw[token_log.COLUMNS['source']] = 'finalize'
     raw[token_log.COLUMNS['project']] = '量化'
     result = token_log.append_or_queue(
         ledger, raw, pending=tmp_path / 'token_pending.jsonl', apply=True)
 
     assert result['state'] == 'written'
-    assert '镜像失败' in capsys.readouterr().err
     assert ledger.is_file()
+    assert len(token_log._read_existing(ledger)) == 2
 
 
 def test_passes_when_ledger_readable_and_hit(tmp_path):

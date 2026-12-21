@@ -35,13 +35,13 @@
 .venv\Scripts\python.exe tools\token_weekly_review.py --date <YYYY-MM-DD>
 ```
 
-- 数据源默认 `g:/data/资产中心/work/token_log.csv`（唯一账本）；表头以账本实际为准，现行 **16 列英文** `date,task_id,topic,task_class,source,model,tool_calls,duration_min,input_tokens,output_tokens,total_tokens,overrun,attribution,missing_reason,project,legacy_kind`，写入口 `tools/token_log_append.py` 的 `COLUMNS`（定义于 `tools/token_cost_report.py:77`）为唯一真源；可用 `--log` 显式覆盖；
-- 本仓 `logs/token_log.csv` 为历史草稿（英文表头），只保留文件不删、不再作为账本引用；
+- 数据源默认本仓 `logs/token_log.csv`（唯一账本）；表头以账本实际为准，现行 **16 列英文** `date,task_id,topic,task_class,source,model,tool_calls,duration_min,input_tokens,output_tokens,total_tokens,overrun,attribution,missing_reason,project,legacy_kind`，写入口 `tools/token_log_append.py` 的 `COLUMNS`（定义于 `tools/token_cost_report.py:77`）为唯一真源；可用 `--log` 显式覆盖；不向仓库外（含 `G:\data\资产中心`）镜像或读写；
+- 本仓 `logs/token_log.csv` 即唯一账本，不再有仓库外副本；
 - 上一轮报告自动取 `work/` 下日期更早的最近一份 JSON，可用 `--previous` 指定；
 - 单测：`tests/test_token_weekly_review.py`（四类归因齐全 / 有无法归因单 / 连降两轮 / 反弹 / 缺表头或缺必需字段报错 / 窗口判定不串）、`tests/test_token_log_dedup.py`（重复行合并规则 / 归档备份生成）。
 
 ## 三、边界
 
-- **唯一账本**：新增流水只写 `g:/data/资产中心/work/token_log.csv`；本仓 `logs/token_log.csv` 只保留文件、不再写入。
+- **唯一账本**：新增流水只写本仓 `logs/token_log.csv`；不读写、不镜像到 `G:\data\资产中心`。
 - 本闭环只读流水，不回写 CSV、不改规则、不改数据；回写归因属 `token_cost_report.py --writeback` 的口径。
 - 度量与记账的通用规则（调用数 / 耗时记账、预算超支判定、周复核表）仍以 `token-efficiency.md` R22 为准，本文件只补四步闭环与判定条件。
