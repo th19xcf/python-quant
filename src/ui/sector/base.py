@@ -86,6 +86,13 @@ QTableWidget::item {{
     background-color: {palette.card};
     padding: 4px 6px;
 }}
+QHeaderView {{
+    background-color: {palette.card};
+}}
+QTableCornerButton::section {{
+    background-color: {palette.card};
+    border: none;
+}}
 QHeaderView::section {{
     background: {palette.card};
     color: {palette.muted};
