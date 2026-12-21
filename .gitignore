@@ -183,6 +183,9 @@ scripts/correct_index_names.py
 
 # 本地 Parquet 列存（行情/因子/分红，部分不可重建，见 tools/backup_critical_assets.py）
 data/local_store/
+# 2026-12-21：曾强制入库的两件数据元数据已从备份仓取消跟踪，显式忽略禁止再加回
+data/local_store/meta/events/name_list_gap_8.csv
+data/local_store/meta/unavailable_sources.json
 
 # 不可重建资产的同盘备份副本（生产请把 --dest 指向另一块盘/另一台机器）
 backups/
