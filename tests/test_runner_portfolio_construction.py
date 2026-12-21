@@ -455,6 +455,47 @@ def test_style_neutral_te_limit_use_dependency_when_present(
     assert report['te_limit']['status'] in {'applied', 'not_binding'}
 
 
+def test_industry_neutral_fails_when_labels_missing(monkeypatch, tmp_path: Path):
+    """industry_neutral 打开 + 行业标签缺失/为空 → 显式失败；关闭 → 照常跑完。"""
+    _patch_runner(monkeypatch)
+    monkeypatch.setattr(compute, 'INDUSTRY_PIT',
+                        tmp_path / 'industry_pit_sw.parquet')
+    with pytest.raises(SpecError, match='industry_neutral') as missing_err:
+        pipeline.execute(validate_spec(
+            _raw(constraints={'industry_neutral': True})))
+    assert 'industry_l1_name' in str(missing_err.value)
+    empty = tmp_path / 'industry_pit_sw.parquet'
+    pl.DataFrame({
+        'ts_code': pl.Series([], dtype=pl.Utf8),
+        'industry_l1_name': pl.Series([], dtype=pl.Utf8),
+        'in_date': pl.Series([], dtype=pl.Date),
+        'out_date': pl.Series([], dtype=pl.Date),
+    }).write_parquet(empty)
+    with pytest.raises(SpecError, match='industry_neutral'):
+        pipeline.execute(validate_spec(
+            _raw(constraints={'industry_neutral': True})))
+    result = pipeline.execute(validate_spec(
+        _raw(constraints={'industry_neutral': False})))
+    assert 'constraints_report' not in result
+
+
+def test_industry_neutral_uses_labels_when_present(monkeypatch, tmp_path: Path):
+    """行业标签表可覆盖调仓日时开关生效：不报错且报告落盘。"""
+    _patch_runner(monkeypatch)
+    industry = tmp_path / 'industry_pit_sw.parquet'
+    pl.DataFrame({
+        'ts_code': pl.Series(['000001.SZ', '000002.SZ'], dtype=pl.Utf8),
+        'industry_l1_name': pl.Series(['银行', '地产'], dtype=pl.Utf8),
+        'in_date': pl.Series([date(2000, 1, 1)] * 2, dtype=pl.Date),
+        'out_date': pl.Series([None, None], dtype=pl.Date),
+    }).write_parquet(industry)
+    monkeypatch.setattr(compute, 'INDUSTRY_PIT', industry)
+    result = pipeline.execute(validate_spec(
+        _raw(constraints={'industry_neutral': True})))
+    report = result['constraints_report']
+    assert report['industry_neutral']['status'] in {'applied', 'not_binding'}
+
+
 def test_execute_non_default_adds_reports(monkeypatch):
     _patch_runner(monkeypatch)
     spec = validate_spec(_raw(weighting='inverse_vol',

@@ -410,10 +410,42 @@ def _require_style_exposures() -> Dict[date, Dict[str, Dict[str, float]]]:
     return exposures
 
 
-def _constraint_inputs(constraint_conf: Dict[str, Any]
-                       ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None,
-                                  Dict[date, Dict[str, Dict[str, float]]] | None]:
+def _require_industry_labels(industry_lookup: Any,
+                             weights_by_day: Dict[date, Dict[str, float]]
+                             ) -> None:
+    """``industry_neutral`` 打开时的行业标签来源：缺失/为空/当日全空即显式失败。
+
+    ``constraints.neutralize`` 对缺标签只记 ``requires_data`` 并保留原权重，
+    回测会照常跑完；这里把接线缺口顶到回测开始前，避免开关静默不生效。
+    """
+    hint = (f'constraints.industry_neutral 已开启，但行业标签不可用：'
+            f'{compute.INDUSTRY_PIT}；该约束需要该表（列 ts_code、'
+            'industry_l1_name、in_date、out_date）')
+    if not compute.INDUSTRY_PIT.is_file():
+        raise SpecError(f'{hint}。补齐该表后重跑，或将 constraints.industry_neutral '
+                        '设为 false')
+    for day in sorted(weights_by_day):
+        codes = list(weights_by_day[day])
+        if not codes:
+            continue
+        labels = (industry_lookup.at(day, codes)
+                  if industry_lookup is not None else {})
+        if not labels:
+            raise SpecError(
+                f'{hint}（{day.isoformat()} 当日无任何生效行业标签，表为空或该日'
+                '无覆盖）。补齐该日覆盖后重跑，或将 constraints.industry_neutral '
+                '设为 false')
+
+
+def _constraint_inputs(
+        constraint_conf: Dict[str, Any],
+        industry_lookup: Any = None,
+        weights_by_day: Dict[date, Dict[str, float]] | None = None,
+) -> Tuple[Dict[str, str] | None, Dict[date, float] | None,
+           Dict[date, Dict[str, Dict[str, float]]] | None]:
     """按开关取约束依赖：关闭即返回 None 且不碰文件，开启则要求依赖可用。"""
+    if constraint_conf.get('industry_neutral'):
+        _require_industry_labels(industry_lookup, weights_by_day or {})
     style_on = bool(constraint_conf.get('style_neutral'))
     method = str(constraint_conf.get('style_neutral_method', 'equal_group'))
     style_labels = _require_style_labels() if style_on and method == 'equal_group' \
@@ -912,7 +944,8 @@ def _plan_schedules(
                   'checks': checks, 'triggers': trigger_events}
     industry_lookup = (compute.IndustryPitLookup.load(list(data))
                        if constraint_conf.get('industry_neutral') else None)
-    style_labels, benchmark, style_exposures = _constraint_inputs(constraint_conf)
+    style_labels, benchmark, style_exposures = _constraint_inputs(
+        constraint_conf, industry_lookup, weights_by_day)
     weights_by_day, reports, cap_days = _apply_constraints(
         weights_by_day, spec, returns, benchmark, industry_lookup, style_labels,
         style_exposures)
