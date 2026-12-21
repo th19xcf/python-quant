@@ -1,0 +1,4626 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index debfb9f..24b010b 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -59,6 +59,7 @@ jobs:
+             tools/build_data_map.py \
+             tools/system_selfcheck.py \
+             tools/factor_report.py tools/performance_report.py \
++            tools/factor_ic.py \
+             tools/portfolio_optimize.py tools/data_closure_check.py \
+             tools/table_invariants.py \
+             tools/fetch_sector_members.py tools/build_area_map.py \
+diff --git a/config/test_offline_registry.json b/config/test_offline_registry.json
+index e2eca6c..b202d04 100644
+--- a/config/test_offline_registry.json
++++ b/config/test_offline_registry.json
+@@ -189,6 +189,7 @@
+     "tests/test_factor_audit.py",
+     "tests/test_factor_eval_fixed_hold.py",
+     "tests/test_factor_eval_label_alignment.py",
++    "tests/test_factor_ic.py",
+     "tests/test_factor_lib.py",
+     "tests/test_factor_lib_panel_cache_key.py",
+     "tests/test_factor_panel_truncation.py",
+@@ -382,8 +383,10 @@
+     "tests/test_refresh_dividend_monthly.py",
+     "tests/test_related_tests.py",
+     "tests/test_remote_source_gate.py",
++    "tests/test_reporting_grid_and_execution.py",
+     "tests/test_repro_manifest.py",
+     "tests/test_repro_neighborhood.py",
++    "tests/test_repro_reconcile.py",
+     "tests/test_repro_walkforward_grid.py",
+     "tests/test_research_candidates.py",
+     "tests/test_research_candidates_single_impl.py",
+@@ -396,6 +399,7 @@
+     "tests/test_runner_foundation_extensions.py",
+     "tests/test_runner_portfolio_construction.py",
+     "tests/test_runner_seed.py",
++    "tests/test_runner_weighting_advanced.py",
+     "tests/test_scoring_percentile.py",
+     "tests/test_self_consistency.py",
+     "tests/test_semantic_contracts.py",
+diff --git a/config/tools_entrypoints.json b/config/tools_entrypoints.json
+index 545887d..48b2f61 100644
+--- a/config/tools_entrypoints.json
++++ b/config/tools_entrypoints.json
+@@ -774,6 +774,20 @@
+         "tests/test_style_attribution.py",
+         "人工归因复盘与回测报告风格拆解"
+       ]
++    },
++    {
++      "path": "tools/factor_ic.py",
++      "category": "回测与评估",
++      "purpose": "因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（shift(-1)）禁止前视，缺数据或缺列返回 requires_data 与退出码 3，不产假数值。",
++      "usage": [
++        "python tools/factor_ic.py --help",
++        "python tools/factor_ic.py --factor factor_panel.parquet --returns ret_panel.parquet",
++        "python tools/factor_ic.py --factor f.csv --factor-col ep --returns r.csv --ret-col ret --quantiles 10 --output-dir work/factor_ic"
++      ],
++      "callers": [
++        "tests/test_factor_ic.py",
++        "人工因子初筛与分层单调性复核"
++      ]
+     }
+   ],
+   "legacy_groups": [
+diff --git "a/docs/tools\346\255\243\345\274\217\345\205\245\345\217\243\344\270\216legacy\346\270\205\345\215\225_2026-12-05.md" "b/docs/tools\346\255\243\345\274\217\345\205\245\345\217\243\344\270\216legacy\346\270\205\345\215\225_2026-12-05.md"
+index 6cb6e00..d510031 100644
+--- "a/docs/tools\346\255\243\345\274\217\345\205\245\345\217\243\344\270\216legacy\346\270\205\345\215\225_2026-12-05.md"
++++ "b/docs/tools\346\255\243\345\274\217\345\205\245\345\217\243\344\270\216legacy\346\270\205\345\215\225_2026-12-05.md"
+@@ -1,16 +1,16 @@
+ # tools 正式入口与 legacy 清单（P2-1）
+ 
+ > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
+-> 范围：`tools/*.py` 平铺脚本（252 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项），正式入口 54 / legacy 198，总数 252）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
++> 范围：`tools/*.py` 平铺脚本（254 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`，正式入口 56 / legacy 198，总数 254）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+ 
+ ## 一、口径
+ 
+-- **正式入口**：以下 54 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
++- **正式入口**：以下 56 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+ - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
+ - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
+ - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
+ 
+-## 二、正式入口（54 个）
++## 二、正式入口（56 个）
+ 
+ | # | 入口 | 类别 | 职责 | 调用方 |
+ |---:|---|---|---|---|
+@@ -69,6 +69,7 @@
+ | 53 | `tools/patch_ingest.py` | 记账与账本 | 补丁包判重与增量落地（只读）：`--inspect` 给哈希 / 台账命中 / 包内文件 / 与 HEAD 三态与建议动作，`--plan` 在 `work/_patch_plan/<hash8>/` 临时树试叠并报冲突文件与 hunk，`--tests` 按模块映射给最小测试集。 | 规则 `.trae/rules/20-patch-landing.md`；人工补丁落地 |
+ | 54 | `tools/backtest_queue.py` | 回测与评估 | 回测任务队列与失败重跑：读 JSON/YAML 队列（spec 路径 + 覆盖参数 + 名字）按序执行，并发上限默认 1（最多 4），每任务独立 `state.json` / `task.log`（pending/running/succeeded/failed/cancelled），支持 `--resume` / `--only` / `--dry-run`，队列级锁防同目录并发，退出码区分全成功 0 / 部分失败 1 / 配置错误 2。 | `tests/test_backtest_queue.py`；人工批量回测与失败重跑 |
+ | 55 | `tools/style_attribution.py` | 回测与评估 | 类 Barra 自建风格模型的收益归因（只读）：本地列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 `work/`；`unavailable` 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 `data/`。 | `tests/test_style_attribution.py`；人工归因复盘与回测报告风格拆解 |
++| 56 | `tools/factor_ic.py` | 回测与评估 | 因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（`shift(-1)`）禁止前视，缺数据或缺列返回 `requires_data` 与退出码 3，不产假数值。 | `tests/test_factor_ic.py`；人工因子初筛与分层单调性复核 |
+ 
+ 常用命令：
+ 
+@@ -151,7 +152,7 @@ python tools/token_weekly_review.py --log <token_log.csv> --out-dir work
+ ### 3.1 已知边界（legacy 198 个）
+ 
+ - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
+-- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 54 个正式入口，不列本清单；冒烟测试同理。
++- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 56 个正式入口，不列本清单；冒烟测试同理。
+ - **为什么不整目录放开**：一次性把 198 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
+ - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
+ - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。
+diff --git a/pyproject.toml b/pyproject.toml
+index a06f1ce..23fe412 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -372,6 +372,7 @@ files = [
+     "tools/run_backtest_spec.py",
+     "tools/backtest_queue.py",
+     "tools/style_attribution.py",
++    "tools/factor_ic.py",
+     "tools/repro/repro_manifest.py",
+     "tools/repro/walk_forward.py",
+     "tools/repro/grid_scan.py",
+diff --git a/src/backtest/reporting/__init__.py b/src/backtest/reporting/__init__.py
+index 691d6ad..8db3fc7 100644
+--- a/src/backtest/reporting/__init__.py
++++ b/src/backtest/reporting/__init__.py
+@@ -9,6 +9,23 @@
+   持仓三方对账，不再依赖手工整理的对账 CSV。
+ """
+ 
++from .execution_quality import (
++    DETAIL_COLUMNS,
++    build_execution_quality,
++    render_execution_quality_markdown,
++    write_execution_detail_csv,
++)
++from .grid_heatmap import (
++    GridHeatmap,
++    GridScan,
++    build_heatmap,
++    load_grid_scan,
++    render_heatmap_html,
++    render_heatmap_markdown,
++    render_text_heatmap,
++    scan_from_payload,
++    write_matrix_csv,
++)
+ from .html_report import render_html
+ from .inputs import (
+     equity_curve_to_series,
+@@ -34,23 +51,36 @@ from .robustness import (
+ )
+ 
+ __all__ = [
++    'DETAIL_COLUMNS',
+     'RECON_COLUMNS',
+     'STATUS_EMPTY',
+     'STATUS_OK',
+     'STATUS_REQUIRES_DATA',
++    'GridHeatmap',
++    'GridScan',
+     'PerformanceReport',
+     'ReturnsMatrix',
++    'build_execution_quality',
++    'build_heatmap',
+     'build_performance_report',
+     'cscv_pbo_dsr',
+     'equity_curve_to_series',
+     'load_benchmark_csv',
++    'load_grid_scan',
+     'load_pbo_payload',
+     'load_result_payload',
+     'load_returns_matrix',
+     'matrix_from_equity_map',
+     'monthly_returns_from_equity',
+     'reconcile_result',
++    'render_execution_quality_markdown',
++    'render_heatmap_html',
++    'render_heatmap_markdown',
+     'render_html',
+     'render_markdown',
++    'render_text_heatmap',
++    'scan_from_payload',
+     'trades_to_frame',
++    'write_execution_detail_csv',
++    'write_matrix_csv',
+ ]
+diff --git a/src/backtest/reporting/execution_quality.py b/src/backtest/reporting/execution_quality.py
+new file mode 100644
+index 0000000..bff4c10
+--- /dev/null
++++ b/src/backtest/reporting/execution_quality.py
+@@ -0,0 +1,536 @@
++"""成交质量看板：交易记录 → 成交率 / 参与率 / 滑点 / 分桶统计（Markdown + CSV）。
++
++边界
++----
++- 只读交易与行情快照列，不跑回测、不重算撮合、不写 ``data/``。
++- 缺列即 ``requires_data`` 并在 ``missing`` 列名：不按 0 补齐、不用成交额倒推
++  ADV、不用收盘价冒充 VWAP（都会循环自证）。
++- 口径：
++  * 成交率 = Σ ``filled_shares`` / Σ ``requested_shares``（缺任一列即 requires_data）；
++  * 参与率 = 成交额 / ADV，成交额 = 成交价 × 成交股数；
++  * 滑点（相对到达价）= ``sign × (price − arrival_price) / arrival_price × 1e4``，
++    相对 VWAP 同理；``sign`` 买入 +1、卖出 −1，正值一律表示「对自己不利」；
++  * 分桶按左闭右开区间，最后一桶含上界；边界值落在上侧那一桶。
++- 未成交 / 部分成交：优先用显式状态列（``filled`` / ``partial`` /
++  ``blocked`` / ``rejected`` / ``expired`` / ``overwritten``），没有状态列时
++  按 ``filled_shares`` 与 ``requested_shares`` 推导。
++"""
++
++from __future__ import annotations
++
++import csv
++import math
++from typing import Any, Mapping, Sequence
++
++import numpy as np
++import pandas as pd
++
++SCHEMA = 'backtest-execution-quality/v1'
++STATUS_OK = 'ok'
++STATUS_EMPTY = 'empty'
++STATUS_REQUIRES_DATA = 'requires_data'
++
++FILLED = 'filled'
++PARTIAL = 'partial'
++UNFILLED = 'unfilled'
++#: 引擎未成交状态 → 统一记 ``unfilled``
++UNFILLED_STATUSES = frozenset({'blocked', 'rejected', 'expired', 'overwritten',
++                               'cancelled', 'canceled'})
++
++#: ADV 分桶上界（货币单位，元）：左闭右开，最后一桶 ≥ 上界
++ADV_BUCKET_EDGES: tuple[float, ...] = (5e7, 2e8, 1e9)
++#: 市值分桶上界（元）
++CAP_BUCKET_EDGES: tuple[float, ...] = (5e9, 2e10, 1e11)
++
++REQUESTED_ALIASES = ('requested_shares', 'target_shares', 'order_shares')
++FILLED_ALIASES = ('filled_shares', 'fill_shares', 'shares')
++PRICE_ALIASES = ('price', 'exec_price', 'fill_price')
++ARRIVAL_ALIASES = ('arrival_price', 'decision_price', 'ref_price')
++VWAP_ALIASES = ('vwap', 'market_vwap')
++ADV_ALIASES = ('adv',)
++CAP_ALIASES = ('market_cap', 'float_market_cap', 'mkt_cap')
++STATUS_ALIASES = ('fill_status', 'order_status', 'status')
++SIGNAL_ALIASES = ('signal', 'side', 'direction')
++
++#: 明细 CSV 列（顺序固定，可直接落盘）
++DETAIL_COLUMNS = ('date', 'stock_code', 'signal', 'price', 'requested_shares',
++                  'filled_shares', 'fill_status', 'notional', 'adv',
++                  'participation_rate', 'arrival_price', 'slippage_bps_arrival',
++                  'vwap', 'slippage_bps_vwap', 'market_cap', 'adv_bucket',
++                  'cap_bucket')
++
++
++def _pick(frame: pd.DataFrame, aliases: Sequence[str]) -> str | None:
++    """按别名顺序取第一个命中的列名。"""
++    for name in aliases:
++        if name in frame.columns:
++            return name
++    return None
++
++
++def _numeric(frame: pd.DataFrame, column: str | None) -> pd.Series | None:
++    """列转 float（非数值 → NaN）；列缺失返回 ``None``。"""
++    if column is None:
++        return None
++    return pd.to_numeric(frame[column], errors='coerce').astype(float)
++
++
++def bucket_index(value: float | None, edges: Sequence[float]) -> int | None:
++    """左闭右开分桶下标；``None`` / NaN 返回 ``None``。"""
++    if value is None:
++        return None
++    number = float(value)
++    if not math.isfinite(number):
++        return None
++    for index, edge in enumerate(edges):
++        if number < float(edge):
++            return index
++    return len(edges)
++
++
++def bucket_label(index: int | None, edges: Sequence[float]) -> str:
++    """桶标签：``[下界, 上界)``，两端开区间用 ``—`` 表示。"""
++    if index is None:
++        return 'unknown'
++    lower = '—' if index == 0 else _num(float(edges[index - 1]))
++    upper = '—' if index == len(edges) else _num(float(edges[index]))
++    return f'[{lower}, {upper})' if index < len(edges) else f'[{lower}, —)'
++
++
++def _num(value: float) -> str:
++    """金额/数值的紧凑写法（万 / 亿）。"""
++    if not math.isfinite(value):
++        return 'nan'
++    for unit, scale in (('亿', 1e8), ('万', 1e4)):
++        if abs(value) >= scale:
++            return f'{value / scale:g}{unit}'
++    return f'{value:g}'
++
++
++def _status_of(row_status: Any, filled: float | None,
++               requested: float | None) -> str | None:
++    """成交状态：显式状态列优先，其次按成交量推导；都无法判定返回 ``None``。"""
++    text = '' if row_status is None else str(row_status).strip().lower()
++    if text in UNFILLED_STATUSES:
++        return UNFILLED
++    if text == PARTIAL:
++        return PARTIAL
++    if text == FILLED:
++        return FILLED
++    if filled is None:
++        return None
++    if filled <= 0:
++        return UNFILLED
++    if requested is not None and filled < requested:
++        return PARTIAL
++    return FILLED
++
++
++def _sign(value: Any) -> float | None:
++    """方向符号：买入 +1、卖出 −1；无法判定返回 ``None``。"""
++    text = '' if value is None else str(value).strip().lower()
++    if text in {'buy', 'b', 'long', '买入'}:
++        return 1.0
++    if text in {'sell', 's', 'short', '卖出'}:
++        return -1.0
++    return None
++
++
++def _bps(price: float | None, reference: float | None,
++         sign: float | None) -> float | None:
++    """滑点（bp）：``sign × (price − reference) / reference × 1e4``。"""
++    if price is None or reference is None or sign is None:
++        return None
++    if not math.isfinite(price) or not math.isfinite(reference) or reference <= 0:
++        return None
++    return sign * (price - reference) / reference * 1e4
++
++
++def _stats(values: Sequence[float]) -> dict[str, Any]:
++    """一列数值的集中统计；空序列返回 ``requires_data`` 与全 ``None``。"""
++    clean = [float(value) for value in values if math.isfinite(float(value))]
++    if not clean:
++        return {'status': STATUS_REQUIRES_DATA, 'count': 0, 'mean': None,
++                'median': None, 'p90': None, 'max': None, 'min': None}
++    array = np.asarray(clean, dtype=float)
++    return {
++        'status': STATUS_OK,
++        'count': int(array.size),
++        'mean': float(array.mean()),
++        'median': float(np.median(array)),
++        'p90': float(np.percentile(array, 90)),
++        'max': float(array.max()),
++        'min': float(array.min()),
++    }
++
++
++def _to_frame(records: Any) -> pd.DataFrame:
++    if isinstance(records, pd.DataFrame):
++        return records.reset_index(drop=True).copy()
++    if isinstance(records, (list, tuple)):
++        return pd.DataFrame(list(records)) if records else pd.DataFrame()
++    raise TypeError(
++        f'交易记录必须是 DataFrame 或 list[dict]，实际 {type(records).__name__}')
++
++
++def _cell(series: pd.Series | None, position: int) -> Any:
++    """取第 ``position`` 个值：列缺失或非有限值一律返回 ``None``。"""
++    if series is None:
++        return None
++    value = series.iloc[position]
++    if isinstance(value, (float, np.floating)):
++        return None if not math.isfinite(float(value)) else float(value)
++    return value
++
++
++def _detail_rows(frame: pd.DataFrame, columns: Mapping[str, str | None],
++                 adv_edges: Sequence[float],
++                 cap_edges: Sequence[float]) -> list[dict[str, Any]]:
++    """逐笔明细（含派生列），NaN 统一写 ``None`` 以便后续判缺。"""
++    price = _numeric(frame, columns['price'])
++    filled = _numeric(frame, columns['filled'])
++    requested = _numeric(frame, columns['requested'])
++    adv = _numeric(frame, columns['adv'])
++    arrival = _numeric(frame, columns['arrival'])
++    vwap = _numeric(frame, columns['vwap'])
++    cap = _numeric(frame, columns['cap'])
++    rows: list[dict[str, Any]] = []
++    for position in range(len(frame)):
++        price_value = _cell(price, position)
++        filled_value = _cell(filled, position)
++        requested_value = _cell(requested, position)
++        adv_value = _cell(adv, position)
++        signal = (frame.iloc[position][columns['signal']]
++                  if columns['signal'] else None)
++        notional = (price_value * filled_value
++                    if price_value is not None and filled_value is not None
++                    else None)
++        participation = (notional / adv_value
++                         if notional is not None and adv_value not in (None, 0)
++                         else None)
++        sign = _sign(signal)
++        # 没有成交就没有成交滑点：未成交行不参与滑点统计（也不填 0）
++        traded = filled_value is not None and filled_value > 0
++        adv_index = bucket_index(adv_value, adv_edges)
++        cap_index = bucket_index(_cell(cap, position), cap_edges)
++        rows.append({
++            'date': frame.iloc[position].get('date'),
++            'stock_code': (frame.iloc[position]['stock_code']
++                           if 'stock_code' in frame.columns else None),
++            'signal': signal,
++            'price': price_value,
++            'requested_shares': requested_value,
++            'filled_shares': filled_value,
++            'fill_status': _status_of(
++                frame.iloc[position][columns['status']]
++                if columns['status'] else None,
++                filled_value, requested_value),
++            'notional': notional,
++            'adv': adv_value,
++            'participation_rate': participation,
++            'arrival_price': _cell(arrival, position),
++            'slippage_bps_arrival': (
++                _bps(price_value, _cell(arrival, position), sign)
++                if traded else None),
++            'vwap': _cell(vwap, position),
++            'slippage_bps_vwap': (
++                _bps(price_value, _cell(vwap, position), sign)
++                if traded else None),
++            'market_cap': _cell(cap, position),
++            'adv_bucket': bucket_label(adv_index, adv_edges),
++            'cap_bucket': bucket_label(cap_index, cap_edges),
++        })
++    return rows
++
++
++def _bucket_table(rows: Sequence[dict[str, Any]], *, key: str,
++                  edges: Sequence[float]) -> list[dict[str, Any]]:
++    """按分桶列汇总：笔数、成交额、参与率中位数、滑点中位数、成交率。"""
++    groups: dict[str, list[dict[str, Any]]] = {}
++    for row in rows:
++        groups.setdefault(str(row[key]), []).append(row)
++    order = [bucket_label(index, edges) for index in range(len(edges) + 1)]
++    table: list[dict[str, Any]] = []
++    for label in order:
++        items = groups.get(label)
++        if not items:
++            continue
++        requested = [row['requested_shares'] for row in items
++                     if row['requested_shares'] is not None]
++        filled = [row['filled_shares'] for row in items
++                  if row['filled_shares'] is not None]
++        participation = _stats([row['participation_rate'] for row in items
++                                if row['participation_rate'] is not None])
++        slippage = _stats([row['slippage_bps_vwap'] for row in items
++                           if row['slippage_bps_vwap'] is not None])
++        fill_rate = (sum(filled) / sum(requested)
++                     if requested and filled and sum(requested) > 0 else None)
++        table.append({
++            'bucket': label,
++            'count': len(items),
++            'notional': float(sum(row['notional'] for row in items
++                                  if row['notional'] is not None)),
++            'participation_median': participation['median'],
++            'participation_p90': participation['p90'],
++            'slippage_vwap_median_bps': slippage['median'],
++            'fill_rate': fill_rate,
++        })
++    return table
++
++
++def build_execution_quality(records: Any, *,
++                            adv_edges: Sequence[float] = ADV_BUCKET_EDGES,
++                            cap_edges: Sequence[float] = CAP_BUCKET_EDGES
++                            ) -> dict[str, Any]:
++    """交易记录 → 成交质量看板（指标 + 分桶 + 逐笔明细）。
++
++    Args:
++        records: 交易 / 订单记录（DataFrame 或 ``list[dict]``）；未成交订单
++            允许 ``filled_shares`` 为 0，不会被剔除。
++        adv_edges: ADV 分桶上界（元，左闭右开）。
++        cap_edges: 市值分桶上界（元，左闭右开）。
++
++    Returns:
++        含 ``status`` / ``missing`` / ``summary`` / ``buckets`` / ``rows`` 的字典；
++        缺列只在 ``missing`` 与对应块 ``reason`` 里说明，不产生任何补造数值。
++    """
++    frame = _to_frame(records)
++    board: dict[str, Any] = {
++        'schema': SCHEMA,
++        'status': STATUS_EMPTY,
++        'trade_count': int(len(frame)),
++        'missing': [],
++        'notes': [],
++        'summary': {},
++        'buckets': {'adv': [], 'market_cap': []},
++        'adv_edges': list(adv_edges),
++        'cap_edges': list(cap_edges),
++        'rows': [],
++    }
++    if frame.empty:
++        board['notes'].append('交易记录为空，成交质量无法计算')
++        return board
++
++    columns: dict[str, str | None] = {
++        'price': _pick(frame, PRICE_ALIASES),
++        'filled': _pick(frame, FILLED_ALIASES),
++        'requested': _pick(frame, REQUESTED_ALIASES),
++        'adv': _pick(frame, ADV_ALIASES),
++        'arrival': _pick(frame, ARRIVAL_ALIASES),
++        'vwap': _pick(frame, VWAP_ALIASES),
++        'cap': _pick(frame, CAP_ALIASES),
++        'status': _pick(frame, STATUS_ALIASES),
++        'signal': _pick(frame, SIGNAL_ALIASES),
++    }
++    missing: list[str] = board['missing']
++    for field, canonical in (('price', 'price'), ('filled', 'filled_shares'),
++                             ('requested', 'requested_shares'),
++                             ('adv', 'adv'), ('arrival', 'arrival_price'),
++                             ('vwap', 'vwap'), ('cap', 'market_cap'),
++                             ('signal', 'signal')):
++        if columns[field] is None:
++            missing.append(canonical)
++
++    detail = _detail_rows(frame, columns, adv_edges, cap_edges)
++    board['rows'] = detail
++
++    requested_total = sum(row['requested_shares'] for row in detail
++                          if row['requested_shares'] is not None)
++    filled_total = sum(row['filled_shares'] for row in detail
++                       if row['filled_shares'] is not None)
++    counts = {FILLED: 0, PARTIAL: 0, UNFILLED: 0}
++    for row in detail:
++        if row['fill_status'] in counts:
++            counts[row['fill_status']] += 1
++    fill_status_known = any(row['fill_status'] is not None for row in detail)
++    fill_rate = (filled_total / requested_total
++                 if columns['requested'] is not None and requested_total > 0
++                 else None)
++    board['summary']['fill'] = {
++        'status': STATUS_OK if fill_status_known else STATUS_REQUIRES_DATA,
++        'requested_shares': requested_total if columns['requested'] else None,
++        'filled_shares': filled_total if columns['filled'] else None,
++        'fill_rate': fill_rate,
++        'order_count': len(detail),
++        'filled_count': counts[FILLED] if fill_status_known else None,
++        'partial_count': counts[PARTIAL] if fill_status_known else None,
++        'unfilled_count': counts[UNFILLED] if fill_status_known else None,
++        'reason': '' if fill_status_known else
++        '缺少 requested_shares / filled_shares / 状态列，成交率不计算',
++    }
++
++    participation = _stats([row['participation_rate'] for row in detail
++                            if row['participation_rate'] is not None])
++    board['summary']['participation'] = {
++        **participation,
++        'reason': '' if participation['status'] == STATUS_OK else
++        ('缺少 adv 列（该票成交额均值），参与率不估算；'
++         '请在交易 CSV 增加 adv 列后重跑'
++         if columns['adv'] is None else '成交额或 ADV 不可用，参与率不计算'),
++    }
++    for key, field, column_key in (('slippage_arrival', 'slippage_bps_arrival',
++                                    'arrival'),
++                                   ('slippage_vwap', 'slippage_bps_vwap',
++                                    'vwap')):
++        stats = _stats([row[field] for row in detail if row[field] is not None])
++        canonical = 'arrival_price' if column_key == 'arrival' else 'vwap'
++        board['summary'][key] = {
++            **stats,
++            'reason': '' if stats['status'] == STATUS_OK else
++            (f'缺少 {canonical} 列，该基准滑点不可算'
++             if columns[column_key] is None
++             else f'{canonical} 不可用，该基准滑点不计算'),
++        }
++
++    board['buckets']['adv'] = _bucket_table(detail, key='adv_bucket',
++                                            edges=adv_edges)
++    board['buckets']['market_cap'] = _bucket_table(detail, key='cap_bucket',
++                                                   edges=cap_edges)
++    if not board['buckets']['adv']:
++        board['notes'].append('ADV 不可用，ADV 分桶为空（不补造桶）')
++    if not board['buckets']['market_cap']:
++        board['notes'].append('市值不可用，市值分桶为空（不补造桶）')
++
++    blocks = [board['summary']['fill'], board['summary']['participation'],
++              board['summary']['slippage_arrival'],
++              board['summary']['slippage_vwap']]
++    # 四块里任一块缺列即整体 requires_data：成交质量看板不能只看成交率下结论
++    board['status'] = (STATUS_OK if all(block['status'] == STATUS_OK
++                                        for block in blocks)
++                       else STATUS_REQUIRES_DATA)
++    return board
++
++
++def _pct(value: Any) -> str:
++    return '—' if value is None else f'{float(value) * 100:.2f}%'
++
++
++def _bps_text(value: Any) -> str:
++    return '—' if value is None else f'{float(value):.2f} bp'
++
++
++def _stat_line(label: str, block: Mapping[str, Any], key: str,
++               fmt: str = 'num') -> list[str]:
++    value = block.get(key)
++    text = {'num': '—' if value is None else f'{float(value):.4g}',
++            'pct': _pct(value), 'bps': _bps_text(value)}[fmt]
++    return [label, text]
++
++
++def render_execution_quality_markdown(board: Mapping[str, Any], *,
++                                      title: str = '成交质量看板') -> str:
++    """看板 Markdown 摘要：四块指标 + 两张分桶表 + 口径说明。"""
++    fill = board['summary'].get('fill', {})
++    participation = board['summary'].get('participation', {})
++    arrival = board['summary'].get('slippage_arrival', {})
++    vwap = board['summary'].get('slippage_vwap', {})
++    lines = [f'# {title}', '',
++             f"- 状态：{board['status']}；成交笔数：{board['trade_count']}",
++             f"- 缺列：{'、'.join(board['missing']) if board['missing'] else '无'}"]
++    for note in board.get('notes', []):
++        lines.append(f'- 注：{note}')
++    lines.extend(['', '## 一、成交率（filled / requested）', ''])
++    if fill.get('status') != STATUS_OK:
++        lines.append(f"`requires_data`：{fill.get('reason', '缺少成交量列')}；"
++                     '不填 0、不估算。')
++    else:
++        lines.extend(['| 指标 | 值 |', '|---|---|'])
++        lines.append('| 成交率 | ' + _pct(fill.get('fill_rate')) + ' |')
++        lines.append('| 委托股数合计 | '
++                     + ('—' if fill.get('requested_shares') is None
++                        else f"{fill['requested_shares']:.0f}") + ' |')
++        lines.append('| 成交股数合计 | '
++                     + ('—' if fill.get('filled_shares') is None
++                        else f"{fill['filled_shares']:.0f}") + ' |')
++        lines.append(f"| 全部成交 / 部分成交 / 未成交 | "
++                     f"{fill.get('filled_count')} / {fill.get('partial_count')}"
++                     f" / {fill.get('unfilled_count')} |")
++
++    lines.extend(['', '## 二、参与率（成交额 / ADV）', ''])
++    if participation.get('status') != STATUS_OK:
++        lines.append(f"`requires_data`：{participation.get('reason', '缺少 ADV')}；"
++                     '不估算。')
++    else:
++        lines.extend(['| 指标 | 值 |', '|---|---|'])
++        for label, key, fmt in (('笔数', 'count', 'num'),
++                                ('均值', 'mean', 'pct'),
++                                ('中位数', 'median', 'pct'),
++                                ('P90', 'p90', 'pct'),
++                                ('最大', 'max', 'pct')):
++            lines.append('| ' + ' | '.join(_stat_line(label, participation,
++                                                      key, fmt)) + ' |')
++
++    lines.extend(['', '## 三、滑点（相对到达价 / VWAP）', ''])
++    for head, block, label in (('相对到达价', arrival, 'arrival_price'),
++                               ('相对 VWAP', vwap, 'vwap')):
++        lines.append(f'### {head}')
++        lines.append('')
++        if block.get('status') != STATUS_OK:
++            lines.append(f"`requires_data`：{block.get('reason', f'缺少 {label}')}；"
++                         '不填 0。')
++            lines.append('')
++            continue
++        lines.extend(['| 指标 | 值 |', '|---|---|'])
++        for stat_label, key in (('笔数', 'count'), ('均值', 'mean'),
++                                ('中位数', 'median'), ('P90', 'p90'),
++                                ('最大', 'max')):
++            fmt = 'num' if key == 'count' else 'bps'
++            lines.append('| ' + ' | '.join(
++                _stat_line(stat_label, block, key, fmt)) + ' |')
++        lines.append('')
++
++    for head, key, note in (('四、ADV 分桶', 'adv', 'ADV'),
++                            ('五、市值分桶', 'market_cap', '市值')):
++        lines.extend([f'## {head}', ''])
++        table = board['buckets'].get(key) or []
++        if not table:
++            lines.extend([f'`requires_data`：{note}列缺失或全为空，分桶为空；'
++                          '不补造桶。', ''])
++            continue
++        lines.extend(['| 桶 | 笔数 | 成交额 | 参与率中位数 | P90 | '
++                      '滑点中位数 | 成交率 |', '|---|---|---|---|---|---|---|'])
++        for item in table:
++            lines.append(
++                f"| {item['bucket']} | {item['count']} | "
++                f"{_num(item['notional'])} | "
++                f"{_pct(item['participation_median'])} | "
++                f"{_pct(item['participation_p90'])} | "
++                f"{_bps_text(item['slippage_vwap_median_bps'])} | "
++                f"{_pct(item['fill_rate'])} |")
++        lines.append('')
++
++    lines.extend([
++        '## 六、口径说明', '',
++        '- 成交率 = Σ成交股数 / Σ委托股数；缺 `requested_shares` 即 requires_data；',
++        '- 参与率 = 成交价 × 成交股数 / ADV（ADV 为该票当日成交额均值）；',
++        '- 滑点 = sign ×（成交价 − 基准价）/ 基准价 × 1e4，买入 +1、卖出 −1，'
++        '正值一律为不利方向；',
++        f'- 分桶左闭右开、最后一桶含上界：ADV {list(adv_edges_text(board))}，'
++        f'市值见明细列；',
++        '- 未成交 / 部分成交优先取状态列，缺状态列时按成交量推导；'
++        '所有缺项只写 requires_data，不产生假值。',
++    ])
++    return '\n'.join(lines) + '\n'
++
++
++def adv_edges_text(board: Mapping[str, Any]) -> Sequence[float]:
++    """看板内 ADV 分桶上界（供口径说明回显）；未记录时返回默认值。"""
++    edges = board.get('adv_edges')
++    return tuple(edges) if edges else ADV_BUCKET_EDGES
++
++
++def write_execution_detail_csv(path: Any, board: Mapping[str, Any]) -> Any:
++    """逐笔明细 CSV（固定列序）；缺失值写空串，不写 0 或判据外数值。"""
++    target = path
++    target.parent.mkdir(parents=True, exist_ok=True)
++    with target.open('w', encoding='utf-8', newline='') as handle:
++        writer = csv.DictWriter(handle, fieldnames=list(DETAIL_COLUMNS),
++                                extrasaction='ignore')
++        writer.writeheader()
++        for row in board.get('rows') or []:
++            writer.writerow({key: ('' if row.get(key) is None or
++                                   (isinstance(row.get(key), float) and
++                                    not math.isfinite(row[key]))
++                                   else row.get(key))
++                             for key in DETAIL_COLUMNS})
++    return target
+diff --git a/src/backtest/reporting/grid_heatmap.py b/src/backtest/reporting/grid_heatmap.py
+new file mode 100644
+index 0000000..599825e
+--- /dev/null
++++ b/src/backtest/reporting/grid_heatmap.py
+@@ -0,0 +1,493 @@
++"""参数网格热图：``grid_scan`` 逐点结果 → 「行=参数A × 列=参数B × 值=指标」。
++
++边界
++----
++- 只读 ``tools/repro/grid_scan.py --json`` 产物或 ``--csv`` 汇总，不跑回测、
++  不改网格展开、不改任何指标口径。
++- 缺格按三类记账：``missing_point``（该行列组合没跑）、``point_failed``（该点
++  失败）、``metric_unavailable``（该点没有该指标）；矩阵对应格留空，不补 0、
++  不插值、不拿邻值顶替。
++- 指标列整体缺失时整张热图标 ``requires_data``，只输出空矩阵与原因。
++- ``sharpe`` 不在 grid 汇总 CSV 的固定列里：JSON 点带 ``nav``
++  （``grid_scan --apply --with-nav``）时按日频净值现算，``metric_source``
++  记 ``derived_from_nav``，其余情况记 ``unavailable``，不伪造数值。
++- 绘图复用主依赖 plotly；未安装时 ``plot_optional=True``，仍输出 CSV 矩阵与
++  文本热力，不判失败。
++"""
++
++from __future__ import annotations
++
++import csv
++import json
++import math
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any, Sequence
++
++import numpy as np
++import pandas as pd
++
++from .inputs import equity_curve_to_series
++
++SCHEMA = 'backtest_grid_heatmap/v1'
++STATUS_OK = 'ok'
++STATUS_REQUIRES_DATA = 'requires_data'
++
++#: 热图可直接取值的指标列（来自 grid 汇总行）
++HEATMAP_METRICS = ('annual', 'sharpe', 'max_drawdown', 'final_equity',
++                   'trades', 'turnover_two_way', 'cost_bps')
++#: grid 汇总 CSV 的固定列（``src/backtest/repro/grid.py::write_summary_csv``）；
++#: 其余列才是网格参数，用于从 CSV 反推参数键
++FIXED_COLUMNS = frozenset({
++    'point', 'status', 'annual', 'max_drawdown', 'final_equity', 'trades',
++    'turnover_two_way', 'cost_bps', 'trades_sha256', 'metrics_sha256', 'error',
++})
++#: 缺格原因
++MISSING_POINT = 'missing_point'
++POINT_FAILED = 'point_failed'
++METRIC_UNAVAILABLE = 'metric_unavailable'
++#: 文本热力用的灰度字符（低 → 高）
++HEAT_CHARS = ' .:-=+*#%@'
++#: 指标来源
++SOURCE_PROVIDED = 'provided'
++SOURCE_DERIVED = 'derived_from_nav'
++SOURCE_UNAVAILABLE = 'unavailable'
++
++
++def _cell_key(value: Any) -> str:
++    """参数值的比对键：``5``、``5.0``、``"5"`` 视为同一格。"""
++    if isinstance(value, bool):
++        return 'true' if value else 'false'
++    if isinstance(value, (int, np.integer)):
++        return str(int(value))
++    if isinstance(value, (float, np.floating)):
++        number = float(value)
++        if math.isnan(number):
++            return 'nan'
++        return str(int(number)) if number.is_integer() else f'{number:g}'
++    if value is None:
++        return ''
++    return str(value).strip()
++
++
++def _coerce(text: Any) -> Any:
++    """CSV 单元格字面量还原：整数 / 小数 / 布尔 / null，其余保留原字符串。"""
++    if not isinstance(text, str):
++        return text
++    raw = text.strip()
++    lowered = raw.lower()
++    if lowered in {'true', 'false'}:
++        return lowered == 'true'
++    if lowered in {'', 'null', 'none', '~', 'nan'}:
++        return None
++    try:
++        return int(raw)
++    except ValueError:
++        pass
++    try:
++        return float(raw)
++    except ValueError:
++        return raw
++
++
++def _order_key(value: Any) -> tuple[int, Any]:
++    """参数取值排序：数字按大小、其余按字符串（类型混排时数字在前）。"""
++    if isinstance(value, bool):
++        return (0, int(value))
++    if isinstance(value, (int, float, np.integer, np.floating)):
++        return (1, float(value))
++    return (2, str(value))
++
++
++def _numeric(value: Any) -> float | None:
++    """转 float；``None`` / 非数值 / 非有限值一律返回 ``None``（不填 0）。"""
++    if value is None or isinstance(value, bool):
++        return None
++    try:
++        number = float(value)
++    except (TypeError, ValueError):
++        return None
++    return number if math.isfinite(number) else None
++
++
++@dataclass(frozen=True)
++class GridScan:
++    """一份网格扫描结果：参数取值域 + 逐点行。"""
++
++    params: dict[str, list[Any]]
++    points: list[dict[str, Any]]
++    source: str
++    name: str | None = None
++    derived_sharpe: int = 0
++
++    @property
++    def param_keys(self) -> list[str]:
++        """参数键（按字典序稳定输出）。"""
++        return sorted(self.params)
++
++
++@dataclass(frozen=True)
++class GridHeatmap:
++    """热图矩阵：``values[i][j]`` 对应 ``(rows[i], cols[j])``；空为 ``None``。"""
++
++    row_key: str
++    col_key: str
++    metric: str
++    rows: list[Any]
++    cols: list[Any]
++    values: list[list[float | None]]
++    missing: list[dict[str, Any]] = field(default_factory=list)
++    point_count: int = 0
++    ok_points: int = 0
++    metric_source: str = SOURCE_PROVIDED
++    source: str = ''
++
++    @property
++    def status(self) -> str:
++        """``ok`` 表示至少一格有真实指标值；否则 ``requires_data``。"""
++        has_value = any(value is not None for row in self.values for value in row)
++        if self.metric_source == SOURCE_UNAVAILABLE or not has_value:
++            return STATUS_REQUIRES_DATA
++        return STATUS_OK
++
++    @property
++    def plot_optional(self) -> bool:
++        """是否缺少绘图库（True 时只给 CSV 矩阵与文本热力）。"""
++        return not plotly_available()
++
++    def to_payload(self) -> dict[str, Any]:
++        """机器可读输出（写进 ``grid_scan --json``）。"""
++        return {
++            'schema': SCHEMA,
++            'status': self.status,
++            'metric': self.metric,
++            'metric_source': self.metric_source,
++            'row_key': self.row_key,
++            'col_key': self.col_key,
++            'rows': self.rows,
++            'cols': self.cols,
++            'values': self.values,
++            'missing': self.missing,
++            'point_count': self.point_count,
++            'ok_points': self.ok_points,
++            'plot_optional': self.plot_optional,
++            'source': self.source,
++        }
++
++
++def plotly_available() -> bool:
++    """主依赖 plotly 是否可用（不可用时热图降级为 CSV + 文本）。"""
++    try:
++        import plotly.graph_objects  # noqa: F401  仅探测可导入性
++    except ImportError:
++        return False
++    return True
++
++
++def _sharpe_from_nav(nav: Any, factor: int) -> float | None:
++    """按净值序列现算年化 Sharpe（无风险 0）；点数不足或零波动返回 ``None``。"""
++    if not nav:
++        return None
++    try:
++        series = equity_curve_to_series(nav).series
++    except (TypeError, ValueError):
++        return None
++    if len(series) < 3:
++        return None
++    returns = series.pct_change(fill_method=None).dropna()
++    std = float(returns.std(ddof=1)) if len(returns) >= 2 else float('nan')
++    if not math.isfinite(std) or std <= 0:
++        return None
++    return float(returns.mean() / std * math.sqrt(factor))
++
++
++def _attach_sharpe(points: list[dict[str, Any]], factor: int) -> int:
++    """缺 ``sharpe`` 但带 ``nav`` 的点按净值补算，返回补算条数。"""
++    filled = 0
++    for point in points:
++        if _numeric(point.get('sharpe')) is not None:
++            continue
++        value = _sharpe_from_nav(point.get('nav'), factor)
++        if value is not None:
++            point['sharpe'] = value
++            filled += 1
++    return filled
++
++
++def scan_from_payload(payload: dict[str, Any], *, source: str = '<memory>',
++                      sharpe_factor: int = 252) -> GridScan:
++    """``grid_scan --apply --json`` 的 payload → :class:`GridScan`。"""
++    points = [dict(row) for row in payload.get('points') or []]
++    grid = payload.get('grid') or {}
++    params: dict[str, list[Any]] = {}
++    if isinstance(grid, dict) and grid:
++        params = {str(key): list(values) for key, values in grid.items()}
++    elif points:
++        params = {key: [] for key in FIXED_COLUMNS ^ set(points[0])}
++    for key in params:
++        seen: dict[str, Any] = {}
++        for row in points:
++            if key in row:
++                seen.setdefault(_cell_key(row[key]), row[key])
++        if not params[key]:
++            params[key] = list(seen.values())
++    derived = _attach_sharpe(points, sharpe_factor)
++    return GridScan(params=params, points=points, source=source,
++                    name=payload.get('name'), derived_sharpe=derived)
++
++
++def scan_from_csv(path: Path | str, *, param_keys: Sequence[str] | None = None,
++                  name: str | None = None) -> GridScan:
++    """grid 汇总 CSV → :class:`GridScan`；参数键缺省从非固定列反推。"""
++    target = Path(path)
++    with target.open(encoding='utf-8', newline='') as handle:
++        reader = csv.DictReader(handle)
++        fieldnames = list(reader.fieldnames or [])
++        rows = [dict(row) for row in reader]
++    if not fieldnames:
++        raise ValueError(f'{target} 为空文件，没有表头，无法还原网格参数')
++    if param_keys:
++        missing = [key for key in param_keys if key not in fieldnames]
++        if missing:
++            raise ValueError(
++                f'{target} 缺少参数列 {missing}；实际列 {fieldnames}')
++        keys = list(param_keys)
++    else:
++        keys = [name_ for name_ in fieldnames if name_ not in FIXED_COLUMNS]
++        if not keys:
++            raise ValueError(
++                f'{target} 除了固定指标列外没有参数列，无法判定行列参数；'
++                f'实际列 {fieldnames}')
++    points: list[dict[str, Any]] = []
++    for row in rows:
++        point: dict[str, Any] = {}
++        for key in fieldnames:
++            value = row.get(key)
++            point[key] = _coerce(value) if key in keys else value
++        points.append(point)
++    params: dict[str, list[Any]] = {key: [] for key in keys}
++    for key in keys:
++        seen: dict[str, Any] = {}
++        for point in points:
++            seen.setdefault(_cell_key(point[key]), point[key])
++        params[key] = sorted(seen.values(), key=_order_key)
++    return GridScan(params=params, points=points, source=str(target), name=name)
++
++
++def load_grid_scan(path: Path | str, *, param_keys: Sequence[str] | None = None,
++                   sharpe_factor: int = 252) -> GridScan:
++    """按扩展名读 JSON / CSV 两种 grid 汇总产物。"""
++    target = Path(path)
++    if not target.is_file():
++        raise ValueError(f'网格结果文件不存在：{target}')
++    if target.suffix.lower() == '.json':
++        payload = json.loads(target.read_text(encoding='utf-8'))
++        if not isinstance(payload, dict):
++            raise TypeError(
++                f'{target} 顶层必须是 JSON 对象，实际 {type(payload).__name__}')
++        return scan_from_payload(payload, source=str(target),
++                                 sharpe_factor=sharpe_factor)
++    if target.suffix.lower() in {'.csv', '.txt'}:
++        return scan_from_csv(target, param_keys=param_keys)
++    raise ValueError(f'不支持的网格结果格式 {target.suffix!r}：只认 .json / .csv')
++
++
++def _metric_value(point: dict[str, Any], metric: str) -> float | None:
++    return _numeric(point.get(metric))
++
++
++def build_heatmap(scan: GridScan, *, row_key: str, col_key: str,
++                  metric: str = 'annual') -> GridHeatmap:
++    """把逐点结果摆成矩阵；缺格逐格记账，不补值。
++
++    Raises:
++        ValueError: 行列参数名缺失/相同，或指标名不属于受支持集合。
++    """
++    if row_key == col_key:
++        raise ValueError(f'行列参数不能相同：{row_key}')
++    unknown = [key for key in (row_key, col_key) if key not in scan.params]
++    if unknown:
++        raise ValueError(
++            f'参数 {unknown} 不在本次网格里；可选 {scan.param_keys}')
++    if metric not in HEATMAP_METRICS:
++        raise ValueError(
++            f'指标 {metric!r} 不受支持；可选 {list(HEATMAP_METRICS)}')
++
++    rows = list(scan.params[row_key]) or sorted(
++        {point.get(row_key) for point in scan.points}, key=_order_key)
++    cols = list(scan.params[col_key]) or sorted(
++        {point.get(col_key) for point in scan.points}, key=_order_key)
++    row_index = {_cell_key(value): index for index, value in enumerate(rows)}
++    col_index = {_cell_key(value): index for index, value in enumerate(cols)}
++
++    values: list[list[float | None]] = [[None] * len(cols) for _ in rows]
++    missing: list[dict[str, Any]] = []
++    covered: set[tuple[int, int]] = set()
++    metric_hits = 0
++    ok_points = 0
++    for point in scan.points:
++        i = row_index.get(_cell_key(point.get(row_key)))
++        j = col_index.get(_cell_key(point.get(col_key)))
++        if i is None or j is None:
++            continue
++        covered.add((i, j))
++        if str(point.get('status')) != STATUS_OK:
++            missing.append({'row': rows[i], 'col': cols[j],
++                            'reason': POINT_FAILED,
++                            'detail': point.get('error') or ''})
++            continue
++        ok_points += 1
++        value = _metric_value(point, metric)
++        if value is None:
++            missing.append({'row': rows[i], 'col': cols[j],
++                            'reason': METRIC_UNAVAILABLE,
++                            'detail': f"该点没有 {metric} 指标"})
++            continue
++        values[i][j] = value
++        metric_hits += 1
++
++    for i, row_value in enumerate(rows):
++        for j, col_value in enumerate(cols):
++            if (i, j) not in covered:
++                missing.append({'row': row_value, 'col': col_value,
++                                'reason': MISSING_POINT,
++                                'detail': '该行列组合没有对应扫描点'})
++
++    if not metric_hits:
++        source = SOURCE_UNAVAILABLE
++    elif metric == 'sharpe' and scan.derived_sharpe:
++        # 至少一部分 Sharpe 由 ``nav`` 现算，报告口径需标明来源
++        source = SOURCE_DERIVED
++    else:
++        source = SOURCE_PROVIDED
++    return GridHeatmap(
++        row_key=row_key, col_key=col_key, metric=metric,
++        rows=rows, cols=cols, values=values, missing=missing,
++        point_count=len(scan.points), ok_points=ok_points,
++        metric_source=source, source=scan.source)
++
++
++def _fmt_cell(value: float | None, digits: int) -> str:
++    return '--' if value is None else f'{value:.{digits}f}'
++
++
++def _heat_char(value: float, low: float, high: float) -> str:
++    if high <= low:
++        return HEAT_CHARS[-1]
++    ratio = (value - low) / (high - low)
++    index = min(len(HEAT_CHARS) - 1, max(0, int(ratio * (len(HEAT_CHARS) - 1))))
++    return HEAT_CHARS[index]
++
++
++def render_text_heatmap(heat: GridHeatmap, *, digits: int = 4) -> str:
++    """文本热力：数值矩阵 + 灰度字符块；空格子用 ``--`` 标出。"""
++    header = f'网格热图 {heat.metric}：行={heat.row_key} 列={heat.col_key}'
++    col_labels = [_fmt_label(value) for value in heat.cols]
++    row_labels = [_fmt_label(value) for value in heat.rows]
++    width = max([len(_fmt_cell(None, digits)),
++                 *(len(_fmt_cell(value, digits))
++                   for row in heat.values for value in row)] + [len(key) for key in col_labels])
++    lines = [header, f"状态 {heat.status} / 指标来源 {heat.metric_source} / "
++                     f"点 {heat.point_count}（成功 {heat.ok_points}）"]
++    lines.append(' ' * (width) + ' | ' + ' '.join(
++        label.rjust(width) for label in col_labels))
++    for label, row in zip(row_labels, heat.values, strict=True):
++        cells = ' '.join(_fmt_cell(value, digits).rjust(width) for value in row)
++        lines.append(f'{label.rjust(width)} | {cells}')
++    numeric = [value for row in heat.values for value in row if value is not None]
++    if numeric:
++        low, high = min(numeric), max(numeric)
++        lines.append('')
++        lines.append(f'灰度热力（低 {low:.{digits}f} → 高 {high:.{digits}f}）：')
++        for label, row in zip(row_labels, heat.values, strict=True):
++            chars = ''.join(' ' if value is None else _heat_char(value, low, high)
++                            for value in row)
++            lines.append(f'{label.rjust(width)} | {chars}')
++        lines.append(f'图例：{HEAT_CHARS!r}（左低右高，空格=缺格）')
++    if heat.missing:
++        lines.append('')
++        lines.append(f'缺格 {len(heat.missing)} 个：'
++                     + '、'.join(f"{_fmt_label(item['row'])}×{_fmt_label(item['col'])}"
++                                 f"={item['reason']}" for item in heat.missing[:8])
++                     + ('…' if len(heat.missing) > 8 else ''))
++    return '\n'.join(lines)
++
++
++def _fmt_label(value: Any) -> str:
++    if isinstance(value, float) and value.is_integer():
++        return str(int(value))
++    return '' if value is None else str(value)
++
++
++def render_heatmap_markdown(heat: GridHeatmap, *, digits: int = 4,
++                            title: str | None = None) -> str:
++    """Markdown 版热图：标题 + 文本矩阵 + 缺格说明 + 绘图可选提示。"""
++    head = title or f'参数网格热图（{heat.metric}）'
++    status = 'ok' if heat.status == STATUS_OK else 'requires_data'
++    lines = [f'# {head}', '',
++             f'- 行参数：`{heat.row_key}`；列参数：`{heat.col_key}`；'
++             f'指标：`{heat.metric}`',
++             f'- 状态：{status}；'
++             f'指标来源：`{heat.metric_source}`；来源文件：`{heat.source}`',
++             f'- 扫描点：{heat.point_count}（成功 {heat.ok_points}）；'
++             f'缺格：{len(heat.missing)}',
++             '', '```text', render_text_heatmap(heat, digits=digits), '```']
++    if heat.plot_optional:
++        lines.extend(['', '`plot_optional`：未检测到 plotly，未生成 HTML 热图；'
++                          'CSV 矩阵与文本热力已足够查看。'])
++    if heat.metric_source == SOURCE_UNAVAILABLE:
++        lines.extend(['', f"`requires_data`：结果里没有 `{heat.metric}` 指标。"
++                          '补充口径：`sharpe` 需 `grid_scan --apply --with-nav` 的 '
++                          'JSON 结果（按净值现算），其余指标见 `--csv` 汇总列。'])
++    return '\n'.join(lines) + '\n'
++
++
++def write_matrix_csv(path: Path | str, heat: GridHeatmap, *,
++                     digits: int = 6) -> Path:
++    """矩阵 CSV：首列是行参数，其余列是列参数，空格子写空串（不是 0）。"""
++    target = Path(path)
++    target.parent.mkdir(parents=True, exist_ok=True)
++    with target.open('w', encoding='utf-8', newline='') as handle:
++        writer = csv.writer(handle)
++        writer.writerow([f'{heat.row_key}\\{heat.col_key}']
++                        + [_fmt_label(value) for value in heat.cols])
++        for label, row in zip(heat.rows, heat.values, strict=True):
++            writer.writerow([_fmt_label(label)] + [
++                '' if value is None else f'{value:.{digits}f}' for value in row])
++    return target
++
++
++def render_heatmap_html(heat: GridHeatmap, *, plotly_mode: str = 'inline',
++                        title: str | None = None) -> str | None:
++    """plotly 热图 HTML；绘图库不可用时返回 ``None``（调用方标 plot_optional）。"""
++    if plotly_mode not in ('inline', 'cdn'):
++        raise ValueError(f"plotly_mode 必须是 'inline' 或 'cdn'，实际 {plotly_mode!r}")
++    try:
++        import plotly.graph_objects as go
++    except ImportError:
++        return None
++    z = [[None if value is None else value for value in row]
++         for row in heat.values]
++    colourscale = 'RdYlGn' if heat.metric != 'max_drawdown' else 'RdYlGn_r'
++    figure = go.Figure(data=go.Heatmap(
++        z=z,
++        x=[_fmt_label(value) for value in heat.cols],
++        y=[_fmt_label(value) for value in heat.rows],
++        colorscale=colourscale,
++        hovertemplate=(f'{heat.row_key}=%{{y}}<br>{heat.col_key}=%{{x}}'
++                       f'<br>{heat.metric}=%{{z}}<extra></extra>'),
++        colorbar={'title': heat.metric},
++    ))
++    figure.update_layout(
++        title=title or f'参数网格热图（{heat.metric}）',
++        xaxis_title=heat.col_key, yaxis_title=heat.row_key,
++        template='plotly_white', height=max(360, 120 + 40 * len(heat.rows)))
++    return figure.to_html(full_html=True, include_plotlyjs=plotly_mode)
++
++
++def missing_summary(heat: GridHeatmap) -> dict[str, int]:
++    """缺格按原因计数（供 CLI 一行摘要）。"""
++    counts: dict[str, int] = {}
++    for item in heat.missing:
++        counts[item['reason']] = counts.get(item['reason'], 0) + 1
++    return counts
+diff --git a/src/backtest/repro/__init__.py b/src/backtest/repro/__init__.py
+index 7f11109..a4c1b0b 100644
+--- a/src/backtest/repro/__init__.py
++++ b/src/backtest/repro/__init__.py
+@@ -36,13 +36,17 @@ from .neighborhood import (
+     summarize_returns,
+     write_neighbor_csv,
+ )
++from .reconcile import DEFAULT_REL_TOLERANCE, METRIC_ITEMS, ReconcileError
+ from .windows import build_windows, run_walk_forward, window_spec
+ 
+ __all__ = [
+     'BOOT_SCHEMA',
++    'DEFAULT_REL_TOLERANCE',
+     'MANIFEST_SCHEMA',
++    'METRIC_ITEMS',
+     'NEIGHBOR_SCHEMA',
+     'Outcome',
++    'ReconcileError',
+     'artifact_digests',
+     'build_manifest',
+     'build_windows',
+diff --git a/src/backtest/repro/reconcile.py b/src/backtest/repro/reconcile.py
+new file mode 100644
+index 0000000..fee55c8
+--- /dev/null
++++ b/src/backtest/repro/reconcile.py
+@@ -0,0 +1,544 @@
++"""三向口径对拍骨架：本项目 run / golden 快照 / 外部回测软件导出。
++
++只做「读三份结果 → 对齐日期与标的 → 逐项差异」，不生成也不补造任何一份
++结果：外部导出缺失或缺列时返回 ``not_executed`` 并列出缺什么，绝不填零。
++三个来源都只消费 JSON / CSV 文件，因此对拍不需要安装 rqalpha 之类的外部
++引擎；外部列名差异全部通过字段映射（``field_map``）适配，映射样例见
++``work/三向口径对拍骨架_2026-12-21.md``。
++
++逐项口径：收益（``total_return``）、回撤（``max_drawdown``）、换手
++（``turnover``）、成交笔数（``trade_count``）、成本（``total_cost``）。
++浮点默认按相对误差 1e-6 判定，可用 ``rel_tol`` / ``abs_tol`` 覆盖。
++"""
++from __future__ import annotations
++
++import csv
++import json
++import re
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any, Mapping, Sequence
++
++DEFAULT_REL_TOLERANCE = 1e-6
++
++#: 逐项差异表的固定行序（收益 / 回撤 / 换手 / 成交笔数 / 成本）。
++METRIC_ITEMS = ('total_return', 'max_drawdown', 'turnover',
++                'trade_count', 'total_cost')
++
++RUN = 'run'
++GOLDEN = 'golden'
++EXTERNAL = 'external'
++SOURCES = (RUN, GOLDEN, EXTERNAL)
++
++STATUS_MATCHED = 'matched'
++STATUS_MISMATCH = 'mismatch'
++STATUS_NOT_EXECUTED = 'not_executed'
++STATUS_NOT_COMPARED = 'not_compared'
++STATUS_OK = 'ok'
++
++#: 单个来源内部最多保留多少条差异明细（计数仍为全量）。
++DETAIL_LIMIT = 20
++
++_DATE_ALIASES = ('date', 'trade_date', 'datetime', 'time', 'day')
++_SYMBOL_ALIASES = ('symbol', 'code', 'order_book_id', 'instrument', 'asset')
++_QTY_ALIASES = ('quantity', 'qty', 'shares', 'volume', 'size', 'last_quantity')
++_COST_ALIASES = ('cost', 'fee', 'commission', 'transaction_cost',
++                 'total_cost', 'tax')
++_EQUITY_ALIASES = ('equity', 'nav', 'net_value', 'unit_net_value',
++                   'portfolio_value', 'total_value')
++_METRIC_PREFIX = 'metrics.'
++
++
++class ReconcileError(ValueError):
++    """输入结构无法解析（非缺失，而是格式错误）。"""
++
++
++@dataclass
++class TradeRow:
++    """按「日期 + 标的」聚合后的一笔成交（多笔同键成交合并求和）。"""
++
++    date: str
++    symbol: str
++    quantity: float = 0.0
++    cost: float = 0.0
++
++
++@dataclass
++class Snapshot:
++    """单个来源归一化后的结果；``status != ok`` 时只带缺口说明。"""
++
++    source: str
++    status: str = STATUS_OK
++    path: str | None = None
++    metrics: dict[str, float] = field(default_factory=dict)
++    equity: dict[str, float] = field(default_factory=dict)
++    trades: dict[str, TradeRow] = field(default_factory=dict)
++    requires: list[str] = field(default_factory=list)
++    notes: list[str] = field(default_factory=list)
++
++    def as_summary(self) -> dict[str, Any]:
++        return {
++            'status': self.status,
++            'path': self.path,
++            'metrics': dict(self.metrics),
++            'equity_points': len(self.equity),
++            'trades': len(self.trades),
++            'requires': list(self.requires),
++            'notes': list(self.notes),
++        }
++
++
++def _as_float(value: Any) -> float | None:
++    """数字、数字字符串（含千分位）转 float；其它一律视为缺失。"""
++    if isinstance(value, bool) or value is None:
++        return None
++    if isinstance(value, (int, float)):
++        return float(value)
++    if isinstance(value, str):
++        text = value.strip().replace(',', '')
++        if not text:
++            return None
++        try:
++            return float(text)
++        except ValueError:
++            return None
++    return None
++
++
++def _metric_number(value: Any) -> float | None:
++    """指标值取值：数字直接取，嵌套块按 total→value→mean→annual 顺序取。"""
++    direct = _as_float(value)
++    if direct is not None:
++        return direct
++    if isinstance(value, Mapping):
++        for key in ('total', 'value', 'mean', 'annual'):
++            if key in value:
++                nested = _as_float(value[key])
++                if nested is not None:
++                    return nested
++    return None
++
++
++def normalize_date(value: Any) -> str | None:
++    """归一化到 ``YYYY-MM-DD``；无法识别返回 None（由调用方登记缺口）。"""
++    if value is None:
++        return None
++    text = str(value).strip()
++    digits = re.sub(r'\D', '', text)
++    if len(digits) < 8:
++        return None
++    return f'{digits[0:4]}-{digits[4:6]}-{digits[6:8]}'
++
++
++def normalize_symbol(value: Any) -> str | None:
++    if value is None:
++        return None
++    text = str(value).strip().upper()
++    return text or None
++
++
++def _pick(row: Mapping[str, Any], key: str,
++          field_map: Mapping[str, str] | None,
++          aliases: Sequence[str]) -> Any:
++    """按「映射列名 → 规范名 → 常见别名」顺序取列，取不到返回 None。"""
++    if field_map and key in field_map:
++        name = field_map[key]
++        if name in row:
++            return row[name]
++    for name in (key, *aliases):
++        if name in row:
++            return row[name]
++    return None
++
++
++def _read_json(path: Path) -> Any:
++    try:
++        return json.loads(path.read_text(encoding='utf-8'))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise ReconcileError(f'无法解析 {path}：{exc}') from exc
++
++
++def _read_rows(path: Path) -> list[dict[str, str]]:
++    delimiter = '\t' if path.suffix.lower() in ('.tsv', '.tab') else ','
++    try:
++        with path.open(encoding='utf-8-sig', newline='') as handle:
++            return [dict(row) for row in csv.DictReader(handle, delimiter=delimiter)]
++    except OSError as exc:
++        raise ReconcileError(f'无法读取 {path}：{exc}') from exc
++
++
++def _equity_from_payload(payload: Any) -> dict[str, float]:
++    """净值序列支持 {日期: 值}、[{date, nav}]、[[日期, 值]] 三种形态。"""
++    series: dict[str, float] = {}
++    if isinstance(payload, Mapping):
++        pairs: Sequence[Any] = list(payload.items())
++    elif isinstance(payload, list):
++        pairs = payload
++    else:
++        return series
++    for row in pairs:
++        if isinstance(row, Mapping):
++            day = normalize_date(_pick(row, 'date', None, _DATE_ALIASES))
++            value = _metric_number(_pick(row, 'equity', None, _EQUITY_ALIASES))
++        elif isinstance(row, (list, tuple)) and len(row) >= 2:
++            day, value = normalize_date(row[0]), _as_float(row[1])
++        else:
++            continue
++        if day and value is not None:
++            series[day] = value
++    return series
++
++
++def _trades_from_rows(rows: Sequence[Mapping[str, Any]],
++                      field_map: Mapping[str, str] | None,
++                      snapshot: Snapshot) -> None:
++    """逐行抽取成交并聚合到 (日期, 标的)；缺日期或标的的行只登记不猜测。"""
++    skipped = 0
++    for row in rows:
++        day = normalize_date(_pick(row, 'date', field_map, _DATE_ALIASES))
++        symbol = normalize_symbol(_pick(row, 'symbol', field_map, _SYMBOL_ALIASES))
++        if not day or not symbol:
++            skipped += 1
++            continue
++        quantity = _as_float(_pick(row, 'quantity', field_map, _QTY_ALIASES)) or 0.0
++        cost = _as_float(_pick(row, 'cost', field_map, _COST_ALIASES)) or 0.0
++        if quantity == 0 and cost == 0:
++            # 外部导出常带「当日持仓不变」的零成交行，不构成一笔成交。
++            continue
++        key = f'{day}|{symbol}'
++        trade = snapshot.trades.setdefault(key, TradeRow(date=day, symbol=symbol))
++        trade.quantity += quantity
++        trade.cost += cost
++    if skipped:
++        snapshot.notes.append(f'{skipped} 行成交缺日期或标的，未参与对拍')
++
++
++def _metrics_from_payload(payload: Mapping[str, Any],
++                          field_map: Mapping[str, str] | None,
++                          snapshot: Snapshot) -> None:
++    block = payload.get('metrics')
++    if not isinstance(block, Mapping):
++        return
++    for item in METRIC_ITEMS:
++        value = _metric_number(_pick(block, f'{_METRIC_PREFIX}{item}',
++                                     field_map, (item,)))
++        if value is not None:
++            snapshot.metrics[item] = value
++
++
++def _load_canonical(source: str, value: Any) -> Snapshot:
++    """读本项目 run 或 golden 快照（同一套 schema：metrics/equity/trades）。"""
++    if isinstance(value, Mapping):
++        snapshot = Snapshot(source=source)
++        payload: Mapping[str, Any] = value
++    else:
++        path = Path(value)
++        snapshot = Snapshot(source=source, path=str(path))
++        if not path.is_file():
++            snapshot.status = STATUS_NOT_EXECUTED
++            snapshot.requires.append(f'{source} 结果文件：{path}')
++            return snapshot
++        payload = _read_json(path)
++        if not isinstance(payload, Mapping):
++            raise ReconcileError(f'{source} 结果必须是 JSON 对象：{path}')
++
++    _metrics_from_payload(payload, None, snapshot)
++    equity = payload.get('equity')
++    if equity is None:
++        equity = payload.get('nav')
++    snapshot.equity = _equity_from_payload(equity)
++    trades = payload.get('trades')
++    if isinstance(trades, list):
++        _trades_from_rows([row for row in trades if isinstance(row, Mapping)],
++                          None, snapshot)
++    elif trades is not None:
++        snapshot.notes.append('trades 不是数组，已忽略')
++    return snapshot
++
++
++def _load_external(value: Any,
++                   field_map: Mapping[str, str] | None) -> Snapshot:
++    """读外部导出（CSV / JSON），列名差异全部由 ``field_map`` 适配。"""
++    path = Path(value)
++    snapshot = Snapshot(source=EXTERNAL, path=str(path))
++    if not path.is_file():
++        snapshot.status = STATUS_NOT_EXECUTED
++        snapshot.requires.append(f'外部导出文件：{path}')
++        return snapshot
++
++    mapping = dict(field_map or {})
++    if path.suffix.lower() in ('.csv', '.tsv', '.tab'):
++        rows = _read_rows(path)
++        columns = set(rows[0]) if rows else set()
++        date_col = mapping.get('date', 'date')
++        symbol_col = mapping.get('symbol', 'symbol')
++        missing = [name for name, col in (('date', date_col),
++                                          ('symbol', symbol_col))
++                   if col not in columns]
++        if missing:
++            snapshot.status = STATUS_NOT_EXECUTED
++            snapshot.requires.extend(
++                f'外部导出列 {mapping.get(name, name)}（规范名 {name}）'
++                for name in missing)
++            snapshot.notes.append(
++                f'{path.name} 实际列：{", ".join(sorted(columns)) or "（空文件）"}')
++            return snapshot
++        _trades_from_rows(rows, mapping, snapshot)
++        for item in METRIC_ITEMS:
++            column = mapping.get(f'{_METRIC_PREFIX}{item}')
++            if not column or column not in columns:
++                continue
++            for row in reversed(rows):
++                value = _as_float(row.get(column))
++                if value is not None:
++                    snapshot.metrics[item] = value
++                    break
++        equity_col = mapping.get('equity')
++        if equity_col and equity_col in columns:
++            series: dict[str, float] = {}
++            for row in rows:
++                day = normalize_date(row.get(date_col))
++                value = _as_float(row.get(equity_col))
++                if day and value is not None:
++                    series[day] = value
++            snapshot.equity = series
++        return snapshot
++
++    payload = _read_json(path)
++    if isinstance(payload, list):
++        _trades_from_rows([row for row in payload if isinstance(row, Mapping)],
++                          mapping, snapshot)
++        return snapshot
++    if not isinstance(payload, Mapping):
++        raise ReconcileError(f'外部导出必须是 JSON 对象/数组或 CSV：{path}')
++    _metrics_from_payload(payload, mapping, snapshot)
++    snapshot.equity = _equity_from_payload(payload.get('equity'))
++    trades = payload.get('trades')
++    if isinstance(trades, list):
++        _trades_from_rows([row for row in trades if isinstance(row, Mapping)],
++                          mapping, snapshot)
++    elif trades is not None:
++        snapshot.notes.append('trades 不是数组，已忽略')
++    return snapshot
++
++
++def _close(left: float, right: float, rel_tol: float, abs_tol: float) -> bool:
++    return abs(left - right) <= abs_tol + rel_tol * max(abs(left), abs(right))
++
++
++def _rel_diff(left: float, right: float) -> float:
++    scale = max(abs(left), abs(right))
++    return 0.0 if scale == 0 else abs(left - right) / scale
++
++
++def _item_value(snapshot: Snapshot, item: str) -> float | None:
++    if item == 'trade_count' and item not in snapshot.metrics:
++        return float(len(snapshot.trades)) if snapshot.trades else None
++    return snapshot.metrics.get(item)
++
++
++def _compare_items(left: Snapshot, right: Snapshot,
++                   rel_tol: float, abs_tol: float) -> tuple[
++                       list[dict[str, Any]], list[dict[str, Any]]]:
++    rows: list[dict[str, Any]] = []
++    diffs: list[dict[str, Any]] = []
++    for item in METRIC_ITEMS:
++        left_value = _item_value(left, item)
++        right_value = _item_value(right, item)
++        if left_value is None or right_value is None:
++            rows.append({'item': item, 'left': left_value, 'right': right_value,
++                         'rel_diff': None, 'status': STATUS_NOT_COMPARED})
++            continue
++        rel_diff = _rel_diff(left_value, right_value)
++        matched = _close(left_value, right_value, rel_tol, abs_tol)
++        rows.append({'item': item, 'left': left_value, 'right': right_value,
++                     'rel_diff': rel_diff,
++                     'status': STATUS_MATCHED if matched else STATUS_MISMATCH})
++        if not matched:
++            diffs.append({'kind': 'metric', 'key': item, 'field': item,
++                          'date': None, 'left': left_value, 'right': right_value,
++                          'rel_diff': rel_diff})
++    return rows, diffs
++
++
++def _compare_equity(left: Snapshot, right: Snapshot,
++                    rel_tol: float, abs_tol: float) -> dict[str, Any]:
++    shared = sorted(set(left.equity) & set(right.equity))
++    diffs: list[dict[str, Any]] = []
++    max_rel = 0.0
++    for day in shared:
++        left_value, right_value = left.equity[day], right.equity[day]
++        rel_diff = _rel_diff(left_value, right_value)
++        max_rel = max(max_rel, rel_diff)
++        if not _close(left_value, right_value, rel_tol, abs_tol):
++            diffs.append({'kind': 'equity', 'key': day, 'field': 'equity',
++                          'date': day, 'left': left_value,
++                          'right': right_value, 'rel_diff': rel_diff})
++    return {
++        'status': STATUS_MATCHED if not diffs else STATUS_MISMATCH,
++        'points': len(shared),
++        'mismatches': len(diffs),
++        'max_rel_diff': max_rel,
++        'missing_left': sorted(set(right.equity) - set(left.equity))[:DETAIL_LIMIT],
++        'missing_right': sorted(set(left.equity) - set(right.equity))[:DETAIL_LIMIT],
++        'first': diffs[0] if diffs else None,
++        'diffs': diffs[:DETAIL_LIMIT],
++    }
++
++
++def _compare_trades(left: Snapshot, right: Snapshot,
++                    rel_tol: float, abs_tol: float) -> dict[str, Any]:
++    shared = sorted(set(left.trades) & set(right.trades))
++    diffs: list[dict[str, Any]] = []
++    for key in shared:
++        left_trade, right_trade = left.trades[key], right.trades[key]
++        for attr in ('quantity', 'cost'):
++            left_value = getattr(left_trade, attr)
++            right_value = getattr(right_trade, attr)
++            if _close(left_value, right_value, rel_tol, abs_tol):
++                continue
++            diffs.append({'kind': 'trade', 'key': key, 'field': attr,
++                          'date': left_trade.date, 'left': left_value,
++                          'right': right_value,
++                          'rel_diff': _rel_diff(left_value, right_value)})
++    only_left = sorted(set(left.trades) - set(right.trades))
++    only_right = sorted(set(right.trades) - set(left.trades))
++    diffs.extend({'kind': 'trade_missing', 'key': key, 'field': 'trade',
++                  'date': key.split('|')[0], 'left': 1.0, 'right': 0.0,
++                  'rel_diff': 1.0} for key in only_left)
++    diffs.extend({'kind': 'trade_missing', 'key': key, 'field': 'trade',
++                  'date': key.split('|')[0], 'left': 0.0, 'right': 1.0,
++                  'rel_diff': 1.0} for key in only_right)
++    diffs.sort(key=lambda row: (str(row['date']), str(row['key']),
++                                str(row['field'])))
++    return {
++        'status': STATUS_MATCHED if not diffs else STATUS_MISMATCH,
++        'keys': len(shared),
++        'mismatches': len(diffs),
++        'only_left': only_left[:DETAIL_LIMIT],
++        'only_right': only_right[:DETAIL_LIMIT],
++        'first': diffs[0] if diffs else None,
++        'diffs': diffs[:DETAIL_LIMIT],
++    }
++
++
++def _compare_pair(left: Snapshot, right: Snapshot,
++                  rel_tol: float, abs_tol: float) -> dict[str, Any]:
++    name = f'{left.source}_vs_{right.source}'
++    if left.status != STATUS_OK or right.status != STATUS_OK:
++        return {
++            'pair': name,
++            'status': STATUS_NOT_EXECUTED,
++            'items': [],
++            'equity': None,
++            'trades': None,
++            'first_mismatch': None,
++            'requires': list(left.requires) + list(right.requires),
++        }
++    items, diffs = _compare_items(left, right, rel_tol, abs_tol)
++    equity = _compare_equity(left, right, rel_tol, abs_tol)
++    trades = _compare_trades(left, right, rel_tol, abs_tol)
++    for part in (equity, trades):
++        if part['first']:
++            diffs.append(part['first'])
++    ordered = sorted(diffs, key=lambda row: (
++        {'metric': 0, 'equity': 1}.get(str(row['kind']), 2),
++        str(row['date'] or ''), str(row['key'])))
++    status = STATUS_MATCHED if not diffs else STATUS_MISMATCH
++    return {
++        'pair': name,
++        'status': status,
++        'items': items,
++        'equity': equity,
++        'trades': trades,
++        'first_mismatch': ordered[0] if ordered else None,
++        'requires': [],
++    }
++
++
++def _item_table(snapshots: Mapping[str, Snapshot],
++                pairs: Mapping[str, dict[str, Any]]) -> list[dict[str, Any]]:
++    """逐项差异表：一行一个口径项，带三个来源的原始值与各对的判定。"""
++    table: list[dict[str, Any]] = []
++    for item in METRIC_ITEMS:
++        row: dict[str, Any] = {'item': item}
++        for source in SOURCES:
++            row[source] = _item_value(snapshots[source], item)
++        judgements: dict[str, str] = {}
++        for name, result in pairs.items():
++            cell = next((entry for entry in result['items']
++                         if entry['item'] == item), None)
++            judgements[name] = (STATUS_NOT_EXECUTED if result['status'] ==
++                                STATUS_NOT_EXECUTED or cell is None
++                                else str(cell['status']))
++        row['pairs'] = judgements
++        if STATUS_MISMATCH in judgements.values():
++            row['status'] = STATUS_MISMATCH
++        elif STATUS_NOT_COMPARED in judgements.values():
++            row['status'] = STATUS_NOT_COMPARED
++        elif STATUS_NOT_EXECUTED in judgements.values():
++            row['status'] = STATUS_NOT_EXECUTED
++        else:
++            row['status'] = STATUS_MATCHED
++        table.append(row)
++    return table
++
++
++def reconcile(run: Any, golden: Any, external: Any = None, *,
++              field_map: Mapping[str, str] | None = None,
++              rel_tol: float = DEFAULT_REL_TOLERANCE,
++              abs_tol: float = 0.0) -> dict[str, Any]:
++    """三向对拍入口；``run`` / ``golden`` 收 dict 或 JSON 路径，``external``
++    收 CSV / JSON 路径（可为 None）。
++
++    返回 ``status``：``mismatch``（有任一对不一致）/ ``matched``（所有可比的
++    对都一致）/ ``not_executed``（有来源缺失或不可比，``requires`` 说明缺什么）。
++    """
++    if rel_tol < 0 or abs_tol < 0:
++        raise ValueError('容差必须为非负数')
++    snapshots = {
++        RUN: _load_canonical(RUN, run),
++        GOLDEN: _load_canonical(GOLDEN, golden),
++        EXTERNAL: (_load_external(external, field_map) if external is not None
++                   else Snapshot(source=EXTERNAL, status=STATUS_NOT_EXECUTED,
++                                 requires=['外部导出文件（CSV/JSON）；'
++                                           '未提供时该来源不参与对拍'])),
++    }
++    pairs = {
++        'run_vs_golden': _compare_pair(snapshots[RUN], snapshots[GOLDEN],
++                                       rel_tol, abs_tol),
++        'run_vs_external': _compare_pair(snapshots[RUN], snapshots[EXTERNAL],
++                                         rel_tol, abs_tol),
++        'golden_vs_external': _compare_pair(snapshots[GOLDEN],
++                                            snapshots[EXTERNAL],
++                                            rel_tol, abs_tol),
++    }
++    pair_status = {name: result['status'] for name, result in pairs.items()}
++    if STATUS_MISMATCH in pair_status.values():
++        status = STATUS_MISMATCH
++    elif STATUS_NOT_EXECUTED in pair_status.values():
++        status = STATUS_NOT_EXECUTED
++    else:
++        status = STATUS_MATCHED
++    requires: list[str] = []
++    for snapshot in snapshots.values():
++        requires.extend(snapshot.requires)
++    for result in pairs.values():
++        requires.extend(str(item) for item in result['requires'])
++    first: dict[str, Any] | None = None
++    for name, result in pairs.items():
++        if result['first_mismatch']:
++            first = dict(result['first_mismatch'], pair=name)
++            break
++    return {
++        'status': status,
++        'tolerance': {'rel': rel_tol, 'abs': abs_tol},
++        'sources': {name: snapshots[name].as_summary() for name in SOURCES},
++        'items': _item_table(snapshots, pairs),
++        'pairs': {name: {key: value for key, value in result.items()
++                         if key != 'items'} for name, result in pairs.items()},
++        'first_mismatch': first,
++        'requires': sorted(set(requires)),
++        'notes': [f'{name}: {note}' for name in SOURCES
++                  for note in snapshots[name].notes],
++    }
+diff --git a/src/backtest/runner/extensions.py b/src/backtest/runner/extensions.py
+index 0d4b0e5..3d0289c 100644
+--- a/src/backtest/runner/extensions.py
++++ b/src/backtest/runner/extensions.py
+@@ -6,6 +6,17 @@
+ 月/季/半年/周频、约束全关）与解冻前逐值一致；未实现的取值不报错、
+ 也不静默忽略，而是在 ``not_executed`` 中显式登记，并在真正执行回测前由
+ :func:`assert_executable` 拒绝，避免产出「标注与实际口径不一致」的结果。
++
++2026-12-21 新增两个权重方法（协方差类）：
++
++- ``erc``：等风险贡献（精确解，乘性迭代），协方差可由 ``cov_estimator``
++  选 ``sample``（样本协方差）或 ``ledoit_wolf``（收缩估计，默认不开启）；
++- ``mean_variance``：均值方差；runner 当前无预期收益输入，一律按
++  **最小方差**（仅多头、和为 1）求解，并在 ``_resolved`` 与权重报告里
++  以 ``objective='min_variance'`` 标注，不静默冒充带 μ 的均值方差。
++
++``cov_estimator`` 只对上述两个方法生效，其它方法显式配置即报错（参数无
++人消费不静默忽略）；默认 ``sample``，与既有 ``risk_parity`` 口径一致。
+ """
+ from __future__ import annotations
+ 
+@@ -13,9 +24,15 @@ from typing import Any, Dict, List, Tuple
+ 
+ from .errors import SpecError
+ 
+-WEIGHTING_METHODS: Tuple[str, ...] = ('equal', 'score', 'inverse_vol', 'risk_parity')
++WEIGHTING_METHODS: Tuple[str, ...] = (
++    'equal', 'score', 'inverse_vol', 'risk_parity', 'erc', 'mean_variance')
+ IMPLEMENTED_WEIGHTING = frozenset(WEIGHTING_METHODS)
+ 
++#: 协方差估计器：仅 ``erc`` / ``mean_variance`` 消费；缺省取 ``sample``。
++COV_ESTIMATORS: Tuple[str, ...] = ('sample', 'ledoit_wolf')
++COV_ESTIMATOR_METHODS: Tuple[str, ...] = ('erc', 'mean_variance')
++DEFAULT_COV_ESTIMATOR = 'sample'
++
+ REBALANCE_FREQUENCIES: Tuple[str, ...] = (
+     'monthly', 'quarterly', 'semi', 'weekly', 'threshold')
+ IMPLEMENTED_REBALANCE = frozenset(REBALANCE_FREQUENCIES)
+@@ -34,7 +51,8 @@ DEFAULT_VOL_WINDOW = 60
+ DEFAULT_VAR_WINDOW = 60
+ DEFAULT_TE_WINDOW = 60
+ DEFAULT_VAR_CONFIDENCE = 0.95
+-WEIGHTING_KEYS: Tuple[str, ...] = ('method', 'max_weight', 'vol_window')
++WEIGHTING_KEYS: Tuple[str, ...] = (
++    'method', 'max_weight', 'vol_window', 'cov_estimator')
+ 
+ 
+ def constraint_defaults() -> Dict[str, Any]:
+@@ -47,17 +65,24 @@ def constraint_defaults() -> Dict[str, Any]:
+ 
+ 
+ def resolve_weighting(value: Any) -> Dict[str, Any]:
+-    """权重配置：字符串（方法名）或对象（方法 + 单票上限 + 波动窗口）。"""
++    """权重配置：字符串（方法名）或对象（方法 + 单票上限 + 波动窗口 + 协方差估计）。
++
++    字符串形式只写方法名，``cov_estimator`` 对 ``erc`` / ``mean_variance``
++    取缺省 ``sample``；对象形式显式给出的 ``cov_estimator`` 只允许与这两个
++    方法搭配，其它方法配置即报错（参数无人消费不静默忽略）。
++    """
+     conf: Dict[str, Any] = {
+         'method': 'equal', 'max_weight': None, 'vol_window': DEFAULT_VOL_WINDOW}
+     if value is None:
+         return conf
+     if isinstance(value, str):
+         conf['method'] = _weighting_method(value)
++        if conf['method'] in COV_ESTIMATOR_METHODS:
++            conf['cov_estimator'] = DEFAULT_COV_ESTIMATOR
+         return conf
+     if not isinstance(value, dict):
+         raise SpecError('weighting 必须是字符串或对象'
+-                        '（{method, max_weight, vol_window}）')
++                        '（{method, max_weight, vol_window, cov_estimator}）')
+     unknown = sorted(set(value) - set(WEIGHTING_KEYS))
+     if unknown:
+         raise SpecError(
+@@ -76,7 +101,8 @@ def resolve_weighting(value: Any) -> Dict[str, Any]:
+         if conf['method'] == 'equal' and cap is not None:
+             raise SpecError(
+                 'weighting.max_weight 与 equal 冲突：equal 必须逐值不变，'
+-                '需要上限请改 score / inverse_vol / risk_parity')
++                '需要上限请改 score / inverse_vol / risk_parity / erc / '
++                'mean_variance')
+         conf['max_weight'] = cap
+     if 'vol_window' in value:
+         window = value['vol_window']
+@@ -86,9 +112,27 @@ def resolve_weighting(value: Any) -> Dict[str, Any]:
+             raise SpecError('weighting.vol_window 只在非 equal 方法下有效'
+                             '（参数无人消费，不静默忽略）')
+         conf['vol_window'] = window
++    conf.update(_cov_estimator_value(conf['method'], value.get('cov_estimator'),
++                                     'cov_estimator' in value))
+     return conf
+ 
+ 
++def _cov_estimator_value(method: str, value: Any, given: bool) -> Dict[str, Any]:
++    """校验协方差估计器：只对协方差类方法生效，未给时补缺省 ``sample``。"""
++    if not given:
++        return ({'cov_estimator': DEFAULT_COV_ESTIMATOR}
++                if method in COV_ESTIMATOR_METHODS else {})
++    if method not in COV_ESTIMATOR_METHODS:
++        raise SpecError(
++            f'weighting.cov_estimator 只在 {list(COV_ESTIMATOR_METHODS)} 下有效，'
++            f'当前 method={method!r}（参数无人消费，不静默忽略）')
++    if value not in COV_ESTIMATORS:
++        raise SpecError(
++            f'weighting.cov_estimator 必须是 {list(COV_ESTIMATORS)} 之一，'
++            f'收到 {value!r}')
++    return {'cov_estimator': value}
++
++
+ def _weighting_method(value: Any) -> str:
+     if not isinstance(value, str):
+         raise SpecError(f'weighting 必须是字符串，收到 {value!r}')
+@@ -200,6 +244,16 @@ def resolve(weighting: Any, rebalance_frequency: str,
+             'max_weight': conf['max_weight'],
+             'vol_window': conf['vol_window'],
+         }
++    if method in COV_ESTIMATOR_METHODS:
++        # 协方差估计口径必须进记录：sample 与 ledoit_wolf 产出不同权重。
++        weighting_info['parameters']['cov_estimator'] = conf.get(
++            'cov_estimator') or DEFAULT_COV_ESTIMATOR
++    if method == 'mean_variance':
++        # runner 无预期收益输入：按最小方差求解，标注口径避免被读成带 μ 的均值方差。
++        weighting_info['objective'] = 'min_variance'
++        weighting_info['note'] = (
++            '无预期收益输入（runner 只给收益协方差），按最小方差'
++            '（仅多头、权重和=1）求解')
+     constraints_info: Dict[str, Any] = {
+         'requested': limits,
+         'enabled': enabled,
+diff --git a/src/backtest/runner/pipeline.py b/src/backtest/runner/pipeline.py
+index a612019..80d4843 100644
+--- a/src/backtest/runner/pipeline.py
++++ b/src/backtest/runner/pipeline.py
+@@ -36,6 +36,9 @@ from .errors import SpecError
+ from .industry_mode import IndustryCoverageError, IndustryMappingMode
+ from .registry import CONDITIONS
+ 
++#: 消费协方差估计器的权重方法（与 extensions 同一份定义，不另立清单）。
++COVARIANCE_WEIGHTING: Tuple[str, ...] = extensions.COV_ESTIMATOR_METHODS
++
+ 
+ class SpecCostModel(CostModel):
+     """规格成本适配器：只覆盖费率选择，成本计算仍走引擎 ``CostModel``。
+@@ -217,8 +220,9 @@ def build_schedules(path: Dict[date, List[str]], prev_day: Dict[date, date],
+     的调用方应自行改信号，不在本函数加开关。
+ 
+     ``weights_by_day`` 给出每个调仓日归一化到 1 的目标权重（score /
+-    inverse_vol / risk_parity / 约束调整后）；缺省时按 ``equal`` 逐值计算，
+-    与解冻前完全一致。非 equal 方法缺显式权重直接报错，不回退等权。
++    inverse_vol / risk_parity / erc / mean_variance / 约束调整后）；缺省时按
++    ``equal`` 逐值计算，与解冻前完全一致。非 equal 方法缺显式权重直接报错，
++    不回退等权。
+     """
+     schedules: Dict[str, Dict[date, Tuple[str, float]]] = {}
+     if weighting != 'equal' and weights_by_day is None:
+@@ -461,7 +465,12 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
+                  path: Dict[date, List[str]],
+                  returns: Dict[str, Dict[date, float]] | None
+                  ) -> Tuple[Dict[date, Dict[str, float]], int]:
+-    """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。"""
++    """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。
++
++    ``score`` / ``inverse_vol`` / ``risk_parity`` 在数据缺失时退化为等权并计入
++    ``fallback_days``（既有口径）；``erc`` / ``mean_variance`` 不退化为等权，
++    任一调仓日窗口不足或样本退化即抛 ``SpecError``（原因码随消息给出）。
++    """
+     info = spec['_resolved']['extensions']['weighting']
+     method = info['effective']
+     params = info.get('parameters') or {}
+@@ -496,6 +505,22 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
+                 fallback += 1
+             out[day] = {code: weights.get(code, 0.0) for code in codes}
+         return out, fallback
++    if method in COVARIANCE_WEIGHTING:
++        estimator = str(params.get('cov_estimator') or
++                        portfolio.DEFAULT_COV_ESTIMATOR)
++        solver = (portfolio.erc_weights if method == 'erc'
++                  else portfolio.mean_variance_weights)
++        for day, codes in path.items():
++            weights, _usable, reason = solver(returns or {}, codes, day, window,
++                                              estimator)
++            if not weights:
++                raise SpecError(
++                    f'weighting={method} 在 {day.isoformat()} 无法求解：{reason}；'
++                    f'窗口={window} 协方差={estimator}。该口径不做退化回退，'
++                    '请延长预热窗口、补收益数据，或改用 cov_estimator=ledoit_wolf'
++                    '（秩亏时）')
++            out[day] = {code: weights.get(code, 0.0) for code in codes}
++        return out, 0
+     for day, codes in path.items():
+         weights, _usable, _reason = portfolio.risk_parity_weights(
+             returns or {}, codes, day, window)
+@@ -572,6 +597,12 @@ def _weights_report(method: str, spec: Dict[str, Any],
+         'cap_binding_days': cap_days,
+         'fallback_days': fallback_days,
+     }
++    if method in COVARIANCE_WEIGHTING:
++        # 协方差口径与目标函数必须进记录：同方法不同估计器产出不同权重。
++        report['cov_estimator'] = info.get('parameters', {}).get('cov_estimator')
++        if info.get('objective'):
++            report['objective'] = info['objective']
++            report['objective_note'] = info.get('note', '')
+     if days:
+         first = days[0]
+         prices: Dict[str, float] = {}
+@@ -919,7 +950,8 @@ def _plan_schedules(
+                     or frequency == 'threshold')
+     members = set().union(*(set(codes) for codes in path.values())) if path else set()
+     returns = _simple_return_maps(data, members) \
+-        if (method == 'risk_parity' or constraints_on) else None
++        if (method == 'risk_parity' or method in COVARIANCE_WEIGHTING
++            or constraints_on) else None
+     reports: Dict[date, Dict[str, Any]] = {}
+     cap_days = 0
+     fallback_days = 0
+diff --git a/src/backtest/runner/portfolio.py b/src/backtest/runner/portfolio.py
+index 647654c..dc5c897 100644
+--- a/src/backtest/runner/portfolio.py
++++ b/src/backtest/runner/portfolio.py
+@@ -1,4 +1,5 @@
+-"""组合构建：目标权重（score / inverse_vol / risk_parity）、单票上限与整手现金残差。
++"""组合构建：目标权重（score / inverse_vol / risk_parity / erc / mean_variance）、
++单票上限与整手现金残差。
+ 
+ 口径 2026-12-20（详见 ``docs/runner_组合构建与约束_2026-12-20.md``）：
+ 
+@@ -9,9 +10,20 @@
+   全部缺失时退化为等权。
+ - ``risk_parity``：以同一窗口的对数收益协方差做等风险贡献，乘性迭代至收敛；
+   与 ``inverse_vol`` 的差别是计入相关性。
++- ``erc``（2026-12-21）：与 ``risk_parity`` 同一等风险贡献核，差别是协方差
++  可选 ``sample``（样本，``np.cov(ddof=1)``）或 ``ledoit_wolf``（向 μI 收缩
++  的简化 Ledoit-Wolf）；两资产时 ERC 恒等于逆波动率。
++- ``mean_variance``（2026-12-21）：runner 无预期收益输入，固定按**最小方差**
++  求解（仅多头、权重和=1，active-set 精确解）；需要 μ 的均值方差不在本模块
++  实现，避免产出标注与实际口径不符的结果。
+ - 单票上限：water-filling 迭代；上限之和不足 1 时保留现金残差，不加杠杆。
+ - 整手：``shares=floor(w*capital/price/lot)*lot``，残差留现金不四舍五入补满。
+ 
++``erc`` / ``mean_variance`` 在窗口不足或样本退化（非有限、零方差、样本协方差
++秩亏）时**不**退化为等权：返回空权重与原因码，由调用方报错或记
++``requires_data``。既有 ``score`` / ``inverse_vol`` / ``risk_parity`` 的退化
++口径不变（仍退化为等权并计入 ``fallback_days``）。
++
+ 本模块只做权重算术，不涉及撮合、成本或引擎状态。
+ """
+ from __future__ import annotations
+@@ -22,8 +34,13 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple
+ 
+ import numpy as np
+ 
+-WEIGHTING_METHODS: Tuple[str, ...] = ('equal', 'score', 'inverse_vol', 'risk_parity')
++WEIGHTING_METHODS: Tuple[str, ...] = (
++    'equal', 'score', 'inverse_vol', 'risk_parity', 'erc', 'mean_variance')
+ DEFAULT_VOL_WINDOW = 60
++COV_ESTIMATORS: Tuple[str, ...] = ('sample', 'ledoit_wolf')
++DEFAULT_COV_ESTIMATOR = 'sample'
++#: 与 ``risk_parity`` 同源的对角加性岭项，保证协方差正定可解。
++COV_RIDGE = 1e-12
+ 
+ 
+ def normalize(raw: Mapping[str, float]) -> Dict[str, float]:
+@@ -117,6 +134,161 @@ def _risk_parity_core(cov: np.ndarray, max_iter: int = 500,
+     return weights
+ 
+ 
++def ledoit_wolf_cov(matrix: np.ndarray) -> np.ndarray:
++    """Ledoit-Wolf 简化实现：样本协方差向 ``μI`` 收缩，强度取解析最优值。
++
++    口径（Ledoit & Wolf 2004 的「well-conditioned」目标）：
++
++    - ``S = X_c'X_c / T``（列中心化后的有偏样本协方差，``μ = tr(S)/N``）；
++    - ``δ = Σ_{i≥j}(S_ij − μ·1[i=j])²``，``β = Σ_{i≥j}Σ_t(x_ti·x_tj − S_ij)²``；
++    - 收缩强度 ``λ = clip(β / (T·δ), 0, 1)``，``Σ̂ = (1−λ)S + λμI``。
++
++    只用 numpy 与矩阵二次型，无随机成分：同一输入逐值确定。样本退化
++    （``δ`` 非正、非有限或 ``T < 2``）抛 ``ValueError``，不返回静默结果。
++    """
++    x = np.asarray(matrix, dtype=float)
++    t, n = x.shape
++    if t < 2 or n < 1:
++        raise ValueError(f'协方差样本不足：T={t}, N={n}（至少 2 行 1 列）')
++    centered = x - x.mean(axis=0)
++    emp = centered.T @ centered / t
++    mu = float(np.trace(emp)) / n
++    eye = np.eye(n)
++    diff = emp - mu * eye
++    delta = (float(np.sum(diff ** 2)) + float(np.sum(np.diag(diff) ** 2))) / 2.0
++    squared = centered ** 2
++    moments = squared.T @ squared
++    beta = (float(np.sum(moments)) + float(np.trace(moments))) / 2.0
++    beta -= t * (float(np.sum(emp ** 2)) + float(np.sum(np.diag(emp) ** 2))) / 2.0
++    if not (math.isfinite(delta) and math.isfinite(beta)) or delta <= 0:
++        raise ValueError('协方差收缩失败：样本二阶矩退化（δ 非正或非有限）')
++    shrink = min(max(beta / (t * delta), 0.0), 1.0)
++    return (1.0 - shrink) * emp + shrink * mu * eye
++
++
++def covariance_estimate(matrix: np.ndarray, estimator: str = DEFAULT_COV_ESTIMATOR
++                        ) -> np.ndarray:
++    """按估计器算协方差矩阵（未加岭项）；非法估计器直接报参数错误。"""
++    if estimator not in COV_ESTIMATORS:
++        raise ValueError(
++            f'协方差估计器必须是 {list(COV_ESTIMATORS)} 之一，收到 {estimator!r}')
++    array = np.asarray(matrix, dtype=float)
++    if estimator == 'ledoit_wolf':
++        return ledoit_wolf_cov(array)
++    n = array.shape[1]
++    return np.atleast_2d(np.cov(array, rowvar=False, ddof=1)).reshape(n, n)
++
++
++def covariance_problem(cov: np.ndarray) -> str:
++    """协方差退化诊断：正常返回空串，否则返回原因码（调用方据此报错）。
++
++    三类退化：非有限值、某标的方差非正（常数收益）、样本协方差秩亏
++    （``N > T−1`` 等，ERC / 最小方差解不唯一）。秩亏用未加岭项的矩阵判定，
++    否则 ``1e-12`` 岭项会把奇异矩阵「修」成全秩而漏报。
++    """
++    array = np.asarray(cov, dtype=float)
++    if array.ndim != 2 or array.shape[0] != array.shape[1] or array.shape[0] == 0:
++        return 'degenerate_sample:not_square'
++    if not np.all(np.isfinite(array)):
++        return 'degenerate_sample:non_finite'
++    if float(np.min(np.diag(array))) <= 0:
++        return 'degenerate_sample:zero_variance'
++    if int(np.linalg.matrix_rank(array)) < array.shape[0]:
++        return 'degenerate_sample:rank_deficient'
++    return ''
++
++
++def _covariance_inputs(returns: Mapping[str, Mapping[date, float]],
++                       codes: Sequence[str], day: date, window: int,
++                       estimator: str) -> Tuple[List[str], np.ndarray | None, str]:
++    """协方差类权重的前置：筛可用标的 → 对齐窗口 → 估计协方差并诊断退化。"""
++    usable = [code for code in codes
++              if len([d for d in (returns.get(code) or {}) if d <= day]) >= window]
++    if len(usable) < 2:
++        return usable, None, 'insufficient_history'
++    _dates, matrix, reason = aligned_returns(returns, usable, day, window)
++    if matrix is None:
++        return usable, None, reason
++    try:
++        cov = covariance_estimate(matrix, estimator)
++    except ValueError as exc:
++        return usable, None, f'degenerate_sample:{exc}'
++    reason = covariance_problem(cov)
++    if reason:
++        return usable, None, reason
++    return usable, cov + np.eye(len(usable)) * COV_RIDGE, ''
++
++
++def erc_weights(returns: Mapping[str, Mapping[date, float]],
++                codes: Sequence[str], day: date, window: int,
++                cov_estimator: str = DEFAULT_COV_ESTIMATOR
++                ) -> Tuple[Dict[str, float], List[str], str]:
++    """等风险贡献权重（仅多头、和为 1）；返回 ``(weights, 参与标的, 失败原因)``。
++
++    窗口不足或样本退化时返回空权重与原因码（``insufficient_history`` /
++    ``window_short`` / ``degenerate_sample:*``），**不**退化为等权。
++    """
++    usable, cov, reason = _covariance_inputs(
++        returns, list(codes), day, window, cov_estimator)
++    if cov is None:
++        return {}, usable, reason
++    weights = _risk_parity_core(cov)
++    return ({code: float(value) for code, value in zip(usable, weights, strict=False)},
++            usable, '')
++
++
++def _min_variance_long_only(cov: np.ndarray, tol: float = 1e-12
++                            ) -> np.ndarray | None:
++    """仅多头、和为 1 的最小方差解：``min w'Σw`` s.t. ``1'w=1``、``w≥0``。
++
++    等式约束下的闭式解 ``w = Σ⁻¹1 / (1'Σ⁻¹1)``，出现负权重时按「去掉最负
++    分量」逐个剔除后重解（无上界情形的标准 active-set 流程）。没有可行解
++    （剔除后权重和仍非正或线性系统不可解）返回 ``None``，由调用方报错。
++    """
++    n = cov.shape[0]
++    active = list(range(n))
++    for _ in range(n):
++        sub = cov[np.ix_(active, active)]
++        ones = np.ones(len(active))
++        try:
++            sol = np.linalg.solve(sub, ones)
++        except np.linalg.LinAlgError:
++            sol = np.linalg.lstsq(sub, ones, rcond=None)[0]
++        total = float(np.sum(sol))
++        if not math.isfinite(total) or total <= 1e-15:
++            return None
++        weights = sol / total
++        if float(np.min(weights)) >= -tol:
++            out = np.zeros(n)
++            out[active] = np.maximum(weights, 0.0)
++            scale = float(np.sum(out))
++            return out / scale if scale > 0 else None
++        active.pop(int(np.argmin(weights)))
++        if not active:
++            return None
++    return None
++
++
++def mean_variance_weights(returns: Mapping[str, Mapping[date, float]],
++                          codes: Sequence[str], day: date, window: int,
++                          cov_estimator: str = DEFAULT_COV_ESTIMATOR
++                          ) -> Tuple[Dict[str, float], List[str], str]:
++    """均值方差权重；runner 无预期收益输入，按**最小方差**求解并返回原因码。
++
++    约束仅多头、和为 1（不加杠杆、不做空）。窗口不足、样本退化或线性系统
++    不可解时返回空权重与原因码，**不**退化为等权。
++    """
++    usable, cov, reason = _covariance_inputs(
++        returns, list(codes), day, window, cov_estimator)
++    if cov is None:
++        return {}, usable, reason
++    weights = _min_variance_long_only(cov)
++    if weights is None:
++        return {}, usable, 'degenerate_sample:singular'
++    return ({code: float(value) for code, value in zip(usable, weights, strict=False)},
++            usable, '')
++
++
+ def risk_parity_weights(returns: Mapping[str, Mapping[date, float]],
+                         codes: Sequence[str], day: date, window: int
+                         ) -> Tuple[Dict[str, float], List[str], str]:
+diff --git a/src/quant/factor_ic/__init__.py b/src/quant/factor_ic/__init__.py
+new file mode 100644
+index 0000000..ee8501c
+--- /dev/null
++++ b/src/quant/factor_ic/__init__.py
+@@ -0,0 +1,40 @@
++"""因子分层与 IC 链（``src.quant.factor_ic``）。
++
++对外主入口 :func:`analyze_factor_ic`：宽表/长表因子 + 收益 → 逐日 IC/RankIC、
++ICIR、分位分层组合与多空净值。缺数据抛 :class:`RequiresDataError`（CLI 退出码 3）。
++"""
++
++from __future__ import annotations
++
++from .ic import daily_ic, summarize_ic
++from .layers import LayerPortfolios, build_layer_portfolios, summarize_layers
++from .panels import (
++    FACTOR_COL,
++    RET_COL,
++    RETURN_MODES,
++    RequiresDataError,
++    forward_return_wide,
++    read_table,
++    to_long_panel,
++    wide_panel,
++)
++from .pipeline import FactorICConfig, FactorICResult, analyze_factor_ic
++
++__all__ = [
++    'FACTOR_COL',
++    'RETURN_MODES',
++    'RET_COL',
++    'FactorICConfig',
++    'FactorICResult',
++    'LayerPortfolios',
++    'RequiresDataError',
++    'analyze_factor_ic',
++    'build_layer_portfolios',
++    'daily_ic',
++    'forward_return_wide',
++    'read_table',
++    'summarize_ic',
++    'summarize_layers',
++    'to_long_panel',
++    'wide_panel',
++]
+diff --git a/src/quant/factor_ic/ic.py b/src/quant/factor_ic/ic.py
+new file mode 100644
+index 0000000..d6d890f
+--- /dev/null
++++ b/src/quant/factor_ic/ic.py
+@@ -0,0 +1,117 @@
++"""逐日 IC / RankIC 与汇总统计。
++
++口径：
++    - 每日在有「因子值 + 前瞻收益」的同一批代码上做横截面相关；
++    - ``ic`` 为 Pearson，``rank_ic`` 为 Spearman（先秩变换再 Pearson，含并列取平均秩）；
++    - 有效样本少于 ``min_obs`` 或因子/收益任一为常数的交易日不计入，不补值；
++    - ``icir = 日 IC 均值 / 日 IC 标准差（ddof=1）``，不再年化（年化会依赖交易日数，
++      混入频率口径，故只报原始值）。
++"""
++
++from __future__ import annotations
++
++import math
++
++import numpy as np
++import pandas as pd
++
++from .panels import RequiresDataError
++
++DAILY_COLUMNS: tuple[str, ...] = ('ic', 'rank_ic', 'n_obs')
++
++
++def _safe_corr(x: np.ndarray, y: np.ndarray) -> float:
++    if x.size < 2:
++        return math.nan
++    if np.ptp(x) == 0 or np.ptp(y) == 0:
++        return math.nan
++    value = float(np.corrcoef(x, y)[0, 1])
++    return value if math.isfinite(value) else math.nan
++
++
++def daily_ic(
++    factor_wide: pd.DataFrame,
++    forward_wide: pd.DataFrame,
++    *,
++    min_obs: int = 5,
++) -> pd.DataFrame:
++    """返回 index=交易日、columns=[ic, rank_ic, n_obs] 的逐日 IC 表。"""
++    if min_obs < 2:
++        raise ValueError('min_obs 至少为 2')
++
++    dates = factor_wide.index.intersection(forward_wide.index)
++    codes = factor_wide.columns.intersection(forward_wide.columns)
++    if len(dates) == 0 or len(codes) == 0:
++        raise RequiresDataError(
++            '因子面板与收益面板没有共同交易日或共同代码，无法计算 IC')
++
++    records: dict[pd.Timestamp, tuple[float, float, int]] = {}
++    factor = factor_wide.loc[dates, codes]
++    forward = forward_wide.loc[dates, codes]
++    for day in dates:
++        f = factor.loc[day]
++        r = forward.loc[day]
++        mask = f.notna() & r.notna()
++        n_obs = int(mask.sum())
++        if n_obs < min_obs:
++            continue
++        x = f[mask].to_numpy(dtype='float64')
++        y = r[mask].to_numpy(dtype='float64')
++        ic = _safe_corr(x, y)
++        rank_ic = _safe_corr(
++            pd.Series(x).rank().to_numpy(dtype='float64'),
++            pd.Series(y).rank().to_numpy(dtype='float64'))
++        if math.isnan(ic) and math.isnan(rank_ic):
++            continue
++        records[day] = (ic, rank_ic, n_obs)
++
++    if not records:
++        raise RequiresDataError(
++            f'没有满足 min_obs={min_obs} 的交易日，IC 无法计算')
++
++    frame = pd.DataFrame.from_dict(
++        records, orient='index', columns=list(DAILY_COLUMNS))
++    frame.index.name = 'date'
++    return frame.sort_index()
++
++
++def _series_stats(series: pd.Series) -> dict[str, float]:
++    values = series.dropna()
++    n = int(values.size)
++    if n < 2:
++        return {'mean': math.nan, 'std': math.nan, 'ir': math.nan,
++                't': math.nan, 'positive_ratio': math.nan}
++    mean = float(values.mean())
++    std = float(values.std(ddof=1))
++    if std <= 0:
++        return {'mean': mean, 'std': std, 'ir': math.nan,
++                't': math.nan, 'positive_ratio': float((values > 0).mean())}
++    return {
++        'mean': mean,
++        'std': std,
++        'ir': mean / std,
++        't': mean / (std / math.sqrt(n)),
++        'positive_ratio': float((values > 0).mean()),
++    }
++
++
++def summarize_ic(daily: pd.DataFrame) -> dict[str, float]:
++    """把逐日 IC 表折成标量：均值、标准差、ICIR、t 值、正比例与交易日数。"""
++    if daily.empty:
++        raise RequiresDataError('逐日 IC 表为空，无法汇总')
++    ic = _series_stats(daily['ic'])
++    rank = _series_stats(daily['rank_ic'])
++    return {
++        'n_days': float(len(daily)),
++        'mean_n_obs': float(daily['n_obs'].mean()),
++        'ic_mean': ic['mean'],
++        'ic_std': ic['std'],
++        'icir': ic['ir'],
++        'ic_t': ic['t'],
++        'ic_positive_ratio': ic['positive_ratio'],
++        'rank_ic_mean': rank['mean'],
++        'rank_ic_std': rank['std'],
++        'rank_icir': rank['ir'],
++        'rank_ic_t': rank['t'],
++        'rank_ic_positive_ratio': rank['positive_ratio'],
++    }
+diff --git a/src/quant/factor_ic/layers.py b/src/quant/factor_ic/layers.py
+new file mode 100644
+index 0000000..ff8e6be
+--- /dev/null
++++ b/src/quant/factor_ic/layers.py
+@@ -0,0 +1,210 @@
++"""因子分层组合：分位建层、等权日收益、换手与多空净值。
++
++口径：
++    - 每个交易日只用当日已实现的「因子值 + 前瞻收益」样本，先按因子升序排名
++      等频分 ``quantiles`` 层，``layer_1`` 为因子最小层，``layer_q`` 为最大层；
++    - 层内等权，日收益 = 层内前瞻收益均值（前瞻收益已由 ``panels`` 平移，无前视）；
++    - 换手 = ``0.5 * Σ|w_t - w_{t-1}|``（等权、忽略权重漂移），首日建仓不计入
++      均值，日频换手 × ``annualization`` 得年化换手；
++    - 多空 = 最高层 − 最低层，净值 ``cumprod(1 + r)``，不扣交易成本（成本口径
++      由消费方另行施加，这里只报毛收益）。
++"""
++
++from __future__ import annotations
++
++import math
++from dataclasses import dataclass
++
++import numpy as np
++import pandas as pd
++
++from .panels import RequiresDataError
++
++UNIVERSE_COL = 'universe'
++LONG_SHORT_COL = 'long_short'
++
++
++@dataclass(frozen=True)
++class LayerPortfolios:
++    """分层日收益表与逐日持仓（用于换手计算与复核）。"""
++
++    daily: pd.DataFrame
++    holdings: tuple[tuple[frozenset[str], ...], ...]
++    labels: tuple[str, ...]
++
++
++def _one_way_turnover(prev: frozenset[str], cur: frozenset[str]) -> float:
++    if not prev and not cur:
++        return 0.0
++    prev_w = {code: 1.0 / len(prev) for code in prev}
++    cur_w = {code: 1.0 / len(cur) for code in cur}
++    names = prev_w.keys() | cur_w.keys()
++    return 0.5 * sum(abs(cur_w.get(code, 0.0) - prev_w.get(code, 0.0))
++                     for code in names)
++
++
++def build_layer_portfolios(
++    factor_wide: pd.DataFrame,
++    forward_wide: pd.DataFrame,
++    *,
++    quantiles: int = 5,
++    min_names_per_layer: int = 2,
++) -> LayerPortfolios:
++    """按因子分位建层，返回日收益表（含 ``universe`` 与 ``long_short``）。"""
++    if quantiles < 2:
++        raise ValueError('quantiles 至少为 2')
++    if min_names_per_layer < 1:
++        raise ValueError('min_names_per_layer 至少为 1')
++    need = quantiles * min_names_per_layer
++
++    dates = factor_wide.index.intersection(forward_wide.index).sort_values()
++    codes = factor_wide.columns.intersection(forward_wide.columns)
++    if len(dates) == 0 or len(codes) == 0:
++        raise RequiresDataError('因子面板与收益面板没有共同交易日或共同代码，无法分层')
++
++    labels = tuple(f'layer_{i + 1}' for i in range(quantiles))
++    rows: dict[pd.Timestamp, list[float]] = {}
++    holdings: list[tuple[frozenset[str], ...]] = []
++    kept_dates: list[pd.Timestamp] = []
++
++    factor = factor_wide.loc[dates, codes]
++    forward = forward_wide.loc[dates, codes]
++    for day in dates:
++        f = factor.loc[day]
++        r = forward.loc[day]
++        mask = f.notna() & r.notna()
++        n_valid = int(mask.sum())
++        if n_valid < need:
++            continue
++        f_valid = f[mask]
++        r_valid = r[mask]
++        ranks = f_valid.rank(method='first').to_numpy(dtype='float64')
++        # 升序排名等频分桶：因子最小的一批进 layer_1
++        bucket = np.minimum(((ranks - 1.0) * quantiles / n_valid).astype(int),
++                            quantiles - 1)
++        layer_returns: list[float] = []
++        day_holdings: list[frozenset[str]] = []
++        for index in range(quantiles):
++            selected = bucket == index
++            names = f_valid.index[selected]
++            day_holdings.append(frozenset(str(code) for code in names))
++            layer_returns.append(
++                float(r_valid[selected].mean()) if selected.any() else math.nan)
++        rows[day] = [*layer_returns, float(r_valid.mean()),
++                     layer_returns[-1] - layer_returns[0]]
++        holdings.append(tuple(day_holdings))
++        kept_dates.append(day)
++
++    if not rows:
++        raise RequiresDataError(
++            f'没有交易日满足每层至少 {min_names_per_layer} 只（共需 {need} 只），'
++            '分层组合无法构建')
++
++    daily = pd.DataFrame.from_dict(
++        rows, orient='index',
++        columns=[*labels, UNIVERSE_COL, LONG_SHORT_COL])
++    daily.index.name = 'date'
++    # dates 已升序，kept_dates / holdings 与 daily.index 顺序一致
++    assert kept_dates == list(daily.index)
++    return LayerPortfolios(daily=daily, holdings=tuple(holdings), labels=labels)
++
++
++def _annualized_return(returns: pd.Series, annualization: int) -> float:
++    values = returns.dropna()
++    n = int(values.size)
++    if n == 0:
++        return math.nan
++    nav = float((1.0 + values).prod())
++    if nav <= 0:
++        return math.nan
++    return nav ** (annualization / n) - 1.0
++
++
++def _max_drawdown(returns: pd.Series) -> float:
++    values = returns.fillna(0.0)
++    if values.empty:
++        return math.nan
++    nav = (1.0 + values).cumprod()
++    drawdown = nav / nav.cummax() - 1.0
++    return float(drawdown.min())
++
++
++def _spearman(a: pd.Series, b: pd.Series) -> float:
++    if len(a) < 3 or a.nunique() < 2 or b.nunique() < 2:
++        # 常量输入的相关无定义，直接返回缺失，不让底层库发告警
++        return math.nan
++    value = float(a.corr(b, method='spearman'))
++    return value if math.isfinite(value) else math.nan
++
++
++def summarize_layers(
++    portfolios: LayerPortfolios,
++    *,
++    quantiles: int = 5,
++    annualization: int = 252,
++) -> tuple[pd.DataFrame, dict[str, float], float]:
++    """返回（分层统计表，多空统计，分层单调性）。
++
++    单调性 = 层序号 1..q 与各层日均收益的 Spearman 相关；越接近 1 表示因子
++    越高层收益越高，为单调递增。
++    """
++    daily = portfolios.daily
++    labels = portfolios.labels
++    if len(labels) != quantiles:
++        raise ValueError('labels 与 quantiles 不一致')
++
++    turnover: dict[str, list[float]] = {label: [] for label in labels}
++    for position, day in enumerate(daily.index):
++        current = portfolios.holdings[position]
++        if position == 0:
++            for label in labels:
++                turnover[label].append(math.nan)
++            continue
++        previous = portfolios.holdings[position - 1]
++        for index, label in enumerate(labels):
++            turnover[label].append(
++                _one_way_turnover(previous[index], current[index]))
++
++    universe_mean = float(daily[UNIVERSE_COL].mean())
++    records: dict[str, dict[str, float]] = {}
++    for index, label in enumerate(labels):
++        series = daily[label]
++        mean_daily = float(series.mean())
++        std = float(series.std(ddof=1))
++        turn = pd.Series(turnover[label], index=daily.index).dropna()
++        records[label] = {
++            'mean_daily': mean_daily,
++            'ann_return': _annualized_return(series, annualization),
++            'ann_vol': std * math.sqrt(annualization) if math.isfinite(std) else math.nan,
++            'sharpe': (mean_daily / std * math.sqrt(annualization)
++                       if std and math.isfinite(std) else math.nan),
++            'excess_ann': (mean_daily - universe_mean) * annualization,
++            'turnover_daily': float(turn.mean()) if not turn.empty else math.nan,
++            'turnover_annual': (float(turn.mean()) * annualization
++                                if not turn.empty else math.nan),
++            'win_rate': float((series > 0).mean()),
++            'n_days': float(series.notna().sum()),
++        }
++
++    layer_stats = pd.DataFrame.from_dict(records, orient='index')
++    if layer_stats.empty:
++        raise RequiresDataError('分层统计为空')
++
++    ls = daily[LONG_SHORT_COL]
++    ls_nav = (1.0 + ls.fillna(0.0)).cumprod()
++    ls_std = float(ls.std(ddof=1))
++    long_short = {
++        'ann_return': _annualized_return(ls, annualization),
++        'ann_vol': ls_std * math.sqrt(annualization) if math.isfinite(ls_std) else math.nan,
++        'sharpe': (float(ls.mean()) / ls_std * math.sqrt(annualization)
++                   if ls_std and math.isfinite(ls_std) else math.nan),
++        'max_drawdown': _max_drawdown(ls),
++        'win_rate': float((ls > 0).mean()),
++        'final_nav': float(ls_nav.iloc[-1]),
++        'n_days': float(ls.notna().sum()),
++    }
++    monotonicity = _spearman(
++        pd.Series(range(1, quantiles + 1), dtype='float64'),
++        pd.Series([records[label]['mean_daily'] for label in labels],
++                  dtype='float64'))
++    return layer_stats, long_short, monotonicity
+diff --git a/src/quant/factor_ic/panels.py b/src/quant/factor_ic/panels.py
+new file mode 100644
+index 0000000..2901024
+--- /dev/null
++++ b/src/quant/factor_ic/panels.py
+@@ -0,0 +1,173 @@
++"""因子面板与收益面板的归一化、前瞻收益构造。
++
++输入允许两种形态：
++    宽表：index/date 列为交易日，其余列每列一个代码；
++    长表：``date`` + ``code`` + 一个数值列（``factor`` / ``ret``）。
++
++前瞻收益口径（默认 ``mode='next'``）：
++    因子在 t 日收盘可得，持有期收益取 t 日之后**下一个**交易日的已实现收益，
++    即 ``fwd[t] = ret[t+1]``。收益面板须是完整交易日序列（缺失的交易日会让
++    ``shift(-1)`` 跨过缺口，等于把两日收益当一日），模块文档与 CLI 均写明。
++    ``mode='given'`` 表示调用方已自行给出前瞻收益，不做平移——仅供对拍，
++    默认路径禁止用它绕过前视检测。
++"""
++
++from __future__ import annotations
++
++from collections.abc import Iterable, Sequence
++from pathlib import Path
++
++import pandas as pd
++
++#: 日期列候选（大小写不敏感）
++DATE_ALIASES: tuple[str, ...] = ('date', 'trade_date', 'datetime', 'dt')
++#: 代码列候选（大小写不敏感）
++CODE_ALIASES: tuple[str, ...] = ('code', 'ts_code', 'symbol', 'asset')
++#: 数值列候选（按面板类型）
++VALUE_ALIASES: dict[str, tuple[str, ...]] = {
++    'factor': ('factor', 'factor_value', 'value', 'score'),
++    'ret': ('ret', 'return', 'returns', 'next_ret', 'fwd_ret', 'pct_chg'),
++}
++#: 表内列名（归一化后固定为 date / code / <name>）
++DATE_COL = 'date'
++CODE_COL = 'code'
++FACTOR_COL = 'factor'
++RET_COL = 'ret'
++
++RETURN_MODES: tuple[str, ...] = ('next', 'given')
++
++
++class RequiresDataError(RuntimeError):
++    """输入缺数据或缺列。
++
++    CLI 捕获后输出 ``{"status": "requires_data", "reason": ...}`` 并以退出码 3
++    结束，不产生任何数值，避免缺数据被补成假结果。
++    """
++
++
++def _match_column(columns: Iterable[object], aliases: Sequence[str]) -> str | None:
++    """按别名优先、大小写不敏感地匹配列名，返回原列名。"""
++    lowered = {str(col).strip().lower(): str(col) for col in columns}
++    for alias in aliases:
++        if alias in lowered:
++            return lowered[alias]
++    return None
++
++
++def _resolve_value_column(
++    frame: pd.DataFrame,
++    *,
++    value_col: str | None,
++    kind: str,
++    excluded: Sequence[str],
++) -> str:
++    if value_col is not None:
++        if value_col not in frame.columns:
++            raise RequiresDataError(f'指定的数值列不存在：{value_col}')
++        return value_col
++    candidates = [str(col) for col in frame.columns if col not in excluded]
++    preferred = _match_column(candidates, VALUE_ALIASES[kind])
++    if preferred is not None:
++        return preferred
++    if len(candidates) == 1:
++        return candidates[0]
++    raise RequiresDataError(
++        f'长表无法确定{kind}数值列：候选 {candidates}，请用 value_col 显式指定')
++
++
++def to_long_panel(
++    frame: pd.DataFrame,
++    *,
++    value_col: str | None = None,
++    kind: str = 'factor',
++) -> pd.DataFrame:
++    """把宽表或长表归一化成 ``date / code / <kind>`` 三列长表。
++
++    - 宽表：只认日期列，其余列全部视为代码；索引为日期且无日期列时自动落列。
++    - 长表：须同时有日期列与代码列；数值列按别名或唯一剩余列判定。
++    - 同一 ``(date, code)`` 重复行取最后一条；无法解析的日期与空代码丢弃，
++      数值列保留 NaN（表示缺失，不补零、不前向填充）。
++    """
++    if frame is None or frame.empty:
++        raise RequiresDataError('面板为空')
++
++    work = frame.copy()
++    if (not any(str(c) in DATE_ALIASES for c in work.columns)
++            and isinstance(work.index, pd.DatetimeIndex)):
++        work = work.reset_index()
++        first = str(work.columns[0])
++        if first not in DATE_ALIASES:
++            work = work.rename(columns={first: DATE_COL})
++
++    date_col = _match_column(work.columns, DATE_ALIASES)
++    if date_col is None:
++        raise RequiresDataError(
++            f'缺少日期列（支持 {DATE_ALIASES}），也无法从索引识别日期')
++    code_col = _match_column(work.columns, CODE_ALIASES)
++
++    if code_col is None:
++        value_cols = [str(c) for c in work.columns if str(c) != date_col]
++        if not value_cols:
++            raise RequiresDataError('宽表除日期列外没有任何代码列')
++        long = work.melt(
++            id_vars=[date_col], value_vars=value_cols,
++            var_name=CODE_COL, value_name=kind)
++    else:
++        if date_col == code_col:
++            raise RequiresDataError('日期列与代码列指向同一列，无法解析')
++        chosen = _resolve_value_column(
++            work, value_col=value_col, kind=kind,
++            excluded=[date_col, code_col])
++        long = work[[date_col, code_col, chosen]].rename(
++            columns={date_col: DATE_COL, code_col: CODE_COL, chosen: kind})
++
++    long = long.copy()
++    long[DATE_COL] = pd.to_datetime(long[DATE_COL], errors='coerce')
++    long[CODE_COL] = long[CODE_COL].astype('string').str.strip()
++    long[kind] = pd.to_numeric(long[kind], errors='coerce')
++    long = long.dropna(subset=[DATE_COL])
++    long = long[long[CODE_COL].notna() & (long[CODE_COL] != '')]
++    if long.empty:
++        raise RequiresDataError('归一化后没有任何有效 (date, code) 行')
++    long = long.drop_duplicates(subset=[DATE_COL, CODE_COL], keep='last')
++    return long[[DATE_COL, CODE_COL, kind]].reset_index(drop=True)
++
++
++def wide_panel(long: pd.DataFrame, name: str) -> pd.DataFrame:
++    """长表 → 宽表（index=交易日，columns=代码，float64）。"""
++    if name not in long.columns:
++        raise RequiresDataError(f'长表缺少数值列：{name}')
++    wide = long.pivot(index=DATE_COL, columns=CODE_COL, values=name).sort_index()
++    wide.columns = wide.columns.astype(str)
++    return wide.astype('float64')
++
++
++def forward_return_wide(returns_long: pd.DataFrame, *, mode: str = 'next') -> pd.DataFrame:
++    """收益长表 → 前瞻收益宽表。
++
++    ``mode='next'``：``shift(-1)``，末个交易日无下一日 → 全 NaN（不奖励无未来）。
++    ``mode='given'``：原样返回，视调用方已给前瞻收益（仅用于对拍/回归）。
++    """
++    if mode not in RETURN_MODES:
++        raise ValueError(f'mode 必须是 {RETURN_MODES} 之一，收到 {mode!r}')
++    wide = wide_panel(returns_long, RET_COL)
++    if mode == 'given':
++        return wide
++    return wide.shift(-1)
++
++
++def read_table(path: str | Path) -> pd.DataFrame:
++    """按后缀读取 parquet / csv；文件缺失或为空视为缺数据。"""
++    target = Path(path)
++    if not target.is_file():
++        raise RequiresDataError(f'输入文件不存在：{target}')
++    suffix = target.suffix.lower()
++    if suffix in {'.parquet', '.pq'}:
++        frame = pd.read_parquet(target)
++    elif suffix in {'.csv', '.txt'}:
++        frame = pd.read_csv(target)
++    else:
++        raise RequiresDataError(f'不支持的文件类型：{target.suffix}（仅 parquet/csv）')
++    if frame.empty:
++        raise RequiresDataError(f'输入文件为空：{target}')
++    return frame
+diff --git a/src/quant/factor_ic/pipeline.py b/src/quant/factor_ic/pipeline.py
+new file mode 100644
+index 0000000..0be5ef1
+--- /dev/null
++++ b/src/quant/factor_ic/pipeline.py
+@@ -0,0 +1,250 @@
++"""因子分层与 IC 链的编排入口。
++
++一次调用完成：面板归一化 → 前瞻收益 → 逐日 IC/RankIC → 分层组合 → 汇总。
++缺数据统一抛 :class:`RequiresDataError`，由 CLI 转成 ``requires_data`` 与退出码 3。
++"""
++
++from __future__ import annotations
++
++import math
++from dataclasses import asdict, dataclass
++from typing import Any, cast
++
++import pandas as pd
++
++from .ic import daily_ic, summarize_ic
++from .layers import (
++    LONG_SHORT_COL,
++    UNIVERSE_COL,
++    build_layer_portfolios,
++    summarize_layers,
++)
++from .panels import (
++    FACTOR_COL,
++    RET_COL,
++    RETURN_MODES,
++    RequiresDataError,
++    forward_return_wide,
++    to_long_panel,
++    wide_panel,
++)
++
++MAX_QUANTILES = 20
++
++
++@dataclass(frozen=True)
++class FactorICConfig:
++    """评估口径；默认值与产品默认一致（5 分层、下一交易日收益）。"""
++
++    quantiles: int = 5
++    min_obs: int = 5
++    min_names_per_layer: int = 2
++    annualization: int = 252
++    return_mode: str = 'next'
++
++    def validate(self) -> None:
++        if not 2 <= self.quantiles <= MAX_QUANTILES:
++            raise ValueError(f'quantiles 必须落在 [2, {MAX_QUANTILES}]')
++        if self.min_obs < 2:
++            raise ValueError('min_obs 至少为 2')
++        if self.min_names_per_layer < 1:
++            raise ValueError('min_names_per_layer 至少为 1')
++        if self.annualization <= 0:
++            raise ValueError('annualization 必须为正')
++        if self.return_mode not in RETURN_MODES:
++            raise ValueError(f'return_mode 必须是 {RETURN_MODES} 之一')
++
++
++@dataclass
++class FactorICResult:
++    """评估结果；``to_dict`` 只出标量，明细留在 ``ic_daily`` / ``layer_daily``。"""
++
++    config: FactorICConfig
++    ic_daily: pd.DataFrame
++    ic_summary: dict[str, float]
++    layer_daily: pd.DataFrame
++    layer_summary: pd.DataFrame
++    long_short: dict[str, float]
++    monotonicity: float
++    n_codes: int
++
++    @property
++    def n_days(self) -> int:
++        return int(len(self.ic_daily))
++
++    def to_dict(self) -> dict[str, Any]:
++        layers = {
++            str(label): _clean(row.to_dict())
++            for label, row in self.layer_summary.iterrows()
++        }
++        payload: dict[str, Any] = {
++            'status': 'ok',
++            'config': asdict(self.config),
++            'n_codes': self.n_codes,
++            'n_ic_days': self.n_days,
++            'n_layer_days': int(len(self.layer_daily)),
++            'ic': _clean(self.ic_summary),
++            'layers': layers,
++            'long_short': _clean(self.long_short),
++            'monotonicity': _round(self.monotonicity),
++        }
++        return payload
++
++    def to_markdown(self) -> str:
++        cfg = self.config
++        ic = self.ic_summary
++        lines = [
++            '# 因子分层与 IC 链结果',
++            '',
++            '## 口径',
++            '',
++            f'- 分层：{cfg.quantiles} 分位，层内等权，`layer_1` 为因子最小层。',
++            f'- 收益：`{cfg.return_mode}` '
++            + ('（t 日因子对 t+1 日已实现收益，无前视）' if cfg.return_mode == 'next'
++               else '（调用方已给前瞻收益，仅用于对拍）'),
++            f'- 有效样本：每日 ≥ {cfg.min_obs} 只、每层 ≥ {cfg.min_names_per_layer} 只；'
++            f'年化 {cfg.annualization} 个交易日；未扣交易成本。',
++            f'- 覆盖：{self.n_codes} 只代码，IC 有效 {self.n_days} 个交易日，'
++            f'分层有效 {len(self.layer_daily)} 个交易日。',
++            '',
++            '## IC / RankIC',
++            '',
++            '| 指标 | IC | RankIC |',
++            '|---|---:|---:|',
++            f'| 均值 | {_fmt(ic.get("ic_mean"))} | {_fmt(ic.get("rank_ic_mean"))} |',
++            f'| 标准差 | {_fmt(ic.get("ic_std"))} | {_fmt(ic.get("rank_ic_std"))} |',
++            f'| ICIR | {_fmt(ic.get("icir"))} | {_fmt(ic.get("rank_icir"))} |',
++            f'| t 值 | {_fmt(ic.get("ic_t"))} | {_fmt(ic.get("rank_ic_t"))} |',
++            f'| 正比例 | {_fmt(ic.get("ic_positive_ratio"))} | '
++            f'{_fmt(ic.get("rank_ic_positive_ratio"))} |',
++            '',
++            '## 分层组合（毛收益）',
++            '',
++            '| 层 | 日均收益 | 年化收益 | 年化超额 | 年化波动 | Sharpe | '
++            '日均换手 | 年化换手 | 胜率 |',
++            '|---|---:|---:|---:|---:|---:|---:|---:|---:|',
++        ]
++        for label, row in self.layer_summary.iterrows():
++            lines.append(
++                f'| {label} | {_fmt(row.get("mean_daily"))} | '
++                f'{_pct(row.get("ann_return"))} | {_pct(row.get("excess_ann"))} | '
++                f'{_pct(row.get("ann_vol"))} | {_fmt(row.get("sharpe"))} | '
++                f'{_pct(row.get("turnover_daily"))} | '
++                f'{_pct(row.get("turnover_annual"))} | '
++                f'{_pct(row.get("win_rate"))} |')
++        ls = self.long_short
++        lines += [
++            '',
++            '## 多空（最高层 − 最低层）',
++            '',
++            f'- 年化收益：{_pct(ls.get("ann_return"))}；'
++            f'年化波动：{_pct(ls.get("ann_vol"))}；'
++            f'Sharpe：{_fmt(ls.get("sharpe"))}',
++            f'- 最大回撤：{_pct(ls.get("max_drawdown"))}；'
++            f'胜率：{_pct(ls.get("win_rate"))}；'
++            f'期末净值：{_fmt(ls.get("final_nav"))}',
++            f'- 分层单调性（层序号 vs 日均收益 Spearman）：{_fmt(self.monotonicity)}',
++            '',
++            '## 已知边界',
++            '',
++            '- 未扣交易成本、未做涨跌停/停牌撮合，只回答「信号方向与强弱」，'
++            '不能直接当可交易收益。',
++            '- 收益面板须是完整交易日序列；缺交易日时 `shift(-1)` 会跨过缺口，'
++            '把多日收益当一日。',
++            '- IC 采用横截面相关，极端值未做去极值/中性化，行业与市值暴露需另行处理。',
++            '',
++        ]
++        return '\n'.join(lines)
++
++
++def _number(value: object) -> float | None:
++    if value is None:
++        return None
++    try:
++        number = float(cast(float, value))
++    except (TypeError, ValueError):
++        return None
++    return number if math.isfinite(number) else None
++
++
++def _round(value: object) -> float | None:
++    number = _number(value)
++    return None if number is None else round(number, 6)
++
++
++def _clean(values: dict[str, Any]) -> dict[str, Any]:
++    return {str(key): _round(value) for key, value in values.items()}
++
++
++def _fmt(value: object) -> str:
++    number = _number(value)
++    return '—' if number is None else f'{number:.4f}'
++
++
++def _pct(value: object) -> str:
++    number = _number(value)
++    return '—' if number is None else f'{number * 100:.2f}%'
++
++
++def analyze_factor_ic(
++    factor_panel: pd.DataFrame,
++    return_panel: pd.DataFrame,
++    *,
++    config: FactorICConfig | None = None,
++    factor_col: str | None = None,
++    ret_col: str | None = None,
++) -> FactorICResult:
++    """因子面板 + 收益面板 → IC 与分层结果。
++
++    ``factor_panel`` / ``return_panel`` 支持宽表或长表；长表可用
++    ``factor_col`` / ``ret_col`` 指定数值列。任一环节缺数据抛
++    :class:`RequiresDataError`，不返回部分结果或占位数值。
++    """
++    cfg = config or FactorICConfig()
++    cfg.validate()
++
++    factor_long = to_long_panel(factor_panel, value_col=factor_col, kind='factor')
++    returns_long = to_long_panel(return_panel, value_col=ret_col, kind='ret')
++    factor_wide = wide_panel(factor_long, FACTOR_COL)
++    forward_wide = forward_return_wide(returns_long, mode=cfg.return_mode)
++
++    common_codes = factor_wide.columns.intersection(forward_wide.columns)
++    need = cfg.quantiles * cfg.min_names_per_layer
++    if len(common_codes) < need:
++        raise RequiresDataError(
++            f'因子与收益的共同代码只有 {len(common_codes)} 只，'
++            f'低于分层所需 {need} 只')
++
++    factor_wide = factor_wide.loc[:, common_codes]
++    forward_wide = forward_wide.loc[:, common_codes]
++
++    ic_daily = daily_ic(factor_wide, forward_wide, min_obs=cfg.min_obs)
++    ic_summary = summarize_ic(ic_daily)
++    portfolios = build_layer_portfolios(
++        factor_wide, forward_wide,
++        quantiles=cfg.quantiles,
++        min_names_per_layer=cfg.min_names_per_layer)
++    layer_summary, long_short, monotonicity = summarize_layers(
++        portfolios, quantiles=cfg.quantiles, annualization=cfg.annualization)
++
++    return FactorICResult(
++        config=cfg,
++        ic_daily=ic_daily,
++        ic_summary=ic_summary,
++        layer_daily=portfolios.daily,
++        layer_summary=layer_summary,
++        long_short=long_short,
++        monotonicity=monotonicity,
++        n_codes=int(len(common_codes)),
++    )
++
++
++__all__ = [
++    'FactorICConfig',
++    'FactorICResult',
++    'LONG_SHORT_COL',
++    'RET_COL',
++    'RequiresDataError',
++    'UNIVERSE_COL',
++    'analyze_factor_ic',
++]
+diff --git a/tests/test_factor_ic.py b/tests/test_factor_ic.py
+new file mode 100644
+index 0000000..edaa0e8
+--- /dev/null
++++ b/tests/test_factor_ic.py
+@@ -0,0 +1,233 @@
++"""因子分层与 IC 链的合成面板测试。
++
++覆盖：已知 IC 符号、分层单调性、缺失值处理、前视检测、宽/长表一致性、
++requires_data 与 CLI 退出码。收益面板中的 ``ret`` 是当日已实现收益，
++默认链路取下一交易日（``shift(-1)``）。
++"""
++
++from __future__ import annotations
++
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++import pytest
++
++from src.quant.factor_ic import (
++    FactorICConfig,
++    RequiresDataError,
++    analyze_factor_ic,
++)
++
++ROOT = Path(__file__).resolve().parents[1]
++CLI = ROOT / 'tools' / 'factor_ic.py'
++
++DATES = pd.bdate_range('2024-01-02', periods=40)
++CODES = [f'{index:06d}' for index in range(30)]
++
++
++def _factor_wide(dates: pd.DatetimeIndex = DATES,
++                 codes: list[str] = CODES, seed: int = 7) -> pd.DataFrame:
++    rng = np.random.default_rng(seed)
++    values = np.arange(len(codes), dtype='float64')[None, :]
++    values = values + rng.normal(0.0, 0.1, size=(len(dates), len(codes)))
++    return pd.DataFrame(values, index=dates, columns=codes)
++
++
++def _return_wide(slope: float = 0.01, seed: int = 11,
++                 dates: pd.DatetimeIndex = DATES,
++                 codes: list[str] = CODES) -> pd.DataFrame:
++    rng = np.random.default_rng(seed)
++    values = slope * np.arange(len(codes), dtype='float64')[None, :]
++    values = values + rng.normal(0.0, 0.0005, size=(len(dates), len(codes)))
++    return pd.DataFrame(values, index=dates, columns=codes)
++
++
++def _to_long(frame: pd.DataFrame, name: str) -> pd.DataFrame:
++    wide = frame.copy()
++    wide.index.name = 'date'
++    long = wide.stack().rename(name).reset_index()
++    long.columns = ['date', 'code', name]
++    return long
++
++
++def _validate(result) -> None:
++    assert result.ic_daily['ic'].notna().all()
++    assert result.ic_daily['rank_ic'].notna().all()
++    assert np.isfinite(result.ic_summary['ic_mean'])
++    assert np.isfinite(result.long_short['final_nav'])
++
++
++def test_positive_ic_and_monotone_layers():
++    result = analyze_factor_ic(_factor_wide(), _return_wide())
++    _validate(result)
++    assert result.config.quantiles == 5
++    assert result.config.return_mode == 'next'
++    assert result.ic_summary['rank_ic_mean'] > 0.9
++    assert result.ic_summary['ic_mean'] > 0.9
++    assert result.monotonicity > 0.9
++    layers = result.layer_summary
++    assert len(layers) == 5
++    assert layers.loc['layer_1', 'ann_return'] < layers.loc['layer_5', 'ann_return']
++    assert (layers['ann_return'].diff().dropna() > 0).all()
++    assert result.long_short['final_nav'] > 1.0
++
++
++def test_negative_ic_flips_direction():
++    result = analyze_factor_ic(_factor_wide(), _return_wide(slope=-0.01))
++    _validate(result)
++    assert result.ic_summary['rank_ic_mean'] < -0.9
++    assert result.monotonicity < -0.9
++    assert result.layer_summary.loc['layer_1', 'ann_return'] > \
++        result.layer_summary.loc['layer_5', 'ann_return']
++    assert result.long_short['final_nav'] < 1.0
++
++
++def test_ten_quantiles_supported():
++    codes = [f'{index:06d}' for index in range(40)]
++    result = analyze_factor_ic(
++        _factor_wide(codes=codes), _return_wide(codes=codes),
++        config=FactorICConfig(quantiles=10))
++    _validate(result)
++    assert len(result.layer_summary) == 10
++    assert result.monotonicity > 0.9
++
++
++def test_missing_values_are_dropped_not_filled():
++    factor = _factor_wide()
++    returns = _return_wide()
++    factor.iloc[:5, :4] = np.nan
++    returns.iloc[10, 5:9] = np.nan
++    # 某天只留 3 只有效样本，低于 min_obs=5，应整体跳过该日 IC
++    factor.iloc[20, 3:] = np.nan
++
++    result = analyze_factor_ic(factor, returns)
++    _validate(result)
++    assert len(result.ic_daily) < len(DATES) - 1
++    assert result.ic_daily['n_obs'].max() <= len(CODES)
++    # 收益在 t 日缺失，影响的是 t-1 日的前瞻收益（fwd[t-1] = ret[t]）
++    assert result.ic_daily.loc[DATES[9], 'n_obs'] == len(CODES) - 4
++    assert DATES[20] not in result.ic_daily.index
++    # 分层同样只用有效样本，缺值不补零
++    assert (result.layer_daily.notna().all()).all()
++
++
++def test_lookahead_switch_changes_ic_materially():
++    """把 t+1 收益换成 t 收益（given 模式）后逐日 IC 应整体反号。"""
++    factor = pd.DataFrame(
++        np.tile(np.arange(len(CODES), dtype='float64'), (len(DATES), 1)),
++        index=DATES, columns=CODES)
++    sign = np.where(np.arange(len(DATES)) % 2 == 0, 1.0, -1.0)[:, None]
++    returns = pd.DataFrame(
++        0.01 * np.arange(len(CODES), dtype='float64')[None, :] * sign,
++        index=DATES, columns=CODES)
++
++    forward = analyze_factor_ic(factor, returns)
++    peek = analyze_factor_ic(
++        factor, returns, config=FactorICConfig(return_mode='given'))
++
++    forward_ic = forward.ic_daily['rank_ic']
++    peek_ic = peek.ic_daily['rank_ic']
++    shared = forward_ic.index.intersection(peek_ic.index)
++    assert len(shared) > 20
++    diff = (forward_ic.loc[shared] - peek_ic.loc[shared]).abs()
++    assert diff.mean() > 1.5
++    assert (forward_ic.loc[shared] + peek_ic.loc[shared]).abs().max() < 1e-9
++    # 默认链路必须是「下一交易日」，不允许拿当日收益冒名
++    assert forward.config.return_mode == 'next'
++    assert forward.ic_daily.loc[DATES[0], 'rank_ic'] == pytest.approx(-1.0, abs=1e-9)
++
++
++def test_wide_and_long_inputs_agree():
++    factor = _factor_wide()
++    returns = _return_wide()
++    wide = analyze_factor_ic(factor, returns)
++    long = analyze_factor_ic(_to_long(factor, 'factor'), _to_long(returns, 'ret'))
++    assert wide.ic_summary['rank_ic_mean'] == pytest.approx(
++        long.ic_summary['rank_ic_mean'], abs=1e-12)
++    assert wide.layer_summary.equals(long.layer_summary)
++
++
++def test_explicit_value_columns():
++    factor = _factor_wide()
++    returns = _return_wide()
++    # 数值列名不在别名表里，必须靠 factor_col 显式指定
++    factor_long = _to_long(factor, 'raw_signal')
++    result = analyze_factor_ic(factor_long, returns, factor_col='raw_signal')
++    _validate(result)
++    assert result.ic_summary['rank_ic_mean'] > 0.9
++
++
++def test_requires_data_on_empty_and_missing_columns():
++    with pytest.raises(RequiresDataError):
++        analyze_factor_ic(pd.DataFrame(), _return_wide())
++    with pytest.raises(RequiresDataError):
++        # 长表有多个候选数值列，无法判定因子列
++        analyze_factor_ic(
++            pd.DataFrame({'date': DATES, 'code': CODES[0],
++                          'a': 1.0, 'b': 2.0}),
++            _return_wide())
++    with pytest.raises(RequiresDataError):
++        # 长表只有日期与代码，缺少数值列
++        analyze_factor_ic(
++            pd.DataFrame({'date': DATES[:5], 'code': CODES[0]}),
++            _return_wide())
++
++
++def test_requires_data_when_no_common_trading_days():
++    factor = _factor_wide(dates=pd.bdate_range('2023-01-02', periods=10),
++                          codes=CODES[:10])
++    returns = _return_wide(dates=pd.bdate_range('2024-06-03', periods=10),
++                           codes=CODES[:10])
++    with pytest.raises(RequiresDataError):
++        analyze_factor_ic(factor, returns)
++
++
++def test_requires_data_when_too_few_codes_for_layers():
++    codes = CODES[:6]
++    with pytest.raises(RequiresDataError):
++        analyze_factor_ic(_factor_wide(codes=codes), _return_wide(codes=codes))
++
++
++def test_cli_requires_data_exit_code(tmp_path: Path):
++    factor_path = tmp_path / 'factor.csv'
++    returns_path = tmp_path / 'returns.csv'
++    _to_long(_factor_wide(), 'factor').to_csv(factor_path, index=False)
++    other_dates = pd.bdate_range('2025-01-02', periods=len(DATES))
++    _to_long(_return_wide(dates=other_dates), 'ret').to_csv(
++        returns_path, index=False)
++    completed = subprocess.run(
++        [sys.executable, str(CLI), '--factor', str(factor_path),
++         '--returns', str(returns_path), '--output-dir', str(tmp_path / 'out')],
++        cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8')
++    assert completed.returncode == 3, completed.stderr
++    payload = json.loads(completed.stdout)
++    assert payload['status'] == 'requires_data'
++    assert payload['reason']
++    assert not (tmp_path / 'out').exists()
++
++
++def test_cli_writes_outputs(tmp_path: Path):
++    factor_path = tmp_path / 'factor.csv'
++    returns_path = tmp_path / 'returns.csv'
++    _to_long(_factor_wide(), 'factor').to_csv(factor_path, index=False)
++    _to_long(_return_wide(), 'ret').to_csv(returns_path, index=False)
++    out = tmp_path / 'out'
++    completed = subprocess.run(
++        [sys.executable, str(CLI), '--factor', str(factor_path),
++         '--returns', str(returns_path), '--quantiles', '10',
++         '--output-dir', str(out)],
++        cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8')
++    assert completed.returncode == 0, completed.stderr
++    payload = json.loads(completed.stdout)
++    assert payload['status'] == 'ok'
++    assert payload['config']['quantiles'] == 10
++    assert (out / 'factor_ic_metrics.json').is_file()
++    assert (out / 'factor_ic_report.md').is_file()
++    daily = pd.read_csv(out / 'factor_ic_daily.csv')
++    assert len(daily) == payload['n_ic_days']
++    assert set(daily.columns) == {'date', 'ic', 'rank_ic', 'n_obs'}
++    assert '分层组合' in (out / 'factor_ic_report.md').read_text(encoding='utf-8')
+diff --git a/tests/test_reporting_grid_and_execution.py b/tests/test_reporting_grid_and_execution.py
+new file mode 100644
+index 0000000..c6511bb
+--- /dev/null
++++ b/tests/test_reporting_grid_and_execution.py
+@@ -0,0 +1,364 @@
++#!/usr/bin/env python3
++
++"""网格热图与成交质量看板单测：矩阵形状/取值、缺格标记、成交率与滑点、
++分桶边界、缺列提示。全部离线，不读 ``data/``、不跑回测。
++"""
++
++from __future__ import annotations
++
++import csv
++import json
++from pathlib import Path
++
++import pandas as pd
++import pytest
++
++from src.backtest.reporting import execution_quality as eq
++from src.backtest.reporting import grid_heatmap as gh
++from src.backtest.repro import exits
++from src.backtest.repro import grid as grid_mod
++from tools import performance_report as perf_cli
++from tools.repro import grid_scan as grid_cli
++
++
++def _payload() -> dict:
++    """2×2 网格：一个点失败、一个组合缺格。"""
++    return {
++        'grid': {'cost.slippage_bps': [5, 10],
++                 'factor.quantile.buckets': [5, 10]},
++        'name': 'demo',
++        'points': [
++            {'point': 1, 'cost.slippage_bps': 5,
++             'factor.quantile.buckets': 5, 'status': 'ok',
++             'annual': 0.11, 'max_drawdown': 0.2, 'sharpe': 1.1},
++            {'point': 2, 'cost.slippage_bps': 5,
++             'factor.quantile.buckets': 10, 'status': 'ok',
++             'annual': 0.09, 'max_drawdown': 0.25, 'sharpe': 0.8},
++            {'point': 3, 'cost.slippage_bps': 10,
++             'factor.quantile.buckets': 5, 'status': 'failed',
++             'annual': None, 'max_drawdown': None, 'sharpe': None,
++             'error': 'SpecError: bad'},
++        ],
++    }
++
++
++# ---------------------------------------------------------------- 网格热图
++
++
++def test_heatmap_matrix_shape_and_values():
++    scan = gh.scan_from_payload(_payload(), source='demo.json')
++    heat = gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                            col_key='factor.quantile.buckets', metric='annual')
++    assert heat.rows == [5, 10]
++    assert heat.cols == [5, 10]
++    assert len(heat.values) == 2 and all(len(row) == 2 for row in heat.values)
++    assert heat.values[0] == [0.11, 0.09]
++    # 失败点与缺失组合都留空，不补 0
++    assert heat.values[1] == [None, None]
++    assert heat.status == gh.STATUS_OK
++    assert heat.metric_source == gh.SOURCE_PROVIDED
++    assert heat.point_count == 3 and heat.ok_points == 2
++
++
++def test_heatmap_missing_cells_are_classified():
++    scan = gh.scan_from_payload(_payload())
++    heat = gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                            col_key='factor.quantile.buckets', metric='annual')
++    reasons = {(item['row'], item['col']): item['reason'] for item in heat.missing}
++    assert reasons[(10, 5)] == gh.POINT_FAILED
++    assert reasons[(10, 10)] == gh.MISSING_POINT
++    assert gh.missing_summary(heat) == {gh.POINT_FAILED: 1, gh.MISSING_POINT: 1}
++
++
++def test_heatmap_metric_unavailable_marks_requires_data(tmp_path: Path):
++    """CSV 汇总没有 sharpe 列：整张图标 requires_data，不伪造数值。"""
++    csv_path = tmp_path / 'grid.csv'
++    scan = gh.scan_from_payload(_payload())
++    grid_mod.write_summary_csv(csv_path, scan.points, scan.param_keys)
++    loaded = gh.scan_from_csv(csv_path)
++    heat = gh.build_heatmap(loaded, row_key='cost.slippage_bps',
++                            col_key='factor.quantile.buckets', metric='sharpe')
++    assert heat.metric_source == gh.SOURCE_UNAVAILABLE
++    assert heat.status == gh.STATUS_REQUIRES_DATA
++    assert all(value is None for row in heat.values for value in row)
++    reasons = [item['reason'] for item in heat.missing]
++    assert reasons.count(gh.METRIC_UNAVAILABLE) == 2
++    assert gh.POINT_FAILED in reasons and gh.MISSING_POINT in reasons
++
++
++def test_heatmap_sharpe_derived_from_nav():
++    """带 nav 的 JSON 点按净值现算 Sharpe，并标 derived_from_nav。"""
++    index = pd.bdate_range('2024-01-02', periods=60)
++    nav = [[day.strftime('%Y-%m-%d'), 1_000_000.0 * (1.0 + 0.001) ** i]
++           for i, day in enumerate(index)]
++    payload = {'grid': {'k': [1], 'j': [1]}, 'points': [
++        {'point': 1, 'k': 1, 'j': 1, 'status': 'ok', 'nav': nav}]}
++    scan = gh.scan_from_payload(payload)
++    assert scan.derived_sharpe == 1
++    assert scan.points[0]['sharpe'] > 0
++    heat = gh.build_heatmap(scan, row_key='k', col_key='j', metric='sharpe')
++    assert heat.metric_source == gh.SOURCE_DERIVED
++    assert heat.status == gh.STATUS_OK
++    assert heat.values[0][0] == pytest.approx(scan.points[0]['sharpe'])
++
++
++def test_matrix_csv_roundtrip(tmp_path: Path):
++    scan = gh.scan_from_payload(_payload())
++    heat = gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                            col_key='factor.quantile.buckets', metric='annual')
++    out = gh.write_matrix_csv(tmp_path / 'matrix.csv', heat)
++    frame = pd.read_csv(out)
++    assert list(frame.columns) == ['cost.slippage_bps\\factor.quantile.buckets',
++                                   '5', '10']
++    assert frame.iloc[0, 1] == pytest.approx(0.11)
++    assert pd.isna(frame.iloc[1, 1]) and pd.isna(frame.iloc[1, 2])
++
++
++def test_text_heatmap_marks_empty_cells():
++    scan = gh.scan_from_payload(_payload())
++    heat = gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                            col_key='factor.quantile.buckets', metric='annual')
++    text = gh.render_text_heatmap(heat)
++    assert '--' in text
++    assert '缺格 2 个' in text
++    html = gh.render_heatmap_html(heat, plotly_mode='cdn')
++    assert html is None or 'plotly' in html.lower()
++
++
++def test_heatmap_rejects_unknown_param_and_metric():
++    scan = gh.scan_from_payload(_payload())
++    with pytest.raises(ValueError, match='不在本次网格'):
++        gh.build_heatmap(scan, row_key='nope', col_key='cost.slippage_bps')
++    with pytest.raises(ValueError, match='不受支持'):
++        gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                         col_key='factor.quantile.buckets', metric='sharpe_ratio')
++    with pytest.raises(ValueError, match='不能相同'):
++        gh.build_heatmap(scan, row_key='cost.slippage_bps',
++                         col_key='cost.slippage_bps')
++
++
++def test_grid_scan_cli_heatmap_from_csv(tmp_path: Path):
++    csv_path = tmp_path / 'grid.csv'
++    scan = gh.scan_from_payload(_payload())
++    grid_mod.write_summary_csv(csv_path, scan.points, scan.param_keys)
++    matrix = tmp_path / 'matrix.csv'
++    md_path = tmp_path / 'heat.md'
++    code = grid_cli.main([
++        '--heatmap-from', str(csv_path),
++        '--heatmap-row', 'cost.slippage_bps',
++        '--heatmap-col', 'factor.quantile.buckets',
++        '--heatmap-csv', str(matrix),
++        '--heatmap-md', str(md_path)])
++    assert code == exits.EXIT_OK
++    assert matrix.is_file() and md_path.is_file()
++    assert 'cost.slippage_bps' in matrix.read_text(encoding='utf-8')
++    assert '参数网格热图' in md_path.read_text(encoding='utf-8')
++
++
++def test_grid_scan_cli_heatmap_requires_row_and_col(tmp_path: Path):
++    csv_path = tmp_path / 'grid.csv'
++    scan = gh.scan_from_payload(_payload())
++    grid_mod.write_summary_csv(csv_path, scan.points, scan.param_keys)
++    code = grid_cli.main(['--heatmap-from', str(csv_path),
++                          '--heatmap-row', 'cost.slippage_bps'])
++    assert code == exits.EXIT_USAGE
++
++
++def test_grid_scan_cli_heatmap_json_payload(tmp_path: Path):
++    csv_path = tmp_path / 'grid.csv'
++    scan = gh.scan_from_payload(_payload())
++    grid_mod.write_summary_csv(csv_path, scan.points, scan.param_keys)
++    code = grid_cli.main(['--heatmap-from', str(csv_path),
++                          '--heatmap-row', 'cost.slippage_bps',
++                          '--heatmap-col', 'factor.quantile.buckets',
++                          '--json'])
++    assert code == exits.EXIT_OK
++
++
++# ------------------------------------------------------------ 成交质量看板
++
++
++def _trades_frame(**overrides) -> pd.DataFrame:
++    rows = [
++        {'date': '2026-01-05', 'stock_code': '600000', 'signal': 'buy',
++         'price': 10.1, 'requested_shares': 1000, 'filled_shares': 1000,
++         'adv': 2e8, 'arrival_price': 10.0, 'vwap': 10.05,
++         'market_cap': 3e10},
++        {'date': '2026-01-06', 'stock_code': '600001', 'signal': 'sell',
++         'price': 9.8, 'requested_shares': 1000, 'filled_shares': 400,
++         'adv': 6e7, 'arrival_price': 10.0, 'vwap': 10.0,
++         'market_cap': 1e10},
++        {'date': '2026-01-07', 'stock_code': '600002', 'signal': 'buy',
++         'price': 20.0, 'requested_shares': 500, 'filled_shares': 0,
++         'adv': 1.5e9, 'arrival_price': 20.0, 'vwap': 20.0,
++         'market_cap': 2e11},
++    ]
++    frame = pd.DataFrame(rows)
++    # 绩效报告的 trades 归一化要求 shares 列（成交股数），与 filled_shares 同值
++    frame['shares'] = frame['filled_shares']
++    for key, value in overrides.items():
++        frame[key] = value
++    return frame
++
++
++def test_fill_rate_and_status_counts():
++    board = eq.build_execution_quality(_trades_frame())
++    fill = board['summary']['fill']
++    assert board['status'] == eq.STATUS_OK
++    assert board['missing'] == []
++    assert fill['fill_rate'] == pytest.approx(1400 / 2500)
++    assert (fill['filled_count'], fill['partial_count'],
++            fill['unfilled_count']) == (1, 1, 1)
++    assert fill['requested_shares'] == pytest.approx(2500.0)
++
++
++def test_fill_status_column_overrides_derivation():
++    frame = _trades_frame(fill_status=['filled', 'blocked', 'expired'])
++    board = eq.build_execution_quality(frame)
++    assert board['summary']['fill']['unfilled_count'] == 2
++    assert board['summary']['fill']['filled_count'] == 1
++
++
++def test_slippage_two_benchmarks_with_side_sign():
++    board = eq.build_execution_quality(_trades_frame())
++    rows = {row['stock_code']: row for row in board['rows']}
++    # 买入：成交价高于到达价 = 不利（正 bp）
++    assert rows['600000']['slippage_bps_arrival'] == pytest.approx(100.0)
++    assert rows['600000']['slippage_bps_vwap'] == pytest.approx(
++        (10.1 - 10.05) / 10.05 * 1e4)
++    # 卖出：成交价低于到达价 = 不利（正 bp）
++    assert rows['600001']['slippage_bps_arrival'] == pytest.approx(200.0)
++    # 未成交行没有成交滑点，不填 0
++    assert rows['600002']['slippage_bps_arrival'] is None
++    assert rows['600002']['slippage_bps_vwap'] is None
++    assert board['summary']['slippage_arrival']['count'] == 2
++
++
++def test_participation_rate_and_adv_buckets():
++    board = eq.build_execution_quality(_trades_frame())
++    rows = {row['stock_code']: row for row in board['rows']}
++    assert rows['600000']['participation_rate'] == pytest.approx(
++        10.1 * 1000 / 2e8)
++    buckets = {item['bucket']: item for item in board['buckets']['adv']}
++    assert buckets['[2亿, 10亿)']['count'] == 1
++    assert buckets['[5000万, 2亿)']['count'] == 1
++    assert buckets['[10亿, —)']['count'] == 1
++
++
++def test_bucket_boundaries_are_left_closed_right_open():
++    edges = (5e7, 2e8, 1e9)
++    assert eq.bucket_index(4.99e7, edges) == 0
++    assert eq.bucket_index(5e7, edges) == 1
++    assert eq.bucket_index(2e8, edges) == 2
++    assert eq.bucket_index(1e9, edges) == 3
++    assert eq.bucket_index(None, edges) is None
++    assert eq.bucket_index(float('nan'), edges) is None
++    assert eq.bucket_label(0, edges) == '[—, 5000万)'
++    assert eq.bucket_label(3, edges) == '[10亿, —)'
++    assert eq.bucket_label(None, edges) == 'unknown'
++    frame = pd.DataFrame([{'signal': 'buy', 'price': 1.0,
++                           'requested_shares': 2, 'filled_shares': 2,
++                           'adv': 2e8, 'market_cap': 5e9}])
++    board = eq.build_execution_quality(frame)
++    assert board['rows'][0]['adv_bucket'] == '[2亿, 10亿)'
++    assert board['rows'][0]['cap_bucket'] == '[50亿, 200亿)'
++
++
++def test_missing_columns_mark_requires_data_without_fake_values():
++    frame = pd.DataFrame([{'date': '2026-01-05', 'signal': 'buy',
++                           'price': 10.0, 'shares': 100}])
++    board = eq.build_execution_quality(frame)
++    assert board['status'] == eq.STATUS_REQUIRES_DATA
++    assert 'requested_shares' in board['missing']
++    assert 'adv' in board['missing']
++    assert 'arrival_price' in board['missing']
++    assert 'vwap' in board['missing']
++    assert 'market_cap' in board['missing']
++    fill = board['summary']['fill']
++    assert fill['fill_rate'] is None
++    assert fill['requested_shares'] is None
++    assert fill['status'] == eq.STATUS_OK  # 成交量列在，可判全部成交
++    assert board['summary']['participation']['status'] == eq.STATUS_REQUIRES_DATA
++    assert board['summary']['participation']['median'] is None
++    assert 'adv' in board['summary']['participation']['reason']
++    assert board['buckets']['adv'] == [] and board['buckets']['market_cap'] == []
++    assert any('ADV' in note for note in board['notes'])
++
++
++def test_empty_trades_returns_empty_status():
++    board = eq.build_execution_quality(pd.DataFrame())
++    assert board['status'] == eq.STATUS_EMPTY
++    assert board['trade_count'] == 0
++
++
++def test_detail_csv_and_markdown_outputs(tmp_path: Path):
++    board = eq.build_execution_quality(_trades_frame())
++    csv_path = eq.write_execution_detail_csv(tmp_path / 'detail.csv', board)
++    with csv_path.open(encoding='utf-8', newline='') as handle:
++        rows = list(csv.DictReader(handle))
++    assert len(rows) == 3
++    assert list(rows[0]) == list(eq.DETAIL_COLUMNS)
++    assert rows[2]['slippage_bps_vwap'] == ''
++    text = eq.render_execution_quality_markdown(board)
++    assert '成交率' in text and '56.00%' in text
++    assert 'ADV 分桶' in text and '市值分桶' in text
++
++    empty = eq.build_execution_quality(
++        pd.DataFrame([{'signal': 'buy', 'price': 10.0, 'shares': 100}]))
++    empty_text = eq.render_execution_quality_markdown(empty)
++    assert 'requires_data' in empty_text
++
++
++def test_performance_report_cli_writes_exec_quality(tmp_path: Path):
++    trades = _trades_frame()
++    trades_path = tmp_path / 'trades.csv'
++    trades.to_csv(trades_path, index=False)
++    nav = pd.DataFrame({
++        'date': pd.bdate_range('2026-01-05', periods=5).strftime('%Y-%m-%d'),
++        'equity': [1e6, 1.01e6, 1.02e6, 1.005e6, 1.03e6]})
++    equity_path = tmp_path / 'nav.csv'
++    nav.to_csv(equity_path, index=False)
++    md_path = tmp_path / 'quality.md'
++    csv_path = tmp_path / 'quality.csv'
++    code = perf_cli.main([
++        '--equity', str(equity_path), '--trades', str(trades_path),
++        '--out-html', str(tmp_path / 'perf.html'),
++        '--out-md', str(tmp_path / 'perf.md'),
++        '--exec-quality-md', str(md_path),
++        '--exec-quality-csv', str(csv_path)])
++    assert code in (perf_cli.EXIT_OK, perf_cli.EXIT_REQUIRES_DATA)
++    assert md_path.is_file() and csv_path.is_file()
++    assert '成交质量看板' in md_path.read_text(encoding='utf-8')
++
++
++def test_performance_report_cli_exec_quality_requires_trades(tmp_path: Path):
++    nav = pd.DataFrame({'date': ['2026-01-05', '2026-01-06'],
++                        'equity': [1e6, 1.01e6]})
++    equity_path = tmp_path / 'nav.csv'
++    nav.to_csv(equity_path, index=False)
++    code = perf_cli.main(['--equity', str(equity_path),
++                          '--out-html', str(tmp_path / 'perf.html'),
++                          '--out-md', str(tmp_path / 'perf.md'),
++                          '--exec-quality-md', str(tmp_path / 'q.md')])
++    assert code == perf_cli.EXIT_INPUT_ERROR
++
++
++def test_performance_report_cli_exec_quality_json_missing_columns(tmp_path: Path):
++    """--result 内 trades 缺 ADV/到达价：md 里必须是 requires_data 而非 0。"""
++    result = {
++        'equity_curve': [{'date': '2026-01-05', 'equity': 1e6},
++                         {'date': '2026-01-06', 'equity': 1.01e6}],
++        'trades': [{'date': '2026-01-05', 'signal': 'buy', 'price': 10.0,
++                    'shares': 100}],
++    }
++    path = tmp_path / 'run.json'
++    path.write_text(json.dumps(result), encoding='utf-8')
++    md_path = tmp_path / 'q.md'
++    code = perf_cli.main(['--result', str(path),
++                          '--out-html', str(tmp_path / 'perf.html'),
++                          '--out-md', str(tmp_path / 'perf.md'),
++                          '--exec-quality-md', str(md_path)])
++    assert code in (perf_cli.EXIT_OK, perf_cli.EXIT_REQUIRES_DATA)
++    text = md_path.read_text(encoding='utf-8')
++    assert 'requires_data' in text
++    assert 'adv' in text
+diff --git a/tests/test_repro_reconcile.py b/tests/test_repro_reconcile.py
+new file mode 100644
+index 0000000..a6d6a7d
+--- /dev/null
++++ b/tests/test_repro_reconcile.py
+@@ -0,0 +1,238 @@
++"""三向口径对拍骨架的单元回归（本项目 run / golden / 外部导出）。
++
++全部离线：三份结果都是合成 JSON / CSV，不依赖本地行情，也不安装任何外部
++回测引擎。验证对齐口径、逐项差异、首个不一致定位、容差边界与缺列 / 缺文件
++时的状态与要求清单。
++"""
++from __future__ import annotations
++
++import json
++
++import pytest
++
++from src.backtest.repro import reconcile as core
++from tools.repro import reconcile as cli
++
++FIELD_MAP_RQALPHA = {
++    'date': 'date',
++    'symbol': 'order_book_id',
++    'quantity': 'last_quantity',
++    'cost': 'commission',
++    'equity': 'unit_net_value',
++    'metrics.total_return': 'total_returns',
++    'metrics.max_drawdown': 'max_drawdown',
++    'metrics.turnover': 'turnover',
++    'metrics.trade_count': 'trade_count',
++    'metrics.total_cost': 'total_cost',
++}
++
++CSV_HEADER = ('date,order_book_id,last_quantity,commission,unit_net_value,'
++              'total_returns,max_drawdown,turnover,trade_count,total_cost')
++
++
++def result_payload() -> dict:
++    return {
++        'metrics': {
++            'total_return': 0.25,
++            'max_drawdown': -0.12,
++            'turnover': 3.5,
++            'trade_count': 2,
++            'total_cost': 120.0,
++        },
++        'equity': {
++            '2024-01-02': 1.0,
++            '2024-01-03': 1.01,
++            '2024-01-04': 1.02,
++        },
++        'trades': [
++            {'date': '2024-01-02', 'symbol': '600000.SH',
++             'quantity': 100, 'cost': 50.0},
++            {'date': '2024-01-04', 'symbol': '600000.SH',
++             'quantity': -100, 'cost': 70.0},
++        ],
++    }
++
++
++def _write_json(path, payload):
++    path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
++    return path
++
++
++def _write_csv(path, rows, header=CSV_HEADER):
++    lines = [header, *rows]
++    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
++    return path
++
++
++def matched_external_rows() -> list[str]:
++    return [
++        '2024-01-02,600000.SH,100,50,1.0,0.25,-0.12,3.5,2,120',
++        '2024-01-03,600000.SH,0,0,1.01,0.25,-0.12,3.5,2,120',
++        '2024-01-04,600000.SH,-100,70,1.02,0.25,-0.12,3.5,2,120',
++    ]
++
++
++@pytest.fixture()
++def three_way(tmp_path):
++    run = _write_json(tmp_path / 'run.json', result_payload())
++    golden = _write_json(tmp_path / 'golden.json', result_payload())
++    external = _write_csv(tmp_path / 'rqalpha.csv', matched_external_rows())
++    return tmp_path, run, golden, external
++
++
++def test_three_way_fully_matched(three_way, tmp_path):
++    _, run, golden, external = three_way
++    mapping = _write_json(tmp_path / 'map.json', FIELD_MAP_RQALPHA)
++    payload = core.reconcile(run, golden, external,
++                             field_map=cli.load_field_map(mapping))
++    assert payload['status'] == core.STATUS_MATCHED
++    assert payload['first_mismatch'] is None
++    assert payload['requires'] == []
++    assert [row['item'] for row in payload['items']] == list(core.METRIC_ITEMS)
++    assert payload['sources']['external']['trades'] == 2
++    assert payload['pairs']['run_vs_external']['equity']['points'] == 3
++    assert payload['pairs']['run_vs_golden']['status'] == core.STATUS_MATCHED
++
++
++def test_single_point_drift_locates_first_mismatch(three_way):
++    _, run, golden, _ = three_way
++    drifted = result_payload()
++    drifted['equity']['2024-01-03'] = 1.0105
++    payload = core.reconcile(run, drifted, None)
++    assert payload['status'] == core.STATUS_MISMATCH
++    first = payload['first_mismatch']
++    assert first['pair'] == 'run_vs_golden'
++    assert first['kind'] == 'equity'
++    assert first['key'] == '2024-01-03'
++    assert first['rel_diff'] == pytest.approx(0.0005 / 1.0105)
++    equity = payload['pairs']['run_vs_golden']['equity']
++    assert equity['mismatches'] == 1
++    assert equity['points'] == 3
++
++
++def test_metric_item_drift_reported_before_series(three_way):
++    _, run, golden, _ = three_way
++    drifted = result_payload()
++    drifted['metrics']['total_cost'] = 121.0
++    payload = core.reconcile(run, drifted, None)
++    first = payload['first_mismatch']
++    assert first['kind'] == 'metric'
++    assert first['key'] == 'total_cost'
++    costs = next(row for row in payload['items'] if row['item'] == 'total_cost')
++    assert costs['status'] == core.STATUS_MISMATCH
++
++
++def test_trade_missing_on_one_side_is_mismatch(three_way):
++    _, run, golden, _ = three_way
++    trimmed = result_payload()
++    trimmed['trades'] = trimmed['trades'][:1]
++    trimmed['metrics']['trade_count'] = 1
++    payload = core.reconcile(run, trimmed, None)
++    assert payload['status'] == core.STATUS_MISMATCH
++    trades = payload['pairs']['run_vs_golden']['trades']
++    assert trades['only_left'] == ['2024-01-04|600000.SH']
++    kinds = {diff['kind'] for diff in trades['diffs']}
++    assert kinds == {'trade_missing'}
++
++
++def test_relative_tolerance_boundary(three_way):
++    _, run, _, _ = three_way
++    within = result_payload()
++    within['equity']['2024-01-03'] = 1.01 * (1 + 1e-6)
++    payload = core.reconcile(run, within, None, rel_tol=1e-6)
++    assert payload['pairs']['run_vs_golden']['status'] == core.STATUS_MATCHED
++
++    beyond = result_payload()
++    beyond['equity']['2024-01-03'] = 1.01 * (1 + 2e-6)
++    payload = core.reconcile(run, beyond, None, rel_tol=1e-6)
++    assert payload['pairs']['run_vs_golden']['status'] == core.STATUS_MISMATCH
++    assert payload['first_mismatch']['key'] == '2024-01-03'
++
++
++def test_absolute_tolerance_boundary(three_way):
++    _, run, _, _ = three_way
++    golden = result_payload()
++    golden['equity']['2024-01-03'] = 1.010001
++    relaxed = core.reconcile(run, golden, None, rel_tol=0.0, abs_tol=1e-6)
++    assert relaxed['pairs']['run_vs_golden']['status'] == core.STATUS_MATCHED
++    strict = core.reconcile(run, golden, None, rel_tol=0.0, abs_tol=9e-7)
++    assert strict['pairs']['run_vs_golden']['status'] == core.STATUS_MISMATCH
++
++
++def test_negative_tolerance_rejected(three_way):
++    _, run, golden, _ = three_way
++    with pytest.raises(ValueError):
++        core.reconcile(run, golden, None, rel_tol=-1e-6)
++
++
++def test_missing_external_file_is_not_executed(three_way):
++    _, run, golden, _ = three_way
++    payload = core.reconcile(run, golden, '/no/such/rqalpha_export.csv')
++    assert payload['status'] == core.STATUS_NOT_EXECUTED
++    assert payload['sources']['external']['status'] == core.STATUS_NOT_EXECUTED
++    assert any('rqalpha_export.csv' in item for item in payload['requires'])
++    assert payload['pairs']['run_vs_external']['status'] == core.STATUS_NOT_EXECUTED
++    # 不伪造：外部来源没有拿到任何数值
++    assert payload['sources']['external']['metrics'] == {}
++    assert payload['sources']['external']['trades'] == 0
++
++
++def test_missing_external_column_lists_required_fields(three_way, tmp_path):
++    _, run, golden, _ = three_way
++    bad = _write_csv(tmp_path / 'bad.csv',
++                     ['2024-01-02,100,50'],
++                     header='date,last_quantity,commission')
++    payload = core.reconcile(run, golden, bad,
++                             field_map=cli.load_field_map(
++                                 _write_json(tmp_path / 'm.json',
++                                             FIELD_MAP_RQALPHA)))
++    assert payload['status'] == core.STATUS_NOT_EXECUTED
++    requires = ' '.join(payload['requires'])
++    assert 'order_book_id' in requires
++    assert payload['sources']['external']['trades'] == 0
++
++
++def test_missing_run_file_is_not_executed(three_way):
++    _, _, golden, _ = three_way
++    payload = core.reconcile('/no/such/run.json', golden, None)
++    assert payload['status'] == core.STATUS_NOT_EXECUTED
++    assert payload['pairs']['run_vs_golden']['status'] == core.STATUS_NOT_EXECUTED
++    run_item = payload['items'][0]['run']
++    assert run_item is None
++
++
++def test_cli_exit_codes_and_output(three_way, tmp_path, capsys):
++    _, run, golden, external = three_way
++    mapping = _write_json(tmp_path / 'map.json', FIELD_MAP_RQALPHA)
++    out = tmp_path / 'reconcile_out.json'
++    code = cli.main(['--run', str(run), '--golden', str(golden),
++                     '--external', str(external), '--map', str(mapping),
++                     '--out', str(out)])
++    assert code == 0
++    payload = json.loads(out.read_text(encoding='utf-8'))
++    assert payload['status'] == core.STATUS_MATCHED
++    assert '三向对拍' in capsys.readouterr().out
++
++
++def test_cli_mismatch_exit_code(three_way, tmp_path):
++    _, run, _, _ = three_way
++    drifted = result_payload()
++    drifted['equity']['2024-01-03'] = 1.5
++    golden = _write_json(tmp_path / 'golden_drift.json', drifted)
++    code = cli.main(['--run', str(run), '--golden', str(golden)])
++    assert code == 6
++
++
++def test_cli_not_executed_exit_code(three_way):
++    _, run, golden, _ = three_way
++    code = cli.main(['--run', str(run), '--golden', str(golden)])
++    assert code == 3
++
++
++def test_cli_rejects_broken_field_map(three_way, tmp_path):
++    _, run, golden, external = three_way
++    broken = tmp_path / 'broken_map.json'
++    broken.write_text('[]', encoding='utf-8')
++    code = cli.main(['--run', str(run), '--golden', str(golden),
++                     '--external', str(external), '--map', str(broken)])
++    assert code == 2
+diff --git a/tests/test_runner_weighting_advanced.py b/tests/test_runner_weighting_advanced.py
+new file mode 100644
+index 0000000..c1977e6
+--- /dev/null
++++ b/tests/test_runner_weighting_advanced.py
+@@ -0,0 +1,265 @@
++"""runner 高级权重（2026-12-21）：``erc`` 与 ``mean_variance``（最小方差）。
++
++全部为可手算断言：两资产 ERC 恒等于逆波动率、单位协方差下最小方差等于等权、
++权重和为 1 且非负、窗口不足/样本秩亏不静默退化为等权、同输入逐值确定；
++外加规格解析口径（默认 ``sample``、非法键报错、既有方法参数键集合不变）。
++"""
++from __future__ import annotations
++
++from datetime import date, timedelta
++
++import numpy as np
++import pytest
++
++from src.backtest.runner import extensions, pipeline, portfolio
++from src.backtest.runner.errors import SpecError
++from src.backtest.runner.spec import validate_spec
++
++DAY = date(2020, 2, 28)
++
++
++def _raw(**over: object) -> dict:
++    raw = {
++        'spec_version': 'backtest_spec/v1',
++        'name': 'weighting_advanced',
++        'period': {'warmup_start': '2020-01-01', 'start': '2020-02-01',
++                   'end': '2020-03-31'},
++        'universe': {'mode': 'explicit', 'codes': ['000001.SZ', '000002.SZ']},
++        'factor': None,
++        'rebalance': {'frequency': 'monthly', 'first_date': '2020-02-01'},
++        'portfolio': {'initial_capital': 1000000},
++        'cost': {'slippage_bps': 10, 'stamp_tax_basis': 'historical'},
++    }
++    raw.update(over)
++    return raw
++
++
++def _returns_map(series: dict[str, list[float]]) -> dict[str, dict[date, float]]:
++    return {code: {DAY - timedelta(days=len(values) - 1 - i): float(value)
++                   for i, value in enumerate(values)}
++            for code, values in series.items()}
++
++
++def _two_asset_returns() -> dict[str, dict[date, float]]:
++    """B 近似 2×A 且不同比例（相关系数≈1 但不满秩），两资产 ERC 仍应等于逆波动率。"""
++    a = [0.010, -0.008, 0.012, -0.006, 0.004, -0.011, 0.007, -0.003,
++         0.009, -0.005, 0.006, -0.010, 0.011, -0.002, 0.005, -0.007]
++    b = [2.0 * value for value in a]
++    b[3] += 0.002
++    b[8] -= 0.001
++    return _returns_map({'A': a, 'B': b})
++
++
++def _orthogonal_returns(scale: float = 0.005) -> dict[str, dict[date, float]]:
++    """四列零均值且互相正交（Hadamard 行重复两遍）→ 样本协方差 = c·I。"""
++    rows = np.array([[1.0, 1.0, 1.0, 1.0], [1.0, -1.0, 1.0, -1.0],
++                     [1.0, 1.0, -1.0, -1.0], [1.0, -1.0, -1.0, 1.0]])
++    matrix = np.vstack([rows, rows]) * scale
++    matrix[:, 0] = np.array([1.0] * 4 + [-1.0] * 4) * scale
++    return _returns_map({f'S{i}': [float(v) for v in matrix[:, i]] for i in range(4)})
++
++
++# ---------------------------------------------------------------------------
++# 数值性质：ERC / 最小方差
++# ---------------------------------------------------------------------------
++
++@pytest.mark.parametrize('estimator', portfolio.COV_ESTIMATORS)
++def test_two_asset_erc_equals_inverse_vol(estimator: str) -> None:
++    returns = _two_asset_returns()
++    weights, usable, reason = portfolio.erc_weights(returns, ['A', 'B'], DAY, 16,
++                                                    estimator)
++    assert reason == '' and sorted(usable) == ['A', 'B']
++    # 两资产 ERC 恒等于逆波动率：波动率取同一协方差估计器的对角（口径自洽）。
++    codes = ['A', 'B']
++    matrix = np.array([[returns[code][d] for code in codes]
++                       for d in sorted(returns['A'])])
++    cov = portfolio.covariance_estimate(matrix, estimator)
++    vols = {code: float(np.sqrt(cov[i, i])) for i, code in enumerate(codes)}
++    expected = portfolio.inverse_vol_weights(vols)
++    assert abs(weights['A'] - expected['A']) < 1e-8
++    assert abs(weights['B'] - expected['B']) < 1e-8
++    assert abs(sum(weights.values()) - 1.0) < 1e-12
++    if estimator == 'sample':
++        # 样本口径下与「1/样本标准差（ddof=1）」逐值一致
++        raw_vols = {code: float(np.std([returns[code][d] for d in sorted(returns[code])],
++                                       ddof=1)) for code in codes}
++        raw = portfolio.inverse_vol_weights(raw_vols)
++        assert abs(weights['A'] - raw['A']) < 1e-8
++
++
++@pytest.mark.parametrize('estimator', portfolio.COV_ESTIMATORS)
++def test_unit_covariance_min_variance_equals_equal(estimator: str) -> None:
++    returns = _orthogonal_returns()
++    codes = sorted(returns)
++    cov = portfolio.covariance_estimate(
++        np.array([[returns[code][d] for code in codes]
++                  for d in sorted(returns[codes[0]])]), estimator)
++    # 前置：构造出的协方差确实是对角同值（单位协方差的比例形式）
++    assert np.allclose(cov, np.eye(len(codes)) * cov[0, 0], atol=1e-18)
++    weights, usable, reason = portfolio.mean_variance_weights(
++        returns, codes, DAY, 8, estimator)
++    assert reason == '' and usable == codes
++    for code in codes:
++        assert abs(weights[code] - 0.25) < 1e-9
++    assert abs(sum(weights.values()) - 1.0) < 1e-12
++
++
++@pytest.mark.parametrize('method', ['erc', 'mean_variance'])
++@pytest.mark.parametrize('estimator', portfolio.COV_ESTIMATORS)
++def test_weights_long_only_and_sum_to_one(method: str, estimator: str) -> None:
++    returns = _two_asset_returns() | _returns_map({'C': [
++        0.004, -0.02, 0.015, -0.01, 0.02, -0.005, 0.006, -0.012,
++        0.018, -0.004, 0.007, -0.016, 0.013, -0.009, 0.011, -0.014]})
++    solver = (portfolio.erc_weights if method == 'erc'
++              else portfolio.mean_variance_weights)
++    weights, _usable, reason = solver(returns, ['A', 'B', 'C'], DAY, 16, estimator)
++    assert reason == ''
++    assert len(weights) == 3
++    assert abs(sum(weights.values()) - 1.0) < 1e-12
++    # 仅多头：最小方差允许角点解（0 权重），但不得为负
++    assert min(weights.values()) >= 0.0
++
++
++@pytest.mark.parametrize('method', ['erc', 'mean_variance'])
++def test_same_input_is_deterministic(method: str) -> None:
++    returns = _two_asset_returns()
++    solver = (portfolio.erc_weights if method == 'erc'
++              else portfolio.mean_variance_weights)
++    first = solver(returns, ['A', 'B'], DAY, 16, 'ledoit_wolf')
++    second = solver(returns, ['A', 'B'], DAY, 16, 'ledoit_wolf')
++    assert first == second
++
++
++# ---------------------------------------------------------------------------
++# 数据不足与样本退化：明确报错，不静默退化为等权
++# ---------------------------------------------------------------------------
++
++@pytest.mark.parametrize('method', ['erc', 'mean_variance'])
++def test_insufficient_history_returns_reason_not_equal(method: str) -> None:
++    returns = _returns_map({'A': [0.01, -0.01, 0.02], 'B': [0.02, -0.02, 0.01]})
++    solver = (portfolio.erc_weights if method == 'erc'
++              else portfolio.mean_variance_weights)
++    weights, _usable, reason = solver(returns, ['A', 'B'], DAY, 60)
++    assert weights == {} and reason == 'insufficient_history'
++
++
++def test_rank_deficient_sample_reported_and_shrinkage_recovers() -> None:
++    rng = np.random.default_rng(20261221)
++    matrix = rng.normal(0.0, 0.01, size=(5, 8))
++    series = {f'T{i}': [float(v) for v in matrix[:, i]] for i in range(8)}
++    returns = _returns_map(series)
++    codes = sorted(series)
++    _weights, _usable, reason = portfolio.erc_weights(returns, codes, DAY, 5, 'sample')
++    assert reason == 'degenerate_sample:rank_deficient'
++    weights, _usable, reason = portfolio.erc_weights(returns, codes, DAY, 5,
++                                                     'ledoit_wolf')
++    assert reason == ''
++    assert abs(sum(weights.values()) - 1.0) < 1e-12
++
++
++def test_zero_variance_column_is_degenerate() -> None:
++    returns = _returns_map({'A': [0.01, -0.01] * 8, 'B': [0.0] * 16})
++    _weights, _usable, reason = portfolio.mean_variance_weights(
++        returns, ['A', 'B'], DAY, 16, 'sample')
++    assert reason == 'degenerate_sample:zero_variance'
++
++
++def test_pipeline_raises_instead_of_fallback_on_short_window() -> None:
++    spec = validate_spec(_raw(weighting={'method': 'erc', 'vol_window': 60}))
++    returns = _returns_map({'000001.SZ': [0.01, -0.01, 0.005],
++                            '000002.SZ': [0.02, -0.02, 0.004]})
++    with pytest.raises(SpecError, match='erc.*无法求解'):
++        pipeline._weight_maps({}, spec, {DAY: ['000001.SZ', '000002.SZ']}, returns)
++
++
++@pytest.mark.parametrize('method', ['erc', 'mean_variance'])
++def test_pipeline_weight_maps_wires_spec_to_solver(method: str) -> None:
++    """接线：spec 的 method / vol_window / cov_estimator 真正传到求解器。"""
++    spec = validate_spec(_raw(weighting={'method': method, 'vol_window': 8,
++                                         'cov_estimator': 'ledoit_wolf'}))
++    returns = _returns_map({'000001.SZ': [0.01, -0.008, 0.012, -0.006, 0.004,
++                                          -0.011, 0.007, -0.003, 0.009, -0.005],
++                            '000002.SZ': [0.02, -0.016, 0.024, -0.012, 0.008,
++                                          -0.022, 0.014, -0.006, 0.018, -0.010]})
++    maps, fallback = pipeline._weight_maps(
++        {}, spec, {DAY: ['000001.SZ', '000002.SZ']}, returns)
++    assert fallback == 0 and set(maps) == {DAY}
++    weights = maps[DAY]
++    assert abs(sum(weights.values()) - 1.0) < 1e-12
++    assert min(weights.values()) >= 0.0
++    report = pipeline._weights_report(method, spec, maps, fallback, 0, {})
++    assert report['method'] == method and report['fallback_days'] == 0
++    assert report['cov_estimator'] == 'ledoit_wolf'
++
++
++# ---------------------------------------------------------------------------
++# Ledoit-Wolf 收缩：非对角被压向 0，对角保持正
++# ---------------------------------------------------------------------------
++
++def test_ledoit_wolf_shrinks_off_diagonal() -> None:
++    matrix = np.array([[0.01, 0.009], [-0.012, -0.011], [0.008, 0.0075],
++                       [-0.006, -0.0055], [0.011, 0.0105], [-0.009, -0.0085]])
++    sample = portfolio.covariance_estimate(matrix, 'sample')
++    shrunk = portfolio.covariance_estimate(matrix, 'ledoit_wolf')
++    assert abs(shrunk[0, 1]) < abs(sample[0, 1])
++    assert shrunk[0, 0] > 0 and shrunk[1, 1] > 0
++    # 同一矩阵两次估计逐值相同（解析解，无随机性）
++    assert np.array_equal(shrunk, portfolio.covariance_estimate(matrix, 'ledoit_wolf'))
++
++
++# ---------------------------------------------------------------------------
++# 规格解析：新增键值、缺省参数、既有方法不变
++# ---------------------------------------------------------------------------
++
++def test_erc_spec_records_covariance_estimator_default() -> None:
++    spec = validate_spec(_raw(weighting='erc'))
++    info = spec['_resolved']['extensions']['weighting']
++    assert spec['weighting'] == 'erc'
++    assert info['status'] == 'executed'
++    assert info['parameters'] == {'max_weight': None, 'vol_window': 60,
++                                  'cov_estimator': 'sample'}
++    assert spec['_resolved']['extensions']['not_executed'] == []
++    extensions.assert_executable(spec['_resolved']['extensions'])
++
++
++def test_mean_variance_records_min_variance_objective() -> None:
++    spec = validate_spec(_raw(weighting={'method': 'mean_variance',
++                                         'vol_window': 30,
++                                         'cov_estimator': 'ledoit_wolf'}))
++    info = spec['_resolved']['extensions']['weighting']
++    assert spec['weighting'] == {'method': 'mean_variance', 'max_weight': None,
++                                 'vol_window': 30, 'cov_estimator': 'ledoit_wolf'}
++    assert info['parameters']['cov_estimator'] == 'ledoit_wolf'
++    assert info['objective'] == 'min_variance'
++    assert '无预期收益输入' in info['note']
++    report = pipeline._weights_report(
++        'mean_variance', spec, {DAY: {'A': 0.6, 'B': 0.4}}, 0, 0, {})
++    assert report['cov_estimator'] == 'ledoit_wolf'
++    assert report['objective'] == 'min_variance'
++
++
++@pytest.mark.parametrize('conf', [
++    {'method': 'erc', 'cov_estimator': 'shrunk'},
++    {'method': 'erc', 'cov_estimator': None},
++    {'method': 'equal', 'cov_estimator': 'ledoit_wolf'},
++    {'method': 'inverse_vol', 'cov_estimator': 'sample'},
++])
++def test_invalid_cov_estimator_rejected(conf: dict) -> None:
++    with pytest.raises(SpecError, match='cov_estimator'):
++        validate_spec(_raw(weighting=conf))
++
++
++def test_existing_weighting_parameters_unchanged() -> None:
++    spec = validate_spec(_raw(weighting={'method': 'inverse_vol',
++                                         'max_weight': 0.1, 'vol_window': 20}))
++    assert spec['weighting'] == {'method': 'inverse_vol', 'max_weight': 0.1,
++                                 'vol_window': 20}
++    info = spec['_resolved']['extensions']['weighting']
++    assert info['parameters'] == {'max_weight': 0.1, 'vol_window': 20}
++    assert 'objective' not in info
++
++
++def test_erc_accepts_position_cap() -> None:
++    spec = validate_spec(_raw(weighting={'method': 'erc', 'max_weight': 0.4}))
++    assert spec['_resolved']['extensions']['weighting']['parameters'] == {
++        'max_weight': 0.4, 'vol_window': 60, 'cov_estimator': 'sample'}
+diff --git a/tests/test_tools_entrypoints.py b/tests/test_tools_entrypoints.py
+index d1e425f..90998e9 100644
+--- a/tests/test_tools_entrypoints.py
++++ b/tests/test_tools_entrypoints.py
+@@ -72,7 +72,7 @@ def test_registry_covers_all_tracked_scripts():
+     missing, extra = _registry_diff(tracked, official, legacy)
+     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
+     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
+-    assert len(official) == 55
++    assert len(official) == 56
+     assert len(legacy) == 198
+ 
+ 
+diff --git a/tools/factor_ic.py b/tools/factor_ic.py
+new file mode 100644
+index 0000000..00d8f3a
+--- /dev/null
++++ b/tools/factor_ic.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""因子分层与 IC 链命令行入口（只读研究评估，不写 ``data/``）。
++
++输入：因子面板与收益面板，均支持宽表（date × code）或长表（date + code + 数值列），
++parquet / csv 皆可。默认把 t 日因子对 t+1 日已实现收益评估，禁止前视。
++
++输出：逐日 IC / RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层，可配 10）的
++年化收益 / 超额 / 换手 / 多空净值；``--output-dir`` 落 JSON / CSV / Markdown。
++
++缺数据或缺列时输出 ``{"status": "requires_data", ...}`` 并以退出码 3 结束，
++不写任何数值产物。
++
++示例：
++    python tools/factor_ic.py --factor factor_panel.parquet \
++        --returns ret_panel.parquet --output-dir work/factor_ic
++    python tools/factor_ic.py --factor f.csv --factor-col ep \
++        --returns r.csv --ret-col ret --quantiles 10
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++from collections.abc import Sequence
++from pathlib import Path
++
++import pandas as pd
++
++ROOT = Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from src.quant.factor_ic import (  # noqa: E402
++    RETURN_MODES,
++    FactorICConfig,
++    RequiresDataError,
++    analyze_factor_ic,
++    read_table,
++)
++
++EXIT_OK = 0
++EXIT_CONFIG = 2
++EXIT_REQUIRES_DATA = 3
++
++METRICS_NAME = 'factor_ic_metrics.json'
++IC_DAILY_NAME = 'factor_ic_daily.csv'
++LAYER_DAILY_NAME = 'factor_layer_daily.csv'
++REPORT_NAME = 'factor_ic_report.md'
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        description='因子分层与 IC 链：逐日 IC/RankIC、ICIR、分位分层与多空净值')
++    parser.add_argument('--factor', required=True,
++                        help='因子面板路径（parquet/csv，宽表或长表）')
++    parser.add_argument('--returns', required=True,
++                        help='收益面板路径（parquet/csv，宽表或长表）')
++    parser.add_argument('--factor-col', default=None,
++                        help='长表因子数值列名（默认按别名或唯一剩余列推断）')
++    parser.add_argument('--ret-col', default=None,
++                        help='长表收益数值列名（默认按别名或唯一剩余列推断）')
++    parser.add_argument('--quantiles', type=int, default=5,
++                        help='分层数，默认 5，可配 10')
++    parser.add_argument('--min-obs', type=int, default=5,
++                        help='每日参与横截面相关的最少代码数，默认 5')
++    parser.add_argument('--min-names-per-layer', type=int, default=2,
++                        help='每层最少代码数，默认 2')
++    parser.add_argument('--annualization', type=int, default=252,
++                        help='年化交易日数，默认 252')
++    parser.add_argument('--return-mode', choices=RETURN_MODES, default='next',
++                        help='next=用下一交易日收益（默认）；given=收益面板已给前瞻收益')
++    parser.add_argument('--output-dir', default=None,
++                        help='输出目录；给出时落 JSON / 两个 CSV / Markdown')
++    return parser
++
++
++def _write_outputs(result, output_dir: Path) -> None:
++    output_dir.mkdir(parents=True, exist_ok=True)
++    (output_dir / METRICS_NAME).write_text(
++        json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + '\n',
++        encoding='utf-8')
++    result.ic_daily.to_csv(output_dir / IC_DAILY_NAME)
++    result.layer_daily.to_csv(output_dir / LAYER_DAILY_NAME)
++    (output_dir / REPORT_NAME).write_text(
++        result.to_markdown(), encoding='utf-8')
++
++
++def main(argv: Sequence[str] | None = None) -> int:
++    args = build_parser().parse_args(argv)
++    config = FactorICConfig(
++        quantiles=args.quantiles,
++        min_obs=args.min_obs,
++        min_names_per_layer=args.min_names_per_layer,
++        annualization=args.annualization,
++        return_mode=args.return_mode,
++    )
++    try:
++        config.validate()
++        factor_panel: pd.DataFrame = read_table(args.factor)
++        return_panel: pd.DataFrame = read_table(args.returns)
++        result = analyze_factor_ic(
++            factor_panel, return_panel, config=config,
++            factor_col=args.factor_col, ret_col=args.ret_col)
++    except RequiresDataError as exc:
++        print(json.dumps(
++            {'status': 'requires_data', 'reason': str(exc)},
++            ensure_ascii=False))
++        return EXIT_REQUIRES_DATA
++    except (ValueError, KeyError) as exc:
++        print(f'[factor_ic] 参数或输入不合法：{exc}', file=sys.stderr)
++        return EXIT_CONFIG
++
++    payload = result.to_dict()
++    print(json.dumps(payload, ensure_ascii=False))
++    if args.output_dir:
++        _write_outputs(result, Path(args.output_dir))
++    return EXIT_OK
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/tools/performance_report.py b/tools/performance_report.py
+index bec2a11..bd724e5 100644
+--- a/tools/performance_report.py
++++ b/tools/performance_report.py
+@@ -42,12 +42,15 @@ if str(REPO_ROOT) not in sys.path:
+     sys.path.insert(0, str(REPO_ROOT))
+ 
+ from src.backtest.reporting import (  # noqa: E402
++    build_execution_quality,
+     build_performance_report,
+     load_benchmark_csv,
+     load_pbo_payload,
+     load_result_payload,
++    render_execution_quality_markdown,
+     render_html,
+     render_markdown,
++    write_execution_detail_csv,
+ )
+ from src.backtest.reporting.extended_metrics import DEFAULT_PBO_PATH  # noqa: E402
+ from src.backtest.reporting.report import run_metrics_from_meta  # noqa: E402
+@@ -98,6 +101,11 @@ def _build_parser() -> argparse.ArgumentParser:
+                         help='展示的最差回撤区间条数（默认 5）')
+     parser.add_argument('--plotly', default='inline', choices=['inline', 'cdn'],
+                         help='HTML 内 plotly.js 引入方式：inline 离线可用，cdn 文件更小')
++    parser.add_argument('--exec-quality-md', type=Path,
++                        help='成交质量看板 Markdown 落点（成交率/参与率/滑点/分桶，'
++                             '需 --trades 或 --result 内 trades）')
++    parser.add_argument('--exec-quality-csv', type=Path,
++                        help='成交质量逐笔明细 CSV 落点（缺列写空，不填 0）')
+     return parser
+ 
+ 
+@@ -223,7 +231,25 @@ def main(argv: list[str] | None = None) -> int:
+ 
+     write_text_atomic(render_html(report, plotly_mode=args.plotly), html_path)
+     write_text_atomic(render_markdown(report), md_path)
+-    print(f'{_describe(report)} html={html_path} md={md_path}')
++    line = _describe(report)
++    if args.exec_quality_md is not None or args.exec_quality_csv is not None:
++        if trades_records is None:
++            print('错误：成交质量看板需要交易记录（--trades 或 --result 内 trades）',
++                  file=sys.stderr)
++            return EXIT_INPUT_ERROR
++        try:
++            board = build_execution_quality(trades_records)
++        except (TypeError, ValueError) as exc:
++            print(f'错误：成交质量看板计算失败 —— {exc}', file=sys.stderr)
++            return EXIT_INPUT_ERROR
++        if args.exec_quality_csv is not None:
++            write_execution_detail_csv(args.exec_quality_csv, board)
++        if args.exec_quality_md is not None:
++            write_text_atomic(render_execution_quality_markdown(board),
++                              args.exec_quality_md)
++        line += (f" exec_quality={board['status']}"
++                 f" missing={','.join(board['missing']) or 'none'}")
++    print(f'{line} html={html_path} md={md_path}')
+     return EXIT_REQUIRES_DATA if report.requires_data else EXIT_OK
+ 
+ 
+diff --git a/tools/repro/grid_scan.py b/tools/repro/grid_scan.py
+index a771706..20e4bee 100644
+--- a/tools/repro/grid_scan.py
++++ b/tools/repro/grid_scan.py
+@@ -23,9 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
+ if str(ROOT) not in sys.path:
+     sys.path.insert(0, str(ROOT))
+ 
++from src.backtest.reporting import grid_heatmap
+ from src.backtest.repro import exits, fingerprint, spec_io
+ from src.backtest.repro import grid as grid_mod
+ from src.backtest.runner.errors import SpecError
++from src.data.atomic_write import write_text_atomic
+ 
+ 
+ def build_parser() -> argparse.ArgumentParser:
+@@ -46,6 +48,22 @@ def build_parser() -> argparse.ArgumentParser:
+                         help='汇总 CSV 落点（缺省不写）')
+     parser.add_argument('--apply', action='store_true', help='实跑；缺省只展开网格')
+     parser.add_argument('--json', action='store_true', help='以 JSON 输出')
++    parser.add_argument('--heatmap-from', type=Path, default=None,
++                        help='既有网格结果（--apply --json 的输出或 --csv 汇总），'
++                             '只出热图、不重跑回测')
++    parser.add_argument('--heatmap-row', metavar='KEY', default=None,
++                        help='热图行参数（点路径，须在网格内）')
++    parser.add_argument('--heatmap-col', metavar='KEY', default=None,
++                        help='热图列参数（点路径，须在网格内）')
++    parser.add_argument('--heatmap-metric', default='annual',
++                        choices=list(grid_heatmap.HEATMAP_METRICS),
++                        help='热图数值指标（默认 annual；sharpe 需带 nav 的 JSON）')
++    parser.add_argument('--heatmap-csv', type=Path, default=None,
++                        help='矩阵 CSV 落点（首列行参数、其余列列参数）')
++    parser.add_argument('--heatmap-html', type=Path, default=None,
++                        help='plotly 热图 HTML 落点（无 plotly 时跳过并标 plot_optional）')
++    parser.add_argument('--heatmap-md', type=Path, default=None,
++                        help='Markdown 热图落点（含文本热力与缺格清单）')
+     return parser
+ 
+ 
+@@ -63,8 +81,74 @@ def _print_human(payload: dict) -> None:
+         print(f"  最优（年化）：#{best['point']} {best['annual']} {best['params']}")
+ 
+ 
++def _abs(path: Path) -> Path:
++    """相对路径按仓库根解析（与 --csv 同口径）。"""
++    return path if path.is_absolute() else ROOT / path
++
++
++def _wants_heatmap(args: argparse.Namespace) -> bool:
++    """是否请求了热图（任一行列参数或输出路径存在即算）。"""
++    return any((args.heatmap_row, args.heatmap_col, args.heatmap_csv,
++                args.heatmap_html, args.heatmap_md))
++
++
++def _emit_heatmap(args: argparse.Namespace, scan: grid_heatmap.GridScan,
++                  payload: dict | None = None) -> int:
++    """按参数产出热图：CSV 矩阵 + 可选 HTML/Markdown + 文本热力。
++
++    缺格只在矩阵里留空并记账，不补值；无 plotly 时标 ``plot_optional`` 并跳过
++    HTML，不影响 CSV 与文本热力。
++    """
++    if not args.heatmap_row or not args.heatmap_col:
++        print('错误：热图需要同时给 --heatmap-row 与 --heatmap-col（点路径）',
++              file=sys.stderr)
++        return exits.EXIT_USAGE
++    heat = grid_heatmap.build_heatmap(
++        scan, row_key=args.heatmap_row, col_key=args.heatmap_col,
++        metric=args.heatmap_metric)
++    if args.heatmap_csv is not None:
++        grid_heatmap.write_matrix_csv(_abs(args.heatmap_csv), heat)
++    if args.heatmap_md is not None:
++        write_text_atomic(grid_heatmap.render_heatmap_markdown(heat),
++                          _abs(args.heatmap_md))
++    if args.heatmap_html is not None:
++        html = grid_heatmap.render_heatmap_html(heat)
++        if html is None:
++            print('提示：未安装 plotly，跳过 HTML 热图并标 plot_optional；'
++                  'CSV 矩阵与文本热力不受影响', file=sys.stderr)
++        else:
++            write_text_atomic(html, _abs(args.heatmap_html))
++    block = heat.to_payload()
++    if payload is not None:
++        payload['heatmap'] = block
++    if args.json:
++        if payload is None:
++            print(json.dumps({'mode': 'heatmap', **block},
++                             ensure_ascii=False, indent=2))
++        return exits.EXIT_OK
++    print(grid_heatmap.render_text_heatmap(heat))
++    print(f"热图 {heat.metric} 状态={heat.status} 指标来源={heat.metric_source} "
++          f"缺格={grid_heatmap.missing_summary(heat)} "
++          f"plot_optional={heat.plot_optional}")
++    return exits.EXIT_OK
++
++
++def _heatmap_from_file(args: argparse.Namespace) -> int:
++    """只读既有网格结果出热图（不跑回测，不需要 --spec / --recipe）。"""
++    try:
++        scan = grid_heatmap.load_grid_scan(
++            args.heatmap_from,
++            param_keys=[key for key in (args.heatmap_row, args.heatmap_col) if key])
++        return _emit_heatmap(args, scan)
++    except ValueError as exc:
++        print(f'错误：{exc}', file=sys.stderr)
++        return exits.EXIT_USAGE
++
++
+ def main(argv=None, *, runner=None) -> int:
+     args = build_parser().parse_args(argv)
++    if args.heatmap_from is not None:
++        return _heatmap_from_file(args)
+     try:
+         spec, _spec_bytes, _recipe_bytes, _source = spec_io.load_spec_input(
+             args.recipe, args.spec)
+@@ -114,6 +198,16 @@ def main(argv=None, *, runner=None) -> int:
+         csv_path = args.csv if args.csv.is_absolute() else ROOT / args.csv
+         grid_mod.write_summary_csv(csv_path, payload['points'], list(payload['grid']))
+         payload['csv'] = spec_io.rel(csv_path)
++    if _wants_heatmap(args):
++        try:
++            code = _emit_heatmap(
++                args, grid_heatmap.scan_from_payload(payload, source='<apply>'),
++                payload)
++        except ValueError as exc:
++            print(f'错误：{exc}', file=sys.stderr)
++            return exits.EXIT_USAGE
++        if code != exits.EXIT_OK:
++            return code
+     if args.json:
+         print(json.dumps(payload, ensure_ascii=False, indent=2))
+     else:
+diff --git a/tools/repro/reconcile.py b/tools/repro/reconcile.py
+new file mode 100644
+index 0000000..eb66d2f
+--- /dev/null
++++ b/tools/repro/reconcile.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++"""三向口径对拍 CLI：本项目 run / golden 快照 / 外部回测软件导出。
++
++三份结果都从文件读，不需要安装 rqalpha 等外部引擎；外部导出的列名差异用
++字段映射配置适配（样例见 ``work/三向口径对拍骨架_2026-12-21.md``）::
++
++    python tools/repro/reconcile.py --run work/run_result.json \\
++        --golden work/golden_result.json \\
++        --external work/rqalpha_export.csv --map work/field_map_rqalpha.json
++
++退出码：0 全部一致 / 6 有差异（给出首个不一致位置）/ 3 来源缺失不可比
++（列出缺什么）/ 2 参数或格式非法。缺外部导出时只报 ``not_executed``，
++不生成任何替代数字。
++"""
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import sys
++from pathlib import Path
++from typing import Any, Sequence
++
++os.environ.setdefault('LOGURU_LEVEL', 'WARNING')
++
++ROOT = Path(__file__).resolve().parents[2]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from src.backtest.repro import exits
++from src.backtest.repro import reconcile as reconcile_mod
++
++STATUS_EXIT = {
++    reconcile_mod.STATUS_MATCHED: exits.EXIT_OK,
++    reconcile_mod.STATUS_MISMATCH: exits.EXIT_INCONSISTENT,
++    reconcile_mod.STATUS_NOT_EXECUTED: exits.EXIT_NEEDS_DATA,
++}
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        description='三向口径对拍（本项目 / golden / 外部导出）')
++    parser.add_argument('--run', type=Path, required=True,
++                        help='本项目结果 JSON（metrics/equity/trades）')
++    parser.add_argument('--golden', type=Path, required=True,
++                        help='golden 快照 JSON（同一 schema）')
++    parser.add_argument('--external', type=Path, default=None,
++                        help='外部导出 CSV/JSON；缺省判 not_executed')
++    parser.add_argument('--map', type=Path, default=None,
++                        help='字段映射 JSON（{"date": "...", "symbol": "...", ...}）')
++    parser.add_argument('--rel-tol', type=float,
++                        default=reconcile_mod.DEFAULT_REL_TOLERANCE,
++                        help='相对容差（默认 1e-6）')
++    parser.add_argument('--abs-tol', type=float, default=0.0,
++                        help='绝对容差（默认 0）')
++    parser.add_argument('--json', action='store_true', help='以 JSON 输出')
++    parser.add_argument('--out', type=Path, default=None,
++                        help='把完整结果写到该 JSON 文件')
++    return parser
++
++
++def load_field_map(path: Path) -> dict[str, str]:
++    """读字段映射：允许顶层裸映射或 ``{"field_map": {...}}`` 两种写法。"""
++    payload = json.loads(path.read_text(encoding='utf-8'))
++    if not isinstance(payload, dict):
++        raise reconcile_mod.ReconcileError(f'字段映射必须是 JSON 对象：{path}')
++    mapping = payload.get('field_map', payload)
++    if not isinstance(mapping, dict):
++        raise reconcile_mod.ReconcileError(f'field_map 必须是 JSON 对象：{path}')
++    return {str(key): str(value) for key, value in mapping.items()}
++
++
++def _print_human(payload: dict[str, Any]) -> None:
++    tolerance = payload['tolerance']
++    print(f"三向对拍：{payload['status']}（相对容差 {tolerance['rel']:g}，"
++          f"绝对容差 {tolerance['abs']:g}）")
++    for name, source in payload['sources'].items():
++        print(f"  来源 {name}: {source['status']} "
++              f"指标 {len(source['metrics'])} 项 / 净值 {source['equity_points']} 点"
++              f" / 成交 {source['trades']} 笔"
++              + (f" 缺少 {'；'.join(source['requires'])}"
++                 if source['requires'] else ''))
++    print('  逐项差异：')
++    for row in payload['items']:
++        values = ' / '.join(
++            f"{name}={row[name]}" for name in reconcile_mod.SOURCES)
++        print(f"    {row['item']}: {values} → {row['status']}")
++    first = payload.get('first_mismatch')
++    if first:
++        print(f"  首个不一致：{first['pair']} {first['kind']} "
++              f"{first['key']}（{first['field']}）"
++              f" left={first['left']} right={first['right']}")
++    if payload['requires']:
++        print('  需要补充：' + '；'.join(payload['requires']))
++
++
++def main(argv: Sequence[str] | None = None) -> int:
++    args = build_parser().parse_args(argv)
++    try:
++        field_map = load_field_map(args.map) if args.map else None
++        payload = reconcile_mod.reconcile(
++            args.run, args.golden, args.external, field_map=field_map,
++            rel_tol=args.rel_tol, abs_tol=args.abs_tol)
++    except (OSError, ValueError) as exc:
++        print(f'错误：{type(exc).__name__}: {exc}', file=sys.stderr)
++        return exits.EXIT_USAGE
++
++    if args.out:
++        args.out.parent.mkdir(parents=True, exist_ok=True)
++        args.out.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
++                            encoding='utf-8')
++    if args.json:
++        print(json.dumps(payload, ensure_ascii=False, indent=2))
++    else:
++        _print_human(payload)
++    return STATUS_EXIT.get(str(payload.get('status')), exits.EXIT_ERROR)
++
++
++if __name__ == '__main__':
++    sys.exit(main())
