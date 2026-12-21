@@ -42,12 +42,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.backtest.reporting import (  # noqa: E402
+    build_execution_quality,
     build_performance_report,
     load_benchmark_csv,
     load_pbo_payload,
     load_result_payload,
+    render_execution_quality_markdown,
     render_html,
     render_markdown,
+    write_execution_detail_csv,
 )
 from src.backtest.reporting.extended_metrics import DEFAULT_PBO_PATH  # noqa: E402
 from src.backtest.reporting.report import run_metrics_from_meta  # noqa: E402
@@ -98,6 +101,11 @@ def _build_parser() -> argparse.ArgumentParser:
                         help='展示的最差回撤区间条数（默认 5）')
     parser.add_argument('--plotly', default='inline', choices=['inline', 'cdn'],
                         help='HTML 内 plotly.js 引入方式：inline 离线可用，cdn 文件更小')
+    parser.add_argument('--exec-quality-md', type=Path,
+                        help='成交质量看板 Markdown 落点（成交率/参与率/滑点/分桶，'
+                             '需 --trades 或 --result 内 trades）')
+    parser.add_argument('--exec-quality-csv', type=Path,
+                        help='成交质量逐笔明细 CSV 落点（缺列写空，不填 0）')
     return parser
 
 
@@ -223,7 +231,25 @@ def main(argv: list[str] | None = None) -> int:
 
     write_text_atomic(render_html(report, plotly_mode=args.plotly), html_path)
     write_text_atomic(render_markdown(report), md_path)
-    print(f'{_describe(report)} html={html_path} md={md_path}')
+    line = _describe(report)
+    if args.exec_quality_md is not None or args.exec_quality_csv is not None:
+        if trades_records is None:
+            print('错误：成交质量看板需要交易记录（--trades 或 --result 内 trades）',
+                  file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        try:
+            board = build_execution_quality(trades_records)
+        except (TypeError, ValueError) as exc:
+            print(f'错误：成交质量看板计算失败 —— {exc}', file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        if args.exec_quality_csv is not None:
+            write_execution_detail_csv(args.exec_quality_csv, board)
+        if args.exec_quality_md is not None:
+            write_text_atomic(render_execution_quality_markdown(board),
+                              args.exec_quality_md)
+        line += (f" exec_quality={board['status']}"
+                 f" missing={','.join(board['missing']) or 'none'}")
+    print(f'{line} html={html_path} md={md_path}')
     return EXIT_REQUIRES_DATA if report.requires_data else EXIT_OK
 
 
