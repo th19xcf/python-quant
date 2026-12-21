@@ -52,6 +52,13 @@ DEFAULT_BASELINE = ROOT / 'logs' / 'table_invariants_baseline.json'
 #: ``docs/数据表不变量清单_2026-12-19.md`` §四）。清单外出现负值仍然 fail。
 DEFAULT_MARGIN_ALLOWLIST = (ROOT / 'docs' / 'evidence' / '两融负值_2026-12-19'
                             / 'rzche_negatives.json')
+#: 零成交未覆盖放行清单（1991-1992 深市早期源端不可复核行，逐行登记；口径见
+#: ``docs/数据表不变量清单_2026-12-19.md`` INV-STOCK-ZVOL-01）。只对
+#: ``date < IMPLIED_SUSPENSION_START`` 的行生效，晚于该日的条目在装载时被丢弃。
+DEFAULT_ZERO_VOLUME_ALLOWLIST = (ROOT / 'docs' / 'evidence' / '零成交未覆盖_2026-12-21'
+                                 / 'zero_volume_uncovered.json')
+#: 隐含停牌表最早日期：该日之前零成交行结构上不可能被隐含停牌判据覆盖。
+IMPLIED_SUSPENSION_START = date(1992, 10, 4)
 
 #: 财务三表共用同一组不变量，表名只用于输出定位。
 _FINANCIAL_TABLES: tuple[tuple[str, str], ...] = (
@@ -92,6 +99,7 @@ class _Ctx:
     root: Path
     baseline: dict[str, int]
     margin_allow: pl.DataFrame | None = None
+    zero_allow: pl.DataFrame | None = None
     cache: dict[str, Metric] = field(default_factory=dict)
 
 
@@ -163,6 +171,9 @@ def _metric_quotes_stock(ctx: _Ctx) -> Metric:
     values = {k: int(agg[k][0]) for k in agg.columns if k != 'rows'}
     # 零成交日必须被停牌表 / 隐含停牌表覆盖
     uncovered = -1
+    allow_hit = 0
+    allow_drift = -1
+    matched = missing = 0
     known_frames = []
     for rel in ('meta/suspension/suspension_daily.parquet',
                 'meta/suspension/implied_suspension.parquet'):
@@ -178,8 +189,31 @@ def _metric_quotes_stock(ctx: _Ctx) -> Metric:
         uncovered = int(
             zero.join(pl.concat(known_frames).unique(), on=['ts_code', 'd'],
                       how='anti').select(pl.len()).collect().item())
+        # 放行清单只减「逐行登记且早于隐含停牌覆盖起点」的行；其余照旧 fail
+        if ctx.zero_allow is not None and ctx.zero_allow.height:
+            allow = (ctx.zero_allow.with_columns(
+                pl.col('trade_date').dt.strftime('%Y-%m-%d').alias('d'))
+                .select('ts_code', 'd').lazy())
+            allow_hit = int(zero.join(allow, on=['ts_code', 'd'], how='inner')
+                            .select(pl.len()).collect().item())
+            uncovered = max(uncovered - allow_hit, 0)
+            # 清单腐化：登记行仍在行情表却已有成交量（或已不零成交）
+            probe = (lf.select(pl.col('ts_code'), pl.col('date').cast(pl.Utf8)
+                               .alias('d'), pl.col('volume'))
+                     .join(allow, on=['ts_code', 'd'], how='inner')
+                     .select(pl.len().alias('matched'),
+                             (pl.col('volume') > 0).sum().alias('drift')).collect())
+            matched = int(probe['matched'][0])
+            missing = ctx.zero_allow.height - matched
+            # 一条都没命中（如只读小样本）记 unknown，避免把清单腐化判成 pass
+            allow_drift = int(probe['drift'][0]) if matched else -1
+    values['zero_volume_allow_hit'] = allow_hit
+    values['zero_volume_allow_stale'] = allow_drift
     values['zero_volume_uncovered'] = uncovered
-    return Metric(rows=rows, values=values)
+    n_allow = ctx.zero_allow.height if ctx.zero_allow is not None else 0
+    return Metric(rows=rows, values=values,
+                  detail=(f'放行清单 {n_allow} 行，命中 {allow_hit} 行 / 在行情表 '
+                          f'{matched} 行 / 缺席 {missing} 行'))
 
 
 def _metric_qfq_dev(ctx: _Ctx) -> Metric:
@@ -498,6 +532,9 @@ CHECKS: tuple[Check, ...] = (
     Check('quotes_stock', 'quotes_stock.zero_volume_covered',
           '零成交日必须被停牌表/隐含停牌覆盖', 'quotes_stock',
           'zero_volume_uncovered'),
+    Check('quotes_stock', 'quotes_stock.zero_volume_allowlist_not_drift',
+          '零成交放行清单内的行若已消失或已非零成交（清单腐化）即 fail',
+          'quotes_stock', 'zero_volume_allow_stale'),
     Check('quotes_stock', 'quotes_stock.qfq_dev_explained',
           '前复权偏离>0.5% 的行必须能被该行之后的除权记录解释（整只零分红覆盖记 unknown）',
           'qfq_dev', 'unexplained'),
@@ -598,6 +635,27 @@ def _load_margin_allowlist(path: Path | None) -> pl.DataFrame | None:
     return frame.filter(pl.col('trade_date').is_not_null()).unique()
 
 
+def _load_zero_volume_allowlist(path: Path | None) -> pl.DataFrame | None:
+    """读零成交未覆盖放行清单；缺失/损坏返回 None（此时零成交一律按未覆盖 fail）。
+
+    只接受 ``date < IMPLIED_SUSPENSION_START`` 的条目，更晚的条目直接丢弃，
+    防止把逐行登记清单当作通用豁免使用。
+    """
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        payload = json.loads(Path(path).read_text(encoding='utf-8'))
+        rows = payload.get('rows') or []
+        frame = pl.DataFrame({
+            'ts_code': [str(r['ts_code']) for r in rows],
+            'trade_date': [str(r['date']) for r in rows],
+        }).with_columns(pl.col('trade_date').str.to_date('%Y-%m-%d'))
+    except (ValueError, KeyError, OSError, pl.exceptions.PolarsError):
+        return None
+    return frame.filter(pl.col('trade_date').is_not_null()
+                        & (pl.col('trade_date') < IMPLIED_SUSPENSION_START)).unique()
+
+
 def _load_baseline(path: Path | None) -> dict[str, int]:
     if not path or not path.is_file():
         return {}
@@ -652,14 +710,17 @@ def _evaluate_zero(ctx: _Ctx, check: Check, metric: Metric) -> Result:
 
 def evaluate(root: Path | str = DEFAULT_STORE, baseline: Path | str | None =
              DEFAULT_BASELINE, only: set[str] | None = None,
-             margin_allowlist: Path | str | None = DEFAULT_MARGIN_ALLOWLIST
-             ) -> list[Result]:
+             margin_allowlist: Path | str | None = DEFAULT_MARGIN_ALLOWLIST,
+             zero_volume_allowlist: Path | str | None =
+             DEFAULT_ZERO_VOLUME_ALLOWLIST) -> list[Result]:
     """跑全部（或 ``only`` 指定的表）不变量，返回逐条结果。"""
     root = Path(root)
     baseline_path = Path(baseline) if baseline else None
     ctx = _Ctx(root=root, baseline=_load_baseline(baseline_path),
                margin_allow=_load_margin_allowlist(
-                   Path(margin_allowlist) if margin_allowlist else None))
+                   Path(margin_allowlist) if margin_allowlist else None),
+               zero_allow=_load_zero_volume_allowlist(
+                   Path(zero_volume_allowlist) if zero_volume_allowlist else None))
     checks = [c for c in CHECKS if not only or c.table in only]
     results: list[Result] = []
     for check in checks:
@@ -703,12 +764,16 @@ def main(argv: list[str] | None = None) -> int:
                         help='逗号分隔的表名，只跑这些表')
     parser.add_argument('--margin-allowlist', default=str(DEFAULT_MARGIN_ALLOWLIST),
                         help='两融 rzche 负值放行清单（JSON；缺失即按全量负值判 fail）')
+    parser.add_argument('--zero-volume-allowlist',
+                        default=str(DEFAULT_ZERO_VOLUME_ALLOWLIST),
+                        help='零成交未覆盖放行清单（JSON；缺失即按全量未覆盖判 fail）')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
 
     only = {item.strip() for item in args.only.split(',') if item.strip()}
     results = evaluate(args.root, args.baseline, only or None,
-                       margin_allowlist=args.margin_allowlist or None)
+                       margin_allowlist=args.margin_allowlist or None,
+                       zero_volume_allowlist=args.zero_volume_allowlist or None)
     summary = summarise(results)
     if args.json:
         print(json.dumps({'summary': summary,

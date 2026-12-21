@@ -3,20 +3,20 @@
   "table": "meta/margin_detail",
   "field": "rzche",
   "rule": "仅清单内 (trade_date, ts_code) 的 rzche 允许为负；清单外出现负值即 fail",
-  "source_probe": "2026-12-19 用 tushare margin_detail 复采 20250930/20260105/20190819/20240229，源端返回值与本地逐行一致（全部为负），非采集映射翻转",
+  "source_probe": "2026-12-19 用 tushare margin_detail 复采 20250930/20260105/20190819/20240229，源端返回值与本地逐行一致（全部为负），非采集映射翻转；2026-12-21 追加复采 2026-12-18 单日，源端 920022.BJ rzche=-1.0（当日源端唯一负值行），与本地逐值一致",
   "counts": {
-    "total": 353,
-    "sentinel_minus1": 77,
+    "total": 354,
+    "sentinel_minus1": 78,
     "large_negative": 276,
     "exchange": {
-      "BJ": 314,
+      "BJ": 315,
       "SH": 0,
       "SZ": 39
     },
     "segments": {
       "2010-2015": 2,
       "2016-2020": 19,
-      "2021-2026": 332
+      "2021-2026": 333
     }
   },
   "rows": [
@@ -1783,6 +1783,11 @@
     {
       "trade_date": "2026-12-14",
       "ts_code": "920266.BJ",
+      "rzche": -1.0
+    },
+    {
+      "trade_date": "2026-12-18",
+      "ts_code": "920022.BJ",
       "rzche": -1.0
     }
   ]

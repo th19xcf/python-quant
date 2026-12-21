@@ -369,6 +369,50 @@ def test_margin_allowlist_drift_fails(tmp_path: Path) -> None:
     assert (drift.status, drift.observed) == ('fail', 1)
 
 
+def test_zero_volume_allowlist_only_covers_pre_1992(tmp_path: Path) -> None:
+    """逐行登记的早期例外只在 1992-10-04 前生效，晚于该日的条目不得放行。"""
+    root = tmp_path / 'store'
+    _quotes(root, {
+        'date': [dt.date(1991, 9, 30), D1], 'ts_code': ['000001.SZ'] * 2,
+        'open': [14.55, 10.0], 'high': [14.65, 11.0], 'low': [14.5, 9.0],
+        'close': [14.6, 10.5], 'volume': [0.0, 0.0],
+        'qfq_factor': [1.0, 1.0], 'hfq_factor': [1.0, 1.0],
+    })
+    _write(root, 'meta/suspension/suspension_daily.parquet', {
+        'ts_code': ['000009.SZ'], 'trade_date': [D1], 'is_suspended': [True],
+    })
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'rows': [
+        {'ts_code': '000001.SZ', 'date': '1991-09-30'},
+        {'ts_code': '000001.SZ', 'date': str(D1)},
+    ]}, ensure_ascii=False), encoding='utf-8')
+    statuses = {item.key: item for item in evaluate(
+        root, None, margin_allowlist=None, zero_volume_allowlist=allow)}
+    assert statuses['quotes_stock.zero_volume_covered'].observed == 1
+    assert statuses['quotes_stock.zero_volume_allowlist_not_drift'].status == 'pass'
+
+
+def test_zero_volume_allowlist_drift_fails(tmp_path: Path) -> None:
+    """清单行若已非零成交（数据被修复或清单腐化）必须 fail，不得静默沿用。"""
+    root = tmp_path / 'store'
+    _quotes(root, {
+        'date': [dt.date(1991, 9, 30)], 'ts_code': ['000001.SZ'],
+        'open': [14.55], 'high': [14.65], 'low': [14.5], 'close': [14.6],
+        'volume': [100.0], 'qfq_factor': [1.0], 'hfq_factor': [1.0],
+    })
+    _write(root, 'meta/suspension/suspension_daily.parquet', {
+        'ts_code': ['000009.SZ'], 'trade_date': [D1], 'is_suspended': [True],
+    })
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'rows': [
+        {'ts_code': '000001.SZ', 'date': '1991-09-30'},
+    ]}, ensure_ascii=False), encoding='utf-8')
+    statuses = {item.key: item for item in evaluate(
+        root, None, margin_allowlist=None, zero_volume_allowlist=allow)}
+    drift = statuses['quotes_stock.zero_volume_allowlist_not_drift']
+    assert (drift.status, drift.observed) == ('fail', 1)
+
+
 def test_daily_update_wires_step() -> None:
     import tools.daily_update as du
 

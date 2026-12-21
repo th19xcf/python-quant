@@ -1,0 +1,72 @@
+{
+  "generated_at": "2026-12-21",
+  "table": "quotes/stock",
+  "field": "volume",
+  "invariant": "quotes_stock.zero_volume_covered",
+  "rule": "零成交日必须被 suspension_daily / implied_suspension 覆盖；仅本清单逐行登记、且 date < coverage_start 的行例外，清单外的零成交未覆盖行照旧 fail",
+  "coverage_start": "1992-10-04",
+  "coverage_start_reason": "meta/suspension/implied_suspension.parquet 最早日期为 1992-10-04（隐含停牌判据要求 OHLC 全平）；该日期之前的零成交行在结构上不可能被该表覆盖",
+  "judgement": "源端不可复核：4 行本地为零成交、OHLC 非全平（隐含停牌判据不成立），复采 tushare daily 后 2 行无 bar、2 行与本地数值不一致（含成交量 385/7260 手与不同 OHLC）。本地 1991-1992 深市早期行情无处可考，不属可通过补数修正的已知错误，也不得凭空改写或删除行；本轮只登记不改数。",
+  "reopen_condition": "若决定以 tushare 重刷 1990 年代个股日线，须另开 DG-35 基础表单（含复权因子、停牌/隐含停牌、前复权偏离及其下游派生表的一次性重建与逐值对拍），本清单随之整体作废。",
+  "source_probe": "2026-12-21 tushare daily 逐代码复采：000001.SZ 19910930 无 bar；000004.SZ 19910810 无 bar；000004.SZ 19910812 vol=385 手 / amount=158.125 千元 / OHLC=4.10,4.15,4.05,4.10；000017.SZ 19920505 vol=7260 手 / amount=13503 千元 / OHLC=17.75,18.60,17.70,18.60",
+  "counts": {
+    "total": 4,
+    "codes": 3,
+    "years": {
+      "1991": 3,
+      "1992": 1
+    },
+    "probe_no_bar": 2,
+    "probe_mismatch": 2
+  },
+  "rows": [
+    {
+      "ts_code": "000001.SZ",
+      "date": "1991-09-30",
+      "open": 14.55,
+      "high": 14.65,
+      "low": 14.5,
+      "close": 14.6,
+      "volume": 0.0,
+      "amount": 0.0,
+      "verdict": "源端不可复核（tushare daily 该日无 bar）",
+      "source_probe": "no_bar"
+    },
+    {
+      "ts_code": "000004.SZ",
+      "date": "1991-08-10",
+      "open": 4.05,
+      "high": 4.1,
+      "low": 4.0,
+      "close": 4.05,
+      "volume": 0.0,
+      "amount": 0.0,
+      "verdict": "源端不可复核（tushare daily 该日无 bar；1991-08-10 为周六）",
+      "source_probe": "no_bar"
+    },
+    {
+      "ts_code": "000004.SZ",
+      "date": "1991-08-12",
+      "open": 4.05,
+      "high": 4.1,
+      "low": 4.0,
+      "close": 4.05,
+      "volume": 0.0,
+      "amount": 0.0,
+      "verdict": "与现源端不一致（tushare 有成交 385 手、OHLC 4.10/4.15/4.05/4.10），需整体重刷早期行情才能修正",
+      "source_probe": "mismatch"
+    },
+    {
+      "ts_code": "000017.SZ",
+      "date": "1992-05-05",
+      "open": 17.7,
+      "high": 17.9,
+      "low": 17.3,
+      "close": 17.6,
+      "volume": 0.0,
+      "amount": 0.0,
+      "verdict": "与现源端不一致（tushare 有成交 7260 手、OHLC 17.75/18.60/17.70/18.60），需整体重刷早期行情才能修正",
+      "source_probe": "mismatch"
+    }
+  ]
+}
