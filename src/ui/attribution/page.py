@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from src.quant.analysis.attribution_state import AttributionState
 from src.ui.advice.tokens import TOKENS, palette_for
 from src.ui.base_task_page import BaseTaskPage
+from src.ui.state import app_state
 from src.ui.table_sizing import (
     FIXED_ROW_HEIGHT,
     TABLE_FONT_SIZE_PX,
@@ -168,6 +169,14 @@ class AttributionPage(BaseTaskPage, SizedTableMixin):
         self._build_ui()
         self.setStyleSheet(_qss(self.theme))
         self._connect_task_signals()
+        # 基准口径跨页共享：订阅 AppState，窗口销毁时退订
+        self._app_state_unsubscribe = app_state.subscribe(self._on_app_state_event)
+        destroyed = getattr(self, 'destroyed', None)
+        if destroyed is not None:
+            try:
+                destroyed.connect(lambda *_: self._app_state_unsubscribe())
+            except (RuntimeError, TypeError):
+                pass
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
@@ -211,6 +220,10 @@ class AttributionPage(BaseTaskPage, SizedTableMixin):
         self.benchmark_box.addItem('行业等权', 'equal_industry')
         self.benchmark_box.addItem('沪深 300（仅作参考，含大盘风格偏差）', 'csi300')
         self.benchmark_box.setToolTip('完整 Brinson 的基准权重口径；切换后自动重算')
+        # 初始值取跨页状态，保证从别的页面切回来时口径不丢
+        initial = self.benchmark_box.findData(app_state.benchmark)
+        if initial >= 0:
+            self.benchmark_box.setCurrentIndex(initial)
         self.benchmark_box.currentIndexChanged.connect(self._on_benchmark_changed)
         header.addWidget(self.benchmark_box)
 
@@ -346,9 +359,27 @@ class AttributionPage(BaseTaskPage, SizedTableMixin):
         return str(data or 'equal_all')
 
     def _on_benchmark_changed(self, index: int) -> None:
+        app_state.set_benchmark(self._benchmark_mode())
         if self._state is None:
             return
         self.load_async()
+
+    def _on_app_state_event(self, event: str) -> None:
+        """其它页面改了基准时同步下拉（阻塞信号，避免再回写与重复重算）。"""
+        if event not in ('all', 'benchmark'):
+            return
+        try:
+            index = self.benchmark_box.findData(app_state.benchmark)
+            if index < 0 or index == self.benchmark_box.currentIndex():
+                return
+            blocked = self.benchmark_box.blockSignals(True)
+            self.benchmark_box.setCurrentIndex(index)
+            self.benchmark_box.blockSignals(blocked)
+            if self._state is not None:
+                self.load_async()
+        except RuntimeError:
+            # 控件已销毁：退订，不再接收后续事件
+            self._app_state_unsubscribe()
 
     # ------------------------------------------------------------ rendering
     def render_state(self, state: AttributionState) -> None:

@@ -184,9 +184,10 @@ class StockDataController:
             if result["success"]:
                 # 检查是否有必要的键（股票数据）
                 if "data" in result and "stock_name" in result and "stock_code" in result:
-                    # 切换到图表标签页
-                    if hasattr(self.window, 'tab_widget'):
-                        self.window.tab_widget.setCurrentIndex(1)
+                    # 切换到图表标签页（按页身份定位，不写死索引）
+                    opener = getattr(self.window, '_open_tech_tab', None)
+                    if opener is not None:
+                        opener()
 
                     # 绘制K线图
                     if hasattr(self.window, 'plot_k_line'):

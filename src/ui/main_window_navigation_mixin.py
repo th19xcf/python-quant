@@ -8,6 +8,7 @@ import contextlib
 
 from PySide6.QtCore import Qt
 
+from src.ui.navigation_entries import is_nav_item_supported, select_tab
 from src.utils.logger import logger
 
 
@@ -55,7 +56,7 @@ class MainWindowNavigationMixin:
                 logger.info(f"Double clicked stock: {name}({code})")
 
                 # Switch to chart tab
-                self.tab_widget.setCurrentIndex(1)
+                self._open_tech_tab()
 
                 # Process stock data and draw chart
                 # This calls the method in MainWindow (or DataMixin/DrawingMixin)
@@ -91,6 +92,12 @@ class MainWindowNavigationMixin:
         sector_pages = {"行业板块": 0, "概念板块": 1, "地域板块": 2}
         parent = item.parent() if hasattr(item, 'parent') else None
         parent_text = parent.text(0) if parent is not None else ''
+
+        # 白名单外的条目不再静默回落到行情页：未实现就在建树时置灰，这里兜底忽略
+        if not is_nav_item_supported(text, parent_text):
+            logger.info(f"导航条目未接实现，忽略点击: {text}")
+            return
+
         if text in sector_pages and parent_text == "沪深京板块":
             self.show_sector_page(sector_pages[text])
             return
@@ -178,6 +185,16 @@ class MainWindowNavigationMixin:
             if tree is not None:
                 tree.clearSelection()
                 tree.setCurrentItem(None)
+
+    def _open_tech_tab(self) -> bool:
+        """切到「技术分析」页：按控件身份定位，找不到再按标题，禁止写死索引。
+
+        页签插入/重排后仍指向同一页面；最小假容器（count/widget/tabText/
+        setCurrentWidget）即可验证，不依赖 Qt 实例化。
+        """
+        tabs = getattr(self, 'tab_widget', None)
+        tech = getattr(self, 'tech_tab', None)
+        return select_tab(tabs, tech, '技术分析')
 
     def _sync_sector_nav_selection(self, index: int) -> None:
         """左侧导航选中态跟随当前板块页。"""

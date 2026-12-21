@@ -14,6 +14,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.ui.navigation_entries import (
+    UNIMPLEMENTED_TOOLTIP as UNIMPLEMENTED_TOOLTIP_TEXT,
+)
 from src.ui.theme_manager import HighlightTabBar, is_dark_palette
 from src.utils.logger import logger
 
@@ -33,8 +36,8 @@ class MainWindowMenuMixin:
     statusBar: Any
     tab_widget: Any
 
-    #: 未实现入口的统一提示文案
-    UNIMPLEMENTED_TOOLTIP = "未实现：该功能尚未接入，当前版本不可用"
+    #: 未实现入口的统一提示文案（与左侧导航共用同一份常量）
+    UNIMPLEMENTED_TOOLTIP = UNIMPLEMENTED_TOOLTIP_TEXT
 
     def create_menu_bar(self) -> None:
         """

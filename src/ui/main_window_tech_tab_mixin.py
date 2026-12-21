@@ -132,9 +132,42 @@ class MainWindowTechTabMixin:
         self._build_period_buttons(toolbar_layout, button_style)
         self._build_bar_count_input(toolbar_layout)
         self._build_adjustment_button(toolbar_layout, button_style)
+        self._build_backtest_entry(toolbar_layout, button_style)
 
         # 添加工具栏到布局
         tech_layout.addWidget(toolbar)
+
+    def _build_backtest_entry(self, toolbar_layout, button_style):
+        """「加入回测」按钮：把当前标的写入回测草稿（P0 只记录状态，不触发运行）。"""
+        self.add_to_backtest_btn = QPushButton("🧪 加入回测")
+        self.add_to_backtest_btn.setObjectName('addToBacktestBtn')
+        self.add_to_backtest_btn.setStyleSheet(button_style)
+        self.add_to_backtest_btn.setToolTip("把当前标的、复权、周期与数据基准日写入回测草稿")
+        self.add_to_backtest_btn.setEnabled(False)
+        self.add_to_backtest_btn.clicked.connect(self._on_add_to_backtest_clicked)
+        toolbar_layout.addWidget(self.add_to_backtest_btn)
+
+    def _on_add_to_backtest_clicked(self) -> None:
+        """写回测草稿；无标的时只提示，不写空草稿。"""
+        from src.ui.state import app_state
+
+        status_bar = getattr(self, 'statusBar', None)
+        stock = app_state.stock
+        if stock is None:
+            if callable(status_bar):
+                status_bar().showMessage("未选择标的：先打开一只个股再加入回测", 3000)
+            return
+        basis = app_state.data_basis
+        app_state.set_backtest_draft({
+            'ts_code': stock.code,
+            'name': stock.name,
+            'adjustment': getattr(self, 'adjustment_type', 'qfq'),
+            'period': getattr(self, 'current_period', '日线'),
+            'data_basis': basis.as_of if basis is not None else '',
+            'source': 'tech_tab',
+        })
+        if callable(status_bar):
+            status_bar().showMessage(f"已加入回测草稿：{stock.label()}", 3000)
 
     def _build_stock_name_label(self, toolbar_layout):
         """
