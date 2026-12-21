@@ -6,6 +6,17 @@
 月/季/半年/周频、约束全关）与解冻前逐值一致；未实现的取值不报错、
 也不静默忽略，而是在 ``not_executed`` 中显式登记，并在真正执行回测前由
 :func:`assert_executable` 拒绝，避免产出「标注与实际口径不一致」的结果。
+
+2026-12-21 新增两个权重方法（协方差类）：
+
+- ``erc``：等风险贡献（精确解，乘性迭代），协方差可由 ``cov_estimator``
+  选 ``sample``（样本协方差）或 ``ledoit_wolf``（收缩估计，默认不开启）；
+- ``mean_variance``：均值方差；runner 当前无预期收益输入，一律按
+  **最小方差**（仅多头、和为 1）求解，并在 ``_resolved`` 与权重报告里
+  以 ``objective='min_variance'`` 标注，不静默冒充带 μ 的均值方差。
+
+``cov_estimator`` 只对上述两个方法生效，其它方法显式配置即报错（参数无
+人消费不静默忽略）；默认 ``sample``，与既有 ``risk_parity`` 口径一致。
 """
 from __future__ import annotations
 
@@ -13,8 +24,14 @@ from typing import Any, Dict, List, Tuple
 
 from .errors import SpecError
 
-WEIGHTING_METHODS: Tuple[str, ...] = ('equal', 'score', 'inverse_vol', 'risk_parity')
+WEIGHTING_METHODS: Tuple[str, ...] = (
+    'equal', 'score', 'inverse_vol', 'risk_parity', 'erc', 'mean_variance')
 IMPLEMENTED_WEIGHTING = frozenset(WEIGHTING_METHODS)
+
+#: 协方差估计器：仅 ``erc`` / ``mean_variance`` 消费；缺省取 ``sample``。
+COV_ESTIMATORS: Tuple[str, ...] = ('sample', 'ledoit_wolf')
+COV_ESTIMATOR_METHODS: Tuple[str, ...] = ('erc', 'mean_variance')
+DEFAULT_COV_ESTIMATOR = 'sample'
 
 REBALANCE_FREQUENCIES: Tuple[str, ...] = (
     'monthly', 'quarterly', 'semi', 'weekly', 'threshold')
@@ -34,7 +51,8 @@ DEFAULT_VOL_WINDOW = 60
 DEFAULT_VAR_WINDOW = 60
 DEFAULT_TE_WINDOW = 60
 DEFAULT_VAR_CONFIDENCE = 0.95
-WEIGHTING_KEYS: Tuple[str, ...] = ('method', 'max_weight', 'vol_window')
+WEIGHTING_KEYS: Tuple[str, ...] = (
+    'method', 'max_weight', 'vol_window', 'cov_estimator')
 
 
 def constraint_defaults() -> Dict[str, Any]:
@@ -47,17 +65,24 @@ def constraint_defaults() -> Dict[str, Any]:
 
 
 def resolve_weighting(value: Any) -> Dict[str, Any]:
-    """权重配置：字符串（方法名）或对象（方法 + 单票上限 + 波动窗口）。"""
+    """权重配置：字符串（方法名）或对象（方法 + 单票上限 + 波动窗口 + 协方差估计）。
+
+    字符串形式只写方法名，``cov_estimator`` 对 ``erc`` / ``mean_variance``
+    取缺省 ``sample``；对象形式显式给出的 ``cov_estimator`` 只允许与这两个
+    方法搭配，其它方法配置即报错（参数无人消费不静默忽略）。
+    """
     conf: Dict[str, Any] = {
         'method': 'equal', 'max_weight': None, 'vol_window': DEFAULT_VOL_WINDOW}
     if value is None:
         return conf
     if isinstance(value, str):
         conf['method'] = _weighting_method(value)
+        if conf['method'] in COV_ESTIMATOR_METHODS:
+            conf['cov_estimator'] = DEFAULT_COV_ESTIMATOR
         return conf
     if not isinstance(value, dict):
         raise SpecError('weighting 必须是字符串或对象'
-                        '（{method, max_weight, vol_window}）')
+                        '（{method, max_weight, vol_window, cov_estimator}）')
     unknown = sorted(set(value) - set(WEIGHTING_KEYS))
     if unknown:
         raise SpecError(
@@ -76,7 +101,8 @@ def resolve_weighting(value: Any) -> Dict[str, Any]:
         if conf['method'] == 'equal' and cap is not None:
             raise SpecError(
                 'weighting.max_weight 与 equal 冲突：equal 必须逐值不变，'
-                '需要上限请改 score / inverse_vol / risk_parity')
+                '需要上限请改 score / inverse_vol / risk_parity / erc / '
+                'mean_variance')
         conf['max_weight'] = cap
     if 'vol_window' in value:
         window = value['vol_window']
@@ -86,7 +112,25 @@ def resolve_weighting(value: Any) -> Dict[str, Any]:
             raise SpecError('weighting.vol_window 只在非 equal 方法下有效'
                             '（参数无人消费，不静默忽略）')
         conf['vol_window'] = window
+    conf.update(_cov_estimator_value(conf['method'], value.get('cov_estimator'),
+                                     'cov_estimator' in value))
     return conf
+
+
+def _cov_estimator_value(method: str, value: Any, given: bool) -> Dict[str, Any]:
+    """校验协方差估计器：只对协方差类方法生效，未给时补缺省 ``sample``。"""
+    if not given:
+        return ({'cov_estimator': DEFAULT_COV_ESTIMATOR}
+                if method in COV_ESTIMATOR_METHODS else {})
+    if method not in COV_ESTIMATOR_METHODS:
+        raise SpecError(
+            f'weighting.cov_estimator 只在 {list(COV_ESTIMATOR_METHODS)} 下有效，'
+            f'当前 method={method!r}（参数无人消费，不静默忽略）')
+    if value not in COV_ESTIMATORS:
+        raise SpecError(
+            f'weighting.cov_estimator 必须是 {list(COV_ESTIMATORS)} 之一，'
+            f'收到 {value!r}')
+    return {'cov_estimator': value}
 
 
 def _weighting_method(value: Any) -> str:
@@ -200,6 +244,16 @@ def resolve(weighting: Any, rebalance_frequency: str,
             'max_weight': conf['max_weight'],
             'vol_window': conf['vol_window'],
         }
+    if method in COV_ESTIMATOR_METHODS:
+        # 协方差估计口径必须进记录：sample 与 ledoit_wolf 产出不同权重。
+        weighting_info['parameters']['cov_estimator'] = conf.get(
+            'cov_estimator') or DEFAULT_COV_ESTIMATOR
+    if method == 'mean_variance':
+        # runner 无预期收益输入：按最小方差求解，标注口径避免被读成带 μ 的均值方差。
+        weighting_info['objective'] = 'min_variance'
+        weighting_info['note'] = (
+            '无预期收益输入（runner 只给收益协方差），按最小方差'
+            '（仅多头、权重和=1）求解')
     constraints_info: Dict[str, Any] = {
         'requested': limits,
         'enabled': enabled,

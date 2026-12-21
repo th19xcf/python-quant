@@ -9,6 +9,23 @@
   持仓三方对账，不再依赖手工整理的对账 CSV。
 """
 
+from .execution_quality import (
+    DETAIL_COLUMNS,
+    build_execution_quality,
+    render_execution_quality_markdown,
+    write_execution_detail_csv,
+)
+from .grid_heatmap import (
+    GridHeatmap,
+    GridScan,
+    build_heatmap,
+    load_grid_scan,
+    render_heatmap_html,
+    render_heatmap_markdown,
+    render_text_heatmap,
+    scan_from_payload,
+    write_matrix_csv,
+)
 from .html_report import render_html
 from .inputs import (
     equity_curve_to_series,
@@ -34,23 +51,36 @@ from .robustness import (
 )
 
 __all__ = [
+    'DETAIL_COLUMNS',
     'RECON_COLUMNS',
     'STATUS_EMPTY',
     'STATUS_OK',
     'STATUS_REQUIRES_DATA',
+    'GridHeatmap',
+    'GridScan',
     'PerformanceReport',
     'ReturnsMatrix',
+    'build_execution_quality',
+    'build_heatmap',
     'build_performance_report',
     'cscv_pbo_dsr',
     'equity_curve_to_series',
     'load_benchmark_csv',
+    'load_grid_scan',
     'load_pbo_payload',
     'load_result_payload',
     'load_returns_matrix',
     'matrix_from_equity_map',
     'monthly_returns_from_equity',
     'reconcile_result',
+    'render_execution_quality_markdown',
+    'render_heatmap_html',
+    'render_heatmap_markdown',
     'render_html',
     'render_markdown',
+    'render_text_heatmap',
+    'scan_from_payload',
     'trades_to_frame',
+    'write_execution_detail_csv',
+    'write_matrix_csv',
 ]
