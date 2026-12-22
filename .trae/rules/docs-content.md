@@ -26,6 +26,20 @@
 | 一次性分析脚本 | `work/`（可复跑的并入 ④ 时随目录一起放） |
 | 几十行以上的明细表（CSV/Excel 导出） | `data/` 或 `work/` |
 
+## 二·三 产物归档去向（唯一落点，不另建同级目录）
+
+| 产物 | 落点 | 入库 |
+|---|---|---|
+| 公告 PDF、原始证据原件（扫描件、截图原件、外部模型原始输出） | 备份仓 `_archive/`（`.gitignore` 含 `/_archive/`，属忽略区，只靠备份仓镜像留存） | 否 |
+| 公告抽取文本、附件索引清单 | `docs/evidence/<日期>/`、`docs/附件索引.md` | 是 |
+| 数仓数据（parquet、`manifest.json`、meta） | `data/local_store/**` | 否（`data/` 只放数仓数据，不放文档与原件） |
+| 回测产物（equity / trades / 图 / 中间结果） | `backtest_runs/<任务>_<日期>/`；既有 `outputs/`（png）与 `reports/` 同口径，均为本地产物 | 否（`.gitignore` 含 `/backtest_runs/`） |
+| 临时脚本、一次性调试件 | `work/_scratch/`（`/work/*` 整体忽略，仅 `*handoff*.md`、`*预注册*.md`、`oos_forward/` 放行） | 否 |
+| 补丁包（`.patch` / `.diff` / `.zip`） | `E:\code\patches\`（只登记 `docs/ops/patch_ledger.csv`，流程见 `20-patch-landing.md`） | 否 |
+
+- 分工：原件只进 `_archive/`，抽取文本与索引才进 `docs/`，同一份内容不两处并存；归档动作不改变 `docs/` 的准入四类判定。
+- **冲突时以 `research-discipline.md` RD-10 为准**：`work/oos_forward/` 前向记录属强制入库例外，不放 `_archive/`、不按「临时件不入库」处置；`backup_consistency_check` / `mirror_sync` 的镜像范围亦不因本表收紧，仅新增「`_archive/` 与 `backtest_runs/` 不参与两仓对账」。
+
 ## 二·补 迁移/删除前的引用检查（强制）
 
 任何把文件迁出或删除 `docs/` 的动作（含 §五 审计后的批量迁移），执行前必须：
