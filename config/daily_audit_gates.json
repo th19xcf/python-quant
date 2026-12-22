@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-22",
+  "doc": "日更两道数值门禁配置（tools/daily_audit_gate.py）：double_run = 隔离临时目录重算核心派生表并与正式产物逐行哈希比对；reconcile = 核心表与写入期登记（manifest）/上游覆盖索引（meta/daily_index.parquet）/结构不变量核对。阈值只允许两类来源：① 结构恒等（容差 0，如「派生表一行 = 上游一条 bar」「区间起点不得晚于终点」）；② 写入期登记值（manifest 的 rows）。凡需要业务容差的判据一律不纳入本文件，避免拍脑袋定数。",
+  "double_run": {
+    "dev_note": "默认只纳入可在本地低成本确定性重算的派生表：每一步都只读 data/、只写临时目录。新增表须给出 adapter（tools/daily_audit_gate.py 内注册名）与 basis，证明重算结果与正式产物按输入唯一确定。",
+    "tables": [
+      {
+        "table": "st_intervals",
+        "adapter": "st_intervals",
+        "outputs": [
+          "meta/st/st_intervals.parquet",
+          "meta/st/st_coverage.parquet"
+        ],
+        "keys": ["ts_code", "start_date", "end_date", "flag", "source"],
+        "ignore_columns": ["fetched_at", "raw_fetched_at"],
+        "basis": "src/data/st_history.py:build_store 的 output_dir 参数（docstring：用于把重建结果写到另一目录做一致性对拍）；同一批输入 + 同一 as_of 下两个 parquet 逐字节一致；as_of 取正式表 st_coverage.parquet 的最大 coverage_end，保证不依赖运行时刻。fetched_at / raw_fetched_at 是输入缓存 mtime 的出处标记（src/data/st_history.py:_input_timestamp），任何后续步骤刷新输入都会改变它，不属于区间数据本身，故排除在行内容哈希之外；区间值、flag、source、precision、evidence、is_open_ended 全部参与比对。"
+      },
+      {
+        "table": "limit_daily",
+        "adapter": "limit_daily",
+        "outputs": ["meta/limit/daily"],
+        "date_column": "trade_date",
+        "keys": ["trade_date", "ts_code"],
+        "window_trading_days": 20,
+        "basis": "src/data/limit_board.py 的 _prepare + _apply_marks 即 build() 落盘前的全部口径（build() 之后只做 trade_date 过滤与排序）；复牌首日重估判据读 meta/suspension/suspension_daily.parquet，故日更里 suspension 必须排在 limit_daily 之前（否则比对的是上一版停牌表）；无随机项，同一输入重算逐行相同；窗口取最近 20 个交易日，把耗时限制在单个分区量级。"
+      }
+    ]
+  },
+  "reconcile": {
+    "dev_note": "每条判据都在 results.detail 里带 basis 摘要；阈值来源写在 table 的 basis 字段。",
+    "tables": [
+      {
+        "table": "limit_daily",
+        "path": "meta/limit/daily",
+        "manifest": "meta/limit/manifest.json",
+        "date_column": "trade_date",
+        "code_column": "ts_code",
+        "upstream_data_type": ["stock"],
+        "basis": "行数 = manifest.files[].rows 之和（写入期登记，src/data/limit_board.py 落盘时逐分区登记）；标的 ⊆ meta/daily_index.parquet 中 data_type=stock 的代码集（覆盖索引由行情构建，结构包含关系，容差 0）；末日不得早于上游覆盖末日（一行 = 一条个股 bar，源头缺 bar 才算源端滞后）。"
+      },
+      {
+        "table": "suspension_daily",
+        "path": "meta/suspension/suspension_daily.parquet",
+        "manifest": "meta/suspension/manifest.json",
+        "coverage_json": "meta/suspension/coverage.json",
+        "code_column": "ts_code",
+        "upstream_data_type": ["stock", "fund"],
+        "basis": "行数 = manifest 登记（src/data/quality/extended_builders.py:build_suspension 落盘登记）；标的 ⊆ daily_index（stock+fund）代码集；本表只登记停牌行（『无记录 = 当日有 bar』），行级 max(trade_date) 不是覆盖上界，故末日判据取构建期声明的 coverage.json.end 与上游末日比对，落后即我方少算。"
+      },
+      {
+        "table": "st_intervals",
+        "path": "meta/st/st_intervals.parquet",
+        "manifest": "meta/st/manifest.json",
+        "code_column": "ts_code",
+        "interval_columns": ["start_date", "end_date"],
+        "invariants": ["interval_order"],
+        "basis": "行数 = manifest 登记（src/data/st_history.py:build_store 写回 rows/bytes/sha256）；interval_order 判据 start_date <= end_date 恒为 0 违规（2026-12 曾出现 25 条倒置区间且日更全绿，故本表进对账默认集）。"
+      }
+    ]
+  }
+}

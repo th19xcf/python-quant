@@ -121,6 +121,7 @@
     "tests/test_d7_coverage.py",
     "tests/test_d7_history_checks.py",
     "tests/test_daily_advice.py",
+    "tests/test_daily_audit_gate.py",
     "tests/test_daily_cadence_wiring.py",
     "tests/test_daily_data_gate.py",
     "tests/test_daily_manifest_parallel.py",
