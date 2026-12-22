@@ -718,11 +718,12 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
 
     try:
         git_rels = set(bcc.collect_scope(src_root, backup_root))
-        rels = sorted(git_rels | set(bcc.collect_mirror_scope(src_root, backup_root,
-                                                             bcc.SYNC_SUBDIRS)))
+        stat_cache: dict = {}
+        rels = sorted(git_rels | set(bcc.collect_mirror_scope(
+            src_root, backup_root, bcc.SYNC_SUBDIRS, stat_cache)))
         report = bcc.verify(src_root, backup_root, rels, write=True,
                             manifest=bcc.VerifyManifest(bcc.DEFAULT_MANIFEST),
-                            full=full, git_scope=git_rels)
+                            full=full, git_scope=git_rels, stat_cache=stat_cache)
     except Exception as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
         return f'运行失败：{exc}'
     payload = report.as_dict()

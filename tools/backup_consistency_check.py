@@ -490,7 +490,8 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
 def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = False,
            manifest: VerifyManifest | None = None, full: bool = False,
            dry_run: bool = False,
-           git_scope: set[str] | None = None) -> ConsistencyReport:
+           git_scope: set[str] | None = None,
+           stat_cache: dict | None = None) -> ConsistencyReport:
     """增量比对（默认）+ ``full`` 全量复核，返回带复用 / 重算统计的对账结果。
 
     - 增量：基线命中（两侧 size/mtime 与记录一致、mtime 有亚秒精度）跳过哈希；
@@ -498,13 +499,15 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
       原因写进 ``report.cache_state`` 与 ``cache_note``；
     - ``full=True``：不读基线结论，两侧全量哈希（等价旧版逐件 SHA256）；
     - ``git_scope``：本次范围里属于 git 跟踪的路径集合，供 :attr:`ConsistencyReport.blocking`
-      与 git / 镜像两类清单分流；缺省为空集，此时按旧口径（全部视为 git 范围）。
+      与 git / 镜像两类清单分流；缺省为空集，此时按旧口径（全部视为 git 范围）；
+    - ``stat_cache``：``collect_mirror_scope`` 回填的枚举期 stat，省掉二次 stat。
 
     基线只在跑完后落盘一次（含 ``prune``：源侧已不存在的条目删除）。
     """
     started = time.perf_counter()
     report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
-                          force_hash=full, write=write, dry_run=dry_run)
+                          force_hash=full, write=write, dry_run=dry_run,
+                          stat_cache=stat_cache)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
@@ -672,11 +675,13 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     git_rels = set(rels)
+    stat_cache: dict[str, dict] = {}
     if not args.no_mirror:
         # ``--sync`` 的枚举范围取 mirror_backup 的完整镜像范围（含 src/tests/tools/docs），
         # 这样被 .gitignore 忽略、git 范围看不到的文件也不会从校验面里消失。
         subdirs = SYNC_SUBDIRS if args.sync else MIRROR_SUBDIRS
-        rels = sorted(set(rels) | set(collect_mirror_scope(args.src, dst_root, subdirs)))
+        rels = sorted(set(rels) | set(collect_mirror_scope(args.src, dst_root, subdirs,
+                                                          stat_cache)))
     manifest = VerifyManifest(args.manifest)
     if args.sync:
         lock = acquire('backup_consistency_sync')
@@ -686,12 +691,12 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
-                            full=args.full, git_scope=git_rels)
+                            full=args.full, git_scope=git_rels, stat_cache=stat_cache)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
-                        full=args.full, git_scope=git_rels)
+                        full=args.full, git_scope=git_rels, stat_cache=stat_cache)
     path = write_report(report, args.out_dir)
 
     if args.json:
