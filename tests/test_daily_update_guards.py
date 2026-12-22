@@ -7,6 +7,7 @@
 4. 新增两步位于构建之后、洁净集之前，备份与门禁仍是末尾两步。
 """
 
+import ast
 import inspect
 import json
 import os
@@ -14,6 +15,7 @@ import re
 import struct
 import subprocess
 import sys
+import textwrap
 import time
 import types
 from datetime import date, datetime, timedelta
@@ -83,12 +85,12 @@ def _build_args(**overrides) -> types.SimpleNamespace:
 
 
 def test_daily_index_end_lag_on_critical_step_fails_with_nonzero_rc(tmp_path, monkeypatch):
-    """critical 步源端未发布：记 source_lag 但状态为 failed，退出码非 0。"""
+    """critical 步源端未发布：采集已执行（--tdx-download）时仍记 failed，退出码非 0。"""
     _write_daily_index(tmp_path, [('600000.SH', 'stock', date(2026, 11, 13))])
     plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
                                  codes=None, range_label='2026-11-13~2026-11-16',
                                  expected=set(), plan_quote=set())
-    args = _build_args()
+    args = _build_args(tdx_download=True)
     monkeypatch.setattr(du, '_run_build', lambda **kwargs: 0)
     monkeypatch.setattr(du, '_recent_completed_trade_day', lambda root: date(2026, 11, 16))
     monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
@@ -103,6 +105,29 @@ def test_daily_index_end_lag_on_critical_step_fails_with_nonzero_rc(tmp_path, mo
     assert outcomes[0].category == 'source_lag'
     assert outcomes[0].status == 'failed'
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 1
+
+
+def test_build_end_lag_without_download_degrades_to_warning(tmp_path, monkeypatch):
+    """未带 --tdx-download（采集步跳过）时末日落后只告警，明细给出补采命令。"""
+    _write_daily_index(tmp_path, [('600000.SH', 'stock', date(2026, 11, 13))])
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 11, 16),
+                                 codes=None, range_label='x',
+                                 expected=set(), plan_quote=set())
+    args = _build_args()  # tdx_download 缺省 False：采集按「未允许联网」跳过
+    monkeypatch.setattr(du, '_run_build', lambda **kwargs: 0)
+    monkeypatch.setattr(du, '_recent_completed_trade_day', lambda root: date(2026, 11, 16))
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+
+    ok, detail = du._step_build(plan, args)
+    assert ok is True
+    assert detail.startswith(du.WARNING_TAG)
+    assert '因未允许联网跳过采集' in detail and '--tdx-download' in detail
+
+    outcomes = du._run_steps([
+        ('build', '本地行情构建 + 末日断言', True, lambda: du._step_build(plan, args)),
+    ])
+    assert outcomes[0].status == 'warning'
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
 
 
 def test_source_lag_on_noncritical_downstream_stays_warning_and_rc_zero(tmp_path):
@@ -305,7 +330,10 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # live_reconcile（L8 对账状态，非致命）：共 66 步。
     # 2026-12-20 新增 mirror_sync（数据镜像同步与两仓对账，镜像落后当场补齐，非致命）：
     # 共 67 步。
-    assert len(keys) == 67
+    # 2026-12-22 合法新增 double_run（双跑门禁：核心派生表隔离重算逐行比对）与
+    # reconcile（数值对账：表 vs manifest/上游覆盖索引）：共 69 步。两步都是
+    # critical——「跑完不报错」不算绿，数值对不上必须非零退出。
+    assert len(keys) == 69
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -323,17 +351,21 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['industry_pit_monthly']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['data_snapshot']
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['datamap']
-    assert keys.index('pool') < keys.index('suspension') < keys.index('manifest')
+    # 2026-12-22：suspension 前移到 limit_daily 之前——涨跌停的「复牌首日重估」判据
+    # 直接读 meta/suspension/suspension_daily.parquet；排在后面会让当日涨跌停基于
+    # 上一版停牌表算，双跑门禁逐行比对必然对不上。
+    assert keys.index('st_daily') < keys.index('suspension') < keys.index('limit_daily')
+    assert keys.index('pool') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['suspension']
     # fundflow_valuation 与 etf_share 同为按交易日增量补采，须排在全部行情/因子写入之后、
     # manifest 之前；未放行 --allow-remote 时只跳过自身，不得升级为致命。
-    assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('suspension')
+    assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('manifest')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-12:] == ['backup_consistency', 'dataset_health', 'backup', 'mirror_sync',
+    assert keys[-14:] == ['backup_consistency', 'dataset_health', 'backup', 'mirror_sync',
                           'gate', 'live_reconcile', 'verdict_gate', 'table_invariants',
-                          'ledger_gate', 'todo_scan', 'calendar_coverage',
-                          'exchange_holiday_probe']
+                          'double_run', 'reconcile', 'ledger_gate', 'todo_scan',
+                          'calendar_coverage', 'exchange_holiday_probe']
     # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前；2026-12-19 起
     # 按规则既有 severity 分级：error 级违规默认拦截，故本步升为致命步。
     assert keys.index('factor_cover') < keys.index('quality_gate') < keys.index('dividend_monthly')
@@ -345,6 +377,15 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 表级不变量任一 fail 必须阻断收尾，故为致命步，且排在只读收尾闸门段内。
     assert {key: critical for key, _, critical in du.STEP_PLAN}['table_invariants']
     assert keys.index('verdict_gate') < keys.index('table_invariants') < keys.index('ledger_gate')
+    # 两道数值门禁（2026-12-22）必须是 critical 且排在只读收尾闸门段：
+    # 双跑重算是只读操作、对账只读 manifest 与覆盖索引，都不得写 data/，
+    # 故只能落在备份之后；任一表不一致即非零退出，不进警告白名单。
+    critical_map = {key: critical for key, _, critical in du.STEP_PLAN}
+    assert critical_map['double_run'] and critical_map['reconcile']
+    assert 'double_run' not in du.WARNING_STEP_KEYS
+    assert 'reconcile' not in du.WARNING_STEP_KEYS
+    assert keys.index('table_invariants') < keys.index('double_run') < keys.index('reconcile')
+    assert keys.index('reconcile') < keys.index('ledger_gate')
     # dataset_health 重写 artifacts/**，必须在不可重建资产备份与门禁校验之前。
     assert keys.index('backup_consistency') < keys.index('dataset_health')
     assert keys.index('dataset_health') < keys.index('backup') < keys.index('gate')
@@ -536,8 +577,8 @@ def test_step_todo_scan_quiet_when_no_increment(monkeypatch):
     assert '新增 0' in detail and '疑似A 0' in detail
 
 
-def test_extended_contracts_step_reports_gap_without_failing(monkeypatch):
-    """外部契约巡检步：missing/partial 时返回 False、给出计数，但属非致命步。"""
+def test_extended_contracts_step_missing_is_failure(monkeypatch):
+    """missing（权威产物不存在）才判失败：相关业务约束必然不生效，必须报红。"""
     payload = {'summary': {'total': 3, 'ready': 1, 'partial': 1, 'missing': 1}}
 
     class _Proc:
@@ -548,7 +589,34 @@ def test_extended_contracts_step_reports_gap_without_failing(monkeypatch):
     monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
     ok, detail = du._run_extended_contracts(Path('.'))
     assert ok is False
-    assert 'missing 1' in detail and 'partial 1' in detail and 'rc=1' in detail
+    assert 'missing 1' in detail and 'rc=1' in detail
+
+
+def test_extended_contracts_step_partial_is_warning(tmp_path, monkeypatch):
+    """partial（含已登记豁免项）只告警：不采信 rc，终态 warning、不改退出码。"""
+    payload = {'summary': {'total': 3, 'ready': 2, 'partial': 1,
+                           'missing': 0, 'exempted': 1}}
+
+    class _Proc:
+        returncode = 1  # --fail-on-gap 对 partial 也返回 1，判定不得直接采信
+        stdout = json.dumps(payload, ensure_ascii=False)
+        stderr = ''
+
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+    ok, detail = du._run_extended_contracts(Path('.'))
+    assert ok is True
+    assert detail.startswith(du.WARNING_TAG)
+    assert 'partial 1' in detail and '已登记豁免 1' in detail
+
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 22),
+                                 range_label='x', expected=set(), plan_quote=set())
+    outcomes = du._run_steps([
+        ('extended_contracts', '外部依赖契约巡检（非致命，缺项只告警）', False,
+         lambda: du._run_extended_contracts(Path('.'))),
+    ])
+    assert outcomes[0].status == 'warning'
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
 
 
 def test_extended_contracts_step_passes_when_all_ready(monkeypatch):
@@ -562,6 +630,7 @@ def test_extended_contracts_step_passes_when_all_ready(monkeypatch):
     monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: _Proc())
     ok, detail = du._run_extended_contracts(Path('.'))
     assert ok is True
+    assert not detail.startswith(du.WARNING_TAG)
     assert '就绪 3/3' in detail
 
 
@@ -685,6 +754,11 @@ def test_industry_pit_rebuild_not_flagged_unexpected(tmp_path, monkeypatch):
     ok, _ = du._step_industry_pit(plan, args)
 
     assert ok is True
+    # build 与 manifest 同源派生的覆盖声明必须登记为本步预期写件，
+    # 否则 manifest 步按 mtime 判「预期外改动」致命失败（2026-12-22 回归）。
+    assert ('meta/industry_pit/industry_pit_sw_coverage.json'
+            in du.AUX_INDUSTRY_PIT_OUTPUTS)
+    assert ('meta/industry_pit/industry_pit_sw_coverage.json' in plan.expected)
     report = du._verify(
         tmp_path, dict.fromkeys(du.AUX_INDUSTRY_PIT_OUTPUTS, 1),
         plan.expected, {}, {})
@@ -2536,5 +2610,35 @@ def test_manifest_step_registers_unregistered_meta_tables(tmp_path: Path) -> Non
     for entry in entries:
         assert set(entry) >= {'path', 'rows', 'bytes', 'sha256', 'columns', 'note'}
     assert du._register_missing_entries(root, facts, du._ManifestIndex(root)) == 0
-    assert '_register_missing_entries(root, data_facts, index)' in inspect.getsource(
-        du._step_manifest)
+
+    def _assigned_from(tree: ast.AST, callee: str) -> set[str]:
+        return {
+            node.targets[0].id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == callee
+        }
+
+    # 接线按 AST 校验，不硬匹配源码字符串：变量重命名、换行、格式化都不再误报，
+    # 但「manifest 步必须把变更事实与 _ManifestIndex 传给补登函数」这条语义不放宽。
+    step_tree = ast.parse(textwrap.dedent(inspect.getsource(du._step_manifest)))
+    calls = [
+        node for node in ast.walk(step_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == '_register_missing_entries'
+    ]
+    assert len(calls) == 1, 'manifest 步必须调用一次补登'
+    assert len(calls[0].args) == 3
+    facts_arg, index_arg = calls[0].args[1], calls[0].args[2]
+    assert isinstance(facts_arg, ast.Name)
+    assert facts_arg.id in _assigned_from(step_tree, '_changed_data_facts')
+    assert (isinstance(index_arg, ast.Name)
+            and index_arg.id in _assigned_from(step_tree, '_ManifestIndex')) or (
+                isinstance(index_arg, ast.Call)
+                and isinstance(index_arg.func, ast.Name)
+                and index_arg.func.id == '_ManifestIndex')
