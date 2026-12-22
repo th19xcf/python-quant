@@ -5024,11 +5024,13 @@ def _step_ledger_gate(plan: _Plan) -> tuple[bool, str]:
 
 
 def _step_backup_consistency(plan: _Plan) -> tuple[bool, str]:
-    """两仓一致性对账（非致命告警步）：逐文件比 SHA256，落后或缺失即告警。
+    """两仓一致性对账（非致命告警步）：增量比对 SHA256，落后或缺失即告警。
 
     清单由 ``tools/backup_consistency_check.py`` 写入 ``work/logs/``；本步只读，
     不改日更退出码，命中差异时由 ``_run_steps`` 记入 ``failed_noncritical``，
-    再沿收尾体检的 warning 通道汇总（与 ``ledger_gate`` 同一通道）。
+    再沿收尾体检的 warning 通道汇总（与 ``ledger_gate`` 同一通道）。对账默认走
+    ``work/cache/.backup_verify_manifest.json`` 基线（size+mtime 未变即复用，
+    只重算变化文件），要全量复核时手工加 ``--full``。
     """
     # 日更这步只查 git 跟踪范围（--no-mirror）：镜像目录 data/local_store 每天写近万
     # 文件，而真正的镜像同步在 ops_chain 07 backup 之后，跑在同步前只会看到「落后」

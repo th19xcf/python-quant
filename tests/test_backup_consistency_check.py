@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import types
-from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -24,16 +23,6 @@ def _mirror(src: Path, dst: Path, rel: str) -> None:
     """按 ``copy2`` 镜像（保留 mtime，与真实备份同步一致）。"""
     (dst / rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src / rel, dst / rel)
-
-
-def _day_with_shard(shard: int, *, match: bool) -> date:
-    """找一个天序分片等于（或不等于）``shard`` 的日期。"""
-    base = date(2026, 1, 1)
-    for offset in range(2 * bcc.SHARD_COUNT):
-        candidate = base + timedelta(days=offset)
-        if (candidate.toordinal() % bcc.SHARD_COUNT == shard) is match:
-            return candidate
-    raise AssertionError(f'找不到 match={match} 的日期')
 
 
 def test_compare_passes_when_identical(tmp_path: Path) -> None:
@@ -237,76 +226,137 @@ def test_sync_and_verify_rewrites_behind_and_keeps_outside_readonly(tmp_path: Pa
 
 
 def test_manifest_skips_hash_when_size_and_mtime_match(tmp_path: Path, monkeypatch) -> None:
-    """① size 与 mtime 两侧都与记录一致 → 跳过哈希（一次 sha256 都不算）。"""
+    """① 两侧 size 与 mtime 都与基线一致 → 第二次一次 sha256 都不算（复用）。"""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     rel = 'tools/a.py'
     _write(src / rel, 'print(1)\n')
     _mirror(src, dst, rel)
     manifest_path = tmp_path / 'manifest.json'
-    day = _day_with_shard(bcc.shard_index(rel), match=False)
 
-    first = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path), day=day)
-    assert (first.hashed, first.skipped) == (1, 0)
+    first = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
+    assert (first.recomputed, first.reused) == (1, 0)
+    assert first.cache_state == 'missing'
 
     calls: list[Path] = []
     real = bcc.sha256
     monkeypatch.setattr(bcc, 'sha256', lambda path: calls.append(path) or real(path))
-    second = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path), day=day)
+    second = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
 
-    assert (second.hashed, second.skipped) == (0, 1)
+    assert (second.recomputed, second.reused) == (0, 1)
     assert second.ok and calls == []
+    assert second.cache_state == 'loaded'
+    assert second.bytes_reused == (src / rel).stat().st_size
 
 
-def test_preserved_mtime_rewrite_detected_on_shard_day(tmp_path: Path) -> None:
-    """② 同尺寸且 mtime 被保留的静默改写：当日看不出，滚动分片命中日必须发现。"""
+def test_mtime_change_triggers_recompute(tmp_path: Path) -> None:
+    """② 只有 mtime 变（内容未变）也必须重算，不能拿基线里的 sha256 顶替。"""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
-    rel = 'reports/silent.txt'
-    _write(src / rel, 'aaaa\n')
+    rel = 'config/b.json'
+    _write(src / rel, '{"v": 1}\n')
     _mirror(src, dst, rel)
     manifest_path = tmp_path / 'manifest.json'
-    shard = bcc.shard_index(rel)
-    off_day = _day_with_shard(shard, match=False)
+    assert bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path)).recomputed == 1
 
-    assert bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
-                      day=off_day).ok
-    target = dst / rel
-    stat = target.stat()
-    target.write_text('bbbb\n', encoding='utf-8')          # 同尺寸改写
-    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # 篡改后保留 mtime
+    before = (src / rel).stat()
+    os.utime(src / rel, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+    report = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
 
-    miss = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
-                      day=off_day)
-    assert miss.ok and miss.skipped == 1
-
-    hit = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path),
-                     day=_day_with_shard(shard, match=True))
-    assert hit.behind == [rel] and hit.hashed == 1 and hit.shard_checked == 1
+    assert report.recomputed == 1 and report.reused == 0
+    assert report.ok
 
 
-def test_coverage_shortfall_degrades_to_full_hash(tmp_path: Path, monkeypatch) -> None:
-    """③ 当日实算数低于覆盖率下限 → 自动降级全量，并写明原因。"""
+def test_missing_manifest_falls_back_to_full_hash(tmp_path: Path) -> None:
+    """③ 基线缺失 → 全部重算，并在输出里写明 cache_state=missing。"""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
-    rels = [f'docs/f{index}.md' for index in range(bcc.SHARD_COUNT)]
+    rels = ['tools/a.py', 'config/b.json']
     for rel in rels:
         _write(src / rel, f'{rel}\n')
         _mirror(src, dst, rel)
+    manifest_path = tmp_path / 'absent.json'
+
+    report = bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path))
+
+    assert report.recomputed == 2 and report.reused == 0
+    assert report.cache_state == 'missing'
+    assert '基线缺失' in report.cache_note
+    assert manifest_path.is_file()          # 跑完即落基线，下一轮可复用
+
+
+def test_root_mismatch_discards_manifest_entries(tmp_path: Path) -> None:
+    """④ 两仓根与基线记录不一致（换机 / 换备份盘）→ 整份作废并全量重算。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'tools/a.py'
+    _write(src / rel, 'x = 1\n')
+    _mirror(src, dst, rel)
     manifest_path = tmp_path / 'manifest.json'
-    assert bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path),
-                      force_full=True).hashed == len(rels)
+    bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
 
-    # 模拟「分片划分失准」：全部文件落在分片 3，而当天分片是 4 → 一个都不在分片内。
-    monkeypatch.setattr(bcc, 'shard_index', lambda *_a, **_k: 3)
-    day = _day_with_shard(4, match=True)
+    other = tmp_path / 'other_dst'
+    _mirror(src, other, rel)
+    report = bcc.verify(src, other, [rel], manifest=bcc.VerifyManifest(manifest_path))
 
-    report = bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path), day=day)
-
-    assert report.degraded is True
-    assert report.hashed == len(rels) and report.shard_total == 0
-    assert '覆盖率下限' in report.degrade_reason
+    assert report.recomputed == 1 and report.reused == 0
+    assert report.cache_state == 'root_mismatch'
+    assert '不一致' in report.cache_note
 
 
-def test_full_hash_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -> None:
-    """④ ``--full-hash`` 强制全量：清单命中也不跳过，行为同旧版。"""
+def test_coarse_mtime_entry_is_recomputed(tmp_path: Path) -> None:
+    """⑤ mtime 只有整秒精度（zip / 网络盘拷贝）的条目不复用，单条重算并计入 coarse。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'reports/r.txt'
+    _write(src / rel, 'aaaa\n')
+    _mirror(src, dst, rel)
+    stamp = (src / rel).stat()
+    whole = (stamp.st_mtime_ns // 1_000_000_000) * 1_000_000_000
+    os.utime(src / rel, ns=(stamp.st_atime_ns, whole))
+    os.utime(dst / rel, ns=(stamp.st_atime_ns, whole))
+    manifest_path = tmp_path / 'manifest.json'
+
+    first = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
+    assert first.recomputed == 1
+
+    second = bcc.verify(src, dst, [rel], manifest=bcc.VerifyManifest(manifest_path))
+    assert (second.recomputed, second.reused, second.coarse) == (1, 0, 1)
+
+
+def test_incremental_matches_full_at_same_moment(tmp_path: Path, monkeypatch) -> None:
+    """⑥ 同一时刻跑增量与全量：三个数与 checked 完全一致（增量不牺牲正确性）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'tools' / 'ok.py', 'x = 1\n')
+    _mirror(src, dst, 'tools/ok.py')
+    _write(src / 'config' / 'behind.json', '{"v": 2}\n')
+    _write(dst / 'config' / 'behind.json', '{"v": 1}\n')
+    _write(src / 'docs' / 'new.md', 'new\n')
+    _write(dst / 'docs' / 'old.md', 'only backup\n')
+    rels = ['tools/ok.py', 'config/behind.json', 'docs/new.md', 'docs/old.md']
+    manifest_path = tmp_path / 'manifest.json'
+    inc_manifest = bcc.VerifyManifest(manifest_path)
+    bcc.verify(src, dst, rels, manifest=inc_manifest)          # 先建基线
+
+    calls = {'n': 0}
+    real = bcc.sha256
+
+    def counting(path):
+        calls['n'] += 1
+        return real(path)
+
+    monkeypatch.setattr(bcc, 'sha256', counting)
+    incremental = bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path))
+    incremental_calls = calls['n']
+    calls['n'] = 0
+    full = bcc.verify(src, dst, rels, manifest=bcc.VerifyManifest(manifest_path), full=True)
+    full_calls = calls['n']
+
+    assert incremental.reused == 1 and incremental.recomputed == 2
+    assert incremental_calls < full_calls                   # 增量确实少算哈希
+    for field in ('checked', 'missing', 'behind', 'extra'):
+        assert getattr(incremental, field) == getattr(full, field), field
+    assert full.recomputed == 3 and full.reused == 0
+    assert full.cache_state == 'full'
+
+
+def test_full_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -> None:
+    """⑦ ``--full``（旧名 ``--full-hash``）强制全量：基线命中也不跳过。"""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     rel = 'tools/a.py'
     _write(src / rel, 'print(1)\n')
@@ -317,10 +367,11 @@ def test_full_hash_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -
 
     assert bcc.main(argv) == 0
     capsys.readouterr()
-    assert bcc.main(argv + ['--full-hash']) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload['hashed'] == 1 and payload['skipped'] == 0
-    assert payload['degraded'] is False
+    for flag in ('--full', '--full-hash'):
+        assert bcc.main(argv + [flag]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload['recomputed'] == 1 and payload['reused'] == 0
+        assert payload['cache_state'] == 'full'
 
 
 def _main_argv(src: Path, dst: Path, tmp_path: Path) -> list[str]:

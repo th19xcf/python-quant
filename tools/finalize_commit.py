@@ -699,7 +699,8 @@ def sync_backup(
     return decisions
 
 
-def run_consistency_check(backup_root: Path, src_root: Path = ROOT) -> dict | str:
+def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
+                          *, full: bool = False) -> dict | str:
     """镜像补齐 + 两仓一致性对账，结果整理成字典；失败返回说明字符串（不阻断收口）。
 
     2026-12-20：原来只做只读对账，``data/local_store`` / ``reports`` /
@@ -708,6 +709,10 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT) -> dict | st
     现改为 ``write=True`` 的单次遍历：镜像范围缺失/落后当场 ``copy2`` 并复算，
     git 跟踪范围仍只读比对。锁由调用方（``main`` 持 ``finalize_commit``）持有，
     这里不再取第二把 ``backup.lock``，也不会重复跑一遍全量哈希。
+
+    2026-12-22：默认走增量（``work/cache/.backup_verify_manifest.json`` 基线，
+    size+mtime 未变即复用），单次收口由 267s 降到秒级；``full=True``（CLI ``--full``）
+    强制全量哈希复核。
     """
     from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 按需导入，避免循环
 
@@ -717,7 +722,7 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT) -> dict | st
                                                              bcc.SYNC_SUBDIRS)))
         report = bcc.verify(src_root, backup_root, rels, write=True,
                             manifest=bcc.VerifyManifest(bcc.DEFAULT_MANIFEST),
-                            git_scope=git_rels)
+                            full=full, git_scope=git_rels)
     except Exception as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
         return f'运行失败：{exc}'
     payload = report.as_dict()
@@ -1887,7 +1892,7 @@ def finalize_apply(
     written = sorted(written)
     backup_short, push_state = commit_backup(backup_root, written, head, push=push)
     emit(f'备份仓 {backup_short}｜{push_state}')
-    consistency = run_consistency_check(backup_root)
+    consistency = run_consistency_check(backup_root, full=getattr(args, 'full', False))
     log_path = write_sync_log(head, decisions, consistency)
     log_rel = log_path.relative_to(ROOT).as_posix()
     if isinstance(consistency, dict):
@@ -1897,6 +1902,8 @@ def finalize_apply(
              f'只在备份侧 {consistency.get("extra_count")}；'
              f'镜像补齐 {consistency.get("copied")} / '
              f'补后仍不一致 {consistency.get("mirror_residual_count")}｜日志 {log_rel}')
+        emit(f'对账增量：复用 {consistency.get("reused")} / 重算 {consistency.get("recomputed")}'
+             f'（{consistency.get("cache_state")}）｜耗时 {consistency.get("elapsed_sec")}s')
         if consistency.get('blocking'):
             print('两仓对账不一致（镜像已尽力补齐，仍有 git 范围差异或补后不一致），'
                   f'详见 {log_rel}', file=sys.stderr)
@@ -1938,6 +1945,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='只提交并同步备份仓，不推送（推送被拦截时留痕用，绝不 force push）')
     parser.add_argument('--allow-unstaged', action='store_true',
                         help='声明路径暂存后仍有改动时放行，只提交已暂存 hunk')
+    parser.add_argument('--full', action='store_true',
+                        help='收尾对账强制全量哈希（不读增量基线；换机或恢复备份仓后复核用）')
 
     parser.add_argument('--task-id', default='',
                         help='任务标识（会话 id / 任务名）；缺省取 QUANT_TASK_ID，再按当前会话继承派单行')

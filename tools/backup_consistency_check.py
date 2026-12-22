@@ -18,21 +18,29 @@
 仍按 ``missing`` / ``behind`` 报错、不做任何写入。这样替代「先 ``mirror_backup`` 全量哈希
 一遍、再由本工具全量哈希一遍」的两轮扫描，判定口径与覆盖面不变。
 
-**增量比对 + 滚动全量复核**（2026-12-16）：全量对账每次要把 29k+ 文件两侧各哈希一遍
-（实测 411s）。现改为两级：
+**增量对账**（2026-12-22，取代 2026-12-16 的「增量 + 滚动分片」）：全量对账每次两侧
+各哈希 29k+ 文件（实测 267s），而单次提交往往只改几个文件。现以「上次对账结果」为
+基线：``work/cache/.backup_verify_manifest.json`` 记录每个相对路径的 ``size`` /
+``src_mtime_ns`` / ``dst_mtime_ns`` / ``sha256`` / ``verified_at``；本轮只有 ``size`` 或
+``mtime_ns`` 变化的文件才重算哈希，其余直接复用基线里「两侧哈希已确认相等」的结论。
 
-1. 增量：``work/cache/.backup_verify_manifest.json`` 记录每个相对路径的
-   ``size`` / ``mtime_ns`` / ``sha256`` / ``verified_at``；下一次源、备两侧 ``size`` 与
-   ``mtime_ns`` 都与记录一致即跳过哈希（``copy2`` 保留 mtime，正常镜像后两侧一致），
-   任一不同、缺记录、条目损坏一律重算——绝不拿旧值顶替。
-2. 滚动复核：每天按 ``sha256(rel) % 7 == 当天天序`` 选一个分片强制全部重算，
-   保证**任意文件最多 7 天必被哈希复核一次**，不存在「今天没变更就完全不校验」的日子。
-3. 覆盖率保险：当天实际哈希数低于 ``总数 / 7 × 0.9`` 时自动降级为全量哈希，并在输出里
-   写明降级原因（系数 0.9 只吸收 sha 分片大小的统计波动，避免「分片天生偏小」被误判）。
-4. ``--full-hash``：强制全量哈希，行为与引入增量前一致。
-
-**权衡（本次唯一削弱点）**：同尺寸且 mtime 被保留的静默改写，发现窗口从「当日」变为
-「最多 7 天」；尺寸变化、mtime 变化、新增、缺失、只在备份侧这几类仍在当日发现。
+1. 命中条件（同时成立）：基线里有该路径的 sha256；源、备两侧 ``st_size`` 与
+   ``st_mtime_ns`` 都与记录一致（``copy2`` 保留 mtime，正常镜像后两侧一致）；
+   记录里的 ``mtime_ns`` 含亚秒部分（``% 1e9 != 0``）。
+2. 可信边界（命中即跳过哈希的全部前提，任一不满足即退化为重算，输出里以
+   ``cache_state`` 写明原因）：
+   - 基线缺失 / 不可解析 / 版本不符 → ``missing`` / ``unreadable`` / ``version_mismatch``；
+   - 基线记录的源、备两仓根与本次不一致（换机器、换挂载点、换备份盘、跨机器拷贝后
+     mtime 可能被截断）→ ``root_mismatch``，整份条目作废、全量重算；
+   - ``mtime`` 只有整秒精度（``% 1e9 == 0``，多见于 zip / 网络盘 / FAT 拷贝）→ 该文件
+     不命中、单条重算（计入 ``coarse_count``），避免「同尺寸同秒改写」被误判相等；
+   - 基线是本地可改写的侧车数据：**换机、恢复备份仓、怀疑基线被改后，必须跑一次
+     ``--full`` 复核**（命令见下）。
+3. ``--full``（旧名 ``--full-hash`` 保留为同义别名）：强制两侧全量哈希、不读基线结论，
+   行为与引入增量前一致；任何缓存命中都能用它逐文件复核。
+4. 取舍（本次唯一削弱点）：只在「内容变了但 size 与 mtime 都被保留」的静默改写上
+   失效，需靠 ``--full`` 复核发现；尺寸变化、mtime 变化、新增、缺失、只在备份侧
+   这几类仍在当日发现。
 
 判定口径：
 
@@ -60,7 +68,7 @@
     python tools/backup_consistency_check.py --json
     python tools/backup_consistency_check.py --no-mirror
     python tools/backup_consistency_check.py --json --sync
-    python tools/backup_consistency_check.py --json --sync --full-hash   # 强制全量
+    python tools/backup_consistency_check.py --json --sync --full   # 强制全量复核
 """
 
 from __future__ import annotations
@@ -70,11 +78,12 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,14 +111,22 @@ MIRROR_SUBDIRS = ('data/local_store', 'reports', '_backup/snapshots')
 
 REPORT_DIR = ROOT / 'work' / 'logs'
 
-#: 增量校验清单：落 ``work/cache/``（运行侧车数据，不是交付物，也不进两仓对账范围）。
+#: 增量对账基线：落 ``work/cache/``（运行侧车数据，不是交付物，也不进两仓对账范围）。
 DEFAULT_MANIFEST = ROOT / 'work' / 'cache' / '.backup_verify_manifest.json'
-MANIFEST_VERSION = 1
-#: 滚动复核分片数：任意文件最多 ``SHARD_COUNT`` 天被强制重算一次。
-SHARD_COUNT = 7
-#: 覆盖率下限 = ``总数 / SHARD_COUNT × 本系数``。sha 分片大小有统计波动（29k 文件时
-#: σ≈1.4%），留 10% 余量，避免把「分片天生偏小」误判为「覆盖率不足」而天天回退全量。
-COVERAGE_TOLERANCE = 0.9
+MANIFEST_VERSION = 2
+#: ``mtime`` 整秒精度（``% 1e9 == 0``）的文件不参与缓存命中：粗粒度时间戳无法区分
+#: 「同一秒内同尺寸改写」，只有这一类会退化为单文件重算。
+COARSE_MTIME_NS = 1_000_000_000
+#: ``cache_state`` → 人读说明；未登记的状态按原样输出。
+CACHE_STATE_NOTES = {
+    'off': '未传基线，不做复用',
+    'missing': '基线缺失，全量重算',
+    'unreadable': '基线不可解析，全量重算',
+    'version_mismatch': '基线版本不符，全量重算',
+    'root_mismatch': '两仓根与基线记录不一致，整份作废并全量重算',
+    'loaded': '基线命中生效',
+    'full': '--full 强制全量哈希',
+}
 
 
 def is_excluded(rel: str) -> bool:
@@ -132,61 +149,100 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def shard_index(rel: str, *, count: int = SHARD_COUNT) -> int:
-    """相对路径的滚动分片号（``sha256(rel) % count``），与文件内容无关、长期稳定。"""
-    digest = hashlib.sha256(rel.encode('utf-8')).digest()
-    return int.from_bytes(digest[:8], 'big') % count
-
-
-def today_shard(*, count: int = SHARD_COUNT, day: date | None = None) -> int:
-    """当天天序对应的分片号；连续 ``count`` 天恰好把全部分片各覆盖一次。"""
-    return (day or date.today()).toordinal() % count
-
-
 class VerifyManifest:
-    """``rel → size / mtime_ns / sha256 / verified_at`` 的增量校验清单。
+    """``rel → size / src_mtime_ns / dst_mtime_ns / sha256`` 的增量对账基线。
 
-    只登记「两侧哈希已确认相等」的路径。命中要求源、备两侧的 ``size`` 与 ``mtime_ns``
-    都与记录一致；条目缺失、字段损坏、任一侧 stat 不同，一律重算——绝不拿旧值顶替。
-    ``mtime`` 取 ``st_mtime_ns`` 纳秒精度，避免粗粒度时间戳把两次改写并成一条记录。
+    只登记「两侧哈希已确认相等」的路径。命中要求源、备两侧的 ``size`` 各自与记录一致、
+    两侧 ``mtime_ns`` 也各自与记录一致、且 mtime 不是整秒精度；条目缺失、字段损坏、
+    任一侧 stat 不同、两仓根与记录不一致，一律重算——绝不拿旧值顶替。
+
+    两侧 mtime 分开记（``copy2`` 正常会让两侧相同，但历史遗留或手工拷贝可能不同），
+    这样「内容早已一致、只有 mtime 不同」的文件不会被每轮重复哈希。
+    ``mtime`` 取 ``st_mtime_ns`` 纳秒精度；整秒精度的条目（``% 1e9 == 0``）一律不命中，
+    见 :data:`COARSE_MTIME_NS`。
     """
 
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else None
         self.entries: dict[str, dict] = {}
+        self.roots: dict[str, str] = {}
+        self.state = 'off' if self.path is None else 'missing'
         self.load()
 
     def load(self) -> None:
-        if self.path is None or not self.path.is_file():
+        if self.path is None:
+            self.state = 'off'
+            return
+        if not self.path.is_file():
+            self.state = 'missing'
             return
         try:
             payload = json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
+            self.state = 'unreadable'
             return
         if not isinstance(payload, dict) or payload.get('version') != MANIFEST_VERSION:
+            self.state = 'version_mismatch'
             return
+        roots = payload.get('roots')
+        self.roots = ({str(key): str(value) for key, value in roots.items()}
+                      if isinstance(roots, dict) else {})
         entries = payload.get('entries')
-        if isinstance(entries, dict):
-            self.entries = {key: value for key, value in entries.items()
-                            if isinstance(value, dict)}
+        self.entries = ({key: value for key, value in entries.items()
+                         if isinstance(value, dict)} if isinstance(entries, dict) else {})
+        self.state = 'loaded' if self.entries else 'missing'
 
-    def match(self, rel: str, src_stat: os.stat_result, dst_stat: os.stat_result) -> bool:
-        """两侧 ``size`` 与 ``mtime_ns`` 都与记录一致才算命中（可跳过哈希）。"""
+    def bind(self, src_root: Path, dst_root: Path) -> bool:
+        """把基线绑定到本次两仓根；根变了整份作废并返回 ``False``（调用方须全量重算）。
+
+        这是「跨机器 / 换挂载点 / 换备份盘」的护栏：路径换了以后 mtime 语义不再可比，
+        旧条目的「两侧相等」结论不能跨环境复用。
+        """
+        current = {'src': str(Path(src_root).resolve()),
+                   'dst': str(Path(dst_root).resolve())}
+        if self.path is None:
+            self.state = 'off'
+            return False
+        if self.state == 'missing':
+            self.roots = current
+            return False
+        if self.roots != current:
+            self.entries = {}
+            self.roots = current
+            self.state = 'root_mismatch'
+            return False
+        return True
+
+    def identical_stats(self, rel: str, src_stat: os.stat_result,
+                        dst_stat: os.stat_result) -> bool:
+        """两侧 ``size`` / ``mtime_ns`` 都与记录一致（不看 mtime 精度）。"""
         entry = self.entries.get(rel)
         if entry is None or not entry.get('sha256'):
             return False
         try:
             size = int(entry['size'])
-            mtime_ns = int(entry['mtime_ns'])
+            src_mtime_ns = int(entry['src_mtime_ns'])
+            dst_mtime_ns = int(entry['dst_mtime_ns'])
         except (KeyError, TypeError, ValueError):
             return False
         return (size == src_stat.st_size == dst_stat.st_size
-                and mtime_ns == src_stat.st_mtime_ns == dst_stat.st_mtime_ns)
+                and src_mtime_ns == src_stat.st_mtime_ns
+                and dst_mtime_ns == dst_stat.st_mtime_ns)
 
-    def record(self, rel: str, stat: os.stat_result, digest: str) -> None:
+    def match(self, rel: str, src_stat: os.stat_result, dst_stat: os.stat_result) -> bool:
+        """两侧 stat 与记录一致且 mtime 有亚秒精度，才算命中（可跳过哈希）。"""
+        if not self.identical_stats(rel, src_stat, dst_stat):
+            return False
+        entry = self.entries[rel]
+        return (int(entry['src_mtime_ns']) % COARSE_MTIME_NS != 0
+                and int(entry['dst_mtime_ns']) % COARSE_MTIME_NS != 0)
+
+    def record(self, rel: str, src_stat: os.stat_result, dst_stat: os.stat_result,
+               digest: str) -> None:
         self.entries[rel] = {
-            'size': int(stat.st_size),
-            'mtime_ns': int(stat.st_mtime_ns),
+            'size': int(src_stat.st_size),
+            'src_mtime_ns': int(src_stat.st_mtime_ns),
+            'dst_mtime_ns': int(dst_stat.st_mtime_ns),
             'sha256': digest,
             'verified_at': datetime.now().isoformat(timespec='seconds'),
         }
@@ -194,9 +250,15 @@ class VerifyManifest:
     def drop(self, rel: str) -> None:
         self.entries.pop(rel, None)
 
-    def prune(self, src_root: Path) -> int:
-        """清掉源侧已不存在的条目；不按本次范围裁剪（``--no-mirror`` 只查 git 范围）。"""
-        gone = [rel for rel in self.entries if not (src_root / rel).is_file()]
+    def prune(self, src_root: Path, keep: set[str] | None = None) -> int:
+        """清掉源侧已不存在的条目；``keep`` 里的路径本轮已判定过，不再重复 stat。
+
+        ``keep`` 缺省为 ``None``（全量逐条 stat）；``--no-mirror`` 只查 git 范围时，
+        镜像范围的条目不在 ``keep`` 里，仍按「源侧还在就保留」判定，不被误删。
+        """
+        keep = keep or set()
+        gone = [rel for rel in self.entries
+                if rel not in keep and not (src_root / rel).is_file()]
         for rel in gone:
             self.entries.pop(rel, None)
         return len(gone)
@@ -204,7 +266,8 @@ class VerifyManifest:
     def save(self) -> None:
         if self.path is None:
             return
-        text = json.dumps({'version': MANIFEST_VERSION, 'entries': self.entries},
+        text = json.dumps({'version': MANIFEST_VERSION, 'roots': self.roots,
+                           'entries': self.entries},
                           ensure_ascii=False, sort_keys=True)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + '.tmp')
@@ -225,17 +288,28 @@ class ConsistencyReport:
     #: 本次对账范围里属于 git 跟踪的路径集合；为空时按「全部视为 git 范围」判定，
     #: 使直接调用 :func:`compare` / :func:`verify` 的调用方仍拿到旧的红灯语义。
     git_scope: set[str] = field(default_factory=set)
-    #: 本次实际哈希文件数（含变更重算与滚动分片强制重算）。
+    #: 本次实际哈希文件数（= 重算条数）。
     hashed: int = 0
-    #: 增量清单命中（size 与 mtime 两侧一致）而跳过哈希的文件数。
+    #: 基线命中（两侧 size 与 mtime 一致）而跳过哈希的文件数（= 复用条数）。
     skipped: int = 0
-    #: 当日滚动分片的文件总数与其中实算数。
-    shard_total: int = 0
-    shard_checked: int = 0
-    #: 覆盖率不足时是否降级为全量哈希，以及降级原因。
-    degraded: bool = False
-    degrade_reason: str = ''
+    #: 本该命中但因 mtime 只有整秒精度而单条重算的文件数（可复用的可信边界之一）。
+    coarse: int = 0
+    #: 源侧总字节数与本轮实际哈希字节数，用于说明「省在哪」。
+    bytes_total: int = 0
+    bytes_hashed: int = 0
+    bytes_reused: int = 0
+    #: 本次基线状态（``loaded`` / ``missing`` / ``root_mismatch`` / ``full`` ...）。
+    cache_state: str = ''
+    cache_note: str = ''
     elapsed_sec: float = 0.0
+
+    @property
+    def reused(self) -> int:
+        return self.skipped
+
+    @property
+    def recomputed(self) -> int:
+        return self.hashed
 
     @property
     def ok(self) -> bool:
@@ -286,10 +360,14 @@ class ConsistencyReport:
             'mirror_residual': self.mirror_residual,
             'hashed': self.hashed,
             'skipped': self.skipped,
-            'shard_total': self.shard_total,
-            'shard_checked': self.shard_checked,
-            'degraded': self.degraded,
-            'degrade_reason': self.degrade_reason,
+            'reused': self.reused,
+            'recomputed': self.recomputed,
+            'coarse_count': self.coarse,
+            'bytes_total': self.bytes_total,
+            'bytes_hashed': self.bytes_hashed,
+            'bytes_reused': self.bytes_reused,
+            'cache_state': self.cache_state,
+            'cache_note': self.cache_note,
             'elapsed_sec': self.elapsed_sec,
         }
 
@@ -300,29 +378,46 @@ def _under_sync_scope(rel: str) -> bool:
 
 
 def _drop_manifest(manifest: VerifyManifest | None, rel: str) -> None:
-    """把路径从增量清单里删掉（下次必重算）；无清单时为空操作。"""
+    """把路径从增量基线里删掉（下次必重算）；无基线时为空操作。"""
     if manifest is not None:
         manifest.drop(rel)
 
 
 def _record_manifest(manifest: VerifyManifest | None, rel: str,
-                     src_stat: os.stat_result, src_hash: str) -> None:
-    """两侧哈希已确认相等，登记进增量清单；无清单时为空操作。"""
+                     src_stat: os.stat_result, dst_stat: os.stat_result,
+                     src_hash: str) -> None:
+    """两侧哈希已确认相等，登记进增量基线；无基线时为空操作。"""
     if manifest is not None:
-        manifest.record(rel, src_stat, src_hash)
+        manifest.record(rel, src_stat, dst_stat, src_hash)
+
+
+def _file_stat(path: Path) -> os.stat_result | None:
+    """普通文件的 stat；不存在或不是普通文件返回 ``None``（只 stat 一次）。"""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
 
 
 def _manifest_hit(manifest: VerifyManifest | None, rel: str,
-                  src_stat: os.stat_result, target: Path) -> bool:
-    """清单命中（目标存在且两侧 size/mtime 与记录一致）即为可跳过哈希。"""
-    return (manifest is not None and target.is_file()
-            and manifest.match(rel, src_stat, target.stat()))
+                  src_stat: os.stat_result, dst_stat: os.stat_result | None) -> bool:
+    """基线命中（两侧 size/mtime 与记录一致且 mtime 有亚秒精度）即可跳过哈希。"""
+    return (manifest is not None and dst_stat is not None
+            and manifest.match(rel, src_stat, dst_stat))
+
+
+def _coarse_blocked(manifest: VerifyManifest | None, rel: str,
+                    src_stat: os.stat_result, dst_stat: os.stat_result | None) -> bool:
+    """两侧 stat 与记录一致、只因 mtime 整秒精度而不能复用（单条重算）。"""
+    return (manifest is not None and dst_stat is not None
+            and manifest.identical_stats(rel, src_stat, dst_stat))
 
 
 def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_result,
                      src_hash: str, manifest: VerifyManifest | None,
                      report: ConsistencyReport) -> None:
-    """``copy2`` 后复算目标侧哈希：仍不一致记落后，一致则登记增量清单。"""
+    """``copy2`` 后复算目标侧哈希：仍不一致记落后，一致则登记增量基线。"""
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
     if sha256(target) != src_hash:
@@ -330,47 +425,59 @@ def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_res
         _drop_manifest(manifest, rel)
     else:
         report.copied += 1
-        _record_manifest(manifest, rel, src_stat, src_hash)
+        _record_manifest(manifest, rel, src_stat, target.stat(), src_hash)
 
 
 def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
-                 manifest: VerifyManifest | None, shard: int | None,
-                 force_hash: bool, write: bool, dry_run: bool = False) -> ConsistencyReport:
-    """一趟遍历：按「增量命中跳过 / 变更重算 / 分片强制重算」决定是否算哈希。
+                 manifest: VerifyManifest | None, force_hash: bool,
+                 write: bool, dry_run: bool = False,
+                 stat_cache: dict | None = None) -> ConsistencyReport:
+    """一趟遍历：基线命中跳过哈希，stat 变化的文件重算，``force_hash`` 时全量重算。
 
     ``write=False`` 为只读对账（缺失与落后只报错），``write=True`` 为 ``--sync``
     （镜像范围内缺失或落后当场 ``copy2`` 并复算，范围外仍只读报错）。凡是两侧哈希
-    确认相等的路径都登记进清单；报缺失/落后的路径从清单里删除，下次必重算。
+    确认相等的路径都登记进基线；报缺失/落后的路径从基线里删除，下次必重算。
+    ``stat_cache``（``collect_mirror_scope`` 回填）命中时直接用枚举期的 stat，
+    不再逐文件二次 stat。
     """
     report = ConsistencyReport()
+    cache = stat_cache or {}
+    if manifest is not None:
+        manifest.bind(src_root, dst_root)
+        report.cache_state = 'full' if force_hash else manifest.state
+        report.cache_note = CACHE_STATE_NOTES.get(report.cache_state, report.cache_state)
     for rel in rels:
         source = src_root / rel
         target = dst_root / rel
-        if not source.is_file():
-            if target.is_file():
+        cached = cache.get(rel) or {}
+        src_stat = cached['src'] if 'src' in cached else _file_stat(source)
+        target_stat = cached['dst'] if 'dst' in cached else _file_stat(target)
+        if src_stat is None:
+            if target_stat is not None:
                 report.extra.append(rel)
             _drop_manifest(manifest, rel)
             continue
         report.checked += 1
-        src_stat = source.stat()
-        in_shard = shard is not None and shard_index(rel) == shard
-        if not (force_hash or in_shard) and _manifest_hit(manifest, rel, src_stat, target):
+        report.bytes_total += src_stat.st_size
+        if not force_hash and _manifest_hit(manifest, rel, src_stat, target_stat):
             report.skipped += 1
+            report.bytes_reused += src_stat.st_size
             continue
+        if not force_hash and _coarse_blocked(manifest, rel, src_stat, target_stat):
+            report.coarse += 1
         src_hash = sha256(source)
         report.hashed += 1
-        if in_shard:
-            report.shard_checked += 1
+        report.bytes_hashed += src_stat.st_size
         writable = write and not dry_run and _under_sync_scope(rel)
-        if not target.is_file():
+        if target_stat is None:
             if not writable:
                 report.missing.append(rel)
                 _drop_manifest(manifest, rel)
                 continue
             _copy_and_verify(source, target, rel, src_stat, src_hash, manifest, report)
             continue
-        if target.stat().st_size == src_stat.st_size and sha256(target) == src_hash:
-            _record_manifest(manifest, rel, src_stat, src_hash)
+        if target_stat.st_size == src_stat.st_size and sha256(target) == src_hash:
+            _record_manifest(manifest, rel, src_stat, target_stat, src_hash)
             continue
         if not writable:
             report.behind.append(rel)
@@ -381,60 +488,41 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
 
 
 def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = False,
-           manifest: VerifyManifest | None = None, force_full: bool = False,
-           day: date | None = None, dry_run: bool = False,
-           count: int = SHARD_COUNT,
+           manifest: VerifyManifest | None = None, full: bool = False,
+           dry_run: bool = False,
            git_scope: set[str] | None = None) -> ConsistencyReport:
-    """增量比对 + 滚动全量复核 + 覆盖率保险，返回带统计字段的对账结果。
+    """增量比对（默认）+ ``full`` 全量复核，返回带复用 / 重算统计的对账结果。
 
-    - 增量：清单命中（两侧 size/mtime 与记录一致）跳过哈希；
-    - 滚动：``shard_index(rel) == today_shard(day)`` 的分片一律强制重算；
-    - 保险：当日哈希数低于 ``总数 / count × 0.9`` 时整趟重跑全量，并记降级原因；
-    - ``force_full=True`` 直接全量（等价旧版逐件两侧 SHA256）；
+    - 增量：基线命中（两侧 size/mtime 与记录一致、mtime 有亚秒精度）跳过哈希；
+    - 不可信：基线缺失 / 不可解析 / 版本不符 / 两仓根不一致 → 自动退化为全量重算，
+      原因写进 ``report.cache_state`` 与 ``cache_note``；
+    - ``full=True``：不读基线结论，两侧全量哈希（等价旧版逐件 SHA256）；
     - ``git_scope``：本次范围里属于 git 跟踪的路径集合，供 :attr:`ConsistencyReport.blocking`
       与 git / 镜像两类清单分流；缺省为空集，此时按旧口径（全部视为 git 范围）。
 
-    清单只在跑完后落盘一次（含 ``prune``：源侧已不存在的条目删除）。
+    基线只在跑完后落盘一次（含 ``prune``：源侧已不存在的条目删除）。
     """
     started = time.perf_counter()
-    total = len(rels)
-    shard = None if force_full else today_shard(count=count, day=day)
-    report = _verify_pass(src_root, dst_root, rels, manifest=manifest, shard=shard,
-                          force_hash=force_full, write=write, dry_run=dry_run)
-    if shard is not None:
-        report.shard_total = sum(1 for rel in rels if shard_index(rel, count=count) == shard)
-    floor = total * COVERAGE_TOLERANCE / count
-    # 总数不足一个分片宽度（<count）时下限不到 1 个文件，判定无意义，只按增量+分片照常跑。
-    if shard is not None and total >= count and report.hashed < floor:
-        reason = (f'当日哈希 {report.hashed} 个 < 覆盖率下限 {floor:.0f} 个'
-                  f'（总数 {total} × {COVERAGE_TOLERANCE} / {count}）')
-        copied = report.copied
-        report = _verify_pass(src_root, dst_root, rels, manifest=manifest, shard=None,
-                              force_hash=True, write=write, dry_run=dry_run)
-        # 降级重跑会重新遍历：首次已补齐的文件不再触发 copy2，补齐数需累加。
-        report.copied += copied
-        report.shard_total = sum(1 for rel in rels if shard_index(rel, count=count) == shard)
-        report.degraded = True
-        report.degrade_reason = reason
+    report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
+                          force_hash=full, write=write, dry_run=dry_run)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
-        manifest.prune(src_root)
+        manifest.prune(src_root, keep=set(rels))
         manifest.save()
     return report
 
 
 def compare(src_root: Path, dst_root: Path, rels: list[str], *,
-            manifest: VerifyManifest | None = None, shard: int | None = None,
+            manifest: VerifyManifest | None = None,
             force_hash: bool = False) -> ConsistencyReport:
     """按给定相对路径清单逐文件比对 SHA256，返回对账结果（只读）。"""
-    return _verify_pass(src_root, dst_root, rels, manifest=manifest, shard=shard,
+    return _verify_pass(src_root, dst_root, rels, manifest=manifest,
                         force_hash=force_hash, write=False)
 
 
 def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
                     dry_run: bool = False, manifest: VerifyManifest | None = None,
-                    shard: int | None = None,
                     force_hash: bool = False) -> ConsistencyReport:
     """一次遍历完成「补齐 + 校验」：镜像范围内缺失/落后即 ``copy2`` 并复算。
 
@@ -443,7 +531,7 @@ def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
     补齐、再复算补齐后的备份侧哈希：补齐成功不计差异，复算不一致仍记 ``behind``。
     范围外的 git 文件（如 ``config/``）只读比对、绝不写入，缺失/落后照样报错。
     """
-    return _verify_pass(src_root, dst_root, rels, manifest=manifest, shard=shard,
+    return _verify_pass(src_root, dst_root, rels, manifest=manifest,
                         force_hash=force_hash, write=True, dry_run=dry_run)
 
 
@@ -478,37 +566,72 @@ def collect_scope(src_root: Path, dst_root: Path) -> list[str]:
     return sorted(rel for rel in rels if not is_excluded(rel))
 
 
-def _walk_files(base: Path, subdir: str) -> set[str]:
-    """枚举 ``base/subdir`` 下的普通文件（相对路径，posix），跳过字节码产物。"""
+def _scan_files(root: str, base: str):
+    """递归产出 ``(相对路径, stat)``；``scandir`` 在 Windows 上自带属性，stat 不再发系统调用。"""
+    with os.scandir(root) as entries:
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name in EXCLUDED_PARTS:
+                        continue
+                    yield from _scan_files(entry.path, base)
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                if entry.name.lower().endswith(EXCLUDED_SUFFIXES):
+                    continue
+                rel = os.path.relpath(entry.path, base).replace(os.sep, '/')
+                yield rel, entry.stat()
+            except OSError:
+                continue
+
+
+def _walk_files(base: Path, subdir: str, cache: dict | None = None,
+                side: str = 'src') -> set[str]:
+    """枚举 ``base/subdir`` 下的普通文件（相对路径，posix），跳过字节码产物。
+
+    用 ``os.scandir`` 递归（目录项自带类型与 stat）而非 ``Path.rglob`` +
+    ``is_file()``：实测 29.5k 文件枚举由 41.9s 降到 2.3s，且把 stat 结果填进
+    ``cache`` 后逐文件对账不必再 stat 一次（另省 19s）——这是增量对账到秒级的前提。
+    """
     root = base / subdir
     if not root.is_dir():
         return set()
     out: set[str] = set()
-    for path in root.rglob('*'):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(base).as_posix()
-        if any(part in EXCLUDED_PARTS for part in rel.split('/')):
-            continue
-        if rel.lower().endswith(EXCLUDED_SUFFIXES):
-            continue
+    base_str = str(base)
+    for rel, info in _scan_files(str(root), base_str):
         out.add(rel)
+        if cache is not None:
+            cache.setdefault(rel, {})[side] = info
     return out
 
 
 def collect_mirror_scope(src_root: Path, dst_root: Path,
-                         subdirs: tuple[str, ...] = MIRROR_SUBDIRS) -> list[str]:
+                         subdirs: tuple[str, ...] = MIRROR_SUBDIRS,
+                         stat_cache: dict | None = None) -> list[str]:
     """镜像范围：``MIRROR_SUBDIRS`` 在两仓的文件并集（不走 git，直接枚举文件系统）。
 
     这些路径在备份仓被 ``.gitignore`` 忽略，``git ls-files`` 与 ``git status``
     都看不到，只能按目录枚举；枚举两侧并集，才能同时暴露「备份缺失」「备份落后」
-    与「只在备份侧」三类差异。
+    与「只在备份侧」三类差异。``stat_cache`` 非空时按 ``rel → {'src'|'dst': stat}``
+    回填枚举期的 stat，供对账遍历直接复用（免二次 stat）。
     """
     rels: set[str] = set()
     for subdir in subdirs:
-        rels |= _walk_files(src_root, subdir)
-        rels |= _walk_files(dst_root, subdir)
+        rels |= _walk_files(src_root, subdir, stat_cache, 'src')
+        rels |= _walk_files(dst_root, subdir, stat_cache, 'dst')
     return sorted(rels)
+
+
+def _size_text(size: int) -> str:
+    """字节数的人读形式；只用于输出「省在哪」。"""
+    if size >= 1 << 30:
+        return f'{size / (1 << 30):.1f}GB'
+    if size >= 1 << 20:
+        return f'{size / (1 << 20):.1f}MB'
+    if size >= 1 << 10:
+        return f'{size / (1 << 10):.1f}KB'
+    return f'{size}B'
 
 
 def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
@@ -531,9 +654,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--sync', action='store_true',
                         help='镜像补齐与逐文件校验合并为一次遍历（链尾备份步用，持备份锁）')
     parser.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST,
-                        help='增量校验清单路径（缺省 work/cache/.backup_verify_manifest.json）')
-    parser.add_argument('--full-hash', action='store_true',
-                        help='强制全量哈希（不读增量清单、不做滚动分片，行为同旧版）')
+                        help='增量对账基线路径（缺省 work/cache/.backup_verify_manifest.json）')
+    parser.add_argument('--full', '--full-hash', dest='full', action='store_true',
+                        help='强制全量哈希（不读基线结论；换机 / 恢复备份仓 / 怀疑基线后'
+                             '必须跑一次复核。--full-hash 为旧名同义别名）')
     args = parser.parse_args(argv)
 
     try:
@@ -562,12 +686,12 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
-                            force_full=args.full_hash, git_scope=git_rels)
+                            full=args.full, git_scope=git_rels)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
-                        force_full=args.full_hash, git_scope=git_rels)
+                        full=args.full, git_scope=git_rels)
     path = write_report(report, args.out_dir)
 
     if args.json:
@@ -581,18 +705,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
               f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
               f'补齐后仍不一致 {len(report.mirror_residual)} 个')
-        shard = '全量强制（--full-hash）' if args.full_hash else (
-            f'{report.shard_checked}/{report.shard_total}')
-        degraded = f'是：{report.degrade_reason}' if report.degraded else '否'
-        print(f'增量校验：哈希 {report.hashed} / 跳过 {report.skipped} / '
-              f'滚动分片 {shard} / 降级 {degraded} / 耗时 {report.elapsed_sec:.1f}s')
+        coarse = f' / 整秒 mtime 单条重算 {report.coarse}' if report.coarse else ''
+        print(f'增量对账：复用 {report.skipped} 个（{_size_text(report.bytes_reused)}，'
+              f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'
+              f'{coarse} / 基线 {report.cache_state}（{report.cache_note}）/ '
+              f'耗时 {report.elapsed_sec:.1f}s')
         for rel in report.missing:
             print(f'  MISSING {rel}')
         for rel in report.behind:
             print(f'  BEHIND  {rel}')
         for rel in report.extra[:20]:
             print(f'  EXTRA   {rel}（未删除，需人工裁定）')
-        print(f'清单：{path}（增量清单：{args.manifest}）')
+        print(f'清单：{path}（增量基线：{args.manifest}）')
     return 1 if report.blocking else 0
 
 

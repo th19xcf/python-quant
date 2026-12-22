@@ -234,16 +234,18 @@ def _daily_steps(day: date) -> tuple[Step, ...]:
 
 
 def _backup_step() -> Step:
-    """交易日链尾的备份同步 + 全量对账兜底（休市日由维护档首组执行）。
+    """交易日链尾的备份同步 + 增量对账兜底（休市日由维护档首组执行）。
 
     命令顺序有语义：先 ``sync_work_backup`` 补齐 ``work/`` 范围，再跑
     ``backup_consistency_check.py --json --sync`` —— 后者把「镜像补齐」与「逐文件
     SHA256 校验」合成一次遍历（源/备两侧每文件只读一次，缺失或落后当场补齐并复算），
     不再「先 ``mirror_backup`` 全量哈希一遍、再由对账全量哈希一遍」。校验面不变：
     git 范围 + ``mirror_backup.DEFAULT_SUBDIRS`` 全量枚举；差异仍按 missing/behind
-    非零退出。日更里的同名步只查 git 范围（--no-mirror），两者不重复。
+    非零退出。对账默认读 ``work/cache/.backup_verify_manifest.json`` 基线，size+mtime
+    未变的文件复用结论、只重算变化项（全量复核用手工 ``--full``）。日更里的同名步
+    只查 git 范围（--no-mirror），两者不重复。
     """
-    return Step('backup', '备份仓同步与全量对账兜底（单次遍历补齐+校验）',
+    return Step('backup', '备份仓同步与增量对账兜底（单次遍历补齐+校验）',
                 ((PY, 'tools/sync_work_backup.py'),
                  (PY, 'tools/backup_consistency_check.py', '--json', '--sync')))
 
