@@ -12,7 +12,7 @@ try/except。参考 ``src/data/local_store/build.py::_load_snapshot_columns``
 from __future__ import annotations
 
 import time
-from typing import Callable, TypeVar
+from typing import Callable
 
 from loguru import logger
 from polars.exceptions import PolarsError
@@ -23,10 +23,8 @@ from polars.exceptions import PolarsError
 RETRYABLE_PARQUET_ERRORS: tuple[type[BaseException], ...] = (
     OSError, ValueError, PolarsError)
 
-R = TypeVar('R')
 
-
-def read_parquet_with_retry(
+def read_parquet_with_retry[R](
     loader: Callable[[], R],
     *,
     fallback: R,
