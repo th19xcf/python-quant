@@ -82,7 +82,7 @@ FACTOR_SPEC = [
     ('ep',          '1 / pe (pe > 0)',                      ['valuation']),
     ('bp',          '1 / pb (pb > 0)；2015-2017 用补丁（含少数股东权益），其余原生 baostock pbMRQ', ['valuation', 'valuation_patch']),
     ('dy',          'dv_ratio 直接取；2015-2017 用补丁 dp，其余取原生 dv_ratio', ['valuation', 'valuation_patch']),
-    ('b_ocf_ttm',   '经营现金流TTM / 总市值',                ['cashflow', 'valuation']),
+    ('b_ocf_ttm',   '经营现金流TTM(元) / 总市值(元)（无量纲比率）', ['cashflow', 'valuation']),
     ('roe_ttm',     '归母净利TTM / 所有者权益（asof）',      ['income', 'balance']),
     ('accruals',    '(净利单季 − 经营CF单季) / 总资产 asof', ['income', 'cashflow', 'balance']),
     ('gross_margin','gross_profit / revenue * 100（asof）',  ['income']),
@@ -307,8 +307,10 @@ def build_panel(signal_dates: list[date] | None = None,
     # ---- 4. 合成 TTM 比率因子 ----
     logger.info('合成 TTM 比率因子 ...')
     panel = panel.with_columns([
-        # b_ocf_ttm = 经营现金流TTM / 总市值（total_mv 单位是万元，operating_cf_ttm 是元）
-        (pl.col('operating_cf_ttm') / (pl.col('total_mv') * 1e4)).alias('b_ocf_ttm'),
+        # b_ocf_ttm = 经营现金流TTM / 总市值：两侧同为「元」，直接相除得无量纲比率
+        # （valuation_daily.total_mv 与 cashflow.operating_cf 均以元计，禁止再乘 1e4，
+        #  否则整列小 1e4；口径与 src/alpha/factors/research_candidates.py 的 v_cfp 一致）
+        (pl.col('operating_cf_ttm') / pl.col('total_mv')).alias('b_ocf_ttm'),
         # roe_ttm = 归母净利TTM / 所有者权益
         (pl.col('parent_net_profit_ttm') / pl.col('total_equity') * 100.0).alias('roe_ttm'),
     ])
