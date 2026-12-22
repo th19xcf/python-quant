@@ -169,6 +169,148 @@ def _auto_missing_reason(row: dict[str, str]) -> str:
     return ';'.join(reasons)
 
 
+#: 会话模型名环境变量：追加流水未给 ``--model`` 时读它，避免继续产出
+#: 「无会话模型缓存」这类本机有源却未采的缺测。
+MODEL_ENV = 'QUANT_SESSION_MODEL'
+#: 可从同日同主题其他行继承的数值字段（取组内最大值，不估算）。
+INHERIT_NUMERIC_FIELDS = (COLUMNS['calls'], COLUMNS['duration'],
+                          COLUMNS['input_tokens'], COLUMNS['output_tokens'],
+                          COLUMNS['total_tokens'])
+#: 缺因分段前缀 → 账本字段；采集后把已补齐的分段改写为留痕文本。
+REASON_FIELD_BY_PREFIX = {
+    'tool_calls': COLUMNS['calls'],
+    'duration_min': COLUMNS['duration'],
+    'input_tokens': COLUMNS['input_tokens'],
+    'output_tokens': COLUMNS['output_tokens'],
+    'tokens': COLUMNS['total_tokens'],
+    'model': COLUMNS['model'],
+}
+#: 历史不可补标记：命中即不采集、不改写（本机与源端都无数据可补）。
+HISTORY_MISSING_TAGS = ('legacy_unmeasured', 'no_token_metering')
+#: 采集留痕里的来源标签（写进 missing_reason 的已采分段）。
+COLLECT_LABEL = '同日同主题行'
+
+
+def _row_key(row: dict[str, str]) -> tuple[str, str]:
+    return (_normalize(row.get(COLUMNS['date'])), _normalize(row.get(COLUMNS['topic'])))
+
+
+def _fill_from_peers(row: dict[str, str], peers: list[dict[str, str]]) -> dict[str, str]:
+    """用同日同主题其他行的实测值补齐 ``unmeasured`` 字段；返回已补字段与取值。
+
+    数值取组内最大值（同一单被重复写入时，取值更大的一行是更完整的实测），
+    模型仅在组内唯一时继承；组内无实测值就保持 ``unmeasured``，不估算、不写 0。
+    """
+    filled: dict[str, str] = {}
+    for field in INHERIT_NUMERIC_FIELDS:
+        if _normalize(row.get(field)) != UNMEASURED:
+            continue
+        values = [value for value in (_merge_number(item.get(field)) for item in peers)
+                  if value is not None]
+        if not values:
+            continue
+        row[field] = _merge_number_text(max(values))
+        filled[field] = row[field]
+    if _normalize(row.get(COLUMNS['model'])) == UNMEASURED:
+        models = {_normalize(item.get(COLUMNS['model'])) for item in peers}
+        models.discard(UNMEASURED)
+        models.discard('')
+        if len(models) == 1:
+            row[COLUMNS['model']] = models.pop()
+            filled[COLUMNS['model']] = row[COLUMNS['model']]
+    if (COLUMNS['total_tokens'] not in filled
+            and _normalize(row.get(COLUMNS['total_tokens'])) == UNMEASURED
+            and _normalize(row.get(COLUMNS['input_tokens'])) != UNMEASURED
+            and _normalize(row.get(COLUMNS['output_tokens'])) != UNMEASURED):
+        total = (float(row[COLUMNS['input_tokens']])
+                 + float(row[COLUMNS['output_tokens']]))
+        row[COLUMNS['total_tokens']] = _merge_number_text(total)
+        filled[COLUMNS['total_tokens']] = row[COLUMNS['total_tokens']]
+    return filled
+
+
+def _rewrite_reason(row: dict[str, str], filled: dict[str, str],
+                    label: str = COLLECT_LABEL) -> str:
+    """把已补齐字段的缺因分段改写为「已采集（来源）」，其余分段原样保留。"""
+    if not filled:
+        return _normalize(row.get(COLUMNS['missing_reason'])) or '-'
+    segments = [part.strip() for part in
+                _normalize(row.get(COLUMNS['missing_reason'])).split(';') if part.strip()]
+    kept: list[str] = []
+    for segment in segments:
+        prefix = segment.split(':', 1)[0].strip()
+        field = REASON_FIELD_BY_PREFIX.get(prefix)
+        if field in filled:
+            if f'{prefix}:已采集' not in segment:
+                kept.append(f'{prefix}:已采集（{label}）')
+            continue
+        kept.append(segment)
+    for field in filled:
+        prefix = next((name for name, value in REASON_FIELD_BY_PREFIX.items()
+                       if value == field), field)
+        if not any(part.startswith(f'{prefix}:') for part in kept):
+            kept.append(f'{prefix}:已采集（{label}）')
+    return ';'.join(kept) if kept else '-'
+
+
+def collect_rows(rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """把「能采未采」的缺测项从同日同主题行补齐；历史不可补行不动。
+
+    只做本机有源的采集（同一单的重复写入行里已有实测值），token 缺服务端用量
+    时保持 ``unmeasured`` 与明确缺因，不写 0、不估算。
+    """
+    new_rows = [dict(row) for row in rows]
+    stats: dict[str, Any] = {
+        'rows': len(new_rows),
+        'rows_changed': 0,
+        'skipped_history': 0,
+        'filled': dict.fromkeys(INHERIT_NUMERIC_FIELDS + (COLUMNS['model'],), 0),
+        'remaining_missing': 0,
+    }
+    for index, row in enumerate(new_rows):
+        reason = _normalize(row.get(COLUMNS['missing_reason']))
+        if any(tag in reason for tag in HISTORY_MISSING_TAGS):
+            stats['skipped_history'] += 1
+            continue
+        key = _row_key(row)
+        peers = [item for position, item in enumerate(new_rows)
+                 if position != index and _row_key(item) == key]
+        if not peers:
+            continue
+        filled = _fill_from_peers(row, peers)
+        if not filled:
+            continue
+        row[COLUMNS['missing_reason']] = _rewrite_reason(row, filled)
+        stats['rows_changed'] += 1
+        for field in filled:
+            stats['filled'][field] += 1
+    stats['remaining_missing'] = sum(
+        1 for row in new_rows
+        if _normalize(row.get(COLUMNS['missing_reason'])) not in ('', '-'))
+    return new_rows, stats
+
+
+def collect_file(path: Path, *, apply: bool, archive: Path | None = None,
+                 day: str = '') -> dict[str, Any]:
+    """对整张账本做一次采集；``--apply`` 时先留副本再写回。"""
+    if not path.is_file():
+        raise ValueError(f'流水不存在：{path}')
+    verify_header(path)
+    _, rows = _read_raw(path)
+    new_rows, stats = collect_rows(rows)
+    stats['archive'] = None
+    if apply and stats['rows_changed']:
+        stamp = (day or date.today().isoformat()).replace('-', '')
+        target = archive or path.with_name(
+            f'{path.stem}_collect_backup_{stamp}{path.suffix}')
+        if not target.exists():
+            shutil.copy2(path, target)
+        _write(path, new_rows)
+        stats['archive'] = str(target)
+    return stats
+
+
+
 def validate_row(raw: dict[str, Any]) -> dict[str, str]:
     """校验并补齐一行；返回 16 列规范行。"""
     row = {field: _normalize(raw.get(field)) for field in FIELDS}
@@ -415,6 +557,14 @@ def append_row(path: Path, raw: dict[str, Any], *, apply: bool = True) -> dict[s
     """
     row = validate_row(raw)
     rows = _read_existing(path)
+    key = _row_key(row)
+    peers = [item for item in rows if _row_key(item) == key]
+    if peers:
+        # 同一单已落过带实测值的行（如 manual 行）时，兜底行直接继承，
+        # 避免同一单出现「一行有值 + 一行全 unmeasured」的重复缺测。
+        filled = _fill_from_peers(row, peers)
+        if filled:
+            row[COLUMNS['missing_reason']] = _rewrite_reason(row, filled)
     index = _find_same_task(row, rows)
     if index is not None:
         existing = rows[index]
@@ -704,6 +854,9 @@ def _build_row(args: argparse.Namespace) -> dict[str, Any]:
     raw.setdefault(COLUMNS['attribution'], '-')
     raw.setdefault(COLUMNS['source'], 'manual')
     raw.setdefault(COLUMNS['project'], '量化')
+    if not raw.get(COLUMNS['model']):
+        # 会话模型名本机有源（环境变量），缺省读它，不再默认写「无会话模型缓存」。
+        raw[COLUMNS['model']] = os.environ.get(MODEL_ENV, '').strip()
     raw[COLUMNS['task_id']] = raw.get(COLUMNS['task_id']) or raw.get(COLUMNS['topic'], '')
     raw[COLUMNS['task_class']] = raw.get(COLUMNS['task_class']) or LEGACY_KIND_MAP.get(
         raw.get(COLUMNS['legacy_kind'], ''), '')
@@ -715,6 +868,40 @@ def _build_row(args: argparse.Namespace) -> dict[str, Any]:
                 hint = f'（--task-class {"|".join(TASK_CLASSES)}）'
             raise ValueError(f'缺少字段 {field}{hint}：请在命令行或 JSON 中给出')
     return raw
+
+
+def _report_collect(result: dict[str, Any], path: Path, *, apply: bool) -> None:
+    """打印一次采集的结果（dry-run / apply 两态）。"""
+    filled = '、'.join(f'{name} {count}' for name, count in result['filled'].items() if count)
+    print(f"采集 {result['rows']} 行 → 改动 {result['rows_changed']} 行"
+          f"（{filled or '无可采字段'}）；"
+          f"历史不可补跳过 {result['skipped_history']} 行；"
+          f"仍缺测 {result['remaining_missing']} 行")
+    if not result['rows_changed']:
+        print(f'无需采集：{path}')
+    elif not apply:
+        print('dry-run：未改动文件（加 --apply 执行备份与写回）')
+    else:
+        print(f"已备份：{result['archive']}")
+        print(f'已写回：{path}')
+
+
+def _report_dedup(result: dict[str, Any], path: Path, *, apply: bool) -> None:
+    """打印一次重复合并的结果（dry-run / apply 两态）。"""
+    for note in result['notes']:
+        print(f"重复合并：{note['date']} {note['topic']} | "
+              f"{note['rows']} 行 → 1 行 | calls={note['calls']} "
+              f"duration={note['duration']} attribution={note['attribution']} | "
+              f"task_id={note['task_ids']} → {note['kept_task_id']}")
+    print(f"合计 {result['before']} 行 → {result['after']} 行"
+          f"（减少 {result['before'] - result['after']} 行）")
+    if not result['notes']:
+        print(f'无同日同主题重复行：{path}（{result["before"]} 行）')
+    elif not apply:
+        print('dry-run：未改动文件（加 --apply 执行归档与写回）')
+    else:
+        print(f"已归档：{result['archive']}")
+        print(f"已写回：{path}（{result['after']} 行）")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -733,6 +920,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='把旧表（中文列）一次性迁移到新结构；配合 --apply 落盘')
     parser.add_argument('--dedup-duplicates', action='store_true',
                         help='合并同日同主题重复行；--apply 时先归档再写回')
+    parser.add_argument('--collect', action='store_true',
+                        help='采集：用同日同主题行的实测值补齐 unmeasured 调用数/耗时/'
+                             'tokens/模型；--apply 时先留副本再写回，历史不可补行不动')
     parser.add_argument('--archive', default='',
                         help='去重归档路径；缺省 work/logs/token_log_archive_<日期>.csv')
     parser.add_argument('--date', default=None, help='日期 YYYY-MM-DD，缺省今天')
@@ -767,24 +957,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"队列 {result['pending']} 行 → 已补写 {result['flushed']} 行，"
                   f"剩余 {result['remaining']} 行")
             return 0 if result['remaining'] == 0 else 2
+        if args.collect:
+            _report_collect(collect_file(
+                path, apply=args.apply,
+                archive=Path(args.archive) if args.archive else None,
+                day=args.date or date.today().isoformat()), path, apply=args.apply)
+            return 0
         if args.dedup_duplicates:
-            result = dedup_file(
+            _report_dedup(dedup_file(
                 path, Path(args.archive) if args.archive else None,
-                apply=args.apply, day=args.date or date.today().isoformat())
-            for note in result['notes']:
-                print(f"重复合并：{note['date']} {note['topic']} | "
-                      f"{note['rows']} 行 → 1 行 | calls={note['calls']} "
-                      f"duration={note['duration']} attribution={note['attribution']} | "
-                      f"task_id={note['task_ids']} → {note['kept_task_id']}")
-            print(f"合计 {result['before']} 行 → {result['after']} 行"
-                  f"（减少 {result['before'] - result['after']} 行）")
-            if not result['notes']:
-                print(f'无同日同主题重复行：{path}（{result["before"]} 行）')
-            elif not args.apply:
-                print('dry-run：未改动文件（加 --apply 执行归档与写回）')
-            else:
-                print(f"已归档：{result['archive']}")
-                print(f"已写回：{path}（{result['after']} 行）")
+                apply=args.apply, day=args.date or date.today().isoformat()),
+                path, apply=args.apply)
             return 0
         if args.migrate:
             result = migrate_legacy(path, apply=args.apply)

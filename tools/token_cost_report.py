@@ -174,6 +174,22 @@ METERING_SINCE = '2026-12-10'
 RECENT_WINDOW_DAYS = 7
 #: 历史不可补的缺测标记：含此标记的行不进窗口分母，只计入历史累计披露。
 LEGACY_MISSING_REASON = 'legacy_unmeasured'
+#: 缺因三档归属：``collectable`` 本机有源可采 / ``external`` 需服务端用量或外部导出 /
+#: ``history`` 计量上线前落库不可补。元组顺序即匹配优先级（具体标记在前，
+#: 通用「未取到」放最后），保证同一段文本只归到一档。
+MISSING_REASON_CLASSES = (
+    ('no_token_metering', 'history'),
+    ('legacy_unmeasured', 'history'),
+    ('tokens:本机无逐会话 token 计量', 'external'),
+    ('model:无会话模型缓存', 'collectable'),
+    ('未取到', 'external'),
+)
+MISSING_REASON_CLASS_LABELS = {
+    'collectable': '能采未采',
+    'external': '需外部提供',
+    'history': '历史不可补',
+}
+MISSING_REASON_CLASS_ORDER = ('collectable', 'external', 'history')
 #: 连续几次复核超支才把该类默认预算下调一档。
 DOWNGRADE_STREAK = 2
 #: 门禁逃生口留痕（``finalize_commit`` 写，tab 分隔：时间 / 主题 / 理由 / 责任人）。
@@ -573,6 +589,31 @@ def baseline_stats(tasks: list[Task],
 def is_legacy_unmeasured(task: Task) -> bool:
     """该行缺测是否属历史不可补（``legacy_unmeasured``），不计入窗口判定。"""
     return LEGACY_MISSING_REASON in (task.missing_reason or '')
+
+
+def classify_missing_reason(text: Any) -> str:
+    """把一行 ``missing_reason`` 归到三档之一；空值或 ``-`` 返回空串。
+
+    只判归属，不改账本；用于把自由文本缺因压成可计数的三档，避免按关键词
+    grep 人工数数。
+    """
+    value = _text(text)
+    if not value or value == '-':
+        return ''
+    for tag, label in MISSING_REASON_CLASSES:
+        if tag in value:
+            return label
+    return 'external'
+
+
+def missing_reason_classes(tasks: list[Task]) -> dict[str, int]:
+    """按三档统计缺测行数（只数缺测行，已测行不计入）。"""
+    counts = dict.fromkeys(MISSING_REASON_CLASS_ORDER, 0)
+    for task in tasks:
+        label = classify_missing_reason(task.missing_reason)
+        if label:
+            counts[label] += 1
+    return counts
 
 
 def recent_window(tasks: list[Task],
@@ -1257,6 +1298,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'token_metering_since': METERING_SINCE,
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
+        'missing_reason_classes': missing_reason_classes(tasks),
         'recent_window': recent,
         'history': history,
         'coverage': coverage['rate'],
@@ -1409,6 +1451,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f'- token 缺因口径：历史不可补 = 旧表迁移或 {METERING_SINCE} 前落库的行；'
         '新单未采集 = 该日之后仍无 usage，需查会话事件缓存或收口时传 '
         '`--input-tokens/--output-tokens`，计入红灯',
+        '- 缺因三档：{}'.format(' / '.join(
+            f"{MISSING_REASON_CLASS_LABELS[key]} {count} 单"
+            for key, count in (report.get('missing_reason_classes') or {}).items())),
         f"- 近 {recent.get('days', RECENT_WINDOW_DAYS)} 天覆盖"
         f"（{recent.get('start') or '?'}~{recent.get('end') or '?'}，用于 verdict 与"
         f"趋势判定）：{recent_text}（缺任一项 {recent.get('missing_rows', 0)}/"

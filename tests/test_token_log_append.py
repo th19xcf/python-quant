@@ -248,6 +248,104 @@ def test_from_commit_writes_unmeasured_fallback_row(tmp_path: Path):
     assert len(_read(path)[1]) == 1
 
 
+def _write_rows(path: Path, rows: list[dict[str, str]]) -> None:
+    with path.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=FIELDS, lineterminator='\n')
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({field: row.get(field, '') for field in FIELDS})
+
+
+def _base_row(task_id: str, **over: str) -> dict[str, str]:
+    row = {
+        'date': '2026-12-20', 'task_id': task_id, 'topic': '同主题单',
+        'task_class': 'ops', 'source': 'manual', 'model': 'unmeasured',
+        'tool_calls': 'unmeasured', 'duration_min': 'unmeasured',
+        'input_tokens': 'unmeasured', 'output_tokens': 'unmeasured',
+        'total_tokens': 'unmeasured', 'overrun': '否', 'attribution': '-',
+        'missing_reason': '', 'project': '量化', 'legacy_kind': '',
+    }
+    row.update(over)
+    return row
+
+
+def test_collect_fills_peer_measured_values(tmp_path: Path):
+    """同日同主题的兜底行从已有实测行继承调用数/耗时/模型，并留采集痕迹。"""
+    path = tmp_path / 'token_log.csv'
+    measured = _base_row('实测单', tool_calls='12', duration_min='30', model='m-1',
+                         missing_reason='tokens:本机无逐会话 token 计量')
+    fallback = _base_row('commit_abcdefg', source='finalize',
+                         missing_reason='tool_calls:未取到;duration_min:未取到;'
+                                        'model:无会话模型缓存;'
+                                        'tokens:本机无逐会话 token 计量')
+    _write_rows(path, [measured, fallback])
+
+    assert _run(path, '--collect', '--apply') == 0
+    _, rows = _read(path)
+
+    assert rows[1]['tool_calls'] == '12'
+    assert rows[1]['duration_min'] == '30'
+    assert rows[1]['model'] == 'm-1'
+    assert '已采集' in rows[1]['missing_reason']
+    assert 'tokens:本机无逐会话 token 计量' in rows[1]['missing_reason']
+    assert list((tmp_path).glob('token_log_collect_backup_*.csv'))
+
+
+def test_collect_leaves_history_rows_untouched(tmp_path: Path):
+    """历史不可补行（legacy_unmeasured / no_token_metering）不采集、不改写。"""
+    path = tmp_path / 'token_log.csv'
+    measured = _base_row('实测单', tool_calls='9', duration_min='7')
+    history = _base_row('legacy-20261215-01', source='legacy', tool_calls='unmeasured',
+                        duration_min='unmeasured',
+                        missing_reason='legacy_unmeasured;no_token_metering')
+    _write_rows(path, [measured, history])
+
+    assert _run(path, '--collect', '--apply') == 0
+    _, rows = _read(path)
+
+    assert rows[1]['tool_calls'] == 'unmeasured'
+    assert rows[1]['missing_reason'] == 'legacy_unmeasured;no_token_metering'
+
+
+def test_append_inherits_measured_from_peer_row(tmp_path: Path):
+    """新写入的兜底行同单已有实测值时直接继承，不再产出第二行缺测。"""
+    path = tmp_path / 'token_log.csv'
+    _write_rows(path, [_base_row('同主题单', tool_calls='15', duration_min='21')])
+
+    assert _run(path, '--date', '2026-12-20', '--topic', '同主题单',
+                '--task-id', 'commit_1234567', '--task-class', 'ops',
+                '--calls', 'unmeasured', '--duration', 'unmeasured',
+                '--apply') == 0
+    _, rows = _read(path)
+
+    assert len(rows) == 2
+    assert rows[1]['tool_calls'] == '15'
+    assert rows[1]['duration_min'] == '21'
+
+
+def test_model_defaults_to_session_model_env(tmp_path: Path, monkeypatch):
+    """未传 --model 时读 QUANT_SESSION_MODEL，避免再写「无会话模型缓存」。"""
+    monkeypatch.setenv('QUANT_SESSION_MODEL', 'm-from-env')
+    path = tmp_path / 'token_log.csv'
+
+    assert _append(path) == 0
+    _, rows = _read(path)
+
+    assert rows[0]['model'] == 'm-from-env'
+
+
+def test_classify_missing_reason_three_classes():
+    """五类缺因文本压成三档：能采未采 / 需外部提供 / 历史不可补。"""
+    from tools.token_cost_report import classify_missing_reason
+
+    assert classify_missing_reason('no_token_metering') == 'history'
+    assert classify_missing_reason('legacy_unmeasured;no_token_metering') == 'history'
+    assert classify_missing_reason('model:无会话模型缓存') == 'collectable'
+    assert classify_missing_reason('tokens:本机无逐会话 token 计量') == 'external'
+    assert classify_missing_reason('tool_calls:未取到') == 'external'
+    assert classify_missing_reason('-') == ''
+
+
 def _blocked_ledger(tmp_path: Path) -> Path:
     """用「父路径是普通文件」模拟不可写账本（跨平台，不依赖 chmod）。"""
     blocker = tmp_path / 'blocked'
