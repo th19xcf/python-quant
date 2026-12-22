@@ -410,8 +410,11 @@ def test_execute_default_result_keys_unchanged(monkeypatch):
     assert set(result) == {
         'metrics', 'timing', 'nav', 'trades', 'position_snapshots', 'skipped',
         'contract_violations', 'factor', 'exclusions', 'industry_mapping',
-        'extensions'}
+        'extensions', 'risk_profile'}
     assert result['metrics']['rebalances'] == 2
+    # 假引擎结果不带 risk_profile：仍要给出可读结构，不得缺键或抛错
+    assert result['risk_profile']['rejected_by_rule'] == {}
+    assert result['risk_profile']['not_evaluable'] == []
 
 
 def test_style_neutral_te_limit_fail_when_dependency_missing(

@@ -639,17 +639,22 @@ class AdvicePage(BaseTaskPage):
             self._add_to_watchlist(dto)
 
     def _add_to_watchlist(self, dto) -> None:
-        manager = getattr(self.host, 'data_manager', None)
-        adder = getattr(manager, 'add_to_watchlist', None)
-        if callable(adder):
+        # 主窗口先接（写本地 work/watchlist.json），再退回数据管理器，最后才复制代码
+        candidates = (getattr(self.host, 'add_to_watchlist', None),
+                      getattr(getattr(self.host, 'data_manager', None),
+                              'add_to_watchlist', None))
+        for adder in candidates:
+            if not callable(adder):
+                continue
             try:
-                adder(dto.ts_code, dto.name)
+                if adder(dto.ts_code, dto.name) is False:
+                    continue
                 self._status(f'已加入自选 {dto.name}({dto.ts_code})')
                 return
             except (AttributeError, RuntimeError, ValueError) as exc:
                 logger.warning(f'[advice] 加入自选失败: {exc}')
         QApplication.clipboard().setText(dto.ts_code)
-        self._status('自选功能尚未接入，已复制代码备用')
+        self._status('自选写入失败，已复制代码备用')
 
     def _status(self, message: str) -> None:
         status = getattr(self.host, 'statusBar', None)

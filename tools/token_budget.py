@@ -17,8 +17,10 @@
   写进台账 ``budget_calls``——派单是唯一消费路径，不另开一套记账。
 
 超支二分（:func:`classify_overrun`）：``calls - submit_overhead`` 超过预算才叫超支；
-有浪费证据（人工归因命中四类或命中坑位编号）记 ``waste``，没有就记 ``structural``
-（基线或预算余量需要调整）。红灯只标 ``waste``。
+有浪费证据（人工归因命中四类或命中坑位编号）记 ``waste``；没有浪费证据时再看类经验
+基线 ``structural.empirical_p75``（该类实测工作量的 P75）：不超过它记 ``within_band``
+（基线定低的系统性偏差，只提示调整、不计超支）；超过它才记 ``structural``。
+红灯只标 ``waste``。
 """
 
 from __future__ import annotations
@@ -146,7 +148,61 @@ def submit_overhead(path: Path | str | None = None) -> int:
     return SUBMIT_OVERHEAD_DEFAULT
 
 
+def overhead_breakdown(path: Path | str | None = None) -> dict[str, Any]:
+    """固定交接开销的拆分（每单项调用数与可合并性）；配置缺失时给单项默认。"""
+    config = Path(path) if path else DEFAULT_CONFIG
+    try:
+        payload = json.loads(config.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        payload = {}
+    block = payload.get('submit_overhead') if isinstance(payload, dict) else None
+    if not isinstance(block, dict):
+        block = {}
+    items = block.get('breakdown') if isinstance(block.get('breakdown'), list) else []
+    try:
+        target = int(block.get('target', SUBMIT_OVERHEAD_DEFAULT))
+    except (TypeError, ValueError):
+        target = SUBMIT_OVERHEAD_DEFAULT
+    return {'default': submit_overhead(config), 'target': target, 'items': items}
+
+
+def empirical_baseline(task_class: str, path: Path | str | None = None,
+                       class_samples: int | None = None) -> int | None:
+    """该类实测工作量的 P75（结构性开销第二层）；样本不足或未配置时返回 ``None``。
+
+    ``class_samples`` 为本类已度量单数，缺省回退配置里的全场样本数。
+    """
+    config = Path(path) if path else DEFAULT_CONFIG
+    try:
+        payload = json.loads(config.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return None
+    block = payload.get('structural') if isinstance(payload, dict) else None
+    if not isinstance(block, dict):
+        return None
+    values = block.get('empirical_p75')
+    if not isinstance(values, dict):
+        return None
+    try:
+        value = int(values[task_class])
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        min_samples = int(block.get('min_samples') or 0)
+    except (TypeError, ValueError):
+        min_samples = 0
+    samples = class_samples if class_samples is not None else block.get('samples')
+    try:
+        samples = int(samples) if samples is not None else None
+    except (TypeError, ValueError):
+        samples = None
+    if min_samples and (samples is None or samples < min_samples):
+        return None
+    return value
+
+
 def resolve_budget(task_class: str, override: int | None = None, reason: str = '',
+
                    path: Path | str | None = None) -> dict[str, Any]:
     """派单预算解析：类默认 / 按单覆盖；低于基线必须给理由（否则抛错）。
 
@@ -173,12 +229,15 @@ def classify_overrun(calls: float | None, budget: float | None, *,
                      task_class: str = '', baseline: int | None = None,
                      attribution: str = '-', overhead: int = 0,
                      pitfalls: list[str] | tuple[str, ...] = (),
+                     structural_floor: int | None = None,
                      path: Path | str | None = None) -> dict[str, Any]:
-    """超支二分：``waste``（有浪费证据）/ ``structural``（预算或基线不够）。
+    """超支二分：``waste``（有浪费证据）/ ``structural``（超出类经验基线的真袁支）。
 
     - 判定量是 ``calls - overhead``，``overhead`` 单列返回，不摊进任务预算；
     - 浪费证据：人工归因命中 :data:`WASTE_ATTRIBUTIONS`，或命中坑位编号；
-    - 无浪费证据的超支一律 ``structural``，只提示「基线需调整」，不计红灯；
+    - 无浪费证据时：``structural_floor``（类经验基线 P75）不缺且工作量未超过它，
+      记 ``kind='none'`` + ``within_band=True``（基线定低的系统性偏差，只提示调整）；
+      超过它才记 ``structural``，``structural_reason='above_empirical_p75'``；
     - ``calls`` 或 ``budget`` 为 ``None`` 时 ``kind='none'`` 且 ``judgeable=False``。
     """
     base = baseline if baseline is not None else class_baseline(task_class, path)
@@ -188,6 +247,7 @@ def classify_overrun(calls: float | None, budget: float | None, *,
         'budget': budget, 'baseline': base, 'task_class': task_class,
         'kind': 'none', 'judgeable': False, 'underfunded': False,
         'waste_signals': [], 'structural_reason': '',
+        'structural_floor': structural_floor, 'within_band': False,
     }
     if work is None or budget is None:
         return result
@@ -203,10 +263,13 @@ def classify_overrun(calls: float | None, budget: float | None, *,
     result['waste_signals'] = signals
     if signals:
         result['kind'] = 'waste'
-    else:
-        result['kind'] = 'structural'
-        result['structural_reason'] = (
-            'budget<baseline' if result['underfunded'] else 'no_waste_evidence')
+        return result
+    if structural_floor is not None and work <= float(structural_floor):
+        result['within_band'] = True
+        return result
+    result['kind'] = 'structural'
+    result['structural_reason'] = (
+        'budget<baseline' if result['underfunded'] else 'above_empirical_p75')
     return result
 
 

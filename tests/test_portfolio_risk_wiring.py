@@ -58,6 +58,8 @@ def _frame(days: list[date], price: float = 10.0,
 
 def _spec() -> dict:
     return {'_resolved': {
+        'period': {'warmup_start': '2024-01-01', 'start': '2024-01-02',
+                   'end': '2024-12-31'},
         'portfolio': {'initial_capital': 100_000.0, 'lot_size': 100,
                       'cash_buffer': 0.01, 'pooled_cash': False,
                       'cash_annual_rate': 0.0},
@@ -495,3 +497,64 @@ def test_drawdown_cooldown_advances_without_buy_checks():
     # 触发后第 4 个交易日才出现买单：冷却早已到期，应直接放行（旧实现要再等 N 天）
     assert rule.check(order, Portfolio(
         cash=1_000_000.0, equity_curve=_equity_curve(values))).passed
+
+
+# ---------------------------------------------------------------------------
+# risk_profile：实际生效规则、未判定项与拦单分布（下游只读结果即可判定）
+# ---------------------------------------------------------------------------
+
+def test_risk_profile_records_active_rules_and_not_evaluable_items():
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+    limits = PortfolioRiskLimits(enabled=True, shadow=True)
+
+    result = _run(data, schedules, industry_map={'600000.SH': '银行'},
+                  limits=limits)
+    profile = result['risk_profile']
+
+    assert profile['source'] == 'pipeline' and profile['mode'] == 'portfolio'
+    assert profile['enabled'] is True and profile['shadow'] is True
+    assert 'max_drawdown_circuit' in profile['rules']
+    assert profile['effective_limits']['max_drawdown'] == limits.max_drawdown
+    assert profile['effective_limits']['drawdown_window'] == limits.drawdown_window
+    # 未装配的规则逐条留痕：是「无法判定」，不是「合规」
+    unevaluated = {item['rule'] for item in profile['not_evaluable']}
+    assert 'max_portfolio_volatility' in unevaluated
+    assert 'min_cash_reserve' in unevaluated
+    assert all(item['reason'] for item in profile['not_evaluable'])
+    assert any('影子期' in note for note in profile['notes'])
+
+
+def test_risk_profile_disabled_marks_every_composite_rule_not_evaluable():
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+
+    result = _run(data, schedules, limits=PortfolioRiskLimits(enabled=False))
+    profile = result['risk_profile']
+
+    assert profile['enabled'] is False and profile['shadow'] is False
+    assert 'max_drawdown_circuit' not in profile['rules']
+    assert {item['rule'] for item in profile['not_evaluable']} == set(
+        pipeline.COMPOSITE_RULE_NAMES)
+    assert all(value is None for value in profile['effective_limits'].values())
+
+
+def test_risk_profile_carries_rejected_and_shadow_distributions():
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+    limits = PortfolioRiskLimits(
+        enabled=True, shadow=True, max_position_weight=0.10,
+        include_industry=False, include_liquidity=False, max_gross_exposure=1.0)
+
+    result = _run(data, schedules, limits=limits)
+    metrics = pipeline.performance_metrics(result, _spec(), [1, 1])
+    profile = pipeline.attach_risk_profile(result, metrics)
+
+    # 影子期真实拦单为 0，违规笔数只在 shadow_rejected_by_rule 里（两者不可相加）
+    assert profile['rejected_by_rule'] == {}
+    assert profile['shadow_rejected_by_rule'] == {
+        'max_position_weight': len(result['shadow_rejected_orders'])}
+    assert profile['rules'] == result['risk_summary']['rules']

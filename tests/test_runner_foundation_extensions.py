@@ -206,3 +206,41 @@ def test_run_metadata_records_effective_extensions(tmp_path: Path):
     assert payload['extensions']['weighting']['effective'] == 'equal'
     assert payload['extensions']['rebalance_frequency']['effective'] == 'monthly'
     assert payload['extensions']['not_executed'] == []
+    # 历史结果没有 risk_profile：不补写空结构，保持原样可回读
+    assert 'risk_profile' not in payload
+
+
+def test_risk_profile_lands_into_metrics_json(tmp_path: Path):
+    """风险约束状态（生效规则 / 未判定项 / 拦单分布）必须随 metrics.json 落盘。"""
+    spec = validate_spec(_raw())
+    repro = {'code_head': {'full': 'x' * 40, 'short': 'x' * 7},
+             'spec_sha256': '', 'recipe_sha256': None,
+             'script': {}, 'data_version': {}}
+    profile = {
+        'source': 'pipeline', 'mode': 'portfolio',
+        'enabled': True, 'shadow': True,
+        'rules': ['no_suspended_trade', 'max_drawdown_circuit'],
+        'effective_limits': {'max_drawdown': 0.15, 'drawdown_window': 252},
+        'notes': ['影子期（shadow=true）：组合限额违规只记入 shadow_rejected_orders'],
+        'not_evaluable': [{'rule': 'max_portfolio_volatility',
+                           'reason': 'max_portfolio_volatility=null（未启用）'}],
+        'rejected_by_rule': {},
+        'shadow_rejected_by_rule': {'max_drawdown_circuit': 7},
+    }
+    result = {
+        'metrics': {},
+        'skipped': {},
+        'contract_violations': [],
+        'nav': [],
+        'extensions': spec['_resolved']['extensions'],
+        'risk_profile': profile,
+    }
+    run_dir = tmp_path / 'run_profile'
+    records.write_run(run_dir, b'{}\n', result, repro, spec)
+    payload = json.loads((run_dir / 'metrics.json').read_text(encoding='utf-8'))
+
+    assert payload['risk_profile'] == profile
+    assert payload['risk_profile']['not_evaluable'][0]['rule'] == \
+        'max_portfolio_volatility'
+    assert payload['risk_profile']['shadow_rejected_by_rule'] == {
+        'max_drawdown_circuit': 7}

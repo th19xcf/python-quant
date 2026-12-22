@@ -289,3 +289,76 @@ def test_spec_io_roundtrip_used_by_cli(tmp_path):
     assert parsed['name'] == 'pytest_neighborhood'
     assert spec_bytes == spec_mod.dump_spec(parsed)
     assert recipe_bytes is None and source == path
+
+
+# ---------------------------------------------------------------------------
+# run 记录种子 → bootstrap 的消费点（同种子逐位一致、CLI 覆盖、缺记录退回常量）
+# ---------------------------------------------------------------------------
+
+def _write_run(run_dir, seed=None, points=80):
+    """造一个最小 run 目录：daily_nav.csv +（可选）metrics.json 的 random 记录。"""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with (run_dir / 'daily_nav.csv').open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.writer(handle)
+        writer.writerow(['date', 'equity'])
+        equity = 1000.0
+        for index in range(points):
+            writer.writerow([f'2020-04-{index:02d}', round(equity, 6)])
+            equity *= 1.0 + (0.001 if index % 3 else -0.0007)
+    if seed is not None:
+        (run_dir / 'metrics.json').write_text(
+            json.dumps({'random': {'effective_seed': seed}}), encoding='utf-8')
+    return run_dir
+
+
+def test_load_run_seed_reads_recorded_effective_seed(tmp_path):
+    run_dir = _write_run(tmp_path / 'ok', seed=123)
+    assert hood.load_run_seed(run_dir) == 123
+
+    no_metrics = _write_run(tmp_path / 'none')
+    assert hood.load_run_seed(no_metrics) is None
+
+    bad_seed = _write_run(tmp_path / 'bad', seed='123')
+    assert hood.load_run_seed(bad_seed) is None
+
+    empty_block = _write_run(tmp_path / 'empty')
+    (empty_block / 'metrics.json').write_text('{}', encoding='utf-8')
+    assert hood.load_run_seed(empty_block) is None
+    assert hood.load_run_seed(tmp_path / 'absent') is None
+
+
+def test_bootstrap_cli_consumes_run_seed_and_is_reproducible(tmp_path, capsys):
+    """同一种子（取自 run 记录）两次调用逐位一致；换种子结果不同。"""
+    first = _write_run(tmp_path / 'a', seed=20261220)
+    same = _write_run(tmp_path / 'b', seed=20261220)
+    other = _write_run(tmp_path / 'c', seed=7)
+    argv = ['bootstrap', '--n-boot', '200', '--json']
+
+    assert cli.main([*argv, '--run-dir', str(first)]) == exits.EXIT_OK
+    payload_a = json.loads(capsys.readouterr().out)
+    assert cli.main([*argv, '--run-dir', str(same)]) == exits.EXIT_OK
+    payload_b = json.loads(capsys.readouterr().out)
+    assert cli.main([*argv, '--run-dir', str(other)]) == exits.EXIT_OK
+    payload_c = json.loads(capsys.readouterr().out)
+
+    assert payload_a['seed'] == 20261220
+    assert payload_a['seed_source'] == 'run_record'
+    assert payload_a['iid']['ci'] == payload_b['iid']['ci']
+    assert payload_a['block']['ci'] == payload_b['block']['ci']
+    assert payload_a['iid']['ci'] != payload_c['iid']['ci']
+    assert payload_c['seed'] == 7 and payload_c['seed_source'] == 'run_record'
+
+
+def test_bootstrap_cli_seed_priority_and_default(tmp_path, capsys):
+    run_dir = _write_run(tmp_path / 'run', seed=99)
+    assert cli.main(['bootstrap', '--run-dir', str(run_dir), '--n-boot', '50',
+                     '--seed', '5', '--json']) == exits.EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['seed'] == 5 and payload['seed_source'] == 'cli'
+
+    no_record = _write_run(tmp_path / 'no_record')
+    assert cli.main(['bootstrap', '--run-dir', str(no_record), '--n-boot', '50',
+                     '--json']) == exits.EXIT_OK
+    fallback = json.loads(capsys.readouterr().out)
+    assert fallback['seed'] == hood.DEFAULT_SEED
+    assert fallback['seed_source'] == 'default'

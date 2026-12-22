@@ -2,10 +2,11 @@
 
 口径与来源：
 
-- **涨幅榜 / 成交额榜**：复用「行情」板块页的个股快照
-  :func:`src.ui.sector.aggregate.load_market_snapshot`（``quotes/stock`` 最新
-  交易日一根 + ``meta/stock_basic`` 名称 + 估值表市值），只在这份快照上排序
-  取前 ``RANK_LIMIT`` 行，不另算指标、不改既有口径，因此与板块页同一份数字。
+- **涨幅榜 / 成交额榜 / 我的自选**：截面取 :mod:`src.ui.market_lists.
+  rank_snapshot`（日更末尾或首次加载生成的「排行榜快照」，内容就是
+  :func:`src.ui.sector.aggregate.load_market_snapshot` 的最新交易日一根，
+  只裁掉榜单不用的 ``ret20``）；排序、文本化仍在本模块 ``_snapshot_panel``
+  一处完成，因此与实时路径逐值一致，不另算指标、不改既有口径。
 - **新股上市 / 次新股**：上市日取 ``meta/stock_basic.list_date``（名录口径），
   发行价取 ``meta/new_share.price``（2014 年起，``price_is_zero`` 行留空），
   首日表现取该股 ``quotes/stock/<市场>/<ts_code>.parquet`` 上市日首根日线；
@@ -22,23 +23,32 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
 import polars as pl
 
+from src.ui.market_lists import rank_snapshot
 from src.ui.sector.aggregate import (
     STOCK_BASIC_REL,
     MarketSnapshot,
-    load_market_snapshot,
 )
 
 #: 证券基础信息（上市日 / 名称）
 NEW_SHARE_REL = Path('meta') / 'new_share.parquet'
+#: 估值日频（PE / PB / PS / 股息率 / 总市值 / 流通市值，市值单位为元）
+VALUATION_REL = Path('meta') / 'financials' / 'valuation_daily.parquet'
+#: 中债债券指数（国债总指数 / 固定利率国债指数 / 国开行债券总指数，日频财富指数）
+BOND_INDEX_REL = Path('meta') / 'macro' / 'cn_bond_index.parquet'
+#: 中债收益率曲线：信用类（中短期票据 AAA）与利率类（国债）
+CREDIT_CURVE_REL = Path('meta') / 'macro' / 'cn_credit_yield_curve.parquet'
+TREASURY_CURVE_REL = Path('meta') / 'macro' / 'cn_treasury_yield_curve.parquet'
 #: 榜单条数上限（单页最多显示行数）
 RANK_LIMIT = 100
+#: 估值分析单页条数上限（按总市值降序）
+VALUATION_LIMIT = 200
 #: 新股上市默认回看窗口（自然日）
 NEW_LISTING_WINDOW_DAYS = 180
 #: 次新股默认窗口：上市满 ``SUB_NEW_MIN_DAYS`` 天且不超过 ``SUB_NEW_WINDOW_DAYS``
@@ -63,6 +73,14 @@ NEW_STOCK_HEADERS: tuple[str, ...] = (
     '代码', '名称', '上市日', '发行价', '首日开盘', '首日收盘', '首日较发行价%', '首日成交额(亿)')
 #: 新股申购记录列头
 IPO_RECORD_HEADERS: tuple[str, ...] = ('代码', '名称', '申购日', '上市日', '发行价')
+#: 估值分析列头（市值单位元 → 亿元）
+VALUATION_HEADERS: tuple[str, ...] = (
+    '代码', '名称', '收盘', 'PE', 'PE(静)', 'PB', 'PS', '股息率%',
+    '总市值(亿)', '流通市值(亿)')
+#: 债券指数列头
+BOND_INDEX_HEADERS: tuple[str, ...] = ('指数', '最新值', '日涨跌%', '20日涨跌%', '截止日')
+#: 债券收益率曲线列头
+BOND_CURVE_HEADERS: tuple[str, ...] = ('期限', '收益率%', '较前一交易日(bp)')
 
 #: (列存根, 口径键) → 装配结果；切页签不重复读盘，最多留 ``_CACHE_MAX`` 份
 _PANEL_CACHE: dict[tuple[str, str], ListPanel] = {}
@@ -125,6 +143,27 @@ def clear_panel_cache() -> None:
 
 
 # --------------------------------------------------------------- 榜单（热点主题）
+def _snapshot_row(record: dict[str, Any]) -> tuple[str, ...]:
+    """快照一行 → 榜单列文本（涨幅榜 / 成交额榜 / 我的自选共用同一格式）。"""
+    amount = record.get('amount')
+    circ_mv = record.get('circ_mv')
+    turnover = None
+    if amount is not None and circ_mv:
+        # 估值表 total_mv / circ_mv 实际单位是元（2026-12-22 实测：中际旭创
+        # circ_mv 4.43e11 × 收盘 401.43 ≈ 11.7 亿股），故成交额÷流通市值即换手率
+        turnover = float(amount) / float(circ_mv) * 100
+    total_mv = record.get('total_mv')
+    return (
+        str(record['ts_code']),
+        str(record.get('name') or record['ts_code']),
+        _text(record.get('close')),
+        _text(record.get('pct_chg'), suffix='%'),
+        _EMPTY_TEXT if amount is None else f'{float(amount) / 1e8:.2f}',
+        _text(turnover, suffix='%'),
+        _EMPTY_TEXT if total_mv is None else f'{float(total_mv) / 1e8:.2f}',
+    )
+
+
 def _snapshot_panel(snapshot: MarketSnapshot, key: str,
                     limit: int) -> ListPanel:
     if snapshot.is_empty:
@@ -138,25 +177,8 @@ def _snapshot_panel(snapshot: MarketSnapshot, key: str,
     sort_by = 'amount' if key == 'amount' else 'pct_chg'
     if frame.height:
         frame = frame.sort(sort_by, descending=True, nulls_last=True).head(limit)
-    rows: list[tuple[str, ...]] = []
-    for record in frame.iter_rows(named=True):
-        amount = record.get('amount')
-        circ_mv = record.get('circ_mv')
-        turnover = None
-        if amount is not None and circ_mv:
-            # 估值表 total_mv / circ_mv 实际单位是元（2026-12-22 实测：中际旭创
-            # circ_mv 4.43e11 × 收盘 401.43 ≈ 11.7 亿股），故成交额÷流通市值即换手率
-            turnover = float(amount) / float(circ_mv) * 100
-        total_mv = record.get('total_mv')
-        rows.append((
-            str(record['ts_code']),
-            str(record.get('name') or record['ts_code']),
-            _text(record.get('close')),
-            _text(record.get('pct_chg'), suffix='%'),
-            _EMPTY_TEXT if amount is None else f'{float(amount) / 1e8:.2f}',
-            _text(turnover, suffix='%'),
-            _EMPTY_TEXT if total_mv is None else f'{float(total_mv) / 1e8:.2f}',
-        ))
+    rows: list[tuple[str, ...]] = [_snapshot_row(record)
+                                   for record in frame.iter_rows(named=True)]
     basis = '成交额' if key == 'amount' else '涨跌幅'
     notes = [
         f'取本地列存最新交易日（{snapshot.trade_date}）一根日线，按{basis}降序取前 {limit} 只；'
@@ -179,12 +201,24 @@ def _snapshot_panel(snapshot: MarketSnapshot, key: str,
 def load_hot_rank_panel(store_root: str | Path | None = None,
                         as_of: date | None = None, *,
                         key: str = 'pct', limit: int = RANK_LIMIT) -> ListPanel:
-    """热点主题榜单：``key='pct'`` 涨幅榜 / ``key='amount'`` 成交额榜。"""
+    """热点主题榜单：``key='pct'`` 涨幅榜 / ``key='amount'`` 成交额榜。
+
+    截面走 :mod:`src.ui.market_lists.rank_snapshot`（冷启动快照）：命中有效快照
+    约 5 ms，缺失/过期时当场按实时口径重建；排序与文本化仍是
+    :func:`_snapshot_panel` 同一段代码，故与实时路径逐值一致。
+    """
     base = _store_root(store_root)
     target = as_of or date.today()
-    cache_key = (str(base), f'rank:{key}:{target.isoformat()}:{limit}')
-    return _cached(cache_key, lambda: _snapshot_panel(
-        load_market_snapshot(base, target), key, limit))
+    # 缓存键带数据版本令牌：同日数据一变即失效，不会把旧截面当新数据返回
+    token = rank_snapshot.cache_token(base)
+    cache_key = (str(base), f'rank:{key}:{target.isoformat()}:{limit}:{token}')
+    return _cached(cache_key, lambda: _rank_panel(base, as_of, key, limit))
+
+
+def _rank_panel(base: Path, as_of: date | None, key: str, limit: int) -> ListPanel:
+    snap = rank_snapshot.read(base, as_of=as_of)
+    panel = _snapshot_panel(snap.to_market_snapshot(), key, limit)
+    return replace(panel, notes=panel.notes + (snap.describe(),))
 
 
 # --------------------------------------------------------------------- 新股
@@ -430,6 +464,289 @@ def _ipo_record_panel(base: Path, target: date, window_days: int) -> ListPanel:
     )
 
 
+# ------------------------------------------------------------------- 估值分析
+def _names_frame(base: Path) -> pl.DataFrame:
+    """``meta/stock_basic`` 的 (ts_code, name)；缺表时返回空表（名称回落代码）。"""
+    path = base / STOCK_BASIC_REL
+    if not path.exists():
+        return pl.DataFrame(schema={'ts_code': pl.String, 'name': pl.String})
+    frame = pl.read_parquet(path)
+    if not {'ts_code', 'name'} <= set(frame.columns):
+        return pl.DataFrame(schema={'ts_code': pl.String, 'name': pl.String})
+    return frame.select([pl.col('ts_code').cast(pl.String).alias('ts_code'),
+                         pl.col('name').cast(pl.String).alias('name')])
+
+
+def _valuation_panel(base: Path, target: date, limit: int) -> ListPanel:
+    path = base / VALUATION_REL
+    if not path.exists():
+        return ListPanel(
+            headers=VALUATION_HEADERS,
+            empty_message='缺估值日频表（meta/financials/valuation_daily.parquet），无法展示估值',
+            required_tables=(f'{VALUATION_REL.as_posix()}（ts_code, trade_date, pe, pb, ps, '
+                             'dv_ratio, total_mv, circ_mv, close）',),
+        )
+    lazy = pl.scan_parquet(path)
+    latest = lazy.filter(pl.col('trade_date') <= pl.lit(target)) \
+        .select(pl.col('trade_date').max()).collect().item()
+    if latest is None:
+        return ListPanel(
+            headers=VALUATION_HEADERS,
+            empty_message=f'估值表没有 {target} 及之前的记录',
+            required_tables=(VALUATION_REL.as_posix(),),
+        )
+    frame = lazy.filter(pl.col('trade_date') == pl.lit(latest)).collect()
+    for column in ('ts_code', 'total_mv'):
+        if column not in frame.columns:
+            return ListPanel(
+                headers=VALUATION_HEADERS,
+                empty_message=f'估值表缺必需列 {column}',
+                required_tables=(VALUATION_REL.as_posix(),),
+            )
+    optional = ('close', 'pe', 'pe_static', 'pb', 'ps', 'dv_ratio', 'circ_mv')
+    frame = frame.with_columns([
+        pl.col(column).cast(pl.Float64) if column in frame.columns
+        else pl.lit(None, dtype=pl.Float64).alias(column)
+        for column in optional
+    ])
+    frame = frame.select([pl.col(name) for name in ('ts_code', *optional, 'total_mv')])
+    frame = frame.join(_names_frame(base), on='ts_code', how='left')
+    frame = frame.with_columns(pl.col('name').fill_null(pl.col('ts_code')))
+    frame = frame.sort('total_mv', descending=True, nulls_last=True).head(limit)
+    rows = tuple(
+        (
+            str(record['ts_code']),
+            str(record['name']),
+            _text(record.get('close')),
+            _text(record.get('pe')),
+            _text(record.get('pe_static')),
+            _text(record.get('pb')),
+            _text(record.get('ps')),
+            _text(record.get('dv_ratio'), suffix='%'),
+            _EMPTY_TEXT if record.get('total_mv') is None
+            else f'{float(record["total_mv"]) / 1e8:.2f}',
+            _EMPTY_TEXT if record.get('circ_mv') is None
+            else f'{float(record["circ_mv"]) / 1e8:.2f}',
+        )
+        for record in frame.iter_rows(named=True)
+    )
+    return ListPanel(
+        headers=VALUATION_HEADERS,
+        rows=rows,
+        as_of=str(latest),
+        empty_message=f'{latest} 没有估值记录',
+        notes=(
+            f'取 meta/financials/valuation_daily.parquet 最新交易日（{latest}）截面，'
+            f'按总市值降序取前 {limit} 只；不在本页另算 PE/PB，全部为源表原值。',
+            '市值为源表原值（单位元）按 1e8 折亿元；PE 为空多为亏损股（源端空值），'
+            '股息率 dv_ratio 为源端百分数口径。',
+        ),
+    )
+
+
+def load_valuation_panel(store_root: str | Path | None = None,
+                         as_of: date | None = None, *,
+                         limit: int = VALUATION_LIMIT) -> ListPanel:
+    """估值分析：本地最新交易日估值截面（按总市值降序）。"""
+    base = _store_root(store_root)
+    target = as_of or date.today()
+    cache_key = (str(base), f'valuation:{target.isoformat()}:{limit}')
+    return _cached(cache_key, lambda: _valuation_panel(base, target, limit))
+
+
+# ----------------------------------------------------------------------- 债券
+def _bond_index_panel(base: Path, target: date) -> ListPanel:
+    path = base / BOND_INDEX_REL
+    if not path.exists():
+        return ListPanel(
+            headers=BOND_INDEX_HEADERS,
+            empty_message='缺中债债券指数表（meta/macro/cn_bond_index.parquet）',
+            required_tables=(f'{BOND_INDEX_REL.as_posix()}（date, index_name, value）',),
+        )
+    frame = pl.read_parquet(path)
+    missing = {'date', 'index_name', 'value'} - set(frame.columns)
+    if missing:
+        return ListPanel(
+            headers=BOND_INDEX_HEADERS,
+            empty_message=f'中债债券指数表缺必需列 {sorted(missing)}',
+            required_tables=(BOND_INDEX_REL.as_posix(),),
+        )
+    frame = frame.filter((pl.col('date') <= pl.lit(target))
+                         & pl.col('index_name').str.contains('国债'))
+    rows: list[tuple[str, ...]] = []
+    latest_date: Any = None
+    for name in sorted(frame['index_name'].unique().to_list()):
+        series = frame.filter(pl.col('index_name') == name).sort('date')
+        if series.height == 0:
+            continue
+        record = series.row(-1, named=True)
+        latest_date = record['date'] if latest_date is None else max(latest_date, record['date'])
+        last = float(record['value'])
+        prev = float(series['value'][-2]) if series.height >= 2 else None
+        back = float(series['value'][-21]) if series.height >= 21 else None
+        day = None if not prev else (last / prev - 1) * 100
+        span = None if not back else (last / back - 1) * 100
+        rows.append((
+            str(name),
+            _text(last, digits=4),
+            _text(day, suffix='%'),
+            _text(span, suffix='%'),
+            str(record['date']),
+        ))
+    return ListPanel(
+        headers=BOND_INDEX_HEADERS,
+        rows=tuple(rows),
+        as_of='' if latest_date is None else str(latest_date),
+        empty_message='中债债券指数表没有国债类指数记录',
+        notes=(
+            '数据源：中债「国债总指数 / 固定利率国债指数」财富指数日频收盘值，'
+            '经日更 cn_bond_weekly 步骤周频增量更新；本页只展示，不做净值换算。',
+            '日涨跌% 为最新值对前一根，20日涨跌% 对 20 根前；行数不足 20 根时显示 —。',
+        ),
+    )
+
+
+def _bond_curve_panel(base: Path, path_rel: Path, target: date,
+                      curve_title: str, notes: tuple[str, ...]) -> ListPanel:
+    path = base / path_rel
+    if not path.exists():
+        return ListPanel(
+            headers=BOND_CURVE_HEADERS,
+            empty_message=f'缺收益率曲线表（{path_rel.as_posix()}）',
+            required_tables=(f'{path_rel.as_posix()}（date, tenor, ytm_pct）',),
+        )
+    frame = pl.read_parquet(path)
+    missing = {'date', 'tenor_years', 'ytm_pct'} - set(frame.columns)
+    if missing:
+        return ListPanel(
+            headers=BOND_CURVE_HEADERS,
+            empty_message=f'收益率曲线表缺必需列 {sorted(missing)}',
+            required_tables=(path_rel.as_posix(),),
+        )
+    frame = frame.filter(pl.col('date') <= pl.lit(target))
+    if frame.height == 0:
+        return ListPanel(headers=BOND_CURVE_HEADERS,
+                         empty_message=f'{curve_title} 没有 {target} 及之前的记录',
+                         required_tables=(path_rel.as_posix(),))
+    dates = frame['date'].unique().sort()
+    latest = dates[-1]
+    prev = dates[-2] if len(dates) >= 2 else None
+    today = frame.filter(pl.col('date') == pl.lit(latest)).sort('tenor_years')
+    before = {} if prev is None else {
+        float(record['tenor_years']): float(record['ytm_pct'])
+        for record in frame.filter(pl.col('date') == pl.lit(prev)).iter_rows(named=True)
+        if record.get('ytm_pct') is not None
+    }
+    rows = tuple(
+        (
+            str(record.get('tenor') or f"{float(record['tenor_years']):g}年"),
+            _text(record.get('ytm_pct'), digits=4),
+            _text(None if record.get('ytm_pct') is None
+                  or float(record['tenor_years']) not in before
+                  else (float(record['ytm_pct']) - before[float(record['tenor_years'])]) * 100),
+        )
+        for record in today.iter_rows(named=True)
+    )
+    return ListPanel(
+        headers=BOND_CURVE_HEADERS,
+        rows=rows,
+        as_of=str(latest),
+        empty_message=f'{curve_title} 在 {latest} 无有效期限点',
+        notes=notes,
+    )
+
+
+def load_bond_treasury_panel(store_root: str | Path | None = None,
+                             as_of: date | None = None) -> ListPanel:
+    """债券「国债」：中债国债指数（总指数 / 固定利率）最新值与区间涨跌。"""
+    base = _store_root(store_root)
+    target = as_of or date.today()
+    return _cached((str(base), f'bond_treasury:{target.isoformat()}'),
+                   lambda: _bond_index_panel(base, target))
+
+
+def load_bond_credit_panel(store_root: str | Path | None = None,
+                           as_of: date | None = None) -> ListPanel:
+    """债券「企业债」：本地无企业债个券行情，展示中债中短期票据(AAA)收益率曲线。"""
+    base = _store_root(store_root)
+    target = as_of or date.today()
+    return _cached(
+        (str(base), f'bond_credit:{target.isoformat()}'),
+        lambda: _bond_curve_panel(
+            base, CREDIT_CURVE_REL, target, '中债中短期票据(AAA)收益率曲线',
+            (
+                '本地无企业债个券行情与企业债指数，本页展示中债中短期票据(AAA)收益率曲线'
+                '（信用债定价基准），不代表任何具体企业债成交。',
+                '收益率单位 %，较前一交易日按 bp（万分之一）计；经日更 credit_curve_weekly '
+                '步骤周频增量更新。',
+            )))
+
+
+# ----------------------------------------------------------------------- 自选
+def load_watchlist_panel(store_root: str | Path | None = None,
+                         as_of: date | None = None, *,
+                         codes: Iterable[str] | None = None) -> ListPanel:
+    """我的自选：按本地自选名单取最新交易日快照，行序与自选顺序一致。"""
+    base = _store_root(store_root)
+    target = as_of or date.today()
+    picked = [str(code) for code in (codes if codes is not None
+                                     else _watchlist_codes())]
+    if not picked:
+        return ListPanel(
+            headers=RANK_HEADERS,
+            empty_message='自选为空：在个股行情页右键「加入自选」，再回到本页查看',
+            as_of='',
+            notes=('自选名单保存在本地 work/watchlist.json（用户选择，不入库、不进 data/），'
+                   '本页只按名单取本地最新交易日行情，不另造数据。',),
+        )
+    cache_key = (str(base), f'watch:{target.isoformat()}:{"|".join(picked)}:'
+                            f'{rank_snapshot.cache_token(base)}')
+    return _cached(cache_key, lambda: _watchlist_snapshot_panel(base, as_of, picked))
+
+
+def _watchlist_codes() -> list[str]:
+    from src.ui.watchlist import watchlist_codes
+
+    return watchlist_codes()
+
+
+def _watchlist_snapshot_panel(base: Path, as_of: date | None,
+                              codes: list[str]) -> ListPanel:
+    """自选行情：与涨幅榜同一份截面（同一快照来源），行序仍按自选顺序。"""
+    snap = rank_snapshot.read(base, as_of=as_of)
+    snapshot = snap.to_market_snapshot()
+    if snapshot.is_empty:
+        return ListPanel(
+            headers=RANK_HEADERS,
+            rows=tuple((code, code, _EMPTY_TEXT, _EMPTY_TEXT, _EMPTY_TEXT,
+                        _EMPTY_TEXT, _EMPTY_TEXT) for code in codes),
+            empty_message='缺个股行情（quotes/stock）：自选只显示代码，行情列留 —',
+            required_tables=('quotes/stock/**/*.parquet',),
+            notes=tuple(snapshot.notes),
+        )
+    indexed = {str(record['ts_code']): record
+               for record in snapshot.rows.iter_rows(named=True)}
+    missing = [code for code in codes if code not in indexed]
+    rows = tuple(_snapshot_row(indexed[code]) for code in codes if code in indexed)
+    rows += tuple((code, code, _EMPTY_TEXT, _EMPTY_TEXT, _EMPTY_TEXT, _EMPTY_TEXT,
+                   _EMPTY_TEXT) for code in missing)
+    notes = [
+        f'自选名单取自本地 work/watchlist.json（用户选择，不入库），行情取本地最新交易日'
+        f'（{snapshot.trade_date}）快照，口径与「涨幅榜」同一份数字。',
+    ]
+    if missing:
+        notes.append(f'{len(missing)} 只自选当日无本地行情（停牌或未入库），行情列显示 —。')
+    notes.extend(snapshot.notes)
+    notes.append(snap.describe())
+    return ListPanel(
+        headers=RANK_HEADERS,
+        rows=rows,
+        as_of=str(snapshot.trade_date or ''),
+        empty_message='自选成分当日都没有本地行情',
+        notes=tuple(notes),
+    )
+
+
 #: 页面可直接复用的装配入口
 LOADERS: dict[str, Any] = {
     'rank_pct': load_hot_rank_panel,
@@ -437,6 +754,10 @@ LOADERS: dict[str, Any] = {
     'new_listing': load_new_listing_panel,
     'sub_new': load_sub_new_panel,
     'ipo_record': load_ipo_record_panel,
+    'valuation': load_valuation_panel,
+    'bond_treasury': load_bond_treasury_panel,
+    'bond_credit': load_bond_credit_panel,
+    'watchlist': load_watchlist_panel,
 }
 
 

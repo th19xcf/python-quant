@@ -164,6 +164,157 @@ def test_panel_cache_returns_same_object(store):
     assert load_new_listing_panel(store, as_of=_LAST) is not first
 
 
+# ------------------------------------------------------------------- 估值分析
+@pytest.fixture()
+def value_store(tmp_path: Path) -> Path:
+    (tmp_path / 'meta' / 'financials').mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['600001.SH', '300001.SZ', '000002.SZ'],
+        'name': ['乙', '甲', '丙'],
+    }).write_parquet(tmp_path / 'meta' / 'stock_basic.parquet')
+    pl.DataFrame({
+        'ts_code': ['600001.SH', '300001.SZ', '000002.SZ', '600001.SH'],
+        'trade_date': [date(2026, 12, 19), date(2026, 12, 19), date(2026, 12, 19),
+                       date(2026, 12, 23)],
+        'close': [10.0, 11.0, 9.0, 10.5],
+        'pe': [12.5, None, 30.0, 13.0],
+        'pe_static': [13.0, None, 28.0, 13.5],
+        'pb': [1.2, 2.0, 3.0, 1.25],
+        'ps': [0.8, 1.5, 2.2, 0.82],
+        'dv_ratio': [2.5, 0.0, 1.0, 2.6],
+        'total_mv': [2e10, 5e9, 1e9, 2.1e10],
+        'circ_mv': [1e10, 4e9, 8e8, 1.05e10],
+    }).write_parquet(tmp_path / 'meta' / 'financials' / 'valuation_daily.parquet')
+    assembly.clear_panel_cache()
+    yield tmp_path
+    assembly.clear_panel_cache()
+
+
+def test_valuation_panel_uses_latest_cross_section(value_store):
+    from src.ui.market_lists.assembly import VALUATION_HEADERS, load_valuation_panel
+
+    panel = load_valuation_panel(value_store, as_of=_LAST)
+
+    assert panel.headers == VALUATION_HEADERS
+    # 只取 <= as_of 的最新交易日 12-19，按总市值降序
+    assert panel.as_of == '2026-12-19'
+    assert [row[0] for row in panel.rows] == ['600001.SH', '300001.SZ', '000002.SZ']
+    # 单位元→亿元；PE 为空（亏损）显示 —
+    assert panel.rows[0] == ('600001.SH', '乙', '10.00', '12.50', '13.00', '1.20',
+                             '0.80', '2.50%', '200.00', '100.00')
+    assert panel.rows[1][3] == '—' and panel.rows[1][8] == '50.00'
+
+
+def test_valuation_panel_missing_table_reports_required(tmp_path):
+    from src.ui.market_lists.assembly import load_valuation_panel
+
+    panel = load_valuation_panel(tmp_path, as_of=_LAST)
+
+    assert panel.rows == ()
+    assert panel.required_tables and 'valuation_daily.parquet' in panel.required_tables[0]
+
+
+# ---------------------------------------------------------------------- 债券
+@pytest.fixture()
+def bond_store(tmp_path: Path) -> Path:
+    folder = tmp_path / 'meta' / 'macro'
+    folder.mkdir(parents=True)
+    dates = [date(2026, 12, 1), date(2026, 12, 18)]
+    rows = []
+    for name, values in (
+            ('国债总指数', (100.0, 110.0)),
+            ('固定利率国债指数', (99.0, 108.9)),
+            ('国开行债券总指数', (101.0, 112.0))):
+        rows.extend({'date': day, 'index_name': name, 'value': value, 'source': 'chinabond'}
+                    for day, value in zip(dates, values, strict=True))
+    pl.DataFrame(rows).write_parquet(folder / 'cn_bond_index.parquet')
+    pl.DataFrame({
+        'date': [date(2026, 12, 1), date(2026, 12, 1), date(2026, 12, 18),
+                 date(2026, 12, 18)],
+        'tenor_years': [1.0, 10.0, 1.0, 10.0],
+        'tenor': ['1年', '10年', '1年', '10年'],
+        'ytm_pct': [1.50, 2.00, 1.60, 2.10],
+        'curve': ['中债中短期票据收益率曲线(AAA)'] * 4,
+        'source': ['chinabond'] * 4,
+    }).write_parquet(folder / 'cn_credit_yield_curve.parquet')
+    assembly.clear_panel_cache()
+    yield tmp_path
+    assembly.clear_panel_cache()
+
+
+def test_bond_treasury_panel_keeps_treasury_indices_only(bond_store):
+    from src.ui.market_lists.assembly import (
+        BOND_INDEX_HEADERS,
+        load_bond_treasury_panel,
+    )
+
+    panel = load_bond_treasury_panel(bond_store, as_of=_LAST)
+
+    assert panel.headers == BOND_INDEX_HEADERS
+    assert [row[0] for row in panel.rows] == ['固定利率国债指数', '国债总指数']
+    # 日涨跌 = 最新值 / 前一根 - 1；不足 21 根时 20 日涨跌显示 —
+    assert panel.rows[1] == ('国债总指数', '110.0000', '10.00%', '—', '2026-12-18')
+    assert panel.as_of == '2026-12-18'
+
+
+def test_bond_credit_panel_shows_curve_with_bp_change(bond_store):
+    from src.ui.market_lists.assembly import (
+        BOND_CURVE_HEADERS,
+        load_bond_credit_panel,
+    )
+
+    panel = load_bond_credit_panel(bond_store, as_of=_LAST)
+
+    assert panel.headers == BOND_CURVE_HEADERS
+    # 期限升序；较前一交易日按 bp
+    assert panel.rows == (('1年', '1.6000', '10.00'), ('10年', '2.1000', '10.00'))
+    assert any('无企业债个券行情' in note for note in panel.notes)
+
+
+def test_bond_panels_missing_tables_are_empty_states(tmp_path):
+    from src.ui.market_lists.assembly import (
+        load_bond_credit_panel,
+        load_bond_treasury_panel,
+    )
+
+    treasury = load_bond_treasury_panel(tmp_path, as_of=_LAST)
+    credit = load_bond_credit_panel(tmp_path, as_of=_LAST)
+
+    assert treasury.rows == () and treasury.required_tables
+    assert credit.rows == () and credit.required_tables
+
+
+# ---------------------------------------------------------------------- 自选
+def test_watchlist_panel_keeps_list_order(store):
+    from src.ui.market_lists.assembly import load_watchlist_panel
+
+    panel = load_watchlist_panel(store, as_of=_LAST,
+                                 codes=['600001.SH', '000002.SZ'])
+
+    assert [row[0] for row in panel.rows] == ['600001.SH', '000002.SZ']
+    assert panel.rows[0][1] == '乙' and panel.rows[0][3] == '5.00%'
+
+
+def test_watchlist_panel_marks_missing_quotes(store):
+    from src.ui.market_lists.assembly import load_watchlist_panel
+
+    panel = load_watchlist_panel(store, as_of=_LAST,
+                                 codes=['600001.SH', '999999.SZ'])
+
+    assert [row[0] for row in panel.rows] == ['600001.SH', '999999.SZ']
+    assert panel.rows[1][2] == '—' and panel.rows[1][3] == '—'
+    assert any('无本地行情' in note for note in panel.notes)
+
+
+def test_watchlist_panel_empty_list_is_hint(store):
+    from src.ui.market_lists.assembly import load_watchlist_panel
+
+    panel = load_watchlist_panel(store, as_of=_LAST, codes=[])
+
+    assert panel.rows == ()
+    assert '加入自选' in panel.empty_message
+
+
 # ------------------------------------------------------------------- 页面
 RANK_PANEL = ListPanel(
     headers=RANK_HEADERS,

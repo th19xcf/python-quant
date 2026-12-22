@@ -9,6 +9,9 @@ import contextlib
 from PySide6.QtCore import Qt
 
 from src.ui.navigation_entries import (
+    BOND_ITEMS,
+    BOND_PARENT,
+    BROAD_INDEX_ITEM,
     HOT_CONCEPT_ITEM,
     HOT_THEME_ITEMS,
     HOT_THEME_PARENT,
@@ -18,6 +21,9 @@ from src.ui.navigation_entries import (
     PARENT_ENTRY_PAGES,
     SECTOR_ITEMS,
     SECTOR_PARENTS,
+    VALUATION_ITEM,
+    WATCH_ITEMS,
+    WATCH_PARENT,
     is_nav_item_supported,
     select_tab,
 )
@@ -116,6 +122,32 @@ class MainWindowNavigationMixin:
             self.show_market_list_page(group, key)
             return
 
+        # 有源的列表页（估值分析 / 债券 / 我的自选）：复用同一套列表页与装配入口
+        list_page = None
+        if text == VALUATION_ITEM:
+            list_page = ('valuation', 'daily')
+        elif parent_text == BOND_PARENT and text in BOND_ITEMS:
+            list_page = ('bond', BOND_ITEMS[text])
+        elif parent_text == WATCH_PARENT and text in WATCH_ITEMS:
+            list_page = ('watchlist', WATCH_ITEMS[text])
+        if list_page is not None:
+            self.show_market_list_page(*list_page)
+            return
+
+        # 大盘指数：复用指数总览页，按 index_basic.category='宽基' 过滤
+        if text == BROAD_INDEX_ITEM:
+            if getattr(self, 'current_market_view', None) != text \
+                    and hasattr(self, 'table_interaction_manager'):
+                self.table_interaction_manager.reset_sort_state()
+            self.current_market_view = text
+            self.tab_widget.setCurrentIndex(0)
+            page = getattr(self, 'market_stack_page', None)
+            if page is not None:
+                page.show_market()
+            if hasattr(self, 'data_view_manager'):
+                self.data_view_manager.show_broad_index_overview()
+            return
+
         # 白名单外的条目不再静默回落到行情页：未实现就在建树时置灰，这里兜底忽略
         if not is_nav_item_supported(text, parent_text):
             logger.info(f"导航条目未接实现，忽略点击: {text}")
@@ -197,6 +229,23 @@ class MainWindowNavigationMixin:
         except (OSError, RuntimeError, ValueError) as e:
             logger.exception(f"Failed to handle nav item click: {e}")
 
+    def add_to_watchlist(self, ts_code: str, name: str = '') -> bool:
+        """加入「我的自选」：写本地 work/watchlist.json（用户选择，不入库）。"""
+        from src.ui.watchlist import add_to_watchlist as _add
+
+        ok = _add(ts_code, name)
+        if ok:
+            logger.info(f"已加入自选: {name}({ts_code})")
+        else:
+            logger.warning(f"加入自选写盘失败: {ts_code}")
+        return ok
+
+    def remove_from_watchlist(self, ts_code: str) -> bool:
+        """移出「我的自选」；幂等，代码不在名单里也算成功。"""
+        from src.ui.watchlist import remove_from_watchlist as _remove
+
+        return _remove(ts_code)
+
     def show_sector_page(self, index: int) -> None:
         """切到顶层「行情」页并显示对应板块页（0 行业 / 1 概念 / 2 地域）。"""
         page = getattr(self, 'market_stack_page', None)
@@ -233,7 +282,12 @@ class MainWindowNavigationMixin:
             pages[(group, key)] = page
         tab.setCurrentWidget(page)
         self.tab_widget.setCurrentWidget(tab)
-        page.ensure_loaded()
+        # 「我的自选」的内容随用户增删变化，每次进入都重装一次（行情快照走缓存，
+        # 只重读本地 JSON + 复用快照）；其它页仍按首次装载后复用，不重复读盘。
+        if group == 'watchlist' and page.is_loaded():
+            page.load_async(refresh=True)
+        else:
+            page.ensure_loaded()
 
     def show_market_content(self, clear_nav_selection: bool = False) -> None:
         """切到顶层「行情」页并显示原行情内容（堆叠第 0 页）。"""

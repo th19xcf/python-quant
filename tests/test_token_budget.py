@@ -53,7 +53,13 @@ def test_classify_splits_structural_and_waste():
     assert structural['kind'] == 'structural'
     assert structural['work_calls'] == 27
     assert structural['underfunded'] is False  # 预算 12 不低于基线 12
-    assert structural['structural_reason'] == 'no_waste_evidence'
+    assert structural['structural_reason'] == 'above_empirical_p75'
+    # 工作量超预算但未超类经验基线 P75 → within_band（基线定低），不计超支。
+    band = token_budget.classify_overrun(33, 12, task_class='docs', attribution='-',
+                                         overhead=6, structural_floor=30)
+    assert band['kind'] == 'none' and band['within_band'] is True
+    assert token_budget.classify_overrun(40, 12, task_class='docs', overhead=6,
+                                         structural_floor=30)['kind'] == 'structural'
     # 有浪费证据（人工归因四类）→ waste。
     waste = token_budget.classify_overrun(
         33, 12, task_class='docs', attribution='无效重试', overhead=6)
@@ -76,6 +82,26 @@ def test_classify_underfunded_flag():
         20, 8, task_class='engineering', baseline=25, overhead=6)
     assert result['kind'] == 'structural'
     assert result['underfunded'] is True
+
+
+def test_empirical_baseline_reads_config(tmp_path):
+    config = tmp_path / 'budgets.json'
+    config.write_text(json.dumps({
+        'version': 3,
+        'submit_overhead': {'default': 6, 'target': 4,
+                            'breakdown': [{'name': '读规则', 'calls': 1}]},
+        'structural': {'min_samples': 9, 'samples': 20,
+                       'empirical_p75': {'docs': 34, 'ops': 40}},
+        'classes': {'docs': {'budget': 12, 'baseline': 12}},
+    }, ensure_ascii=False), encoding='utf-8')
+    assert token_budget.empirical_baseline('docs', config, class_samples=20) == 34
+    # 本类样本不足 min_samples → 不启用经验基线。
+    assert token_budget.empirical_baseline('docs', config, class_samples=3) is None
+    # 未配置的类同样不给值。
+    assert token_budget.empirical_baseline('data', config, class_samples=20) is None
+    breakdown = token_budget.overhead_breakdown(config)
+    assert breakdown['default'] == 6 and breakdown['target'] == 4
+    assert breakdown['items'][0]['name'] == '读规则'
 
 
 def test_downgrade_never_below_baseline(tmp_path):

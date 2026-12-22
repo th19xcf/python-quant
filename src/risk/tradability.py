@@ -36,8 +36,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.local_store.paths import default_store_root
-
-DEFAULT_STORE = default_store_root()
+from src.utils.parquet_io import read_parquet_with_retry
 
 #: ``st_status`` 中唯一表示「明确非 ST」的取值；其余（st / unknown / 缺失）
 #: 一律按 ST 处理，避免 ST 状态未知的票被静默放行进建仓名单。
@@ -164,7 +163,7 @@ class TradabilityFilter:
         config.validate()
         self.config = config
         self.enabled = config.switch_enabled()
-        self._store = Path(store_root) if store_root else DEFAULT_STORE
+        self._store = Path(store_root) if store_root else default_store_root()
         self._limit_month = ''
         self._limit_rows: dict[tuple[str, str], dict[str, Any]] = {}
         self._limit_missing = False
@@ -247,9 +246,22 @@ class TradabilityFilter:
         if not path.exists():
             logger.warning('[tradability] 换手表缺失，换手下限整体跳过：{}', path)
             return None
-        frame = (pl.scan_parquet(path)
-                 .filter(pl.col('trade_date') == day)
-                 .select(['ts_code', 'turn']).collect())
+
+        def _scan() -> pl.DataFrame:
+            return (pl.scan_parquet(path)
+                    .filter(pl.col('trade_date') == day)
+                    .select(['ts_code', 'turn']).collect())
+
+        # 与 style_exposure.py::_load_quotes 使用同一套重试+降级保护：若恰好
+        # 撞上并发写入导致的瞬时 parquet 错误，重试后仍失败则按"换手表缺失"
+        # 的既有语义返回 None（整体跳过该项风控），而不是让异常裸抛出来。
+        frame = read_parquet_with_retry(
+            _scan,
+            fallback=None,
+            description=f'换手表（{path}）')
+        if frame is None:
+            logger.warning('[tradability] 换手表读取失败（已重试），换手下限整体跳过：{}', path)
+            return None
         return {str(c): float(v) for c, v in frame.iter_rows() if v is not None}
 
     # ------------------------------------------------------------------

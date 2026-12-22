@@ -208,9 +208,16 @@ def build_frame(
     ts_code: str,
     day_path: Path,
     factor_store: LocalFactorStore,
+    *,
+    max_days: int | None = None,
 ) -> pl.DataFrame:
-    """把一个 ``.day`` 文件构造成与现有 TDX 出口逐值一致的 DataFrame。"""
-    raw = parse_day_file(day_path)
+    """把一个 ``.day`` 文件构造成与现有 TDX 出口逐值一致的 DataFrame。
+
+    ``max_days`` 只解析文件末尾的这么多条记录（``parse_day_file`` 的既有参数），
+    供双跑门禁把重算限制在最近 N 个交易日；口径链（因子来源 / 派生列 /
+    ``_normalize_kline`` 出口）与全量构建完全同一份代码，不另写一套。
+    """
+    raw = parse_day_file(day_path, max_days=max_days)
     if raw.is_empty():
         return raw
     raw = raw.sort('date').with_columns(pl.col('date').cast(pl.Date))

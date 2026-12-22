@@ -746,6 +746,99 @@ def resolve_industry_mapping(
     return init_map, lookup.at, meta
 
 
+#: 组合级约束全集：关闭态逐条登记为「未判定」，下游不得把缺失当成「已通过」。
+COMPOSITE_RULE_NAMES: Tuple[str, ...] = (
+    'max_position_weight', 'max_industry_weight', 'max_industry_hhi',
+    'max_gross_exposure', 'max_drawdown_circuit', 'min_cash_reserve',
+    'max_order_volume_ratio', 'max_adv_participation',
+    'max_portfolio_volatility',
+)
+
+
+def build_risk_profile(limits: PortfolioRiskLimits,
+                       risk_engine: Any) -> Dict[str, Any]:
+    """本次实际生效的风险约束快照（字段名与单机入口 ``risk_profile`` 一致）。
+
+    研究链路没有「单票/组合放宽」这一步，限额全部来自
+    ``PortfolioRiskLimits``，故 ``source='pipeline'``；未装配的规则一律逐条
+    写入 ``not_evaluable``（``rule`` + ``reason``），表示「无法判定」而不是
+    「合规」。拦单分布由 :func:`attach_risk_profile` 在指标算完后补进去。
+    """
+    rules = [rule.name for rule in (getattr(risk_engine, 'rules', None) or [])]
+    if not limits.enabled:
+        return {
+            'source': 'pipeline',
+            'mode': 'portfolio',
+            'enabled': False,
+            'shadow': False,
+            'rules': rules,
+            'effective_limits': dict.fromkeys((
+                'max_position_weight', 'max_industry_weight', 'max_industry_hhi',
+                'max_gross_exposure', 'max_drawdown', 'drawdown_window',
+                'min_cash_reserve', 'max_order_volume_ratio',
+                'max_adv_participation')),
+            'notes': ['组合风险限额未启用（config/portfolio_risk_limits.json），'
+                      '本次只有可交易性规则参与判定'],
+            'not_evaluable': [
+                {'rule': name, 'reason': '组合风险限额未启用，该规则未参与判定'}
+                for name in COMPOSITE_RULE_NAMES],
+        }
+    _active, disabled = limits.rule_plan()
+    shadow = bool(limits.shadow)
+    return {
+        'source': 'pipeline',
+        'mode': 'portfolio',
+        'enabled': True,
+        'shadow': shadow,
+        'rules': rules,
+        'effective_limits': {
+            'max_position_weight': limits.max_position_weight,
+            'max_industry_weight': (limits.max_industry_weight
+                                    if limits.include_industry else None),
+            'max_industry_hhi': (limits.max_industry_hhi
+                                 if limits.include_industry else None),
+            'max_gross_exposure': limits.max_gross_exposure,
+            'max_drawdown': limits.max_drawdown,
+            'drawdown_window': int(limits.drawdown_window),
+            'min_cash_reserve': limits.min_cash_reserve,
+            'max_order_volume_ratio': (limits.max_order_volume_ratio
+                                       if limits.include_liquidity else None),
+            'max_adv_participation': (limits.max_adv_participation
+                                      if limits.include_liquidity else None),
+        },
+        'notes': [
+            '影子期（shadow=true）：组合限额违规只记入 shadow_rejected_orders，'
+            '不拦截订单' if shadow else
+            '真开限额（shadow=false）：组合限额违规订单被拒绝并写入 rejected_orders'
+        ],
+        'not_evaluable': [dict(item) for item in disabled],
+    }
+
+
+def attach_risk_profile(result: Dict[str, Any],
+                        metrics: Dict[str, Any]) -> Dict[str, Any]:
+    """把风险约束状态与拦单分布合并成可直接落盘的结构（不改引擎结果）。"""
+    profile = dict(result.get('risk_profile') or {})
+    profile.setdefault('source', 'pipeline')
+    profile.setdefault('mode', 'portfolio')
+    profile.setdefault('enabled', False)
+    profile.setdefault('shadow', False)
+    profile.setdefault('rules', [])
+    profile.setdefault('effective_limits', {})
+    profile.setdefault('notes', [])
+    profile.setdefault('not_evaluable', [])
+    profile['rejected_by_rule'] = dict(metrics.get('rejected_by_rule') or {})
+    summary = result.get('risk_summary') or {}
+    if summary.get('rules'):
+        # 以闸门实际生效的规则集为准（可能含内核兜底装配），不用构造期快照覆盖
+        profile['rules'] = list(summary['rules'])
+    shadow_counts = summary.get('shadow_by_rule')
+    if shadow_counts:
+        # 影子拒单不得混入 rejected_by_rule（两者不可相加），单独成字段
+        profile['shadow_rejected_by_rule'] = dict(sorted(shadow_counts.items()))
+    return profile
+
+
 def run_engine(data: Dict[str, pl.DataFrame],
                schedules: Dict[str, Dict[date, Any]],
                spec: Dict[str, Any], dividends: Any, st_status: Any,
@@ -809,6 +902,8 @@ def run_engine(data: Dict[str, pl.DataFrame],
         engine.risk_gate_policy = 'adv_gate'
     else:
         raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
+    # 风控装配快照在跑批前定格：下游只看结果就能判断「哪些规则生效 / 哪些无法判定」
+    risk_profile = build_risk_profile(limits, engine.risk_engine)
     engine.set_strategies(strategies)
     engine.set_cost_model(SpecCostModel(spec['_resolved']['cost']))
     resolved_industry = dict(industry_map or {})
@@ -834,6 +929,7 @@ def run_engine(data: Dict[str, pl.DataFrame],
     if limits.enabled:
         # 仅启用时落盘配置快照；关闭时不新增结果键，保证结果逐值不变。
         result.setdefault('portfolio_risk_limits', limits.describe())
+    result['risk_profile'] = risk_profile
     elapsed = time.perf_counter() - t0
     logger.info('回测完成：{} 只 / {:.1f}s', len(used), elapsed)
     return result, len(used), elapsed
@@ -1105,5 +1201,7 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'exclusions': resolved['exclusions'],
         'industry_mapping': industry_meta,
         'extensions': ext,
+        # 风险约束状态（生效规则 / 未判定项 / 拦单分布）随 metrics.json 落盘
+        'risk_profile': attach_risk_profile(result, metrics),
         **extras,
     }

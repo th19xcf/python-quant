@@ -16,6 +16,7 @@
      3. 行情采集入库    src.data.tencent.daily_fill.fill_daily_gap(workers=N) + LocalQuoteStore.flush_meta()
      4. 本地行情构建    python -m src.data.local_store build（增量 + 换手派生 + 异常清单）
                        收尾断言：meta/daily_index 末日 == 交易日历最近已完成交易日，不等即判失败
+                       （未带 --tdx-download 时采集已跳过，该失败降级为告警并给出补采命令）
                        本步带 --skip-factor-verify：因子副本一致性断言依赖第 7 步结果，见下
      5. 基金行情刷新    python -m src.data.local_store build --data-type fund（增量，末日已最新则跳过）
      6. 期货行情增量    tools/fetch_futures_daily.py（按交易日增量追加，已覆盖日跳过；
@@ -109,6 +110,9 @@
       或「通达信日结未落地」（源端当日数据滞后），归 ``source_lag`` 记 amber 告警、
       不改退出码，并在汇总里提示「本次基于 T-1 行情计算 + 建议重跑」；
       子进程 rc≠0、异常、写盘失败、表缺失仍按真故障判 1。
+      另一条同类因果：本轮未带 ``--tdx-download``（采集步按「未允许联网」跳过）
+      时，``build`` 的末日断言失败降级为 warning，明细写明跳过原因与
+      ``--tdx-download`` 处置命令；采集正常执行而末日仍不符时照旧判致命。
       备份/门禁的先后顺序是硬约束，新增步骤只能插在它们之前；
       唯一的例外是只读的数据集体检与账本缺口门禁，它们排在门禁之后做最后闸门：
       数据集体检只改退出码、不回滚也不阻断前面已完成的入库步骤；账本门禁为
@@ -451,9 +455,14 @@ AUX_INDEX_VALUATION_OUTPUTS = (
 )
 #: 行业 PIT 月频重建会写的件（区间表 + 目录 manifest + 离线验证报告）。
 #: ``validation.json`` 只在 validate 成功时写出；本组只作预期白名单，缺失不强制。
+#: 覆盖声明 ``industry_pit_sw_coverage.json`` 由生成方 ``src/data/industry_pit.py``
+#: 的 ``build`` 与 manifest 同源派生（``_write_json(coverage_path, _coverage_payload)``），
+#: 重建一次就必写一次；不登记会被 manifest 步按 mtime 判「预期外改动」致致命失败
+#: （2026-12-22 实测）。放行口径仍是「按生成方登记」，不是忽略差异。
 AUX_INDUSTRY_PIT_OUTPUTS = (
     'meta/industry_pit/industry_pit_sw.parquet',
     'meta/industry_pit/manifest.json',
+    'meta/industry_pit/industry_pit_sw_coverage.json',
     'meta/industry_pit/validation.json',
 )
 #: 周/月频独立步骤 → 本步实际会写的件（相对 store 根，``*`` 通配按磁盘展开）。
@@ -613,7 +622,13 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # TODO(2026-11-29): 周日运行时 ST 日更被交易日门控跳过，limit_daily 按设计阻断
     # （拒绝用旧 ST 面板）。下一交易日须复跑 `--only st,limit_daily`，确认
     # meta/limit/daily/limit_daily_*.parquet 的 trade_date 到 2026-11-27。
-    ('limit_daily', '涨跌停逐日增量（依赖 ST 逐日当日结果）', False),
+    # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日。
+    # 2026-12-22 前移到 limit_daily 之前：涨跌停的「复牌首日重估」判据直接读
+    # ``meta/suspension/suspension_daily.parquet``（src/data/limit_board.py:_attach_resume），
+    # 原先排在它后面会让当日涨跌停基于上一版停牌表算，双跑门禁逐行比对必然对不上。
+    # 只读本地行情派生，仍排在所有行情/因子写入之后、manifest 之前，非致命。
+    ('suspension', '停复牌日表（交易日历 − 实际 bar 日，全量重算）', False),
+    ('limit_daily', '涨跌停逐日增量（依赖 ST 逐日 + 停复牌表）', False),
     ('pool', '候选池周更', False),
     # 2026-12-16：ETF 份额表（862,988 行 / 795 只 / 2010-08-05 起）此前只做过一次性
     # 回补、未接日更。按交易日增量：只补本地末日之后的新交易日，既有行不改不覆盖；
@@ -626,8 +641,7 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('fundflow_valuation',
      '指数估值/个股资金流/北向日更（tushare，需 --allow-remote）', False),
     # 2026-11-25：停复牌日表原只能手动跑 extended_builders，曾落后行情 8 个交易日；
-    # 只读本地行情派生，放在所有行情/因子写入之后、manifest 之前，非致命。
-    ('suspension', '停复牌日表（交易日历 − 实际 bar 日，全量重算）', False),
+    # 2026-12-22 已前移到 limit_daily 之前（涨跌停的复牌重估判据读该表）。
     # 2026-11-29：占位 bar 型停牌推断此前 step=None（只在 2026-11-09 手工跑过），
     # 且判据只认 volume/amount IS NULL；源端 2025-12-05 起改写零量平价 bar，需重扫。
     ('implied_suspension', '隐含停牌（占位/零量平价 bar 全量重扫）', False),
@@ -673,6 +687,13 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 不必逐个打开 manifest 摸底；漂移由 `tools/build_data_map.py --check` 兜底。
     ('datamap', '数据地图 / 文件地图刷新（docs，非致命）', False),
     ('version', '数据版本记录', False),
+    # 2026-12-22：UI「涨跌幅榜 / 成交额榜 / 自选」冷启动要扫 5,926 个个股分片（实测
+    # 13.6~17.1 s，整页 23~30 s）。此处按当日最终数据生成「排行榜快照」（约 5.6k 行
+    # 小 parquet，页面读它 ≈5 ms），落在 work/cache（不入库、不写 data/，故不受
+    # 「备份在所有 data/ 写入之后」约束）。必须在 version 之后——快照失效判据含
+    # meta/data_version.json 与 daily_index/stock_basic/valuation_daily 的 size+mtime，
+    # 生成在 version 之前会让签名与落盘版本错位、页面首次加载又重建一次。
+    ('ui_rank_snapshot', '排行榜快照（涨跌幅榜/成交额榜/自选，非致命）', False),
     # 两仓一致性对账：备份同步之后逐文件比 SHA256，落后/缺失只告警不改退出码；
     # 放在 dataset_health 之前，使告警并入同一份体检 warning 汇总。
     ('backup_consistency', '两仓一致性对账（落后/缺失告警，非致命）', False),
@@ -700,6 +721,22 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     # 每条不变量一次扫描判定；分母为 0 记 unknown 不算 pass，任一 fail 即按
     # 致命步非零退出，让下一次数据错误在日更时就被拦下。放在只读收尾闸门段。
     ('table_invariants', '表级硬不变量守卫（核心表，fail 即非零退出）', True),
+    # 2026-12-22：两道数值门禁（用户要求「对数值负责，而不是跑完不报错就绿」）。
+    # 由来：st_intervals 25 条倒置区间、execution_ladder 失败率恒 0.0、rebalances
+    # 口径放大 71 倍，日更全程绿灯。两道闸门都只读 data/：双跑在临时目录重算
+    # 核心表并与正式产物做规范化行内容哈希比对，对账把表与写入期登记（manifest
+    # rows）及上游覆盖索引（meta/daily_index.parquet）逐项核对；任一表不一致即非零
+    # 退出，不设 warn-only 分支。放在只读收尾闸门段，紧跟表级不变量。
+    # 覆盖范围（2026-12-22 扩到其余核心表，判据与 range 见 config/daily_audit_gates.json）：
+    #   双跑 st_intervals / limit_daily（最近 20 个交易日）/ quotes_daily（个股日线行情，
+    #        最近 20 个交易日、全标的、按 (ts_code, date) 聚合比对）/ stock_dividend
+    #        （官方 derive_total_dividend 派生链）；
+    #   对账 limit_daily / suspension_daily / st_intervals / stock_dividend /
+    #        etf_share_daily（指数/ETF 份额无本地可重算源，用对账代替伪造双跑）。
+    # 实测耗时（2026-12-22）：双跑 4 表合计 ≈ 60s（quotes_daily 29.6s 为大头），
+    # 对账 5 表合计 ≈ 5.2s。
+    ('double_run', '双跑门禁（核心表隔离重算逐行比对，不一致即非零退出）', True),
+    ('reconcile', '数值对账（表 vs manifest/上游覆盖索引，差异即非零退出）', True),
     # 账本告警步骤：当日 git commit 数 − 台账 done 行数 ≠ 0 即报错，但只记告警、
     # 不改日更退出码（账本明细 logs/task_ledger.csv 不入库，缺记不应阻断数据入库）。
     ('ledger_gate', '账本缺口门禁（缺口告警，非致命）', False),
@@ -895,6 +932,17 @@ def _tdx_download_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool
     ``--only`` 定向步骤与 ``--codes`` 补数同样不拉。
     """
     return bool(getattr(args, 'tdx_download', False)) and _full_daily_run(args, only)
+
+
+def _tdx_download_skipped(args: argparse.Namespace) -> bool:
+    """本轮盘后采集是否被跳过（未带 ``--tdx-download``，或 ``--only`` / ``--codes`` 非完整日更）。
+
+    与 :func:`_tdx_download_enabled` 同一判定，只用于给「末日断言失败」归因：
+    采集没跑时末日落后属已知因果，不得当成构建故障判致命。
+    """
+    only = tuple(item.strip() for item in str(getattr(args, 'only', '') or '').split(',')
+                 if item.strip())
+    return not _tdx_download_enabled(args, only)
 
 
 def _tdx_preflight_enabled(args: argparse.Namespace, only: Sequence[str]) -> bool:
@@ -2435,12 +2483,59 @@ def _run_table_invariants(root: Path) -> tuple[bool, str]:
     return False, f'{detail}（rc={proc.returncode}）'
 
 
+def _run_audit_gate(root: Path, mode: str, target: date | None, *,
+                    timeout: int) -> tuple[bool, str]:
+    """数值门禁（双跑 / 对账）子进程入口：只读 ``data/``，重算产物只落系统临时目录。
+
+    判定与阈值全部在 ``tools/daily_audit_gate.py`` 与 ``config/daily_audit_gates.json``
+    单一维护，本入口只转发与汇总：rc≠0 即失败，不在日更侧放宽、也没有 warn-only 分支。
+    超时按失败处理（重算失控不得静默通过）。
+    """
+    cmd = [sys.executable, _tool('daily_audit_gate.py'), '--mode', mode,
+           '--root', str(root), '--json']
+    if target is not None:
+        cmd += ['--target', target.isoformat()]
+    label = '双跑门禁' if mode == 'double-run' else '数值对账'
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f'{label}超时（>{timeout}s）'
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f'{label}未跑通（{type(exc).__name__}）'
+    payload: dict[str, Any] = {}
+    try:
+        payload = json.loads((proc.stdout or '').strip() or '{}')
+    except ValueError:
+        payload = {}
+    summary = payload.get('summary') or {}
+    detail = (f"{summary.get('tables', 0)} 表：pass {summary.get('pass', 0)}"
+              f" / fail {summary.get('fail', 0)}"
+              f" | 重算耗时 {payload.get('seconds', 0)}s")
+    if proc.returncode == 0:
+        return True, detail
+    bad = [item for item in (payload.get('results') or [])
+           if item.get('status') != 'pass'][:3]
+    if bad:
+        detail += ' | ' + '；'.join(
+            f"{item.get('table')}: {str(item.get('detail'))[:180]}" for item in bad)
+    elif payload.get('error'):
+        detail += f" | {payload['error']}"
+    return False, f'{detail}（rc={proc.returncode}）'
+
+
 def _run_extended_contracts(root: Path) -> tuple[bool, str]:
-    """外部依赖数据契约只读巡检（非致命）：missing/partial 只告警，不改退出码。
+    """外部依赖数据契约只读巡检（非致命）：partial 只告警，missing 才判失败。
 
     只读 ``data/``：检查停复牌 / 行业 PIT / 指数成分进出区间三份契约产物与
-    覆盖声明，缺项、必需列不全或覆盖声明过期都记为 warning 并列出阻塞原因。
+    覆盖声明，缺项、必需列不全或覆盖声明过期都列出阻塞原因。
     该巡检不进 ``iter_contracts`` 的批量体检，故单列一步让它每天可见。
+
+    判定口径（2026-12-22 定）：``partial`` 表示「权威产物在、但仍有未豁免阻塞项」，
+    其中已登记豁免的阻塞码按设计只告警、未登记项同样只记 warning 不改退出码；
+    只有 ``missing``（权威产物根本不存在，相关业务约束必然不生效）才判本步失败。
+    不按子进程 rc 判：``--fail-on-gap`` 对 partial 也会返回 1，直接采信会把
+    常态 pending 项误报成日更失败。
     """
     cmd = [sys.executable, '-m', 'src.data.quality.extended_contracts',
            '--root', str(root), '--json', '--fail-on-gap',
@@ -2460,9 +2555,13 @@ def _run_extended_contracts(root: Path) -> tuple[bool, str]:
               f'（missing {summary.get("missing", 0)}'
               f' / partial {summary.get("partial", 0)}'
               f' / 已登记豁免 {summary.get("exempted", 0)}）')
-    if proc.returncode == 0:
-        return True, detail
-    return False, f'{detail} | rc={proc.returncode}'
+    if not summary:
+        return proc.returncode == 0, f'{detail} | rc={proc.returncode}'
+    if int(summary.get('missing', 0) or 0) > 0:
+        return False, f'{detail} | rc={proc.returncode}'
+    if int(summary.get('partial', 0) or 0) > 0:
+        return True, f'{WARNING_TAG}{detail} | partial 只告警（缺项按契约定性，不判致命）'
+    return True, detail
 
 
 def _mirror_snapshot_to_backup(path: Path, dst_root: Path | None = None) -> str:
@@ -2537,6 +2636,26 @@ def _step_datamap(plan: _Plan) -> tuple[bool, str]:
         changed, covered, total = refresh(store_root=plan.root)
         return True, f'覆盖 {covered}/{total}，写入 {changed} 个文件'
     except (OSError, ValueError, RuntimeError) as exc:  # 其余异常交 _run_steps 单步边界
+        return False, f'{type(exc).__name__}: {exc}'
+
+
+def _step_ui_rank_snapshot(plan: _Plan) -> tuple[bool, str]:
+    """排行榜快照（非致命）：涨跌幅榜 / 成交额榜 / 自选的冷启动截面。
+
+    只读 ``data/``、只写 ``work/cache/ui_rank_snapshot``（运行侧车数据，不入库、
+    不进两仓对账）；失败只告警，页面下次首次加载会自行重建。
+    """
+    try:
+        from src.ui.market_lists import rank_snapshot
+
+        started = time.perf_counter()
+        snap = rank_snapshot.build(plan.root, source='daily_update')
+        seconds = time.perf_counter() - started
+        if snap.state != rank_snapshot.STATE_REBUILT:
+            return False, '扫描期间数据有写入，未发布快照（页面下次加载会重建）'
+        return True, (f'{snap.rows.height} 行 / 交易日 {snap.trade_date} / '
+                      f'耗时 {seconds:.1f}s → {rank_snapshot.cache_dir(plan.root)}')
+    except Exception as exc:  # noqa: BLE001 - 快照失败不能反噬日更
         return False, f'{type(exc).__name__}: {exc}'
 
 
@@ -3614,9 +3733,10 @@ def _step_industry_pit(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str
     skip, period = _period_gate(plan, key, 'weekly' if catch_up else 'monthly')
     if skip:
         return _skip(period)
-    # 本步重建的 3 件必须登记为预期写件：不登记会被 manifest 步判「预期外改动」
-    # 致整链致命失败（2026-12-08 实测）。validation.json 仅在 validate 成功时写，
-    # 白名单不要求必须存在，缺失不会被判差异。
+    # 本步重建的 4 件（表 / manifest / 覆盖声明 / 校验报告）必须登记为预期写件：
+    # 不登记会被 manifest 步判「预期外改动」致整链致命失败（2026-12-08 实测；
+    # 2026-12-22 补登 build 同源派生的覆盖声明）。validation.json 仅在 validate
+    # 成功时写，白名单不要求必须存在，缺失不会被判差异。
     plan.expected.update(AUX_INDUSTRY_PIT_OUTPUTS)
     cmds = [
         [sys.executable, '-m', 'src.data.industry_pit', 'build',
@@ -3773,7 +3893,16 @@ def _step_build(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
                               'meta/universe/manifest.json'))
     basic_note = _refresh_stock_basic_after_build(plan)
     detail = f'rc=0 | {note} | {basic_note}'
-    return ok, f'{guard_note} | {detail}' if guard_note else detail
+    prefix = f'{guard_note} | ' if guard_note else ''
+    if not ok and _tdx_download_skipped(args):
+        # 采集步本轮按「未允许联网」跳过时本地 ``.day`` 停在旧交易日，末日断言必然
+        # 落后；因果明确，降级为告警并给出处置命令，不判致命（2026-12-22 定）。
+        # 采集正常执行而末日仍不符时仍走下面的失败分支。
+        detail += (' | 因未允许联网跳过采集（argv 无 --tdx-download），'
+                   '末日落后不代表构建故障；补采后重跑：'
+                   'python tools/daily_update.py --apply --tdx-download')
+        return True, f'{WARNING_TAG}{prefix}{detail}'
+    return ok, f'{prefix}{detail}'
 
 
 def _step_fund_quotes(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
@@ -5833,12 +5962,17 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'data_snapshot': lambda: _step_data_snapshot(plan),
         'datamap': lambda: _step_datamap(plan),
         'version': lambda: _run_version(plan.root, state.get('changed') or {}),
+        'ui_rank_snapshot': lambda: _step_ui_rank_snapshot(plan),
         'backup': _step_backup,
         'mirror_sync': lambda: _step_mirror_sync(plan),
         'gate': lambda: _step_gate(plan),
         'live_reconcile': lambda: _step_live_reconcile(plan, args, state),
         'verdict_gate': lambda: _step_verdict_gate(plan),
         'table_invariants': lambda: _run_table_invariants(plan.root),
+        'double_run': lambda: _run_audit_gate(plan.root, 'double-run', plan.latest,
+                                              timeout=1800),
+        'reconcile': lambda: _run_audit_gate(plan.root, 'reconcile', plan.latest,
+                                             timeout=900),
         'dataset_health': lambda: _step_dataset_health(plan, args, state),
         'ledger_gate': lambda: _step_ledger_gate(plan),
         'token_flush': lambda: _step_token_flush(),

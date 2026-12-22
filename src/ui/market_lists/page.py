@@ -21,11 +21,19 @@ from PySide6.QtWidgets import (
 from src.ui.advice.tokens import TOKENS, palette_for
 from src.ui.base_task_page import BaseTaskPage
 from src.ui.market_lists.assembly import (
+    BOND_CURVE_HEADERS,
+    BOND_INDEX_HEADERS,
+    RANK_HEADERS,
+    VALUATION_HEADERS,
     ListPanel,
+    load_bond_credit_panel,
+    load_bond_treasury_panel,
     load_hot_rank_panel,
     load_ipo_record_panel,
     load_new_listing_panel,
     load_sub_new_panel,
+    load_valuation_panel,
+    load_watchlist_panel,
 )
 from src.ui.sector.base import is_pct_change_header, pct_text_color
 from src.ui.table_sizing import TABLE_FONT_SIZE_PX, SizedTableMixin
@@ -54,10 +62,30 @@ VIEW_SPECS: dict[str, dict[str, tuple[str, str, tuple[str, ...], Callable[..., L
                 ('代码', '名称', '申购日', '上市日', '发行价'),
                 load_ipo_record_panel),
     },
+    # 发现 → 估值分析：直接展示 valuation_daily 最新截面，不另算估值
+    'valuation': {
+        'daily': ('估值分析', '本地最新交易日估值截面（按总市值降序，前 200 只）',
+                  VALUATION_HEADERS, load_valuation_panel),
+    },
+    # 债券：国债有中债指数源；「企业债」展示中债中短期票据(AAA)收益率曲线
+    'bond': {
+        'treasury': ('国债', '中债国债指数（国债总指数 / 固定利率国债指数）最新值与区间涨跌',
+                     BOND_INDEX_HEADERS, load_bond_treasury_panel),
+        'credit': ('企业债', '本地无企业债个券行情，展示中债中短期票据(AAA)收益率曲线',
+                   BOND_CURVE_HEADERS, load_bond_credit_panel),
+    },
+    # 自选股 → 我的自选：本地名单 + 最新交易日快照（口径同涨幅榜）
+    'watchlist': {
+        'mine': ('我的自选', '本地自选名单（work/watchlist.json）按最新交易日快照展示',
+                 RANK_HEADERS, load_watchlist_panel),
+    },
 }
 
 #: 页签标题（一个父菜单一个页签，子页在页签内按需增删）
-GROUP_TITLES: dict[str, str] = {'hot_theme': '热点主题', 'new_stock': '新股'}
+GROUP_TITLES: dict[str, str] = {
+    'hot_theme': '热点主题', 'new_stock': '新股',
+    'valuation': '估值分析', 'bond': '债券', 'watchlist': '自选股',
+}
 
 
 def _qss(theme: str, object_name: str) -> str:
@@ -229,6 +257,10 @@ class MarketListPage(BaseTaskPage, SizedTableMixin):
         """首次显示时装配一次；已加载过不重复读盘。"""
         if not self._loaded:
             self.load_async()
+
+    def is_loaded(self) -> bool:
+        """是否已装配过一次（自选页据此决定要不要重新装载）。"""
+        return self._loaded
 
     # ------------------------------------------------------------- 渲染
     def _render_result(self, state: ListPanel, result: Any) -> None:

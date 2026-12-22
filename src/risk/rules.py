@@ -42,6 +42,10 @@ DEFAULT_RISK_LIMITS: Dict[str, float] = {
     'max_industry_hhi': 0.25,
     'max_drawdown': 0.15,
     'drawdown_window': 252,
+    # 当前为 0.0：代表默认不启用「现金储备下限」这条约束——只要买入后剩余
+    # 现金不为负就不会触发 MinCashReserve 规则（见下方 check()）。这不是
+    # 占位遗漏，而是显式的"默认关闭"语义；如业务需要非零下限，请在此处
+    # 改为实际阈值，而不是在调用方覆盖。
     'min_cash_reserve': 0.0,
     'max_order_volume_ratio': 0.10,
     'max_adv_participation': 0.10,
@@ -591,6 +595,8 @@ class MinCashReserve(Rule):
     """
     现金约束：buy 后剩余现金不得低于 reserve（默认见
     ``DEFAULT_RISK_LIMITS['min_cash_reserve']``，即不允许透支/杠杆）。
+    注意：该默认值当前为 0.0，即默认不启用此下限（只要剩余现金不为负就
+    不会触发）。若需要非零下限，请在 DEFAULT_RISK_LIMITS 中显式设置。
     sell 永远放行。
     """
 

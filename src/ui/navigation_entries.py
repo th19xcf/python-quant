@@ -35,9 +35,25 @@ STOCK_ITEMS = frozenset({
 
 #: 热点主题子项：父节点固定，值是该子页在列表页里的口径键
 HOT_THEME_PARENT = '热点主题'
-HOT_THEME_ITEMS: dict[str, str] = {'涨幅榜': 'pct', '成交额榜': 'amount'}
+HOT_THEME_ITEMS: dict[str, str] = {
+    '涨幅榜': 'pct', '涨跌幅榜': 'pct', '成交额榜': 'amount'}
 #: 热门概念复用「行情 → 概念板块」页，不另造一份概念聚合
 HOT_CONCEPT_ITEM = '热门概念'
+
+#: 自选股子项：本地状态页（用户选择持久化到本地 JSON），值是该页的口径键
+WATCH_PARENT = '自选股'
+WATCH_ITEMS: dict[str, str] = {'我的自选': 'mine'}
+
+#: 大盘指数：复用指数总览页，按 ``index_basic.category='宽基'`` 过滤（不另造指数表）
+BROAD_INDEX_ITEM = '大盘指数'
+
+#: 发现子项：估值分析复用 ``meta/financials/valuation_daily``，不另算估值
+DISCOVER_PARENT = '发现'
+VALUATION_ITEM = '估值分析'
+
+#: 债券子项：国债 / 信用债（企业债）有中债源，可转债本地无源
+BOND_PARENT = '债券'
+BOND_ITEMS: dict[str, str] = {'国债': 'treasury', '企业债': 'credit'}
 
 #: 新股子项：父节点固定，值是该子页在列表页里的口径键
 NEW_STOCK_PARENT = '新股'
@@ -54,11 +70,21 @@ PARENT_ENTRY_PAGES: dict[str, tuple[str, str]] = {
 NO_SOURCE_ITEMS: dict[str, frozenset[str]] = {
     HOT_THEME_PARENT: frozenset({'资金流入'}),
     '港股': frozenset({'港股通', '恒生指数'}),
+    # 2026-12-22：本地 data/ 无期权合约与期权行情，tools/ 也无采集入口
+    '期权': frozenset({'上证50ETF期权', '沪深300ETF期权'}),
+    # 本地 stock_basic 只有北交所（365 条），无新三板挂牌分层数据
+    '新三板': frozenset({'精选层', '创新层', '基础层'}),
+    # 本地无研报/盈利预测正文表，research_inputs 只有因子型月频面板
+    DISCOVER_PARENT: frozenset({'研报中心'}),
+    # 可转债：本地无转债名录与行情（债券页只覆盖中债指数与收益率曲线）
+    BOND_PARENT: frozenset({'可转债'}),
 }
 
 #: 本地确定无源的父节点 → 提示语（子项全部无源时点父节点也给同一提示）
 NO_SOURCE_PARENTS: dict[str, str] = {
     '港股': '港股：本地无港股名录与行情，暂无数据源',
+    '期权': '期权：本地无期权合约与期权行情，暂无数据源',
+    '新三板': '新三板：本地只有北交所名录与行情，无新三板挂牌数据，暂无数据源',
 }
 
 
@@ -67,6 +93,12 @@ def is_nav_item_supported(text: str, parent_text: str = '') -> bool:
     text = str(text or '').strip()
     parent_text = str(parent_text or '').strip()
     if text == '财务分析':
+        return True
+    if text in WATCH_ITEMS and parent_text == WATCH_PARENT:
+        return True
+    if text in (BROAD_INDEX_ITEM, VALUATION_ITEM):
+        return True
+    if parent_text == BOND_PARENT and text in BOND_ITEMS:
         return True
     if text in SECTOR_ITEMS and parent_text in SECTOR_PARENTS:
         return True

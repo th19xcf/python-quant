@@ -101,8 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='收益 CSV（equity 列折算，或 ret/return 列直读）')
     boot.add_argument('--n-boot', type=int, default=hood.DEFAULT_N_BOOT,
                       help=f'重采样次数（缺省 {hood.DEFAULT_N_BOOT}）')
-    boot.add_argument('--seed', type=int, default=hood.DEFAULT_SEED,
-                      help=f'随机种子（缺省 {hood.DEFAULT_SEED}，同种子结果可复现）')
+    boot.add_argument('--seed', type=int, default=None,
+                      help='随机种子；缺省沿用 run 目录 metrics.json 记录的种子，'
+                           f'读不到时用 {hood.DEFAULT_SEED}（同种子结果逐位可复现）')
     boot.add_argument('--block-length', type=int,
                       default=hood.DEFAULT_BLOCK_LENGTH,
                       help=f'block 分块长度（缺省 {hood.DEFAULT_BLOCK_LENGTH}）')
@@ -144,8 +145,24 @@ def _methods(text: str) -> List[str]:
     return methods
 
 
+def _resolve_seed(args: argparse.Namespace) -> tuple[int, str]:
+    """种子优先级：``--seed`` > run 记录 ``random.effective_seed`` > 缺省常量。
+
+    run 记录是执行时真正注入随机源的值，bootstrap 沿用它才算「seed 被消费」；
+    ``--series`` 没有 run 记录，只能用 ``--seed`` 或缺省常量。
+    """
+    if args.seed is not None:
+        return args.seed, 'cli'
+    if args.run_dir is not None:
+        recorded = hood.load_run_seed(args.run_dir)
+        if recorded is not None:
+            return recorded, 'run_record'
+    return hood.DEFAULT_SEED, 'default'
+
+
 def _print_bootstrap(payload: Dict[str, Any]) -> None:
-    print(f"bootstrap：样本 {payload['observations']}，seed {payload['seed']}，"
+    print(f"bootstrap：样本 {payload['observations']}，seed {payload['seed']}"
+          f"（来源 {payload.get('seed_source', 'unknown')}），"
           f"n_boot {payload['n_boot']}，状态 {payload['status']}")
     for method in payload['methods']:
         section = payload.get(method) or {}
@@ -189,6 +206,7 @@ def _print_neighborhood(payload: Dict[str, Any]) -> None:
 
 
 def _run_bootstrap(args: argparse.Namespace) -> int:
+    seed, seed_source = _resolve_seed(args)
     loaded = (hood.load_run_returns(args.run_dir) if args.run_dir is not None
               else hood.load_returns_file(args.series))
     methods = _methods(args.methods)
@@ -197,7 +215,7 @@ def _run_bootstrap(args: argparse.Namespace) -> int:
             'schema': hood.BOOT_SCHEMA, 'status': 'requires_data',
             'source': loaded['source'], 'reason': loaded['reason'],
             'observations': 0, 'methods': methods,
-            'n_boot': args.n_boot, 'seed': args.seed,
+            'n_boot': args.n_boot, 'seed': seed, 'seed_source': seed_source,
             'block_length': args.block_length}
         print(json.dumps(payload, ensure_ascii=False, indent=2)
               if args.json else
@@ -205,9 +223,10 @@ def _run_bootstrap(args: argparse.Namespace) -> int:
               file=sys.stdout if args.json else sys.stderr)
         return exits.EXIT_NEEDS_DATA
     payload = hood.bootstrap_report(
-        loaded['returns'], methods=methods, n_boot=args.n_boot, seed=args.seed,
+        loaded['returns'], methods=methods, n_boot=args.n_boot, seed=seed,
         block_length=args.block_length, level=args.level, min_obs=args.min_obs)
     payload['source'] = loaded['source']
+    payload['seed_source'] = seed_source
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:

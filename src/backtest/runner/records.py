@@ -375,6 +375,10 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
     for key in ('weights_report', 'constraints_report', 'rebalance_events'):
         if result.get(key) is not None:
             payload[key] = result[key]
+    # 风险约束状态：实际生效规则、无法判定项（not_evaluable）与按规则分组的
+    # 拦单分布。缺该键的历史结果不补写，保持既有 run 记录可原样回读。
+    if result.get('risk_profile') is not None:
+        payload['risk_profile'] = result['risk_profile']
     payload['positions'] = _write_positions(
         run_dir, result.get('position_snapshots'))
     (run_dir / 'metrics.json').write_text(

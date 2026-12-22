@@ -333,7 +333,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 2026-12-22 合法新增 double_run（双跑门禁：核心派生表隔离重算逐行比对）与
     # reconcile（数值对账：表 vs manifest/上游覆盖索引）：共 69 步。两步都是
     # critical——「跑完不报错」不算绿，数值对不上必须非零退出。
-    assert len(keys) == 69
+    # 2026-12-22 新增 ui_rank_snapshot（排行榜冷启动快照，只写 work/cache，
+    # 非致命）：共 70 步。
+    assert len(keys) == 70
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -343,6 +345,12 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # flush 失败只告警（critical=False），不得升级为致命阻断日更。
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['token_flush']
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
+    # 排行榜快照必须在 version 之后：失效判据含 meta/data_version.json 与
+    # daily_index / stock_basic / valuation_daily 的 size+mtime，生成在 version
+    # 之前会让签名与落盘版本错位，页面首次加载又得重建一次；只写 work/cache，
+    # 不写 data/，故非致命且不受「备份在数据写入之后」约束。
+    assert keys.index('version') < keys.index('ui_rank_snapshot') < keys.index('backup_consistency')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['ui_rank_snapshot']
     assert keys.index('freshness') < keys.index('d7_history') < keys.index('dataset_admission')
     assert {key: critical for key, _, critical in du.STEP_PLAN}['d7_history']
     assert keys.index('dataset_admission') < keys.index('extended_contracts')
@@ -362,7 +370,8 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('manifest')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-14:] == ['backup_consistency', 'dataset_health', 'backup', 'mirror_sync',
+    assert keys[-15:] == ['ui_rank_snapshot', 'backup_consistency', 'dataset_health',
+                          'backup', 'mirror_sync',
                           'gate', 'live_reconcile', 'verdict_gate', 'table_invariants',
                           'double_run', 'reconcile', 'ledger_gate', 'todo_scan',
                           'calendar_coverage', 'exchange_holiday_probe']

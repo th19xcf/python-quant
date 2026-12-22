@@ -201,29 +201,41 @@ def test_app_state_module_has_no_qt_dependency():
 
 def test_unimplemented_nav_items_are_rejected():
     for text, parent in (
-        ('我的自选', '自选股'),
-        ('大盘指数', '全景图'),
+        ('自定义板块1', '自选股'),
+        ('自定义板块2', '自选股'),
         ('资金流入', '热点主题'),
         ('港股通', '港股'),
         ('恒生指数', '港股'),
         ('研报中心', '发现'),
         ('上证50ETF期权', '期权'),
+        ('沪深300ETF期权', '期权'),
+        ('精选层', '新三板'),
+        ('创新层', '新三板'),
+        ('基础层', '新三板'),
+        ('可转债', '债券'),
     ):
         assert not is_nav_item_supported(text, parent), (text, parent)
 
 
 def test_no_source_items_carry_no_source_tooltip():
-    """本地无源（港股、资金流入）与「未实现」分开：置灰文案不同。"""
+    """本地无源（港股、资金流入、期权、新三板、研报中心、可转债）与「未实现」分开。"""
     for text, parent in (
         ('资金流入', '热点主题'),
         ('港股通', '港股'),
         ('恒生指数', '港股'),
         ('港股', ''),
+        ('上证50ETF期权', '期权'),
+        ('沪深300ETF期权', '期权'),
+        ('期权', ''),
+        ('精选层', '新三板'),
+        ('新三板', ''),
+        ('研报中心', '发现'),
+        ('可转债', '债券'),
     ):
         assert is_no_source_item(text, parent), (text, parent)
         assert '暂无数据源' in nav_item_tooltip(text, parent), (text, parent)
-    assert '暂无数据源' not in nav_item_tooltip('大盘指数', '全景图')
     assert nav_item_tooltip('涨幅榜', '热点主题') == ''
+    assert nav_item_tooltip('自定义板块1', '自选股') == UNIMPLEMENTED_TOOLTIP
 
 
 def test_implemented_nav_items_are_accepted():
@@ -237,8 +249,16 @@ def test_implemented_nav_items_are_accepted():
         ('ETF基金', 'ETF'),
         ('LOF', '基金'),
         ('分级', '基金'),
+        # 2026-12-22 接入：自选 / 大盘指数 / 涨跌幅榜 / 估值分析 / 债券两项
+        ('我的自选', '自选股'),
+        ('大盘指数', '全景图'),
+        ('涨跌幅榜', '热点主题'),
+        ('估值分析', '发现'),
+        ('国债', '债券'),
+        ('企业债', '债券'),
     ):
         assert is_nav_item_supported(text, parent), (text, parent)
+        assert nav_item_tooltip(text, parent) == '', (text, parent)
 
 
 def test_unimplemented_tooltip_text_is_shared():

@@ -273,12 +273,13 @@ def test_reconcile_red_when_config_empty(tmp_path):
 def test_default_config_wires_both_gates():
     config = json.loads((gate.DEFAULT_CONFIG).read_text(encoding='utf-8'))
     tables = {item['table'] for item in config['double_run']['tables']}
-    assert {'st_intervals', 'limit_daily'} <= tables
+    assert {'st_intervals', 'limit_daily', 'quotes_daily', 'stock_dividend'} <= tables
     for item in config['double_run']['tables']:
         assert item['adapter'] in gate.ADAPTERS
         assert item.get('basis')
     asserted = {item['table'] for item in config['reconcile']['tables']}
-    assert {'limit_daily', 'suspension_daily', 'st_intervals'} <= asserted
+    assert {'limit_daily', 'suspension_daily', 'st_intervals',
+            'stock_dividend', 'etf_share_daily'} <= asserted
     for item in config['reconcile']['tables']:
         assert item.get('basis')
         for name in item.get('invariants') or []:
@@ -306,3 +307,303 @@ def test_main_returns_nonzero_on_failure(tmp_path, monkeypatch, mode):
     config_path.write_text(json.dumps(config), encoding='utf-8')
     assert gate.main(['--mode', mode, '--root', str(root),
                       '--config', str(config_path)]) == 1
+
+
+# ----------------------------------------------------------------------
+# 2026-12-22 扩到其余核心表：日线行情（聚合）、分红派生列、份额对账
+# ----------------------------------------------------------------------
+_DAY_DTYPE = [
+    ('date', '<u4'), ('open', '<u4'), ('high', '<u4'), ('low', '<u4'),
+    ('close', '<u4'), ('amount', '<f4'), ('volume', '<u4'), ('reserved', '<u4'),
+]
+
+
+def _write_day_file(path, rows: list[tuple[date, float, float, float, float, float, int]]) -> None:
+    """写一份通达信 32 字节定长 .day 文件（价格 ×100，成交量为股）。"""
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        (int(day.strftime('%Y%m%d')), round(open_ * 100), round(high * 100),
+         round(low * 100), round(close * 100), amount, volume, 0)
+        for day, open_, high, low, close, amount, volume in rows]
+    np.array(records, dtype=_DAY_DTYPE).tofile(path)
+
+
+def _quotes_store(tmp_path, monkeypatch):
+    """最小日线行情库：两份源 .day + 用官方 build_frame 落盘的正式件。"""
+    from src.data.local_store.build import build_frame
+    from src.data.local_store.session_guard import store_calendar_dates
+    from src.data.local_store.store import LocalFactorStore
+    from src.data.sources.base import DataSourceBase
+
+    root = tmp_path / 'local_store'
+    days = [date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6)]
+    _write(root / 'meta' / 'breadth' / 'breadth_daily.parquet',
+           pl.DataFrame({'trade_date': days}, schema={'trade_date': pl.Date}))
+    samples = {
+        '600000.SH': [(day, 10.0 + i, 10.5 + i, 9.8 + i, 10.2 + i,
+                       1.05e8, 1_000_00) for i, day in enumerate(days)],
+        '000001.SZ': [(day, 15.0 + i, 15.6 + i, 14.9 + i, 15.3 + i,
+                       2.05e8, 2_000_00) for i, day in enumerate(days)],
+    }
+    tdx = tmp_path / 'tdx'
+    factor_store = LocalFactorStore(root, enabled=True)
+    for ts_code, rows in samples.items():
+        market = ts_code[-2:].lower()
+        code = ts_code.split('.')[0]
+        day_path = tdx / market / 'lday' / f'{market}{code}.day'
+        _write_day_file(day_path, rows)
+        frame = build_frame('stock', ts_code, day_path, factor_store)
+        frame = DataSourceBase._fill_derived_nulls(frame)
+        _write(root / 'quotes' / 'stock' / market / f'{ts_code}.parquet', frame)
+    # 覆盖索引（build 判 stale 与门禁判缺失的同一份登记）
+    _write(root / 'meta' / 'daily_index.parquet', pl.DataFrame({
+        'ts_code': ['600000.SH', '000001.SZ'],
+        'data_type': ['stock', 'stock'],
+        'market': ['sh', 'sz'],
+        'rows': [3, 3],
+        'end': [days[-1], days[-1]]},
+        schema={'ts_code': pl.Utf8, 'data_type': pl.Utf8, 'market': pl.Utf8,
+                'rows': pl.Int64, 'end': pl.Date}))
+    monkeypatch.setattr(gate, '_tdx_root', lambda: tdx)
+    monkeypatch.setattr(
+        'src.data.local_store.session_guard.store_calendar_dates',
+        lambda store: None)
+    assert store_calendar_dates is not None
+    spec = {'table': 'quotes_daily', 'adapter': 'quotes_daily',
+            'outputs': ['quotes/stock'], 'aggregate': True,
+            'keys': ['ts_code', 'date'], 'date_column': 'date',
+            'window_trading_days': 20, 'round_decimals': 6, 'workers': 2,
+            'basis': 'unittest'}
+    return root, spec
+
+
+def test_quotes_daily_recompute_matches_store_and_red_on_tamper(tmp_path, monkeypatch):
+    root, spec = _quotes_store(tmp_path, monkeypatch)
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'pass', item['detail']
+    entry = item['outputs'][0]
+    assert entry['stored_rows'] == entry['recomputed_rows'] == 6
+    assert entry['diff_rows'] == 0
+
+    # 人为篡改正式产物一行收盘价 → 与源端重算不一致，必须红
+    target = root / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    frame = pl.read_parquet(target).with_columns(
+        pl.when(pl.col('date') == date(2020, 1, 3))
+        .then(pl.lit(99.0)).otherwise(pl.col('close')).alias('close'))
+    frame.write_parquet(target)
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'fail'
+    assert item['outputs'][0]['diff_rows'] == 2  # 篡改行 + 次行前收
+    assert '600000.SH' in item['detail'] or '600000.SH' in json.dumps(
+        item['outputs'][0]['samples_only_stored'], ensure_ascii=False)
+
+
+def test_quotes_daily_leaves_store_untouched(tmp_path, monkeypatch):
+    root, spec = _quotes_store(tmp_path, monkeypatch)
+    target = root / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    before = (_sha(target), target.stat().st_mtime_ns)
+    gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    assert (_sha(target), target.stat().st_mtime_ns) == before
+    assert not list((gate.ROOT / 'work' / '_scratch').glob('double_run_quotes_daily_*'))
+
+
+def test_quotes_daily_covers_stopped_source_as_legit(tmp_path, monkeypatch):
+    """源端末根早于窗口起点（停更/退市）→ 计入合法剔除，不判红，且给出依据日期。"""
+    root, spec = _quotes_store(tmp_path, monkeypatch)
+    stale_day = [date(2019, 12, 30), date(2019, 12, 31)]
+    _write_day_file(gate._tdx_root() / 'sh' / 'lday' / 'sh600002.day', [
+        (day, 8.0, 8.2, 7.9, 8.1, 5.0e7, 100_00) for day in stale_day])
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'pass', item['detail']
+    coverage = item['coverage']
+    assert coverage['source_codes'] == 3
+    assert coverage['compared_codes'] == 2
+    assert coverage['missing_codes'] == 0
+    assert coverage['excluded']['source_stopped'] == 1
+    assert '合法剔除 1' in item['detail'] and '真缺失 0' in item['detail']
+
+
+def test_quotes_daily_red_when_source_fresh_but_store_missing(tmp_path, monkeypatch):
+    """真缺失：源端窗口内有数据、正式件没有 → 判红并给代码/源端末根/正式件末日。"""
+    root, spec = _quotes_store(tmp_path, monkeypatch)
+    days = [date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6)]
+    _write_day_file(gate._tdx_root() / 'sh' / 'lday' / 'sh600003.day', [
+        (day, 12.0, 12.3, 11.9, 12.1, 6.0e7, 100_00) for day in days])
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'fail'
+    coverage = item['coverage']
+    assert coverage['missing_codes'] == 1
+    assert coverage['missing_samples'][0].startswith('600003.SH|')
+    assert '真缺失 1 只' in item['detail'] and '600003.SH' in item['detail']
+
+
+def test_aggregate_mode_excludes_rows_without_source(tmp_path, monkeypatch):
+    """正式表多出的行（无源端对应）不参与双跑，只计入 excluded_rows。"""
+    root, _ = _quotes_store(tmp_path, monkeypatch)
+    extra = pl.DataFrame({
+        'date': [date(2020, 1, 4)], 'ts_code': ['600000.SH'],
+        'open': [1.0], 'high': [1.0], 'low': [1.0], 'close': [1.0],
+        'pre_close': [1.0], 'volume': [1.0], 'amount': [1.0],
+        'pct_chg': [0.0], 'change': [0.0],
+        'qfq_factor': [1.0], 'hfq_factor': [1.0]})
+    target = root / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    _write(target, pl.concat([pl.read_parquet(target), extra],
+                             how='diagonal_relaxed'))
+    root_spec = {'table': 'quotes_daily', 'adapter': 'quotes_daily',
+                 'outputs': ['quotes/stock'], 'aggregate': True,
+                 'keys': ['ts_code', 'date'], 'date_column': 'date',
+                 'window_trading_days': 20, 'workers': 2, 'basis': 'unittest'}
+    payload = gate.run_double_run(root, {'double_run': {'tables': [root_spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'pass', item['detail']
+    assert item['outputs'][0]['excluded_rows'] == 1
+
+
+def test_round_decimals_absorbs_float_representation_noise():
+    """1e-8 级表示噪声不归一必红，round_decimals=6 归一后判一致。"""
+    left = pl.DataFrame({'v': [98055400.0]}, schema={'v': pl.Float64})
+    right = pl.DataFrame({'v': [98055400.00000001]}, schema={'v': pl.Float64})
+    assert gate.frame_digest(left, ['v']) != gate.frame_digest(right, ['v'])
+    assert gate.frame_digest(left, ['v'], 6) == gate.frame_digest(right, ['v'], 6)
+    detail = gate.compare_frames(left, right, ['v'], ['v'], 6)
+    assert detail['diff_rows'] == 0
+
+
+def test_stock_dividend_adapter_passes_and_red_on_derived_tamper(tmp_path):
+    from tools.derive_total_dividend import DERIVED_SCHEMA, derive
+
+    root = tmp_path / 'local_store'
+    shares = pl.DataFrame({
+        'ts_code': ['600000.SH', '000001.SZ', '600000.SH', '000001.SZ'],
+        'effective_date': [date(2019, 1, 1), date(2019, 1, 1),
+                           date(2020, 1, 1), date(2020, 1, 1)],
+        'total_share': [18_000_000_000, 9_000_000_000,
+                        20_000_000_000, 10_000_000_000],
+        'float_share': [16_000_000_000, 8_000_000_000,
+                        17_000_000_000, 9_000_000_000]},
+        schema={'ts_code': pl.Utf8, 'effective_date': pl.Date,
+                'total_share': pl.Int64, 'float_share': pl.Int64})
+    _write(root / 'meta' / 'factors' / 'stock_shares.parquet', shares)
+    base = pl.DataFrame({
+        'ts_code': ['600000.SH', '000001.SZ'],
+        'ex_date': [date(2020, 6, 1), date(2020, 7, 1)],
+        'record_date': [date(2020, 5, 29), date(2020, 6, 29)],
+        'cash_div': [0.5, 0.3],
+        'cash_div_fix': [None, 0.6],   # 第二行受影响：有效层覆盖原始值
+        'share_div': [0.0, 0.0],
+        'share_div_fix': [None, None],
+        'no_ex_rights': [False, False]},
+        schema={'ts_code': pl.Utf8, 'ex_date': pl.Date, 'record_date': pl.Date,
+                'cash_div': pl.Float64, 'cash_div_fix': pl.Float64,
+                'share_div': pl.Float64, 'share_div_fix': pl.Float64,
+                'no_ex_rights': pl.Boolean})
+    derived = derive(base, shares).select(list(DERIVED_SCHEMA))
+    stored = pl.concat([base, derived], how='horizontal')
+    _write(root / 'factors' / 'stock_dividend.parquet', stored)
+
+    spec = {'table': 'stock_dividend', 'adapter': 'stock_dividend',
+            'outputs': ['factors/stock_dividend.parquet'],
+            'keys': ['ts_code', 'ex_date'], 'basis': 'unittest'}
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    assert payload['results'][0]['status'] == 'pass', payload['results'][0]['detail']
+
+    # 篡改受影响行的派生列 → 重算按官方口径覆盖该值，必须红
+    tampered = stored.with_columns(
+        pl.when(pl.col('ts_code') == '000001.SZ')
+        .then(pl.lit(1.0)).otherwise(pl.col('total_div_est_all'))
+        .alias('total_div_est_all'))
+    _write(root / 'factors' / 'stock_dividend.parquet', tampered)
+    payload = gate.run_double_run(root, {'double_run': {'tables': [spec]}})
+    item = payload['results'][0]
+    assert item['status'] == 'fail'
+    assert item['outputs'][0]['diff_rows'] == 2
+
+
+def _share_store(tmp_path):
+    root = _minimal_store(tmp_path)
+    _write(root / 'meta' / 'breadth' / 'breadth_daily.parquet', pl.DataFrame(
+        {'trade_date': [date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22)]},
+        schema={'trade_date': pl.Date}))
+    rows = pl.DataFrame({
+        'ts_code': ['510300.SH', '510300.SH'],
+        'trade_date': [date(2026, 12, 18), date(2026, 12, 21)],
+        'fd_share': [1.0e9, 1.1e9],
+        'fund_type': ['ETF', 'ETF'], 'market': ['sh', 'sh'],
+        'source': ['tushare.fund_share'] * 2},
+        schema={'ts_code': pl.Utf8, 'trade_date': pl.Date, 'fd_share': pl.Float64,
+                'fund_type': pl.Utf8, 'market': pl.Utf8, 'source': pl.Utf8})
+    path = root / 'meta' / 'multi_asset' / 'etf_share_daily.parquet'
+    _write(path, rows)
+    (root / 'meta' / 'multi_asset' / 'etf_share_daily.manifest.json').write_text(
+        json.dumps({'rows': rows.height, 'path': 'meta/multi_asset/etf_share_daily.parquet'},
+                   ensure_ascii=False), encoding='utf-8')
+    index_path = root / 'meta' / 'daily_index.parquet'
+    _write(index_path, pl.concat([pl.read_parquet(index_path), pl.DataFrame({
+        'ts_code': ['510300.SH'], 'data_type': ['fund'], 'market': ['sh'],
+        'rows': [100], 'end': [date(2026, 12, 22)]},
+        schema={'ts_code': pl.Utf8, 'data_type': pl.Utf8, 'market': pl.Utf8,
+                'rows': pl.Int64, 'end': pl.Date})]))
+    spec = {'table': 'etf_share_daily',
+            'path': 'meta/multi_asset/etf_share_daily.parquet',
+            'manifest': 'meta/multi_asset/etf_share_daily.manifest.json',
+            'date_column': 'trade_date', 'code_column': 'ts_code',
+            'upstream_data_type': ['fund'], 'source_lag_trading_days': 1,
+            'invariants': ['unique_key'],
+            'unique_key_columns': ['ts_code', 'trade_date'],
+            'basis': 'unittest'}
+    return root, path, rows, spec
+
+
+def test_reconcile_allows_registered_source_lag_only(tmp_path):
+    root, path, rows, spec = _share_store(tmp_path)
+    payload = gate.run_reconcile(root, {'reconcile': {'tables': [spec]}},
+                                 target=date(2026, 12, 22))
+    item = payload['results'][0]
+    assert item['status'] == 'pass', item['detail']
+    assert '登记源端发布滞后 1 个交易日' in item['detail']
+
+    # 落后两个交易日（12-18）→ 超过登记滞后，判我方少算
+    _write(path, rows.head(1))
+    manifest = root / 'meta' / 'multi_asset' / 'etf_share_daily.manifest.json'
+    manifest.write_text(json.dumps({'rows': 1}), encoding='utf-8')
+    payload = gate.run_reconcile(root, {'reconcile': {'tables': [spec]}},
+                                 target=date(2026, 12, 22))
+    item = payload['results'][0]
+    assert item['status'] == 'fail'
+    assert '我方少算/漏算' in item['detail']
+
+
+def test_reconcile_unique_key_and_dict_manifest(tmp_path):
+    root = _minimal_store(tmp_path)
+    dividend = pl.DataFrame({
+        'ts_code': ['600000.SH', '600000.SH'],
+        'ex_date': [date(2020, 6, 1), date(2020, 6, 1)],
+        'dividend_year': ['2019', '2019'],
+        'report_date': ['20191231', '20191231'],
+        'source': ['eastmoney', 'eastmoney']},
+        schema={'ts_code': pl.Utf8, 'ex_date': pl.Date, 'dividend_year': pl.Utf8,
+                'report_date': pl.Utf8, 'source': pl.Utf8})
+    _write(root / 'factors' / 'stock_dividend.parquet', dividend)
+    # 字典式登记（factors/manifest.json 的布局）
+    (root / 'factors' / 'manifest.json').write_text(json.dumps({'files': {
+        'stock_dividend.parquet': {'path': 'factors/stock_dividend.parquet',
+                                   'rows': dividend.height}}}, ensure_ascii=False),
+        encoding='utf-8')
+    spec = {'table': 'stock_dividend', 'path': 'factors/stock_dividend.parquet',
+            'manifest': 'factors/manifest.json', 'code_column': 'ts_code',
+            'upstream_data_type': ['stock'], 'invariants': ['unique_key'],
+            'unique_key_columns': ['ts_code', 'ex_date', 'dividend_year',
+                                   'report_date', 'source'],
+            'basis': 'unittest'}
+    payload = gate.run_reconcile(root, {'reconcile': {'tables': [spec]}},
+                                 target=date(2026, 12, 22))
+    item = payload['results'][0]
+    assert item['rows_manifest'] == dividend.height
+    assert item['status'] == 'fail'
+    assert 'unique_key 违规 1 条' in item['detail']

@@ -270,6 +270,83 @@ def test_nav_item_click_same_view_keeps_sort_state():
     assert host.tab_widget.index == 0
 
 
+class _Node:
+    """带父节点的导航条目替身：``parent_text`` 为空时无父节点。"""
+
+    def __init__(self, text, parent_text=''):
+        self._text = text
+        self._parent = _Node(parent_text) if parent_text else None
+
+    def text(self, column=0):
+        return self._text
+
+    def parent(self):
+        return self._parent
+
+
+@pytest.mark.parametrize(('text', 'parent_text', 'expected'), [
+    ('我的自选', '自选股', ('watchlist', 'mine')),
+    ('估值分析', '发现', ('valuation', 'daily')),
+    ('国债', '债券', ('bond', 'treasury')),
+    ('企业债', '债券', ('bond', 'credit')),
+    ('涨跌幅榜', '热点主题', ('hot_theme', 'pct')),
+])
+def test_nav_item_click_opens_list_page(text, parent_text, expected):
+    """有源的列表入口（自选 / 估值 / 债券 / 涨跌幅榜）走同一套列表页。"""
+    host = _make_host()
+    calls = []
+    host.show_market_list_page = lambda group, key: calls.append((group, key))
+
+    host._on_nav_item_clicked_impl(_Node(text, parent_text), 0)
+
+    assert calls == [expected]
+
+
+def test_nav_item_click_broad_index_uses_index_overview():
+    """大盘指数复用指数总览页（宽基过滤），不另造指数表。"""
+    host = _make_host()
+    dispatcher = _Dispatcher()
+    host.data_view_manager = dispatcher
+
+    host._on_nav_item_clicked_impl(_Node('大盘指数', '全景图'), 0)
+
+    assert dispatcher.names == ['show_broad_index_overview']
+    assert host.current_market_view == '大盘指数'
+
+
+@pytest.mark.parametrize('text', ['期权', '新三板'])
+def test_nav_item_click_no_source_parent_only_hints(text):
+    """无源父节点（期权 / 新三板）只给提示，不建页、不落到行情页。"""
+    host = _make_host()
+    host.data_view_manager = _Dispatcher()
+    calls = []
+    host.show_market_list_page = lambda group, key: calls.append((group, key))
+
+    host._on_nav_item_clicked_impl(_Node(text), 0)
+
+    assert calls == []
+    assert host.data_view_manager.names == []
+    assert host.status_messages and '暂无数据源' in host.status_messages[0][0]
+
+
+def test_add_to_watchlist_writes_local_file(tmp_path, monkeypatch):
+    """主窗口「加入自选」写本地 JSON，不依赖数据管理器或外部服务。"""
+    from src.ui.watchlist import ENV_PATH, watchlist_codes
+
+    target = tmp_path / 'watchlist.json'
+    monkeypatch.setenv(ENV_PATH, str(target))
+    host = _make_host()
+
+    assert host.add_to_watchlist('600519.SH', '贵州茅台') is True
+    # 重复加入不产生第二条
+    assert host.add_to_watchlist('600519.SH', '贵州茅台') is True
+    assert watchlist_codes() == ['600519.SH']
+    # 移除后名单为空，再次移除保持幂等
+    assert host.remove_from_watchlist('600519.SH') is True
+    assert host.remove_from_watchlist('600519.SH') is True
+    assert watchlist_codes() == []
+
+
 def test_nav_item_click_unknown_text_does_nothing():
     host = _make_host()
     host.data_view_manager = _Dispatcher()

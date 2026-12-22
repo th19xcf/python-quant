@@ -488,21 +488,23 @@ def test_nav_tree_greys_unimplemented_items(qapp, tmp_path):
         # 已接入（含 611ca762 启用的「热门概念」）：可点且不带任何置灰提示
         for text in ('全部A股', '行业板块', '概念板块', '地域板块', '财务分析',
                      '热门概念', '新股申购', '新股上市', '次新股', 'ETF基金',
-                     'LOF', '分级', '沪市指数', '科创板指'):
+                     'LOF', '分级', '沪市指数', '科创板指',
+                     # 2026-12-22 接入：自选 / 大盘指数 / 涨跌幅榜 / 估值 / 债券
+                     '我的自选', '大盘指数', '涨跌幅榜', '估值分析', '国债', '企业债'):
             item = found[text]
             assert item.flags() & Qt.ItemFlag.ItemIsEnabled, text
             assert item.toolTip(0) == '', text
 
         # 本地无源：置灰且提示「暂无数据源」（与「未实现」区分开）
-        for text in ('港股通', '恒生指数', '资金流入'):
+        for text in ('港股通', '恒生指数', '资金流入', '研报中心', '可转债',
+                     '上证50ETF期权', '沪深300ETF期权',
+                     '精选层', '创新层', '基础层'):
             item = found[text]
             assert not (item.flags() & Qt.ItemFlag.ItemIsEnabled), text
             assert item.toolTip(0) == NO_SOURCE_TOOLTIP, text
 
         # 尚未接入：置灰且提示「未实现」
-        for text in ('我的自选', '自定义板块1', '大盘指数', '涨跌幅榜',
-                     '研报中心', '估值分析', '上证50ETF期权', '国债',
-                     '精选层'):
+        for text in ('自定义板块1', '自定义板块2'):
             item = found[text]
             assert not (item.flags() & Qt.ItemFlag.ItemIsEnabled), text
             assert item.toolTip(0) == UNIMPLEMENTED_TOOLTIP, text

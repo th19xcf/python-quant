@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 from collections import Counter
 from pathlib import Path
@@ -270,6 +271,30 @@ def load_run_returns(run_dir: Path) -> Dict[str, Any]:
         return {'status': 'requires_data', 'source': str(nav_path),
                 'returns': [], 'reason': f'净值点 {len(equity)} 个，不足两点'}
     return {'status': 'ok', 'source': str(nav_path), 'returns': returns}
+
+
+def load_run_seed(run_dir: Path) -> int | None:
+    """读 run 目录 ``metrics.json`` 记录的种子（``random.effective_seed``）。
+
+    该值是 run 执行时真正注入进程随机源的值（``records.random_record`` 落盘），
+    bootstrap 默认沿用它，使「run 记录的种子 → 重采样」同源；文件缺失、字段
+    缺失或不是整数时返回 ``None``（调用方退回 ``DEFAULT_SEED``），不猜值。
+    """
+    directory = Path(run_dir)
+    path = directory / 'metrics.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    block = payload.get('random')
+    if not isinstance(block, dict):
+        return None
+    seed = block.get('effective_seed')
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        return None
+    return seed
 
 
 def load_returns_file(path: Path) -> Dict[str, Any]:

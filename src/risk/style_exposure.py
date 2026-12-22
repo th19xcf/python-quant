@@ -43,6 +43,7 @@ from src.alpha.cross_section.preprocess import (
 )
 from src.data.local_store.paths import store_root
 from src.utils.dates import as_date
+from src.utils.parquet_io import read_parquet_with_retry
 
 STYLE_PREFIX: Final = 'local_style_'
 STYLES: Final[tuple[str, ...]] = (
@@ -342,14 +343,29 @@ def _ensure_columns(frame: pl.DataFrame, columns: Sequence[str]) -> pl.DataFrame
 def _scan_daily(path: Path, date_column: str, start: date, end: date,
                 columns: Sequence[str], codes: Sequence[str] | None,
                 ) -> pl.DataFrame:
-    lazy = (pl.scan_parquet(str(path))
-            .select(list(columns))
-            .with_columns(pl.col(date_column).cast(pl.Date))
-            .filter(pl.col(date_column).is_between(start, end))
-            .rename({date_column: 'date'}))
-    if codes is not None:
-        lazy = lazy.filter(pl.col('ts_code').is_in(list(codes)))
-    return lazy.collect()
+    def _scan() -> pl.DataFrame:
+        lazy = (pl.scan_parquet(str(path))
+                .select(list(columns))
+                .with_columns(pl.col(date_column).cast(pl.Date))
+                .filter(pl.col(date_column).is_between(start, end))
+                .rename({date_column: 'date'}))
+        if codes is not None:
+            lazy = lazy.filter(pl.col('ts_code').is_in(list(codes)))
+        return lazy.collect()
+
+    # path 为调用方传入的单一 parquet 文件（估值/因子/换手等主表）。若恰好
+    # 撞上重写该文件的任务（如日更）导致的瞬时读取异常，重试后仍失败则降级
+    # 为空 DataFrame（列名与正常路径一致，date_column 已重命名为 'date'），
+    # 不让异常裸抛出来中断调用方的 join/filter 链路。
+    # ts_code 为字符串标识，date_column 为日期，其余列（市值/因子/换手等）
+    # 在调用方多有数值运算或比较（如 total_mv > 0），统一降级为 Float64，
+    # 避免空表上的数值比较因类型不匹配而报错。
+    empty_schema = {c: (pl.Utf8 if c == 'ts_code' else pl.Float64)
+                    for c in columns}
+    empty_schema[date_column] = pl.Date
+    fallback = pl.DataFrame(schema=empty_schema).rename({date_column: 'date'})
+    return read_parquet_with_retry(
+        _scan, fallback=fallback, description=f'日频主表（{path}）')
 
 
 def _financial_asof(base: pl.DataFrame, path: Path, columns: Sequence[str],
@@ -381,13 +397,26 @@ def _financial_asof(base: pl.DataFrame, path: Path, columns: Sequence[str],
 
 def _load_quotes(base_dir: Path, start: date, end: date,
                  codes: Sequence[str] | None) -> pl.DataFrame:
-    quotes = (pl.scan_parquet(str(base_dir / QUOTES_GLOB))
-              .select(['date', 'ts_code', 'close', 'hfq_factor'])
-              .with_columns(pl.col('date').cast(pl.Date))
-              .filter(pl.col('date').is_between(start, end)))
-    if codes is not None:
-        quotes = quotes.filter(pl.col('ts_code').is_in(list(codes)))
-    frame = quotes.collect().sort(['ts_code', 'date'])
+    def _scan() -> pl.DataFrame:
+        quotes = (pl.scan_parquet(str(base_dir / QUOTES_GLOB))
+                  .select(['date', 'ts_code', 'close', 'hfq_factor'])
+                  .with_columns(pl.col('date').cast(pl.Date))
+                  .filter(pl.col('date').is_between(start, end)))
+        if codes is not None:
+            quotes = quotes.filter(pl.col('ts_code').is_in(list(codes)))
+        return quotes.collect().sort(['ts_code', 'date'])
+
+    # quotes/stock/**/*.parquet 按股票/分区切分为大量小文件，若与并发运行
+    # 的每日数据更新任务撞上写入竞态，scan_parquet().collect() 可能触发瞬时
+    # 读取异常。此处与 build.py::_load_snapshot_columns 的保护模式对齐：
+    # 重试后仍失败则降级为空 DataFrame，而不是让异常裸抛出来。
+    frame = read_parquet_with_retry(
+        _scan,
+        fallback=pl.DataFrame(
+            schema={'ts_code': pl.Utf8, 'date': pl.Date, 'ret': pl.Float64}),
+        description=f'行情快照（{QUOTES_GLOB}）')
+    if frame.is_empty():
+        return frame.select(['ts_code', 'date', 'ret'])
     price = (pl.col('close').cast(pl.Float64)
              * pl.col('hfq_factor').cast(pl.Float64))
     return (frame.with_columns(price.alias('__price'))

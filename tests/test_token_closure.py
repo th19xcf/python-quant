@@ -55,7 +55,7 @@ def _write_config(path: Path, *, exempt: bool = False) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
 
 
-def _run(tmp_path: Path, *extra: str) -> int:
+def _run(tmp_path: Path, *extra: str, reminder: bool = True) -> int:
     return report.main([
         '--log', str(tmp_path / 'token_log.csv'),
         '--state', str(tmp_path / 'state.json'),
@@ -63,7 +63,7 @@ def _run(tmp_path: Path, *extra: str) -> int:
         '--gate-skip-log', str(tmp_path / 'gate_skip.log'),
         '--todo-ledger', str(tmp_path / 'todo_ledger.csv'),
         '--budget-config', str(tmp_path / 'budgets.json'),
-        '--reminder',
+        *(['--reminder'] if reminder else []),
         *extra,
     ])
 
@@ -77,16 +77,25 @@ def _overrun_rows() -> list[list[str]]:
     ]
 
 
-def test_new_red_flag_is_printed_immediately(tmp_path, capsys):
+def test_token_new_missing_disclosed_but_not_red(tmp_path, capsys):
     _write_config(tmp_path / 'budgets.json')
-    # token 新单未采集（日期 ≥ 2026-12-10）→ 红灯；即使不足 5 单窗口也要输出
+    # token 新单未采集（日期 ≥ METERING_SINCE）按 2026-12-22 定版口径：只披露、不计红灯
     _write_log(tmp_path / 'token_log.csv', [
         _log_row(task_id='R1', total_tokens='unmeasured',
                  input_tokens='unmeasured', output_tokens='unmeasured'),
     ])
     assert _run(tmp_path) == 0
     out = capsys.readouterr().out
-    assert '新增红灯' in out and 'token 新单未采集' in out
+    # 定时复核：该类缺失不增加红灯计数，也不逐项打印成红灯
+    assert '新增红灯 0 项 / 当前红灯 0 项' in out
+    assert '红灯：' not in out
+    assert 'token 新单未采集' not in out
+
+    # 报告正文仍披露该类缺失，并标明口径排除
+    assert _run(tmp_path, reminder=False) == 0
+    full = capsys.readouterr().out
+    assert '新单未采集 1' in full
+    assert '只披露、不计缺口、不计红灯' in full
 
 
 def test_no_new_signal_keeps_silent(tmp_path, capsys):
