@@ -458,10 +458,19 @@ def test_status_bar_shares_stock_and_data_basis(qapp, tmp_path):
 
 
 def test_nav_tree_greys_unimplemented_items(qapp, tmp_path):
-    """导航树未实现条目置灰并带统一提示，已实现条目保持可点。"""
+    """导航树按实际接入状态分三类：可用 / 未实现置灰 / 无源置灰。
+
+    有源条目必须可点；本地无源的港股与资金流入置灰并给「暂无数据源」；
+    尚未接入的功能置灰并给「未实现」。三种状态的提示文案都取自
+    ``navigation_entries`` 的唯一常量，避免测试再维护第二份文案。
+    """
     from PySide6.QtCore import Qt
 
+    from src.ui.navigation_entries import NO_SOURCE_TOOLTIP, UNIMPLEMENTED_TOOLTIP
     from src.ui.state import app_state
+
+    assert '暂无数据源' in NO_SOURCE_TOOLTIP
+    assert '未实现' in UNIMPLEMENTED_TOOLTIP
 
     app_state.reset()
     window = _build_window(qapp, tmp_path)
@@ -475,12 +484,28 @@ def test_nav_tree_greys_unimplemented_items(qapp, tmp_path):
                 _walk(child)
 
         _walk(window.nav_tree.invisibleRootItem())
-        for text in ('我的自选', '热门概念', '港股通', '研报中心'):
+
+        # 已接入（含 611ca762 启用的「热门概念」）：可点且不带任何置灰提示
+        for text in ('全部A股', '行业板块', '概念板块', '地域板块', '财务分析',
+                     '热门概念', '新股申购', '新股上市', '次新股', 'ETF基金',
+                     'LOF', '分级', '沪市指数', '科创板指'):
+            item = found[text]
+            assert item.flags() & Qt.ItemFlag.ItemIsEnabled, text
+            assert item.toolTip(0) == '', text
+
+        # 本地无源：置灰且提示「暂无数据源」（与「未实现」区分开）
+        for text in ('港股通', '恒生指数', '资金流入'):
             item = found[text]
             assert not (item.flags() & Qt.ItemFlag.ItemIsEnabled), text
-            assert '未实现' in item.toolTip(0), text
-        for text in ('全部A股', '行业板块', '财务分析'):
-            assert found[text].flags() & Qt.ItemFlag.ItemIsEnabled, text
+            assert item.toolTip(0) == NO_SOURCE_TOOLTIP, text
+
+        # 尚未接入：置灰且提示「未实现」
+        for text in ('我的自选', '自定义板块1', '大盘指数', '涨跌幅榜',
+                     '研报中心', '估值分析', '上证50ETF期权', '国债',
+                     '精选层'):
+            item = found[text]
+            assert not (item.flags() & Qt.ItemFlag.ItemIsEnabled), text
+            assert item.toolTip(0) == UNIMPLEMENTED_TOOLTIP, text
     finally:
         app_state.reset()
         window.hide()
