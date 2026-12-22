@@ -9,9 +9,6 @@ __pycache__/
 # 回滚快照根（在 data/ 之外，不进入任何取数链路；data/ 只放正式数据）
 /_backup/
 
-# 公告原件等归档区（在 data/ 之外，避免与数仓镜像混淆；只靠备份仓磁盘留存，不入 Git）
-/_archive/
-
 # Distribution / packaging
 .Python
 build/
@@ -52,6 +49,8 @@ coverage.json
 *.cover
 .hypothesis/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Translations
 *.mo
@@ -291,7 +290,3 @@ _external_inputs/
 /live/reconciliation/*.csv
 # git commit -F 的临时提交消息文件，提交后即删，不入库
 /_msg_backup.txt
-
-# 2026-12-21：备份仓曾跟踪 12 件公告 PDF（主仓已 git rm --cached），本次一并撤出跟踪，磁盘保留。
-# 上面 /docs/evidence/20261219/ann_pdf_text/*.pdf 只覆盖该目录，此处补全局兜底，防其它 PDF 再入库。
-*.pdf
