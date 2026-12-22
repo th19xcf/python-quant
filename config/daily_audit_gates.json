@@ -1,9 +1,9 @@
 {
   "version": 1,
   "updated_at": "2026-12-22",
-  "doc": "日更两道数值门禁配置（tools/daily_audit_gate.py）：double_run = 隔离临时目录重算核心派生表并与正式产物逐行哈希比对；reconcile = 核心表与写入期登记（manifest）/上游覆盖索引（meta/daily_index.parquet）/结构不变量核对。阈值只允许两类来源：① 结构恒等（容差 0，如「派生表一行 = 上游一条 bar」「区间起点不得晚于终点」）；② 写入期登记值（manifest 的 rows）。凡需要业务容差的判据一律不纳入本文件，避免拍脑袋定数。",
+  "doc": "日更两道数值门禁配置（tools/daily_audit_gate.py）：double_run = 隔离临时目录重算核心表并与正式产物逐行哈希比对；reconcile = 核心表与写入期登记（manifest）/上游覆盖索引（meta/daily_index.parquet）/结构不变量核对。阈值只允许三类来源：① 结构恒等（容差 0，如「派生表一行 = 上游一条 bar」「区间起点不得晚于终点」「主键唯一」）；② 写入期登记值（manifest 的 rows）；③ 登记过的源端发布节奏（source_lag_trading_days，仅当 basis 写明实测依据时才允许，用于「源端按 T+N 发布、我方不可能更早」的尾部落后）。凡需要业务容差的判据一律不纳入本文件，避免拍脑袋定数。",
   "double_run": {
-    "dev_note": "默认只纳入可在本地低成本确定性重算的派生表：每一步都只读 data/、只写临时目录。新增表须给出 adapter（tools/daily_audit_gate.py 内注册名）与 basis，证明重算结果与正式产物按输入唯一确定。",
+    "dev_note": "默认只纳入可在本地低成本确定性重算的表：每一步都只读 data/（日线行情另读通达信源 .day），只写临时目录。新增表须给出 adapter（tools/daily_audit_gate.py 内注册名）与 basis，证明重算结果与正式产物按输入唯一确定；aggregate=true 表示产物按标的拆成大量小文件（比对时先按 keys 取两侧交集再整体哈希）。",
     "tables": [
       {
         "table": "st_intervals",
@@ -24,6 +24,26 @@
         "keys": ["trade_date", "ts_code"],
         "window_trading_days": 20,
         "basis": "src/data/limit_board.py 的 _prepare + _apply_marks 即 build() 落盘前的全部口径（build() 之后只做 trade_date 过滤与排序）；复牌首日重估判据读 meta/suspension/suspension_daily.parquet，故日更里 suspension 必须排在 limit_daily 之前（否则比对的是上一版停牌表）；无随机项，同一输入重算逐行相同；窗口取最近 20 个交易日，把耗时限制在单个分区量级。"
+      },
+      {
+        "table": "quotes_daily",
+        "adapter": "quotes_daily",
+        "outputs": ["quotes/stock"],
+        "data_type": "stock",
+        "aggregate": true,
+        "keys": ["ts_code", "date"],
+        "date_column": "date",
+        "window_trading_days": 20,
+        "round_decimals": 6,
+        "workers": 8,
+        "basis": "个股日线行情（quotes/stock/**，一行 = 标的 × 交易日）。复算入口 = src/data/local_store/build.py:build_frame（源 .day → 本地因子快照 qfq/hfq → _derive_price_change → DataSourceBase._normalize_kline，即 build 写盘前的同一份代码），再套写盘前的两道过滤 filter_intraday_rows + filter_nontrading_rows（与 _rebuild_target 同序）；max_days = 窗口 + 4 只取 .day 尾部记录，窗口内每行前收仍由紧邻上一交易日算出。范围 = 最近 20 个交易日（_sessions 日历），比对键 = (ts_code, date)，只比对两侧都有的键：仅存于正式表的行没有源端对应（源端停更后由其它来源补齐/外部导入，实测 2026-12-22 有 238 只无正式件、部分指数源端停在 2026-10），不纳入双跑，由对账的末日判据负责。无逐行出处标记列（fetched_at 类字段不在行情表内，出处只记在逐票侧车 manifest 的 source_mtime_ns，不参与行哈希）。round_decimals=6 只归一 IEEE754 表示噪声（float32 宽化与历史修补行留下的 1e-8 级尾差，实测 2026-12-22 有 4 只票各 1 行 amount 差 1e-8），远细于字段精度（价格 2~3 位、成交量 2 位、金额到元），不是业务容差。"
+      },
+      {
+        "table": "stock_dividend",
+        "adapter": "stock_dividend",
+        "outputs": ["factors/stock_dividend.parquet"],
+        "keys": ["ts_code", "ex_date", "dividend_year", "report_date", "source"],
+        "basis": "个股分红表的派生列（total_div_est_* / est_* / *_effective_date 共 10 列）。复算入口 = tools/derive_total_dividend.py 的 derive() + apply_changes()（官方派生链，纯函数，输入只有表内基础列 cash_div/share_div/*_fix/no_ex_rights 与股本区间事实 meta/factors/stock_shares.parquet，无随机项、无远端调用）。apply_changes 的官方语义是「只替换受影响行（有效层 cash_div_fix 覆盖原始值）的派生列，未受影响行原样写回存量值」，故可比对覆盖面 = 受影响行；基础列被改动会把该行推入受影响集合，从而在比对里现形。表内基础列本身来自远端增量采集（akshare 东财 + 逐期缓存），没有本地可重算的源，不在双跑范围；行数/主键/标的覆盖由同表 reconcile 项负责。比对键 = (ts_code, ex_date, dividend_year, report_date, source)（dataset_contracts 登记的 primary_key）。"
       }
     ]
   },
@@ -56,6 +76,28 @@
         "interval_columns": ["start_date", "end_date"],
         "invariants": ["interval_order"],
         "basis": "行数 = manifest 登记（src/data/st_history.py:build_store 写回 rows/bytes/sha256）；interval_order 判据 start_date <= end_date 恒为 0 违规（2026-12 曾出现 25 条倒置区间且日更全绿，故本表进对账默认集）。"
+      },
+      {
+        "table": "stock_dividend",
+        "path": "factors/stock_dividend.parquet",
+        "manifest": "factors/manifest.json",
+        "code_column": "ts_code",
+        "upstream_data_type": ["stock"],
+        "invariants": ["unique_key"],
+        "unique_key_columns": ["ts_code", "ex_date", "dividend_year", "report_date", "source"],
+        "basis": "行数 = factors/manifest.json 的 files['stock_dividend.parquet'].rows（src/data/factors_manifest.py 按磁盘实测回写，字典式登记）；标的 ⊆ meta/daily_index.parquet 中 data_type=stock 的代码集（结构包含，容差 0；分红可含已退市标的，退市票仍在覆盖索引里）；unique_key 取 dataset_contracts 的 primary_key，重复键行数必须为 0。ex_date 含未来除权日（已公告未实施），行级 max(ex_date) 不是覆盖上界，故不做末日判据。"
+      },
+      {
+        "table": "etf_share_daily",
+        "path": "meta/multi_asset/etf_share_daily.parquet",
+        "manifest": "meta/multi_asset/etf_share_daily.manifest.json",
+        "date_column": "trade_date",
+        "code_column": "ts_code",
+        "upstream_data_type": ["fund"],
+        "source_lag_trading_days": 1,
+        "invariants": ["unique_key"],
+        "unique_key_columns": ["ts_code", "trade_date"],
+        "basis": "指数/ETF 份额日表（tushare fund_share，一行 = ETF × 交易日，fd_share 单位「份」）。不可双跑：全表没有本地源——tools/refresh_etf_share_daily.py 按交易日逐日向 tushare 取数、只做追加、响应不落盘缓存，重算等于重新联网取一遍历史（不同日期快照会变），any 伪造的本地「重算」都不是同一份输入，故改用对账而非伪造比对。对账判据：① 行数 = 数据集侧车 manifest 的 rows（同一次写入按磁盘实测登记）；② 标的 ⊆ meta/daily_index.parquet 中 data_type=fund 的代码集（结构包含，容差 0；实测 2026-12-22 份额 798 只全部在 fund 覆盖索引内）；③ 末日 vs 上游行情末日，source_lag_trading_days=1 登记源端按 T+1 发布（实测 2026-12-22 份额末根 2026-12-21、行情末根 2026-12-22；滞后超过 1 个交易日即判我方少算）；④ 主键 (ts_code, trade_date) 唯一。"
       }
     ]
   }
