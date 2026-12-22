@@ -407,6 +407,23 @@ def test_unfilled_orders_external_form_passes(tmp_path):
     assert contract.write_unfilled_orders(path, UNFILLED) == ref
 
 
+def test_unfilled_orders_default_write_is_external(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    assert set(ref) == set(contract.UNFILLED_ORDERS_EXTERNAL_KEYS)
+    assert 'unfilled_orders' not in ref
+    assert (tmp_path / contract.unfilled_orders_ref_name(path)).is_file()
+
+
+def test_unfilled_orders_inline_requires_explicit_flag(tmp_path):
+    path = tmp_path / 'verdict.md'
+    payload = contract.write_unfilled_orders(path, UNFILLED, inline=True)
+    assert payload == {'unfilled_orders': UNFILLED}
+    assert not any(key in payload for key in
+                   contract.UNFILLED_ORDERS_EXTERNAL_KEYS)
+    assert not (tmp_path / contract.unfilled_orders_ref_name(path)).exists()
+
+
 def test_unfilled_orders_external_missing_file_rejected(tmp_path):
     path = tmp_path / 'verdict.md'
     ref = contract.write_unfilled_orders(path, UNFILLED)

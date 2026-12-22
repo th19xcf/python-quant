@@ -12,7 +12,8 @@
 - ``unfilled_orders`` 二选一：内联数组，或外置三键
   ``unfilled_orders_ref`` / ``unfilled_orders_count`` /
   ``unfilled_orders_sha256``（明细文件与 verdict.md 同目录，读取时核
-  count 与 sha256）。历史内联形态继续有效，不回填、不迁移。
+  count 与 sha256）。写入侧 ``write_unfilled_orders`` 默认产外置三键，
+  内联必须显式 ``inline=True``；历史 5 份内联形态继续有效，不回填、不迁移。
 - 字段一旦变更属口径变更，须同步改本模块、重算全部摘要，并在
   ``docs/L3契约与产物骨架_2026-12-06.md`` 登记。
 """
@@ -867,14 +868,22 @@ def unfilled_orders_ref_name(verdict_path) -> str:
     return Path(verdict_path).stem + UNFILLED_ORDERS_SUFFIX
 
 
-def write_unfilled_orders(verdict_path, orders) -> dict[str, Any]:
-    """把未成交单明细写成与 verdict.md 同目录的 JSON，返回外置三键。
+def write_unfilled_orders(verdict_path, orders, *,
+                          inline: bool = False) -> dict[str, Any]:
+    """写未成交单明细并返回可并入 evidence 的键。
+
+    默认外置：明细写成与 verdict.md 同目录的 JSON，返回
+    ``unfilled_orders_ref`` / ``unfilled_orders_count`` /
+    ``unfilled_orders_sha256`` 三键；内联数组仅作历史兼容，必须显式
+    ``inline=True`` 才返回 ``{'unfilled_orders': [...]}`` 且不落文件。
 
     内容按 ``sort_keys`` 缩进序列化后一次写入；同内容重复调用幂等跳过，
     内容不同拒绝覆盖既有明细文件（与 verdict.md 的不可覆盖口径一致）。
     """
     if not isinstance(orders, list) or not _is_json_value(orders):
         raise ContractError('unfilled_orders: 必须是有限 JSON 数组')
+    if inline:
+        return {'unfilled_orders': orders}
     target = Path(verdict_path).parent / unfilled_orders_ref_name(verdict_path)
     content = json.dumps(orders, ensure_ascii=False, sort_keys=True,
                          indent=2) + '\n'
