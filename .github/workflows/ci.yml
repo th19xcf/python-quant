@@ -62,6 +62,7 @@ jobs:
             tools/factor_ic.py \
             tools/portfolio_optimize.py tools/data_closure_check.py \
             tools/table_invariants.py \
+            tools/daily_audit_gate.py \
             tools/fetch_sector_members.py tools/build_area_map.py \
             tools/run_backtest_spec.py tools/backtest_trust_benchmark.py \
             tools/backtest_queue.py tools/style_attribution.py

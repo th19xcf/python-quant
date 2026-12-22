@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "task": "P2-1 tools 正式入口",
   "doc": "docs/tools正式入口与legacy清单_2026-12-05.md",
   "official_entrypoints": [
@@ -787,6 +787,21 @@
       "callers": [
         "tests/test_factor_ic.py",
         "人工因子初筛与分层单调性复核"
+      ]
+    },
+    {
+      "path": "tools/daily_audit_gate.py",
+      "category": "日更与数据管线",
+      "purpose": "日更两道数值门禁（只读 data/）：双跑对核心派生表在隔离临时目录重算并与正式产物做规范化行内容哈希比对；对账把核心表与写入期登记（manifest rows）及上游覆盖索引（meta/daily_index.parquet）逐项核对行数、标的数、日期覆盖首尾。任一表不一致即退出码 1，不设 warn-only；重算产物只落 work/_scratch 并即时删除。",
+      "usage": [
+        "python tools/daily_audit_gate.py --help",
+        "python tools/daily_audit_gate.py --mode double-run --json",
+        "python tools/daily_audit_gate.py --mode reconcile --target 2026-12-22",
+        "python tools/daily_audit_gate.py --mode double-run --only st_intervals"
+      ],
+      "callers": [
+        "tools/daily_update.py（double_run / reconcile 两步，critical）",
+        "人工复跑门禁"
       ]
     }
   ],

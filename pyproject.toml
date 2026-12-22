@@ -373,6 +373,7 @@ files = [
     "tools/backtest_queue.py",
     "tools/style_attribution.py",
     "tools/factor_ic.py",
+    "tools/daily_audit_gate.py",
     "tools/repro/repro_manifest.py",
     "tools/repro/walk_forward.py",
     "tools/repro/grid_scan.py",

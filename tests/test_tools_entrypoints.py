@@ -72,7 +72,8 @@ def test_registry_covers_all_tracked_scripts():
     missing, extra = _registry_diff(tracked, official, legacy)
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
-    assert len(official) == 56
+    # 2026-12-22 合法新增 tools/daily_audit_gate.py（日更双跑 / 对账两道数值门禁）：57 个。
+    assert len(official) == 57
     assert len(legacy) == 198
 
 

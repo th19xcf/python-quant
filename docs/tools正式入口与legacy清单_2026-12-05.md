@@ -70,6 +70,7 @@
 | 54 | `tools/backtest_queue.py` | 回测与评估 | 回测任务队列与失败重跑：读 JSON/YAML 队列（spec 路径 + 覆盖参数 + 名字）按序执行，并发上限默认 1（最多 4），每任务独立 `state.json` / `task.log`（pending/running/succeeded/failed/cancelled），支持 `--resume` / `--only` / `--dry-run`，队列级锁防同目录并发，退出码区分全成功 0 / 部分失败 1 / 配置错误 2。 | `tests/test_backtest_queue.py`；人工批量回测与失败重跑 |
 | 55 | `tools/style_attribution.py` | 回测与评估 | 类 Barra 自建风格模型的收益归因（只读）：本地列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 `work/`；`unavailable` 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 `data/`。 | `tests/test_style_attribution.py`；人工归因复盘与回测报告风格拆解 |
 | 56 | `tools/factor_ic.py` | 回测与评估 | 因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（`shift(-1)`）禁止前视，缺数据或缺列返回 `requires_data` 与退出码 3，不产假数值。 | `tests/test_factor_ic.py`；人工因子初筛与分层单调性复核 |
+| 57 | `tools/daily_audit_gate.py` | 日更与数据管线 | 日更两道数值门禁（只读 `data/`）：`--mode double-run` 对核心派生表在隔离临时目录重算并与正式产物做规范化行内容哈希比对（st_intervals 走 `build_store(output_dir=…)` 官方对拍入口，limit_daily 复刻 `_prepare+_apply_marks` 落盘前口径）；`--mode reconcile` 把核心表与写入期登记（manifest rows）及上游覆盖索引（`meta/daily_index.parquet`）逐项核对行数、标的数、日期覆盖首尾，并区分「我方少算」与「源端未发布」。任一表不一致即退出码 1，不设 warn-only；重算产物只落 `work/_scratch/` 并即时删除。配置与阈值来源见 `config/daily_audit_gates.json` 的 `basis`。 | `tools/daily_update.py` 的 `double_run` / `reconcile` 两步（critical）；`tests/test_daily_audit_gate.py`；人工复跑门禁 |
 
 常用命令：
 
