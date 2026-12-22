@@ -194,6 +194,7 @@
     "tests/test_factor_lib.py",
     "tests/test_factor_lib_panel_cache_key.py",
     "tests/test_factor_panel_truncation.py",
+    "tests/test_factor_panel_units.py",
     "tests/test_factor_preprocess_single_impl.py",
     "tests/test_factor_registry_direction.py",
     "tests/test_factor_registry_no_ghost.py",
