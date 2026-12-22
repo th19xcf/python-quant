@@ -95,3 +95,48 @@ def test_build_partition_manifest_idempotent_keeps_dir(tmp_path):
     assert '未变' in message
     assert first == second
     assert second['dir'] == 'meta/st/daily'
+
+
+def test_sidecar_rows_excluded_from_totals_but_kept_in_files(tmp_path):
+    """sidecar（completeness）只进 files 段记条数，不进顶层 rows / max_date / trading_days。
+
+    背景（2026-12-22）：``meta/margin_detail`` 的 files 段把 completeness.parquet 的
+    4,063 行并进数据集合计，顶层 rows 与磁盘实测差 31,455 行、max_date 落后 11 天。
+    """
+    root = tmp_path / 'store'
+    _part_parquet(root / 'meta' / 'margin_detail' / 'margin_detail_202001.parquet', days=3)
+    sidecar = root / 'meta' / 'margin_detail' / 'completeness.parquet'
+    pl.DataFrame({
+        'trade_date': [date(2020, 1, day) for day in range(1, 6)],
+        'is_complete': [True] * 5,
+    }).write_parquet(sidecar)
+    contract = _contract('margin_detail')
+
+    payload = build_payload(contract, root)
+
+    assert payload['rows'] == 3
+    assert payload['max_date'] == '2020-01-03'
+    assert payload['trading_days'] == 3
+    assert [item['path'] for item in payload['files']] == [
+        'margin_detail_202001.parquet', 'completeness.parquet']
+    main, aux = payload['files']
+    assert 'role' not in main
+    # 条数仍保留，供追溯；角色标记说明它不参与任何顶层合计
+    assert aux['rows'] == 5
+    assert aux['role'] == 'auxiliary'
+    assert aux['note']
+
+
+def test_sidecar_entry_verifies_against_disk(tmp_path):
+    """落盘后 sidecar 条目仍可解析且 rows / bytes 与磁盘一致（核对工具零问题）。"""
+    root = tmp_path / 'store'
+    _part_parquet(root / 'meta' / 'margin_detail' / 'margin_detail_202001.parquet', days=3)
+    pl.DataFrame({
+        'trade_date': [date(2020, 1, day) for day in range(1, 6)],
+        'is_complete': [True] * 5,
+    }).write_parquet(root / 'meta' / 'margin_detail' / 'completeness.parquet')
+    contract = _contract('margin_detail')
+    write_manifest(contract, root)
+
+    result = check_manifest(root / 'meta/margin_detail/manifest.json', root, FactsCache())
+    assert [i for i in result.issues if i.kind in ('file_missing', 'rows', 'bytes')] == []

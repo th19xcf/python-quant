@@ -7,6 +7,10 @@ r"""为分区数据集生成目录级 ``manifest.json``（分区清单 + 总行�
 
 格式与 ``meta/st/daily/manifest.json`` 一致：``range`` / ``max_date`` / ``rows`` /
 ``files[]``（path / rows / start / end / bytes），并补 ``trading_days`` 与 ``dir``。
+顶层 ``rows`` / ``range`` / ``max_date`` / ``trading_days`` 只统计契约 pattern 命中的
+主要数据分片；同目录的 sidecar（``completeness.parquet`` 等）仍进 ``files`` 段、
+保留各自 ``rows`` 供追溯，但 ``role=auxiliary`` 且不参与任何顶层合计（2026-12-22
+两融明细目录即因 sidecar 计入 ``files`` 合计而账实不符）。
 ``files[].path`` 只写裸文件名，``dir`` 给出相对列存根的目录，两条一起才能被
 任何消费方解析（缺 ``dir`` 时裸文件名会被按仓库根解析成假 ``file_missing``）。
 幂等：内容（文件清单、行数、日期边界）未变时不重写，保留原 ``built_at``。
@@ -41,11 +45,26 @@ from src.data.dataset_contracts import (  # noqa: E402
 
 DEFAULT_ROOT = ROOT / 'data' / 'local_store'
 
+#: 非主要数据分片（完整性／覆盖等 sidecar）条目上打的角色标记。
+AUXILIARY_ROLE = 'auxiliary'
+#: 与 :data:`AUXILIARY_ROLE` 配套的说明，写进条目 ``note``。
+AUXILIARY_NOTE = '辅助文件（完整性／覆盖等 sidecar）：rows 仅供追溯，不计入顶层 rows / max_date'
+
 
 def _iso(value: Any) -> str | None:
     if value is None:
         return None
     return str(value)[:10]
+
+
+def auxiliary_files(contract: Any, root: Path, primary: list[Path]) -> list[Path]:
+    """同目录内不属主要数据分片的 ``*.parquet``（sidecar / 完整性表）。"""
+    dir_path = root / Path(str(contract.manifest)).parent
+    if not dir_path.is_dir():
+        return []
+    known = {p.resolve() for p in primary}
+    return sorted(p for p in dir_path.glob('*.parquet')
+                  if p.is_file() and p.resolve() not in known)
 
 
 def build_payload(contract: Any, root: Path) -> dict[str, Any]:
@@ -81,6 +100,15 @@ def build_payload(contract: Any, root: Path) -> dict[str, Any]:
             end = part_end
     trading_days = int(pl.scan_parquet([str(p) for p in files]).select(
         pl.col(contract.date_column).n_unique()).collect().item())
+    # sidecar 只记账不入合计：entries 里保留条数供追溯，顶层统计量仍按主要分片算。
+    for path in auxiliary_files(contract, root, files):
+        entries.append({
+            'path': path.name,
+            'rows': int(pl.scan_parquet(str(path)).select(pl.len()).collect().item()),
+            'bytes': path.stat().st_size,
+            'role': AUXILIARY_ROLE,
+            'note': AUXILIARY_NOTE,
+        })
     return {
         'mode': 'full',
         'dir': dir_rel,
