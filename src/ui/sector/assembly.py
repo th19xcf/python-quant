@@ -85,7 +85,7 @@ MEMBER_HEADERS: tuple[str, ...] = (
 MEMBER_QUOTE_COLUMNS: tuple[str, ...] = ('date', 'close', 'pct_chg', 'volume', 'amount')
 #: 换手率事实表（与 ``src.data.local_store.turnover`` 同一路径口径）
 TURNOVER_REL = Path('factors') / 'stock_turnover.parquet'
-#: 估值日频快照（总市值，单位万元）
+#: 估值日频快照（总市值，单位元，与 ``valuation_daily`` 原值一致）
 VALUATION_REL = Path('meta') / 'financials' / 'valuation_daily.parquet'
 
 #: ``area`` 被误写成证监会行业门类的判据（与
@@ -738,7 +738,7 @@ def _member_turnover(base: Path, codes: Iterable[str],
 
 def _member_total_mv(base: Path, codes: Iterable[str],
                      target: date) -> tuple[dict[str, float], bool]:
-    """``ts_code`` → 最新总市值（亿元，源表单位万元）；返回 ``(映射, 估值表是否可用)``。"""
+    """``ts_code`` → 最新总市值（亿元，源表单位元 ÷ 1e8）；返回 ``(映射, 估值表是否可用)``。"""
     path = base / VALUATION_REL
     if not path.exists():
         return {}, False
@@ -756,7 +756,7 @@ def _member_total_mv(base: Path, codes: Iterable[str],
     except (OSError, pl.exceptions.PolarsError):
         return {}, False
     return {
-        str(record['ts_code']): float(record['total_mv']) / 1e4
+        str(record['ts_code']): float(record['total_mv']) / 1e8
         for record in frame.iter_rows(named=True)
         if record['total_mv'] is not None
     }, True

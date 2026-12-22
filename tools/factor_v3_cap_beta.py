@@ -54,7 +54,7 @@ EXCESS_PP = 0.018439  # 月频 v3 相对 v1 的年化增量（已测）
 
 
 def load_cap_arrays() -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
-    """估值表 circ_mv（万元）按代码切片，仅取 >= 预热起点。"""
+    """估值表 circ_mv（元）按代码切片，仅取 >= 预热起点。"""
     df = pl.scan_parquet(VALUATION).select(['ts_code', 'trade_date', 'circ_mv']).filter(
         (pl.col('trade_date') >= date(2009, 8, 1)) & pl.col('circ_mv').is_not_null()).collect()
     df = df.sort(['ts_code', 'trade_date'])

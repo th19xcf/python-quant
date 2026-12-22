@@ -175,7 +175,7 @@ def test_industry_panel_columns_sort_and_counts(tmp_path):
         '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
     })
     _write_valuation(tmp_path, dict.fromkeys(
-        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (2e9, 1e9)))
 
     panel = load_industry_panel(tmp_path)
 
@@ -215,7 +215,7 @@ def test_industry_panel_keeps_row_when_index_shard_missing(tmp_path):
         '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
     })
     _write_valuation(tmp_path, dict.fromkeys(
-        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (2e9, 1e9)))
     (tmp_path / 'quotes' / 'index' / 'sh' / '801780.SH.parquet').unlink()
 
     panel = load_industry_panel(tmp_path)
@@ -303,7 +303,7 @@ def test_concept_name_falls_back_to_sector_id_when_blank(tmp_path):
         ('concept:乙', None, '600000.SH'),
     ])
     _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 1e9)})
-    _write_valuation(tmp_path, {'000001.SZ': (2e5, 1e5), '600000.SH': (2e5, 1e5)})
+    _write_valuation(tmp_path, {'000001.SZ': (2e9, 1e9), '600000.SH': (2e9, 1e9)})
 
     panel = load_concept_panel(tmp_path)
 
@@ -344,7 +344,7 @@ def _write_stock_quotes(root: Path, specs: dict[str, tuple[float, float]]) -> No
 
 
 def _write_valuation(root: Path, specs: dict[str, tuple[float, float]]) -> None:
-    """估值夹具：``ts_code -> (total_mv, circ_mv)``，单位万元，日期为当日。"""
+    """估值夹具：``ts_code -> (total_mv, circ_mv)``，单位元（与正式表一致），日期为当日。"""
     target = root / 'meta' / 'financials'
     target.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
@@ -379,7 +379,7 @@ def test_region_panel_maps_stock_area_through_area_map(tmp_path):
     _write_area_map(tmp_path, [('深圳', '深圳市', '440300', 'city'),
                                ('上海市', '上海市', '310000', 'province')])
     _write_stock_quotes(tmp_path, {'000001.SZ': (1.0, 1e9), '600000.SH': (-1.0, 2e9)})
-    _write_valuation(tmp_path, {'000001.SZ': (2e5, 1e5), '600000.SH': (2e5, 1e5)})
+    _write_valuation(tmp_path, {'000001.SZ': (2e9, 1e9), '600000.SH': (2e9, 1e9)})
 
     panel = load_region_panel(tmp_path)
 
@@ -487,7 +487,7 @@ def test_industry_page_footnote_labels_each_column_weighting(qapp, tmp_path):
         '000725.SZ': (-3.0, 1e10), '002415.SZ': (-1.0, 1e10),
     })
     _write_valuation(tmp_path, dict.fromkeys(
-        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (200_000.0, 100_000.0)))
+        ('000001.SZ', '600036.SH', '000725.SZ', '002415.SZ'), (2e9, 1e9)))
 
     page = IndustrySectorPage()
     page.render_panel(load_industry_panel(tmp_path))

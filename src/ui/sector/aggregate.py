@@ -9,9 +9,9 @@
      （``Σpct_chg×circ_mv / Σcirc_mv``），停牌与当日无行情（含当日 ``pct_chg``
      为空）的成分为剔除项；
    - ``成交额(亿)``：成分股当日成交额求和（元 → 亿元）；
-   - ``换手率%``：``Σ成交额 ÷ Σ流通市值 × 100``（两者同币种，固定这一种，
+   - ``换手率%``：``Σ成交额 ÷ Σ流通市值 × 100``（两者同为元，固定这一种，
      不混用 ``Σ成交量 ÷ Σ流通股本``）；
-   - ``总市值(亿)``：成分股总市值求和（源表单位万元 → 亿元）；
+   - ``总市值(亿)``：成分股总市值求和（源表单位元 → 亿元，除以 1e8）；
    - ``涨/跌家数``：当日上涨 / 下跌家数，平盘既不计入上涨也不计入下跌；
    - ``领涨股``：当日涨幅最大的成分「名称 ±x.xx%」，同幅时取流通市值大者。
 
@@ -50,7 +50,7 @@ REGION_HEADERS: tuple[str, ...] = ('序号', '地域', '成分家数') + AGGREGA
 
 #: 证券基础信息（名称）
 STOCK_BASIC_REL = Path('meta') / 'stock_basic.parquet'
-#: 估值日频快照（总市值 / 流通市值，单位万元）
+#: 估值日频快照（总市值 / 流通市值，单位元，与 ``valuation_daily`` 原值一致）
 VALUATION_REL = Path('meta') / 'financials' / 'valuation_daily.parquet'
 #: 个股日线（按市场分目录）
 STOCK_QUOTE_GLOB = 'quotes/stock/**/*.parquet'
@@ -262,10 +262,12 @@ def aggregate_sector_metrics(members: pl.DataFrame,
             pl.when(circ_sum > 0).then(weighted_num / circ_sum)
             .otherwise(None).alias('pct_chg'),
             pl.when(has_amount).then(amount_sum).otherwise(None).alias('amount'),
+            # amount 与 circ_mv 同为元，直接相除即换手率（不再按万元缩 1e4）
             pl.when((circ_sum > 0) & has_amount)
-            .then(amount_sum / (circ_sum * 1e4) * 100)  # circ_mv 源表单位万元
+            .then(amount_sum / circ_sum * 100)
             .otherwise(None).alias('turnover'),
-            pl.when(has_total_mv).then(pl.col('total_mv').sum() / 1e4)
+            # 源表单位元，显示为亿元需除以 1e8
+            pl.when(has_total_mv).then(pl.col('total_mv').sum() / 1e8)
             .otherwise(None).alias('total_mv'),
             (pl.col('pct_chg') > 0).sum().alias('up_n'),
             (pl.col('pct_chg') < 0).sum().alias('down_n'),

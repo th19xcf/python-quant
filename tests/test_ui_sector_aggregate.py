@@ -74,9 +74,9 @@ def _write_store(root: Path, *, with_valuation: bool = True) -> None:
             'ts_code': ['000001.SZ', '000002.SZ', '600000.SH',
                         '600001.SH', '600002.SH'],
             'trade_date': [_LAST] * 5,
-            # 源表单位万元；流通市值是加权与换手率的分母
-            'total_mv': [200_000.0, 400_000.0, 800_000.0, 50_000.0, 60_000.0],
-            'circ_mv': [100_000.0, 300_000.0, 600_000.0, 50_000.0, 60_000.0],
+            # 源表单位元（与正式 valuation_daily 一致）；流通市值是加权与换手率的分母
+            'total_mv': [2e9, 4e9, 8e9, 5e8, 6e8],
+            'circ_mv': [1e9, 3e9, 6e9, 5e8, 6e8],
         }).write_parquet(root / 'meta' / 'financials' / 'valuation_daily.parquet')
     _write_quote(root, '000001.SZ', pct=10.0, amount=1e8)
     _write_quote(root, '000002.SZ', pct=-5.0, amount=2e8)
