@@ -1,20 +1,33 @@
-# 交接：qfq 偏离 vs 除权记录不变量（2026-12-19，调用到 60 次停手）
+# 交接：涨跌幅榜冷启动快照（2026-12-22）
 
-## 目标
-查清「前复权价与原始价偏离>0.5% 但无对应除权记录」的行成因（上游报 2,318 行/11 只，样例 000620.SZ 2025-05-13）。
+## 状态
+代码与测试已完成并验证，**提交被 backup.lock 拦住，尚未入库**。
 
-## 已完成
-- 口径复现：|qfq_factor−1|>0.005 且该行之后无任何 ex_date → **2,181 行 / 5 只**（work/qfq_invariant_scan.{py,csv}）。
-  833994.BJ 738、833874.BJ 677、688086.SH 344、688555.SH 233、300799.SZ 189。
-- 变体核对：变体二（到行情末行）、变体四（以 stock_adj_factor 为行源）同为 2,181/5；变体三（只认现金>0/送转>0）多出 000691/600405/300176 共 491 行，经核定是 0 值/配股事件的误报。
-- 归因：① 分红表漏行 2,181 行（5 只在 stock_dividend 整只 0 行，因子台阶形态正常）；② 0；③ 0。
-- 000620.SZ 2025-05-13 实测偏离 0（qfq=1.0、close=pre_close=1.70），上游样例与本地数据不符 → 2,318/11 未复现，差 137 行/6 只，仓库无该上游脚本或清单。
-- 回测影响：2,181 行均在 2015-12-15～2021-05-24（评测窗口内）；5 只均以 stale_feed 进 universe_exclusions → 按当前排除口径入池 0 行；若按历史上市期纳入退市股，则 688086/688555/300799 的 766 行进样本。
-- 已落文件：docs/evidence/20261219/qfq偏离除权不变量排查_2026-12-19.md；docs/数据表不变量清单_2026-12-19.md（新增 INV-STOCK-QFQ-01 与零覆盖记 unknown 规则）；docs/ops/todo_ledger.csv 追加 TODO-0076（待派）。
-- 未调 0.5% 阈值；未写 stock_dividend（另一会话正在同日合并清理，DG-35 禁并行写）；未碰 dividend_event 缺 ex_date、数据地图/文件地图/快照_auto。
+## 待做（锁释放后一条命令）
+```
+.venv\Scripts\python.exe tools\finalize_commit.py --paths src/ui/market_lists/rank_snapshot.py --paths src/ui/market_lists/assembly.py --paths src/ui/sector/aggregate.py --paths tools/daily_update.py --paths tests/test_ui_rank_snapshot.py --paths tests/test_daily_update_guards.py --paths config/test_offline_registry.json --paths "docs/数据缺口登记.md" --message "<见下>" --apply --oneline
+```
+> 本次改动不属目录前缀，不得用 `--paths src` 之类宽路径；工作区里 `src/risk/*`、`docs/数据地图.*`、`docs/数据快照_auto.md` 是其它会话的在途改动，不要带。
 
-## 待办 / 下一步
-1. 补分红记录：833994.BJ/833874.BJ/688086.SH/688555.SH/300799.SZ（BJ/新三板与退市股历史分红），走既有采集通道，改完重算 stock_adj_factor 并复跑不变量。
-2. 向上游索取 2,318/11 的清单或脚本，核对 137 行/6 只差额。
-3. 若确认回测按历史上市期纳入退市股，需评估 766 行对 2020–2021 截面收益的影响。
-4. 本次改动（docs×3+work 脚本）未提交 git；工作区另有会话在跑，需独自包提交时只 add 上述 4 个文件并做备份同步。
+commit message（标题 + 5 条正文，无空行无 BOM）：
+```
+perf(ui): 涨跌幅榜冷启动改读日更快照，页面加载由 29.8s 降到 11ms
+- 新增 src/ui/market_lists/rank_snapshot.py：最新交易日截面物化为 199KB / 5,575 行快照，失效判据 = daily_index、stock_basic、valuation_daily、data_version 的 size+mtime 与内容摘要，过期即重建、重建失败回落实时
+- assembly：涨幅榜 / 成交额榜 / 自选改读快照，排序与文本化仍走同一 _snapshot_panel；实测前 50 名逐值相同、总行数同为 100
+- aggregate：去掉 scan 前的重复 glob（5,926 分片目录遍历两遍，实测省 167ms），新增 refresh 参数供快照重建跳过进程内缓存
+- daily_update：新增非致命步 ui_rank_snapshot（version 之后、backup_consistency 之前），同步 test_daily_update_guards 步数与位置断言 69→70
+- 新增 tests/test_ui_rank_snapshot.py（17 例：生成、失效重建、内容摘要、逐值对拍、兜底）
+```
+token 流水已补录（`logs/token_log.csv` 601 行，calls 48 / 63 min），重跑时 token 门禁可通过。
+
+## 已实测（真实列存）
+- 冷启动分片读取 20.3~25.9 s（占 >95%）；valuation 0.55~0.63 s；ret20+取截面 19 ms；名称 12~17 ms；100 行文本化 0.5 ms；Qt 灌表 100×7 0.7 ms
+- 冷启动（快照缺失，含生成）21.0~23.5 s；快照命中 33~57 ms；面板缓存命中 11 ms；快照生成 21.4~23.5 s（199 KB / 5,575 行）
+- 日更增量：+23.5 s（对照 2026-12-22 全链 2,697.4 s，≈+0.9%）
+- 对拍：pct / amount 两榜 100 行 vs 100 行，前 50 名逐值 0 差异、全量 0 差异
+- 测试：tests/test_ui_rank_snapshot.py 17 例通过；相关 52 例（market_lists / sector_aggregate / guards 步骤计划）通过；ruff 对本次改动文件全绿
+
+## 已知遗留
+- `tools/daily_update.py:2478` 有既有 ruff C416（非本次引入，未改）
+- 快照失效判据依赖 build 重写 `meta/daily_index.parquet`；绕过 build 直接改写 quotes 分片属数据治理违规，不在判据覆盖内（已在模块 docstring 写明）
+- 本机 `.git/index.lock` / backup.lock 出现时按规则停手，不删除
