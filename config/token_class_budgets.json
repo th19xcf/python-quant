@@ -1,9 +1,35 @@
 {
-  "version": 2,
+  "version": 3,
   "note": "分类调用预算：budget=派单默认预算（不含提交/备份/门禁往返），baseline=该类最小可行成本，派单覆盖低于 baseline 即判 structural；超支二分 structural/waste 见 tools/token_budget.classify_overrun；连续 2 轮复核出现 waste 超支才下调一档且不低于 baseline；budget_exempt=true 的类不动",
   "submit_overhead": {
     "default": 6,
-    "note": "提交/备份/门禁往返固定开销（finalize_commit 试错、token 门禁拦截、backup.lock 等待）；不计入任务预算，报告里单列；按单实测值写入 work/logs/token_submit_overhead.csv"
+    "target": 4,
+    "breakdown": [
+      {"name": "读规则/索引", "calls": 1, "mergeable": false},
+      {"name": "建台账行", "calls": 1, "mergeable": true, "how": "与流水追加同一轮执行（同一命令串联）"},
+      {"name": "对账/复核", "calls": 1, "mergeable": true, "how": "并入 token_log_append 回显，不单独再查"},
+      {"name": "刷 token 流水", "calls": 1, "mergeable": true, "how": "与台账行同一条命令，省 1 次"},
+      {"name": "写回报", "calls": 1, "mergeable": true, "how": "与 work/handoff.md 落盘同一条消息，只写一行引用"},
+      {"name": "提交+备份+推送", "calls": 1, "mergeable": false, "how": "finalize_commit --apply --oneline 一条命令走完"}
+    ],
+    "note": "提交/备份/门禁往返固定开销（finalize_commit 试错、token 门禁拦截、backup.lock 等待）；不计入任务预算，报告里单列；按单实测值写入 work/logs/token_submit_overhead.csv；target=合并后目标值（台账行+流水、对账并入回显、回报并入 handoff，共省 2 次）"
+  },
+  "structural": {
+    "measured_on": "2026-12-22",
+    "window": "2026-12-04~2026-12-22",
+    "samples": 393,
+    "min_samples": 9,
+    "empirical_p75": {
+      "research": 37,
+      "data": 55,
+      "engineering": 37,
+      "verification": 31,
+      "rules": 27,
+      "docs": 34,
+      "ops": 40,
+      "query": 10
+    },
+    "note": "结构性开销两层定义：①固定交接开销 submit_overhead.default=6 次/单，判超支前先从 tool_calls 扣掉；②类经验基线 empirical_p75=该类实测工作量（tool_calls-6）的 P75。工作量 > 派单预算 且 ≤ empirical_p75 判 within_band（基线定低的系统性偏差，只提示调整，不计超支、不计红灯）；超过 empirical_p75 才记 structural；有浪费证据（四类归因/坑位）一律记 waste 计红灯，不受本块影响。样本 < min_samples 的类不启用经验基线，退回只看预算"
   },
   "classes": {
     "research": {"budget": 25, "baseline": 25, "budget_exempt": false},
