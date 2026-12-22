@@ -59,13 +59,13 @@ class MainWindowMenuMixin:
         self.add_menu_actions(trade_menu, [
             ("传统交易", None),
             ("条件单", None),
-            ("新股申购", None),
+            ("新股申购", self.open_new_stock_page),
         ])
 
         # 发现菜单
         discovery_menu = menu_bar.addMenu("发现")
         self.add_menu_actions(discovery_menu, [
-            ("热点主题", None),
+            ("热点主题", self.open_hot_theme_page),
             ("资金流向", None),
             ("研报中心", None),
         ])
@@ -200,6 +200,14 @@ class MainWindowMenuMixin:
         if hasattr(self, 'show_market_content'):
             self.show_market_content(clear_nav_selection=True)
         self.data_view_manager.show_index_overview()
+
+    def open_hot_theme_page(self) -> None:
+        """菜单「发现 → 热点主题」：打开热点主题页签（默认涨幅榜）。"""
+        self.show_market_list_page('hot_theme', 'pct')
+
+    def open_new_stock_page(self) -> None:
+        """菜单「交易 → 新股申购」：打开新股页签（默认新股上市）。"""
+        self.show_market_list_page('new_stock', 'listing')
 
     def open_quant_workbench(self) -> None:
         """打开「回测工作台」标签页（新建回测 / 运行队列 / 结果看板 / 运行清单）。

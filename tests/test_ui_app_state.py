@@ -12,6 +12,8 @@ from pathlib import Path
 from src.ui.navigation_entries import (
     UNIMPLEMENTED_TOOLTIP,
     is_nav_item_supported,
+    is_no_source_item,
+    nav_item_tooltip,
     select_tab,
 )
 from src.ui.state import UNSET, AppState
@@ -201,12 +203,27 @@ def test_unimplemented_nav_items_are_rejected():
     for text, parent in (
         ('我的自选', '自选股'),
         ('大盘指数', '全景图'),
-        ('热门概念', '热点主题'),
+        ('资金流入', '热点主题'),
         ('港股通', '港股'),
+        ('恒生指数', '港股'),
         ('研报中心', '发现'),
-        ('行业板块', '全景图'),  # 只有当父节点是「沪深京板块」才算实现
+        ('上证50ETF期权', '期权'),
     ):
         assert not is_nav_item_supported(text, parent), (text, parent)
+
+
+def test_no_source_items_carry_no_source_tooltip():
+    """本地无源（港股、资金流入）与「未实现」分开：置灰文案不同。"""
+    for text, parent in (
+        ('资金流入', '热点主题'),
+        ('港股通', '港股'),
+        ('恒生指数', '港股'),
+        ('港股', ''),
+    ):
+        assert is_no_source_item(text, parent), (text, parent)
+        assert '暂无数据源' in nav_item_tooltip(text, parent), (text, parent)
+    assert '暂无数据源' not in nav_item_tooltip('大盘指数', '全景图')
+    assert nav_item_tooltip('涨幅榜', '热点主题') == ''
 
 
 def test_implemented_nav_items_are_accepted():

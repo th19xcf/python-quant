@@ -69,7 +69,8 @@ class MarketSnapshot:
     """一个交易日的个股快照。
 
     ``rows`` 只含**当日有行情**的个股（``date == trade_date``），列：
-    ``ts_code / name / pct_chg / amount / total_mv / circ_mv / ret20``。
+    ``ts_code / name / close / pct_chg / amount / total_mv / circ_mv / ret20``。
+    ``close`` 只供「热点主题」榜单页显示最新价，六列聚合不使用它。
     """
 
     trade_date: date | None
@@ -123,7 +124,7 @@ def _read_stock_quotes(base: Path, target: date) -> tuple[pl.DataFrame, date | N
         (pl.col('adj') / pl.col('adj').shift(20).over('ts_code') - 1).alias('ret20'))
     snapshot = (
         frame.filter(pl.col('date') == pl.lit(latest))
-        .select(['ts_code', 'pct_chg', 'amount', 'ret20'])
+        .select(['ts_code', 'close', 'pct_chg', 'amount', 'ret20'])
         .with_columns(pl.col('ts_code').cast(pl.String))
     )
     return snapshot, latest, True

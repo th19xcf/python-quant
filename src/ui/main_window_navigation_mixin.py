@@ -8,7 +8,19 @@ import contextlib
 
 from PySide6.QtCore import Qt
 
-from src.ui.navigation_entries import is_nav_item_supported, select_tab
+from src.ui.navigation_entries import (
+    HOT_CONCEPT_ITEM,
+    HOT_THEME_ITEMS,
+    HOT_THEME_PARENT,
+    NEW_STOCK_ITEMS,
+    NEW_STOCK_PARENT,
+    NO_SOURCE_PARENTS,
+    PARENT_ENTRY_PAGES,
+    SECTOR_ITEMS,
+    SECTOR_PARENTS,
+    is_nav_item_supported,
+    select_tab,
+)
 from src.utils.logger import logger
 
 
@@ -88,18 +100,42 @@ class MainWindowNavigationMixin:
                 logger.warning("财务分析入口不可用：财务页尚未初始化")
             return
 
-        # 「沪深京板块」下的行业/概念/地域：切到行情页内的对应板块页，不回落原行情内容
-        sector_pages = {"行业板块": 0, "概念板块": 1, "地域板块": 2}
+        # 「沪深京板块」/「全景图」下的行业/概念/地域：切到行情页内的对应板块页
         parent = item.parent() if hasattr(item, 'parent') else None
         parent_text = parent.text(0) if parent is not None else ''
+
+        # 本地确定无源的父节点（港股）：只提示，不发请求、不造占位数据
+        if text in NO_SOURCE_PARENTS:
+            self.statusBar().showMessage(NO_SOURCE_PARENTS[text], 5000)
+            logger.info(f"导航条目无数据源: {text}")
+            return
+
+        # 父节点直接点开第一子页（热点主题 → 涨幅榜，新股 → 新股上市）
+        if text in PARENT_ENTRY_PAGES:
+            group, key = PARENT_ENTRY_PAGES[text]
+            self.show_market_list_page(group, key)
+            return
 
         # 白名单外的条目不再静默回落到行情页：未实现就在建树时置灰，这里兜底忽略
         if not is_nav_item_supported(text, parent_text):
             logger.info(f"导航条目未接实现，忽略点击: {text}")
             return
 
-        if text in sector_pages and parent_text == "沪深京板块":
-            self.show_sector_page(sector_pages[text])
+        if text in SECTOR_ITEMS and parent_text in SECTOR_PARENTS:
+            self.show_sector_page(SECTOR_ITEMS[text])
+            return
+
+        # 「热点主题 → 热门概念」复用「行情 → 概念板块」页，不另造概念聚合
+        if text == HOT_CONCEPT_ITEM and parent_text == HOT_THEME_PARENT:
+            self.show_sector_page(SECTOR_ITEMS['概念板块'])
+            return
+
+        if parent_text == HOT_THEME_PARENT and text in HOT_THEME_ITEMS:
+            self.show_market_list_page('hot_theme', HOT_THEME_ITEMS[text])
+            return
+
+        if parent_text == NEW_STOCK_PARENT and text in NEW_STOCK_ITEMS:
+            self.show_market_list_page('new_stock', NEW_STOCK_ITEMS[text])
             return
 
         market_view_items = {
@@ -170,6 +206,34 @@ class MainWindowNavigationMixin:
         self.tab_widget.setCurrentWidget(self.market_tab)
         page.show_sector(index)
         self._sync_sector_nav_selection(index)
+
+    def show_market_list_page(self, group: str, key: str) -> None:
+        """打开「热点主题 / 新股」列表页：一个父菜单一个页签，子页在页签内切换。
+
+        页签与页面都按需创建（首次点击才建、建好复用），切换到已加载过的子页
+        不重复读盘（装配层按 ``(列存根, 口径键)`` 缓存）。
+        """
+        from PySide6.QtWidgets import QStackedWidget
+
+        from src.ui.market_lists.page import GROUP_TITLES, create_market_list_page
+
+        pages = getattr(self, 'market_list_pages', None)
+        if pages is None:
+            pages = self.market_list_pages = {}
+        tab = pages.get(('tab', group))
+        if tab is None:
+            tab = QStackedWidget()
+            tab.setObjectName(f'marketListStack_{group}')
+            self.tab_widget.addTab(tab, GROUP_TITLES[group])
+            pages[('tab', group)] = tab
+        page = pages.get((group, key))
+        if page is None:
+            page = create_market_list_page(group, key, host=self)
+            tab.addWidget(page)
+            pages[(group, key)] = page
+        tab.setCurrentWidget(page)
+        self.tab_widget.setCurrentWidget(tab)
+        page.ensure_loaded()
 
     def show_market_content(self, clear_nav_selection: bool = False) -> None:
         """切到顶层「行情」页并显示原行情内容（堆叠第 0 页）。"""

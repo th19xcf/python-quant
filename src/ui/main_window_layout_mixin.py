@@ -35,7 +35,7 @@ from src.ui.data_market_renderer import (
     UPDOWN_COLOR_FLAT,
     UPDOWN_COLOR_UP,
 )
-from src.ui.navigation_entries import UNIMPLEMENTED_TOOLTIP, is_nav_item_supported
+from src.ui.navigation_entries import nav_item_tooltip
 from src.ui.state import app_state
 from src.ui.tabbed_page_container import TabbedPageContainer
 from src.ui.table_sizing import FIXED_ROW_HEIGHT, SEQ_COLUMN_WIDTH
@@ -265,10 +265,11 @@ class MainWindowLayoutMixin:
         for child in children:
             child_item = QTreeWidgetItem(item)
             child_item.setText(0, child)
-            # 未接实现的条目置灰并给统一提示：避免"看起来可点、点了静默回到行情页"
-            if not is_nav_item_supported(child, title):
+            # 未接入条目置灰并给统一提示：未实现 / 暂无数据源两种文案
+            tooltip = nav_item_tooltip(child, title)
+            if tooltip:
                 child_item.setFlags(child_item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                child_item.setToolTip(0, UNIMPLEMENTED_TOOLTIP)
+                child_item.setToolTip(0, tooltip)
 
         # 展开第一项
         if title == "自选股":
