@@ -151,7 +151,7 @@ def test_daily_missing_rate(tmp_path, capsys):
 
 
 def test_token_missing_split_historical_and_new(tmp_path, capsys):
-    """历史不可补与新单未采集分开计数，新单缺口单独进红灯。"""
+    """历史不可补与新单未采集分开计数；token 三列口径排除后只披露、不计红灯。"""
     _write(tmp_path / 'token_log.csv', [
         _line(date='2026-12-01', task_id='H1', source='legacy'),
         _line(date=report.METERING_SINCE, task_id='N1', source='finalize'),
@@ -164,7 +164,8 @@ def test_token_missing_split_historical_and_new(tmp_path, capsys):
     assert payload['missing_tokens_historical'] == 1
     assert payload['missing_tokens_new'] == 1
     assert payload['token_measured'] == 1
-    assert any('新单未采集' in flag for flag in payload['red_flags'])
+    assert payload['token_metering_policy'] == 'excluded_by_definition'  # noqa: S105
+    assert not any('token' in flag.lower() for flag in payload['red_flags'])
 
 
 def test_writeback_marks_overrun_and_attribution(tmp_path, capsys):
@@ -416,3 +417,81 @@ def test_recent_new_gap_still_requires_review(tmp_path, capsys):
     assert payload['verdict'] == '需复核'
     assert payload['rounds']['verdict'] != '冻结'
     assert payload['history']['legacy_rows'] == 5
+
+
+def test_group_key_normalization_tolerates_format_noise():
+    """分组键吸收空格 / 全半角 / 大小写 / 补记后缀差异；日期或主题不同不并组。"""
+    base = report.make_group_key('2026-12-22', 'fix(tools): 修复 A 逻辑')
+    for variant in ('ＦＩＸ（tools）：修复　Ａ　逻辑',
+                    'fix(tools):修复A逻辑',
+                    'fix(tools): 修复 A 逻辑（补记）',
+                    'fix(tools): 修复 A 逻辑 - 重跑'):
+        assert report.make_group_key('2026-12-22', variant) == base
+    assert report.make_group_key('2026-12-23', 'fix(tools): 修复 A 逻辑') != base
+    assert report.make_group_key('2026-12-22', 'fix(tools): 修复 B 逻辑') != base
+    assert report.normalize_topic('') == ''
+
+
+def test_group_summary_sums_calls_and_marks_duplicates(tmp_path):
+    """组内调用与耗时求和、行数标注；重复记账组只标行数，不改原始行。"""
+    path = _write(tmp_path / 'token_log.csv', [
+        _line(task_id='M1', topic='同一单', tool_calls='20', duration_min='10'),
+        _line(task_id='commit_a', topic='同一单（补记）', tool_calls='22',
+              duration_min='12', source='finalize'),
+        _line(task_id='S1', topic='另一单'),
+        _line(task_id='U1', topic='全缺单', tool_calls='unmeasured',
+              duration_min='unmeasured'),
+    ])
+    tasks, error = report.read_rows(path)
+    assert error == ''
+    payload = report.group_summary(tasks)
+    assert payload['rows'] == 4 and payload['groups'] == 3
+    assert payload['duplicate_groups'] == 1 and payload['duplicate_rows'] == 1
+    assert payload['single_row_groups'] == 2
+    dup = payload['duplicates'][0]
+    assert dup['rows'] == 2 and dup['duplicate'] is True
+    assert dup['calls_sum'] == 42 and dup['duration_sum'] == 22
+    assert [member['task_id'] for member in dup['members']] == ['M1', 'commit_a']
+    assert payload['calls_sum'] == 52 and payload['duration_sum'] == 27
+    missing = next(item for item in payload['items'] if item['topic'] == '全缺单')
+    assert missing['calls_sum'] is None and missing['duration_sum'] is None
+    assert missing['calls_unmeasured_rows'] == 1
+
+
+def test_report_keeps_row_view_and_adds_group_view(tmp_path, capsys):
+    """两套口径并存：行级覆盖率分母仍是原始行，组级只作参考并给映射导出。"""
+    ledger = tmp_path / 'task_ledger.csv'
+    ledger.write_text(
+        'dispatched_at,session_id,title\n' + '\n'.join(
+            f'2026-12-01T09:{index:02d}:00,s{index},t{index}' for index in range(10)
+        ) + '\n', encoding='utf-8')
+    _write(tmp_path / 'token_log.csv', [
+        _line(date='2026-12-01', task_id='D1', topic='重复单', tool_calls='20'),
+        _line(date='2026-12-01', task_id='commit_x', topic='重复单（补记）',
+              tool_calls='21', source='finalize'),
+        _line(date='2026-12-01', task_id='D2', topic='正常单', tool_calls='10'),
+    ])
+    groups_csv = tmp_path / 'groups.csv'
+    assert _run(tmp_path, '--json', '--ledger', str(ledger),
+                '--groups-out', str(groups_csv)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['rows'] == 3
+    assert payload['coverage'] == 0.3            # 主口径：原始行 / 台账任务
+    assert payload['coverage_groups'] == 0.2     # 参考口径：组数 / 台账任务
+    assert payload['groups']['rows'] == 3
+    assert payload['groups']['groups'] == 2
+    assert payload['groups']['duplicate_groups'] == 1
+    assert payload['groups']['duplicates'][0]['calls_sum'] == 41
+    with groups_csv.open(encoding='utf-8', newline='') as handle:
+        exported = list(csv.DictReader(handle))
+    assert len(exported) == 2
+    dup_row = next(row for row in exported if row['duplicate'] == '是')
+    assert dup_row['rows'] == '2' and dup_row['calls_sum'] == '41'
+    assert dup_row['member_task_ids'] == 'D1;commit_x'
+
+    assert _run(tmp_path, '--ledger', str(ledger)) == 0
+    text = capsys.readouterr().out
+    assert '同日同主题分组' in text
+    assert '重复记账组 1 组' in text
+    assert '按组合计覆盖' in text and '不替换主口径' in text
+    assert '| 重复单 | 2 | 41 |' in text

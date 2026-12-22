@@ -28,6 +28,12 @@
 按 ``task_class`` 分层（``model`` 有实测且同组 ≥2 单时细化为 ``task_class × model``），
 基线取组内 P50 / P75；token 有实测值时才参与判定，缺失不影响 calls / 耗时的结论。
 
+重复记账口径（2026-12-22 定版）：同日同主题的补记 / 重跑 / 镜像回写 / 收尾再刷各
+追加一行，**一律保留、不合并、不删行**。分组键 ``date|normalize(topic)``（全半角、
+空白、大小写与「补记 / 重跑 / 续」等后缀归一）只作派生列，可选 ``--groups-out``
+导出旁挂映射；报表同时给组级与行级两套视图，组内调用与耗时求和并标注行数，
+行级口径（覆盖率分母 = 原始行、基线、超支判定）不变，组级合计只作参考。
+
 超支判定：调用数、耗时或输出 token 超过同组 P75（排除自身）的 1.5 倍；组内单数 <2
 判「不足，不判定」，不跨组借用。``--writeback --apply`` 把脚本判定的 ``overrun`` 与
 默认 ``attribution`` 回写 CSV，人工已填的四类归因不覆盖，超支判定不再依赖手填。
@@ -56,7 +62,9 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -174,6 +182,18 @@ METERING_SINCE = '2026-12-10'
 RECENT_WINDOW_DAYS = 7
 #: 历史不可补的缺测标记：含此标记的行不进窗口分母，只计入历史累计披露。
 LEGACY_MISSING_REASON = 'legacy_unmeasured'
+#: 「重复行保留、按组汇总」生效日（2026-12-22 定版）。同日同主题的补记 / 重跑 /
+#: 镜像回写 / 收尾再刷各追加一行，物理合并会让行覆盖从 6 成掉到 3 成、缺口变大，
+#: 因此只做分组标记与组内求和，不合并、不删行；行级口径（覆盖率分母、基线、
+#: 超支判定）一律不变，组级合计只作参考。
+GROUP_SINCE = '2026-12-22'
+#: 分组键的可选落列名：CSV 若出现该列则优先采用其值，缺列即按派生规则现算，
+#: 存量 16 列旧行不需回填（向后兼容点，见 `docs/ops/token流水分类映射_2026-12-08.md`）。
+GROUP_KEY_COLUMN = 'group_key'
+#: 主题归一化时剥掉的重复记账后缀（补记 / 重跑 / 镜像回写等）。
+GROUP_TOPIC_SUFFIXES = ('补记', '补录', '重跑', '重刷', '复跑', '镜像回写', '续')
+#: 主题归一化时从两端剥掉的标点。
+GROUP_EDGE_PUNCT = ' -—_·:：,，;；/\\|()（）[]【】'
 #: 缺因三档归属：``collectable`` 本机有源可采 / ``external`` 需服务端用量或外部导出 /
 #: ``history`` 计量上线前落库不可补。元组顺序即匹配优先级（具体标记在前，
 #: 通用「未取到」放最后），保证同一段文本只归到一档。
@@ -208,6 +228,7 @@ class Task:
     date: str
     task_id: str
     topic: str
+    group_key: str
     task_class: str
     source: str
     model: str
@@ -236,6 +257,33 @@ def _num(value: Any) -> float | None:
     except ValueError:
         return None
     return number if number >= 0 else None
+
+
+def normalize_topic(topic: Any) -> str:
+    """主题归一化：全半角、大小写、空白、标点与重复记账后缀一律吸收。
+
+    只用于分组键，不改写行内 ``topic`` 原文；同一天里「同一单」被补记 / 重跑 /
+    镜像回写时主题常有空格、全角括号或「（补记）」后缀差异，归一化后落同一组。
+    """
+    text = unicodedata.normalize('NFKC', _text(topic)).lower()
+    text = re.sub(r'\s+', '', text.replace('\u3000', ' '))
+    changed = True
+    while changed and text:
+        changed = False
+        stripped = text.strip(GROUP_EDGE_PUNCT)
+        if stripped != text:
+            text = stripped
+            changed = True
+        for suffix in GROUP_TOPIC_SUFFIXES:
+            if text.endswith(suffix):
+                text = text[: -len(suffix)]
+                changed = True
+    return text
+
+
+def make_group_key(day: Any, topic: Any) -> str:
+    """稳定分组键：``YYYY-MM-DD|归一化主题``（同日同主题落同一组）。"""
+    return f'{_text(day)[:10]}|{normalize_topic(topic)}'
 
 
 def _mean(values: list[float]) -> float | None:
@@ -350,11 +398,14 @@ def legacy_rows_to_new(rows: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
 
 def _task_from_row(index: int, row: dict[str, str]) -> Task:
     model = _text(row.get(COLUMNS['model'])) or UNMEASURED
+    day = _text(row.get(COLUMNS['date']))
+    topic = _text(row.get(COLUMNS['topic'])) or '（未命名）'
     return Task(
         index=index,
-        date=_text(row.get(COLUMNS['date'])),
+        date=day,
         task_id=_text(row.get(COLUMNS['task_id'])),
-        topic=_text(row.get(COLUMNS['topic'])) or '（未命名）',
+        topic=topic,
+        group_key=_text(row.get(GROUP_KEY_COLUMN)) or make_group_key(day, topic),
         task_class=_text(row.get(COLUMNS['task_class'])) or 'ops',
         source=_text(row.get(COLUMNS['source'])) or '-',
         model=model,
@@ -405,6 +456,56 @@ def read_rows(path: Path) -> tuple[list[Task], str]:
     if not tasks:
         return [], f'数据文件无记录（仅表头或空文件）：{path}'
     return tasks, ''
+
+
+def group_summary(tasks: list[Task]) -> dict[str, Any]:
+    """按「日期 + 归一化主题」分组：组内调用数与耗时求和、标注行数，不改写原始行。
+
+    行级口径（覆盖率分母 / 基线 / 超支判定）保持原样；本函数只产出组级视图与
+    重复记账标注，供事后判断「是否真有重复劳动」，不得替换行级主口径。
+    """
+    order: list[str] = []
+    buckets: dict[str, list[Task]] = {}
+    for task in tasks:
+        if task.group_key not in buckets:
+            buckets[task.group_key] = []
+            order.append(task.group_key)
+        buckets[task.group_key].append(task)
+    items: list[dict[str, Any]] = []
+    for key in order:
+        rows = buckets[key]
+        calls = [row.calls for row in rows if row.calls is not None]
+        durations = [row.duration for row in rows if row.duration is not None]
+        items.append({
+            'key': key,
+            'date': rows[0].date[:10],
+            'topic': rows[0].topic,
+            'rows': len(rows),
+            'duplicate': len(rows) > 1,
+            'calls_sum': round(sum(calls), 2) if calls else None,
+            'duration_sum': round(sum(durations), 2) if durations else None,
+            'calls_unmeasured_rows': len(rows) - len(calls),
+            'members': [{'task_id': row.task_id, 'source': row.source,
+                         'calls': row.calls, 'duration': row.duration}
+                        for row in rows],
+        })
+    duplicates = [item for item in items if item['duplicate']]
+    all_calls = [row.calls for row in tasks if row.calls is not None]
+    all_durations = [row.duration for row in tasks if row.duration is not None]
+    return {
+        'since': GROUP_SINCE,
+        'policy': 'duplicate_rows_kept',
+        'key_rule': 'date|normalize(topic)（全半角 / 空白 / 大小写 / 补记后缀归一）',
+        'rows': len(tasks),
+        'groups': len(items),
+        'duplicate_groups': len(duplicates),
+        'duplicate_rows': len(tasks) - len(items),
+        'single_row_groups': len(items) - len(duplicates),
+        'calls_sum': round(sum(all_calls), 2) if all_calls else None,
+        'duration_sum': round(sum(all_durations), 2) if all_durations else None,
+        'items': items,
+        'duplicates': duplicates,
+    }
 
 
 def _class_peers(task: Task, tasks: list[Task]) -> list[Task]:
@@ -670,9 +771,14 @@ def daily_missing(tasks: list[Task], *, exclude_legacy: bool = False,
 
 
 def row_coverage(tasks: list[Task], ledger_path: Path | None) -> dict[str, Any]:
-    """流水行覆盖：量化流水行数 / 流水日期区间内台账去重任务数（session_id+title）。"""
+    """流水行覆盖：量化流水行数 / 流水日期区间内台账去重任务数（session_id+title）。
+
+    分母与分子都按**原始行**（主口径）；另给 ``rate_groups`` 按「日期 + 归一化主题」
+    分组后的参考口径（``token_groups``），只作参考、不替换主口径。
+    """
     result: dict[str, Any] = {'rate': None, 'token_rows': 0,
-                              'ledger_tasks': None, 'note': ''}
+                              'ledger_tasks': None, 'note': '',
+                              'rate_groups': None, 'token_groups': 0, 'note_groups': ''}
     if ledger_path is None:
         result['note'] = '未提供台账，行覆盖不判定'
         return result
@@ -680,6 +786,7 @@ def row_coverage(tasks: list[Task], ledger_path: Path | None) -> dict[str, Any]:
         result['note'] = f'台账不存在：{ledger_path}'
         return result
     token_rows = sum(1 for task in tasks if task.project == '量化')
+    token_groups = len({task.group_key for task in tasks if task.project == '量化'})
     dates = {task.date[:10] for task in tasks if task.date}
     keys: set[tuple[str, str]] = set()
     try:
@@ -694,12 +801,18 @@ def row_coverage(tasks: list[Task], ledger_path: Path | None) -> dict[str, Any]:
     if not keys:
         result['note'] = '台账在流水日期区间内无记录，行覆盖不判定'
         return result
+    rate = round(token_rows / len(keys), 3)
+    rate_groups = round(token_groups / len(keys), 3)
     result.update({
-        'rate': round(token_rows / len(keys), 3),
+        'rate': rate,
         'token_rows': token_rows,
         'ledger_tasks': len(keys),
         'note': (f'量化流水 {token_rows} 行 / 台账 {len(keys)} 个任务'
                  f'（{min(dates)}~{max(dates)}）'),
+        'rate_groups': rate_groups,
+        'token_groups': token_groups,
+        'note_groups': (f'按组合计 {token_groups} 组 / 台账 {len(keys)} 个任务'
+                        '——参考口径，不替换行级覆盖'),
     })
     return result
 
@@ -855,12 +968,14 @@ def _reminder_lines(report: dict[str, Any], red_flags: list[str],
     classes = '、'.join(sorted({item['task_class'] for item in new_overruns})) or '无'
     days = '、'.join(sorted({item['date'] for item in new_overruns})) or '无'
     structural = report.get('structural_overruns') or []
+    band = report.get('band_overruns') or []
     lines = [
         f"[token-cost] {date.today().isoformat()} 复核 | {report['rows']} 单 | "
         f"新增红灯 {len(new_red)} 项 / 当前红灯 {len(red_flags)} 项 | "
         f"新增浪费超支 {len(new_overruns)} 单（类型 {classes}；日期 {days}）| "
-        f"structural {len(structural)} 单（不计红灯，基线待调整）| "
-        f"固定交接开销 {report.get('submit_overhead', 0)} 次/单 | "
+        f"structural {len(structural)} 单、基线带内 {len(band)} 单（均不计红灯，基线待调整）| "
+        f"固定交接开销 {report.get('submit_overhead', 0)} 次/单"
+        f"（目标 {report.get('submit_overhead_target', 0)}）| "
         f"判定 {report['verdict']}",
     ]
     for text in new_red[:5]:
@@ -875,8 +990,8 @@ def _reminder_lines(report: dict[str, Any], red_flags: list[str],
         lines.append(f'  · 浪费超支另 {len(new_overruns) - 5} 单见报告')
     for item in structural[:5]:
         lines.append(f"  · structural（不计红灯）{item['date']} | {item['task_id']} | "
-                     f"{item['task_class']} | 工作量 {item['work_calls']:g} > 预算 "
-                     f"{item['budget_calls_used']}（基线 {item['baseline_calls']}）")
+                     f"{item['task_class']} | 工作量 {item['work_calls']:g} > 类经验 P75 "
+                     f"{item['structural_floor']}（预算 {item['budget_calls_used']}）")
     if len(structural) > 5:
         lines.append(f'  · structural 另 {len(structural) - 5} 单见报告（基线需调整）')
     for item in list(open_skips.values())[:8]:
@@ -1139,24 +1254,35 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
     # 超支二分：固定交接开销单列，只有 waste 计红灯；structural 只提示基线需调整。
     budgets = token_budget.load(budget_config)
     overhead = token_budget.submit_overhead(budget_config)
+    overhead_items = token_budget.overhead_breakdown(budget_config)
+    class_samples: dict[str, int] = {}
+    for task in tasks:
+        if task.calls is not None:
+            class_samples[task.task_class] = class_samples.get(task.task_class, 0) + 1
     for item in evaluated:
         entry = budgets.get(item['task_class']) or {}
         budget = entry.get('budget')
+        floor = token_budget.empirical_baseline(
+            item['task_class'], budget_config, class_samples.get(item['task_class'], 0))
         verdict = token_budget.classify_overrun(
             item['calls'], float(budget) if budget is not None else None,
             task_class=item['task_class'],
             baseline=token_budget.class_baseline(item['task_class'], budget_config),
-            attribution=item['attribution_recorded'], overhead=overhead)
+            attribution=item['attribution_recorded'], overhead=overhead,
+            structural_floor=floor)
         item['overrun_kind'] = verdict['kind']
         item['work_calls'] = verdict['work_calls']
         item['submit_overhead'] = overhead
         item['budget_calls_used'] = budget
         item['baseline_calls'] = verdict['baseline']
+        item['structural_floor'] = floor
+        item['within_band'] = verdict['within_band']
         item['waste_signals'] = verdict['waste_signals']
         item['structural_reason'] = verdict['structural_reason']
     waste_overruns = [item for item in evaluated if item['overrun_kind'] == 'waste']
     structural_overruns = [item for item in evaluated
                            if item['overrun_kind'] == 'structural']
+    band_overruns = [item for item in evaluated if item['within_band']]
     distribution = dict.fromkeys(ATTRIBUTIONS, 0)
     unclassified: list[dict[str, Any]] = []
     for item in waste_overruns:
@@ -1229,6 +1355,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         model_counts[task.model] = model_counts.get(task.model, 0) + 1
     daily = daily_missing(tasks, exclude_legacy=True, recent_start=recent_start)
     coverage = row_coverage(tasks, ledger_path)
+    groups = group_summary(tasks)
     review_hints = [item for item in evaluated if item['review_hint']]
     insufficient = [item for item in evaluated if item['insufficient']]
     red_flags: list[str] = []
@@ -1239,14 +1366,12 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
             f'{LEGACY_MISSING_REASON} 行不进分母）')
     if coverage['rate'] is not None and coverage['rate'] < COVERAGE_RED:
         red_flags.append(f"流水行覆盖 {coverage['rate']:.1%} < {COVERAGE_RED:.0%}")
-    if missing_tokens_new:
-        red_flags.append(
-            f'token 新单未采集 {missing_tokens_new} 单'
-            f'（{METERING_SINCE} 起）')
+    # token 三列正式定留空（2026-12-22 口径排除）：只披露，不产生红灯。
     if waste_overruns:
         red_flags.append(
-            f'预算浪费性超支 {len(waste_overruns)} 单（红灯只认 waste；'
-            f'structural {len(structural_overruns)} 单只提示基线需调整）')
+            f'预算浪费性超支 {len(waste_overruns)} 单（红灯只认真 waste；'
+            f'structural {len(structural_overruns)} 单、'
+            f'基线带内 {len(band_overruns)} 单只提示基线需调整）')
     if len(unclassified) >= UNCLASSIFIED_RED:
         red_flags.append(f'未归类浪费超支 {len(unclassified)} 单 ≥ {UNCLASSIFIED_RED}')
     if recent['rows'] and recent['missing_rate'] > DAILY_MISSING_RED:
@@ -1271,7 +1396,21 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'overrun_total': len(rule_overruns),
         'waste_overruns': waste_overruns,
         'structural_overruns': structural_overruns,
+        'band_overruns': band_overruns,
         'submit_overhead': overhead,
+        'submit_overhead_target': overhead_items['target'],
+        'submit_overhead_items': overhead_items['items'],
+        'structural_definition': {
+            'overhead_calls': overhead,
+            'overhead_target': overhead_items['target'],
+            'work_calls_formula': 'tool_calls - submit_overhead',
+            'empirical_p75': {
+                name: token_budget.empirical_baseline(name, budget_config,
+                                                     class_samples.get(name, 0))
+                for name in sorted(class_samples)},
+            'rule': ('工作量 > 派单预算 且 ≤ 类经验 P75 → within_band（只提示调整）；'
+                     '> P75 → structural；有浪费证据一律 waste 计红灯'),
+        },
         'baseline_hints': [
             f"{item['task_class']} 基线 {item['baseline_calls']} 或预算 "
             f"{item['budget_calls_used']} 需调整（{item['date']} {item['task_id']}）"
@@ -1296,6 +1435,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'missing_tokens_new': missing_tokens_new,
         'token_measured': token_measured,
         'token_metering_since': METERING_SINCE,
+        'token_metering_policy': 'excluded_by_definition',
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,
         'missing_reason_classes': missing_reason_classes(tasks),
@@ -1303,6 +1443,9 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'history': history,
         'coverage': coverage['rate'],
         'coverage_note': coverage['note'],
+        'coverage_groups': coverage['rate_groups'],
+        'coverage_groups_note': coverage['note_groups'],
+        'groups': groups,
         'red_flags': red_flags,
         'review_hints': review_hints,
         'insufficient': insufficient,
@@ -1359,6 +1502,45 @@ def writeback(path: Path, tasks: list[Task], *, apply: bool) -> dict[str, Any]:
     return {'changed': changed, 'applied': applied, 'details': details[:20]}
 
 
+def write_groups(path: Path, groups: dict[str, Any]) -> dict[str, Any]:
+    """旁挂映射落盘：每组一行（日期 / 分组键 / 主题 / 行数 / 组内合计 / 成员）。
+
+    只导出派生结果，不回写 ``logs/token_log.csv``，既有行的原始内容零改动。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = ['date', 'group_key', 'topic', 'rows', 'duplicate', 'calls_sum',
+              'duration_sum', 'calls_unmeasured_rows', 'member_task_ids',
+              'member_sources']
+    items = groups.get('items') or []
+    with path.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, lineterminator='\n')
+        writer.writeheader()
+        for item in items:
+            writer.writerow({
+                'date': item['date'],
+                'group_key': item['key'],
+                'topic': item['topic'],
+                'rows': item['rows'],
+                'duplicate': '是' if item['duplicate'] else '否',
+                'calls_sum': _fmt(item['calls_sum'], 0),
+                'duration_sum': _fmt(item['duration_sum'], 1),
+                'calls_unmeasured_rows': item['calls_unmeasured_rows'],
+                'member_task_ids': ';'.join(member['task_id'] for member in item['members']),
+                'member_sources': ';'.join(member['source'] for member in item['members']),
+            })
+    return {'path': str(path), 'groups': len(items),
+            'duplicates': groups.get('duplicate_groups', 0)}
+
+
+def _export_groups(out: str, report: dict[str, Any]) -> None:
+    """``--groups-out`` 分支：导出旁挂分组映射并回报组数（未给路径直接跳过）。"""
+    if not out:
+        return
+    info = write_groups(Path(out), report.get('groups') or {})
+    print(f"分组映射已写入：{info['path']}（{info['groups']} 组，"
+          f"重复记账 {info['duplicates']} 组）", file=sys.stderr)
+
+
 def _fmt(value: Any, digits: int = 1) -> str:
     if value is None:
         return '?'
@@ -1409,10 +1591,59 @@ def _daily_and_baseline_section(report: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _group_section(report: dict[str, Any]) -> list[str]:
+    """同日同主题分组节：重复记账组、组内合计与两套口径并存说明。"""
+    groups = report.get('groups') or {}
+    if not groups.get('rows'):
+        return []
+    coverage = report.get('coverage')
+    coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
+    ref = report.get('coverage_groups')
+    ref_text = f'{ref:.1%}' if ref is not None else '不可得'
+    lines = [
+        '',
+        f"## 同日同主题分组（重复行保留、按组汇总，{groups.get('since', GROUP_SINCE)} 起）",
+        '',
+        f"- 分组键：`{groups.get('key_rule', '')}`，只作派生列，不改写既有行原文",
+        f"- 原始行 {groups['rows']} 行 / {groups['groups']} 组；其中重复记账组 "
+        f"{groups['duplicate_groups']} 组、多出 {groups['duplicate_rows']} 行；"
+        f"单行组 {groups['single_row_groups']} 组",
+        f"- 组内求和：调用合计 {_fmt(groups.get('calls_sum'), 0)} 次 / 耗时合计 "
+        f"{_fmt(groups.get('duration_sum'), 1)} min（对重复行求和，不合并、不删行）",
+        f"- 行级口径（主口径）：覆盖率分母仍按原始行 {coverage_text}；"
+        f"按组合计覆盖率 {ref_text} 只作参考，不替换主口径",
+        '',
+        '| 日期 | 分组主题 | 行数 | 调用合计 | 耗时合计(min) | 成员（task_id / 来源 / 调用 / 耗时） |',
+        '|---|---|---:|---:|---:|---|',
+    ]
+    duplicates = groups.get('duplicates') or []
+    if not duplicates:
+        lines.append('| 无 | - | - | - | - | - |')
+    for item in duplicates:
+        members = '；'.join(
+            f"{member['task_id'] or '-'}（{member['source']}，"
+            f"{_fmt(member['calls'], 0)}/{_fmt(member['duration'], 1)}）"
+            for member in item['members'])
+        topic = item['topic'] if len(item['topic']) <= 48 else item['topic'][:46] + '…'
+        lines.append(
+            f"| {item['date']} | {topic} | {item['rows']} | "
+            f"{_fmt(item['calls_sum'], 0)} | {_fmt(item['duration_sum'], 1)} | "
+            f"{members} |")
+    lines += [
+        '',
+        '> 判定为重复记账只表示「同日同主题写入多行」（补记 / 重跑 / 镜像回写 / 收尾再刷），'
+        '是否真有重复劳动看成员来源与组内合计；全量分组映射可加 `--groups-out <csv>` 导出。',
+    ]
+    return lines
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """渲染可读报告。"""
     coverage = report.get('coverage')
     coverage_text = f'{coverage:.1%}' if coverage is not None else '不可得'
+    groups_coverage = report.get('coverage_groups')
+    groups_coverage_text = (f'{groups_coverage:.1%}'
+                            if groups_coverage is not None else '不可得')
     recent = report.get('recent_window') or {}
     recent_text = ('不可得' if recent.get('coverage') is None
                    else f"{recent['coverage']:.1%}")
@@ -1447,10 +1678,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"token 已计量 "
         f"{report.get('token_measured', 0)} 单 / 未计量 {report['missing_tokens']} 单"
         f"（历史不可补 {report.get('missing_tokens_historical', 0)} / 新单未采集 "
-        f"{report.get('missing_tokens_new', report['missing_tokens'])}）",
-        f'- token 缺因口径：历史不可补 = 旧表迁移或 {METERING_SINCE} 前落库的行；'
-        '新单未采集 = 该日之后仍无 usage，需查会话事件缓存或收口时传 '
-        '`--input-tokens/--output-tokens`，计入红灯',
+        f"{report.get('missing_tokens_new', report['missing_tokens'])}）"
+        f"——口径排除，只披露、不计缺口、不计红灯",
+        f'- token 口径（2026-12-22 定版）：`input_tokens` / `output_tokens` / '
+        f'`total_tokens` 三列正式定留空，计量以调用数与耗时为准；历史不可补 = 旧表迁移'
+        f'或 {METERING_SINCE} 前落库的行，新单未采集 = 该日之后仍无 usage，两者都只披露，'
+        '规则为 `口径排除`（见 `docs/数据缺口登记.md` §〇 与 '
+        '`docs/ops/token流水分类映射_2026-12-08.md`），不再产生红灯',
         '- 缺因三档：{}'.format(' / '.join(
             f"{MISSING_REASON_CLASS_LABELS[key]} {count} 单"
             for key, count in (report.get('missing_reason_classes') or {}).items())),
@@ -1462,7 +1696,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 历史累计覆盖（仅披露，不参与判定）：{history_text}"
         f"（缺任一项 {history.get('missing_rows', 0)}/{history.get('rows', 0)} 单，"
         f"含 {LEGACY_MISSING_REASON} {history.get('legacy_rows', 0)} 单不可补窟窿）",
-        f"- 流水行覆盖：{coverage_text}（{report.get('coverage_note', '')}）",
+        f"- 流水行覆盖（主口径，分母 = 原始行）：{coverage_text}"
+        f"（{report.get('coverage_note', '')}）",
+        f"- 按组合计覆盖（参考口径，分母 = 组数，不替换主口径）："
+        f"{groups_coverage_text}"
+        f"（{report.get('coverage_groups_note', '未提供台账，不判定')}）",
         '- 代理口径：以 calls 与耗时为主度量，按 task_class 分层（model 有实测且同组'
         f'≥2 单时细化为 task_class × model），基线取组内 P50 / P75；超支 = 超过同组 P75'
         f'（排除自身）×{OVERRUN_FACTOR:g}；token 有值时才参与',
@@ -1474,9 +1712,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         f'流水行覆盖 <{COVERAGE_RED:.0%}｜预算 waste 超支 ≥1｜'
         f'未归类浪费超支 ≥{UNCLASSIFIED_RED}｜'
         f'单任务 calls >{REVIEW_CALLS}（复盘提示）',
-        f'- 超支二分：工作量 = 调用 - 固定交接开销 {report.get("submit_overhead", 0)} 次；'
-        'budget≥baseline 且有浪费证据（四类归因 / 坑位编号）记 waste 计红灯；'
-        '无证据记 structural，只提示基线需调整，不计红灯',
+        f'- 超支二分：工作量 = 调用 - 固定交接开销 {report.get("submit_overhead", 0)} 次'
+        f'（目标 {report.get("submit_overhead_target", 0)} 次，拆分见配置 `structural` / '
+        '`submit_overhead.breakdown`）；有浪费证据（四类归因 / 坑位编号）记 waste 计红灯；'
+        '无证据时工作量 ≤ 类经验 P75 记 within_band（基线定低，只提示调整），'
+        '超过 P75 才记 structural，两者都不计红灯',
     ]
     if report['red_flags']:
         lines += [f'- 本次命中：{item}' for item in report['red_flags']]
@@ -1502,6 +1742,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         '不得估算成 0。',
     ]
     lines += _daily_and_baseline_section(report)
+    lines += _group_section(report)
     lines += [
         '',
         '## 超支项（waste=红灯；structural=基线/预算待调整，不计红灯）',
@@ -1633,6 +1874,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='异常值稳健 Z 阈值，缺省 3.5')
     parser.add_argument('--json', action='store_true', help='输出 JSON 而不是 Markdown')
     parser.add_argument('--out', default='', help='写文件路径；缺省只打印到 stdout')
+    parser.add_argument('--groups-out', default='',
+                        help='同日同主题分组映射 CSV（旁挂，不回写流水）路径')
     parser.add_argument('--writeback', action='store_true',
                         help='把脚本判定的超支与默认归因回写 CSV（需配合 --apply）')
     parser.add_argument('--apply', action='store_true', help='--writeback 时真正落盘')
@@ -1731,6 +1974,7 @@ def main(argv: list[str] | None = None) -> int:
     report['window'] = {'since': start, 'until': end}
     if writeback_info is not None:
         report['writeback'] = writeback_info
+    _export_groups(args.groups_out, report)
 
     if args.reminder or args.force_reminder:
         return _run_reminder(args, report)
