@@ -158,12 +158,18 @@ def _month_ends(start: date, end: date) -> list[date]:
 
 
 def _session_dates(root: Path) -> list[date]:
-    """交易日台账的 session 日；缺失时返回空，由调用方退回月末自然日。"""
-    frame = _read_optional(root / SESSION_LEDGER_REL, columns=['date', 'status'])
-    if frame is None or frame.is_empty() or 'status' not in frame.columns:
+    """交易日序列；日历不可用时返回空，由调用方退回月末自然日。
+
+    ``session_ledger.parquet`` 只记例外日（1991 深市周六开市、节假日休市等），
+    不是全量日历：直接按 ``status='session'`` 取样只会得到 58 个例外日，
+    月末快照会全部落到 1993-01-03 单点（2026-12-22 实测）。故改走
+    ``trading_calendar.get_calendar``，它已合并台账例外与官方未来日历。
+    """
+    try:
+        from src.data.trading_calendar import get_calendar  # noqa: PLC0415
+        return list(get_calendar(root).dates)
+    except (OSError, RuntimeError, ValueError, TypeError):
         return []
-    picked = frame.filter(pl.col('status') == 'session')['date'].to_list()
-    return sorted(day for day in picked if isinstance(day, date))
 
 
 def _month_snapshot_days(month_ends: list[date],
@@ -680,7 +686,9 @@ def probe(store_root: Path | str, *,
     # --history-start 显式指定，避免 1990 年代源端稀疏把结论淹没。
     history_start = history_start or period_start
     month_ends = _month_ends(history_start, as_of)
-    sessions = _session_dates(root)
+    # 只保留 as_of 及以前的 session：日历尾部含官方/临时未来交易日，
+    # 逐日口径把未来日算进去会虚增缺失天数。
+    sessions = [day for day in _session_dates(root) if day <= as_of]
     monthly, gaps = _monthly_coverage(intervals, basic, month_ends, sessions)
     annual = _annual_coverage(intervals, basic, history_start.year, as_of.year)
     gap_df = _gap_frame(gaps)

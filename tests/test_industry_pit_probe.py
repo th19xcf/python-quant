@@ -119,7 +119,7 @@ def test_null_label_reason_and_sw2003_hint(tmp_path: Path) -> None:
     assert source['sw2003_l1_transcript']['rows'] > 0
 
 
-def test_daily_coverage_uses_session_ledger(tmp_path: Path) -> None:
+def test_daily_coverage_uses_trading_calendar(tmp_path: Path) -> None:
     _write_store(tmp_path)
     calendar = tmp_path / 'meta' / 'trading_calendar'
     calendar.mkdir(parents=True)
@@ -127,6 +127,11 @@ def test_daily_coverage_uses_session_ledger(tmp_path: Path) -> None:
         'date': [date(2010, 1, 4), date(2015, 1, 5)],
         'status': ['session', 'session'],
     }).write_parquet(calendar / 'session_ledger.parquet')
+    # 台账只记例外日，不是全量日历；全量交易日必须来自基准指数日历。
+    index_dir = tmp_path / 'quotes' / 'index' / 'sh'
+    index_dir.mkdir(parents=True)
+    pl.DataFrame({'date': [date(2010, 1, 4), date(2015, 1, 5)]}).write_parquet(
+        index_dir / '000001.SH.parquet')
     payload = probe(tmp_path, as_of=date(2017, 12, 31), daily=True)
     daily = payload['coverage']['daily']
     assert daily['days'] == 2
