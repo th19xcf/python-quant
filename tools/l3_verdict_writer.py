@@ -62,7 +62,8 @@ def _run_verdict(args) -> int:
     payload = _load_json(args.verdict_json)
     fields, evidence = _split_verdict_payload(payload)
     if args.dry_run:
-        sys.stdout.write(contract.build_verdict_document(fields, evidence))
+        sys.stdout.write(contract.build_verdict_document(
+            fields, evidence, base_dir=args.out.parent if args.out else None))
         return 0
     created = contract.write_verdict_document(
         args.out, fields, evidence, shadow=args.shadow)

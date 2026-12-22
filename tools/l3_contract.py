@@ -9,6 +9,10 @@
 - 第二行固定 ``evidence: {JSON}``，必须包含 §6.2 最小字段集。
   为兼容 ``tools/l3_lineage_check.py`` 既有 12 键校验，额外要求
   ``batch_key`` / ``M_batch`` / ``v3_n`` 三个过渡键；S7 迁移后可删。
+- ``unfilled_orders`` 二选一：内联数组，或外置三键
+  ``unfilled_orders_ref`` / ``unfilled_orders_count`` /
+  ``unfilled_orders_sha256``（明细文件与 verdict.md 同目录，读取时核
+  count 与 sha256）。历史内联形态继续有效，不回填、不迁移。
 - 字段一旦变更属口径变更，须同步改本模块、重算全部摘要，并在
   ``docs/L3契约与产物骨架_2026-12-06.md`` 登记。
 """
@@ -123,6 +127,10 @@ HASH_EXCLUDED = {'M_batch', 'N_family', 'data_end'}
 EVIDENCE_KEYS_LEGACY = {'K', 'T_eff', 'h', 'K_seg', 'B', 'batch_key',
                         'p_empirical', 'M_batch', 'v3_n', 'veto',
                         'diag_missing', 'nw_lag'}
+#: 未成交单明细外置形态的三键（与内联 ``unfilled_orders`` 二选一）。
+UNFILLED_ORDERS_EXTERNAL_KEYS = (
+    'unfilled_orders_ref', 'unfilled_orders_count', 'unfilled_orders_sha256')
+UNFILLED_ORDERS_SUFFIX = '_unfilled_orders.json'
 
 
 class ContractError(ValueError):
@@ -273,7 +281,15 @@ for _spec in (
     _f('target_turnover', 'float', '必填；目标换手', minimum=0),
     _f('actual_turnover', 'float', '必填；实际换手', minimum=0),
     _f('turnover_gap', 'float', '必填；换手差额'),
-    _f('unfilled_orders', 'json', '必填；未成交单明细'),
+    # 二选一：内联数组，或外置三键（ref/count/sha256）指向同目录明细文件。
+    _f('unfilled_orders', 'json',
+       '二选一；未成交单明细内联数组，与外置三键不得并存', required=False),
+    _f('unfilled_orders_ref', 'str',
+       '二选一；外置明细文件名（与 verdict.md 同目录的相对路径）', required=False),
+    _f('unfilled_orders_count', 'int', '二选一；外置明细条数', required=False,
+       minimum=0),
+    _f('unfilled_orders_sha256', 'hex64',
+       '二选一；外置明细文件字节的 sha256', required=False),
     _f('cash_reconciliation', 'dict', '必填；现金对账'),
     _f('price_source', 'str', '必填；复权价来源'),
     _f('adjustment_audit', 'dict', '必填；复权审计'),
@@ -555,6 +571,68 @@ def parse_evidence_line(line: str) -> dict[str, Any]:
     return payload
 
 
+def unfilled_orders_path(ref: str, base_dir: Path) -> Path:
+    """外置明细路径 = verdict.md 所在目录 + 相对文件名；越界即报错。"""
+    candidate = Path(ref)
+    if candidate.is_absolute() or '..' in candidate.parts:
+        raise ContractError(
+            f'evidence.unfilled_orders_ref 必须是同目录相对路径，实际 {ref!r}')
+    return Path(base_dir) / candidate
+
+
+def read_unfilled_orders(payload: dict[str, Any], base_dir) -> list:
+    """校验外置三键并返回明细数组；文件缺失或 count/sha256 不一致即报错。
+
+    ``base_dir`` 为 verdict.md 所在目录；为 ``None`` 时无法定位外置文件，
+    直接报错而不是静默放行。
+    """
+    if base_dir is None:
+        raise ContractError(
+            'evidence: 外置 unfilled_orders 需要 verdict.md 所在目录才能校验，'
+            '调用方必须传 base_dir')
+    path = unfilled_orders_path(payload['unfilled_orders_ref'], base_dir)
+    if not path.is_file():
+        raise ContractError(f'evidence.unfilled_orders_ref 指向的外置文件不存在：{path}')
+    raw = path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    expected = payload['unfilled_orders_sha256']
+    if actual != expected:
+        raise ContractError(
+            f'evidence.unfilled_orders_sha256 与 {path} 不一致：'
+            f'期望 {expected}，实际 {actual}')
+    try:
+        orders = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ContractError(f'{path}: 外置未成交单明细不是合法 JSON：{exc}') from exc
+    if not isinstance(orders, list):
+        raise ContractError(f'{path}: 外置未成交单明细必须是数组')
+    expected_count = payload['unfilled_orders_count']
+    if len(orders) != expected_count:
+        raise ContractError(
+            f'evidence.unfilled_orders_count 与 {path} 不一致：'
+            f'期望 {expected_count}，实际 {len(orders)}')
+    return orders
+
+
+def _check_unfilled_form(result: dict[str, Any], base_dir) -> None:
+    """未成交单明细：内联数组与外置三键二选一，不得同时缺失或同时存在。"""
+    inline = 'unfilled_orders' in result
+    present = [key for key in UNFILLED_ORDERS_EXTERNAL_KEYS if key in result]
+    if inline and present:
+        raise ContractError(
+            'evidence: unfilled_orders 与外置三键 '
+            f'{list(UNFILLED_ORDERS_EXTERNAL_KEYS)} 不得同时存在（二选一）')
+    if not inline and not present:
+        raise ContractError(
+            'evidence: 必须二选一——内联 unfilled_orders 或外置三键 '
+            f'{list(UNFILLED_ORDERS_EXTERNAL_KEYS)}')
+    if present and len(present) != len(UNFILLED_ORDERS_EXTERNAL_KEYS):
+        missing = sorted(set(UNFILLED_ORDERS_EXTERNAL_KEYS) - set(present))
+        raise ContractError(f'evidence: 外置形态必须同时给三键，缺 {missing}')
+    if present:
+        read_unfilled_orders(result, base_dir)
+
+
 def _same_line_value(field_name: str, line_value: Any,
                      evidence_value: Any) -> bool:
     if field_name == 'DSR':
@@ -569,8 +647,13 @@ def _same_line_value(field_name: str, line_value: Any,
 
 def validate_evidence(payload: dict[str, Any],  # noqa: C901
                       fields: dict[str, Any] | None = None,
-                      *, strict_unknown: bool = True) -> dict[str, Any]:
-    """校验 §6.2 最小 evidence 字段集，并与首行做同源字段对拍。"""
+                      *, strict_unknown: bool = True,
+                      base_dir=None) -> dict[str, Any]:
+    """校验 §6.2 最小 evidence 字段集，并与首行做同源字段对拍。
+
+    ``base_dir`` 为 verdict.md 所在目录：仅在外置 ``unfilled_orders`` 形态下
+    需要，用于定位并核对明细文件。
+    """
     if not isinstance(payload, dict):
         raise ContractError('evidence: 必须是对象')
     if strict_unknown:
@@ -615,6 +698,7 @@ def validate_evidence(payload: dict[str, Any],  # noqa: C901
             or result['verdict'] == 'none'):
         raise ContractError(
             'evidence: DSR=NA 时必须记录 uncomputable_reason / veto / data_state')
+    _check_unfilled_form(result, base_dir)
     if fields is not None:
         normalized = validate_verdict_fields(fields)
         for name in VERDICT_FIELD_NAMES:
@@ -721,21 +805,25 @@ def evidence_json(payload: dict[str, Any]) -> str:
 
 
 def build_verdict_document(fields: dict[str, Any],
-                           evidence: dict[str, Any]) -> str:
+                           evidence: dict[str, Any], *,
+                           base_dir=None) -> str:
     """生成 verdict.md：18 字段首行 + evidence 行，固定两行。"""
     normalized_fields = validate_verdict_fields(fields)
-    normalized_evidence = validate_evidence(evidence, normalized_fields)
+    normalized_evidence = validate_evidence(evidence, normalized_fields,
+                                            base_dir=base_dir)
     return (render_verdict_line(normalized_fields) + '\n'
             + EVIDENCE_PREFIX + ' ' + evidence_json(normalized_evidence)
             + '\n')
 
 
-def parse_verdict_document(text: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def parse_verdict_document(text: str, *,
+                           base_dir=None) -> tuple[dict[str, Any], dict[str, Any]]:
     lines = text.splitlines()
     if len(lines) < 2:
         raise ContractError('verdict.md 至少需要首行与 evidence 两行')
     fields = parse_verdict_line(lines[0])
-    evidence = validate_evidence(parse_evidence_line(lines[1]), fields)
+    evidence = validate_evidence(parse_evidence_line(lines[1]), fields,
+                                 base_dir=base_dir)
     return fields, evidence
 
 
@@ -744,7 +832,7 @@ def load_verdict_document(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         text = Path(path).read_text(encoding='utf-8-sig')
     except OSError as exc:
         raise ContractError(f'{path}: 读取失败：{exc}') from exc
-    return parse_verdict_document(text)
+    return parse_verdict_document(text, base_dir=Path(path).parent)
 
 
 def _shadow_target(target: Path) -> Path:
@@ -774,6 +862,31 @@ def _write_exact(target: Path, content: str) -> bool:
     return True
 
 
+def unfilled_orders_ref_name(verdict_path) -> str:
+    """外置明细文件名：``<verdict 目录>/<verdict 主名>_unfilled_orders.json``。"""
+    return Path(verdict_path).stem + UNFILLED_ORDERS_SUFFIX
+
+
+def write_unfilled_orders(verdict_path, orders) -> dict[str, Any]:
+    """把未成交单明细写成与 verdict.md 同目录的 JSON，返回外置三键。
+
+    内容按 ``sort_keys`` 缩进序列化后一次写入；同内容重复调用幂等跳过，
+    内容不同拒绝覆盖既有明细文件（与 verdict.md 的不可覆盖口径一致）。
+    """
+    if not isinstance(orders, list) or not _is_json_value(orders):
+        raise ContractError('unfilled_orders: 必须是有限 JSON 数组')
+    target = Path(verdict_path).parent / unfilled_orders_ref_name(verdict_path)
+    content = json.dumps(orders, ensure_ascii=False, sort_keys=True,
+                         indent=2) + '\n'
+    _write_exact(target, content)
+    return {
+        'unfilled_orders_ref': target.name,
+        'unfilled_orders_count': len(orders),
+        'unfilled_orders_sha256': hashlib.sha256(
+            content.encode('utf-8')).hexdigest(),
+    }
+
+
 def write_verdict_document(path, fields: dict[str, Any],
                            evidence: dict[str, Any], *,
                            shadow: bool = False) -> bool:
@@ -788,7 +901,8 @@ def write_verdict_document(path, fields: dict[str, Any],
                 f'影子 verdict 的 family_id 必须带 {SHADOW_PREFIX} 前缀')
     else:
         guard_no_evidence_write(target, normalized_fields)
-    content = build_verdict_document(normalized_fields, evidence)
+    content = build_verdict_document(normalized_fields, evidence,
+                                     base_dir=target.parent)
     return _write_exact(target, content)
 
 
@@ -851,6 +965,8 @@ __all__ = [
     'TOP_LEVEL_REQUIRED',
     'TRANSFORM_REQUIRED',
     'UNCOMPUTABLE_REASONS',
+    'UNFILLED_ORDERS_EXTERNAL_KEYS',
+    'UNFILLED_ORDERS_SUFFIX',
     'UNFREEZES',
     'VERDICTS',
     'VERDICT_FIELDS',
@@ -869,11 +985,15 @@ __all__ = [
     'parse_evidence_line',
     'parse_verdict_document',
     'parse_verdict_line',
+    'read_unfilled_orders',
     'render_verdict_line',
     'shadow_idempotency_key',
+    'unfilled_orders_path',
+    'unfilled_orders_ref_name',
     'validate_evidence',
     'validate_preregistration',
     'validate_verdict_fields',
     'write_preregistration',
+    'write_unfilled_orders',
     'write_verdict_document',
 ]

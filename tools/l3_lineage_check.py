@@ -53,6 +53,11 @@
 扫描范围：默认 ``docs/evidence/**/verdict.md``；历史非 schema 文件见 ``LEGACY_VERDICTS``
 显式白名单，其余首行不合 schema 或读不到一律报错。
 
+``unfilled_orders`` 两种形态都接受：内联数组（历史形态，行为不变），或 evidence
+只留 ``unfilled_orders_ref`` / ``unfilled_orders_count`` /
+``unfilled_orders_sha256`` 三键并要求同目录明细文件存在、条数与 sha256 一致；
+两者同时缺失或同时存在按契约错误处理。
+
 调用时机：写预注册前 ``--preregister``；追加 verdict 前 ``--verdict --judge-seq`` 与 ``--check``；
 每日兜底由 ``tools/ops_daily_chain.py`` 的 ``l3_lineage`` 步骤执行 ``--check``。
 """
@@ -196,10 +201,19 @@ def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
 
 
 def _parse_contract_verdict(path: Path | None, first: str, second: str) -> Verdict:
-    """解析 18 字段 schema，并把 evidence 映射为既有 Verdict 结构。"""
+    """解析 18 字段 schema，并把 evidence 映射为既有 Verdict 结构。
+
+    ``unfilled_orders`` 外置形态（三键 + 同目录明细文件）在此按 verdict.md
+    所在目录读取明细，核 ``unfilled_orders_count`` 与
+    ``unfilled_orders_sha256``；内联形态行为不变。
+    """
     fields = contract.parse_verdict_line(first)
     payload = contract.parse_evidence_line(second)
-    contract.validate_evidence(payload, fields)
+    base_dir = path.parent if path is not None else None
+    try:
+        contract.validate_evidence(payload, fields, base_dir=base_dir)
+    except contract.ContractError as exc:
+        raise contract.ContractError(f'{path or "<text>"}: {exc}') from exc
     compat = {}
     for key in EVIDENCE_KEYS:
         if key not in payload:

@@ -369,3 +369,95 @@ def test_preregistration_hash_matches_lineage_check(tmp_path):
     assert contract.write_preregistration(path, payload) is False
     assert contract.validate_preregistration(json.loads(
         path.read_text(encoding='utf-8')))['spec_hash'] == payload['spec_hash']
+
+
+UNFILLED = [{'date': D1, 'code': '000001.SZ', 'side': 'buy',
+             'reason': 'limit_up', 'blocked_by': 'limit_up', 'qty': 1000,
+             'window_id': 0}]
+
+
+def _external(ref):
+    """外置形态 evidence：去掉内联 unfilled_orders，加三键。"""
+    evidence = _evidence()
+    evidence.pop('unfilled_orders')
+    evidence.update(ref)
+    return evidence
+
+
+def test_unfilled_orders_inline_form_still_passes(tmp_path):
+    path = tmp_path / 'verdict.md'
+    assert contract.write_verdict_document(path, _fields(), _evidence()) is True
+    _, evidence = contract.load_verdict_document(path)
+    assert evidence['unfilled_orders'] == []
+    assert not any(key in evidence for key in
+                   contract.UNFILLED_ORDERS_EXTERNAL_KEYS)
+
+
+def test_unfilled_orders_external_form_passes(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    assert ref['unfilled_orders_count'] == 1
+    assert (tmp_path / ref['unfilled_orders_ref']).is_file()
+    contract.write_verdict_document(path, _fields(), _external(ref))
+    _, evidence = contract.load_verdict_document(path)
+    assert 'unfilled_orders' not in evidence
+    assert evidence['unfilled_orders_count'] == 1
+    assert evidence['unfilled_orders_sha256'] == ref['unfilled_orders_sha256']
+    # 同一 orders 重复写入幂等跳过，摘要不变
+    assert contract.write_unfilled_orders(path, UNFILLED) == ref
+
+
+def test_unfilled_orders_external_missing_file_rejected(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    (tmp_path / ref['unfilled_orders_ref']).unlink()
+    with pytest.raises(contract.ContractError) as exc:
+        contract.write_verdict_document(path, _fields(), _external(ref))
+    assert '不存在' in str(exc.value)
+    assert ref['unfilled_orders_ref'] in str(exc.value)
+
+
+def test_unfilled_orders_external_digest_and_count_mismatch_rejected(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    external = tmp_path / ref['unfilled_orders_ref']
+    original = external.read_bytes()
+    external.write_bytes(original.replace(b'limit_up', b'suspended'))
+    with pytest.raises(contract.ContractError) as exc:
+        contract.write_verdict_document(path, _fields(), _external(ref))
+    assert 'unfilled_orders_sha256' in str(exc.value)
+    assert ref['unfilled_orders_sha256'] in str(exc.value)
+    # 只改 count 声明：sha256 对得上，条数对不上必须报错
+    external.write_bytes(original)
+    with pytest.raises(contract.ContractError) as exc:
+        contract.write_verdict_document(
+            path, _fields(),
+            _external(dict(ref, unfilled_orders_count=2)))
+    assert 'unfilled_orders_count' in str(exc.value)
+    assert '2' in str(exc.value) and '1' in str(exc.value)
+
+
+def test_unfilled_orders_both_or_neither_form_rejected(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    with pytest.raises(contract.ContractError):
+        contract.build_verdict_document(
+            _fields(), _evidence(unfilled_orders=UNFILLED, **ref),
+            base_dir=tmp_path)
+    evidence = _evidence()
+    evidence.pop('unfilled_orders')
+    with pytest.raises(contract.ContractError):
+        contract.build_verdict_document(_fields(), evidence, base_dir=tmp_path)
+
+
+def test_lineage_check_reads_external_unfilled_orders(tmp_path):
+    path = tmp_path / 'verdict.md'
+    ref = contract.write_unfilled_orders(path, UNFILLED)
+    contract.write_verdict_document(path, _fields(), _external(ref))
+    record = l3.parse_verdict(path)
+    assert record.evidence['unfilled_orders_count'] == 1
+    assert record.verdict == 'pass'
+    (tmp_path / ref['unfilled_orders_ref']).write_bytes(b'[]\n')
+    with pytest.raises(ValueError) as exc:
+        l3.parse_verdict(path)
+    assert 'unfilled_orders_sha256' in str(exc.value)
