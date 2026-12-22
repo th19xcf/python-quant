@@ -392,6 +392,7 @@
     "tests/test_research_candidates.py",
     "tests/test_research_candidates_single_impl.py",
     "tests/test_research_read_guard.py",
+    "tests/test_risk_circuit_grid.py",
     "tests/test_risk_engine.py",
     "tests/test_risk_portfolio_limits_offline.py",
     "tests/test_risk_rules_gap_offline.py",
