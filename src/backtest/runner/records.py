@@ -41,6 +41,17 @@ RUN_BASIS_SCHEMA = 'run_data_basis/v1'
 #: 逐期持仓表（归因用）：成交日收盘快照，老 run 没有该文件时归因自动降级
 POSITIONS_FILE = 'positions.parquet'
 POSITIONS_SCHEMA = 'backtest_positions/v1'
+#: 可复现契约清单：run 目录自带 `run_manifest.json`，登记 spec 哈希、所依赖数据
+#: manifest 的路径与哈希、关键配置值与引擎版本，由
+#: `tools/backtest_manifest_check.py` 校验目录内产物未被改动。历史 run 不补写。
+RUN_MANIFEST_FILE = 'run_manifest.json'
+RUN_MANIFEST_SCHEMA = 'backtest_run_manifest/v1'
+#: 进清单的确定性产物（按落盘顺序）；run.log / progress.json 等运行期附带不进清单
+RUN_ARTIFACTS = ('spec.json', 'recipe.txt', 'metrics.json', 'daily_nav.csv',
+                 POSITIONS_FILE)
+#: 关键配置值：读者判断两次 run 数值是否可比所需的最小集合
+RUN_CONFIG_KEYS = ('period', 'universe', 'factor', 'exclusions', 'rebalance',
+                   'portfolio', 'cost', 'execution_assumptions')
 
 
 def _write_positions(run_dir: Path,
@@ -324,6 +335,67 @@ def random_record(spec: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _artifact_entry(path: Path) -> Dict[str, Any]:
+    data = path.read_bytes()
+    return {'name': path.name, 'bytes': len(data),
+            'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def _data_refs(repro: Dict[str, Any]) -> list[Dict[str, Any]]:
+    """所依赖数据 manifest 的路径引用与 sha256：daily_index 清单 / 列存 / 版本台账。"""
+    refs: list[Dict[str, Any]] = []
+    seen: set[str] = set()
+    version = repro.get('data_version') or {}
+    for path_key, sha_key in (('manifest', 'manifest_sha256'),
+                              ('parquet', 'parquet_sha256')):
+        ref_path = version.get(path_key)
+        if ref_path and ref_path not in seen:
+            seen.add(ref_path)
+            refs.append({'path': ref_path, 'sha256': version.get(sha_key)})
+    if DATA_VERSION_FILE.is_file():
+        refs.append({'path': rel(DATA_VERSION_FILE),
+                     'sha256': sha256_file(DATA_VERSION_FILE)})
+    return refs
+
+
+def run_manifest_doc(run_dir: Path, payload: Dict[str, Any],
+                     repro: Dict[str, Any]) -> Dict[str, Any]:
+    """`run_manifest.json` 的内容：可复现契约清单。
+
+    字段沿用仓库既有 manifest 习惯（`schema` / `generated_at` / `produced_by` /
+    `path` / `name` / `bytes` / `sha256`），不新造同义键；`engine` 复用
+    :func:`collect_repro` 已算好的代码与 runner 源码哈希，不重复计算。
+    """
+    run_dir = Path(run_dir)
+    return {
+        'schema': RUN_MANIFEST_SCHEMA,
+        'run_id': payload.get('run_id') or run_dir.name,
+        'name': payload.get('name'),
+        'created_at': payload.get('created_at'),
+        'generated_at': datetime.now().isoformat(timespec='seconds'),
+        'produced_by': 'src/backtest/runner/records.py::write_run',
+        'spec': {'path': 'spec.json'},
+        'spec_sha256': repro.get('spec_sha256'),
+        'engine': {
+            'code_head': repro.get('code_head'),
+            'runner_sources': repro.get('runner_sources'),
+        },
+        'data': _data_refs(repro),
+        'config': {key: payload.get(key) for key in RUN_CONFIG_KEYS},
+        'files': [_artifact_entry(run_dir / name) for name in RUN_ARTIFACTS
+                  if (run_dir / name).is_file()],
+    }
+
+
+def write_run_manifest(run_dir: Path, payload: Dict[str, Any],
+                       repro: Dict[str, Any]) -> Path:
+    path = Path(run_dir) / RUN_MANIFEST_FILE
+    doc = run_manifest_doc(run_dir, payload, repro)
+    write_text_atomic(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+                      path)
+    return path
+
+
 def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
               repro: Dict[str, Any], spec: Dict[str, Any],
               recipe_bytes: bytes | None = None,
@@ -387,6 +459,8 @@ def write_run(run_dir: Path, spec_bytes: bytes, result: Dict[str, Any],
     nav_lines = ['date,equity'] + [f'{d},{e:.2f}' for d, e in result['nav']]
     (run_dir / 'daily_nav.csv').write_text('\n'.join(nav_lines) + '\n',
                                            encoding='utf-8', newline='\n')
+    # 可复现契约：清单最后写，登记上面全部产物的哈希，校验工具据此判缺失/多出/不符。
+    write_run_manifest(run_dir, payload, repro)
     return payload
 
 
