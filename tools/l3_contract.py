@@ -119,6 +119,17 @@ BENCHMARK_FIXED = {
         'benchmark_weighting': 'equal_weight',
         'benchmark_dividend': 'reinvest_on_ex_date',
     },
+    # TopN 组合构造线（tools/l3_lineage_check.py:--preregister 校验用）：
+    # 判定对象是层内按分数取前 N 只的组合，不另跑 top decile；主基准与横截面线
+    # 相同（等权全市场、全收益、除息再投），换手日与调仓日同口径。
+    # 形态自 2026-12-23 预注册 ``l3-formal-topn-construction-v1`` 起登记。
+    'cs_topn_long': {
+        'benchmark_code': 'equal_weight_all_market',
+        'benchmark_return_type': 'total_return',
+        'benchmark_weighting': 'equal_weight',
+        'benchmark_rebalance': 'same_rebalance_t1_open',
+        'benchmark_dividend': 'reinvest_on_ex_date',
+    },
     # overlay 形态（tools/l3_overlay.py）：基准 = 指定标的满仓后复权（分红再投），
     # 组合 = 基准收益 × 五档乘子 + 现金余项；形态自 2026-12-23 预注册
     # ``l3-formal-ts-etf-overlay-v1`` 起登记，既有形态不受影响。

@@ -801,7 +801,7 @@ def _validate_benchmark_definition(benchmark, nominal_name) -> list[str]:
     for key, value in fixed.items():
         if benchmark.get(key) != value:
             errors.append(f'spec.benchmark_definition.{key} 必须是 {value}')
-    if nominal_name == 'cs_top_decile_long':
+    if nominal_name in ('cs_top_decile_long', 'cs_topn_long'):
         rebalance = benchmark.get('benchmark_rebalance')
         if not isinstance(rebalance, str) or not rebalance:
             errors.append('spec.benchmark_definition.benchmark_rebalance 必须非空')
@@ -814,8 +814,15 @@ def _validate_nominal(nominal) -> list[str]:
     errors = []
     name = nominal.get('name')
     if name not in ('cs_top_decile_long', 'ts_long_flat',
-                    'ts_etf_overlay_multiplier'):
+                    'ts_etf_overlay_multiplier', 'cs_topn_long'):
         errors.append('spec.nominal_portfolio.name 非法')
+    if name == 'cs_topn_long':
+        top_n = nominal.get('top_n')
+        if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 1:
+            errors.append('cs_topn_long 必须写死 top_n（>=1 的整数）')
+        scheme = nominal.get('weight_scheme')
+        if not isinstance(scheme, str) or not scheme.strip():
+            errors.append('cs_topn_long 必须写死 weight_scheme')
     if name == 'ts_long_flat':
         if not isinstance(nominal.get('etf_code'), str) or not nominal['etf_code']:
             errors.append('ts_long_flat 必须写死 etf_code')

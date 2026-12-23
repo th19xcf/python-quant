@@ -1,0 +1,212 @@
+{
+  "batch_key": "l3-formal-topn-construction-20261223",
+  "family_id": "l3-formal-topn-construction-v1",
+  "spec": {
+    "benchmark_definition": {
+      "benchmark_code": "equal_weight_all_market",
+      "benchmark_dividend": "reinvest_on_ex_date",
+      "benchmark_rebalance": "same_rebalance_t1_open",
+      "benchmark_return_type": "total_return",
+      "benchmark_sensitivity": "000985.CSI:total_return",
+      "benchmark_weighting": "equal_weight"
+    },
+    "candidate": {
+      "id": "C4",
+      "label": "等权 TopN + 单票上限 5%",
+      "position_cap": 0.05,
+      "position_cap_impl": "src/backtest/runner/portfolio.py:apply_position_cap",
+      "top_n": 15,
+      "turnover_cap": null,
+      "weight_rule": "equal_weight",
+      "weight_scheme": "equal_weight"
+    },
+    "cost_tiers_bp": {
+      "disclosed_only": 21.7,
+      "main": 16.5,
+      "sensitivity": 25.0
+    },
+    "direction": "long",
+    "etf_round_trip_bp": 16.5,
+    "exit_rules": {
+      "delisting_recovery": "A.4.7",
+      "eliminate_dsr": 0.8,
+      "eliminate_on_veto": true,
+      "p_empirical_max": 0.05,
+      "pass_dsr": 0.85,
+      "rejudge_limit": 1,
+      "return_on_insufficient": true,
+      "suspend_on_low_power": true
+    },
+    "hold_period_h": 21,
+    "ic_definition": {
+      "half_life": "report_if_estimable",
+      "method": "spearman",
+      "nw_t": "newey_west_12_nonoverlapping_blocks",
+      "object": "daily_cross_section_rank_ic"
+    },
+    "judgment_object": "cs_topn_long",
+    "n_groups": 10,
+    "n_trials_rule": "n_trials=本族候选构造数 C1–C4=4；任一候选判决计入 N=4，族内不合并 top decile 试验",
+    "nominal_portfolio": {
+      "etf_round_trip_bp": 16.5,
+      "insufficient_universe_rule": "valid_lt_top_n_hold_all_available_and_disclose_count",
+      "name": "cs_topn_long",
+      "position_cap": 0.05,
+      "top_n": 15,
+      "turnover_cap": null,
+      "weight_scheme": "equal_weight"
+    },
+    "null_distribution": {
+      "B": 1000,
+      "batch_key": "l3-formal-topn-construction-20261223",
+      "block_len": 21,
+      "method": "block_bootstrap"
+    },
+    "nw_lag_rule": "floor(4*(T_eff/100)^(2/9))",
+    "portfolio_construction": {
+      "judgment_object": "cs_topn_long",
+      "position_cap": 0.05,
+      "position_cap_impl": "src/backtest/runner/portfolio.py:apply_position_cap",
+      "rebalance": "monthly_h21_signal_t1_open",
+      "top_n": 15,
+      "turnover_cap": null,
+      "turnover_definition": "single_period_one_way=0.5*sum|w_t - w_{t-1}_after_drift|，上限超出按比例收缩到上限",
+      "turnover_shrink_rule": null,
+      "weight_rule": "equal_weight",
+      "weighting": "equal_weight"
+    },
+    "score_scheme": {
+      "columns": [
+        {
+          "column": "momentum_3m",
+          "direction": -1.0,
+          "label": "3月动量",
+          "weight": 0.3
+        },
+        {
+          "column": "momentum_6m",
+          "direction": -1.0,
+          "label": "6月动量",
+          "weight": 0.15
+        },
+        {
+          "column": "trend_slope_60",
+          "direction": -1.0,
+          "label": "60日趋势",
+          "weight": 0.2
+        },
+        {
+          "column": "sharpe_ratio_20",
+          "direction": -1.0,
+          "label": "20日夏普",
+          "weight": 0.15
+        },
+        {
+          "column": "volatility_20",
+          "direction": -1.0,
+          "label": "20日波动率",
+          "weight": 0.2
+        }
+      ],
+      "composition": "sum(weight * direction * z)；先 winsorize_mad(3.0) 再 zscore_ddof1，缺失按有效因子集重归一",
+      "fitting": "none_weights_from_file",
+      "name": "advice_mid_tier_linear",
+      "tier": "mid"
+    },
+    "segment_splits": [
+      "2010-01-01~2015-12-31",
+      "2016-01-01~2020-12-31",
+      "2021-01-01~data_end"
+    ],
+    "self_decided_items": {
+      "J1_topn_is_judgment_object": "判定对象即 TopN=15 组合本身，不另跑 top decile；nominal_portfolio.name=cs_topn_long 为本轮新增注册形态",
+      "J2_turnover_cap": "换手上限 0.5 为自决值；口径 single_period_one_way=0.5*sum|w_t - w_{t-1}_after_drift|，上限超出按比例收缩到上限",
+      "J3_position_cap": "C4 单票上限 5% 复用 src/backtest/runner/portfolio.py:apply_position_cap 的 water-filling 口径",
+      "J4_insufficient_universe": "调仓日有效标的 <15 时按当期可选标的全部持有，并单独计数披露，不剔除该期",
+      "J5_weights_in_hash": "weights_meta(version+sha256+as_of+path+columns) 并入 spec，权重一变 spec_hash 必变",
+      "J6_n_groups": "n_groups=10 仅作分层诊断口径，判定对象为 TopN 组合",
+      "J7_formula_digest": "formula_digest = sha256(canonical_json({tier, columns, composition}))，随 score_scheme 冻结",
+      "source": "本单自决（00-core §二：非红线判断点自行选定并事后说明），依据本次派单的四项写死要求"
+    },
+    "signal_definition": {
+      "input_fields": [
+        "momentum_3m",
+        "momentum_6m",
+        "sharpe_ratio_20",
+        "trend_slope_60",
+        "volatility_20"
+      ],
+      "lag": 1,
+      "lag_unit": "trade_day",
+      "lookback": 250,
+      "lookback_unit": "trade_day",
+      "transform_params": {
+        "formula_canonicalizer_version": "L3-FORMULA-CANON-v1",
+        "formula_digest": "6739c44253a89303fb5a0c44966730844d72a884b20114e2a49c7c4bed9ad71a",
+        "formula_digest_algorithm": "sha256",
+        "formula_registration": "not_registered_topn_construction（口径以 weights_meta.sha256 + score_scheme 锁定）",
+        "formula_registry_version": "L3-FORMULA-REG-v1",
+        "missing": "drop",
+        "standardize": "zscore_ddof1",
+        "winsorize": "mad",
+        "winsorize_threshold": 3.0
+      }
+    },
+    "statistical_thresholds": {
+      "correlation_veto": 0.7,
+      "direction_veto": "full_sample_rank_ic_sign_opposite_to_preregistered_direction",
+      "dsr_eliminate": 0.8,
+      "dsr_pass": 0.85,
+      "h_max": 40,
+      "k_min": 30,
+      "k_seg_min": 30,
+      "p_empirical_max": 0.05,
+      "reverse_segment_abs_ic": 0.02,
+      "reverse_segment_nw_multiple": 2.0
+    },
+    "stock_universe": {
+      "layer_l3": {
+        "codes": "all_a_share",
+        "exclude": [
+          "suspended",
+          "st",
+          "listed_lt_60_trade_days"
+        ],
+        "min_valid_per_day": 100
+      },
+      "layer_topn": {
+        "note": "TopN 直接从层内按分数取前 N，不叠加额外流动性过滤",
+        "same_as": "layer_l3"
+      },
+      "sample_start": "2010-01-01",
+      "warmup_before_start": "signal_only_no_return"
+    },
+    "v_rule": "V1",
+    "weights_meta": {
+      "as_of": "2026-12-23",
+      "columns": [
+        "momentum_1m",
+        "volume_momentum_20",
+        "ma20_gap",
+        "rsi_14",
+        "atr_pct",
+        "momentum_3m",
+        "momentum_6m",
+        "trend_slope_60",
+        "sharpe_ratio_20",
+        "volatility_20",
+        "momentum_12m",
+        "max_drawdown_20",
+        "tech_boll_pos_20",
+        "tech_ma_gap_5_20",
+        "tech_up_streak",
+        "tech_volume_ratio_5",
+        "tech_ema_bias_20"
+      ],
+      "path": "config/advice_score_weights.json",
+      "sha256": "600b2ada59c931e3b45084207725dcdb7d92a083cbe65ed9a7a2ec63f2372b65",
+      "version": "advice_score_v2"
+    }
+  },
+  "spec_hash": "01316b6c9f6b0f3fe6afb855bf83987650e6f060e4379d2e141bb36de9382e6c"
+}
