@@ -21,6 +21,7 @@ from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngin
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.data.local_store.paths import store_root
 from src.data.services.panel_inputs import load_local_dividends, load_st_status
+from src.portfolio.optimizers import summarize_solver_states
 from src.risk import (
     NoSuspendedTrade,
     PortfolioRiskLimits,
@@ -297,6 +298,74 @@ def _simple_return_maps(data: Dict[str, pl.DataFrame],
     return out
 
 
+#: 协方差口径组合波动上限的收益窗口（交易日）：只用最近一年收益估协方差。
+COVARIANCE_RETURN_WINDOW = 252
+
+
+def _covariance_returns(data: Dict[str, pl.DataFrame]
+                        ) -> Tuple[np.ndarray, Tuple[str, ...]]:
+    """用回测已加载的行情构造 ``(T, N)`` 收益矩阵，列序同返回的代码元组。
+
+    停牌 / 未上市造成的缺失按「前收盘延续」补齐（该日收益记 0），再取最近
+    ``COVARIANCE_RETURN_WINDOW + 1`` 个交易日算日收益。不新增数据源；矩阵为空
+    或不足两行时抛 ``SpecError``，不静默跳过。
+    """
+    codes = tuple(sorted(
+        code for code, df in data.items()
+        if df is not None and df.height > 1 and 'close' in df.columns))
+    if not codes:
+        raise SpecError(
+            '组合波动上限已启用（max_covariance_volatility 非 null），但资产收益'
+            '矩阵为空：回测输入没有可用于估协方差的标的（需至少 2 个交易日的 '
+            'close 行情）')
+    panel = pl.concat([
+        data[code].select([pl.col('date'), pl.col('close').cast(pl.Float64)])
+        .with_columns(pl.lit(code).alias('ts_code'))
+        for code in codes], how='vertical')
+    wide = (panel.pivot(values='close', index='date', on='ts_code',
+                       aggregate_function='last')
+            .sort('date')
+            .select([pl.col('date'),
+                     pl.all().exclude('date').forward_fill().backward_fill()])
+            .tail(COVARIANCE_RETURN_WINDOW + 1))
+    closes = wide.select(pl.all().exclude('date'))
+    empty = [code for code in closes.columns
+             if closes[code].null_count() == closes.height]
+    if empty:
+        raise SpecError(
+            f'组合波动上限已启用，但资产收益矩阵缺失 {len(empty)} 个标的的行情'
+            f'（例如 {empty[:5]}）：回测已加载数据中这些标的的 close 全为空')
+    returns = closes.select([
+        (pl.col(code) / pl.col(code).shift(1) - 1.0).alias(code)
+        for code in closes.columns]).slice(1)
+    matrix = returns.to_numpy().astype('float64')
+    if matrix.shape[0] < 2 or not np.all(np.isfinite(matrix)):
+        raise SpecError(
+            f'组合波动上限已启用，但资产收益矩阵不可用：有效行数 {matrix.shape[0]}'
+            f'（至少 2 行），标的数 {matrix.shape[1]}，需检查回测区间的行情覆盖')
+    return matrix, codes
+
+
+def _risk_rule_inputs(limits: PortfolioRiskLimits,
+                      data: Dict[str, pl.DataFrame]) -> Dict[str, Any]:
+    """两项新增限额（风格暴露 / 协方差波动）的注入输入。
+
+    关闭态直接返回空字典（既不读面板也不建收益矩阵，结果逐值不变）；打开后
+    风格暴露面板沿用 ``STYLE_EXPOSURE_FILE`` 既有目录约定，收益矩阵取回测已
+    加载的行情，不新增数据源。依赖缺失由 ``build_rules`` 抛 ``SpecError``。
+    """
+    inputs: Dict[str, Any] = {}
+    if not limits.enabled:
+        return inputs
+    if limits.max_style_exposure is not None:
+        inputs['style_exposure_path'] = STYLE_EXPOSURE_FILE
+    if limits.max_covariance_volatility is not None:
+        returns, codes = _covariance_returns(data)
+        inputs['asset_returns'] = returns
+        inputs['asset_codes'] = codes
+    return inputs
+
+
 def _load_optional_frame(path: Any, columns: List[str]) -> pl.DataFrame | None:
     if not path.is_file():
         return None
@@ -463,7 +532,8 @@ def _constraint_inputs(
 
 def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
                  path: Dict[date, List[str]],
-                 returns: Dict[str, Dict[date, float]] | None
+                 returns: Dict[str, Dict[date, float]] | None,
+                 solver_records: List[dict] | None = None,
                  ) -> Tuple[Dict[date, Dict[str, float]], int]:
     """按权重方法生成每个调仓日的目标权重（归一化到 1），返回 fallback 天数。
 
@@ -520,6 +590,15 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
                     '请延长预热窗口、补收益数据，或改用 cov_estimator=ledoit_wolf'
                     '（秩亏时）')
             out[day] = {code: weights.get(code, 0.0) for code in codes}
+            if solver_records is not None:
+                # 收敛摘要原料：键名与 ``solver_state`` 一致，逐调仓日记录一次求解。
+                solver_records.append({
+                    'solver': method,
+                    'success': True,
+                    'allow_nonconverged': False,
+                    'n_nonzero': len(weights),
+                    'date': day.isoformat(),
+                })
         return out, 0
     for day, codes in path.items():
         weights, _usable, _reason = portfolio.risk_parity_weights(
@@ -898,7 +977,10 @@ def run_engine(data: Dict[str, pl.DataFrame],
             engine.limit_table = False
             base_rules = [PriceLimitTradable(), NoSuspendedTrade()]
         # 关闭组合风险限额时与接入前完全一致：只装配上面的基础规则。
-        engine.risk_engine = limits.build_risk_engine(base_rules)
+        # 开启后风格暴露 / 协方差波动两条按注入的面板与收益矩阵装配（默认 null
+        # 关闭时 ``_risk_rule_inputs`` 返回空，仍走旧路径）。
+        engine.risk_engine = limits.build_risk_engine(
+            base_rules, **_risk_rule_inputs(limits, used))
         engine.risk_gate_policy = 'adv_gate'
     else:
         raise ValueError(f"constraints 必须是 'full' / 'none'，实际 {constraints!r}")
@@ -1037,7 +1119,8 @@ def _plan_schedules(
     constraints_on: bool,
 ) -> Tuple[Dict[str, Dict[date, Any]], List[date],
            Dict[date, Dict[str, float]] | None, int,
-           Dict[date, Dict[str, Any]], int, Dict[str, Any] | None]:
+           Dict[date, Dict[str, Any]], int, Dict[str, Any] | None,
+           List[dict]]:
     """权重 → 约束 → 调仓日 → 信号表；返回信号表与全部报告原料。"""
     resolved = spec['_resolved']
     method = resolved['extensions']['weighting']['effective']
@@ -1055,9 +1138,11 @@ def _plan_schedules(
     if not need_weights:
         schedules = build_schedules(path, prev_day,
                                     resolved['portfolio']['cash_buffer'])
-        return schedules, sorted(path), None, 0, reports, 0, None
+        return schedules, sorted(path), None, 0, reports, 0, None, []
 
-    weights_by_day, fallback_days = _weight_maps(ctx, spec, path, returns)
+    solver_records: List[dict] = []
+    weights_by_day, fallback_days = _weight_maps(
+        ctx, spec, path, returns, solver_records)
     weighted_days: List[date] = sorted(path)
     if frequency == 'threshold':
         drift = resolved['rebalance']['threshold']['max_drift']
@@ -1082,7 +1167,7 @@ def _plan_schedules(
                                 resolved['portfolio']['cash_buffer'],
                                 method, weights_by_day)
     return (schedules, weighted_days, weights_by_day, fallback_days,
-            reports, cap_days, events)
+            reports, cap_days, events, solver_records)
 
 
 def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
@@ -1141,7 +1226,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         raise RuntimeError(f'成分路径为空；跳过统计：{skipped}')
 
     (schedules, weighted_days, weights_by_day, fallback_days,
-     constraint_reports, cap_days, rebalance_events) = _plan_schedules(
+     constraint_reports, cap_days, rebalance_events,
+     solver_records) = _plan_schedules(
         ctx, spec, data, calendar, prev_day, path, days, first_date, frequency,
         constraints_on)
     if method != 'equal':
@@ -1180,6 +1266,15 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'elapsed_seconds': round(time.perf_counter() - t0, 1),
     }
     extras: Dict[str, Any] = {}
+    solver_summary = summarize_solver_states(solver_records)
+    extras['solver_state_summary'] = solver_summary
+    if solver_summary['nonconverged']:
+        logger.warning(
+            '组合求解未收敛 {} 次：放行 {} 次，未放行 {} 次，涉及调仓日 {}',
+            solver_summary['nonconverged'],
+            solver_summary['allow_nonconverged'],
+            solver_summary['blocked'],
+            solver_summary['rebalance_dates'])
     if weights_by_day is not None:
         extras['weights_report'] = _weights_report(
             method, spec, weights_by_day, fallback_days, cap_days, data)

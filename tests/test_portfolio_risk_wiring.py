@@ -17,6 +17,7 @@ import polars as pl
 import pytest
 
 from src.backtest.runner import pipeline
+from src.backtest.runner.errors import SpecError
 from src.risk import PortfolioRiskLimits
 from src.risk.portfolio_limits import DrawdownCircuitWithRecovery
 from src.risk.rules import (
@@ -558,3 +559,93 @@ def test_risk_profile_carries_rejected_and_shadow_distributions():
     assert profile['shadow_rejected_by_rule'] == {
         'max_position_weight': len(result['shadow_rejected_orders'])}
     assert profile['rules'] == result['risk_summary']['rules']
+
+
+# ---------------------------------------------------------------------------
+# 风格暴露 / 协方差波动两条限额接入主链路（默认 null 关闭）
+# ---------------------------------------------------------------------------
+
+def _wave_frame(days: list[date]) -> pl.DataFrame:
+    """收盘价逐日交替 ±2% 的合成行情：用于非零协方差（波动上限可触发）。"""
+    close = [10.0 * (1.02 if i % 2 else 0.98) for i in range(len(days))]
+    return pl.DataFrame({
+        'date': days, 'open': close, 'high': close, 'low': close,
+        'close': close, 'volume': [1e8] * len(days),
+    })
+
+
+def _style_panel(path, days: list[date], codes: list[str],
+                 value: float = 3.0) -> None:
+    pl.DataFrame({
+        'date': [day for day in days for _ in codes],
+        'ts_code': [code for _ in days for code in codes],
+        'local_style_size': [value] * (len(days) * len(codes)),
+    }).write_parquet(path)
+
+
+def test_new_limits_null_keep_products_and_read_no_panel(monkeypatch, tmp_path):
+    """默认 null 关闭：不读面板、不建收益矩阵，回测产物与改动前一致（容差）。"""
+    days = _weekdays(30)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+    baseline = _run(data, schedules, limits=PortfolioRiskLimits.research_default())
+
+    # 面板指向不存在的路径：关闭态若真的去读就会抛 SpecError
+    monkeypatch.setattr(pipeline, 'STYLE_EXPOSURE_FILE',
+                        tmp_path / 'absent.parquet')
+    off = _run(data, schedules, limits=PortfolioRiskLimits(
+        enabled=True, shadow=True, include_industry=False,
+        include_liquidity=False, min_cash_reserve=0.0, max_drawdown=0.5,
+        max_position_weight=1.0, max_gross_exposure=1.0,
+        max_style_exposure=None, max_covariance_volatility=None))
+
+    assert len(off['trades']) == len(baseline['trades'])
+    assert off['final_equity'] == pytest.approx(baseline['final_equity'])
+    assert [row['equity'] for row in off['equity_curve']] == pytest.approx(
+        [row['equity'] for row in baseline['equity_curve']])
+    assert 'max_style_exposure' not in off['risk_profile']['rules']
+    assert 'max_covariance_volatility' not in off['risk_profile']['rules']
+
+
+def test_enabled_style_and_covariance_limits_record_shadow_breach(
+        monkeypatch, tmp_path):
+    """开启且依赖齐全：两条规则装配进风控，影子期越界记入影子拒单。"""
+    days = _weekdays(30)
+    codes = ['600001.SH', '600002.SH']
+    data = {code: _wave_frame(days) for code in codes}
+    panel = tmp_path / 'style_exposure.parquet'
+    _style_panel(panel, days, codes)
+    monkeypatch.setattr(pipeline, 'STYLE_EXPOSURE_FILE', panel)
+
+    schedules = {code: {days[0]: ('buy', 0.5)} for code in codes}
+    limits = PortfolioRiskLimits(
+        enabled=True, shadow=True, include_industry=False,
+        include_liquidity=False, min_cash_reserve=0.0, max_drawdown=0.5,
+        max_position_weight=1.0, max_gross_exposure=1.0,
+        max_style_exposure=0.5, max_covariance_volatility=0.01)
+
+    result = _run(data, schedules, limits=limits)
+
+    rules = set(result['risk_profile']['rules'])
+    assert {'max_style_exposure', 'max_covariance_volatility'} <= rules
+    blob = ' '.join(item['reason'] for item in result['shadow_rejected_orders'])
+    assert '[max_style_exposure]' in blob
+    assert '[max_covariance_volatility]' in blob
+    assert result['rejected_orders'] == [], '影子期不得混入真实拒单'
+
+
+def test_enabled_style_limit_without_panel_raises_spec_error(
+        monkeypatch, tmp_path):
+    """开启但风格面板缺失：抛 SpecError 并指出缺失项，不静默跳过。"""
+    monkeypatch.setattr(pipeline, 'STYLE_EXPOSURE_FILE',
+                        tmp_path / 'absent.parquet')
+    days = _weekdays(10)
+    data = {'600000.SH': _frame(days)}
+    schedules = {'600000.SH': {days[0]: ('buy', 0.5)}}
+    limits = PortfolioRiskLimits(
+        enabled=True, shadow=True, include_industry=False,
+        include_liquidity=False, min_cash_reserve=0.0,
+        max_style_exposure=0.5)
+
+    with pytest.raises(SpecError, match='风格暴露'):
+        _run(data, schedules, limits=limits)
