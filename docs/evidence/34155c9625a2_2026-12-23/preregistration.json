@@ -1,0 +1,222 @@
+{
+  "batch_key": "l3-formal-score-scheme-20261223",
+  "family_id": "l3-formal-score-scheme-v1",
+  "spec": {
+    "benchmark_definition": {
+      "benchmark_code": "equal_weight_all_market",
+      "benchmark_dividend": "reinvest_on_ex_date",
+      "benchmark_rebalance": "same_rebalance_t1_open",
+      "benchmark_return_type": "total_return",
+      "benchmark_sensitivity": "000985.CSI:total_return",
+      "benchmark_weighting": "equal_weight"
+    },
+    "cost_tiers_bp": {
+      "disclosed_only": 21.7,
+      "main": 16.5,
+      "sensitivity": 25.0
+    },
+    "direction": "long",
+    "etf_round_trip_bp": 16.5,
+    "exit_rules": {
+      "delisting_recovery": "A.4.7",
+      "eliminate_dsr": 0.8,
+      "eliminate_on_veto": true,
+      "p_empirical_max": 0.05,
+      "pass_dsr": 0.85,
+      "rejudge_limit": 1,
+      "return_on_insufficient": true,
+      "suspend_on_low_power": true
+    },
+    "hold_period_h": 21,
+    "ic_definition": {
+      "half_life": "report_if_estimable",
+      "method": "spearman",
+      "nw_t": "newey_west_12_nonoverlapping_blocks",
+      "object": "daily_cross_section_rank_ic"
+    },
+    "n_groups": 10,
+    "n_trials_rule": "n_trials=族内已登记方案数(A/B 各占 n_seq，至少 2)；禁用 N=1 零基准 0.947587",
+    "nominal_portfolio": {
+      "etf_round_trip_bp": 16.5,
+      "name": "cs_top_decile_long",
+      "top_groups": 1
+    },
+    "null_distribution": {
+      "B": 1000,
+      "batch_key": "l3-formal-score-scheme-20261223",
+      "block_len": 21,
+      "method": "block_bootstrap"
+    },
+    "nw_lag_rule": "floor(4*(T_eff/100)^(2/9))",
+    "product_line": {
+      "l3_pass_eligible": false,
+      "l3_pass_object": "cs_top_decile_long",
+      "purpose": "product_comparison_only",
+      "top_n": 15
+    },
+    "scheme": "B",
+    "scheme_definition": {
+      "columns": [
+        {
+          "column": "momentum_3m",
+          "direction": -1.0,
+          "weight": 0.3
+        },
+        {
+          "column": "momentum_6m",
+          "direction": -1.0,
+          "weight": 0.15
+        },
+        {
+          "column": "trend_slope_60",
+          "direction": -1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "sharpe_ratio_20",
+          "direction": -1.0,
+          "weight": 0.15
+        },
+        {
+          "column": "volatility_20",
+          "direction": -1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "tech_boll_pos_20",
+          "direction": -1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "tech_ma_gap_5_20",
+          "direction": 1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "tech_up_streak",
+          "direction": 1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "tech_volume_ratio_5",
+          "direction": 1.0,
+          "weight": 0.2
+        },
+        {
+          "column": "tech_ema_bias_20",
+          "direction": -1.0,
+          "weight": 0.2
+        }
+      ],
+      "fitting": "none_fixed_prior_weights_from_file",
+      "increment": "A 的 5 列按原权重，叠加 factor_lib5 5 列各 0.2",
+      "name": "advice_mid_tier_plus_factor_lib5",
+      "tier": "mid+factor_lib5"
+    },
+    "score_composition": "sum(weight * direction * z)；先 winsorize_mad(3.0) 再 zscore_ddof1，缺失按有效因子集重归一",
+    "segment_splits": [
+      "2010-01-01~2015-12-31",
+      "2016-01-01~2020-12-31",
+      "2021-01-01~data_end"
+    ],
+    "self_decided_items": {
+      "A_column_count_note": "口径文档写「15 列」，代码与权重文件无 15 列集合；此处按 config/advice_score_weights.json 的 mid 档 5 列冻结 A，全文以 weights_meta.sha256 为准",
+      "B_implementation": "B = A + factor_lib5 档 5 列，等权 0.2，方向取权重文件，不做拟合（B1 固定先验）",
+      "P1_top_n_object": "TopN=15 只作产品对照，不产生 L3 PASS；L3 判决仍走 cs_top_decile_long",
+      "P2_ab_rule": "B 须在 top decile 过全部冻结判据，且 TopN=15 的净超额年化/最大回撤/DSR 三项均不劣于 A 并至少一项严格更优，才建议采用 B；否则维持 A",
+      "P3_turnover_gate": "不设换手上限 gate，只披露实际/目标换手与 turnover_gap",
+      "P4_monotonicity_icir": "分层单调性与 ICIR 只披露，不作 gate",
+      "P5_n30_robustness": "不做 N=30 稳健性",
+      "P6_weights_in_hash": "weights_meta(version+sha256+as_of+path) 并入 spec，权重一变 spec_hash 必变",
+      "P7_cost_third_tier": "21.7bp 只披露，不增列判决档",
+      "P8_b2_window": "B2 的 IC/ICIR 估计窗口取 h=20",
+      "source": "本单自决（00-core §二：非红线判断点自行选定并事后说明），依据 work/打分方案AB验收口径_2026-12-23.md §3.3 的 8 项待定项"
+    },
+    "signal_definition": {
+      "input_fields": [
+        "momentum_3m",
+        "momentum_6m",
+        "sharpe_ratio_20",
+        "tech_boll_pos_20",
+        "tech_ema_bias_20",
+        "tech_ma_gap_5_20",
+        "tech_up_streak",
+        "tech_volume_ratio_5",
+        "trend_slope_60",
+        "volatility_20"
+      ],
+      "lag": 1,
+      "lag_unit": "trade_day",
+      "lookback": 250,
+      "lookback_unit": "trade_day",
+      "transform_params": {
+        "formula_canonicalizer_version": "L3-FORMULA-CANON-v1",
+        "formula_digest_algorithm": "sha256",
+        "formula_registration": "not_registered_score_scheme（本口径不入公式登记表，口径以 weights_meta.sha256 + scheme_definition 锁定）",
+        "formula_registry_version": "L3-FORMULA-REG-v1",
+        "missing": "drop",
+        "standardize": "zscore_ddof1",
+        "winsorize": "mad",
+        "winsorize_threshold": 3.0
+      }
+    },
+    "statistical_thresholds": {
+      "correlation_veto": 0.7,
+      "direction_veto": "full_sample_rank_ic_sign_opposite_to_preregistered_direction",
+      "dsr_eliminate": 0.8,
+      "dsr_pass": 0.85,
+      "h_max": 40,
+      "k_min": 30,
+      "k_seg_min": 30,
+      "p_empirical_max": 0.05,
+      "reverse_segment_abs_ic": 0.02,
+      "reverse_segment_nw_multiple": 2.0
+    },
+    "stock_universe": {
+      "layer_l3": {
+        "codes": "all_a_share",
+        "exclude": [
+          "suspended",
+          "st",
+          "listed_lt_60_trade_days"
+        ],
+        "min_valid_per_day": 100
+      },
+      "layer_product_top_n": {
+        "lookback_days": 250,
+        "max_atr_pct": 0.05,
+        "max_volatility": 0.6,
+        "min_amount": 30000000.0
+      },
+      "sample_start": "2010-01-01",
+      "warmup_before_start": "signal_only_no_return"
+    },
+    "v_rule": "V1",
+    "weights_meta": {
+      "as_of": "2026-12-23",
+      "columns": [
+        "momentum_1m",
+        "volume_momentum_20",
+        "ma20_gap",
+        "rsi_14",
+        "atr_pct",
+        "momentum_3m",
+        "momentum_6m",
+        "trend_slope_60",
+        "sharpe_ratio_20",
+        "volatility_20",
+        "momentum_12m",
+        "max_drawdown_20",
+        "tech_boll_pos_20",
+        "tech_ma_gap_5_20",
+        "tech_up_streak",
+        "tech_volume_ratio_5",
+        "tech_ema_bias_20"
+      ],
+      "path": "config/advice_score_weights.json",
+      "sha256": "600b2ada59c931e3b45084207725dcdb7d92a083cbe65ed9a7a2ec63f2372b65",
+      "version": "advice_score_v2"
+    }
+  },
+  "spec_hash": "34155c9625a2849469b2512640b59e5913ca4aafadecc4912e4672db27557577"
+}
