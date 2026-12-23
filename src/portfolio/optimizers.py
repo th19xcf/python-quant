@@ -88,6 +88,23 @@ class OptimizationResult:
                 diagnostics.get('nonconverged_allowed', False)),
         }
 
+    @property
+    def solver_state(self) -> dict[str, Any]:
+        """结构化求解状态：求解器名、成功标志、状态码、迭代数、消息、目标值、
+        非零权重数与放行标志，供旁车落盘与下游门禁逐键校验。"""
+        diagnostics = self.diagnostics
+        return {
+            'solver': str(diagnostics.get('solver_name', 'unknown')),
+            'success': bool(diagnostics.get('solver_success', False)),
+            'status_code': int(diagnostics.get('solver_status', 0)),
+            'nit': int(diagnostics.get('solver_iterations', 0)),
+            'message': str(diagnostics.get('solver_message', '')),
+            'objective': diagnostics.get('objective'),
+            'n_nonzero': int(diagnostics.get('n_nonzero', 0)),
+            'allow_nonconverged': bool(
+                diagnostics.get('nonconverged_allowed', False)),
+        }
+
     def as_dict(self) -> dict[str, Any]:
         """转为可 JSON 序列化的字典（非有限标量转为 ``None``）。"""
         return {
@@ -105,6 +122,7 @@ class OptimizationResult:
             },
             'converged': bool(self.converged),
             'convergence': self.convergence,
+            'solver_state': self.solver_state,
             'diagnostics': dict(self.diagnostics),
         }
 
@@ -650,6 +668,7 @@ class PortfolioOptimizer:
             'solver_success': bool(solver.success),
             'solver_status': int(solver.status),
             'solver_message': str(solver.message),
+            'solver_name': 'SLSQP' if self.backend == 'native' else str(self.backend),
             'solver_iterations': int(getattr(solver, 'nit', 0)),
             'solver_evaluations': int(getattr(solver, 'nfev', 0)),
             'solver_starts': int(solve_stats.get('starts', 0)),
@@ -657,6 +676,7 @@ class PortfolioOptimizer:
             'converged': bool(converged),
             'nonconverged_allowed': not self.require_convergence,
             'objective': _finite_or_none(float(getattr(solver, 'fun', float('nan')))),
+            'n_nonzero': int(np.count_nonzero(np.abs(array) > _EPS)),
         }
         return OptimizationResult(
             weights=array,

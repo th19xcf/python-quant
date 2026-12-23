@@ -9,11 +9,16 @@
     --industry-caps      行业上限 JSON，如 ``{"银行": 0.3}``
 
 输出：JSON（默认 stdout，可用 ``--output`` 落盘），含权重、组合收益 /
-波动 / Sharpe、风险贡献、收敛判定（``converged`` / ``convergence``）与求解诊断。
+波动 / Sharpe、风险贡献、收敛判定（``converged`` / ``convergence``）、
+结构化求解状态 ``solver_state``（``solver`` / ``success`` / ``status_code`` /
+``nit`` / ``message`` / ``objective`` / ``n_nonzero`` / ``allow_nonconverged``）
+与求解诊断。求解状态旁车可用 ``--json-out`` 指定路径，缺省随 ``--output``
+写同名 ``<输出名>.solver.json``。
 缺少输入或样本不足时输出 ``status=error`` 与 ``code=requires_data``，不伪造权重。
 
 退出码：0 收敛成功（或 ``--allow-nonconverged`` 显式放行）、2 缺数据 / 输入
-非法、3 可选后端不可用、4 求解失败 / 约束不可行、5 未收敛（默认拦截）。
+非法、3 可选后端不可用、4 求解失败 / 约束不可行 / 求解状态字段缺失、5 未收敛
+（默认拦截）。
 未收敛时默认不给权重；``--allow-nonconverged`` 放行后 stdout（``--output``
 时）与 JSON 的 ``warnings`` / ``convergence`` 里同时留证。
 
@@ -44,6 +49,7 @@ if str(ROOT) not in sys.path:
 from src.portfolio import (  # noqa: E402
     BACKENDS,
     METHODS,
+    OptimizationFailedError,
     PortfolioError,
     PortfolioInputError,
     RequiresDataError,
@@ -58,6 +64,33 @@ _EXIT_CODES = {
     'optimization_failed': 4,
     'not_converged': 5,
 }
+
+#: 质量闸门要求的求解状态字段；缺任一即判失败。
+SOLVER_STATE_FIELDS = (
+    'solver', 'success', 'status_code', 'nit', 'message',
+    'objective', 'n_nonzero', 'allow_nonconverged',
+)
+
+
+def check_solver_state(payload: dict[str, Any]) -> None:
+    """质量闸门：求解状态字段缺失判失败；未收敛且未显式放行判失败。
+
+    未收敛判定沿用退出码 5 的既有语义（``code='not_converged'``），不另造口径。
+    """
+    state = payload.get('solver_state')
+    if not isinstance(state, dict):
+        raise OptimizationFailedError('优化器输出缺少求解状态块 solver_state')
+    missing = [field for field in SOLVER_STATE_FIELDS if field not in state]
+    if missing:
+        raise OptimizationFailedError(f'优化器输出缺求解状态字段：{missing}')
+    if not bool(state.get('success')) and not bool(
+            state.get('allow_nonconverged')):
+        raise OptimizationFailedError(
+            '求解器未收敛（success=False，'
+            f'status={state.get("status_code")}）且未显式放行 '
+            '--allow-nonconverged',
+            code='not_converged',
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,6 +118,9 @@ def build_parser() -> argparse.ArgumentParser:
         '--allow-nonconverged', action='store_true',
         help='显式放行未收敛解（默认拦截并退出码 5）；放行时在输出中留证')
     parser.add_argument('--output', type=Path, help='结果 JSON 输出路径；缺省 stdout')
+    parser.add_argument(
+        '--json-out', type=Path, dest='json_out',
+        help='求解状态旁车 JSON 路径；缺省时随 --output 写 <输出名>.solver.json')
     return parser
 
 
@@ -245,6 +281,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             f'nfev={convergence["evaluations"]}）：已按 --allow-nonconverged '
             '显式放行，输出权重可能不是最优解，不得当作收敛结果使用'
         ]
+    check_solver_state(payload)
     return payload
 
 
@@ -270,6 +307,29 @@ def _emit_warnings(payload: dict[str, Any], output: Path | None) -> None:
             print(line)
 
 
+def _emit_solver_state(
+    payload: dict[str, Any], output: Path | None, json_out: Path | None,
+) -> Path | None:
+    """写求解状态旁车：显式 ``--json-out`` 优先，否则随 ``--output`` 落同名旁车。"""
+    state = payload.get('solver_state')
+    if not isinstance(state, dict):
+        return None
+    target = json_out
+    if target is None and output is not None:
+        target = output.with_name(f'{output.stem}.solver.json')
+    if target is None:
+        return None
+    block = {
+        'status': payload.get('status'),
+        'converged': payload.get('converged'),
+        'solver_state': state,
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(block, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return target
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -290,6 +350,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     _emit(payload, args.output)
+    _emit_solver_state(payload, args.output, args.json_out)
     _emit_warnings(payload, args.output)
     return 0
 

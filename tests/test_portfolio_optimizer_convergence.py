@@ -23,6 +23,10 @@ from src.portfolio import (  # noqa: E402
     OptimizationFailedError,
     optimize_portfolio,
 )
+from tools.portfolio_optimize import (  # noqa: E402
+    SOLVER_STATE_FIELDS,
+    check_solver_state,
+)
 
 # 冻结的改动前权重（origin/main 2580241 实跑值），用于「收敛路径逐值不变」。
 _FROZEN_N4_MAX_SHARPE_CAP = np.array([
@@ -302,3 +306,100 @@ def test_cli_converged_path_reports_convergence_metadata(tmp_path: Path) -> None
     assert payload['convergence']['nonconverged_allowed'] is False
     assert payload['convergence']['evaluations'] > 0
     assert 'warnings' not in payload
+
+
+def test_cli_converged_writes_full_solver_state_and_sidecar(tmp_path: Path) -> None:
+    """正常收敛：求解状态八个字段齐全，并随 --output 写同名 .solver.json 旁车。"""
+    expected, covariance = _synthetic_four()
+    covariance_path, expected_path = _write_inputs(tmp_path, expected, covariance)
+    output = tmp_path / 'converged.json'
+
+    completed = _run_cli(
+        '--covariance', str(covariance_path),
+        '--expected-returns', str(expected_path),
+        '--method', 'min_volatility',
+        '--output', str(output),
+        cwd=tmp_path,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(output.read_text(encoding='utf-8'))
+    state = payload['solver_state']
+    assert set(state) == set(SOLVER_STATE_FIELDS)
+    assert state['solver'] == 'SLSQP'
+    assert state['success'] is True
+    assert state['status_code'] == 0
+    assert state['nit'] >= 0
+    assert state['message']
+    assert state['objective'] is not None
+    assert state['n_nonzero'] >= 1
+    assert state['allow_nonconverged'] is False
+
+    sidecar = output.with_name('converged.solver.json')
+    assert sidecar.exists()
+    block = json.loads(sidecar.read_text(encoding='utf-8'))
+    assert block['converged'] is True
+    assert block['solver_state'] == state
+
+
+def test_solver_state_gate_rejects_missing_fields() -> None:
+    """质量闸门：求解状态缺字段即判失败（optimization_failed，退出码 4 语义）。"""
+    state = {
+        'solver': 'SLSQP', 'success': True, 'status_code': 0, 'nit': 3,
+        'message': 'ok', 'objective': 0.1, 'n_nonzero': 2,
+        'allow_nonconverged': False,
+    }
+    incomplete = {key: value for key, value in state.items() if key != 'nit'}
+
+    with pytest.raises(OptimizationFailedError) as excinfo:
+        check_solver_state({'solver_state': incomplete})
+
+    assert excinfo.value.code == 'optimization_failed'
+    assert 'nit' in str(excinfo.value)
+
+    with pytest.raises(OptimizationFailedError):
+        check_solver_state({})
+
+
+def test_solver_state_gate_rejects_nonconverged_without_allow() -> None:
+    """质量闸门：success=False 且未显式放行即判失败，沿用退出码 5 语义。"""
+    with pytest.raises(OptimizationFailedError) as excinfo:
+        check_solver_state({'solver_state': {
+            'solver': 'SLSQP', 'success': False, 'status_code': 8, 'nit': 12,
+            'message': 'Iteration limit reached', 'objective': 0.1,
+            'n_nonzero': 3, 'allow_nonconverged': False,
+        }})
+
+    assert excinfo.value.code == 'not_converged'
+    assert '--allow-nonconverged' in str(excinfo.value)
+
+
+def test_cli_nonconverged_allowed_writes_solver_state_with_flag(
+    tmp_path: Path, nonconverged_inputs: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """不收敛但显式放行：落盘仍带 success=False 与 allow_nonconverged=True。"""
+    expected, covariance = nonconverged_inputs
+    covariance_path, expected_path = _write_inputs(tmp_path, expected, covariance)
+    output = tmp_path / 'allowed.json'
+
+    completed = _run_cli(
+        '--covariance', str(covariance_path),
+        '--expected-returns', str(expected_path),
+        '--method', 'max_sharpe',
+        '--allow-nonconverged',
+        '--output', str(output),
+        cwd=tmp_path,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(output.read_text(encoding='utf-8'))
+    state = payload['solver_state']
+    assert set(state) == set(SOLVER_STATE_FIELDS)
+    assert state['success'] is False
+    assert state['status_code'] == 8
+    assert state['allow_nonconverged'] is True
+
+    sidecar = output.with_name('allowed.solver.json')
+    block = json.loads(sidecar.read_text(encoding='utf-8'))
+    assert block['converged'] is False
+    assert block['solver_state']['allow_nonconverged'] is True
