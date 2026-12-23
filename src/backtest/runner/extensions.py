@@ -39,7 +39,8 @@ IMPLEMENTED_REBALANCE = frozenset(REBALANCE_FREQUENCIES)
 
 CONSTRAINT_FLAGS: Tuple[str, ...] = ('industry_neutral', 'style_neutral')
 CONSTRAINT_LIMITS: Tuple[str, ...] = (
-    'var_limit', 'cvar_limit', 'te_limit', 'turnover_limit')
+    'var_limit', 'cvar_limit', 'te_limit', 'turnover_limit',
+    'max_industry_weight')
 CONSTRAINT_TUNING: Tuple[str, ...] = ('var_window', 'te_window', 'var_confidence')
 STYLE_NEUTRAL_METHODS: Tuple[str, ...] = ('equal_group', 'regression')
 CONSTRAINT_OPTIONS: Tuple[str, ...] = (
@@ -171,6 +172,10 @@ def resolve_constraints(obj: Any) -> Dict[str, Any]:
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
             raise SpecError(
                 f'constraints.{name} 必须是正数或 null（关闭），收到 {limit!r}')
+        if name == 'max_industry_weight' and limit > 1:
+            raise SpecError(
+                'constraints.max_industry_weight 是单行业占总仓位的比例，'
+                f'必须在 (0, 1] 内，收到 {limit!r}')
         conf[name] = float(limit)
     for name in CONSTRAINT_TUNING:
         if name not in obj:

@@ -491,12 +491,12 @@ def _require_industry_labels(industry_lookup: Any,
     ``constraints.neutralize`` 对缺标签只记 ``requires_data`` 并保留原权重，
     回测会照常跑完；这里把接线缺口顶到回测开始前，避免开关静默不生效。
     """
-    hint = (f'constraints.industry_neutral 已开启，但行业标签不可用：'
-            f'{compute.INDUSTRY_PIT}；该约束需要该表（列 ts_code、'
+    hint = (f'constraints.industry_neutral / max_industry_weight 已开启，但行业标签'
+            f'不可用：{compute.INDUSTRY_PIT}；该约束需要该表（列 ts_code、'
             'industry_l1_name、in_date、out_date）')
     if not compute.INDUSTRY_PIT.is_file():
-        raise SpecError(f'{hint}。补齐该表后重跑，或将 constraints.industry_neutral '
-                        '设为 false')
+        raise SpecError(f'{hint}。补齐该表后重跑，或将 constraints.industry_neutral / '
+                        'max_industry_weight 关闭')
     for day in sorted(weights_by_day):
         codes = list(weights_by_day[day])
         if not codes:
@@ -517,7 +517,8 @@ def _constraint_inputs(
 ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None,
            Dict[date, Dict[str, Dict[str, float]]] | None]:
     """按开关取约束依赖：关闭即返回 None 且不碰文件，开启则要求依赖可用。"""
-    if constraint_conf.get('industry_neutral'):
+    if constraint_conf.get('industry_neutral') \
+            or constraint_conf.get('max_industry_weight') is not None:
         _require_industry_labels(industry_lookup, weights_by_day or {})
     style_on = bool(constraint_conf.get('style_neutral'))
     method = str(constraint_conf.get('style_neutral_method', 'equal_group'))
@@ -623,10 +624,11 @@ def _apply_constraints(
     industry_lookup: Any, style_labels: Dict[str, str] | None,
     style_exposures: Dict[date, Dict[str, Dict[str, float]]] | None = None,
 ) -> Tuple[Dict[date, Dict[str, float]], Dict[date, Dict[str, Any]], int]:
-    """逐调仓日施加组合约束与单票上限，返回权重、逐日报告与触顶天数。"""
+    """逐调仓日施加组合约束、单票上限与行业上限，返回权重、逐日报告与触顶天数。"""
     conf = spec['_resolved']['extensions']['constraints']['requested']
     info = spec['_resolved']['extensions']['weighting']
     cap = (info.get('parameters') or {}).get('max_weight')
+    ind_cap = conf.get('max_industry_weight')
     reports: Dict[date, Dict[str, Any]] = {}
     prev: Dict[str, float] | None = None
     cap_days = 0
@@ -642,6 +644,12 @@ def _apply_constraints(
             benchmark_returns=benchmark, prev_weights=prev)
         weights, binding, _cash = portfolio.apply_position_cap(weights, cap)
         cap_days += int(binding)
+        if ind_cap is not None:
+            # 行业标签按单票削顶后的持仓重取，缺标签归入 unmapped 单列一桶。
+            ind_labels = (industry_lookup.at(day, list(weights))
+                          if industry_lookup is not None else None)
+            weights, report['max_industry_weight'] = constraints.apply_industry_cap(
+                weights, ind_labels, float(ind_cap))
         weights_by_day[day] = weights
         if report:
             reports[day] = report
@@ -652,7 +660,9 @@ def _apply_constraints(
 def _weights_report(method: str, spec: Dict[str, Any],
                     weights_by_day: Dict[date, Dict[str, float]],
                     fallback_days: int, cap_days: int,
-                    data: Dict[str, pl.DataFrame]) -> Dict[str, Any]:
+                    data: Dict[str, pl.DataFrame],
+                    reports: Dict[date, Dict[str, Any]] | None = None,
+                    ) -> Dict[str, Any]:
     """权重报告：方法、集中度、有效持仓数、上限触顶与整手现金残差。"""
     info = spec['_resolved']['extensions']['weighting']
     params = info.get('parameters') or {}
@@ -676,6 +686,23 @@ def _weights_report(method: str, spec: Dict[str, Any],
         'cap_binding_days': cap_days,
         'fallback_days': fallback_days,
     }
+    ind_cap = spec['_resolved']['extensions']['constraints']['requested'].get(
+        'max_industry_weight')
+    if ind_cap is not None:
+        # 行业上限只在显式启用时进报告，未启用时报告逐字段与基线一致。
+        items = [item['max_industry_weight']
+                 for item in (reports or {}).values()
+                 if 'max_industry_weight' in item]
+        report['max_industry_weight'] = float(ind_cap)
+        report['industry_cap_binding_days'] = sum(
+            1 for item in items if item['status'] == 'applied')
+        report['industry_cap_infeasible_days'] = sum(
+            1 for item in items if item.get('cash', 0.0) > 1e-9)
+        report['industry_cap_cash_max'] = round(
+            max((item.get('cash', 0.0) for item in items), default=0.0), 8)
+        report['industry_cap_deviation_l1_mean'] = round(
+            sum(item.get('deviation_l1', 0.0) for item in items) / len(items), 6) \
+            if items else 0.0
     if method in COVARIANCE_WEIGHTING:
         # 协方差口径与目标函数必须进记录：同方法不同估计器产出不同权重。
         report['cov_estimator'] = info.get('parameters', {}).get('cov_estimator')
@@ -1156,7 +1183,9 @@ def _plan_schedules(
         events = {'frequency': 'threshold', 'max_drift': drift,
                   'checks': checks, 'triggers': trigger_events}
     industry_lookup = (compute.IndustryPitLookup.load(list(data))
-                       if constraint_conf.get('industry_neutral') else None)
+                       if constraint_conf.get('industry_neutral')
+                       or constraint_conf.get('max_industry_weight') is not None
+                       else None)
     style_labels, benchmark, style_exposures = _constraint_inputs(
         constraint_conf, industry_lookup, weights_by_day)
     weights_by_day, reports, cap_days = _apply_constraints(
@@ -1277,7 +1306,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
             solver_summary['rebalance_dates'])
     if weights_by_day is not None:
         extras['weights_report'] = _weights_report(
-            method, spec, weights_by_day, fallback_days, cap_days, data)
+            method, spec, weights_by_day, fallback_days, cap_days, data,
+            constraint_reports)
     if constraints_on:
         extras['constraints_report'] = _constraints_report(constraint_reports)
     if rebalance_events is not None:

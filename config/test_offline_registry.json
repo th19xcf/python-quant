@@ -249,6 +249,7 @@
     "tests/test_indicator_dmi_ulp_guard.py",
     "tests/test_indicator_entry_parity.py",
     "tests/test_indicator_labels.py",
+    "tests/test_industry_cap_projection.py",
     "tests/test_industry_heat_state.py",
     "tests/test_industry_mapping_mode.py",
     "tests/test_industry_pit.py",

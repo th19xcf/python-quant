@@ -14,6 +14,8 @@
 - ``te_limit``：相对基准的事后跟踪误差（``te_window`` 滚动窗口、年化），
   超限时在 ``[0,1]`` 内缩放风险资产；缩放后仍超限则 ``relaxed=true``。
 - ``turnover_limit``：单边换手 ``0.5·Σ|w-w_prev|`` 超限时向昨仓线性回插。
+- ``max_industry_weight``：行业权重上限的凸投影（见 :func:`apply_industry_cap`），
+  在组合约束与单票上限之后施加；缺行业标签的标的归入 ``unmapped`` 单列一桶。
 
 缺基准、缺标签或窗口不足一律 ``status='requires_data'`` 且 ``value=None``，
 不得用 0 代替。
@@ -32,6 +34,8 @@ DEFAULT_VAR_WINDOW = 60
 DEFAULT_VAR_CONFIDENCE = 0.95
 DEFAULT_TE_WINDOW = 60
 DEFAULT_PERIODS_PER_YEAR = 252.0
+DEFAULT_MAX_INDUSTRY_WEIGHT = 0.30
+UNMAPPED_INDUSTRY = 'unmapped'
 
 
 def _requires(limit: float | None, note: str) -> Dict[str, Any]:
@@ -260,6 +264,88 @@ def apply_turnover(weights: Mapping[str, float], limit: float,
     kept = {c: v for c, v in blended.items() if v > 1e-15}
     return kept, {'status': 'applied', 'value': turnover, 'limit': limit,
                   'relaxed': False, 'scale': lam, 'note': ''}
+
+
+def _soft_cap(members: Mapping[str, float], cap: float) -> Dict[str, float]:
+    """组内软阈值投影：``min ½Σ(w-w0)²`` s.t. ``Σw ≤ cap``、``w ≥ 0``。
+
+    解为 ``w_i = max(0, w0_i - λ)``，λ 由 ``Σw_i = cap`` 二分求得（λ 越大
+    越接近等分，即 water-filling）；数值上用上界 ``hi`` 保证 ``Σw ≤ cap``。
+    """
+    total = sum(members.values())
+    if total <= cap:
+        return {code: float(value) for code, value in members.items()}
+    lo, hi = 0.0, max(members.values())
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        left = sum(max(0.0, value - mid) for value in members.values())
+        if left > cap:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo <= 1e-15:
+            break
+    out = {code: max(0.0, float(value) - hi)
+           for code, value in members.items()}
+    size = sum(out.values())
+    if size <= 1e-15:
+        return {}
+    scale = min(1.0, cap / size)
+    return {code: value * scale for code, value in out.items() if value * scale > 0}
+
+
+def apply_industry_cap(weights: Mapping[str, float], labels: Mapping[str, str] | None,
+                       cap: float | None) -> Tuple[Dict[str, float], Dict[str, Any]]:
+    """行业权重上限的凸投影（事后构造约束，不改目标函数、不改单票上限）。
+
+    约束为「各行业总权重 ≤ cap」且 ``w ≥ 0``，目标是最小化与原始权重的
+    L2 偏离；行业分组互斥，故投影可按组独立求解（组内软阈值 = water-filling）。
+    缺行业标签的标的归入 ``unmapped`` 单列一桶，与其它行业同受上限约束
+    （不静默放宽）。投影只减仓、不再分配到其它行业，因此投影后总权重可能
+    ``< 1``：这就是「上限不可行」的显式结果，以 ``cash`` / ``note`` 告警，
+    ``relaxed`` 恒为 ``False``（不放宽上限）。
+    """
+    out = {code: float(weight) for code, weight in weights.items()
+           if float(weight) > 0}
+    if cap is None or not out:
+        return out, {'status': 'not_binding', 'value': max(out.values(), default=None),
+                     'limit': cap, 'relaxed': False, 'scale': None, 'cash': 0.0,
+                     'deviation_l1': 0.0, 'note': '无权重或未设行业上限'}
+    groups: Dict[str, Dict[str, float]] = {}
+    for code, weight in out.items():
+        bucket = (labels or {}).get(code) or UNMAPPED_INDUSTRY
+        groups.setdefault(bucket, {})[code] = weight
+    before = max(sum(members.values()) for members in groups.values())
+    capped = sorted(name for name, members in groups.items()
+                    if sum(members.values()) > cap + 1e-12)
+    if not capped:
+        return out, {'status': 'not_binding', 'value': float(before), 'limit': cap,
+                     'relaxed': False, 'scale': None, 'cash': 0.0,
+                     'deviation_l1': 0.0, 'note': ''}
+    projected: Dict[str, float] = {}
+    for name, members in groups.items():
+        target = _soft_cap(members, cap) if name in capped else \
+            {code: float(value) for code, value in members.items()}
+        projected.update(target)
+    deviation = sum(abs(projected.get(code, 0.0) - weight)
+                    for code, weight in out.items())
+    total = sum(projected.values())
+    cash = max(0.0, 1.0 - total)
+    after = max(sum(projected.get(code, 0.0) for code in members)
+                for members in groups.values())
+    warning = ''
+    if cash > 1e-9:
+        warning = (f'行业上限 × 可投行业数 < 100%：按 water-filling 填到各自上限后'
+                   f'保留现金 {cash:.6f}（未放宽上限）')
+    return projected, {
+        'status': 'applied', 'value': float(before), 'limit': cap,
+        'relaxed': False, 'scale': None, 'cash': float(cash),
+        'deviation_l1': float(deviation), 'max_industry_actual': float(after),
+        'capped_buckets': capped,
+        'unmapped_weight': float(sum(projected.get(code, 0.0) for code in
+                                     groups.get(UNMAPPED_INDUSTRY, {}))),
+        'note': warning,
+    }
 
 
 def apply_constraints(
