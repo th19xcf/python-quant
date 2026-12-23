@@ -54,7 +54,7 @@ def _run(spec, weights, lookup, solver_records=None):
 
 def test_optimizer_off_matches_legacy_cap_path():
     """开关未打开：逐位等于旧「单票削顶 → 行业削顶」路径。"""
-    weights = {code: 0.2 for code in ('A', 'B', 'C', 'D', 'E')}
+    weights = dict.fromkeys(('A', 'B', 'C', 'D', 'E'), 0.2)
     lookup = _Lookup({'A': 'bank', 'B': 'bank', 'C': 'tech',
                       'D': 'tech', 'E': 'tech'})
     spec = _spec(constraints={'max_industry_weight': 0.3})
@@ -69,7 +69,7 @@ def test_optimizer_off_matches_legacy_cap_path():
 
 def test_optimizer_on_enforces_single_and_industry_caps():
     """打开：单票 10%（沿用 position_limit）与行业 30% 同时生效。"""
-    weights = {code: 1.0 / 6 for code in 'ABCDEF'}
+    weights = dict.fromkeys('ABCDEF', 1.0 / 6)
     lookup = _Lookup({'A': 'bank', 'B': 'bank', 'C': 'bank',
                       'D': 'tech', 'E': 'tech', 'F': 'tech'})
     spec = _spec(constraints={'max_industry_weight': 0.3, 'optimizer': True})

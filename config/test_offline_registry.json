@@ -413,6 +413,7 @@
     "tests/test_runner_portfolio_construction.py",
     "tests/test_runner_seed.py",
     "tests/test_runner_weighting_advanced.py",
+    "tests/test_runner_weight_optimizer.py",
     "tests/test_scoring_percentile.py",
     "tests/test_self_consistency.py",
     "tests/test_semantic_contracts.py",
