@@ -42,7 +42,7 @@ from src.advice.models import (
     TierAdvice,
 )
 from src.advice.portfolio import Allocation, Candidate, allocate
-from src.advice.risk_filters import RiskContext
+from src.advice.risk_filters import RiskContext, run_shadow_risk_engine
 from src.advice.scoring import (
     attach_score,
     confidence_from_score,
@@ -220,6 +220,8 @@ class AdviceEngine:
         ``generated_at`` 仅用于执行时点判定（测试可注入固定时刻），默认当前时间。
         """
         gen_at = generated_at or datetime.now()
+        #: 本轮风控合并（shadow）命中项；开关关闭（默认）时恒为空列表
+        self.last_risk_shadow = []
         tier_keys = (list(tiers) if tiers
                      else default_output_tiers(self.config.tiers))
         selected = [self.config.tier(key) for key in tier_keys]
@@ -356,6 +358,9 @@ class AdviceEngine:
             candidates, equity, tier, remaining, existing_value)
         plan, admitted_sells, admitted_buys = self._apply_turnover(
             state, exits, decisions, by_code, alloc_by_code, equity, tier)
+        self._run_shadow_risk_engine(
+            candidates, alloc_by_code, admitted_buys, state, by_code, meta,
+            equity)
 
         new_state = self._assemble_rows(
             advice, candidates, avoid_rows, plan, alloc_by_code,
@@ -620,6 +625,66 @@ class AdviceEngine:
                 max(0.0, float(intent.notional)) for intent in plan.admitted
                 if (intent.side == 'sell' or intent.ts_code in kept_buys))
         return kept_buys
+
+    def _run_shadow_risk_engine(
+        self,
+        candidates: list[tuple[dict, Candidate, Any]],
+        alloc_by_code: dict[str, Any],
+        admitted_buys: set[str],
+        state: dict[str, HoldingState],
+        by_code: dict[str, dict],
+        meta: dict[str, Any],
+        equity: float,
+    ) -> None:
+        """推荐侧风控统一收口：一次 ``RiskEngine`` 调用，只记账不拦截。
+
+        开关关闭（默认）时直接返回，不构造输入、不读额外数据，推荐结果与
+        未接入时逐位一致；启用时以 shadow 运行，命中项只进
+        ``self.last_risk_shadow`` 与日志，不改任何推荐行。
+        """
+        if not self.config.engine_merge.enabled:
+            return
+        self.config.engine_merge.validate()
+        lot = max(1, int(self.config.constraints.lot_size))
+        entries = {str(item[0].get('ts_code')): item[0] for item in candidates}
+        orders: list[dict[str, Any]] = []
+        for code in sorted(admitted_buys):
+            row = entries.get(code, {})
+            raw_price = row.get('raw_close')
+            price = float(raw_price) if raw_price is not None else None
+            notional = float(
+                getattr(alloc_by_code.get(code), 'target_weight', 0.0)) * equity
+            qty = (int(notional // (price * lot)) * lot
+                   if price is not None and price > 0 else 0)
+            if price is not None and qty <= 0:
+                # 不足一手的买入不构成待审订单，也不属于输入缺失
+                continue
+            orders.append({
+                'ts_code': code,
+                'qty': qty,
+                'price': price,
+                'industry': str(getattr(meta.get(code), 'industry', '') or ''),
+            })
+        positions = {code: int(holding.shares)
+                     for code, holding in state.items()}
+        last_prices = {code: float(by_code[code]['raw_close'])
+                       for code in state
+                       if by_code.get(code, {}).get('raw_close') is not None}
+        industry_map = {code: str(getattr(meta.get(code), 'industry', '') or '')
+                        for code in state}
+        report = run_shadow_risk_engine(
+            orders,
+            {
+                'positions': positions,
+                'last_prices': last_prices,
+                'cash': equity - sum(qty * last_prices.get(code, 0.0)
+                                     for code, qty in positions.items()),
+                'industry_map': industry_map,
+                'equity_curve': [],
+            })
+        self.last_risk_shadow.extend(report.shadow)
+        for note in report.notes():
+            logger.info(f'[advice][risk-shadow] {note}')
 
     def _assemble_rows(
         self,

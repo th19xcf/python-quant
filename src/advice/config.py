@@ -422,6 +422,26 @@ TIER_PRESETS: dict[str, TierConfig] = {
 
 
 @dataclass(frozen=True)
+class RiskEngineMergeConfig:
+    """推荐链风控合并开关：把推荐侧分散的组合级风控过滤收口成一次
+    ``RiskEngine`` 调用。
+
+    默认关闭即旧行为——不构造引擎、不读任何额外数据、推荐结果逐位一致。
+    启用后引擎以 ``shadow=True`` 运行：命中项只写进 shadow 列表与日志，
+    不改变 BUY/HOLD/SELL 结论，也不影响任何既有输出字段取值。
+    """
+
+    enabled: bool = False
+    #: 影子开关；合并初期只允许 True（只记账不拦截）。
+    shadow: bool = True
+
+    def validate(self) -> None:
+        if not self.shadow:
+            raise ValueError(
+                'RiskEngineMergeConfig.shadow 只支持 True：合并初期只记账不拦截')
+
+
+@dataclass(frozen=True)
 class AdviceConfig:
     """一次推荐生成所需的全部参数。"""
 
@@ -451,6 +471,9 @@ class AdviceConfig:
         default_factory=TradabilityFilterConfig)
     #: 归一化方式：'zscore'（默认）或 'percentile'
     normalization: str = 'zscore'
+    #: 推荐链风控合并（shadow，默认关闭即旧行为）
+    engine_merge: RiskEngineMergeConfig = field(
+        default_factory=RiskEngineMergeConfig)
 
     def tier(self, key: str) -> TierConfig:
         if key not in self.tiers:

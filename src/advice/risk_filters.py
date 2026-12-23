@@ -17,11 +17,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from src.advice.config import RiskFilterConfig
 from src.advice.universe import StockMeta
+from src.backtest.runner.errors import SpecError
 from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
+from src.risk import (
+    DEFAULT_RISK_LIMITS,
+    MaxDrawdownCircuit,
+    MaxIndustryHHI,
+    MaxIndustryWeight,
+    MaxPositionWeight,
+    MinCashReserve,
+    Order,
+    Portfolio,
+    RiskEngine,
+)
 from src.data import st_history
 from src.data.events import STATUS_COOLING, STATUS_UNKNOWN, EventStore
 from src.data.industry import load_snapshot as load_industry_snapshot
@@ -281,3 +293,119 @@ class RiskContext:
                     f'{self.config.event_unknown_policy} 处理，'
                     f'剔除 {counts["event_dropped"]} 只')
         return notes
+
+
+# ---------------------------------------------------------------------------
+# 推荐链风控合并（shadow）：一次 RiskEngine 调用，只记账不拦截
+# ---------------------------------------------------------------------------
+
+#: 逐笔候选必需的输入字段，缺一即 ``SpecError``（禁止静默跳过）。
+SHADOW_ORDER_FIELDS: tuple[str, ...] = ('ts_code', 'qty', 'price', 'industry')
+#: 组合快照必需的输入字段，缺一即 ``SpecError``。
+SHADOW_PORTFOLIO_FIELDS: tuple[str, ...] = (
+    'positions', 'last_prices', 'cash', 'industry_map', 'equity_curve')
+
+
+@dataclass
+class ShadowEngineReport:
+    """一次影子引擎调用的结果：命中项与计数，不参与推荐结论。"""
+
+    shadow: list[dict[str, Any]] = field(default_factory=list)
+    approved: int = 0
+    rejected: int = 0
+
+    def rule_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for hit in self.shadow:
+            counts[hit['rule']] = counts.get(hit['rule'], 0) + 1
+        return counts
+
+    def notes(self) -> list[str]:
+        if not self.shadow:
+            return ['风控合并（shadow）：本轮无命中']
+        detail = '、'.join(f'{name}×{count}'
+                          for name, count in sorted(self.rule_counts().items()))
+        return [f'风控合并（shadow）：命中 {len(self.shadow)} 笔（{detail}），'
+                f'未拦截任何推荐']
+
+
+def build_shadow_engine(limits: Mapping[str, float] | None = None) -> RiskEngine:
+    """推荐链影子引擎：组合级限额规则，全部只记账不拦截。
+
+    只装配推荐侧能自洽提供输入的规则（持仓 / 价格 / 现金 / 行业 / 权益
+    曲线），不装涨跌停、停牌、流动性等不可成交类规则——那类输入在推荐链
+    不存在，强行装配只会把「缺数据」写成命中。
+    """
+    values = dict(DEFAULT_RISK_LIMITS if limits is None else limits)
+    rules = [
+        MaxPositionWeight(values['max_position_weight']),
+        MaxIndustryWeight(values['max_industry_weight']),
+        MaxIndustryHHI(values['max_industry_hhi']),
+        MaxDrawdownCircuit(values['max_drawdown'],
+                           int(values['drawdown_window'])),
+        MinCashReserve(values['min_cash_reserve']),
+    ]
+    return RiskEngine(rules, shadow=True)
+
+
+def run_shadow_risk_engine(orders: Sequence[Mapping[str, Any]],
+                           portfolio: Mapping[str, Any],
+                           engine: RiskEngine | None = None
+                           ) -> ShadowEngineReport:
+    """把推荐侧候选买入统一收口成**一次** ``RiskEngine.gate``（shadow）。
+
+    输入缺项不静默跳过：任一候选缺 ``ts_code/qty/price/industry``，或组合
+    快照缺 ``positions/last_prices/cash/industry_map/equity_curve``，一律抛
+    ``SpecError`` 并列出缺失字段名；数量或价格非正同样按缺项上报。
+    """
+    if not isinstance(portfolio, Mapping):
+        raise SpecError('推荐链风控合并缺少输入: portfolio（组合快照缺失）')
+    missing: list[str] = [f'portfolio.{name}'
+                          for name in SHADOW_PORTFOLIO_FIELDS
+                          if portfolio.get(name) is None]
+
+    prepared: list[dict[str, Any]] = []
+    for index, item in enumerate(orders):
+        if not isinstance(item, Mapping):
+            missing.append(f'orders[{index}]（候选记录不是映射）')
+            continue
+        absent = [name for name in SHADOW_ORDER_FIELDS
+                  if item.get(name) is None or item.get(name) == '']
+        if absent:
+            label = item.get('ts_code') or f'#{index}'
+            missing.extend(f'orders[{label}].{name}' for name in absent)
+            continue
+        if int(item['qty']) <= 0:
+            missing.append(f"orders[{item['ts_code']}].qty（非正）")
+            continue
+        if float(item['price']) <= 0:
+            missing.append(f"orders[{item['ts_code']}].price（非正）")
+            continue
+        prepared.append(dict(item))
+
+    if missing:
+        raise SpecError('推荐链风控合并缺少输入: ' + '、'.join(missing))
+
+    gate_orders = [
+        Order(ts_code=str(item['ts_code']),
+              side=str(item.get('side') or 'buy'),
+              qty=int(item['qty']),
+              price=float(item['price']),
+              industry=str(item['industry']))
+        for item in prepared
+    ]
+    snapshot = Portfolio(
+        positions=dict(portfolio['positions']),
+        last_prices=dict(portfolio['last_prices']),
+        cash=float(portfolio['cash']),
+        industry_map=dict(portfolio['industry_map']),
+        equity_curve=list(portfolio['equity_curve']),
+    )
+    result = (engine or build_shadow_engine()).gate(gate_orders, snapshot)
+    report = ShadowEngineReport(approved=len(result.approved),
+                                rejected=len(result.rejected))
+    report.shadow.extend(
+        {'ts_code': order.ts_code, 'rule': rule_name, 'reason': reason}
+        for order, rule_name, reason in result.shadow)
+    return report
+
