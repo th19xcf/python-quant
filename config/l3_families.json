@@ -121,6 +121,19 @@
       "batch_key": "l3-formal-ts-etf-overlay-20261223",
       "at": "2026-12-23",
       "source": "docs/evidence/3897cc57ac8f_2026-12-23/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-ts-etf-overlay-v1",
+      "lineage_id": "3897cc57ac8f",
+      "n_seq": 1,
+      "spec_hash": "3897cc57ac8f015df3eff2ad4a02a7bfcd6bfc64e45781633f6293569987afea",
+      "batch_key": "l3-formal-ts-etf-overlay-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/3897cc57ac8f_2026-12-23/verdict_summary_2026-12-23.json",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 1
     }
   ]
 }
