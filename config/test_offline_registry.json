@@ -352,6 +352,7 @@
     "tests/test_p1_paths_and_archives.py",
     "tests/test_panel_inputs_layering.py",
     "tests/test_panel_inputs_offline.py",
+    "tests/test_paper_account.py",
     "tests/test_param_writeback_gate.py",
     "tests/test_partial_fill.py",
     "tests/test_partition_manifest_dir.py",

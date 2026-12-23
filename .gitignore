@@ -292,5 +292,7 @@ _external_inputs/
 # R4 目标股数与三方对账结果同属运行产物（每次 run 派生），不入库
 /live/r4/*.csv
 /live/reconciliation/*.csv
+# 纸上交易账本（tools/paper_account）属本地运行产物，不入库
+/live/paper/
 # git commit -F 的临时提交消息文件，提交后即删，不入库
 /_msg_backup.txt
