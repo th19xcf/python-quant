@@ -249,42 +249,87 @@ def build_frame(
     )
 
 
+_MERGE_COMPARE_COLUMNS = ('volume', 'amount', 'pre_close')
+
+
+def _overlap_content_diff_dates(
+    existing: pl.DataFrame, fresh: pl.DataFrame,
+) -> list:
+    """重叠日期里关键数值列与存量不一致的日期清单（内容判定）。
+
+    源 ``.day`` 重新同步会同时刷新侧车 ``source_mtime_ns``，只比 mtime 分不清
+    「真刷新」与「mtime 变了、行值仍是取整旧值」；这里逐行比内容：重叠日期上
+    ``volume`` / ``amount`` / ``pre_close``（两侧都存在即比）任一不同即判差异。
+    存量该列为 null 时不算差异（走 null 补齐，不算内容冲突）。
+    """
+    key_cols = [
+        name for name in _MERGE_COMPARE_COLUMNS
+        if name in existing.columns and name in fresh.columns
+    ]
+    if not key_cols:
+        return []
+    left = existing.select(['date', *key_cols]).unique('date')
+    right = fresh.select(['date', *key_cols]).unique('date')
+    overlap = left.join(right, on='date', suffix='_src')
+    if overlap.is_empty():
+        return []
+    mask = pl.any_horizontal([
+        pl.col(name).is_not_null()
+        & pl.col(f'{name}_src').is_not_null()
+        & (pl.col(name).cast(pl.Float64) != pl.col(f'{name}_src').cast(pl.Float64))
+        for name in key_cols
+    ])
+    return overlap.filter(mask)['date'].to_list()
+
+
 def _merge_incremental(
     existing: pl.DataFrame, fresh: pl.DataFrame, *, source_updated: bool = False,
 ) -> pl.DataFrame:
-    """增量合并：默认既有行优先、只补缺失；源文件已更新时同日以源为准。
+    """增量合并：同日按内容判定取哪一侧整行，其余只补缺失。
 
     旧实现 ``unique(subset=['date'], keep='last')`` 让新构建值整行覆盖旧值，
     人工修复过的历史行会在下一次增量构建时被源端旧值抹回（2026-11-11 18:07
     的增量构建即因此把 2026-11-10 修好的 3 行 ``pre_close`` 抹回旧值，见
     ``docs/行情重写核查_2026-11-11.md``）。
 
-    现行规则：
-      * ``source_updated=False``（源 ``.day`` 的 ``st_mtime_ns`` 与侧车
-        ``daily_index.source_mtime_ns`` 一致，即源文件自上次构建后没动过）：
-        同日既有行整行保留（修复值不回退），既有 null 单元格用源端同日值
-        补齐，源端新增日期照常追加；
-      * ``source_updated=True``（源文件已重新同步）：同日重叠行以源端为准
-        整行覆盖。2026-12-23 的 5,395 只 ``volume``/``amount`` 取整残留就是
-        「源已重同步、合并却仍整行保留旧值」留下的，双跑门禁按源重算必然
-        判不等。
+    现行规则（2026-12-23 起由「比 mtime」改为「比内容」）：
+      * 重叠日期逐行比 ``volume`` / ``amount`` / ``pre_close``：不一致则以源端
+        整行覆盖（挡住「mtime 已刷新、存量仍是取整旧值」的情形；2026-12-23 的
+        5,395 只量额残留即此），一致则整行保留存量、只用源端补 null 单元格；
+      * ``source_updated=True``（源 ``.day`` 的 ``st_mtime_ns`` 与侧车不一致，
+        即源确实重新同步过）时重叠日期一律以源端为准，与内容判定同向更宽；
+      * 源端新增日期照常追加，源端缺行不抹存量行。
     """
     if fresh.is_empty():
         return existing.sort('date')
     if existing.is_empty():
         return fresh.sort('date')
+    if source_updated:
+        overlap = existing.select('date').unique().join(
+            fresh.select('date').unique(), on='date')
+        take_source = set(overlap['date'].to_list())
+    else:
+        take_source = set(_overlap_content_diff_dates(existing, fresh))
     combined = pl.concat([existing, fresh], how='diagonal_relaxed')
     combined = combined.with_row_index('_merge_seq')
-    fill_exprs = [
-        (pl.col(name).drop_nulls().last() if source_updated
-         else pl.col(name).drop_nulls().first()).alias(name)
-        for name in combined.columns
-        if name not in ('date', '_merge_seq')
-    ]
+    from_existing = pl.col('_merge_seq') < existing.height
+    if take_source:
+        combined = combined.with_columns(
+            pl.when(pl.col('date').is_in(sorted(take_source)))
+            .then(pl.when(from_existing).then(1).otherwise(0))
+            .otherwise(pl.when(from_existing).then(0).otherwise(1))
+            .alias('_prio'))
+        combined = combined.sort(['date', '_prio', '_merge_seq'])
+    else:
+        combined = combined.sort(['date', '_merge_seq'])
     return (
-        combined.sort(['date', '_merge_seq'])
+        combined
         .group_by('date', maintain_order=True)
-        .agg(fill_exprs)
+        .agg([
+            pl.col(name).drop_nulls().first().alias(name)
+            for name in combined.columns
+            if name not in ('date', '_merge_seq', '_prio')
+        ])
         .sort('date')
     )
 
@@ -540,11 +585,11 @@ def _merge_source_with_existing(
     用源端整只覆盖本地。源端缺失的历史行只可能来自此前的缺口回补，
     整只覆盖会把它静默删掉。
 
-    同日是否以源端为准，由入参 ``source_mtime_ns`` 与侧车
-    ``daily_index.source_mtime_ns`` 的比对决定：一致说明源文件自上次构建
-    后未改动，维持「同日整行保留」（保护人工修复值）；不一致说明源已重新
-    同步，同日重叠行以源端为准覆盖，否则半截/取整写入的残留会一直卡在库里
-    （2026-12-23 的 5,395 只量额残留即此）。侧车无记录时按「未更新」处理。
+    同日是否以源端为准以内容为准：重叠日期逐行比 ``volume`` / ``amount`` /
+    ``pre_close``，不一致即取源端整行（2026-12-23 的 5,395 只量额残留就是
+    mtime 已刷新、行值仍是取整旧值，只比 mtime 判不出来）；入参
+    ``source_mtime_ns`` 与侧车 ``daily_index.source_mtime_ns`` 不一致时视为
+    源已重新同步，重叠行一律取源端；侧车无记录时只走内容判定。
 
     ``since`` 只影响从源端取哪一段（无存量时写入的是尾段，标记非完整）；
     有存量时始终合并。

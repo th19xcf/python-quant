@@ -398,7 +398,7 @@ def test_merge_incremental_keeps_existing_rows_and_fills_only_missing():
     existing = pl.DataFrame({
         'date': _DATES,
         'close': [10.5, 10.5, 11.0],
-        'volume': pl.Series([None, 0.0, 100.0], dtype=pl.Float64),
+        'volume': pl.Series([None, 100.0, 100.0], dtype=pl.Float64),
     })
     fresh = pl.DataFrame({
         'date': [*_DATES, date(2024, 1, 5)],
@@ -452,7 +452,7 @@ def test_merge_incremental_rerun_does_not_regress_fix():
     existing = pl.DataFrame({
         'date': _DATES,
         'close': [10.5, 10.5, 11.0],
-        'volume': [100.0, 0.0, 100.0],
+        'volume': [100.0, 100.0, 100.0],
     })
     fresh = pl.DataFrame({
         'date': _DATES,
@@ -465,6 +465,71 @@ def test_merge_incremental_rerun_does_not_regress_fix():
 
     assert twice.equals(once)
     assert once['close'].to_list() == [10.5, 10.5, 11.0]
+
+
+def test_merge_incremental_same_mtime_content_diff_takes_source():
+    """① 侧车 mtime 与源一致（未更新）但关键数值列不同：仍以源端整行覆盖。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.6, 11.0],
+        'volume': [100.0, 123.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+    fresh = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.5, 11.0],
+        'volume': [100.0, 200.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+
+    merged = _merge_incremental(existing, fresh, source_updated=False)
+
+    by_date = {row['date']: row for row in merged.iter_rows(named=True)}
+    assert by_date[_DATES[1]]['volume'] == 200.0
+    assert by_date[_DATES[1]]['close'] == 10.5  # 差异日整行取源
+    assert by_date[_DATES[0]]['volume'] == 100.0
+    assert by_date[_DATES[2]]['close'] == 11.0
+
+
+def test_merge_incremental_same_mtime_same_values_keeps_existing_rows():
+    """② mtime 相同且关键数值列一致：整行保留，人工修复值不回退、无多余改写。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 12.3, 11.0],
+        'volume': [100.0, 100.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+    fresh = pl.DataFrame({
+        'date': _DATES,
+        'close': [9.0, 9.0, 9.0],
+        'volume': [100.0, 100.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+
+    merged = _merge_incremental(existing, fresh, source_updated=False)
+
+    assert merged['close'].to_list() == [10.5, 12.3, 11.0]
+    assert merged.equals(existing.sort('date'))
+
+
+def test_merge_incremental_mtime_updated_takes_source():
+    """③ 源 mtime 已刷新（source_updated=True）：重叠日期一律以源端整行覆盖。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.5, 11.0],
+        'volume': [100.0, 100.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+    fresh = pl.DataFrame({
+        'date': _DATES,
+        'close': [9.0, 9.0, 9.0],
+        'volume': [100.0, 100.0, 100.0],
+        'amount': [1000.0, 1000.0, 1000.0],
+    })
+
+    merged = _merge_incremental(existing, fresh, source_updated=True)
+
+    assert merged['close'].to_list() == [9.0, 9.0, 9.0]
 
 
 def test_rebuild_target_does_not_revert_fixed_rows(tmp_path):
