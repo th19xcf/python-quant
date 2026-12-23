@@ -21,7 +21,7 @@ import polars as pl
 
 from src.data.local_store.store import resolve_store_root
 from src.data.st_history import intervals_for_backtest
-from src.quant.analysis.attribution_local import is_test_run, load_positions
+from src.quant.analysis.attribution_local import is_test_run, require_positions
 from src.risk.style_attribution import (
     CAVEATS,
     MIN_LIST_TRADING_DAYS,
@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNS_SUBDIR = Path('backtest_runs')
 DEFAULT_WARMUP_DAYS = 400
 REQUIRES_DATA = 3
+INVALID_RUN = 4
 
 
 def _latest_run(base: Path) -> Path | None:
@@ -163,6 +164,9 @@ def run(run_dir: Path | None, start: str | None, end: str | None,
     base = resolve_store_root(get_config())
     if run_dir is None:
         run_dir = _latest_run(base)
+    # 持仓是归因的必需输入：缺文件 / 缺列 / 无有效行一律显式报错，
+    # 不降级成「只有因子收益、没有组合分解」的空表当成功。
+    weights = require_positions(run_dir) if run_dir is not None else None
     period_start, period_end = _run_period(run_dir) if run_dir else (None, None)
     start = start or period_start
     end = end or period_end
@@ -182,7 +186,6 @@ def run(run_dir: Path | None, start: str | None, end: str | None,
 
     factors = estimate_factor_returns(window, exposures, min_names=min_names)
 
-    weights = load_positions(run_dir) if run_dir is not None else None
     result: StyleAttributionResult | None = None
     if weights is not None:
         result = attribute_portfolio(weights, window, exposures, factors)
@@ -249,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({'status': 'requires_data', 'error': str(exc)},
                          ensure_ascii=False), file=sys.stderr)
         return REQUIRES_DATA
+    except ValueError as exc:
+        print(json.dumps({'status': 'invalid_run', 'error': str(exc)},
+                         ensure_ascii=False), file=sys.stderr)
+        return INVALID_RUN
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, default=str))
     else:

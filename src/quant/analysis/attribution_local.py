@@ -182,6 +182,34 @@ def load_positions(run_dir: Path) -> pl.DataFrame | None:
     return frame if not frame.is_empty() else None
 
 
+#: 归因读取 positions.parquet 的必要列：与 ``records._write_positions`` 落盘口径一致
+POSITION_REQUIRED_COLUMNS = ('date', 'code', 'weight')
+
+
+def require_positions(run_dir: Path) -> pl.DataFrame:
+    """严格读取 ``positions.parquet``：缺文件 / 缺列 / 无有效行一律报错。
+
+    ``load_positions`` 的 ``None`` 语义留给页面降级路径；归因入口（``--run-dir``）
+    不能把「缺持仓」当成功，否则会拿空持仓算出无分解的空表。
+    """
+    path = Path(run_dir) / POSITIONS_FILE
+    if not path.is_file():
+        raise FileNotFoundError(
+            f'归因所需持仓文件缺失：{path}；'
+            f'需要列：{"、".join(POSITION_REQUIRED_COLUMNS)}')
+    frame = pl.read_parquet(path)
+    missing = [column for column in POSITION_REQUIRED_COLUMNS
+               if column not in frame.columns]
+    if missing:
+        raise ValueError(
+            f'{path} 缺少归因必要列：{"、".join(missing)}；'
+            f'实际列：{"、".join(frame.columns)}')
+    frame = frame.drop_nulls(['weight']).filter(pl.col('weight') > 0)
+    if frame.is_empty():
+        raise ValueError(f'{path} 无有效持仓行（weight 全为空或 ≤0），无法归因')
+    return frame
+
+
 def snapshot_dates(positions: pl.DataFrame) -> list[str]:
     """持仓快照日期（升序，字符串）。"""
     return [str(item) for item in positions['date'].unique().sort().to_list()]
