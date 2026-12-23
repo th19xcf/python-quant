@@ -257,20 +257,99 @@ def load_registered_exdate_keys(path: Path | str) -> set[tuple[str, str]]:
         if code and day}
 
 
-DEFAULT_EXDATE_REGISTRY = 'meta/registry/stock_dividend_exdate_unresolved_20261130.csv'
+#: 缺除权日登记表：按 as-of 滚动生成，文件名后缀即基准日 ``YYYYMMDD``。
+#: 同一基准日只保留一份；消费侧按文件名取最新一份，不再写死某个快照日。
+EXDATE_REGISTRY_GLOB = 'meta/registry/stock_dividend_exdate_unresolved_*.csv'
+#: 登记表状态码：缺 ex_date，复权因子不可用（沿用既有口径，不新增状态）。
+EXDATE_STATUS_UNUSABLE = 'ex_date_missing_unusable_for_factor'
+
+_REGISTRY_SCHEMA = {
+    'ts_code': pl.Utf8,
+    'dividend_year': pl.Utf8,
+    'report_date': pl.Utf8,
+    'cash_div': pl.Float64,
+    'share_div': pl.Float64,
+    'source': pl.Utf8,
+    'progress': pl.Utf8,
+    'status': pl.Utf8,
+}
+
+
+def build_unresolved_registry(
+        dividend: pl.DataFrame,
+        asof: date,
+        min_age_days: int = 90,
+        status: str = EXDATE_STATUS_UNUSABLE) -> pl.DataFrame:
+    """按 ``asof`` 从派息表重建「缺 ex_date」登记表。
+
+    判据与 :func:`scan_missing_exdate` 同源（``ex_date`` 空 + 进度已过决议 +
+    有分红/送转分量 + 报告期早于 ``asof - min_age_days``），保证登记表与扫描
+    永远同口径：当日扫描命中的行当日就进表，不会因为快照日期写死而漏登
+    公告晚于快照日的事件。按 ``(ts_code, report_date)`` 去重；派息表缺
+    ``dividend_year`` / ``source`` 列时留空，不影响登记键。
+    """
+    flagged = scan_missing_exdate(dividend, set(), asof, min_age_days)
+    if flagged.is_empty():
+        return pl.DataFrame(schema=_REGISTRY_SCHEMA)
+    keys = flagged.select([
+        pl.col('ts_code').cast(pl.Utf8),
+        pl.col('report_date').cast(pl.Utf8)
+        .str.strptime(pl.Date, '%Y-%m-%d', strict=False).alias('_rd'),
+    ])
+    optional = {
+        name: (pl.col(name).cast(pl.Utf8) if name in dividend.columns
+               else pl.lit(None, dtype=pl.Utf8)).alias(name)
+        for name in ('dividend_year', 'source')
+    }
+    work = dividend.select([
+        pl.col('ts_code').cast(pl.Utf8),
+        _report_date_expr().alias('_rd'),
+        optional['dividend_year'],
+        pl.col('cash_div').cast(pl.Float64).fill_null(0.0).alias('cash_div'),
+        pl.col('share_div').cast(pl.Float64).fill_null(0.0).alias('share_div'),
+        optional['source'],
+        pl.col('progress').cast(pl.Utf8).alias('progress'),
+    ]).join(keys, on=['ts_code', '_rd'], how='semi')
+    return (work.sort(['ts_code', '_rd'])
+            .unique(subset=['ts_code', '_rd'], keep='first',
+                    maintain_order=True)
+            .select([
+                pl.col('ts_code'),
+                pl.col('dividend_year'),
+                pl.col('_rd').cast(pl.Utf8).alias('report_date'),
+                pl.col('cash_div'),
+                pl.col('share_div'),
+                pl.col('source'),
+                pl.col('progress'),
+                pl.lit(status).alias('status'),
+            ]))
+
+
+def resolve_exdate_registry(root: Path | str) -> Path | None:
+    """返回 ``root`` 下最新一份（按文件名基准日）缺除权日登记表。"""
+    base = Path(root)
+    if not base.is_dir():
+        return None
+    files = sorted(base.glob(EXDATE_REGISTRY_GLOB))
+    return files[-1] if files else None
 
 
 def scan_missing_exdate_from_store(
         root: Path | str, asof: date,
-        registry_rel: str = DEFAULT_EXDATE_REGISTRY) -> pl.DataFrame:
-    """从本地列存读取派息表与 unresolved 清单，做一次缺除权日检测。"""
+        registry_rel: str | None = None) -> pl.DataFrame:
+    """从本地列存读取派息表与 unresolved 清单，做一次缺除权日检测。
+
+    ``registry_rel`` 缺省时取 ``root`` 下最新的 as-of 登记表；一张都没有时
+    返回空键集（判「全部待补」），不静默放行。
+    """
     base = Path(root)
     div_path = base / 'factors' / 'stock_dividend.parquet'
     if not div_path.is_file():
         return pl.DataFrame(schema=_EXDATE_VIOLATION_SCHEMA)
     dividend = pl.read_parquet(div_path, columns=[
         'ts_code', 'report_date', 'ex_date', 'progress', 'cash_div', 'share_div'])
-    keys = load_registered_exdate_keys(base / registry_rel)
+    registry = Path(registry_rel) if registry_rel else resolve_exdate_registry(base)
+    keys = load_registered_exdate_keys(registry) if registry else set()
     return scan_missing_exdate(dividend, keys, asof)
 
 
@@ -399,7 +478,8 @@ def scan_corporate_action_trace_from_store(
 __all__ = [
     'DECIDED_PROGRESS',
     'DEFAULT_CONFIRM_REGISTRY',
-    'DEFAULT_EXDATE_REGISTRY',
+    'EXDATE_REGISTRY_GLOB',
+    'EXDATE_STATUS_UNUSABLE',
     'LIMIT_BEARING_BASES',
     'NO_LIMIT_BASES',
     'PRICE_MISSING_LISTING_DAY_KEYS',
@@ -409,8 +489,10 @@ __all__ = [
     'VIOLATION_NULL_PCT_UNLABELED',
     'VIOLATION_PRICE_MISSING',
     'VIOLATION_SOURCE_MISSING',
+    'build_unresolved_registry',
     'load_registered_exdate_keys',
     'load_source_confirmations',
+    'resolve_exdate_registry',
     'scan_corporate_action_trace',
     'scan_corporate_action_trace_from_store',
     'scan_limit_consistency',

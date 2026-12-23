@@ -9,6 +9,7 @@
     cross-check 跨源抽样对拍（BaoStock / AkShare，只读）
     factor-check 复权因子全市场准确性核验（只读，含 qfq 价链自洽）
     limit-check 涨跌停价契约校验（只读）
+    exdate-registry 缺除权日登记表按 as-of 重建（写 meta/registry）
     jump-scan   单日 ±50%% 跳空扫描与归因（只读）
     l0-health   L0 数据体检 A1–A14（只读，复用上述校验）
 """
@@ -22,6 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Sequence
 
+import polars as pl
 from loguru import logger
 
 from src.data.local_store import LocalQuoteStore, resolve_store_root
@@ -159,6 +161,15 @@ def _build_parser() -> argparse.ArgumentParser:
     limit.add_argument('--skip-close', action='store_true',
                        help='跳过收盘价落在涨跌停带内的第二类断言')
     limit.add_argument('--dry-run', action='store_true', help='只计算不写报告')
+
+    reg = sub.add_parser('exdate-registry',
+                         help='按 as-of 重建「缺除权日」登记表（写 meta/registry）')
+    reg.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
+    reg.add_argument('--as-of', dest='as_of', default=None,
+                     help='基准日 YYYY-MM-DD，缺省今天')
+    reg.add_argument('--output-dir', default=None,
+                     help='登记表输出目录，缺省 <root>/meta/registry')
+    reg.add_argument('--dry-run', action='store_true', help='只统计不写文件')
 
     jumps = sub.add_parser('jump-scan', help='单日 ±50%% 跳空扫描与归因（只读）')
     jumps.add_argument('--root', default=None, help='列存根目录，缺省按配置解析')
@@ -471,6 +482,29 @@ def _run_limit_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_exdate_registry(args: argparse.Namespace) -> int:
+    """按 as-of 重建缺除权日登记表，文件名带基准日（…_YYYYMMDD.csv）。"""
+    from src.data.quality.limit_residual import build_unresolved_registry  # noqa: PLC0415
+
+    root = _resolve_root(args)
+    asof = _parse_date(args.as_of) or date.today()
+    div_path = root / 'factors' / 'stock_dividend.parquet'
+    if not div_path.is_file():
+        logger.error(f'派息表不存在: {div_path}')
+        return 2
+    frame = build_unresolved_registry(pl.read_parquet(div_path), asof)
+    logger.info(f'as-of {asof} 缺除权日登记: {frame.height} 行')
+    if args.dry_run:
+        return 0
+    out_dir = (Path(args.output_dir) if args.output_dir
+               else root / 'meta' / 'registry')
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f'stock_dividend_exdate_unresolved_{asof:%Y%m%d}.csv'
+    frame.write_csv(out)
+    logger.info(f'已写入 {out}')
+    return 0
+
+
 def _run_jump_scan(args: argparse.Namespace) -> int:
     from src.data.quality.price_jumps import scan_price_jumps, write_report  # noqa: PLC0415
 
@@ -519,6 +553,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_factor_check(args)
         if args.command == 'limit-check':
             return _run_limit_check(args)
+        if args.command == 'exdate-registry':
+            return _run_exdate_registry(args)
         if args.command == 'jump-scan':
             return _run_jump_scan(args)
         if args.command == 'l0-health':

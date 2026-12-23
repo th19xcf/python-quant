@@ -44,12 +44,12 @@ for _p in (ROOT, ROOT / 'tools'):
 from src.core.market_rules import ExecutionRules  # noqa: E402
 from src.data.quality.limit_residual import (  # noqa: E402
     load_registered_exdate_keys,
+    resolve_exdate_registry,
     scan_limit_consistency,
     scan_missing_exdate,
 )
 
 DEFAULT_RESIDUAL = ROOT / 'docs' / 'evidence' / 'limit_fix_20261202' / 'residual_73.csv'
-DEFAULT_REGISTRY = ('meta/registry/stock_dividend_exdate_unresolved_20261130.csv')
 PRICE_TOL = 0.005
 
 
@@ -87,7 +87,8 @@ def _scan_exdate(root: Path, asof: date) -> tuple[int, pl.DataFrame]:
         return 0, pl.DataFrame()
     div = pl.read_parquet(div_path, columns=[
         'ts_code', 'report_date', 'ex_date', 'progress', 'cash_div', 'share_div'])
-    keys = load_registered_exdate_keys(root / DEFAULT_REGISTRY)
+    registry = resolve_exdate_registry(root)
+    keys = load_registered_exdate_keys(registry) if registry else set()
     return div.height, scan_missing_exdate(div, keys, asof)
 
 

@@ -8,12 +8,14 @@ from pathlib import Path
 import polars as pl
 
 from src.data.quality.limit_residual import (
+    EXDATE_STATUS_UNUSABLE,
     VIOLATION_BASIS_MISSING,
     VIOLATION_CONFIRMED_MISMATCH,
     VIOLATION_CONFIRMED_MISSING_LOCAL,
     VIOLATION_NULL_PCT_UNLABELED,
     VIOLATION_PRICE_MISSING,
     VIOLATION_SOURCE_MISSING,
+    build_unresolved_registry,
     load_registered_exdate_keys,
     load_source_confirmations,
     scan_corporate_action_trace,
@@ -218,3 +220,32 @@ def test_limit_check_entry_wires_residual_scan() -> None:
     assert 'scan_missing_exdate_from_store' in main_src
     assert 'scan_corporate_action_trace_from_store' in main_src
     assert "'limit-check'" in daily_src or '"limit-check"' in daily_src
+
+
+def test_build_unresolved_registry_rolling_asof() -> None:
+    # as-of 前移（报告期未满 90 天）→ 不进表；后移到满 90 天 → 进表
+    frame = _dividend_frame([{
+        'ts_code': '600036.SH', 'report_date': '2026-06-30', 'ex_date': None,
+        'progress': '董事会决议通过', 'cash_div': 1.2, 'share_div': 0.0,
+    }])
+    assert build_unresolved_registry(frame, date(2026, 9, 20)).height == 0
+    assert build_unresolved_registry(frame, date(2026, 10, 1)).height == 1
+
+
+def test_scan_missing_exdate_hits_late_notice_rows() -> None:
+    # 600036.SH / 601077.SH 公告晚于 11-30 固定快照；按当日 as-of 必须命中并进表
+    frame = _dividend_frame([
+        {'ts_code': '600036.SH', 'report_date': '2026-06-30', 'ex_date': None,
+         'progress': '董事会决议通过', 'cash_div': 1.0, 'share_div': 0.0},
+        {'ts_code': '601077.SH', 'report_date': '2026-06-30', 'ex_date': None,
+         'progress': '董事会决议通过', 'cash_div': 0.5, 'share_div': 0.0},
+    ])
+    asof = date(2026, 12, 24)
+    hit = scan_missing_exdate(frame, set(), asof)
+    assert sorted(hit['ts_code'].to_list()) == ['600036.SH', '601077.SH']
+    reg = build_unresolved_registry(frame, asof)
+    assert reg.height == 2
+    assert list(reg.columns) == ['ts_code', 'dividend_year', 'report_date',
+                                 'cash_div', 'share_div', 'source', 'progress',
+                                 'status']
+    assert set(reg['status'].to_list()) == {EXDATE_STATUS_UNUSABLE}
