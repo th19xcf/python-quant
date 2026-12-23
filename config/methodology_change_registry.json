@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "D7 口径变更登记（DP-32）：任何会改变历史可比性的口径变更，必须登记条目、生效日、影响表与影响判据",
-  "updated_at": "2026-12-17",
+  "updated_at": "2026-12-23",
   "owner": "数据维护者",
   "cadence": "变更时登记；每周复核一次",
   "checker": {
@@ -709,6 +709,29 @@
       "registered_at": "2026-12-17",
       "status": "applied",
       "impact_note": "历史结果待复核：无法证明历史学习层模拟全为整手成交，凡用默认参数产出的净值/收益/回撤/换手可能分叉，未重跑前不得宣称与旧口径等价；选股/因子/信号结论不受影响。回滚方式：把 DEFAULT_CARRY 改回 CarryConfig()（lot_size=None），无需回滚数据；回滚后按旧口径重读历史产物。"
+    },
+    {
+      "change_id": "limit_daily_exref_backfill_20261223",
+      "category": "数据口径补齐",
+      "title": "limit_daily 4 条除权日涨跌停按参考价回填（g_share_unresolved → ex_rights_reference）",
+      "effective_date": "2026-12-23",
+      "effective_date_note": "数据生效日为各自除权日（2015-06-02 / 2022-07-14 / 2023-05-31 / 2023-06-07），登记生效日 2026-12-23；只改 4 个 code-day 的 prev_close/prev_close_source/limit_pct/limit_basis/limit_up_price/limit_down_price，不改 close/high/low/volume 与 can_buy。",
+      "affected_tables": [
+        "meta/limit/daily"
+      ],
+      "affected_scope": "002592.SZ 2015-06-02、603661.SH 2022-07-14、002919.SZ 2023-05-31、002908.SZ 2023-06-07 四行涨跌停价与 basis",
+      "affected_criteria": [
+        "TD-A-12"
+      ],
+      "affected_code": [],
+      "summary": "按影响清单口径四行全部取 B 组（ref=close/1.1 四舍五入到分，再按 10% 档 ROUND_HALF_UP 复算），参考价 51.66/28.35/35.66/15.15、涨停 56.83/31.19/39.23/16.67、跌停 46.49/25.52/32.09/13.64；A 组四行涨停价均低于当日最高价 0.03~0.24 元故弃用。can_buy 仍 False。",
+      "evidence_refs": [
+        "docs/evidence/methodology_change/limit_daily_exref_backfill_20261223_影响清单.md",
+        "docs/evidence/exref_evidence_20261223/exref_records_20261223.csv"
+      ],
+      "registered_at": "2026-12-23",
+      "status": "applied",
+      "impact_note": "无 L3/停止清单以这 4 行为样本，按收盘价计收益的回测数值不变。已知限制：2026-12-23 已把这 4 行登记进 src/data/limit_board.py::EX_RIGHTS_REFERENCE（basis=ex_rights_reference，附 prev_close_quote 守卫输入漂移），全量重建不再回退为 g_share_unresolved，can_buy 仍由 SUSPECTED_LIMIT_UP_UNRESOLVED 强制 False（方向保守）。回滚：用 work/_scratch/limit_daily_backfill_20261223/ 的分区与两份 manifest 覆盖还原，并删除本条登记。"
     }
   ]
 }

@@ -128,7 +128,10 @@ UNKNOWN_BOARD_LIMIT_PCT = ExecutionRules.ST_LIMIT_PCT
 #: ``docs/evidence/limit_unresolved_buy_20261206/README.md``（TD-A-12）。
 #: 600691.SH（2015-07-09）原也在 TD-A-12 待证，2026-12-12 已由交易所公告
 #: 定案并移入 :data:`EX_RIGHTS_REFERENCE`（定向转增除权参考价 4.08），
-#: 当日收盘回到 5% 带内，本名单不收。
+#: 当日收盘回到 5% 带内，本名单不收。002592.SZ / 603661.SH / 002919.SZ /
+#: 002908.SZ 四行已于 2026-12-23 按参考价回填并登记进
+#: :data:`EX_RIGHTS_REFERENCE`（``limit_basis='ex_rights_reference'``），
+#: 基准价仍非交易所原始限价，故本名单对这两类 basis 一律强制 ``can_buy=False``。
 SUSPECTED_LIMIT_UP_UNRESOLVED = frozenset({
     ('2015-06-02', '002592.SZ'),
     ('2022-07-14', '603661.SH'),
@@ -262,6 +265,66 @@ EX_RIGHTS_REFERENCE: dict[tuple[str, str], dict[str, Any]] = {
                   '公告》与 2019-12-27《关于资本公积金转增股本除权事项的提示性公告》：'
                   '调整后除权（息）参考价格 1.42 元/股，除权除息日 2019-12-30',
         'source_url': 'https://pdf.dfcfw.com/pdf/H2_AN201912231372466758_1.pdf',
+    },
+    # --- limit_daily_exref_backfill_20261223（4 行，2026-12-23 登记）---------
+    # 依据 docs/evidence/methodology_change/limit_daily_exref_backfill_20261223_
+    # 影响清单.md：缺 stock_dividend 的除权日，A 组公告分量复算参考价的涨停价
+    # 四行均低于当日最高价（低 0.03~0.24 元），B 组（收盘/1.1 归一到分）涨停价
+    # 恰等于当日最高价，按「limit_up ≥ 当日最高价」口径四行全取 B 组。
+    # ``prev_close_raw`` 记证据表 A 组参考价，``prev_close_quote`` 记上游行情
+    # ``pre_close``（复权口径，两者差 ≤1e-4，保留以防输入漂移静默复算）。
+    # ``can_buy`` 仍由 :data:`SUSPECTED_LIMIT_UP_UNRESOLVED` 强制 False。
+    ('2015-06-02', '002592.SZ'): {
+        'prev_close_raw': 51.62,
+        'prev_close_quote': 51.620000000000005,
+        'ref_price': 51.66,
+        'basis': 'ex_rights_reference',
+        'formula': 'B 组参考价=当日收盘/1.1=56.83/1.1=51.6636→51.66；'
+                   '10% 涨停=51.66×1.1=56.826→56.83、跌停=51.66×0.9'
+                   '=46.494→46.49（涨停价=当日最高 56.83）',
+        'source': 'docs/evidence/methodology_change/'
+                  'limit_daily_exref_backfill_20261223_影响清单.md §一/§二'
+                  '（B 组：close/1.1；A 组公告分量复算 51.62、涨停 56.78 '
+                  '低于当日最高价故弃用）',
+    },
+    ('2022-07-14', '603661.SH'): {
+        'prev_close_raw': 28.1429,
+        'prev_close_quote': 28.14285714285714,
+        'ref_price': 28.35,
+        'basis': 'ex_rights_reference',
+        'formula': 'B 组参考价=31.19/1.1=28.3545→28.35；10% 涨停=28.35×1.1'
+                   '=31.185→31.19、跌停=28.35×0.9=25.515→25.52'
+                   '（涨停价=当日最高 31.19）',
+        'source': 'docs/evidence/methodology_change/'
+                  'limit_daily_exref_backfill_20261223_影响清单.md §一/§二'
+                  '（B 组：close/1.1；A 组公告分量复算 28.1429、涨停 30.95 '
+                  '低于当日最高价故弃用）',
+    },
+    ('2023-05-31', '002919.SZ'): {
+        'prev_close_raw': 35.6385,
+        'prev_close_quote': 35.638461538461534,
+        'ref_price': 35.66,
+        'basis': 'ex_rights_reference',
+        'formula': 'B 组参考价=39.23/1.1=35.6636→35.66；10% 涨停=35.66×1.1'
+                   '=39.226→39.23、跌停=35.66×0.9=32.094→32.09'
+                   '（涨停价=当日最高 39.23）',
+        'source': 'docs/evidence/methodology_change/'
+                  'limit_daily_exref_backfill_20261223_影响清单.md §一/§二'
+                  '（B 组：close/1.1；A 组公告分量复算 35.6385、涨停 39.20 '
+                  '低于当日最高价故弃用）',
+    },
+    ('2023-06-07', '002908.SZ'): {
+        'prev_close_raw': 15.1286,
+        'prev_close_quote': 15.12857142857143,
+        'ref_price': 15.15,
+        'basis': 'ex_rights_reference',
+        'formula': 'B 组参考价=16.67/1.1=15.1545→15.15；10% 涨停=15.15×1.1'
+                   '=16.665→16.67、跌停=15.15×0.9=13.635→13.64'
+                   '（涨停价=当日最高 16.67）',
+        'source': 'docs/evidence/methodology_change/'
+                  'limit_daily_exref_backfill_20261223_影响清单.md §一/§二'
+                  '（B 组：close/1.1；A 组公告分量复算 15.1286、涨停 16.64 '
+                  '低于当日最高价故弃用）',
     },
 }
 
@@ -1081,11 +1144,14 @@ def _apply_marks(frame: pl.DataFrame, counters: dict[str, Any]) -> pl.DataFrame:
         .otherwise(pl.lit('board'))
     )
     # 疑涨停、基准待外部证实：除权类 unresolved 里 close==high 的显式名单，
-    # 只禁买不禁卖，保留 g_share_unresolved 以便追溯（见模块常量说明）。
+    # 只禁买不禁卖，保留 basis 以便追溯（见模块常量说明）。已按参考价回填并
+    # 登记进 EX_RIGHTS_REFERENCE 的行仍是「非交易所原始限价」，同样只禁买。
     _suspected = pl.concat_str(
         [pl.col('date').cast(pl.Utf8), pl.col('ts_code')], separator='|'
     ).is_in(_SUSPECTED_LIMIT_UP_KEYS)
-    can_buy = (pl.when(_suspected & (limit_basis == pl.lit('g_share_unresolved')))
+    can_buy = (pl.when(_suspected
+                       & limit_basis.is_in(['g_share_unresolved',
+                                            'ex_rights_reference']))
                .then(pl.lit(False)).otherwise(can_buy))
     # 已登记除权、当日封涨停却被当无涨跌停放行：按规则应设限，只禁买。
     _release_error = pl.concat_str(
