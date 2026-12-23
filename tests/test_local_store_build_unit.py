@@ -417,6 +417,36 @@ def test_merge_incremental_keeps_existing_rows_and_fills_only_missing():
     assert by_date[date(2024, 1, 5)]['close'] == 12.0    # 新日期照常追加
 
 
+def test_merge_incremental_source_updated_overrides_same_day_rows():
+    """源文件已重新同步：同日重叠行以源端为准覆盖（残差不滞留）。"""
+    existing = pl.DataFrame({
+        'date': _DATES,
+        'close': [10.5, 10.5, 11.0],
+        'volume': [100.0, 123.0, 100.0],
+    })
+    fresh = pl.DataFrame({
+        'date': _DATES,
+        'close': [9.0, 9.0, 9.0],
+        'volume': [100.0, 200.0, 100.0],
+    })
+
+    merged = _merge_incremental(existing, fresh, source_updated=True)
+
+    by_date = {row['date']: row for row in merged.iter_rows(named=True)}
+    assert by_date[_DATES[1]]['volume'] == 200.0
+    assert by_date[_DATES[0]]['close'] == 9.0
+
+
+def test_merge_incremental_source_not_updated_keeps_existing_rows():
+    """源文件未更新：维持整行保留，人工修复值不回退。"""
+    existing = pl.DataFrame({'date': _DATES, 'close': [10.5, 10.5, 11.0]})
+    fresh = pl.DataFrame({'date': _DATES, 'close': [9.0, 9.0, 9.0]})
+
+    merged = _merge_incremental(existing, fresh, source_updated=False)
+
+    assert merged['close'].to_list() == [10.5, 10.5, 11.0]
+
+
 def test_merge_incremental_rerun_does_not_regress_fix():
     """同一份源重跑两次，结果逐值一致（修复不会在第二次被抹回）。"""
     existing = pl.DataFrame({

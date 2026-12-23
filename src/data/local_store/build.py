@@ -249,8 +249,10 @@ def build_frame(
     )
 
 
-def _merge_incremental(existing: pl.DataFrame, fresh: pl.DataFrame) -> pl.DataFrame:
-    """增量合并：既有行优先，源端只补缺失（不覆盖已修复值）。
+def _merge_incremental(
+    existing: pl.DataFrame, fresh: pl.DataFrame, *, source_updated: bool = False,
+) -> pl.DataFrame:
+    """增量合并：默认既有行优先、只补缺失；源文件已更新时同日以源为准。
 
     旧实现 ``unique(subset=['date'], keep='last')`` 让新构建值整行覆盖旧值，
     人工修复过的历史行会在下一次增量构建时被源端旧值抹回（2026-11-11 18:07
@@ -258,9 +260,14 @@ def _merge_incremental(existing: pl.DataFrame, fresh: pl.DataFrame) -> pl.DataFr
     ``docs/行情重写核查_2026-11-11.md``）。
 
     现行规则：
-      * 同日既有行整行保留（修复值不回退）；
-      * 既有行某列为 null 时，用源端同日值补齐（只补缺失）；
-      * 源端新增的日期照常追加。
+      * ``source_updated=False``（源 ``.day`` 的 ``st_mtime_ns`` 与侧车
+        ``daily_index.source_mtime_ns`` 一致，即源文件自上次构建后没动过）：
+        同日既有行整行保留（修复值不回退），既有 null 单元格用源端同日值
+        补齐，源端新增日期照常追加；
+      * ``source_updated=True``（源文件已重新同步）：同日重叠行以源端为准
+        整行覆盖。2026-12-23 的 5,395 只 ``volume``/``amount`` 取整残留就是
+        「源已重同步、合并却仍整行保留旧值」留下的，双跑门禁按源重算必然
+        判不等。
     """
     if fresh.is_empty():
         return existing.sort('date')
@@ -269,7 +276,8 @@ def _merge_incremental(existing: pl.DataFrame, fresh: pl.DataFrame) -> pl.DataFr
     combined = pl.concat([existing, fresh], how='diagonal_relaxed')
     combined = combined.with_row_index('_merge_seq')
     fill_exprs = [
-        pl.col(name).drop_nulls().first().alias(name)
+        (pl.col(name).drop_nulls().last() if source_updated
+         else pl.col(name).drop_nulls().first()).alias(name)
         for name in combined.columns
         if name not in ('date', '_merge_seq')
     ]
@@ -522,6 +530,7 @@ def _target_needs_rebuild(
 def _merge_source_with_existing(
     quote_store: LocalQuoteStore, kind: str, ts_code: str,
     fresh: pl.DataFrame, since: date | None,
+    *, source_mtime_ns: int | None = None,
 ) -> tuple[pl.DataFrame, bool]:
     """把源端新帧与存量合并，返回（待写入帧, 是否完整覆盖）。
 
@@ -531,13 +540,25 @@ def _merge_source_with_existing(
     用源端整只覆盖本地。源端缺失的历史行只可能来自此前的缺口回补，
     整只覆盖会把它静默删掉。
 
+    同日是否以源端为准，由入参 ``source_mtime_ns`` 与侧车
+    ``daily_index.source_mtime_ns`` 的比对决定：一致说明源文件自上次构建
+    后未改动，维持「同日整行保留」（保护人工修复值）；不一致说明源已重新
+    同步，同日重叠行以源端为准覆盖，否则半截/取整写入的残留会一直卡在库里
+    （2026-12-23 的 5,395 只量额残留即此）。侧车无记录时按「未更新」处理。
+
     ``since`` 只影响从源端取哪一段（无存量时写入的是尾段，标记非完整）；
     有存量时始终合并。
     """
     existing = quote_store.read_file(kind, ts_code)
     if existing is not None and not existing.is_empty():
         tail = fresh.filter(pl.col('date') >= since) if since is not None else fresh
-        return _merge_incremental(existing, tail), True
+        cov = quote_store.coverage(kind, ts_code)
+        source_updated = (
+            source_mtime_ns is not None and cov is not None
+            and cov.source_mtime_ns is not None
+            and int(cov.source_mtime_ns) != int(source_mtime_ns))
+        return _merge_incremental(
+            existing, tail, source_updated=source_updated), True
     if since is not None:
         return fresh.filter(pl.col('date') >= since), False
     return fresh, True
@@ -585,7 +606,8 @@ def _rebuild_target(
     if fresh.is_empty():
         return None
     fresh, full = _merge_source_with_existing(
-        quote_store, kind, ts_code, fresh, since)
+        quote_store, kind, ts_code, fresh, since,
+        source_mtime_ns=path.stat().st_mtime_ns)
     if fresh.is_empty():
         return None
     # 合并后按正式表序列重算派生列：源端 ``.day`` 并不保证是本地历史的超集，
