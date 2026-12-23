@@ -220,6 +220,58 @@
       "batch_key": "l3-formal-topn-construction-20261223",
       "at": "2026-12-23",
       "source": "docs/evidence/01316b6c9f6b_2026-12-23/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-topn-construction-v1",
+      "lineage_id": "cbdfc615a37c",
+      "n_seq": 1,
+      "spec_hash": "cbdfc615a37ccb255efeeb8fb446e37fc611cd44a4c475b05a3fcb234e8ee91c",
+      "batch_key": "l3-formal-topn-construction-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/cbdfc615a37c_2026-12-23/verdict.md",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 4
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-topn-construction-v1",
+      "lineage_id": "76f2de17d706",
+      "n_seq": 2,
+      "spec_hash": "76f2de17d706c6db30573cf802ef3a4d72cf4a7bcfc7067cd15e404576782681",
+      "batch_key": "l3-formal-topn-construction-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/76f2de17d706_2026-12-23/verdict.md",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 4
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-topn-construction-v1",
+      "lineage_id": "6af48b739ef0",
+      "n_seq": 3,
+      "spec_hash": "6af48b739ef03017c895a9549bacc93c08dfca022cc3b8407797a88f2d3051e0",
+      "batch_key": "l3-formal-topn-construction-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/6af48b739ef0_2026-12-23/verdict.md",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 4
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-topn-construction-v1",
+      "lineage_id": "01316b6c9f6b",
+      "n_seq": 4,
+      "spec_hash": "01316b6c9f6b0f3fe6afb855bf83987650e6f060e4379d2e141bb36de9382e6c",
+      "batch_key": "l3-formal-topn-construction-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/01316b6c9f6b_2026-12-23/verdict.md",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 4
     }
   ]
 }
