@@ -48,13 +48,14 @@ for _p in (ROOT, ROOT / 'tools'):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import baseline_pv_val_equal_weight as base
 from loguru import logger
 
-import baseline_pv_val_equal_weight as base
 from src.backtest.engine.input_contract import BAR_CONTRACT
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine
-from src.usecases.run_backtest import _load_local_dividends, _load_st_status
+from src.backtest.runner.compute import build_calendar
 from src.risk import NoSuspendedTrade, PriceLimitTradable, RiskEngine
+from src.usecases.run_backtest import _load_local_dividends, _load_st_status
 
 VOL_WINDOW = 60
 CASH_BUFFER = 0.01
@@ -62,17 +63,6 @@ QUANTILES = 5
 MIN_NAMES = 50
 SLIPPAGE_BPS = 10.0
 IMPACT_COEF = 0.015
-
-
-def build_calendar(data: Dict[str, pl.DataFrame]) -> Tuple[List[date], List[date], Dict[date, date]]:
-    all_dates = pl.concat([df.select('date') for df in data.values()])
-    calendar: List[date] = all_dates.unique().sort('date')['date'].to_list()
-    months: Dict[Tuple[int, int], date] = {}
-    for day in calendar:
-        months[(day.year, day.month)] = day  # 同月后者覆盖前者 → 月末
-    month_ends = sorted(months.values())
-    prev_day = {day: calendar[i - 1] for i, day in enumerate(calendar) if i}
-    return calendar, month_ends, prev_day
 
 
 def compute_vol_panel(data: Dict[str, pl.DataFrame],

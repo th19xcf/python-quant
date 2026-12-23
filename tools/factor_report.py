@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import sys
 from datetime import datetime
@@ -37,6 +36,7 @@ from src.alpha.evaluation.factor_analysis import (  # noqa: E402
     render_html,
     render_markdown,
 )
+from src.utils.json_coerce import jsonable as _jsonable  # noqa: E402
 
 
 def _parse_periods(text: str) -> tuple[int, ...]:
@@ -65,19 +65,6 @@ def _parse_segments(text: str | None) -> tuple[tuple[str, str, str], ...]:
 
 def _sanitize(name: str) -> str:
     return re.sub(r'[^0-9A-Za-z_.-]+', '_', name).strip('_') or 'factor'
-
-
-def _jsonable(value: Any) -> Any:
-    """递归转换 numpy / NaN，保证 JSON 可序列化。"""
-    if isinstance(value, dict):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    if isinstance(value, float):
-        return None if not math.isfinite(value) else value
-    if hasattr(value, 'item'):
-        return _jsonable(value.item())
-    return value
 
 
 def _load_panel(args: argparse.Namespace) -> tuple[pd.DataFrame | None, str | None]:

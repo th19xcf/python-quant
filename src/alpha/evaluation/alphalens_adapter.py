@@ -41,6 +41,8 @@ import pandas as pd
 import polars as pl
 from loguru import logger
 
+from src.utils.json_coerce import jsonable as _jsonable
+
 _ALPHALENS_AVAILABLE = True
 _ALPHALENS_IMPORT_ERROR = ''
 try:  # pragma: no cover - 依赖可选组，正常安装 analytics 时走 try 分支
@@ -406,19 +408,6 @@ img{{width:100%;max-width:1000px}}
 <div class="footer">报告生成时间: {generated} ｜ Alphalens-reloaded 截面因子评估（只读分析）</div>
 </div></body></html>
 """
-
-
-def _jsonable(value: Any) -> Any:
-    """递归转换 numpy / NaN，保证 JSON 可序列化。"""
-    if isinstance(value, dict):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    if isinstance(value, float):
-        return None if not math.isfinite(value) else value
-    if hasattr(value, 'item'):
-        return _jsonable(value.item())
-    return value
 
 
 def run_alphalens_evaluation(
