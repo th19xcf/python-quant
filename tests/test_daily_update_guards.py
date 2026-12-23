@@ -30,6 +30,34 @@ from tools import daily_update as du
 from tools.daily_update import LocalFactorStore, LocalQuoteStore
 
 
+def test_step_basic_rc_nonzero_after_check_is_not_failure(monkeypatch):
+    """名录检查已落今日检查记录时，随后的新鲜度收口守卫 rc=1 不得判本步失败。
+
+    负向对照：检查记录未推进（last_checked_at 仍是昨天）时必须仍判失败并报
+    「检查日期未推进」——证明断言不是恒真。
+    """
+    plan = types.SimpleNamespace(root=Path('.'))
+    args = types.SimpleNamespace(skip_basic_refresh=False, basic_refresh_days=1)
+    monkeypatch.setattr(du, '_basic_due', lambda root, days: {
+        'fund': ('meta/fund_basic.parquet', 'meta/fund_basic.manifest.json')})
+    monkeypatch.setattr(du, '_run_module', lambda cmd, label, timeout=None: 1)
+    monkeypatch.setattr(du, '_check_fund_limit_universe',
+                        lambda root: (True, 'fund_limit=一致'))
+
+    monkeypatch.setattr(du, '_basic_check_record', lambda root, rels: {
+        'last_checked_at': date.today().isoformat(), 'changed': False})
+    ok, detail = du._step_basic(plan, args)
+    assert ok is True
+    assert '检查日期未推进' not in detail
+    assert 'fund=无变更' in detail and 'rc=1' in detail
+
+    monkeypatch.setattr(du, '_basic_check_record', lambda root, rels: {
+        'last_checked_at': '2026-12-22T17:05:52', 'changed': True})
+    ok2, detail2 = du._step_basic(plan, args)
+    assert ok2 is False
+    assert '检查日期未推进' in detail2
+
+
 def _write_day(tdx, market: str, code: str, records) -> None:
     """合成通达信 ``.day``：day/open/high/low/close/volume/amount，价格 ×100。"""
     path = tdx / market / 'lday' / f'{market}{code}.day'

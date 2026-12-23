@@ -2378,10 +2378,17 @@ def _step_basic(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         checked_today = (str(record.get('last_checked_at') or '')[:10]
                          == date.today().isoformat())
         changed = bool(record.get('changed'))
-        if code != 0 or not checked_today:
+        state = '有变更' if changed else '无变更'
+        if not checked_today:
+            # 检查记录没推进才算本步失败
             problems.append(f'{key} rc={code}（检查日期未推进）')
+        elif code != 0:
+            # 名录检查已写检查记录（manifest last_checked_at=今日），rc 非零来自同进程
+            # 随后的 --update-* 新鲜度收口守卫（_enforce_freshness，源端 T+1 滞后），
+            # 不是名录检查失败：只记录 rc，缺口由保鲜体检 / 门禁统一判
+            done.append(f'{key}={state}（收口守卫 rc={code}，见保鲜体检）')
         else:
-            done.append(f'{key}={"有变更" if changed else "无变更"}')
+            done.append(f'{key}={state}')
     index_ok, index_detail = _check_fund_limit_universe(plan.root)
     (done if index_ok else problems).append(index_detail)
     if not due:
