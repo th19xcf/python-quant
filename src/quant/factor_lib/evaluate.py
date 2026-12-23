@@ -308,7 +308,7 @@ def _scheme_dates(frame: pl.DataFrame) -> pl.DataFrame:
 def _require_weights_meta(weights_meta: object) -> tuple[str, str]:
     """权重元信息必须含非空 ``version`` 与 ``sha256``，否则点名缺失字段。"""
     if not isinstance(weights_meta, Mapping):
-        raise ValueError(
+        raise TypeError(
             f'weights_meta 必须是映射（含 {list(WEIGHTS_META_KEYS)}），'
             f'收到 {type(weights_meta).__name__}')
     missing = [k for k in WEIGHTS_META_KEYS
@@ -426,6 +426,41 @@ def _scheme_metrics(
     }
 
 
+def _scheme_period_stats(
+    per_day: dict[str, tuple[list[str], np.ndarray]],
+    days: Sequence[str],
+    top_n: int,
+) -> tuple[dict[str, list[list[str]]], dict[str, list[float]],
+           list[float], dict[int, list[float]]]:
+    """逐调仓日取 TopN / top decile 持仓，并汇总毛收益、基准与分层组收益。"""
+    holdings: dict[str, list[list[str]]] = {line: [] for line in SCORE_SCHEME_LINES}
+    gross: dict[str, list[float]] = {line: [] for line in SCORE_SCHEME_LINES}
+    benchmark: list[float] = []
+    group_returns: dict[int, list[float]] = {
+        g: [] for g in range(1, SCORE_MONOTONICITY_GROUPS + 1)}
+    for day in days:
+        codes, returns = per_day[day]
+        n = len(codes)
+        picks = {
+            'top_n': codes[:top_n],
+            'top_decile': codes[:max(1, int(n * SCORE_DECILE_RATIO))],
+        }
+        ret_map = dict(zip(codes, returns.tolist(), strict=True))
+        for line, members in picks.items():
+            holdings[line].append(members)
+            gross[line].append(float(np.mean([ret_map[c] for c in members])))
+        benchmark.append(float(np.mean(returns)))
+        # 分层与 evaluate_factor 同规则：分数降序后按名次等分 N 组，Q5 = 分数最高端
+        positions = np.minimum(
+            (np.arange(n) * SCORE_MONOTONICITY_GROUPS) // n,
+            SCORE_MONOTONICITY_GROUPS - 1)
+        for group in range(1, SCORE_MONOTONICITY_GROUPS + 1):
+            mask = positions == (SCORE_MONOTONICITY_GROUPS - group)
+            if mask.any():
+                group_returns[group].append(float(np.mean(returns[mask])))
+    return holdings, gross, benchmark, group_returns
+
+
 def evaluate_score_scheme(
     scores: pl.DataFrame,
     prices: pl.DataFrame,
@@ -501,31 +536,8 @@ def evaluate_score_scheme(
                 f'调仓日 {day} 可选标的数 {n_avail} 少于 top_n={top_n}'
                 f'（已剔除无未来收益的标的，horizon={horizon}）')
 
-    holdings: dict[str, list[list[str]]] = {line: [] for line in SCORE_SCHEME_LINES}
-    gross: dict[str, list[float]] = {line: [] for line in SCORE_SCHEME_LINES}
-    benchmark: list[float] = []
-    group_returns: dict[int, list[float]] = {
-        g: [] for g in range(1, SCORE_MONOTONICITY_GROUPS + 1)}
-    for day in covered:
-        codes, returns = per_day[day]
-        n = len(codes)
-        picks = {
-            'top_n': codes[:top_n],
-            'top_decile': codes[:max(1, int(n * SCORE_DECILE_RATIO))],
-        }
-        ret_map = dict(zip(codes, returns.tolist(), strict=True))
-        for line, members in picks.items():
-            holdings[line].append(members)
-            gross[line].append(float(np.mean([ret_map[c] for c in members])))
-        benchmark.append(float(np.mean(returns)))
-        # 分层与 evaluate_factor 同规则：分数降序后按名次等分 N 组，Q5 = 分数最高端
-        positions = np.minimum(
-            (np.arange(n) * SCORE_MONOTONICITY_GROUPS) // n,
-            SCORE_MONOTONICITY_GROUPS - 1)
-        for group in range(1, SCORE_MONOTONICITY_GROUPS + 1):
-            mask = positions == (SCORE_MONOTONICITY_GROUPS - group)
-            if mask.any():
-                group_returns[group].append(float(np.mean(returns[mask])))
+    holdings, gross, benchmark, group_returns = _scheme_period_stats(
+        per_day, covered, top_n)
     monotonicity = _monotonicity(
         {g: float(np.mean(v)) for g, v in group_returns.items() if v})
 

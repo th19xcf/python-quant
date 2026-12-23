@@ -195,6 +195,7 @@
     "tests/test_factor_eval_fixed_hold.py",
     "tests/test_factor_eval_label_alignment.py",
     "tests/test_factor_eval_neutralize.py",
+    "tests/test_factor_eval_score_scheme.py",
     "tests/test_factor_ic.py",
     "tests/test_factor_lib.py",
     "tests/test_factor_lib_panel_cache_key.py",
