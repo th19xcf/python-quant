@@ -26,17 +26,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Final, Literal
 
 import numpy as np
 import polars as pl
 from loguru import logger
 
+from src.alpha.cross_section.preprocess import neutralize_industry_mv
 from src.backtest.costs.cost_model import CostModel
 from src.quant.factor_lib.registry import FactorSpec, all_specs
+from src.risk.style_exposure import STYLE_COLUMNS
 
 #: 成本估算的名义成交金额（10 万元，避免最低佣金 5 元扭曲费率）
 NOMINAL_AMOUNT = 100_000.0
+
+#: 中性化模式（``none`` 保持原始值口径，逐位不变）
+NeutralizeMode = Literal['none', 'industry', 'industry_mv', 'industry_mv_style']
+NEUTRALIZE_MODES: Final[tuple[str, ...]] = (
+    'none', 'industry', 'industry_mv', 'industry_mv_style')
+#: 十类风格控制变量：唯一来源是 ``src.risk.style_exposure.STYLE_COLUMNS``
+NEUTRALIZE_STYLE_COLUMNS: Final[tuple[str, ...]] = tuple(STYLE_COLUMNS.values())
+#: 风格 backfitting 轮数：风格列本身已由 ``build_style_exposure`` 对「行业+lnMV」
+#: 残差化并 z-score，两轮序贯 FWL 已把残差对各控制变量的组内相关压到 1e-2 量级
+#: （压力用例实测最大 8.1e-3，见 ``tests/test_factor_eval_neutralize.py``）；
+#: 不追加轮次，避免为 1e-6 精度付出多轮全表重算
+STYLE_SWEEPS: Final[int] = 2
+#: 只做行业中性化时借用 ``neutralize_industry_mv`` 的常数控制列
+#: （常数对行业哑变量回归的残差即「行业内去均值」）
+_UNIT_MV: Final[str] = '__unit_mv'
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,16 +264,197 @@ def evaluate_factor(
     }
 
 
+def _iso(day: object) -> str | None:
+    """日期转 ISO 字符串（面板列可能是 Date / Datetime / 字符串）。"""
+    if day is None:
+        return None
+    text = str(day)
+    return text[:10]
+
+
+def _universe(frame: pl.DataFrame, days: list) -> dict[str, object]:
+    """参与的股票池与日期范围（写进中性化 manifest，便于复现）。"""
+    return {
+        'n_codes': int(frame['ts_code'].n_unique()),
+        'n_rows': int(frame.height),
+        'start': _iso(days[0]) if days else None,
+        'end': _iso(days[-1]) if days else None,
+    }
+
+
+def _join_exposures(values: pl.DataFrame, exposures: pl.DataFrame) -> pl.DataFrame:
+    """把暴露面板左连到因子宽表（只补列，不改行序与行数）。"""
+    frame = exposures
+    if 'date' not in frame.columns and 'trade_date' in frame.columns:
+        frame = frame.rename({'trade_date': 'date'})
+    missing = [c for c in ('date', 'ts_code') if c not in frame.columns]
+    if missing:
+        raise ValueError(f'暴露面板缺少键列 {missing}，需要 (date|trade_date, ts_code)')
+    keys = ['date', 'ts_code']
+    extra = [c for c in frame.columns if c not in keys and c not in values.columns]
+    if not extra:
+        return values
+    frame = frame.select([*keys, *extra]).unique(subset=keys, keep='first')
+    return values.join(frame, on=keys, how='left')
+
+
+def _require_control(frame: pl.DataFrame, column: str, *, mode: str) -> None:
+    """控制变量缺列或全空时显式失败，绝不静默退回 ``none``。"""
+    if column not in frame.columns:
+        raise ValueError(
+            f"中性化模式 {mode} 需要控制变量列 {column!r}，但宽表里没有；"
+            '请通过 exposures 传入（或补齐该列）后重跑，不要退回 neutralize=none')
+    if frame[column].is_not_null().sum() == 0:
+        raise ValueError(
+            f'中性化模式 {mode} 的控制变量 {column!r} 全为空：'
+            f'共 {frame.height} 行无有效值；请补齐该列后重跑，不要退回 '
+            'neutralize=none')
+
+
+def _factor_columns(values: pl.DataFrame, columns: Sequence[str] | None,
+                    controls: set[str]) -> list[str]:
+    """待中性化的因子列：显式名单优先，否则取除控制变量外的全部数值列。"""
+    if columns is not None:
+        missing = [c for c in columns if c not in values.columns]
+        if missing:
+            raise ValueError(f'待中性化因子列不存在: {missing}')
+        return list(dict.fromkeys(columns))
+    skip = {'date', 'ts_code', *controls}
+    return [c for c, dtype in values.schema.items()
+            if c not in skip and dtype.is_numeric()]
+
+
+def apply_neutralization(
+    values: pl.DataFrame,
+    *,
+    neutralize: NeutralizeMode = 'none',
+    exposures: pl.DataFrame | None = None,
+    columns: Sequence[str] | None = None,
+    industry_col: str = 'ind_code',
+    mv_col: str = 'ln_mv',
+    style_columns: Sequence[str] | None = None,
+    min_obs: int = 30,
+    min_group_size: int = 5,
+) -> tuple[pl.DataFrame, dict[str, object]]:
+    """按模式对因子宽表做截面中性化，返回（新宽表, manifest）。
+
+    三种模式全部复用 ``preprocess.neutralize_industry_mv`` 的 FWL 实现
+    （行业饱和哑变量 + 单个连续控制的联合 OLS 残差），不另写算法：
+
+    - ``industry``：控制列取常数 1.0，残差即「行业内去均值」；
+    - ``industry_mv``：控制列取 ``mv_col``（默认 ``ln_mv``）；
+    - ``industry_mv_style``：先 ``ln_mv``、再逐个 ``local_style_*`` 序贯投影，
+      共 :data:`STYLE_SWEEPS` 轮（backfitting 收敛到「行业+lnMV+十风格」的
+      联合 OLS 残差）。
+
+    Args:
+        values: 因子宽表，须含 ``date``/``ts_code``；控制变量可在表内，
+            也可经 ``exposures`` 左连补充。
+        columns: 待中性化因子列；``None`` 时取除控制变量外的全部数值列。
+        exposures: 可选暴露面板（``date|trade_date, ts_code`` + 控制变量列）。
+        min_obs / min_group_size: 逐日有效样本下限、行业内样本下限（同 preprocess）。
+
+    Returns:
+        (新宽表, manifest)。manifest 记录模式、控制变量清单、控制列名、
+        参数、参与的股票池与日期范围、因子数与算法出处，供复现对账。
+
+    Raises:
+        ValueError: 模式非法；控制列缺失或整列全空（显式失败，不静默退回 none）。
+    """
+    if neutralize not in NEUTRALIZE_MODES:
+        raise ValueError(
+            f'未知中性化模式: {neutralize!r}，可选 {list(NEUTRALIZE_MODES)}')
+    styles = tuple(NEUTRALIZE_STYLE_COLUMNS if style_columns is None
+                   else style_columns)
+    frame = values if neutralize == 'none' or exposures is None else \
+        _join_exposures(values, exposures)
+    days = frame['date'].unique().sort().to_list()
+    controls: list[str] = []
+    if neutralize != 'none':
+        controls.append(industry_col)
+        if neutralize in ('industry_mv', 'industry_mv_style'):
+            controls.append(mv_col)
+        if neutralize == 'industry_mv_style':
+            controls.extend(styles)
+    factors = _factor_columns(frame, columns, set(controls))
+    manifest: dict[str, object] = {
+        'mode': neutralize,
+        'controls': controls,
+        'engine': 'src.alpha.cross_section.preprocess.neutralize_industry_mv(FWL)',
+        'industry_col': industry_col if neutralize != 'none' else None,
+        'mv_col': mv_col if neutralize in ('industry_mv', 'industry_mv_style') else None,
+        'style_columns': list(styles) if neutralize == 'industry_mv_style' else [],
+        'style_source': 'src.risk.style_exposure.local_style_*',
+        'style_sweeps': STYLE_SWEEPS if neutralize == 'industry_mv_style' else 0,
+        'min_obs': int(min_obs),
+        'min_group_size': int(min_group_size),
+        'exposures_source': ('joined' if exposures is not None and neutralize != 'none'
+                             else 'values'),
+        'factors': len(factors),
+        'universe': _universe(frame, days),
+    }
+    if neutralize == 'none':
+        return frame, manifest
+
+    for column in controls:
+        _require_control(frame, column, mode=neutralize)
+    if neutralize == 'industry':
+        work = frame.with_columns(pl.lit(1.0).alias(_UNIT_MV))
+        work, _ = neutralize_industry_mv(
+            work, factors, industry_col=industry_col, mv_col=_UNIT_MV,
+            min_obs=min_obs, min_group_size=min_group_size, suffix='',
+            collect_diagnostics=False)
+        return work.drop(_UNIT_MV), manifest
+
+    out = frame
+    passes = (mv_col,) if neutralize == 'industry_mv' else (mv_col, *styles)
+    sweeps = 1 if neutralize == 'industry_mv' else STYLE_SWEEPS
+    for _sweep in range(sweeps):
+        for control in passes:
+            out, _ = neutralize_industry_mv(
+                out, factors, industry_col=industry_col, mv_col=control,
+                min_obs=min_obs, min_group_size=min_group_size, suffix='',
+                collect_diagnostics=False)
+    return out, manifest
+
+
 def evaluate_all(
     values: pl.DataFrame,
     panel: pl.DataFrame,
     config: EvalConfig | None = None,
     specs: list[FactorSpec] | None = None,
-) -> pl.DataFrame:
-    """批量评估：返回每个因子一行的指标表。"""
+    *,
+    neutralize: NeutralizeMode = 'none',
+    exposures: pl.DataFrame | None = None,
+    industry_col: str = 'ind_code',
+    mv_col: str = 'ln_mv',
+    style_columns: Sequence[str] | None = None,
+    min_obs: int = 30,
+    min_group_size: int = 5,
+    return_manifest: bool = False,
+) -> pl.DataFrame | tuple[pl.DataFrame, dict[str, object]]:
+    """批量评估：返回每个因子一行的指标表。
+
+    ``neutralize`` 默认 ``'none'``，即对原始因子列直接分组，口径与既有报告
+    逐位一致；改为 ``industry`` / ``industry_mv`` / ``industry_mv_style`` 时
+    先用 :func:`apply_neutralization` 把因子列换成残差列再走同一套评估，
+    其余口径（T+1 开盘收益、非重叠调仓日、成本、分层）完全不变。
+
+    ``return_manifest=True`` 时额外返回中性化 manifest（模式、控制变量清单、
+    股票池与日期范围），调用方写进 ``run_meta.json`` 便于复现。
+    """
     config = config or EvalConfig()
     specs = specs or all_specs()
     specs = [s for s in specs if s.computable and s.name in values.columns]
+    values, manifest = apply_neutralization(
+        values, neutralize=neutralize, exposures=exposures,
+        columns=[s.name for s in specs], industry_col=industry_col,
+        mv_col=mv_col, style_columns=style_columns, min_obs=min_obs,
+        min_group_size=min_group_size)
+    logger.info(
+        f"中性化：{manifest['mode']}，控制变量 {manifest['controls'] or '无'}，"
+        f"股票池 {manifest['universe']['n_codes']} 只 / "
+        f"{manifest['universe']['start']}~{manifest['universe']['end']}")
     fwd = forward_returns(panel, config.horizon)
     dates = rebalance_dates(panel, config.horizon)
     if not dates:
@@ -271,15 +471,23 @@ def evaluate_all(
             rows.append({'factor': spec.name, 'error': f'{type(exc).__name__}: {exc}'})
 
     frame = pl.DataFrame(rows, infer_schema_length=None)
+    manifest['factors_evaluated'] = frame.height
     logger.info(
         f'因子评估完成：{frame.height} 个因子，调仓日 {len(dates)} 个，'
         f'成本 买 {rates[0]:.5f} / 卖 {rates[1]:.5f}，持有 {config.horizon} 日'
     )
+    if return_manifest:
+        return frame, manifest
     return frame
 
 
 __all__ = [
+    'NEUTRALIZE_MODES',
+    'NEUTRALIZE_STYLE_COLUMNS',
+    'STYLE_SWEEPS',
     'EvalConfig',
+    'NeutralizeMode',
+    'apply_neutralization',
     'cost_rates',
     'evaluate_all',
     'evaluate_factor',

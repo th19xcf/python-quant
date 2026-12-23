@@ -8,6 +8,7 @@
     .venv\\Scripts\\python.exe -m src.quant.factor_lib --size 80 --start 2021-01-01
     .venv\\Scripts\\python.exe -m src.quant.factor_lib --size 80 --skip-strategies
     .venv\\Scripts\\python.exe -m src.quant.factor_lib --size 30 --categories alpha158 technical
+    .venv\\Scripts\\python.exe -m src.quant.factor_lib --size 80 --neutralize industry_mv
 
 首次验证建议 50~100 只流动性最好的标的、5 年数据；确认流程无误后再扩到全市场
 （``--size 500`` 或直接用 ``--universe-file`` 指定清单）。
@@ -19,6 +20,7 @@ import argparse
 import time
 from pathlib import Path
 
+import polars as pl
 from loguru import logger
 
 from src.quant.factor_lib import compute, data, evaluate, redundancy, report, strategies
@@ -48,6 +50,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help='只跑指定大类：alpha101 gtja191 alpha158 famafrench technical')
     parser.add_argument('--universe-file', default=None,
                         help='股票池清单（每行一个 ts_code），优先于流动性筛选')
+    parser.add_argument('--neutralize', choices=list(evaluate.NEUTRALIZE_MODES),
+                        default='none',
+                        help='因子中性化模式：none(默认) / industry / industry_mv / '
+                             'industry_mv_style（后两者需要本地行业、市值与风格暴露）')
     parser.add_argument('--skip-strategies', action='store_true', help='跳过策略对照')
     parser.add_argument('--no-cache', action='store_true', help='不复用面板缓存')
     return parser.parse_args(argv)
@@ -57,6 +63,27 @@ def _read_universe(path: str) -> list[str]:
     """从文本文件读取股票池（每行一个 ts_code）。"""
     lines = Path(path).read_text(encoding='utf-8').splitlines()
     return [line.strip() for line in lines if line.strip() and not line.startswith('#')]
+
+
+def _load_exposures(panel: pl.DataFrame, neutralize: str, start: str,
+                    end: str) -> pl.DataFrame | None:
+    """按模式装配中性化控制变量（只读本地正式数据，裁剪到面板股票池）。"""
+    if neutralize == 'none':
+        return None
+    from src.risk.style_exposure import build_style_exposure, load_local_style_features
+
+    features = load_local_style_features(
+        start, end, codes=panel['ts_code'].unique().to_list())
+    exposures = features.select(
+        'date', 'ts_code',
+        pl.col('industry_l1').alias('ind_code'),
+        pl.when(pl.col('total_mv') > 0).then(pl.col('total_mv').log())
+        .otherwise(None).alias('ln_mv'),
+    )
+    if neutralize != 'industry_mv_style':
+        return exposures
+    return exposures.join(build_style_exposure(features).frame,
+                          on=['date', 'ts_code'], how='left')
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -89,7 +116,11 @@ def run(args: argparse.Namespace) -> dict:
         c=report.TierRule(0.0, 1.0, 0.0),
     )
     report.check_tier_groups(tiers, config.n_groups)
-    metrics = evaluate.evaluate_all(values.frame, trimmed, config, specs)
+    exposures = _load_exposures(trimmed, args.neutralize, args.start, args.end)
+    metrics, neutralize_manifest = evaluate.evaluate_all(
+        values.frame, trimmed, config, specs, neutralize=args.neutralize,
+        exposures=exposures, return_manifest=True,
+    )
 
     dates = evaluate.rebalance_dates(trimmed, args.horizon)
     corr = redundancy.correlation_matrix(values.frame, values.names, dates)
@@ -135,6 +166,7 @@ def run(args: argparse.Namespace) -> dict:
             'horizon': args.horizon,
             'rebalance_dates': len(dates),
             'evaluated': metrics.height,
+            'neutralization': neutralize_manifest,
         },
         'clusters': {
             'clusters': clusters.clusters.height,
