@@ -90,10 +90,13 @@ CADENCE: dict[str, CadenceEntry] = {
             '周批（st 步骤前）',
             '备用原始源；派生 st_intervals 已到最新，原始表滞后不影响下游。'),
         CadenceEntry(
-            'fund_share_change', '基金份额变动/拆分', 'daily', 'auto',
-            'python tools/refresh_dividend_daily.py --skip-stock',
-            '日更 dividend 步骤内产出',
-            '已由 dividend 步骤每日产出；末日 2026-11-05 是因之后无新拆分事件，非漏跑。'),
+            'fund_share_change', '基金份额变动/拆分', 'event', 'auto',
+            'python tools/fund_split_repair.py scan && '
+            'python tools/fund_split_repair.py apply',
+            '事件驱动（按份额折算/拆分公告手工补录）',
+            '唯一写入口 tools/fund_split_repair.py，不接日更采集器（dividend 步骤已不产出本表）；'
+            '兜底探针：原始收盘环比 vs pct_chg 背离 >3% 且 fund_adj_factor 无对应台阶即提示补事件'
+            '（2026-12-24 实测命中 0）。'),
         CadenceEntry(
             'new_share', '新股发行价', 'weekly', 'iso_week',
             'python tools/build_new_share.py --apply --refresh',
