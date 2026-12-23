@@ -181,6 +181,8 @@ def main(argv=None) -> int:
         reporter.finish(payload['metrics'])
         entry = records.index_entry(payload, run_dir, runs_dir)
         index_path = records.update_index(runs_dir, entry)
+        convergence_failed = bool(
+            (result.get('solver_state_summary') or {}).get('failed'))
     except KeyboardInterrupt:
         reporter.stop()
         logger.warning('run 已停止：{}', run_dir.name)
@@ -205,7 +207,7 @@ def main(argv=None) -> int:
         logger.remove(sink)
 
     print(json.dumps({
-        'status': 'ok',
+        'status': 'failed' if convergence_failed else 'ok',
         'run_id': run_dir.name,
         'run_dir': records.rel(run_dir),
         'index': records.rel(index_path),
@@ -219,7 +221,7 @@ def main(argv=None) -> int:
         'recipe_sha256': repro['recipe_sha256'],
         'code_head': repro['code_head']['short'],
     }, ensure_ascii=False, indent=2))
-    return 0
+    return 5 if convergence_failed else 0
 
 
 if __name__ == '__main__':

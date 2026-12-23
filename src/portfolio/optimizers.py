@@ -129,6 +129,56 @@ class OptimizationResult:
         }
 
 
+def summarize_solver_states(
+    states: list[dict[str, Any]],
+    rebalance_dates: list[str] | None = None,
+) -> dict[str, Any]:
+    """把逐次求解的 ``solver_state`` 汇总为回测结果顶层的收敛摘要。
+
+    键名沿用 ``solver_state`` 已有字段：``success`` / ``allow_nonconverged``；
+    计数键为 ``solves``（总求解次数）、``nonconverged``（不收敛次数）、
+    ``blocked``（不收敛且未放行即失败次数）与 ``allow_nonconverged``（放行次
+    数），日期键 ``rebalance_dates`` 列出涉及不收敛的再平衡日。``failed`` 为
+    门禁判定结果（``blocked > 0``）。
+    """
+    rows = list(states)
+    nonconverged = [row for row in rows if not bool(row.get('success'))]
+    blocked = [row for row in nonconverged
+               if not bool(row.get('allow_nonconverged'))]
+    allowed = [row for row in nonconverged
+               if bool(row.get('allow_nonconverged'))]
+    if rebalance_dates is None:
+        dates = [str(row['date']) for row in nonconverged if row.get('date')]
+    else:
+        dates = [str(day) for day in rebalance_dates]
+    return {
+        'solves': len(rows),
+        'nonconverged': len(nonconverged),
+        'blocked': len(blocked),
+        'allow_nonconverged': len(allowed),
+        'rebalance_dates': list(dict.fromkeys(dates)),
+        'failed': bool(blocked),
+    }
+
+
+def require_solver_convergence(summary: dict[str, Any]) -> None:
+    """门禁：存在「不收敛且未放行」即抛错，退出码语义沿用 CLI 的 5。
+
+    只有显式放行（``allow_nonconverged=True``）的记录才允许进入汇总，
+    其余一律判失败，禁止把不收敛解当正常回测结果静默消费。
+    """
+    from src.portfolio.errors import OptimizationFailedError
+
+    blocked = int(summary.get('blocked') or 0)
+    if not blocked:
+        return
+    dates = ', '.join(str(day) for day in (summary.get('rebalance_dates') or []))
+    raise OptimizationFailedError(
+        f'{blocked} 次组合求解未收敛且未放行（再平衡日：{dates or "unknown"}）',
+        code='not_converged',
+    )
+
+
 @dataclass
 class PortfolioOptimizer:
     """组合优化器（默认 numpy / scipy 原生实现）。
