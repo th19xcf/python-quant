@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -23,6 +24,7 @@ from src.portfolio import (  # noqa: E402
     RequiresDataError,
     estimate_covariance,
     ledoit_wolf_covariance,
+    ledoit_wolf_shrinkage,
     optimize_portfolio,
     sample_covariance,
 )
@@ -233,6 +235,72 @@ def test_ledoit_wolf_shrinks_off_diagonal() -> None:
     assert estimate.method == 'ledoit_wolf'
     assert estimate.shrinkage == intensity
     assert estimate.covariance.shape == (4, 4)
+
+
+def test_min_volatility_convex_branch_matches_multistart_reference() -> None:
+    """凸分支恒定走解析梯度 + 单初值：目标值与多初值有限差分基线一致且迭代更少。"""
+    rng = np.random.default_rng(23)
+    n_assets = 8
+    factor = rng.normal(size=(n_assets, n_assets))
+    covariance = factor @ factor.T / n_assets + np.eye(n_assets) * 0.01
+    expected = rng.uniform(0.02, 0.20, n_assets)
+    lower, upper = 0.0, 0.5
+    bounds = [(lower, upper)] * n_assets
+
+    def objective(weights: np.ndarray) -> float:
+        return float(weights @ covariance @ weights)
+
+    constraints = [{'type': 'eq', 'fun': lambda w: float(np.sum(w)) - 1.0}]
+    inverse_volatility = 1.0 / np.sqrt(np.diag(covariance))
+    inverse_volatility = inverse_volatility / inverse_volatility.sum()
+    starts = [
+        np.clip(np.full(n_assets, 1.0 / n_assets), lower, upper),
+        np.clip(inverse_volatility, lower, upper),
+    ]
+    reference = np.inf
+    reference_iterations = 0
+    for start in starts:
+        outcome = minimize(objective, start, method='SLSQP', bounds=bounds,
+                           constraints=constraints,
+                           options={'maxiter': 500, 'ftol': 1e-12})
+        reference_iterations += int(outcome.nit)
+        reference = min(reference, float(outcome.fun))
+
+    result = optimize_portfolio(expected, covariance, method='min_volatility',
+                                weight_bounds=(lower, upper))
+    diagnostics = result.diagnostics
+    assert diagnostics['solver_starts'] == 1
+    assert abs(diagnostics['objective'] - reference) < 1e-10
+    assert diagnostics['solver_iterations'] < reference_iterations
+    # 解析梯度下每轮迭代只评估一次目标；有限差分约 n+1 次，比值即判据。
+    assert diagnostics['solver_evaluations'] <= 3 * diagnostics['solver_iterations']
+    # 非凸分支不收缩：仍保留三初值。
+    risk_parity = optimize_portfolio(expected, covariance, method='risk_parity')
+    assert risk_parity.diagnostics['solver_starts'] == 3
+
+
+def test_ledoit_wolf_beta_closed_form_matches_row_loop() -> None:
+    """beta 闭式 Σ‖x‖⁴−T‖S‖² 与逐行外积循环逐值一致（差 < 1e-12）。"""
+    rng = np.random.default_rng(29)
+    returns = rng.normal(0.0004, 0.011, size=(90, 5))
+    shrunk, intensity = ledoit_wolf_shrinkage(returns, annualize=False)
+
+    data = np.asarray(returns, dtype=float)
+    centered = data - data.mean(axis=0)
+    n_observations, n_assets = centered.shape
+    sample = centered.T @ centered / n_observations
+    target = (float(np.trace(sample)) / n_assets) * np.eye(n_assets)
+    delta = float(np.sum((sample - target) ** 2)) / n_assets
+    beta = 0.0
+    for row in centered:
+        beta += float(np.sum((np.outer(row, row) - sample) ** 2))
+    beta = beta / (n_observations * n_observations) / n_assets
+    expected_intensity = float(np.clip(beta / delta, 0.0, 1.0))
+    expected_covariance = (
+        (1.0 - expected_intensity) * sample + expected_intensity * target)
+
+    assert abs(intensity - expected_intensity) < 1e-12
+    assert float(np.max(np.abs(shrunk - expected_covariance))) < 1e-12
 
 
 def test_optimize_from_returns_matrix() -> None:

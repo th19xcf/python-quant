@@ -52,7 +52,12 @@ Bounds = Dict[str, Tuple[float | None, float | None]]
 
 
 def _as_returns(returns: Iterable[float]) -> npt.NDArray[np.float64]:
-    values = np.asarray(list(returns), dtype=np.float64)
+    # float64 ndarray 直接复用：与 ``np.asarray(list(...))`` 逐位同值，
+    # 但省掉每次重采样的 list 往返（bootstrap 循环内的主要开销之一）。
+    if isinstance(returns, np.ndarray) and returns.dtype == np.float64:
+        values = returns
+    else:
+        values = np.asarray(list(returns), dtype=np.float64)
     if values.size and float(values.min()) <= -1.0:
         raise ValueError('收益率必须大于 -1（不含 -1），收到 ≤ -1 的取值')
     return values
@@ -101,16 +106,22 @@ def summarize_returns(returns: Iterable[float], *,
             'win_rate': float(np.mean(values > 0))}
 
 
-def _iid_indices(rng: np.random.Generator, n: int) -> npt.NDArray[np.int64]:
-    return rng.integers(0, n, size=n, dtype=np.int64)
+def _resample_indices(rng: np.random.Generator, n: int, block: int,
+                      n_boot: int) -> npt.NDArray[np.int64]:
+    """一次生成 ``(n_boot, n)`` 的重采样索引矩阵。
 
-
-def _block_indices(rng: np.random.Generator, n: int,
-                   block: int) -> npt.NDArray[np.int64]:
+    ``rng.integers`` 按行主序消费随机流，故二维一次抽取与逐次一维抽取
+    （``n_boot`` 次、每次长度 ``n`` 或 ``ceil(n/block)``）取到的数值序列
+    完全相同，固定 ``seed`` 下结果逐位可复现。``block=1`` 即 IID 口径。
+    """
+    if block == 1:
+        return rng.integers(0, n, size=(n_boot, n), dtype=np.int64)
     n_blocks = math.ceil(n / block)
-    starts = rng.integers(0, n - block + 1, size=n_blocks, dtype=np.int64)
+    starts = rng.integers(
+        0, n - block + 1, size=(n_boot, n_blocks), dtype=np.int64)
     offsets = np.arange(block, dtype=np.int64)
-    return (starts[:, None] + offsets[None, :]).ravel()[:n]
+    return (starts[:, :, None] + offsets[None, None, :]).reshape(
+        n_boot, n_blocks * block)[:, :n]
 
 
 def _interval(samples: Sequence[float], level: float
@@ -179,9 +190,10 @@ def bootstrap_ci(returns: Iterable[float], *, method: str = 'iid',
     rng = np.random.default_rng(seed)
     block = block_length if method == 'block' else 1
     samples: Dict[str, List[float]] = {key: [] for key in METRIC_KEYS}
-    for _ in range(n_boot):
-        index = (_iid_indices(rng, n) if method == 'iid'
-                 else _block_indices(rng, n, block))
+    # 索引矩阵一次生成，替代循环内 ``n_boot`` 次一维抽取；每行仍交给
+    # ``summarize_returns``（指标口径单一来源），故结果逐位不变。
+    indices = _resample_indices(rng, n, block, n_boot)
+    for index in indices:
         stats = summarize_returns(values[index], periods_per_year=periods_per_year)
         for key in METRIC_KEYS:
             value = stats.get(key)

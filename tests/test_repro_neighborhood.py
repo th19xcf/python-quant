@@ -119,6 +119,52 @@ def test_same_seed_reproducible():
     assert other['iid']['ci'] != first['iid']['ci']
 
 
+def test_batched_indices_match_sequential_draws_bitwise():
+    """批量索引矩阵与逐次一维抽取同种子逐位等价；两种口径区间逐位一致。"""
+    values = normal_returns(400, seed=13)
+    n = int(values.size)
+    batch_rng = np.random.default_rng(99)
+    sequential_rng = np.random.default_rng(99)
+    batch = hood._resample_indices(batch_rng, n, 1, 200)
+    manual = np.stack([
+        sequential_rng.integers(0, n, size=n, dtype=np.int64)
+        for _ in range(200)])
+    assert np.array_equal(batch, manual)
+
+    for method in ('iid', 'block'):
+        expected = _sequential_bootstrap(
+            values, method, n_boot=200, seed=99, block_length=12)
+        report = hood.bootstrap_ci(values, method=method, n_boot=200, seed=99,
+                                   block_length=12)
+        for key in hood.METRIC_KEYS:
+            for field in ('low', 'high', 'mean', 'median'):
+                assert abs(expected[key][field] - report['ci'][key][field]) < 1e-15
+
+
+def _sequential_bootstrap(values, method, *, n_boot, seed, block_length,
+                          level=0.95):
+    """改动前口径复刻：逐次一维抽取 + ``np.asarray(list(...))`` 往返。"""
+    rng = np.random.default_rng(seed)
+    block = block_length if method == 'block' else 1
+    n = int(values.size)
+    samples = {key: [] for key in hood.METRIC_KEYS}
+    for _ in range(n_boot):
+        if method == 'iid':
+            index = rng.integers(0, n, size=n, dtype=np.int64)
+        else:
+            n_blocks = math.ceil(n / block)
+            starts = rng.integers(0, n - block + 1, size=n_blocks, dtype=np.int64)
+            offsets = np.arange(block, dtype=np.int64)
+            index = (starts[:, None] + offsets[None, :]).ravel()[:n]
+        stats = hood.summarize_returns(
+            np.asarray(list(values[index]), dtype=np.float64))
+        for key in hood.METRIC_KEYS:
+            value = stats.get(key)
+            if value is not None:
+                samples[key].append(float(value))
+    return {key: hood._interval(samples[key], level) for key in hood.METRIC_KEYS}
+
+
 def test_requires_data_and_degenerate_status():
     thin = hood.bootstrap_report([0.001] * 10, n_boot=100, min_obs=30)
     assert thin['status'] == 'requires_data'

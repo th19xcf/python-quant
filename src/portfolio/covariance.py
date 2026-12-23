@@ -122,10 +122,12 @@ def ledoit_wolf_shrinkage(
     if delta <= _EPS:
         shrinkage = 0.0
     else:
-        beta = 0.0
-        for row in centered:
-            outer = np.outer(row, row)
-            beta += float(np.sum((outer - sample) ** 2))
+        # 闭式：Σ_t‖x_t x_t' − S‖²_F = Σ_t‖x_t‖⁴ − T‖S‖²_F，其中
+        # Σ_t⟨x_t x_t', S⟩ = (1/T)‖Σ_t x_t x_t'‖²_F = T‖S‖²_F。
+        # 与逐行外积循环数学等价，省掉 T 次 n×n 外积与差平方。
+        row_norms = np.einsum('ij,ij->i', centered, centered)
+        beta = float(np.sum(row_norms ** 2)
+                     - n_observations * float(np.sum(sample ** 2)))
         beta = beta / (n_observations * n_observations) / n_assets
         shrinkage = float(np.clip(beta / delta, 0.0, 1.0))
     shrunk = (1.0 - shrinkage) * sample + shrinkage * target
