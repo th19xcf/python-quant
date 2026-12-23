@@ -115,6 +115,49 @@ def test_mirror_scope_skips_bytecode_and_absent_subdir(tmp_path: Path) -> None:
     assert bcc.collect_mirror_scope(src, dst) == ['data/local_store/ok.parquet']
 
 
+def test_archive_expected_only_is_not_counted_as_extra(tmp_path: Path) -> None:
+    """``_archive/`` 原件按设计只落备份仓：归入预期独有，不进 extra、不判红灯。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    rel = '_archive/公告原件/2026/a.html'
+    _write(dst / rel, '<html/>\n')
+
+    report = bcc.verify(src, dst, [rel], expected_only={rel})
+
+    assert report.extra == []
+    assert report.expected_extra == [rel]
+    assert report.ok and not report.blocking
+    assert report.as_dict()['expected_extra_count'] == 1
+
+
+def test_collect_expected_only_scope_enumerates_backup_archive(tmp_path: Path) -> None:
+    """预期独有区只枚举备份侧 ``_archive/``，不牵连其它目录。"""
+    dst = tmp_path / 'dst'
+    _write(dst / '_archive' / 'a.html', 'x\n')
+    _write(dst / '_archive' / 'sub' / 'b.pdf', 'x\n')
+    _write(dst / 'docs' / 'c.md', 'x\n')
+
+    assert bcc.collect_expected_only_scope(dst) == {'_archive/a.html', '_archive/sub/b.pdf'}
+
+
+def test_main_reports_archive_expected_count(tmp_path: Path, monkeypatch,
+                                             capsys) -> None:
+    """检查模式报告里单列「_archive 预期独有 N 件」，extra 仍为 0。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    _write(dst / '_archive' / 'a.html', 'x\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+
+    rc = bcc.main(['--src', str(src), '--dst', str(dst),
+                   '--manifest', str(tmp_path / 'manifest.json'),
+                   '--out-dir', str(tmp_path / 'logs')])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert '只在备份侧 0' in out
+    assert '_archive 预期独有 1 件' in out
+
+
 def test_write_report_contains_mismatch_lists(tmp_path: Path) -> None:
     report = bcc.ConsistencyReport(checked=2, missing=['m.py'], behind=['b.py'])
     path = bcc.write_report(report, out_dir=tmp_path)

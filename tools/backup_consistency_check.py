@@ -48,6 +48,12 @@
 - 两侧都有但 SHA256 不同 → ``behind``（备份落后）；
 - 备份仓有、主仓无 → ``extra``（只在备份侧，**只登记不删除**，需人工裁定）。
 
+**预期独有区**（``EXPECTED_ONLY_SUBDIRS``，现为 ``_archive/``）：公告 PDF、外部探查
+HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 ``.gitignore`` 都含
+``/_archive/``）。这些路径只枚举备份侧，命中即计入 ``expected_extra`` 并在报告里单列
+「``_archive`` 预期独有 N 件」，既不进 ``extra`` 也不判红灯；主仓若真有 ``_archive``
+文件不参与比对（该目录只在备份仓存在，主仓同名盘上目录不在对账口径内）。
+
 返回码按「git 跟踪文件」与「磁盘镜像文件」两类分开判定（2026-12-20）：
 
 - git 跟踪文件（``collect_scope``：两仓 ``git ls-files`` 并集 + 主仓未跟踪应入库文件）
@@ -108,6 +114,11 @@ EXCLUDED_SUFFIXES = ('.pyc', '.pyo')
 #: 与 :data:`tools.mirror_backup.DEFAULT_SUBDIRS` 中的非 git 部分保持一致
 #: （``src``/``tests``/``tools``/``docs`` 已由 git 范围覆盖，不重复枚举）。
 MIRROR_SUBDIRS = ('data/local_store', 'reports', '_backup/snapshots')
+
+#: 预期独有区：按设计只落备份仓磁盘、不入库的原件目录（两仓 ``.gitignore`` 均含
+#: ``/_archive/``）。只枚举备份侧并计入 ``expected_extra``，不进 ``extra``、不判红灯，
+#: 报告里单列「_archive 预期独有 N 件」供审计。
+EXPECTED_ONLY_SUBDIRS = ('_archive',)
 
 REPORT_DIR = ROOT / 'work' / 'logs'
 
@@ -283,6 +294,8 @@ class ConsistencyReport:
     missing: list[str] = field(default_factory=list)
     behind: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
+    #: 预期独有区（``_archive/``）里只在备份侧存在的原件：只登记、单列计数、不判红灯。
+    expected_extra: list[str] = field(default_factory=list)
     #: ``--sync`` 本次实际补齐（``copy2`` 且复算一致）的文件数。
     copied: int = 0
     #: 本次对账范围里属于 git 跟踪的路径集合；为空时按「全部视为 git 范围」判定，
@@ -352,6 +365,8 @@ class ConsistencyReport:
             'missing': self.missing,
             'behind': self.behind,
             'extra': self.extra,
+            'expected_extra_count': len(self.expected_extra),
+            'expected_extra': self.expected_extra,
             'git_missing_count': len(self.missing_git),
             'git_behind_count': len(self.behind_git),
             'git_extra_count': len(self.extra_git),
@@ -431,7 +446,8 @@ def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_res
 def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
                  manifest: VerifyManifest | None, force_hash: bool,
                  write: bool, dry_run: bool = False,
-                 stat_cache: dict | None = None) -> ConsistencyReport:
+                 stat_cache: dict | None = None,
+                 expected_only: set[str] | None = None) -> ConsistencyReport:
     """一趟遍历：基线命中跳过哈希，stat 变化的文件重算，``force_hash`` 时全量重算。
 
     ``write=False`` 为只读对账（缺失与落后只报错），``write=True`` 为 ``--sync``
@@ -454,7 +470,10 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
         target_stat = cached['dst'] if 'dst' in cached else _file_stat(target)
         if src_stat is None:
             if target_stat is not None:
-                report.extra.append(rel)
+                if expected_only and rel in expected_only:
+                    report.expected_extra.append(rel)
+                else:
+                    report.extra.append(rel)
             _drop_manifest(manifest, rel)
             continue
         report.checked += 1
@@ -491,7 +510,8 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
            manifest: VerifyManifest | None = None, full: bool = False,
            dry_run: bool = False,
            git_scope: set[str] | None = None,
-           stat_cache: dict | None = None) -> ConsistencyReport:
+           stat_cache: dict | None = None,
+           expected_only: set[str] | None = None) -> ConsistencyReport:
     """增量比对（默认）+ ``full`` 全量复核，返回带复用 / 重算统计的对账结果。
 
     - 增量：基线命中（两侧 size/mtime 与记录一致、mtime 有亚秒精度）跳过哈希；
@@ -507,7 +527,7 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
     started = time.perf_counter()
     report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
                           force_hash=full, write=write, dry_run=dry_run,
-                          stat_cache=stat_cache)
+                          stat_cache=stat_cache, expected_only=expected_only)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
@@ -626,6 +646,19 @@ def collect_mirror_scope(src_root: Path, dst_root: Path,
     return sorted(rels)
 
 
+def collect_expected_only_scope(dst_root: Path,
+                                subdirs: tuple[str, ...] = EXPECTED_ONLY_SUBDIRS) -> set[str]:
+    """预期独有区（``_archive/``）：只枚举备份侧，返回应归入 ``expected_extra`` 的路径。
+
+    这些原件按设计只落备份仓磁盘、不入任一仓 git，主仓侧没有同名目录可比，
+    因此只枚举 ``dst_root``，命中即视为预期项（既不进 ``extra`` 也不判红灯）。
+    """
+    rels: set[str] = set()
+    for subdir in subdirs:
+        rels |= _walk_files(dst_root, subdir)
+    return rels
+
+
 def _size_text(size: int) -> str:
     """字节数的人读形式；只用于输出「省在哪」。"""
     if size >= 1 << 30:
@@ -676,12 +709,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     git_rels = set(rels)
     stat_cache: dict[str, dict] = {}
+    expected_only: set[str] = set()
     if not args.no_mirror:
         # ``--sync`` 的枚举范围取 mirror_backup 的完整镜像范围（含 src/tests/tools/docs），
         # 这样被 .gitignore 忽略、git 范围看不到的文件也不会从校验面里消失。
         subdirs = SYNC_SUBDIRS if args.sync else MIRROR_SUBDIRS
+        expected_only = collect_expected_only_scope(dst_root)
         rels = sorted(set(rels) | set(collect_mirror_scope(args.src, dst_root, subdirs,
-                                                          stat_cache)))
+                                                          stat_cache))
+                      | expected_only)
     manifest = VerifyManifest(args.manifest)
     if args.sync:
         lock = acquire('backup_consistency_sync')
@@ -691,12 +727,14 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
-                            full=args.full, git_scope=git_rels, stat_cache=stat_cache)
+                            full=args.full, git_scope=git_rels, stat_cache=stat_cache,
+                            expected_only=expected_only)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
-                        full=args.full, git_scope=git_rels, stat_cache=stat_cache)
+                        full=args.full, git_scope=git_rels, stat_cache=stat_cache,
+                        expected_only=expected_only)
     path = write_report(report, args.out_dir)
 
     if args.json:
@@ -710,6 +748,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
               f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
               f'补齐后仍不一致 {len(report.mirror_residual)} 个')
+        print(f'_archive 预期独有 {len(report.expected_extra)} 件（只落备份仓不入库，'
+              f'不计入 extra）')
         coarse = f' / 整秒 mtime 单条重算 {report.coarse}' if report.coarse else ''
         print(f'增量对账：复用 {report.skipped} 个（{_size_text(report.bytes_reused)}，'
               f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'
