@@ -154,6 +154,32 @@
       "batch_key": "l3-formal-score-scheme-20261223",
       "at": "2026-12-23",
       "source": "docs/evidence/34155c9625a2_2026-12-23/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-score-scheme-v1",
+      "lineage_id": "df3b6a0cc22a",
+      "n_seq": 1,
+      "spec_hash": "df3b6a0cc22a37259b7272d06ba875d76fcf9c73d773fdb3d9dd0c2e8273c7fc",
+      "batch_key": "l3-formal-score-scheme-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/df3b6a0cc22a_2026-12-23/verdict_summary_2026-12-23.json",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 2
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-score-scheme-v1",
+      "lineage_id": "34155c9625a2",
+      "n_seq": 2,
+      "spec_hash": "34155c9625a2849469b2512640b59e5913ca4aafadecc4912e4672db27557577",
+      "batch_key": "l3-formal-score-scheme-20261223",
+      "at": "2026-12-23",
+      "source": "docs/evidence/34155c9625a2_2026-12-23/verdict_summary_2026-12-23.json",
+      "judge_seq": 1,
+      "verdict": "eliminate",
+      "n_trials": 2
     }
   ]
 }

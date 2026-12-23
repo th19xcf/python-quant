@@ -1,0 +1,268 @@
+{
+  "family_id": "l3-formal-score-scheme-v1",
+  "lineage_id": "34155c9625a2",
+  "scheme": "B",
+  "spec_hash": "34155c9625a2849469b2512640b59e5913ca4aafadecc4912e4672db27557577",
+  "batch_key": "l3-formal-score-scheme-20261223",
+  "data_end": "2026-10-27",
+  "h": 21,
+  "n_trials": 2,
+  "K": 195,
+  "T_eff": 4095,
+  "K_seg": [
+    70,
+    58,
+    67
+  ],
+  "DSR": 0.7311524797021792,
+  "p_empirical": 0.12387612387612387,
+  "p_distribution": {
+    "method": "block_bootstrap",
+    "B": 1000,
+    "block_len_trade_days": 21,
+    "block_len_windows": 1,
+    "demeaned": true,
+    "seed": 9706696340873802687,
+    "null_p50": 0.2926061792617527,
+    "null_p95": 0.8639326765843114
+  },
+  "direction_veto": false,
+  "reverse_segment_veto": false,
+  "reverse_segment_detail": [
+    {
+      "segment": "2010-2015",
+      "ic_mean": 0.07136170585988343,
+      "se": 0.016827060138934192,
+      "hit": false
+    },
+    {
+      "segment": "2016-2020",
+      "ic_mean": 0.05595119237614298,
+      "se": 0.020442466917569225,
+      "hit": false
+    },
+    {
+      "segment": "2021-2026",
+      "ic_mean": 0.10290514318723894,
+      "se": 0.020379469171718935,
+      "hit": false
+    }
+  ],
+  "top_decile_16_5bp": {
+    "annualized_net": 0.106445951913825,
+    "annualized_net_excess": 0.02229459213523377,
+    "max_drawdown": 0.4499833184448492,
+    "sharpe": 0.47145159302860973,
+    "turnover_mean": 0.7208462818563053,
+    "dsr_v1_n2": 0.7311524797021792
+  },
+  "top_decile_25bp": {
+    "annualized_net": 0.09837763675729838,
+    "annualized_net_excess": 0.01481407002855728,
+    "max_drawdown": 0.4584781953357999,
+    "sharpe": 0.4484569322477428,
+    "turnover_mean": 0.7208462818563053,
+    "dsr_v1_n2": 0.6155306030701386
+  },
+  "top_decile_21_7bp": {
+    "annualized_net": 0.10150362293889836,
+    "annualized_net_excess": 0.017712297747545458,
+    "max_drawdown": 0.45519524316799886,
+    "sharpe": 0.4573844652033455,
+    "turnover_mean": 0.7208462818563053,
+    "dsr_v1_n2": 0.662114258375263
+  },
+  "turnover": {
+    "mean": 0.7208462818563053,
+    "p50": 0.717391304347826,
+    "p95": 0.8120610247553252
+  },
+  "weight_p95": 0.0029748283752860415,
+  "avg_holdings": 336.15384615384613,
+  "monotonicity_spearman": 0.8999999999999998,
+  "ic": {
+    "mean": 0.07761606749514433,
+    "icir": 0.5008729012828017,
+    "nw_t": 8.157394401893553,
+    "nw_lag": 12,
+    "n_days": 195,
+    "segments": {
+      "2010-2015": {
+        "n": 70,
+        "ic_mean": 0.07136170585988343,
+        "ic_std": 0.14078528582331165
+      },
+      "2016-2020": {
+        "n": 58,
+        "ic_mean": 0.05595119237614298,
+        "ic_std": 0.15568518976833637
+      },
+      "2021-2026": {
+        "n": 67,
+        "ic_mean": 0.10290514318723894,
+        "ic_std": 0.16681314447401874
+      }
+    }
+  },
+  "segments_top_decile": [
+    {
+      "segment": "2010-2015",
+      "K_seg": 70,
+      "annualized_net": 0.17735021928302297,
+      "sharpe": 0.18522926103922202,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2016-2020",
+      "K_seg": 58,
+      "annualized_net": -0.0012118780206300528,
+      "sharpe": 0.036298162288832425,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2021-2026",
+      "K_seg": 67,
+      "annualized_net": 0.133005203298054,
+      "sharpe": 0.15490908158001554,
+      "K_seg_ok": true
+    }
+  ],
+  "top_n_product": {
+    "top_n": 15,
+    "annualized_net": 0.061243522949810725,
+    "annualized_net_excess": -0.0423146435698154,
+    "max_drawdown": 0.6182373412789064,
+    "sharpe": 0.34321742632736274,
+    "turnover_mean": 0.9288194444444445,
+    "dsr_v1_n2": 0.09454472622162108,
+    "product_dropped_days": [
+      "2015-06-29",
+      "2015-07-28",
+      "2015-08-26"
+    ],
+    "product_dropped_count": 3
+  },
+  "ab_recommendation": {
+    "rule": "B 须 top decile 过全部冻结判据，且 TopN=15 净超额年化/最大回撤/DSR 均不劣于 A 并至少一项严格更优",
+    "p2_items": {
+      "annualized_net_excess": {
+        "A": -0.08415603480725153,
+        "B": -0.0423146435698154,
+        "B_not_worse": true
+      },
+      "max_drawdown": {
+        "A": 0.6873124443962308,
+        "B": 0.6182373412789064,
+        "B_not_worse": true
+      },
+      "dsr_v1_n2": {
+        "A": 0.03308686863650356,
+        "B": 0.09454472622162108,
+        "B_not_worse": true
+      }
+    },
+    "B_passes_top_decile": false,
+    "B_strictly_better_one": true,
+    "recommend": "A"
+  },
+  "weights_version": "advice_score_v2",
+  "weights_sha256": "600b2ada59c931e3b45084207725dcdb7d92a083cbe65ed9a7a2ec63f2372b65",
+  "weights_series_sha256": null,
+  "benchmark": "equal_weight_all_market:total_return；同一调仓日 T+1 开盘；毛收益、不扣基准换手成本",
+  "benchmark_sensitivity": "000985.CSI:total_return（本次未计算，仅登记口径）",
+  "v3": "no_control",
+  "v3_n": 0,
+  "judge_seq": 1,
+  "rerun_index": 0,
+  "state": "ELIMINATED",
+  "verdict": "不通过",
+  "verdict_zone": "淘汰（DSR<0.80）",
+  "criteria_pass_all": false,
+  "criteria_failed": [
+    "DSR",
+    "p"
+  ],
+  "checks": [
+    {
+      "id": "P1",
+      "name": "年化净超额（披露，spec 未设 gate）",
+      "value": 0.02229459213523377,
+      "gate": false,
+      "pass": null
+    },
+    {
+      "id": "P2",
+      "name": "年化净 Sharpe（披露，spec 未设 gate）",
+      "value": 0.47145159302860973,
+      "gate": false,
+      "pass": null
+    },
+    {
+      "id": "P3",
+      "name": "最大回撤（披露，spec 未设 gate）",
+      "value": 0.4499833184448492,
+      "gate": false,
+      "pass": null
+    },
+    {
+      "id": "DSR",
+      "name": "DSR >= 0.85（n_trials=2；<0.80 淘汰）",
+      "value": 0.7311524797021792,
+      "gate": true,
+      "pass": false
+    },
+    {
+      "id": "p",
+      "name": "p_empirical <= 0.05",
+      "value": 0.12387612387612387,
+      "gate": true,
+      "pass": false
+    },
+    {
+      "id": "K",
+      "name": "K >= 30",
+      "value": 195,
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "K_seg",
+      "name": "三段 K_seg >= 30",
+      "value": [
+        70,
+        58,
+        67
+      ],
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "cost_25bp",
+      "name": "25bp 敏感性（只披露）",
+      "value": 0.01481407002855728,
+      "gate": false,
+      "pass": null
+    },
+    {
+      "id": "cost_21.7bp",
+      "name": "21.7bp（只披露）",
+      "value": 0.017712297747545458,
+      "gate": false,
+      "pass": null
+    },
+    {
+      "id": "direction_veto",
+      "name": "全样本 RankIC 方向否决",
+      "value": false,
+      "gate": true,
+      "pass": true
+    },
+    {
+      "id": "reverse_segment_veto",
+      "name": "分段反向否决",
+      "value": false,
+      "gate": true,
+      "pass": true
+    }
+  ]
+}
