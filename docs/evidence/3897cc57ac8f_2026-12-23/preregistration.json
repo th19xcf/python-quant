@@ -1,0 +1,100 @@
+{
+  "batch_key": "l3-formal-ts-etf-overlay-20261223",
+  "family_id": "l3-formal-ts-etf-overlay-v1",
+  "spec": {
+    "benchmark_definition": {
+      "benchmark_code": "510300.SH",
+      "benchmark_dividend": "reinvest",
+      "benchmark_rebalance": "none",
+      "benchmark_return_type": "total_return_adjusted",
+      "benchmark_weighting": "full_hold"
+    },
+    "direction": "long",
+    "etf_round_trip_bp": 16.5,
+    "exit_rules": {
+      "eliminate_on_veto": true,
+      "return_on_insufficient": true,
+      "suspend_on_low_power": true
+    },
+    "hold_period_h": 1,
+    "ic_definition": {
+      "down_threshold_rule": "LEVEL_LOWER_BOUNDS[level] - HYSTERESIS",
+      "effective_day": "T+1_open",
+      "method": "timing_trigger",
+      "signal_day": "T_close",
+      "single_step_per_day": true,
+      "up_threshold_rule": "LEVEL_LOWER_BOUNDS[level+1] + HYSTERESIS"
+    },
+    "n_groups": 1,
+    "nominal_portfolio": {
+      "cash_residual": true,
+      "etf_code": "510300.SH",
+      "etf_round_trip_bp": 16.5,
+      "multiplier": "level_position(level)",
+      "name": "ts_etf_overlay_multiplier"
+    },
+    "null_distribution": {
+      "B": 500,
+      "batch_key": "l3-formal-ts-etf-overlay-20261223",
+      "block_len": 1,
+      "method": "circular_shift"
+    },
+    "nw_lag_rule": "lag=floor(4*(T_eff/100)^(2/9))",
+    "segment_splits": [
+      [
+        "2010-01-01",
+        "2015-12-31"
+      ],
+      [
+        "2016-01-01",
+        "2020-12-31"
+      ],
+      [
+        "2021-01-01",
+        "2026-12-31"
+      ]
+    ],
+    "signal_definition": {
+      "input_fields": [
+        "open",
+        "close"
+      ],
+      "lag": 1,
+      "lookback": 1,
+      "transform_params": {
+        "band_edges": [
+          -0.6,
+          -0.2,
+          0.2,
+          0.6
+        ],
+        "endpoint_rule": "upper_inclusive_lower_exclusive",
+        "hysteresis": 0.2,
+        "initial_level_rule": "first_valid_score.raw_level",
+        "level_positions": [
+          0.0,
+          0.25,
+          0.5,
+          0.75,
+          1.0
+        ],
+        "max_level_steps_per_day": 1,
+        "missing": "drop",
+        "standardize": "none",
+        "state_machine": "src/quant/analysis/etf_timing_state.py:run_levels",
+        "state_series_start": "panel_first_day",
+        "winsorize": "none",
+        "winsorize_threshold": null
+      }
+    },
+    "stock_universe": {
+      "benchmark": "same_symbol_full_hold_adjusted",
+      "codes": [
+        "510300.SH"
+      ],
+      "start": "2010-01-04"
+    },
+    "v_rule": "V1"
+  },
+  "spec_hash": "3897cc57ac8f015df3eff2ad4a02a7bfcd6bfc64e45781633f6293569987afea"
+}
