@@ -205,5 +205,26 @@
       "value": false,
       "pass": true
     }
-  ]
+  ],
+  "benchmark_semantics":   {
+    "annualized_net_excess_definition": "逐期超额序列复利年化：每个 21 交易日窗口先算（策略净收益 − 同期同池等权基准收益），得逐期超额序列后按窗口复利年化；不等于「策略年化 − 基准年化」",
+    "benchmark_name": "equal_weight_all_market + total_return（同期同池等权，21 交易日再平衡，t+1→t+22 开盘，后复权）",
+    "benchmark_impl_location": "tools/l3_contract.py:109-127（benchmark_definition 五自由度进 spec_hash）、tools/l3_thresholds_cs.py:31",
+    "benchmark_annualized_same_impl": 0.0848,
+    "benchmark_annualized_note": "同实现同池复算 2010-01-12~2026-10-27（K=195）；议案窗口 2011-08-03 起为 8.66%",
+    "benchmark_000985_annualized": 0.021,
+    "direct_gap_vs_benchmark": {
+      "cost_16_5bp": -0.042579,
+      "cost_25bp": -0.049646,
+      "cost_21_7bp": -0.046907
+    },
+    "direct_gap_vs_000985": {
+      "cost_16_5bp": null,
+      "cost_25bp": null,
+      "cost_21_7bp": null
+    },
+    "direct_gap_definition": "策略净年化（cost_* 的 annualized_net，同一判决窗口）− 基准年化",
+    "not_interchangeable": true,
+    "note": "两种口径不可互替：判据与 DSR 只用 annualized_net_excess；本文件 verdict/DSR/judge_seq/state 未改"
+  }
 }

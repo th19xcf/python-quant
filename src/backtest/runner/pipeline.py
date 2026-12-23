@@ -21,8 +21,9 @@ from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngin
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.data.local_store.paths import store_root
 from src.data.services.panel_inputs import load_local_dividends, load_st_status
-from src.portfolio.optimizers import summarize_solver_states
+from src.portfolio.optimizers import project_weights, summarize_solver_states
 from src.risk import (
+    DEFAULT_RISK_LIMITS,
     NoSuspendedTrade,
     PortfolioRiskLimits,
     PriceLimitTradable,
@@ -517,8 +518,15 @@ def _constraint_inputs(
 ) -> Tuple[Dict[str, str] | None, Dict[date, float] | None,
            Dict[date, Dict[str, Dict[str, float]]] | None]:
     """按开关取约束依赖：关闭即返回 None 且不碰文件，开启则要求依赖可用。"""
+    optimizer = constraint_conf.get('optimizer')
+    if optimizer is not None \
+            and constraint_conf.get('max_industry_weight') is None:
+        raise SpecError(
+            'constraints.optimizer 打开时必须同时给出 constraints.max_industry_weight'
+            '（行业上限），不静默跳过行业约束')
     if constraint_conf.get('industry_neutral') \
-            or constraint_conf.get('max_industry_weight') is not None:
+            or constraint_conf.get('max_industry_weight') is not None \
+            or optimizer is not None:
         _require_industry_labels(industry_lookup, weights_by_day or {})
     style_on = bool(constraint_conf.get('style_neutral'))
     method = str(constraint_conf.get('style_neutral_method', 'equal_group'))
@@ -612,6 +620,8 @@ def _weight_maps(ctx: compute.Context, spec: Dict[str, Any],
 
 
 def _constraints_enabled(conf: Dict[str, Any]) -> bool:
+    if conf.get('optimizer') is not None:
+        return True
     if any(bool(conf.get(name)) for name in extensions.CONSTRAINT_FLAGS):
         return True
     return any(conf.get(name) is not None for name in extensions.CONSTRAINT_LIMITS)
@@ -623,12 +633,21 @@ def _apply_constraints(
     benchmark: Dict[date, float] | None,
     industry_lookup: Any, style_labels: Dict[str, str] | None,
     style_exposures: Dict[date, Dict[str, Dict[str, float]]] | None = None,
+    solver_records: List[dict] | None = None,
 ) -> Tuple[Dict[date, Dict[str, float]], Dict[date, Dict[str, Any]], int]:
-    """逐调仓日施加组合约束、单票上限与行业上限，返回权重、逐日报告与触顶天数。"""
+    """逐调仓日施加组合约束、单票上限与行业上限，返回权重、逐日报告与触顶天数。
+
+    ``constraints.optimizer`` 打开时，单票与行业上限改由
+    :func:`src.portfolio.optimizers.project_weights` 做带约束求解（联合投影，
+    剩余留现金），不再走「事后削顶」；关闭时逐位保持旧路径。
+    """
     conf = spec['_resolved']['extensions']['constraints']['requested']
     info = spec['_resolved']['extensions']['weighting']
     cap = (info.get('parameters') or {}).get('max_weight')
     ind_cap = conf.get('max_industry_weight')
+    optimizer = conf.get('optimizer')
+    position_cap = (float(cap) if cap is not None
+                    else float(DEFAULT_RISK_LIMITS['max_position_weight']))
     reports: Dict[date, Dict[str, Any]] = {}
     prev: Dict[str, float] | None = None
     cap_days = 0
@@ -642,14 +661,45 @@ def _apply_constraints(
             style_exposures=style_exposures.get(day) if style_exposures else None,
             returns=returns,
             benchmark_returns=benchmark, prev_weights=prev)
-        weights, binding, _cash = portfolio.apply_position_cap(weights, cap)
-        cap_days += int(binding)
-        if ind_cap is not None:
-            # 行业标签按单票削顶后的持仓重取，缺标签归入 unmapped 单列一桶。
+        if optimizer is not None:
+            # 行业标签按约束后的持仓重取，缺标签归入 unmapped 单列一桶。
             ind_labels = (industry_lookup.at(day, list(weights))
                           if industry_lookup is not None else None)
-            weights, report['max_industry_weight'] = constraints.apply_industry_cap(
-                weights, ind_labels, float(ind_cap))
+            projection = project_weights(
+                weights, max_weight=position_cap, industry_labels=ind_labels,
+                industry_cap=float(ind_cap))
+            weights = projection.weights
+            touched = projection.deviation_l1 > 1e-12
+            cap_days += int(touched)
+            report['max_industry_weight'] = {
+                'status': 'applied' if touched else 'not_binding',
+                'value': (max(projection.industry_weights.values())
+                          if projection.industry_weights else None),
+                'limit': ind_cap, 'relaxed': False, 'scale': None,
+                'cash': projection.cash,
+                'deviation_l1': projection.deviation_l1,
+                'max_industry_actual': max(projection.industry_weights.values(),
+                                           default=0.0),
+                'max_weight_actual': max(weights.values(), default=0.0),
+                'capped_buckets': list(projection.capped_buckets),
+                'note': projection.solver_state['message'],
+            }
+            if solver_records is not None:
+                solver_records.append({
+                    **projection.solver_state,
+                    'date': day.isoformat(), 'path': 'optimizer',
+                    'cash': projection.cash,
+                    'deviation_l1': projection.deviation_l1,
+                })
+        else:
+            weights, binding, _cash = portfolio.apply_position_cap(weights, cap)
+            cap_days += int(binding)
+            if ind_cap is not None:
+                # 行业标签按单票削顶后的持仓重取，缺标签归入 unmapped 单列一桶。
+                ind_labels = (industry_lookup.at(day, list(weights))
+                              if industry_lookup is not None else None)
+                weights, report['max_industry_weight'] = constraints.apply_industry_cap(
+                    weights, ind_labels, float(ind_cap))
         weights_by_day[day] = weights
         if report:
             reports[day] = report
@@ -1185,18 +1235,49 @@ def _plan_schedules(
     industry_lookup = (compute.IndustryPitLookup.load(list(data))
                        if constraint_conf.get('industry_neutral')
                        or constraint_conf.get('max_industry_weight') is not None
+                       or constraint_conf.get('optimizer') is not None
                        else None)
     style_labels, benchmark, style_exposures = _constraint_inputs(
         constraint_conf, industry_lookup, weights_by_day)
     weights_by_day, reports, cap_days = _apply_constraints(
         weights_by_day, spec, returns, benchmark, industry_lookup, style_labels,
-        style_exposures)
+        style_exposures, solver_records)
     days_for_path = {day: sorted(weights_by_day[day]) for day in weighted_days}
     schedules = build_schedules(days_for_path, prev_day,
                                 resolved['portfolio']['cash_buffer'],
                                 method, weights_by_day)
     return (schedules, weighted_days, weights_by_day, fallback_days,
             reports, cap_days, events, solver_records)
+
+
+def _solver_summary_block(solver_records: List[dict],
+                          constraint_reports: Dict[date, Dict[str, Any]] | None,
+                          constraints_conf: Dict[str, Any]) -> Dict[str, Any]:
+    """收敛摘要：附带本次走哪条权重路径（weighting / optimizer）。"""
+    summary = summarize_solver_states(solver_records)
+    summary['path'] = ('optimizer' if constraints_conf.get('optimizer')
+                       else 'weighting')
+    if summary['path'] != 'optimizer':
+        return summary
+    items = [item['max_industry_weight']
+             for item in (constraint_reports or {}).values()
+             if 'max_industry_weight' in item]
+    summary['optimizer'] = {
+        'solver': 'water_filling',
+        'industry_cap': constraints_conf['max_industry_weight'],
+        'solves': len(solver_records),
+        'binding_days': sum(1 for item in items
+                            if item.get('status') == 'applied'),
+        'cash_max': round(max((item.get('cash', 0.0) for item in items),
+                              default=0.0), 8),
+        'deviation_l1_mean': round(
+            sum(item.get('deviation_l1', 0.0) for item in items) / len(items), 6)
+        if items else 0.0,
+        'max_weight_actual': round(max(
+            (item.get('max_weight_actual', 0.0) for item in items),
+            default=0.0), 6),
+    }
+    return summary
 
 
 def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
@@ -1295,7 +1376,8 @@ def execute(spec: Dict[str, Any], reporter: Any = None) -> Dict[str, Any]:
         'elapsed_seconds': round(time.perf_counter() - t0, 1),
     }
     extras: Dict[str, Any] = {}
-    solver_summary = summarize_solver_states(solver_records)
+    solver_summary = _solver_summary_block(
+        solver_records, constraint_reports, ext['constraints']['requested'])
     extras['solver_state_summary'] = solver_summary
     if solver_summary['nonconverged']:
         logger.warning(

@@ -44,7 +44,7 @@ CONSTRAINT_LIMITS: Tuple[str, ...] = (
 CONSTRAINT_TUNING: Tuple[str, ...] = ('var_window', 'te_window', 'var_confidence')
 STYLE_NEUTRAL_METHODS: Tuple[str, ...] = ('equal_group', 'regression')
 CONSTRAINT_OPTIONS: Tuple[str, ...] = (
-    'style_neutral_method', 'style_neutral_controls')
+    'style_neutral_method', 'style_neutral_controls', 'optimizer')
 CONSTRAINT_FIELDS: Tuple[str, ...] = (
     CONSTRAINT_FLAGS + CONSTRAINT_LIMITS + CONSTRAINT_TUNING + CONSTRAINT_OPTIONS)
 
@@ -62,6 +62,8 @@ def constraint_defaults() -> Dict[str, Any]:
     defaults.update(dict.fromkeys(CONSTRAINT_LIMITS))
     defaults['style_neutral_method'] = 'equal_group'
     defaults['style_neutral_controls'] = []
+    # 组合优化路径：null/false 关闭（权重逐位不变），true/'projection' 打开。
+    defaults['optimizer'] = None
     return defaults
 
 
@@ -207,7 +209,25 @@ def _style_option_values(conf: Dict[str, Any], obj: Dict[str, Any],
         raise SpecError(
             'style_neutral_controls 只在 style_neutral_method=regression 下生效，'
             '不为 equal_group 静默忽略')
+    if 'optimizer' in obj:
+        conf['optimizer'] = _optimizer_value(obj['optimizer'])
     return conf
+
+
+def _optimizer_value(value: Any) -> str | None:
+    """组合优化开关：``null`` / ``false`` 关闭，``true`` / ``'projection'`` 打开。
+
+    打开后目标权重经 ``src.portfolio.optimizers.project_weights`` 做带约束求解
+    （单票上限 + 行业上限 + 权重和 ≤ 1），替代事后削顶；目标偏好仍取
+    ``weighting.method`` 产出的权重，不引入 μ。
+    """
+    if value is None or value is False:
+        return None
+    if value is True or value == 'projection':
+        return 'projection'
+    raise SpecError(
+        'constraints.optimizer 只接受 null/false（关闭）或 true/"projection"（打开），'
+        f'收到 {value!r}')
 
 
 def _tuning_value(name: str, value: Any) -> Any:
@@ -230,6 +250,8 @@ def resolve(weighting: Any, rebalance_frequency: str,
     enabled: List[str] = [name for name in CONSTRAINT_FLAGS if limits[name]]
     enabled += [f'{name}={limits[name]}' for name in CONSTRAINT_LIMITS
                 if limits[name] is not None]
+    if limits.get('optimizer'):
+        enabled.append(f"optimizer={limits['optimizer']}")
 
     not_executed: List[str] = []
     if method not in IMPLEMENTED_WEIGHTING:

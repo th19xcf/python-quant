@@ -1,6 +1,7 @@
 """组合权重优化：最大 Sharpe、最小波动与风险平价。
 
-本模块只做研究 / 组合构建，不接入主回测引擎，也不读写 ``data/``。
+本模块只做组合构建，不读写 ``data/``；回测侧仅在显式开关
+``constraints.optimizer`` 打开时调用 :func:`project_weights` 做带约束求解。
 输入与输出统一为年化口径（调用方保证预期收益与协方差已年化）：
 
 - 输入：预期收益向量 + 协方差矩阵，或收益矩阵（用于估计协方差）；
@@ -181,6 +182,117 @@ def require_solver_convergence(summary: dict[str, Any]) -> None:
     raise OptimizationFailedError(
         f'{blocked} 次组合求解未收敛且未放行（再平衡日：{dates or "unknown"}）',
         code='not_converged',
+    )
+
+
+@dataclass(frozen=True)
+class ProjectionResult:
+    """目标权重到「单票上限 + 行业上限 + 权重和 ≤ 1」可行域的凸投影结果。"""
+
+    weights: dict[str, float]
+    solver_state: dict[str, Any]
+    cash: float
+    deviation_l1: float
+    industry_weights: dict[str, float]
+    capped_buckets: tuple[str, ...]
+
+
+def _water_level(values: Sequence[float], cap: float) -> tuple[float, int]:
+    """带下界 0 的 water-filling 水平线：解 ``Σ max(0, v−λ) ≤ cap`` 的最小 λ。"""
+    lo, hi = 0.0, max(values)
+    steps = 0
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        if sum(max(0.0, value - mid) for value in values) > cap:
+            lo = mid
+        else:
+            hi = mid
+        steps += 1
+        if hi - lo <= 1e-15:
+            break
+    return hi, steps
+
+
+def project_weights(
+    target_weights: Mapping[str, float],
+    *,
+    max_weight: float | None = None,
+    industry_labels: Mapping[str, str] | None = None,
+    industry_cap: float | None = None,
+    unmapped_bucket: str = 'unmapped',
+) -> ProjectionResult:
+    """把目标权重投影到上限可行域（不改目标偏好、不引入 μ）。
+
+    求解 ``min ½Σ(w−w0)²``，约束为 ``0 ≤ w_i ≤ max_weight``、每个行业桶
+    ``Σ_{i∈桶} w_i ≤ industry_cap`` 与 ``Σ w_i ≤ 1``。行业分组互斥，故最优解
+    按桶独立求解，每桶是带单票上界的 water-filling（``min(u_i, max(0, w0_i−λ))``，
+    只减不增，故 ``Σ w ≤ Σ w0`` 自动成立）。缺标签的标的归入 ``unmapped`` 单列
+    一桶、同受上限约束；上限之和不够 100% 时填到各自上限、剩余留现金，不放宽
+    上限（下游 ``relaxed`` 恒 False）。
+    """
+    targets = {str(code): float(weight) for code, weight in target_weights.items()
+               if float(weight) > 0}
+    if not targets:
+        raise PortfolioInputError('目标权重为空，无法做上限投影')
+    if not np.all(np.isfinite(np.fromiter(targets.values(), dtype=float))):
+        raise PortfolioInputError('目标权重含 NaN / inf')
+    upper = 1.0
+    if max_weight is not None:
+        upper = float(max_weight)
+        if not 0.0 < upper <= 1.0:
+            raise PortfolioInputError(f'单票上限须在 (0, 1]，实际 {upper}')
+    cap = None
+    if industry_cap is not None:
+        cap = float(industry_cap)
+        if not 0.0 < cap <= 1.0:
+            raise PortfolioInputError(f'行业上限须在 (0, 1]，实际 {cap}')
+        if industry_labels is None:
+            raise PortfolioInputError('行业上限需要行业标签，不接受空标签')
+    groups: dict[str, list[str]] = {}
+    for code in targets:
+        bucket = (industry_labels or {}).get(code) or unmapped_bucket
+        groups.setdefault(str(bucket), []).append(code)
+
+    weights: dict[str, float] = {}
+    capped: list[str] = []
+    iterations = 0
+    for bucket in sorted(groups):
+        codes = sorted(groups[bucket])
+        # 单票上限先投影（只减不增），再按桶 water-filling 到行业上限。
+        base = {code: min(upper, targets[code]) for code in codes}
+        if cap is not None and sum(base.values()) > cap + 1e-12:
+            level, steps = _water_level([base[code] for code in codes], cap)
+            iterations += steps
+            base = {code: max(0.0, base[code] - level) for code in codes}
+            capped.append(bucket)
+        weights.update({code: value for code, value in base.items()
+                        if value > 1e-15})
+    total = float(sum(weights.values()))
+    cash = max(0.0, 1.0 - total)
+    deviation = float(sum(abs(weights.get(code, 0.0) - weight)
+                          for code, weight in targets.items()))
+    industry_weights = {bucket: float(sum(weights.get(code, 0.0) for code in codes))
+                        for bucket, codes in groups.items()}
+    message = ''
+    if cash > 1e-9:
+        message = (f'行业上限 × 可投桶数 < 100%：water-filling 填到各自上限后'
+                   f'保留现金 {cash:.6f}（未放宽上限）')
+    return ProjectionResult(
+        weights=weights,
+        solver_state={
+            'solver': 'water_filling',
+            'success': True,
+            'status_code': 0,
+            'nit': iterations,
+            'message': message,
+            'objective': None,
+            'n_nonzero': len(weights),
+            'allow_nonconverged': False,
+        },
+        cash=cash,
+        deviation_l1=deviation,
+        industry_weights=industry_weights,
+        capped_buckets=tuple(capped),
     )
 
 

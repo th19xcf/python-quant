@@ -50,19 +50,39 @@ class CollectError(RuntimeError):
 
 
 def _token() -> str:
-    token = (os.environ.get('TS_TOKEN') or '').strip()
-    if not token and TOKEN_FILE.is_file():
+    """tushare token：环境变量优先（``TS_TOKEN`` / ``TUSHARE_TOKEN``），其次本地 secrets 文件。"""
+    for key in ('TS_TOKEN', 'TUSHARE_TOKEN'):
+        token = (os.environ.get(key) or '').strip()
+        if token:
+            return token
+    if TOKEN_FILE.is_file():
         token = TOKEN_FILE.read_text(encoding='utf-8').strip()
-    if not token:
-        raise CollectError('TS_TOKEN 未设置且 .secrets/tushare_token.txt 不存在')
-    return token
+        if token:
+            return token
+    raise CollectError('未取到 tushare token：请设置环境变量 TS_TOKEN（或 TUSHARE_TOKEN），'
+                       '或写入 .secrets/tushare_token.txt')
+
+
+def _client(ts_module: Any, token: str,
+            cache_writer: Callable[[str], Any] | None = None) -> Any:
+    """用 token 直传 ``pro_api`` 构造客户端，不落 ``~/tk.csv`` 缓存。
+
+    tushare 1.4.x 的 ``set_token(token)`` 必然把 token 写到 ``~/tk.csv``，沙箱或权限
+    受限时抛 ``PermissionError``，整步 rc=1。故默认不走缓存；若调用方显式给了
+    ``cache_writer``，写失败只告警并继续用已取得的 token。
+    """
+    if cache_writer is not None:
+        try:
+            cache_writer(token)
+        except Exception as exc:  # noqa: BLE001 - 缓存写失败不得阻塞取数
+            logger.warning('[etf_share] token 缓存写入失败，改用直传 token：{}', exc)
+    return ts_module.pro_api(token)
 
 
 def _pro() -> Any:
     import tushare as ts  # noqa: PLC0415
 
-    ts.set_token(_token())
-    return ts.pro_api()
+    return _client(ts, _token())
 
 
 def _retry(fn: Callable[..., Any], *args: Any, attempts: int = 3,

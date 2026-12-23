@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 import tools.daily_update as du
 from src.data.dataset_contracts import STEP_DATASETS, contract_for_key
@@ -71,3 +72,52 @@ def test_sidecar_matches_disk(tmp_path):
     assert sidecar.is_file()
     assert Path(contract.pattern).with_suffix('.manifest.json').as_posix() \
         == rs.sidecar_rel()
+
+
+def test_token_from_env_skips_tk_csv_cache(monkeypatch, tmp_path):
+    """token 走环境变量且直传 pro_api：全程不调用 set_token，故不写 ~/tk.csv（rc=1 根因）。"""
+    sample = 'placeholder-value'
+    monkeypatch.setenv('TS_TOKEN', sample)
+    monkeypatch.delenv('TUSHARE_TOKEN', raising=False)
+    monkeypatch.setattr(rs, 'TOKEN_FILE', tmp_path / 'absent.txt')
+    seen: list[tuple[str, str]] = []
+
+    class FakeTs:
+        @staticmethod
+        def set_token(token, *args):  # 被调用即写缓存，本用例视为失败
+            seen.append(('set_token', token))
+            raise PermissionError(13, 'denied')
+
+        @staticmethod
+        def pro_api(token=''):
+            seen.append(('pro_api', token))
+            return ('client', token)
+
+    token = rs._token()
+    assert token == sample
+    assert rs._client(FakeTs, token) == ('client', sample)
+    assert seen == [('pro_api', sample)]
+
+
+def test_cache_write_failure_still_returns_client():
+    """显式要求写缓存时，写失败只降级为告警，客户端仍返回。"""
+
+    class FakeTs:
+        @staticmethod
+        def pro_api(token=''):
+            return ('client', token)
+
+    def deny(token):
+        raise PermissionError(13, 'denied')
+
+    assert rs._client(FakeTs, 'tok', cache_writer=deny) == ('client', 'tok')
+
+
+def test_missing_token_raises_actionable_error(monkeypatch, tmp_path):
+    """环境变量与 secrets 文件都没有时，报错须点名该设哪个环境变量。"""
+    monkeypatch.delenv('TS_TOKEN', raising=False)
+    monkeypatch.delenv('TUSHARE_TOKEN', raising=False)
+    monkeypatch.setattr(rs, 'TOKEN_FILE', tmp_path / 'absent.txt')
+    with pytest.raises(rs.CollectError) as exc:
+        rs._token()
+    assert 'TS_TOKEN' in str(exc.value)
