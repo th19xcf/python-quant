@@ -159,7 +159,7 @@ jobs:
             --cov-fail-under=0
           python tools/check_module_coverage.py --blocks --coverage-json coverage.json
       - name: UI tests (offscreen, gui group required)
-        # 这 28 个文件都以 pytest.importorskip("PySide6"/"pyqtgraph") 开头：必须在
+        # 这 30 个文件都以 pytest.importorskip("PySide6"/"pyqtgraph") 开头：必须在
         # 同一 job 装上 gui 组后显式跑一遍，否则它们会被静默 skip 而 CI 仍报绿。
         # 先 import 断言依赖真的在，再跑用例；skip 明细用 -rs 打印。
         # 清单与文件系统的同步由 tests/test_ci_quality_gates.py 校验：新增 UI 测试
@@ -178,7 +178,7 @@ jobs:
             tests/test_table_sorting.py tests/test_ui_chart_manager.py \
             tests/test_ui_chart_renderers.py tests/test_ui_chip_panel.py \
             tests/test_ui_index_controller.py tests/test_ui_market_info_async.py \
-            tests/test_ui_navigation.py \
+            tests/test_ui_market_lists.py tests/test_ui_navigation.py \
             tests/test_ui_sector_tabs.py \
             tests/test_ui_smoke.py tests/test_ui_stock_controller.py \
             tests/test_ui_table_sizing_shared.py tests/test_ui_task_page_base.py \
