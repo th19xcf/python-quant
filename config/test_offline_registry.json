@@ -274,6 +274,7 @@
     "tests/test_l3_ledger.py",
     "tests/test_l3_lineage_check.py",
     "tests/test_l3_orchestrator.py",
+    "tests/test_l3_overlay.py",
     "tests/test_l3_pipeline.py",
     "tests/test_l3_reference_tables.py",
     "tests/test_l3_shadow_guard.py",

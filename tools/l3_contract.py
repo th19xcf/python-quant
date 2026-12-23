@@ -119,7 +119,20 @@ BENCHMARK_FIXED = {
         'benchmark_weighting': 'equal_weight',
         'benchmark_dividend': 'reinvest_on_ex_date',
     },
+    # overlay 形态（tools/l3_overlay.py）：基准 = 指定标的满仓后复权（分红再投），
+    # 组合 = 基准收益 × 五档乘子 + 现金余项；形态自 2026-12-23 预注册
+    # ``l3-formal-ts-etf-overlay-v1`` 起登记，既有形态不受影响。
+    'ts_etf_overlay_multiplier': {
+        'benchmark_code': '510300.SH',
+        'benchmark_return_type': 'total_return_adjusted',
+        'benchmark_weighting': 'full_hold',
+        'benchmark_rebalance': 'none',
+        'benchmark_dividend': 'reinvest',
+    },
 }
+#: overlay 形态的五档乘子（档位 0..4 依次对应）与现金年化口径（冻结 0 计息）。
+OVERLAY_MULTIPLIERS = (0.0, 0.25, 0.5, 0.75, 1.0)
+OVERLAY_CASH_RETURN = 0.0
 FORMULA_CANON_VERSION = 'L3-FORMULA-CANON-v1'
 FORMULA_DIGEST_ALGORITHM = 'sha256'
 UNCOMPUTABLE_REASONS = {'点估计无定义', '尾概率无定义', '协方差不可逆'}

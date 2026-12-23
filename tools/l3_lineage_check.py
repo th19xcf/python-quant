@@ -813,7 +813,8 @@ def _validate_nominal(nominal) -> list[str]:
         return ['spec.nominal_portfolio 必须是对象']
     errors = []
     name = nominal.get('name')
-    if name not in ('cs_top_decile_long', 'ts_long_flat'):
+    if name not in ('cs_top_decile_long', 'ts_long_flat',
+                    'ts_etf_overlay_multiplier'):
         errors.append('spec.nominal_portfolio.name 非法')
     if name == 'ts_long_flat':
         if not isinstance(nominal.get('etf_code'), str) or not nominal['etf_code']:
@@ -821,6 +822,19 @@ def _validate_nominal(nominal) -> list[str]:
         bp = nominal.get('etf_round_trip_bp')
         if not isinstance(bp, (int, float)) or isinstance(bp, bool) or bp <= 0:
             errors.append('ts_long_flat 必须写死 etf_round_trip_bp')
+    if name == 'ts_etf_overlay_multiplier':
+        if not isinstance(nominal.get('etf_code'), str) or not nominal['etf_code']:
+            errors.append('ts_etf_overlay_multiplier 必须写死 etf_code')
+        bp = nominal.get('etf_round_trip_bp')
+        if not isinstance(bp, (int, float)) or isinstance(bp, bool) or bp <= 0:
+            errors.append(
+                'ts_etf_overlay_multiplier 必须写死 etf_round_trip_bp')
+        if nominal.get('multiplier') != 'level_position(level)':
+            errors.append('ts_etf_overlay_multiplier.multiplier 必须是 '
+                          'level_position(level)')
+        if nominal.get('cash_residual') is not True:
+            errors.append(
+                'ts_etf_overlay_multiplier.cash_residual 必须是 true')
     return errors
 
 

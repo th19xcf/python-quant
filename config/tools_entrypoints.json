@@ -912,6 +912,7 @@
         "tools/l3_factor_panel.py",
         "tools/l3_judge_model.py",
         "tools/l3_lineage_check.py",
+        "tools/l3_overlay.py",
         "tools/l3_second_impl.py",
         "tools/l3_shadow_guard.py",
         "tools/l3_single_signal_check.py",
