@@ -311,11 +311,9 @@ def archive_orphans(dest: Path, relatives: Iterable[str]) -> list[dict[str, Any]
     return entries
 
 
-def backup(root: Path, dest: Path) -> dict[str, Any]:
-    """复制资产并写 manifest，返回清单载荷。"""
-    assets = collect_assets(root)
-    if not assets:
-        raise RuntimeError('没有找到任何不可重建资产，拒绝生成空备份')
+def _copy_assets(assets: Iterable[tuple[Path, str]],
+                 dest: Path) -> list[dict[str, Any]]:
+    """按 (源, 备份键) 复制到 dest 并返回 manifest 条目；复制逻辑唯一实现。"""
     dest.mkdir(parents=True, exist_ok=True)
     entries: list[dict[str, Any]] = []
     for path, key in assets:
@@ -323,6 +321,15 @@ def backup(root: Path, dest: Path) -> dict[str, Any]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
         entries.append(_entry(path, key))
+    return entries
+
+
+def backup(root: Path, dest: Path) -> dict[str, Any]:
+    """复制资产并写 manifest，返回清单载荷。"""
+    assets = collect_assets(root)
+    if not assets:
+        raise RuntimeError('没有找到任何不可重建资产，拒绝生成空备份')
+    entries = _copy_assets(assets, dest)
     payload = {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'source_root': str(root),
@@ -334,6 +341,54 @@ def backup(root: Path, dest: Path) -> dict[str, Any]:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8'
     )
     return payload
+
+
+#: 门禁产物备份键前缀：``artifacts`` 已在 ``CRITICAL_DIRS`` 内，但 ``gate`` 步是在
+#: 整仓备份之后才写当日报告，故由日更在门禁之后按同一口径单独补备一次。
+GATE_ARTIFACT_PREFIX = 'artifacts/data_gate/'
+
+
+def gate_artifacts(root: Path) -> list[tuple[Path, str]]:
+    """门禁产物（``artifacts/data_gate/**``）→ (源绝对路径, 备份键)，按键稳定排序。"""
+    directory = root / GATE_ARTIFACT_PREFIX
+    if not directory.is_dir():
+        return []
+    return sorted(
+        ((path, path.relative_to(root).as_posix())
+         for path in directory.rglob('*') if path.is_file()),
+        key=lambda item: item[1],
+    )
+
+
+def backup_gate_artifacts(root: Path, dest: Path) -> dict[str, Any]:
+    """只补备 ``artifacts/data_gate/**``，就地更新 manifest 的对应条目。
+
+    沿用整仓备份的复制与清单口径（``_copy_assets`` / ``_entry``），其余条目原样
+    保留、不重写整个目录。manifest 缺失时直接报错，不生成只含门禁产物的半截清单。
+    """
+    assets = gate_artifacts(root)
+    if not assets:
+        raise RuntimeError(f'门禁产物为空: {root / GATE_ARTIFACT_PREFIX}')
+    manifest_path = dest / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise RuntimeError(f'备份 manifest 缺失，拒绝生成不完整清单: {manifest_path}')
+    payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+    entries = {str(item['relative_path']).replace('\\', '/'): item
+               for item in payload.get('files', [])}
+    fresh = _copy_assets(assets, dest)
+    entries.update({item['relative_path']: item for item in fresh})
+    payload['files'] = sorted(entries.values(),
+                              key=lambda item: item['relative_path'])
+    payload['file_count'] = len(payload['files'])
+    payload['total_bytes'] = sum(int(item['bytes']) for item in payload['files'])
+    payload['generated_at'] = datetime.now().isoformat(timespec='seconds')
+    manifest_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    return {
+        'file_count': len(fresh),
+        'total_bytes': sum(int(item['bytes']) for item in fresh),
+        'keys': [item['relative_path'] for item in fresh],
+    }
 
 
 def verify(root: Path, dest: Path, *,

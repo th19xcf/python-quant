@@ -363,7 +363,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # critical——「跑完不报错」不算绿，数值对不上必须非零退出。
     # 2026-12-22 新增 ui_rank_snapshot（排行榜冷启动快照，只写 work/cache，
     # 非致命）：共 70 步。
-    assert len(keys) == 70
+    # 2026-12-24 新增 backup_gate_artifacts（gate 之后补备 artifacts/data_gate，
+    # 非致命）：共 71 步。
+    assert len(keys) == 71
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -398,11 +400,19 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('etf_share') < keys.index('fundflow_valuation') < keys.index('manifest')
     assert keys.index('fundflow_valuation') < keys.index('manifest')
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['fundflow_valuation']
-    assert keys[-15:] == ['ui_rank_snapshot', 'backup_consistency', 'dataset_health',
+    assert keys[-16:] == ['ui_rank_snapshot', 'backup_consistency', 'dataset_health',
                           'backup', 'mirror_sync',
-                          'gate', 'live_reconcile', 'verdict_gate', 'table_invariants',
+                          'gate', 'backup_gate_artifacts', 'live_reconcile',
+                          'verdict_gate', 'table_invariants',
                           'double_run', 'reconcile', 'ledger_gate', 'todo_scan',
                           'calendar_coverage', 'exchange_holiday_probe']
+    # 门禁产物补备必须紧跟 gate（gate 之后才写当日报告），且不改变门禁退出码：
+    # gate 本身仍是致命步，补备步非致命、走 warning 通道。
+    assert keys.index('gate') < keys.index('backup_gate_artifacts')
+    assert keys.index('backup_gate_artifacts') < keys.index('live_reconcile')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['backup_gate_artifacts']
+    assert 'backup_gate_artifacts' in du.WARNING_STEP_KEYS
+    assert {key: critical for key, _, critical in du.STEP_PLAN}['gate']
     # 质量闸门只读 data/，须在行情与复权因子入库之后、下游派生之前；2026-12-19 起
     # 按规则既有 severity 分级：error 级违规默认拦截，故本步升为致命步。
     assert keys.index('factor_cover') < keys.index('quality_gate') < keys.index('dividend_monthly')
@@ -2679,3 +2689,53 @@ def test_manifest_step_registers_unregistered_meta_tables(tmp_path: Path) -> Non
                 isinstance(index_arg, ast.Call)
                 and isinstance(index_arg.func, ast.Name)
                 and index_arg.func.id == '_ManifestIndex')
+
+
+def test_backup_gate_artifacts_enters_backup_set_and_failure_keeps_gate_rc(
+        tmp_path, monkeypatch):
+    """gate 产物在 gate 步骤之后进入备份集；该步失败只告警，不影响门禁退出码。
+
+    负向对照：manifest 缺失时补备必须报失败（不生成只含门禁产物的半截清单），
+    并且该失败只把本步记 warning、日更退出码仍是 0。
+    """
+    from tools import backup_critical_assets as bc
+
+    root = tmp_path / 'repo'
+    dest = tmp_path / 'backup'
+    gate_dir = root / 'artifacts' / 'data_gate'
+    gate_dir.mkdir(parents=True)
+    (gate_dir / 'gate_20261224.json').write_text('{"status": "pass"}', encoding='utf-8')
+    dest.mkdir()
+    (dest / 'manifest.json').write_text(
+        json.dumps({'generated_at': 'x', 'source_root': str(root),
+                    'file_count': 0, 'total_bytes': 0, 'files': []}),
+        encoding='utf-8')
+
+    payload = bc.backup_gate_artifacts(root, dest)
+    assert payload['keys'] == ['artifacts/data_gate/gate_20261224.json']
+    assert (dest / 'artifacts' / 'data_gate' / 'gate_20261224.json').is_file()
+    manifest = json.loads((dest / 'manifest.json').read_text(encoding='utf-8'))
+    assert [item['relative_path'] for item in manifest['files']] == payload['keys']
+    passed, failed, _ = bc.verify(root, dest)
+    assert (passed, failed) == (1, 0)
+
+    # 步骤本身：成功路径落到备份目录，失败路径只返回 False（warning 通道）。
+    monkeypatch.setattr(du, 'ROOT', root)
+    monkeypatch.setattr(bc, 'DEFAULT_DEST', dest)
+    assert du._step_backup_gate_artifacts()[0] is True
+
+    monkeypatch.setattr(bc, 'DEFAULT_DEST', tmp_path / 'no_manifest_dest')
+    (tmp_path / 'no_manifest_dest').mkdir()
+    ok, detail = du._step_backup_gate_artifacts()
+    assert ok is False and 'manifest 缺失' in detail
+
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 24),
+                                 codes=None, range_label='x',
+                                 expected=set(), plan_quote=set())
+    outcomes = du._run_steps([
+        ('gate', '每日数据门禁', True, lambda: (True, 'rc=0')),
+        ('backup_gate_artifacts', '门禁产物补备（artifacts/data_gate，非致命）', False,
+         lambda: du._step_backup_gate_artifacts()),
+    ])
+    assert [item.status for item in outcomes] == ['ok', 'warning']
+    assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0

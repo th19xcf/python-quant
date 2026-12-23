@@ -83,7 +83,10 @@
                        补齐并复算；补齐后仍有 git 跟踪文件缺失/落后/只在备份侧才告警。
                        只写备份仓、不写 data/，故可排在备份之后、门禁之前；非致命）
     27. 门禁            tools/daily_data_gate.py（必须在备份之后）
-    27.1 L8 对账状态    tools/live_order_reconcile.py --status --date <目标日>
+    27.1 门禁产物补备    tools/backup_critical_assets.backup_gate_artifacts
+                       （gate 在备份之后才写 artifacts/data_gate/gate_<日>.json，
+                       故按同一资产口径补备一次并更新 manifest；失败只告警）
+    27.2 L8 对账状态    tools/live_order_reconcile.py --status --date <目标日>
                        （非致命：0 一致/空订单、1 其它不符含未结算、2 持仓不符、
                        3 缺数据；非 0 只记 warning，汇总带状态与退出码）
     28. 账本缺口门禁    tools/ledger_daily_check.py --gate --json --days 1
@@ -711,6 +714,11 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('mirror_sync', '数据镜像同步与对账（镜像补齐，git 差异告警，非致命）', False),
     # 门禁校验备份 manifest，必须在备份之后。
     ('gate', '每日数据门禁', True),
+    # 2026-12-24：gate 在整仓备份之后才写 artifacts/data_gate/gate_<日>.json，
+    # 导致该产物永远比备份新（次日门禁/对账报「源与备份不一致」）。这里紧跟 gate
+    # 按备份资产清单口径补备该目录并更新 manifest：只写备份目录、不写 data/，
+    # 失败只告警，不改变 gate 自身的判定与退出码（故非致命）。
+    ('backup_gate_artifacts', '门禁产物补备（artifacts/data_gate，非致命）', False),
     # 2026-12-18：L8 订单三方对账状态此前只在手工 CLI 可查，日更不感知。
     # ``--status`` 的 awaiting_settlement 已改为按未完成计非 0；本步非致命，
     # 状态与退出码写进收尾汇总（state['live_reconcile']），不阻断日更。
@@ -3322,7 +3330,7 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency', 'mirror_sync',
                                'exchange_holiday_probe', 'todo_scan',
-                               'live_reconcile'})
+                               'live_reconcile', 'backup_gate_artifacts'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
@@ -4775,6 +4783,24 @@ def _step_gate(plan: _Plan) -> tuple[bool, str]:
     return code == 0, f'rc={code}'
 
 
+def _step_backup_gate_artifacts() -> tuple[bool, str]:
+    """门禁产物补备（非致命）：把 ``artifacts/data_gate/**`` 按备份资产口径补备。
+
+    ``gate`` 步在 ``backup`` 之后才写 ``gate_<日>.json``，备份里永远缺当日版本，
+    次日校验必然报「源与备份不一致」。这里复用 ``backup_critical_assets`` 的清单
+    口径与复制实现补备该目录并就地更新 manifest；只写备份目录、不写 data/。
+    失败（目录为空、manifest 缺失、复制异常）只返回 False 记 warning，
+    不改变 ``gate`` 自身的判定与日更退出码。
+    """
+    try:
+        from tools import backup_critical_assets as module
+        payload = module.backup_gate_artifacts(ROOT, module.DEFAULT_DEST)
+    except Exception as exc:  # noqa: BLE001 - 非致命步，任何异常只记 warning
+        return False, f'门禁产物补备失败：{type(exc).__name__}: {exc}'
+    return True, (f"补备 {payload['file_count']} 个门禁产物 / "
+                  f"{payload['total_bytes']} B → {module.DEFAULT_DEST}")
+
+
 def _rel_path(path: Path) -> str:
     """仓库内路径转相对 posix；仓库外原样返回（诊断件不参与判定）。"""
     try:
@@ -5975,6 +6001,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'backup': _step_backup,
         'mirror_sync': lambda: _step_mirror_sync(plan),
         'gate': lambda: _step_gate(plan),
+        'backup_gate_artifacts': _step_backup_gate_artifacts,
         'live_reconcile': lambda: _step_live_reconcile(plan, args, state),
         'verdict_gate': lambda: _step_verdict_gate(plan),
         'table_invariants': lambda: _run_table_invariants(plan.root),
