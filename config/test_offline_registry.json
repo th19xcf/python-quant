@@ -399,6 +399,7 @@
     "tests/test_risk_engine.py",
     "tests/test_risk_portfolio_limits_offline.py",
     "tests/test_risk_rules_gap_offline.py",
+    "tests/test_risk_style_vol_limits_offline.py",
     "tests/test_rule_vwap_range.py",
     "tests/test_runner_compute.py",
     "tests/test_runner_foundation_extensions.py",

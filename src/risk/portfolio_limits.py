@@ -180,6 +180,221 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
         return RuleResult(False, '回撤熔断恢复条件未满足：' + '；'.join(reasons))
 
 
+# ---------------------------------------------------------------------------
+# 风格暴露上限 / 协方差口径组合波动上限（默认 null 关闭）
+# ---------------------------------------------------------------------------
+
+def load_style_exposure_panel(path: Any) -> tuple[
+        Dict[Any, Dict[str, Dict[str, float]]], tuple[str, ...]]:
+    """读取风格暴露面板：``date/trade_date, ts_code, local_style_*``。
+
+    面板缺失、不可读、缺 ``ts_code``/日期列、``local_style_*`` 整列全为 null
+    或无任何有效行时一律抛 ``SpecError``，不静默跳过（开关既已打开，缺输入
+    必须显式失败）。
+
+    Returns:
+        ``(exposures, styles)``：``exposures[day][ts_code][column] = 暴露值``，
+        ``styles`` 为实际有值的 ``local_style_*`` 列名。
+    """
+    import polars as pl
+
+    from src.backtest.runner.errors import SpecError
+    from src.risk.style_exposure import STYLE_PREFIX
+    from src.utils.dates import as_date
+
+    if path is None:
+        raise SpecError(
+            '风格暴露上限已启用（max_style_exposure 非 null），但未提供风格暴露'
+            '面板路径；需先用 src.risk.style_exposure.load_local_style_features '
+            '+ build_style_exposure 生成面板，再作为 style_exposure_path 传入')
+    panel_path = Path(path)
+    if not panel_path.is_file():
+        raise SpecError(
+            f'风格暴露上限已启用，但风格暴露面板不可用：{panel_path}；该上限需要'
+            '该面板（列 date/trade_date, ts_code, local_style_*）')
+    try:
+        frame = pl.read_parquet(str(panel_path))
+    except Exception as exc:  # noqa: BLE001 - 文件边界统一转 SpecError
+        raise SpecError(
+            f'风格暴露面板不可读：{panel_path}（{type(exc).__name__}: {exc}）') from exc
+    date_col = 'trade_date' if 'trade_date' in frame.columns else 'date'
+    styles = tuple(c for c in frame.columns if c.startswith(STYLE_PREFIX))
+    if 'ts_code' not in frame.columns or date_col not in frame.columns or not styles:
+        raise SpecError(
+            f'风格暴露面板缺列：需要 {date_col} / ts_code / local_style_*，'
+            f'实际列 {frame.columns}')
+    usable = tuple(c for c in styles if bool(frame[c].is_not_null().any()))
+    if not usable:
+        raise SpecError(
+            f'风格暴露面板的 local_style_* 整列不可用（全部 null）：{panel_path}；'
+            '不得静默跳过风格暴露上限')
+    exposures: Dict[Any, Dict[str, Dict[str, float]]] = {}
+    for row in frame.select([date_col, 'ts_code', *usable]).iter_rows(named=True):
+        day = as_date(row[date_col])
+        if day is None:
+            continue
+        values = {column: float(row[column]) for column in usable
+                  if row[column] is not None}
+        if values:
+            exposures.setdefault(day, {})[str(row['ts_code'])] = values
+    if not exposures:
+        raise SpecError(f'风格暴露面板无任何有效行：{panel_path}')
+    return exposures, usable
+
+
+class MaxStyleExposure(Rule):
+    """风格暴露上限：组合按持仓市值加权的风格暴露绝对值超限即停止开新仓。
+
+    暴露取 ``src.risk.style_exposure.build_style_exposure`` 产出的
+    ``local_style_<name>`` 面板（已做行业 + lnMV 中性化与逐日 z-score），按
+    「买入后权重」预估；``sell`` 放行。面板当日无覆盖、或持仓/候选票缺该风格
+    取值时 fail-closed 拒绝，不静默跳过。
+    """
+
+    name = 'max_style_exposure'
+    shadowable = True
+
+    def __init__(self, limit: float,
+                 exposures: Mapping[Any, Mapping[str, Mapping[str, float]]],
+                 styles: Any):
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) \
+                or float(limit) <= 0:
+            raise ValueError(f'风格暴露上限必须为正数，实际 {limit!r}')
+        if not exposures:
+            raise ValueError('风格暴露上限需要非空的风格暴露面板')
+        if not styles:
+            raise ValueError('风格暴露上限需要至少一个可用的 local_style_* 列')
+        self.limit = float(limit)
+        self.exposures = exposures
+        self.styles = tuple(styles)
+
+    def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
+        if order.side != 'buy':
+            return RuleResult(True)
+
+        tv = portfolio.current_total_value()
+        if tv <= 0:
+            return RuleResult(False, '组合总资产为 0，无法买入')
+
+        weights: Dict[str, float] = {}
+        for code, qty in portfolio.positions.items():
+            if qty <= 0:
+                continue
+            weights[str(code)] = portfolio.value_of(code) / tv
+        weights[order.ts_code] = (weights.get(order.ts_code, 0.0)
+                                  + order.notional / tv)
+
+        day_map = self.exposures.get(order.trade_date)
+        if not day_map:
+            return RuleResult(
+                False,
+                f'风格暴露面板缺 {order.trade_date} 当日覆盖，无法评估风格暴露，'
+                '拒绝开新仓')
+        totals = dict.fromkeys(self.styles, 0.0)
+        for code, weight in weights.items():
+            values = day_map.get(code)
+            if not values:
+                return RuleResult(
+                    False,
+                    f'{code} 在 {order.trade_date} 缺风格暴露，无法评估风格暴露，'
+                    '拒绝开新仓')
+            for style in self.styles:
+                value = values.get(style)
+                if value is None:
+                    return RuleResult(
+                        False,
+                        f'{code} 的 {style} 无有效暴露值，无法评估风格暴露，'
+                        '拒绝开新仓')
+                totals[style] += weight * float(value)
+
+        breached = [(style, total) for style, total in totals.items()
+                    if abs(total) > self.limit]
+        if breached:
+            detail = '、'.join(f'{style}={total:+.3f}' for style, total in breached)
+            return RuleResult(
+                False,
+                f'组合风格暴露超上限 {self.limit:.3f}：{detail}，停止开新仓')
+        return RuleResult(True)
+
+
+class MaxCovarianceVolatility(Rule):
+    """组合年化波动上限（事前协方差口径）：``sqrt(w'Σw)`` 超限即停止开新仓。
+
+    与 ``MaxPortfolioVolatility``（权益曲线已实现波动）互补：本规则用
+    ``src.portfolio.covariance`` 对资产收益矩阵估协方差（默认 Ledoit-Wolf
+    收缩 + 特征值截断），按「买入后权重」预判组合波动，属事前口径。
+    协方差不覆盖候选票或其他持仓时 fail-closed 拒绝；``sell`` 放行。
+    """
+
+    name = 'max_covariance_volatility'
+    shadowable = True
+
+    def __init__(self, limit: float, covariance: Any, codes: Any, *,
+                 method: str = 'ledoit_wolf'):
+        import numpy as np
+
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) \
+                or float(limit) <= 0:
+            raise ValueError(f'组合波动上限必须为正数，实际 {limit!r}')
+        self.limit = float(limit)
+        self.codes = tuple(str(code) for code in codes)
+        if not self.codes:
+            raise ValueError('组合波动上限需要非空的资产代码顺序')
+        matrix = np.asarray(covariance, dtype=float)
+        expected = (len(self.codes), len(self.codes))
+        if matrix.shape != expected:
+            raise ValueError(
+                f'协方差矩阵形状 {matrix.shape} 与资产数 {expected} 不一致')
+        self.covariance = matrix
+        self.method = str(method)
+        self._index = {code: i for i, code in enumerate(self.codes)}
+
+    @classmethod
+    def from_returns(cls, limit: float, returns: Any, codes: Any, *,
+                     method: str = 'ledoit_wolf') -> MaxCovarianceVolatility:
+        """由资产收益矩阵（``(T, N)``，列序同 ``codes``）估协方差后构造。"""
+        from src.portfolio.covariance import estimate_covariance, stabilize_covariance
+
+        estimate = estimate_covariance(returns, method=method)
+        covariance, _ = stabilize_covariance(estimate.covariance)
+        return cls(limit, covariance, codes, method=method)
+
+    def check(self, order: Order, portfolio: Portfolio) -> RuleResult:
+        import numpy as np
+
+        if order.side != 'buy':
+            return RuleResult(True)
+
+        tv = portfolio.current_total_value()
+        if tv <= 0:
+            return RuleResult(False, '组合总资产为 0，无法买入')
+
+        weights = np.zeros(len(self.codes), dtype=float)
+        for code, qty in portfolio.positions.items():
+            if qty <= 0:
+                continue
+            index = self._index.get(str(code))
+            if index is None:
+                return RuleResult(
+                    False,
+                    f'{code} 无协方差估计，无法评估组合波动，拒绝开新仓')
+            weights[index] += portfolio.value_of(code) / tv
+        index = self._index.get(order.ts_code)
+        if index is None:
+            return RuleResult(
+                False,
+                f'{order.ts_code} 无协方差估计，无法评估组合波动，拒绝开新仓')
+        weights[index] += order.notional / tv
+
+        variance = float(weights @ self.covariance @ weights)
+        vol = float(np.sqrt(max(variance, 0.0)))
+        if vol > self.limit:
+            return RuleResult(
+                False,
+                f'组合事前年化波动 {vol:.2%} > 上限 {self.limit:.2%}，停止开新仓')
+        return RuleResult(True)
+
+
 @dataclass(frozen=True)
 class PortfolioRiskLimits:
     """组合风险限额配置。
@@ -212,6 +427,10 @@ class PortfolioRiskLimits:
     #: 年化已实现波动率上限；None 表示不启用该条（默认）
     max_portfolio_volatility: float | None = None
     volatility_window: int = DEFAULT_VOLATILITY_WINDOW
+    #: 风格暴露绝对上限（``local_style_*`` z-score 口径）；None 表示不启用（默认）
+    max_style_exposure: float | None = None
+    #: 组合事前年化波动上限（协方差口径）；None 表示不启用（默认）
+    max_covariance_volatility: float | None = None
     #: 行业类规则开关：无行业映射的组合可关闭，避免开仓即被拒
     include_industry: bool = True
     #: 流动性类规则开关：缺少 ADV 输入的合成数据可关闭
@@ -251,12 +470,15 @@ class PortfolioRiskLimits:
             raise ValueError(
                 f'drawdown_cooldown_days 必须是 >=0 的整数，'
                 f'实际 {self.drawdown_cooldown_days!r}')
-        if self.max_portfolio_volatility is not None:
-            value = self.max_portfolio_volatility
+        for name in ('max_portfolio_volatility', 'max_style_exposure',
+                     'max_covariance_volatility'):
+            value = getattr(self, name)
+            if value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                    or value <= 0:
+                    or float(value) <= 0:
                 raise ValueError(
-                    f'max_portfolio_volatility 必须是正数或 None，实际 {value!r}')
+                    f'{name} 必须是正数或 None，实际 {value!r}')
 
     @classmethod
     def from_mapping(cls, mapping: Mapping[str, Any], *,
@@ -302,12 +524,14 @@ class PortfolioRiskLimits:
             disabled.append({
                 'rule': 'max_order_volume_ratio / max_adv_participation',
                 'reason': 'include_liquidity=false（缺 ADV 输入或按配置关闭）'})
-        if self.max_portfolio_volatility is not None:
-            active.append('max_portfolio_volatility')
-        else:
-            disabled.append({
-                'rule': 'max_portfolio_volatility',
-                'reason': 'max_portfolio_volatility=null（未启用）'})
+        for name in ('max_portfolio_volatility', 'max_style_exposure',
+                     'max_covariance_volatility'):
+            if getattr(self, name) is not None:
+                active.append(name)
+            else:
+                disabled.append({
+                    'rule': name,
+                    'reason': f'{name}=null（未启用）'})
         return active, disabled
 
     def describe(self) -> Dict[str, Any]:
@@ -329,6 +553,8 @@ class PortfolioRiskLimits:
             'adv_window': self.adv_window,
             'max_portfolio_volatility': self.max_portfolio_volatility,
             'volatility_window': self.volatility_window,
+            'max_style_exposure': self.max_style_exposure,
+            'max_covariance_volatility': self.max_covariance_volatility,
             'include_industry': self.include_industry,
             'include_liquidity': self.include_liquidity,
             'shadow': self.shadow,
@@ -336,8 +562,17 @@ class PortfolioRiskLimits:
             'disabled_rules': disabled,
         }
 
-    def build_rules(self, base_rules: List[Rule] | None = None) -> List[Rule]:
-        """在既有可交易性规则之后追加组合约束；关闭时原样返回。"""
+    def build_rules(self, base_rules: List[Rule] | None = None, *,
+                    style_exposure_path: str | Path | None = None,
+                    asset_returns: Any = None,
+                    asset_codes: Any = None) -> List[Rule]:
+        """在既有可交易性规则之后追加组合约束；关闭时原样返回。
+
+        ``max_style_exposure`` / ``max_covariance_volatility`` 为 null 时不追加
+        任何规则（默认关闭，行为与接入前一致）；非 null 时必须给出对应输入
+        （``style_exposure_path`` / ``asset_returns`` + ``asset_codes``），
+        缺失即抛 ``SpecError``，不静默跳过。
+        """
         rules: List[Rule] = list(base_rules or [])
         if not self.enabled:
             return rules
@@ -367,16 +602,32 @@ class PortfolioRiskLimits:
         if self.max_portfolio_volatility is not None:
             rules.append(MaxPortfolioVolatility(
                 self.max_portfolio_volatility, int(self.volatility_window)))
+        if self.max_style_exposure is not None:
+            exposures, styles = load_style_exposure_panel(style_exposure_path)
+            rules.append(MaxStyleExposure(
+                self.max_style_exposure, exposures, styles))
+        if self.max_covariance_volatility is not None:
+            from src.backtest.runner.errors import SpecError
+
+            if asset_returns is None or not asset_codes:
+                raise SpecError(
+                    '组合波动上限已启用（max_covariance_volatility 非 null），但'
+                    '未提供资产收益矩阵 asset_returns 与资产代码顺序 asset_codes；'
+                    '需先准备收益矩阵（(T, N)，列序同 asset_codes）再装配')
+            rules.append(MaxCovarianceVolatility.from_returns(
+                self.max_covariance_volatility, asset_returns, asset_codes))
         return rules
 
-    def build_risk_engine(self, base_rules: List[Rule] | None = None) -> RiskEngine:
+    def build_risk_engine(self, base_rules: List[Rule] | None = None,
+                          **inputs: Any) -> RiskEngine:
         """构造带组合约束的 ``RiskEngine``（关闭时只含调用方给出的基础规则）。
 
         ``shadow=True`` 且 ``enabled=True`` 时引擎进入影子模式：组合限额类规则
-        违规只记录、不拦截订单。
+        违规只记录、不拦截订单。``inputs`` 透传给 :meth:`build_rules`，用于
+        注入风格暴露面板路径与资产收益矩阵。
         """
         self.validate()
-        return RiskEngine(self.build_rules(base_rules),
+        return RiskEngine(self.build_rules(base_rules, **inputs),
                           shadow=self.enabled and self.shadow)
 
 

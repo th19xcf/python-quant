@@ -247,7 +247,8 @@ def test_rule_plan_lists_active_and_disabled_rules():
     rules = [item['rule'] for item in disabled]
     assert rules == ['max_industry_weight / max_industry_hhi', 'min_cash_reserve',
                      'max_order_volume_ratio / max_adv_participation',
-                     'max_portfolio_volatility']
+                     'max_portfolio_volatility', 'max_style_exposure',
+                     'max_covariance_volatility']
     assert all(item['reason'] for item in disabled)
 
     active_full, disabled_full = PortfolioRiskLimits(
@@ -256,7 +257,8 @@ def test_rule_plan_lists_active_and_disabled_rules():
     assert 'max_industry_hhi' in active_full
     assert 'min_cash_reserve' not in active_full
     assert 'max_portfolio_volatility' in active_full
-    assert [item['rule'] for item in disabled_full] == ['min_cash_reserve']
+    assert [item['rule'] for item in disabled_full] == [
+        'min_cash_reserve', 'max_style_exposure', 'max_covariance_volatility']
 
 
 def test_describe_snapshot_matches_rule_plan():
