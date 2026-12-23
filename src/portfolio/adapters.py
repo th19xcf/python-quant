@@ -58,7 +58,8 @@ def optimize_with_backend(
             upper=upper, industry=industry, risk_free_rate=risk_free_rate)
     if backend == 'riskfolio':
         return _riskfolio_weights(
-            expected_returns, covariance, method=method, risk_free_rate=risk_free_rate,
+            expected_returns, covariance, method=method, lower=lower,
+            upper=upper, industry=industry, risk_free_rate=risk_free_rate,
             returns=returns, asset_names=asset_names)
     raise PortfolioInputError(f'未知后端：{backend!r}')
 
@@ -102,6 +103,9 @@ def _riskfolio_weights(
     covariance: np.ndarray,
     *,
     method: str,
+    lower: float,
+    upper: float,
+    industry: Sequence[tuple[np.ndarray, float]],
     risk_free_rate: float,
     returns: Any,
     asset_names: Sequence[str],
@@ -127,6 +131,22 @@ def _riskfolio_weights(
         np.asarray(expected_returns, dtype=float).reshape(-1, 1), index=names)
     portfolio.cov = pd.DataFrame(
         np.asarray(covariance, dtype=float), index=names, columns=names)
+    # 单票上下界与行业上限必须显式下发：Riskfolio 不读本模块的约束对象，漏传即
+    # 静默丢弃约束，返回的权重会被 ``_backend_weights`` 的违反量闸门拒绝。
+    portfolio.lowerlng = float(lower)
+    portfolio.upperlng = float(upper)
+    if industry:
+        # Riskfolio 线性约束口径 ``A·w ≥ B``：行业上限 Σ_{i∈I} w_i ≤ cap 取负号
+        # 写成 ``-Σ_{i∈I} w_i ≥ -cap``。风格暴露上限目前只在 native 后端实现。
+        rows = np.zeros((len(industry), len(names)), dtype=float)
+        bounds = np.zeros(len(industry), dtype=float)
+        for position, (indices, cap) in enumerate(industry):
+            rows[position, np.asarray(indices, dtype=int)] = -1.0
+            bounds[position] = -float(cap)
+        constrained = pd.DataFrame(rows, columns=names)
+        portfolio.ainequality = constrained
+        portfolio.binequality = pd.DataFrame(
+            bounds.reshape(-1, 1), columns=['lower'], index=constrained.index)
     objective = 'Sharpe' if method == 'max_sharpe' else 'MinRisk'
     weights = portfolio.optimization(
         model='Classic', rm='MV', obj=objective,

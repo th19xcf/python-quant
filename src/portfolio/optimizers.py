@@ -37,6 +37,11 @@ from src.portfolio.errors import (
 METHODS = ('max_sharpe', 'min_volatility', 'risk_parity')
 #: 目标严格凸、线性约束下最优点唯一的分支：可固定用解析梯度并收缩初值。
 _CONVEX_METHODS = frozenset({'min_volatility'})
+#: 需先做齐次变换再求解的分支：Sharpe 比在原空间非凸，变换后是线性约束下的
+#: 严格凸二次规划（见 :meth:`PortfolioOptimizer._solve_convex_max_sharpe`）。
+_CONVEX_FORM_METHODS = frozenset({'max_sharpe'})
+#: 初值收缩为单一逆波动点的分支：凸目标下多初值必然收敛到同一最优点。
+_SINGLE_START_METHODS = _CONVEX_METHODS | _CONVEX_FORM_METHODS
 BACKENDS = ('native', 'pypfopt', 'riskfolio')
 _EPS = 1e-12
 _FEASIBILITY_TOL = 1e-6
@@ -439,6 +444,13 @@ class PortfolioOptimizer:
         未收敛最优解并按 ``not_converged`` 抛错，不把未收敛权重交给下游；
         ``require_convergence=False`` 时按目标值取解并放行、留证。
         """
+        # max_sharpe 走凸形式（齐次变换后的严格凸 QP）：原空间的 Sharpe 比非凸，
+        # SLSQP 会在最优点附近误报 status=8 而默认路径直接拿不到权重。全部资产
+        # 超额收益 ≤ 0 时齐次归一化 (μ−r_f)'y = 1 不可行，退回下面的多初值路径。
+        if self.method in _CONVEX_FORM_METHODS and float(
+                np.max(mu - float(self.risk_free_rate))) > _EPS:
+            return self._solve_convex_max_sharpe(
+                mu, cov, lower, upper, industry, style)
         bounds = [
             (float(low), float(high))
             for low, high in zip(lower, upper, strict=True)
@@ -535,6 +547,109 @@ class PortfolioOptimizer:
             )
         return weights, outcome, solve_stats
 
+    def _solve_convex_max_sharpe(
+        self,
+        mu: np.ndarray,
+        cov: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        industry: tuple[tuple[np.ndarray, float], ...],
+        style: tuple[tuple[np.ndarray, float, str], ...] = (),
+    ) -> tuple[np.ndarray, Any, dict[str, int]]:
+        """max_sharpe 的凸形式：齐次变换后解线性约束下的严格凸 QP。
+
+        Sharpe ``(w'μ−r_f)/√(w'Σw)`` 在原空间非凸；取 ``y = w/(w'(μ−r_f))`` 后
+        ``y'Σy = 1/Sharpe²``，故最小化 ``y'Σy`` 等价于最大化 Sharpe，且权重上下
+        界、行业上限、风格暴露上限在 ``y`` 空间仍是齐次线性的：:
+
+            min_y   y'Σy
+            s.t.    (μ−r_f)'y = 1
+                    lower·Σy ≤ y ≤ upper·Σy
+                    Σ_{i∈I} y_i ≤ cap·Σy        （行业上限）
+                    |y'vec| ≤ cap·Σy            （风格暴露上限）
+
+        再按 ``w = y/Σy`` 还原。线性约束 + 严格凸二次目标对 SLSQP 是良性问题，
+        不再出现原非凸 Sharpe 问题上的 ``status=8``（Positive directional
+        derivative）误判；梯度复用 :meth:`_gradient` 的二次型分支，初值与
+        ``min_volatility`` 一致只用单一逆波动点。``objective`` 仍回报原问题的负
+        Sharpe（变换目标与尺度耦合，不对外暴露），其余诊断字段语义不变。
+        """
+        n_assets = int(mu.size)
+        excess = np.asarray(mu, dtype=float) - float(self.risk_free_rate)
+        ones = np.ones(n_assets)
+        identity = np.eye(n_assets)
+        # 每条约束都是 ``row @ y >= 0``：权重上下界与行业 / 风格上限在齐次变换下
+        # 全部线性，合并成一个向量不等式，避免逐资产构造 2n 条约束函数。
+        rows = [
+            -np.outer(lower, ones) + identity,
+            np.outer(upper, ones) - identity,
+        ]
+        for indices, cap in industry:
+            row = float(cap) * ones
+            row[indices] -= 1.0
+            rows.append(row)
+        for vector, cap, _style in style:
+            rows.append(float(cap) * ones - vector)
+            rows.append(float(cap) * ones + vector)
+        if float(lower.min()) < 0.0:
+            # 允许做空时 Σy<0 一侧等价于负 Sharpe 分支，加 Σy ≥ 0 把解限制在
+            # 原问题要求的正超额收益一侧。
+            rows.append(ones)
+        matrix = np.vstack(rows)
+        constraints: list[dict[str, Any]] = [
+            {'type': 'eq', 'fun': lambda y: float(y @ excess) - 1.0,
+             'jac': lambda y: excess},
+            {'type': 'ineq', 'fun': lambda y: matrix @ y,
+             'jac': lambda y: matrix},
+        ]
+        start = self._starting_points(mu, cov, lower, upper, self.method)[0]
+        scale = float(start @ excess)
+        if scale <= _EPS:
+            # 逆波动初值落在非正超额上：朝正超额资产倾斜后再归一化，保证起点
+            # 能缩放到 (μ−r_f)'y = 1。
+            tilt = np.maximum(excess, 0.0)
+            tilt = tilt / float(tilt.sum())
+            start = np.clip(0.5 * start + 0.5 * tilt, lower, upper)
+            start = start / float(start.sum())
+            scale = float(start @ excess)
+        if scale <= _EPS:
+            raise OptimizationFailedError(
+                'max_sharpe 凸形式无法归一化：初值超额收益不为正',
+                code='not_converged')
+        outcome = minimize(
+            lambda y: float(y @ cov @ y),
+            start / scale,
+            jac=self._gradient(mu, cov, convex_form=True),
+            method='SLSQP',
+            constraints=constraints,
+            options={'maxiter': 500, 'ftol': 1e-12},
+        )
+        y = np.asarray(outcome.x, dtype=float)
+        total = float(np.sum(y))
+        if not np.all(np.isfinite(y)) or total <= _EPS:
+            raise OptimizationFailedError(
+                f'max_sharpe 凸形式解不可用（Σy={total:.3g}）：{outcome.message}')
+        weights = y / total
+        violation = self._infeasibility(weights, lower, upper, industry, style)
+        if violation > _FEASIBILITY_TOL:
+            raise OptimizationFailedError(
+                f'组合约束不可行或求解失败（违反量 {violation:.3g}）：{outcome.message}')
+        if not bool(outcome.success) and self.require_convergence:
+            raise OptimizationFailedError(
+                f'求解器未收敛（success=False，status={int(outcome.status)}，'
+                f'nit={int(getattr(outcome, "nit", 0))}，'
+                f'nfev={int(getattr(outcome, "nfev", 0))}，'
+                f'约束违反量 {violation:.3g}）：{outcome.message}；'
+                f'{int(bool(outcome.success))}/1 个初值收敛；'
+                '如需接受该解请显式放行 require_convergence=False'
+                '（CLI: --allow-nonconverged）',
+                code='not_converged',
+            )
+        # 变换目标 y'Σy 与尺度耦合，对外仍回报原问题的负 Sharpe。
+        outcome.fun = self._objective(mu, cov)(weights)
+        return weights, outcome, {
+            'starts': 1, 'converged_starts': int(bool(outcome.success))}
+
     @staticmethod
     def _starting_points(
         mu: np.ndarray,
@@ -545,20 +660,20 @@ class PortfolioOptimizer:
     ) -> list[np.ndarray]:
         """按 ``method`` 收缩初值集合。
 
-        - 凸分支（``min_volatility``）：目标 ``w'Σw`` 不含 ``mu``、严格凸，线性
-          约束下最优点唯一，故只保留逆波动初值这一个初值——等权初值与朝高
-          ``mu`` 集中的初值在凸分支上只会收敛到同一最优点，白付迭代与目标评估；
-          200 组随机子集（含 0.02 下界、0.3~1.0 上界、行业上限）实测全部收敛且
-          目标值与三初值有限差分基线最大差 < 5e-13。
-        - 非凸分支（``max_sharpe`` / ``risk_parity``）：保留三个初值以降低落入
-          局部最优的风险，不做收缩。
+        - 凸分支（``min_volatility`` 与凸形式的 ``max_sharpe``）：目标严格凸、
+          线性约束下最优点唯一，故只保留逆波动初值这一个初值——等权初值与朝高
+          ``mu`` 集中的初值只会收敛到同一最优点，白付迭代与目标评估；200 组随机
+          子集（含 0.02 下界、0.3~1.0 上界、行业上限）实测全部收敛且目标值与三
+          初值有限差分基线最大差 < 5e-13。
+        - 非凸分支（``risk_parity``，及超额收益全非正时退回的 ``max_sharpe``）：
+          保留三个初值以降低落入局部最优的风险，不做收缩。
         """
         n_assets = int(mu.size)
         diagonal = np.diag(cov).astype(float)
         inverse_vol = np.where(
             diagonal > _EPS, 1.0 / np.sqrt(np.maximum(diagonal, _EPS)), 1.0)
         inverse_vol = inverse_vol / inverse_vol.sum()
-        if method in _CONVEX_METHODS:
+        if method in _SINGLE_START_METHODS:
             return [np.clip(inverse_vol, lower, upper)]
         starts = [np.clip(np.full(n_assets, 1.0 / n_assets), lower, upper)]
         starts.append(np.clip(inverse_vol, lower, upper))
@@ -615,9 +730,15 @@ class PortfolioOptimizer:
 
         return risk_parity
 
-    def _gradient(self, mu: np.ndarray, cov: np.ndarray) -> Callable[[np.ndarray], np.ndarray]:
-        """目标函数的解析梯度，与 :meth:`_objective` 的各分支一一对应。"""
-        if self.method == 'min_volatility':
+    def _gradient(
+        self, mu: np.ndarray, cov: np.ndarray, *, convex_form: bool = False,
+    ) -> Callable[[np.ndarray], np.ndarray]:
+        """目标函数的解析梯度，与 :meth:`_objective` 的各分支一一对应。
+
+        ``convex_form=True`` 取凸形式变换目标的梯度 ``2Σy``（与 ``min_volatility``
+        同形）：:meth:`_solve_convex_max_sharpe` 的齐次目标就是二次型 ``y'Σy``。
+        """
+        if convex_form or self.method == 'min_volatility':
             return lambda w: 2.0 * (cov @ w)
         if self.method == 'max_sharpe':
             risk_free_rate = float(self.risk_free_rate)
