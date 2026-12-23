@@ -124,9 +124,18 @@ def build_extended_tier(tier: TierConfig, key: str,
                    note=(tier.note + '；已启用扩展因子集').strip('；'))
 
 
+#: 自带因子集、不叠加 6 类扩展因子的档位：factor_lib5 的因子集就是
+#: factor_lib technical 的 5 条量价因子（F3 第一批），叠加会改变其构成。
+EXTENDED_EXEMPT_TIERS: frozenset[str] = frozenset({'factor_lib5'})
+
+
 def build_extended_tiers(base: dict[str, TierConfig]) -> dict[str, TierConfig]:
-    """为三档全部构建扩展因子集。"""
-    return {key: build_extended_tier(tier, key) for key, tier in base.items()}
+    """为各档构建扩展因子集；``EXTENDED_EXEMPT_TIERS`` 内的档位保持原样。"""
+    return {
+        key: (tier if key in EXTENDED_EXEMPT_TIERS
+              else build_extended_tier(tier, key))
+        for key, tier in base.items()
+    }
 
 
 def enabled_extended_columns() -> tuple[str, ...]:

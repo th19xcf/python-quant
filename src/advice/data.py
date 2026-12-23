@@ -164,3 +164,58 @@ def panel_trading_dates(panel: pl.DataFrame) -> list[date]:
         return []
     return [value for value in panel['date'].unique().sort().to_list()
             if isinstance(value, date)]
+
+
+#: 生产推荐接入的 ``factor_lib`` 因子登记名（F3 第一批；新列名即登记名）。
+#: 只选与现有打分列语义不重复的量价因子：避开 MACD_HIST / RSI14 / ATR% / KDJ_K
+#: 与 MOM20 这些已由 ``factor_panel`` 或本模块现有列覆盖的指标。
+FACTOR_LIB_COLUMNS: tuple[str, ...] = (
+    'tech_boll_pos_20',      # 布林带位置：(close-MA20)/(2*STD20)
+    'tech_ma_gap_5_20',      # 短中均线价差：MA5/MA20-1
+    'tech_up_streak',        # 近 20 日上涨天数占比
+    'tech_volume_ratio_5',   # 5 日量比：volume/mean(volume,5)-1
+    'tech_ema_bias_20',      # EMA 乖离：close/EMA20-1
+)
+
+
+def attach_factor_lib_columns(panel: pl.DataFrame,
+                              names: Iterable[str] | None = None) -> pl.DataFrame:
+    """按因子登记名批量估值列（列名 = 登记名）。
+
+    公式一律复用 ``factor_lib`` 的登记 builder：走 ``compute._evaluate_spec``
+    这同一条求值路径（与 ``evaluate_all`` 同源），本函数不重写任何指标公式。
+
+    严格模式：登记名不存在、登记为不可用（status=unavailable/无 builder）、
+    整列全 null 或长度不符，一律抛 ``SpecError`` 并点名字段，不静默填 0 或跳过。
+    """
+    from src.backtest.runner.errors import SpecError
+    from src.quant.factor_lib import factors as factor_modules
+    from src.quant.factor_lib.compute import _evaluate_spec
+    from src.quant.factor_lib.registry import get_spec
+
+    if panel.is_empty():
+        raise SpecError('因子库估值失败: 行情面板为空')
+    missing_panel = sorted({'date', 'ts_code', 'close', 'volume'} - set(panel.columns))
+    if missing_panel:
+        raise SpecError(f'因子库估值缺少面板列: {missing_panel}')
+
+    factor_modules.load_all()
+    wanted = list(names) if names is not None else list(FACTOR_LIB_COLUMNS)
+    frame = panel
+    for name in wanted:
+        try:
+            spec = get_spec(name)
+        except KeyError as exc:
+            raise SpecError(f'因子库估值失败: 未登记的因子列 {name}') from exc
+        if not spec.computable:
+            raise SpecError(
+                f'因子库估值失败: 因子列 {name} 不可计算（status={spec.status}）')
+        try:
+            # 一律在原始面板上求值，保证与 evaluate_all 的输入逐位一致
+            series = _evaluate_spec(panel, spec)
+        except (pl.exceptions.PolarsError, ValueError, TypeError,
+                ArithmeticError) as exc:
+            raise SpecError(f'因子库估值失败: 因子列 {name} 计算出错（{exc}）') from exc
+        frame = frame.with_columns(series.alias(name))
+    logger.info(f'[advice] 因子库批次估值完成: {len(wanted)} 列 {wanted}')
+    return frame

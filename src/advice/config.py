@@ -353,10 +353,12 @@ class TierConfig:
 # 长线：6-12 月，长周期动量+回撤修复，信号最平滑。
 # ----------------------------------------------------------------------
 #: 仅观察档位：不进入默认产出；显式请求时只输出观察态标记（不报错）
-OBSERVE_ONLY_TIERS: frozenset[str] = frozenset({'short'})
+#: ``factor_lib5`` 是 F3 第一批接入档位（factor_lib technical 5 条量价因子，
+#: 等权、未做样本外标定），只允许点名产出，默认三档输出不受影响。
+OBSERVE_ONLY_TIERS: frozenset[str] = frozenset({'short', 'factor_lib5'})
 
-#: 三档标识（顺序即默认产出顺序；short 为仅观察档，见 ``OBSERVE_ONLY_TIERS``）
-TIER_KEYS: tuple[str, ...] = ('short', 'mid', 'long')
+#: 档位标识：前三档为默认产出档；``factor_lib5`` 见 ``OBSERVE_ONLY_TIERS``
+TIER_KEYS: tuple[str, ...] = ('short', 'mid', 'long', 'factor_lib5')
 
 #: 生产打分权重文件：随仓库版本管理，三档权重只从这里加载
 SCORE_WEIGHTS_PATH = (Path(__file__).resolve().parents[2]
@@ -542,10 +544,30 @@ TIER_PARAMS: dict[str, TierConfig] = {
         max_atr_pct=0.040,
         min_amount=5.0e7,
     ),
+    # F3 第一批：factor_lib technical 5 条量价因子接入档位。除因子集外其余参数
+    # 沿用中线档（持有期/换手上限/成本门槛同口径），等权权重见权重文件。
+    'factor_lib5': TierConfig(
+        key='factor_lib5',
+        label='量价因子库(5条)',
+        lookback_days=250,
+        min_hold_days=20,
+        confirm_days=3,
+        validity_days=60,
+        buy_percentile=0.90,
+        sell_percentile=0.30,
+        max_positions=15,
+        edge_scale=0.08,
+        signal_decay=0.50,
+        max_volatility=0.60,
+        max_atr_pct=0.050,
+        min_amount=3.0e7,
+        note=('F3 第一批：factor_lib 量价因子等权接入，未做样本外标定，'
+              '仅点名时产出，不进入默认三档'),
+    ),
 }
 
 
-#: 生产三档（因子权重来自 config/advice_score_weights.json，不再硬编码）
+#: 生产档位（因子权重来自 config/advice_score_weights.json，不再硬编码）
 TIER_PRESETS: dict[str, TierConfig] = build_tier_presets(load_score_weights())
 
 

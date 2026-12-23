@@ -246,6 +246,15 @@ class AdviceEngine:
             for preset in selected for spec in preset.factors
         )
         factors = compute_factor_panel(panel, extended=extended)
+        # F3：档位点名了 factor_lib 因子列时才估值；默认三档不进入该分支，
+        # 因而面板列与打分输入与接入前逐位一致。
+        from src.advice.data import FACTOR_LIB_COLUMNS, attach_factor_lib_columns
+
+        lib_columns = sorted(
+            {spec.column for tier in selected for spec in tier.factors}
+            & set(FACTOR_LIB_COLUMNS))
+        if lib_columns:
+            factors = attach_factor_lib_columns(factors, lib_columns)
         trade_date = _resolve_as_of(self.config, factors['date'].unique().to_list(),
                                     as_of_date)
         meta = build_meta(factors['ts_code'].unique().to_list(),

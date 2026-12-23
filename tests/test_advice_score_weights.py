@@ -83,7 +83,8 @@ def test_shipped_file_hash_and_versions() -> None:
     assert document['as_of'].strip()
     assert document['created_at'].strip()
     weights = load_score_weights()
-    assert set(weights) == set(FROZEN_WEIGHTS)
+    # 新增档位 factor_lib5（F3 第一批）不在冻结基线内：默认三档仍须逐一相等
+    assert set(weights) - {'factor_lib5'} == set(FROZEN_WEIGHTS)
 
 
 def test_default_weights_match_frozen_baseline() -> None:

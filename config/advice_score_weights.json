@@ -1,8 +1,8 @@
 {
-  "version": "advice_score_v1",
+  "version": "advice_score_v2",
   "as_of": "2026-12-23",
   "created_at": "2026-12-23T20:35:02+08:00",
-  "sha256": "438ce075a59b9ed4c81c57d11fb6d8e865019a28e4ee8e1809f137a6fac9f64f",
+  "sha256": "600b2ada59c931e3b45084207725dcdb7d92a083cbe65ed9a7a2ec63f2372b65",
   "columns": [
     "momentum_1m",
     "volume_momentum_20",
@@ -15,7 +15,12 @@
     "sharpe_ratio_20",
     "volatility_20",
     "momentum_12m",
-    "max_drawdown_20"
+    "max_drawdown_20",
+    "tech_boll_pos_20",
+    "tech_ma_gap_5_20",
+    "tech_up_streak",
+    "tech_volume_ratio_5",
+    "tech_ema_bias_20"
   ],
   "tiers": {
     "short": [
@@ -112,6 +117,38 @@
         "label": "20日回撤",
         "weight": 0.1,
         "direction": 1.0
+      }
+    ],
+    "factor_lib5": [
+      {
+        "column": "tech_boll_pos_20",
+        "label": "布林带位置",
+        "weight": 0.2,
+        "direction": -1.0
+      },
+      {
+        "column": "tech_ma_gap_5_20",
+        "label": "MA5/MA20价差",
+        "weight": 0.2,
+        "direction": 1.0
+      },
+      {
+        "column": "tech_up_streak",
+        "label": "20日上涨占比",
+        "weight": 0.2,
+        "direction": 1.0
+      },
+      {
+        "column": "tech_volume_ratio_5",
+        "label": "5日量比",
+        "weight": 0.2,
+        "direction": 1.0
+      },
+      {
+        "column": "tech_ema_bias_20",
+        "label": "EMA20乖离",
+        "weight": 0.2,
+        "direction": -1.0
       }
     ]
   }
