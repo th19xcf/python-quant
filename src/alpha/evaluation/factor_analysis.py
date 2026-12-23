@@ -265,19 +265,24 @@ def compute_quantile_returns(
 
 
 def compute_quantile_turnover(assigned: pd.DataFrame, quantile: int) -> pd.Series:
-    """单一分位的逐日换手率 ``1 - |S_t ∩ S_{t-1}| / |S_{t-1}|``。"""
-    membership = assigned == quantile
-    values: list[float] = []
-    dates = list(membership.index)
-    previous: set[str] | None = None
-    for date in dates:
-        row = membership.loc[date]
-        current = set(row.index[row.to_numpy()])
-        if previous is None or not previous:
-            values.append(float('nan'))
-        else:
-            values.append(1.0 - len(previous & current) / len(previous))
-        previous = current
+    """单一分位的逐日换手率 ``1 - |S_t ∩ S_{t-1}| / |S_{t-1}|``。
+
+    2026-12-23：由逐日 ``membership.loc[date]`` 行级取数改为一次性布尔矩阵
+    相邻行按位与/计数，只保留一层真值矩阵，无 pandas 行索引 API。
+    与旧实现逐位一致：首日 NaN、上期成员数 0 时 NaN，其余
+    ``1 - 交集数 / 上期成员数``。
+    """
+    membership = (assigned == quantile).to_numpy(dtype=bool)
+    dates = list(assigned.index)
+    if membership.shape[0] == 0:
+        return pd.Series([], index=pd.DatetimeIndex(dates), name=str(quantile))
+    previous = membership[:-1]
+    current = membership[1:]
+    previous_sizes = previous.sum(axis=1)
+    intersection = (previous & current).sum(axis=1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        ratio = intersection / previous_sizes
+    values = np.concatenate([[np.nan], 1.0 - ratio])
     return pd.Series(values, index=pd.DatetimeIndex(dates), name=str(quantile))
 
 

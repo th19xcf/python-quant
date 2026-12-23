@@ -127,14 +127,65 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2) + '\n', path)
 
 
+_READ_ERRORS = (OSError, ValueError, TypeError, PolarsError)
+
+
 def _quote_dates(path: Path) -> list[date]:
-    """读取单个行情文件的 ``date`` 列（缺失/损坏返回空列表）。"""
-    try:
-        frame = pl.read_parquet(path, columns=['date'])
-    except (OSError, ValueError, TypeError, PolarsError) as exc:
-        logger.warning(f'行情日期列读取失败 {path.name}: {exc}')
-        return []
+    """读取单个行情文件的 ``date`` 列；读失败**向上抛出**，由调用方记入失败清单。
+
+    2026-12-23 修正：此前读失败返回空列表，该标的被静默计入 ``skipped`` 且不参与
+    缺口判定——分片损坏时当日停牌表会少算该标的且不报错（评估文档第三节）。
+    """
+    frame = pl.read_parquet(path, columns=['date'])
     return [d for d in frame['date'].to_list() if isinstance(d, date)]
+
+
+def _quote_days_by_group(
+    store: Path, groups: dict[tuple[str, str], list[str]],
+) -> tuple[dict[tuple[str, str, str], set[date]], list[tuple[str, str]]]:
+    """按 (data_type, market) 整批列扫描取每标的交易日集合。
+
+    返回 ``(days_by_key, failures)``：``days_by_key`` 的键是
+    ``(data_type, market, ts_code)``，``failures`` 是 ``(路径, 异常摘要)`` 清单。
+
+    口径与逐文件读取完全相同（同一批分片的 ``date`` 列，仅忽略非 date 值），
+    但把数千次小文件打开换成每个资产组一次 ``scan_parquet`` 列扫描。某组扫描
+    失败（分片损坏/被占用）时只回退该组逐文件读取，并把每个读失败的文件逐条
+    记入 ``failures``——绝不静默跳过。
+    """
+    days_by_key: dict[tuple[str, str, str], set[date]] = {}
+    failures: list[tuple[str, str]] = []
+    for (data_type, market), codes in groups.items():
+        paths = [store / 'quotes' / data_type / market / f'{code}.parquet'
+                 for code in codes]
+        paths = [path for path in paths if path.is_file()]
+        if not paths:
+            continue
+        try:
+            frame = (
+                pl.scan_parquet([str(path) for path in paths],
+                                include_file_paths='__source__')
+                # 路径列按字典编码：全历史数千万行若逐行存绝对路径会吃掉数百 MB
+                .select(pl.col('__source__').cast(pl.Categorical), 'date')
+                .collect())
+        except _READ_ERRORS as exc:
+            logger.warning(f'行情批量列扫描失败，回退逐文件读取 '
+                           f'({data_type}/{market}): {exc}')
+            for path in paths:
+                try:
+                    days = _quote_dates(path)
+                except _READ_ERRORS as error:
+                    failures.append((str(path), f'{type(error).__name__}: {error}'))
+                    continue
+                days_by_key[(data_type, market, path.stem)] = set(days)
+            continue
+        grouped = (frame.drop_nulls('date')
+                   .group_by('__source__').agg(pl.col('date').unique()))
+        for source, values in grouped.iter_rows():
+            # 文件名即 ``{ts_code}.parquet``，stem 即 ts_code
+            days_by_key[(data_type, market, Path(str(source)).stem)] = {
+                value for value in values if isinstance(value, date)}
+    return days_by_key, failures
 
 
 def _runs(positions: np.ndarray) -> list[tuple[int, int]]:
@@ -189,15 +240,28 @@ def build_suspension(
     detected_at = as_of or date.today()
     limit = position_of[horizon]
 
+    entries = [(str(item['ts_code']), str(item['data_type']),
+                str(item['market']).lower())
+               for item in index.iter_rows(named=True)]
+    groups: dict[tuple[str, str], list[str]] = {}
+    for ts_code, data_type, market in entries:
+        groups.setdefault((data_type, market), []).append(ts_code)
+    days_by_key, failures = _quote_days_by_group(store, groups)
+    for path, error in failures:
+        logger.error(f'[extended] 行情分片不可读，停牌表少算该标的: {path} <- {error}')
+    # 读失败单独计入 failures，不再同时算进 skipped（两者口径互斥）
+    failed_keys = {(Path(path).parent.parent.name, Path(path).parent.name,
+                    Path(path).stem) for path, _error in failures}
+
     rows: list[tuple[Any, ...]] = []
     covered = 0
     skipped = 0
-    for item in index.iter_rows(named=True):
-        ts_code = str(item['ts_code'])
-        data_type = str(item['data_type'])
-        market = str(item['market']).lower()
-        source_path = store / 'quotes' / data_type / market / f'{ts_code}.parquet'
-        days = _quote_dates(source_path) if source_path.is_file() else []
+    for ts_code, data_type, market in entries:
+        key = (data_type, market, ts_code)
+        if key in failed_keys:
+            continue
+        # 无分片 / 分片无 date 列值 => skipped
+        days = days_by_key.get(key, set())
         seq = sorted({position_of[d] for d in days if d in position_of})
         if not seq:
             skipped += 1
@@ -228,6 +292,8 @@ def build_suspension(
         'dataset': 'suspension',
         'codes_covered': covered,
         'codes_skipped': skipped,
+        'codes_failed': len(failures),
+        'failures': [{'path': path, 'error': error} for path, error in failures],
         'suspended_rows': frame.height,
         'suspended_codes': frame['ts_code'].n_unique() if frame.height else 0,
         'low_confidence_rows': low_confidence,
@@ -247,11 +313,13 @@ def build_suspension(
         'authority': 'derived',
         'start': summary['start'],
         'end': summary['end'],
-        'complete': True,
+        'complete': not failures,
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'calendar_source': calendar.source,
         'codes_covered': covered,
         'codes_skipped': skipped,
+        'codes_failed': len(failures),
+        'failures': [{'path': path, 'error': error} for path, error in failures],
         'suspended_rows': frame.height,
         'suspended_codes': summary['suspended_codes'],
         'low_confidence_rows': low_confidence,
@@ -263,10 +331,13 @@ def build_suspension(
             '指数标的未纳入（指数不停牌）；基金仅覆盖本地有行情者',
             '缺口口径依赖统一交易日历，基准指数日历退化时口径随之退化',
             '本表只登记停牌行，查询时「无记录」等价于「当日有 bar」',
-        ],
+        ] + ([
+            f'{len(failures)} 只标的的行情分片不可读（见 failures），'
+            '其停牌缺口未参与判定：本次产物不完整，日更该步判失败，需修复分片后重跑',
+        ] if failures else []),
     })
     logger.info(f'[extended] 停复牌表已落盘 {frame.height} 行，'
-                f'覆盖 {covered} 只标的（跳读 {skipped}）')
+                f'覆盖 {covered} 只标的（跳读 {skipped}，读失败 {len(failures)}）')
     return summary
 
 
@@ -700,11 +771,16 @@ def main(argv: list[str] | None = None) -> int:
     as_of = (datetime.strptime(args.as_of[:10], '%Y-%m-%d').date()
              if args.as_of else None)
     payload: dict[str, Any] = {}
+    exit_code = 0
 
     if args.target in ('all', 'suspension'):
         payload['suspension'] = build_suspension(
             root, as_of=as_of, asset_classes=tuple(args.asset_classes),
             commit=args.commit)
+        # 有分片不可读即判本步失败（返回非零给日更门禁）；表与 coverage 仍落盘，
+        # coverage.complete=false + failures 明细可查，不允许无声通过。
+        if payload['suspension'].get('codes_failed'):
+            exit_code = 1
     if args.target in ('all', 'industry-pit'):
         payload['industry_pit'] = build_industry_pit(root, commit=args.commit)
     if args.target in ('all', 'membership'):
@@ -718,7 +794,7 @@ def main(argv: list[str] | None = None) -> int:
             logger.info(f'[extended] {key}: {item}')
         if not args.commit:
             logger.info('[extended] dry-run：加 --commit 才会写入 data/**')
-    return 0
+    return exit_code
 
 
 if __name__ == '__main__':

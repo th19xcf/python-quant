@@ -12,6 +12,8 @@ import polars as pl
 import pytest
 
 from src.data.quality.extended_builders import (
+    _quote_dates,
+    _quote_days_by_group,
     build_index_membership,
     build_industry_pit,
     build_suspension,
@@ -220,6 +222,61 @@ def test_membership_monthly_diff_marks_entry_and_exit(tmp_path: Path) -> None:
         (tmp_path / 'meta' / 'index_members' / 'coverage.json').read_text('utf-8'))
     assert coverage['complete'] is True
     assert coverage['resolution'] == 'monthly'
+
+
+def test_suspension_records_unreadable_quote_file(tmp_path: Path) -> None:
+    """分片损坏必须记入 failures 并让该步判失败，不得悄悄计入 skipped（2026-12-23）。"""
+    _write_index(tmp_path)
+    _write_quotes(tmp_path, '600000.SH',
+                  tuple(d for d in TRADING_DAYS if d != date(2026, 11, 4)))
+    _write_quotes(tmp_path, '600001.SH', TRADING_DAYS)
+    corrupt = tmp_path / 'quotes' / 'stock' / 'sh' / '600009.SH.parquet'
+    corrupt.parent.mkdir(parents=True, exist_ok=True)
+    corrupt.write_bytes(b'not-a-parquet')
+    _write_daily_index(tmp_path, [
+        ('600000.SH', 'stock', 'sh', 5),
+        ('600001.SH', 'stock', 'sh', 6),
+        ('600009.SH', 'stock', 'sh', 6),
+    ])
+
+    summary = build_suspension(tmp_path, as_of=date(2026, 11, 9), commit=True)
+    assert summary['codes_failed'] == 1
+    assert summary['codes_skipped'] == 0
+    assert summary['failures'][0]['path'].endswith('600009.SH.parquet')
+    assert summary['failures'][0]['error']
+    # 其余标的照常派生（600000.SH 唯一一处缺口）
+    assert summary['codes_covered'] == 2
+    assert summary['suspended_rows'] == 1
+
+    coverage = json.loads(
+        (tmp_path / 'meta' / 'suspension' / 'coverage.json').read_text('utf-8'))
+    assert coverage['complete'] is False
+    assert coverage['codes_failed'] == 1
+    assert any('不完整' in caveat for caveat in coverage['caveats'])
+    # 门禁可查：CLI 返回非零，日更该步据此报失败
+    assert main(['suspension', '--root', str(tmp_path),
+                 '--as-of', '2026-11-09']) == 1
+
+
+def test_quote_days_batch_matches_per_file(tmp_path: Path) -> None:
+    """批量列扫描与逐文件读取的交易日集合必须逐只一致（提速口径不变）。"""
+    _write_index(tmp_path)
+    full = TRADING_DAYS
+    gaps = {
+        '600000.SH': tuple(d for d in full if d != date(2026, 11, 4)),
+        '600001.SH': full,
+        '600002.SH': (date(2026, 11, 3), date(2026, 11, 6)),
+    }
+    for code, days in gaps.items():
+        _write_quotes(tmp_path, code, days)
+
+    days_by_key, failures = _quote_days_by_group(
+        tmp_path, {('stock', 'sh'): list(gaps)})
+    assert failures == []
+    for code, days in gaps.items():
+        expected = set(_quote_dates(
+            tmp_path / 'quotes' / 'stock' / 'sh' / f'{code}.parquet'))
+        assert days_by_key[('stock', 'sh', code)] == expected == set(days)
 
 
 def test_dry_run_writes_nothing(tmp_path: Path) -> None:
