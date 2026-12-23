@@ -44,6 +44,7 @@
     "tests/test_advice_replay_execution.py",
     "tests/test_advice_risk_engine_merge.py",
     "tests/test_advice_risk_filters.py",
+    "tests/test_advice_score_weights.py",
     "tests/test_advice_tradability_layer.py",
     "tests/test_advice_turnover.py",
     "tests/test_advice_ui.py",

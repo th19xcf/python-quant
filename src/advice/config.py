@@ -9,11 +9,20 @@
 
 所有默认值都显式暴露为 dataclass 字段，方便 CLI 与测试逐项覆盖，
 不做隐式全局常量。
+
+三档因子权重不写在代码里：``(column, label, weight, direction)`` 由版本化文件
+``config/advice_score_weights.json``（带 ``version``/``as_of``/``created_at``/
+``sha256``/``columns``）加载，见 ``load_score_weights``；文件缺失或校验失败
+一律抛 ``SpecError``，不静默回退代码常量。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from src.backtest.costs.cost_model import (
     COST_DEFAULTS,
@@ -22,6 +31,7 @@ from src.backtest.costs.cost_model import (
     STAMP_TAX_BPS,
     TRANSFER_FEE_BPS,
 )
+from src.backtest.runner.errors import SpecError
 from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
 from src.quant.learning.config import MIN_HISTORY_ROWS
 from src.risk.tradability import TradabilityConfig
@@ -345,8 +355,143 @@ class TierConfig:
 #: 仅观察档位：不进入默认产出；显式请求时只输出观察态标记（不报错）
 OBSERVE_ONLY_TIERS: frozenset[str] = frozenset({'short'})
 
+#: 三档标识（顺序即默认产出顺序；short 为仅观察档，见 ``OBSERVE_ONLY_TIERS``）
+TIER_KEYS: tuple[str, ...] = ('short', 'mid', 'long')
 
-TIER_PRESETS: dict[str, TierConfig] = {
+#: 生产打分权重文件：随仓库版本管理，三档权重只从这里加载
+SCORE_WEIGHTS_PATH = (Path(__file__).resolve().parents[2]
+                      / 'config' / 'advice_score_weights.json')
+
+#: 权重文件必备字段（缺一即 ``SpecError`` 并点名字段）
+SCORE_WEIGHTS_REQUIRED_FIELDS: tuple[str, ...] = (
+    'version', 'as_of', 'created_at', 'sha256', 'columns', 'tiers')
+
+
+def score_weights_sha256(document: dict) -> str:
+    """权重文件自校验哈希：对除 ``sha256`` 外的全部字段做规范化 JSON 后取 SHA256。"""
+    payload = {key: value for key, value in document.items() if key != 'sha256'}
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                           separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def load_score_weights(path: str | Path | None = None
+                       ) -> dict[str, tuple[FactorSpec, ...]]:
+    """从版本化权重文件加载三档 ``(column, label, weight, direction)``。
+
+    严格模式：文件缺失、JSON 非法、字段缺失、哈希不符、列名不在清单或未被使用、
+    权重非有限正数、档内绝对权重和偏离 1.0，一律抛 ``SpecError`` 并点名字段，
+    不静默回退任何代码内常量。
+    """
+    resolved = Path(path) if path is not None else SCORE_WEIGHTS_PATH
+    try:
+        raw = resolved.read_text(encoding='utf-8')
+    except OSError as exc:
+        raise SpecError(f'打分权重文件不可读或不存在: {resolved}（{exc}）') from exc
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SpecError(f'打分权重文件不是合法 JSON: {resolved}（{exc}）') from exc
+    if not isinstance(document, dict):
+        raise SpecError(f'打分权重文件顶层必须是 JSON 对象: {resolved}')
+    for name in SCORE_WEIGHTS_REQUIRED_FIELDS:
+        if name not in document:
+            raise SpecError(f'打分权重文件缺少字段: {name}（{resolved}）')
+    for name in ('version', 'as_of', 'created_at'):
+        value = document[name]
+        if not isinstance(value, str) or not value.strip():
+            raise SpecError(f'打分权重文件字段 {name} 必须是非空字符串（{resolved}）')
+    declared = document['columns']
+    if (not isinstance(declared, list) or not declared
+            or not all(isinstance(item, str) and item for item in declared)):
+        raise SpecError(f'打分权重文件字段 columns 必须是非空字符串数组（{resolved}）')
+    if len(set(declared)) != len(declared):
+        raise SpecError(f'打分权重文件字段 columns 存在重复列名（{resolved}）')
+    expected_sha = score_weights_sha256(document)
+    if document['sha256'] != expected_sha:
+        raise SpecError(
+            f'打分权重文件字段 sha256 校验失败: 记录 {document["sha256"]!r}，'
+            f'实算 {expected_sha!r}（{resolved}）')
+    tiers = document['tiers']
+    if not isinstance(tiers, dict):
+        raise SpecError(f'打分权重文件字段 tiers 必须是 JSON 对象（{resolved}）')
+    unknown = sorted(set(tiers) - set(TIER_KEYS))
+    if unknown:
+        raise SpecError(
+            f'打分权重文件 tiers 含未知档位: {unknown}（可用 {list(TIER_KEYS)}）')
+    declared_set = set(declared)
+    used: set[str] = set()
+    weights: dict[str, tuple[FactorSpec, ...]] = {}
+    for key in TIER_KEYS:
+        entries = tiers.get(key)
+        if not isinstance(entries, list) or not entries:
+            raise SpecError(
+                f'打分权重文件字段 tiers.{key} 缺失或不是非空数组（{resolved}）')
+        specs: list[FactorSpec] = []
+        seen: set[str] = set()
+        for index, entry in enumerate(entries):
+            prefix = f'tiers.{key}[{index}]'
+            if not isinstance(entry, dict):
+                raise SpecError(f'打分权重文件 {prefix} 必须是 JSON 对象（{resolved}）')
+            for name in ('column', 'label', 'weight', 'direction'):
+                if name not in entry:
+                    raise SpecError(
+                        f'打分权重文件 {prefix} 缺少字段: {name}（{resolved}）')
+            column = entry['column']
+            if column not in declared_set:
+                raise SpecError(
+                    f'打分权重文件列名不匹配: {prefix}.column={column!r} '
+                    f'不在 columns 清单内（{resolved}）')
+            if column in seen:
+                raise SpecError(
+                    f'打分权重文件 {prefix} 列名重复: {column!r}（{resolved}）')
+            label = entry['label']
+            if not isinstance(label, str) or not label.strip():
+                raise SpecError(
+                    f'打分权重文件 {prefix}.label 必须是非空字符串（{resolved}）')
+            weight = entry['weight']
+            if (isinstance(weight, bool) or not isinstance(weight, (int, float))
+                    or not math.isfinite(weight) or weight <= 0.0):
+                raise SpecError(
+                    f'打分权重文件权重值异常: {prefix}.weight={weight!r}，'
+                    f'须为有限正数（{resolved}）')
+            direction = entry['direction']
+            if direction not in (1, -1):
+                raise SpecError(
+                    f'打分权重文件取值越界: {prefix}.direction={direction!r}，'
+                    f'只能是 1 或 -1（{resolved}）')
+            seen.add(column)
+            used.add(column)
+            specs.append(FactorSpec(column=column, label=label,
+                                    weight=float(weight),
+                                    direction=float(direction)))
+        total = sum(abs(spec.weight) for spec in specs)
+        if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
+            raise SpecError(
+                f'打分权重和异常: tiers.{key} 绝对权重和={total:.12f}，'
+                f'须为 1.0（±1e-9）（{resolved}）')
+        weights[key] = tuple(specs)
+    unused = sorted(declared_set - used)
+    if unused:
+        raise SpecError(
+            f'打分权重文件列名不匹配: columns 清单中未被任何档位使用的列 '
+            f'{unused}（{resolved}）')
+    return weights
+
+
+def build_tier_presets(weights: dict[str, tuple[FactorSpec, ...]],
+                       params: dict[str, TierConfig] | None = None
+                       ) -> dict[str, TierConfig]:
+    """用权重文件加载结果装配三档 ``TierConfig``（非权重参数取 ``TIER_PARAMS``）。"""
+    base = TIER_PARAMS if params is None else params
+    missing = [key for key in TIER_KEYS if key not in weights]
+    if missing:
+        raise SpecError(f'打分权重缺少档位: {missing}')
+    return {key: replace(base[key], factors=tuple(weights[key]))
+            for key in TIER_KEYS}
+
+
+TIER_PARAMS: dict[str, TierConfig] = {
     'short': TierConfig(
         key='short',
         label='短线',
@@ -362,13 +507,6 @@ TIER_PRESETS: dict[str, TierConfig] = {
         max_volatility=0.80,
         max_atr_pct=0.070,
         min_amount=2.0e7,
-        factors=(
-            FactorSpec('momentum_1m', '1月动量', 0.30, direction=-1.0),
-            FactorSpec('volume_momentum_20', '20日量能', 0.20, direction=-1.0),
-            FactorSpec('ma20_gap', '偏离20日线', 0.20, direction=-1.0),
-            FactorSpec('rsi_14', 'RSI(14)', 0.10, direction=-1.0),
-            FactorSpec('atr_pct', 'ATR占比', 0.20, direction=-1.0),
-        ),
         note=('短线档位未通过样本外验证：实测年化单边换手约 11.2x，'
               '未达 ≤4x 标定筛选门槛、未通过样本外，仅作观察，不建议据此实盘下单'),
     ),
@@ -387,13 +525,6 @@ TIER_PRESETS: dict[str, TierConfig] = {
         max_volatility=0.60,
         max_atr_pct=0.050,
         min_amount=3.0e7,
-        factors=(
-            FactorSpec('momentum_3m', '3月动量', 0.30, direction=-1.0),
-            FactorSpec('momentum_6m', '6月动量', 0.15, direction=-1.0),
-            FactorSpec('trend_slope_60', '60日趋势', 0.20, direction=-1.0),
-            FactorSpec('sharpe_ratio_20', '20日夏普', 0.15, direction=-1.0),
-            FactorSpec('volatility_20', '20日波动率', 0.20, direction=-1.0),
-        ),
     ),
     'long': TierConfig(
         key='long',
@@ -410,15 +541,12 @@ TIER_PRESETS: dict[str, TierConfig] = {
         max_volatility=0.50,
         max_atr_pct=0.040,
         min_amount=5.0e7,
-        factors=(
-            FactorSpec('momentum_6m', '6月动量', 0.25, direction=-1.0),
-            FactorSpec('momentum_12m', '12月动量', 0.25, direction=-1.0),
-            FactorSpec('trend_slope_60', '60日趋势', 0.20, direction=-1.0),
-            FactorSpec('sharpe_ratio_20', '20日夏普', 0.20, direction=-1.0),
-            FactorSpec('max_drawdown_20', '20日回撤', 0.10),
-        ),
     ),
 }
+
+
+#: 生产三档（因子权重来自 config/advice_score_weights.json，不再硬编码）
+TIER_PRESETS: dict[str, TierConfig] = build_tier_presets(load_score_weights())
 
 
 @dataclass(frozen=True)
