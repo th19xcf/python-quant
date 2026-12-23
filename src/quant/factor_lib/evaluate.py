@@ -26,7 +26,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -35,7 +35,11 @@ import polars as pl
 from loguru import logger
 
 from src.alpha.cross_section.preprocess import neutralize_industry_mv
-from src.backtest.costs.cost_model import CostModel
+from src.backtest.costs.cost_model import (
+    ASHARE_ROUND_TRIP_BPS,
+    ETF_ROUND_TRIP_BPS,
+    CostModel,
+)
 from src.quant.factor_lib.registry import FactorSpec, all_specs
 from src.risk.style_exposure import STYLE_COLUMNS
 
@@ -259,6 +263,312 @@ def evaluate_factor(
         'q5_net_cum': group_net_cum[top],
         'q1_cum': group_cum[1],
         'q5_cum': group_cum[top],
+    }
+
+
+# ----------------------------------------------------------------------
+# 打分方案对照（F7 第一半）：只做入口与校验，不登记 l3_families、不出 verdict
+# ----------------------------------------------------------------------
+#: 固定两条对照线：TopN 组合与 top decile 组合（时序口径相同，只是选股广度不同）
+SCORE_SCHEME_LINES: Final[tuple[str, str]] = ('top_n', 'top_decile')
+#: 分数面板必需列（``score`` 为多因子加权分数，越高越看多）
+SCORE_PANEL_COLUMNS: Final[tuple[str, str, str]] = ('date', 'ts_code', 'score')
+#: 行情面板必需列（与 ``forward_returns`` 同口径：t+1 开盘买、t+h+1 开盘卖）
+PRICE_PANEL_COLUMNS: Final[tuple[str, str, str]] = ('date', 'ts_code', 'open')
+#: 预注册权重元信息的必需键（缺任一项即拒绝，避免结果没有版本可追溯）
+WEIGHTS_META_KEYS: Final[tuple[str, str]] = ('version', 'sha256')
+#: top decile 的截面比例（向上取整前先 floor，至少 1 只）
+SCORE_DECILE_RATIO: Final[float] = 0.1
+#: 分层单调性的分组数（与 ``EvalConfig.n_groups`` 默认值一致）
+SCORE_MONOTONICITY_GROUPS: Final[int] = 5
+#: 年化交易日数（与 ``evaluate_factor`` 的 ``periods_per_year`` 同源）
+TRADING_DAYS_PER_YEAR: Final[float] = 252.0
+
+
+def _require_frame_columns(
+    frame: object, required: Sequence[str], label: str
+) -> pl.DataFrame:
+    """校验面板类型与非空，缺列时点名缺失字段。"""
+    if not isinstance(frame, pl.DataFrame):
+        raise TypeError(f'{label} 必须是 polars.DataFrame，收到 {type(frame).__name__}')
+    missing = [c for c in required if c not in frame.columns]
+    if missing:
+        raise ValueError(f'{label} 缺少列 {missing}（必需 {list(required)}）')
+    if frame.height == 0:
+        raise ValueError(f'{label} 为 0 行，无法评估打分方案')
+    return frame
+
+
+def _scheme_dates(frame: pl.DataFrame) -> pl.DataFrame:
+    """把 ``date`` 统一成 ISO 日期字符串，避免 Date/Datetime/str 混用时 join 空匹配。"""
+    return frame.with_columns(
+        pl.col('date').cast(pl.String).str.slice(0, 10).alias('date'))
+
+
+def _require_weights_meta(weights_meta: object) -> tuple[str, str]:
+    """权重元信息必须含非空 ``version`` 与 ``sha256``，否则点名缺失字段。"""
+    if not isinstance(weights_meta, Mapping):
+        raise ValueError(
+            f'weights_meta 必须是映射（含 {list(WEIGHTS_META_KEYS)}），'
+            f'收到 {type(weights_meta).__name__}')
+    missing = [k for k in WEIGHTS_META_KEYS
+               if not str(weights_meta.get(k) or '').strip()]
+    if missing:
+        raise ValueError(
+            f'weights_meta 缺少必需字段 {missing}（需 version 与 sha256），'
+            f'已有键 {sorted(weights_meta)}')
+    return str(weights_meta['version']), str(weights_meta['sha256'])
+
+
+def _scheme_panels(
+    scores: object, prices: object
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """校验并对齐分数面板与行情面板（列、重复行、日期与代码覆盖）。"""
+    score_frame = _require_frame_columns(scores, SCORE_PANEL_COLUMNS, '分数面板 scores')
+    price_frame = _require_frame_columns(prices, PRICE_PANEL_COLUMNS, '行情面板 prices')
+    score_frame = _scheme_dates(
+        score_frame.select(list(SCORE_PANEL_COLUMNS))).with_columns(
+        pl.col('ts_code').cast(pl.String), pl.col('score').cast(pl.Float64))
+    price_frame = _scheme_dates(
+        price_frame.select(list(PRICE_PANEL_COLUMNS))).with_columns(
+        pl.col('ts_code').cast(pl.String), pl.col('open').cast(pl.Float64))
+    duplicated = score_frame.filter(
+        score_frame.select(['date', 'ts_code']).is_duplicated()).height
+    if duplicated:
+        raise ValueError(
+            f'分数面板有 {duplicated} 行重复的 (date, ts_code)：'
+            '同一标的同一交易日只能有一个分数')
+    missing_days = sorted(set(score_frame['date'].to_list())
+                          - set(price_frame['date'].to_list()))
+    if missing_days:
+        raise ValueError(
+            f'分数面板有 {len(missing_days)} 个交易日不在行情日历内'
+            f'（例如 {missing_days[:3]}）：日期与行情不齐')
+    missing_codes = sorted(set(score_frame['ts_code'].to_list())
+                           - set(price_frame['ts_code'].to_list()))
+    if missing_codes:
+        raise ValueError(
+            f'分数面板有 {len(missing_codes)} 个 ts_code 不在行情面板内'
+            f'（例如 {missing_codes[:3]}）：日期与行情不齐')
+    return score_frame, price_frame
+
+
+def _period_turnover(holdings: list[list[str]]) -> list[float]:
+    """逐期单边换手：首期按 100% 建仓，其后为「上期持仓中本期已卖出」的比例。"""
+    if not holdings:
+        return []
+    changes = [1.0]
+    changes.extend(
+        len(set(prev) - set(cur)) / max(len(prev), 1)
+        for prev, cur in zip(holdings[:-1], holdings[1:], strict=False))
+    return changes
+
+
+def _annualize(cum_return: float, n_periods: int, horizon: int) -> float:
+    """把持有 ``horizon`` 日的 n 期累计收益年化（252 个交易日）。"""
+    years = n_periods * horizon / TRADING_DAYS_PER_YEAR
+    if years <= 0 or not np.isfinite(cum_return) or cum_return <= -1.0:
+        return -1.0
+    return float((1.0 + cum_return) ** (1.0 / years) - 1.0)
+
+
+def _max_drawdown(returns: Sequence[float]) -> float:
+    """逐期收益构造净值曲线的最大回撤（正数表示回撤幅度）。"""
+    arr = np.asarray([r for r in returns if np.isfinite(r)], dtype=float)
+    if arr.size == 0:
+        return 0.0
+    equity = np.concatenate(([1.0], np.cumprod(1.0 + arr)))
+    drawdown = equity / np.maximum.accumulate(equity) - 1.0
+    return float(-drawdown.min())
+
+
+def _scheme_sharpe(returns: Sequence[float], horizon: int) -> float:
+    """逐期收益的年化 Sharpe（无风险利率按 0）。"""
+    arr = np.asarray(returns, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 2:
+        return 0.0
+    std = float(np.std(arr, ddof=1))
+    if std <= 0:
+        return 0.0
+    return float(np.mean(arr) / std * np.sqrt(TRADING_DAYS_PER_YEAR / horizon))
+
+
+def _scheme_metrics(
+    gross_returns: Sequence[float],
+    turnover_series: Sequence[float],
+    benchmark_returns: Sequence[float],
+    *,
+    cost_rate: float,
+    horizon: int,
+    n_trials: int,
+) -> dict[str, object]:
+    """一档成本下的组合指标：净收益 = 毛收益 - 往返费率 × 单边换手。"""
+    from src.backtest.performance.benchmark_eval import deflated_sharpe_ratio
+
+    net = [g - cost_rate * t
+           for g, t in zip(gross_returns, turnover_series, strict=True)]
+    excess = [n - b for n, b in zip(net, benchmark_returns, strict=True)]
+    net_cum = _compound(list(net))
+    bench_cum = _compound(list(benchmark_returns))
+    annual = _annualize(net_cum, len(net), horizon)
+    return {
+        'cost_bps': float(cost_rate * 1e4),
+        'annual_return': annual,
+        'max_drawdown': _max_drawdown(net),
+        'sharpe': _scheme_sharpe(net, horizon),
+        'turnover': float(np.mean(turnover_series)) if turnover_series else 0.0,
+        'excess_annual': float(annual - _annualize(bench_cum, len(net), horizon)),
+        'excess_dsr': deflated_sharpe_ratio(excess, n_trials=max(int(n_trials), 1)),
+        'net_cum': net_cum,
+        'net_returns': net,
+        'excess_returns': excess,
+    }
+
+
+def evaluate_score_scheme(
+    scores: pl.DataFrame,
+    prices: pl.DataFrame,
+    *,
+    top_n: int = 15,
+    horizon: int = 20,
+    cost_bps: Sequence[float] = (16.5, 25.0),
+    as_of: object = None,
+    weights_meta: Mapping[str, object] | None = None,
+    n_trials: int = 1,
+) -> dict[str, object]:
+    """打分方案对照入口（F7 第一半）：只做入口与校验，不登记 l3_families。
+
+    输入是多因子加权分数面板（date × ts_code，``score`` 越高越看多）与行情
+    面板，按 ``evaluate_factor`` 同一时序口径产出两条线：TopN 组合与 top
+    decile 组合（``max(1, int(n * 0.1))`` 只）。成本按 ``cost_bps`` 每档各出
+    一档结果：``net = gross - cost_bps/1e4 * 单边换手``（首期按 100% 建仓）；
+    基准是当期全样本等权毛收益（无成本、无换手）。
+
+    Returns:
+        字典。顶层含 ``as_of`` / ``horizon`` / ``top_n`` / ``n_trials`` /
+        ``weights_version`` / ``weights_sha256`` / ``cost_model``，
+        ``lines[line]['costs'][i]`` 含 ``annual_return``、``max_drawdown``、
+        ``sharpe``、``turnover``、``excess_annual``、``excess_dsr``、
+        ``net_cum``、``net_returns``；``lines[line]['monotonicity']`` 为分层
+        单调性（Q5 = 分数最高端）。
+
+    Raises:
+        ValueError: 分数面板缺列、日期与行情不齐、当期可选标的数少于
+            ``top_n``、``weights_meta`` 缺 version 或 sha256。
+    """
+    if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 1:
+        raise ValueError(f'top_n 必须是正整数，收到 {top_n!r}')
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon < 1:
+        raise ValueError(f'horizon 必须是正整数，收到 {horizon!r}')
+    if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
+        raise ValueError(f'n_trials 必须是正整数，收到 {n_trials!r}')
+    tiers = [float(b) for b in cost_bps]
+    if not tiers or any(not np.isfinite(b) or b <= 0 for b in tiers):
+        raise ValueError(f'cost_bps 必须是正的往返 bp 序列，收到 {cost_bps!r}')
+
+    score_frame, price_frame = _scheme_panels(scores, prices)
+    version, sha256 = _require_weights_meta(weights_meta)
+    score_days = set(score_frame['date'].to_list())
+    as_of_iso = max(score_days) if as_of is None else _iso(as_of)
+    if as_of_iso not in score_days:
+        raise ValueError(f'as_of={as_of_iso!r} 不在分数面板日期内')
+    days = rebalance_dates(price_frame, horizon)
+    if not days:
+        raise ValueError(
+            f'行情面板不足以构造调仓日：交易日 {price_frame["date"].n_unique()} 个，'
+            f'horizon={horizon}')
+    covered = [d for d in days if d in score_days]
+    if not covered:
+        raise ValueError('分数面板日期与行情调仓日无交集：请检查两端日期口径')
+
+    fwd = forward_returns(price_frame, horizon)
+    usable = (
+        score_frame.filter(pl.col('date').is_in(covered))
+        .filter(pl.col('score').is_not_null() & pl.col('score').is_not_nan())
+        .join(fwd, on=['date', 'ts_code'], how='left')
+        .filter(pl.col('fwd').is_not_null() & pl.col('fwd').is_not_nan())
+        .sort(['date', 'score', 'ts_code'], descending=[False, True, False])
+    )
+    per_day: dict[str, tuple[list[str], np.ndarray]] = {}
+    for sub in usable.partition_by('date', maintain_order=True):
+        per_day[str(sub['date'][0])] = (
+            sub['ts_code'].to_list(), sub['fwd'].to_numpy().astype(float))
+    for day in covered:
+        n_avail = len(per_day.get(day, ((), ()))[0])
+        if n_avail < top_n:
+            raise ValueError(
+                f'调仓日 {day} 可选标的数 {n_avail} 少于 top_n={top_n}'
+                f'（已剔除无未来收益的标的，horizon={horizon}）')
+
+    holdings: dict[str, list[list[str]]] = {line: [] for line in SCORE_SCHEME_LINES}
+    gross: dict[str, list[float]] = {line: [] for line in SCORE_SCHEME_LINES}
+    benchmark: list[float] = []
+    group_returns: dict[int, list[float]] = {
+        g: [] for g in range(1, SCORE_MONOTONICITY_GROUPS + 1)}
+    for day in covered:
+        codes, returns = per_day[day]
+        n = len(codes)
+        picks = {
+            'top_n': codes[:top_n],
+            'top_decile': codes[:max(1, int(n * SCORE_DECILE_RATIO))],
+        }
+        ret_map = dict(zip(codes, returns.tolist(), strict=True))
+        for line, members in picks.items():
+            holdings[line].append(members)
+            gross[line].append(float(np.mean([ret_map[c] for c in members])))
+        benchmark.append(float(np.mean(returns)))
+        # 分层与 evaluate_factor 同规则：分数降序后按名次等分 N 组，Q5 = 分数最高端
+        positions = np.minimum(
+            (np.arange(n) * SCORE_MONOTONICITY_GROUPS) // n,
+            SCORE_MONOTONICITY_GROUPS - 1)
+        for group in range(1, SCORE_MONOTONICITY_GROUPS + 1):
+            mask = positions == (SCORE_MONOTONICITY_GROUPS - group)
+            if mask.any():
+                group_returns[group].append(float(np.mean(returns[mask])))
+    monotonicity = _monotonicity(
+        {g: float(np.mean(v)) for g, v in group_returns.items() if v})
+
+    lines: dict[str, object] = {}
+    for line in SCORE_SCHEME_LINES:
+        turnover_series = _period_turnover(holdings[line])
+        lines[line] = {
+            'line': line,
+            'n_periods': len(holdings[line]),
+            'avg_holdings': float(np.mean([len(h) for h in holdings[line]])),
+            'turnover': float(np.mean(turnover_series)) if turnover_series else 0.0,
+            'turnover_series': turnover_series,
+            'gross_annual_return': _annualize(
+                _compound(gross[line]), len(gross[line]), horizon),
+            'monotonicity': monotonicity,
+            'benchmark_gross_annual_return': _annualize(
+                _compound(benchmark), len(benchmark), horizon),
+            'benchmark_returns': benchmark,
+            'costs': [
+                _scheme_metrics(
+                    gross[line], turnover_series, benchmark,
+                    cost_rate=bps / 1e4, horizon=horizon, n_trials=n_trials)
+                for bps in tiers
+            ],
+        }
+    return {
+        'as_of': as_of_iso,
+        'horizon': horizon,
+        'top_n': top_n,
+        'n_trials': n_trials,
+        'n_periods': len(covered),
+        'rebalance_dates': [str(d) for d in covered],
+        'weights_version': version,
+        'weights_sha256': sha256,
+        'weights_meta': dict(weights_meta),
+        'cost_model': {
+            'source': 'src/backtest/costs/cost_model.py',
+            'etf_round_trip_bps': ETF_ROUND_TRIP_BPS,
+            'ashare_round_trip_bps': ASHARE_ROUND_TRIP_BPS,
+            'tiers_bps': tiers,
+            'formula': 'net = gross - cost_bps/1e4 * 单边换手（首期按 100% 建仓）',
+        },
+        'lines': lines,
     }
 
 
@@ -613,10 +923,12 @@ __all__ = [
     'NEUTRALIZE_STYLE_COLUMNS',
     'EvalConfig',
     'NeutralizeMode',
+    'SCORE_SCHEME_LINES',
     'apply_neutralization',
     'cost_rates',
     'evaluate_all',
     'evaluate_factor',
+    'evaluate_score_scheme',
     'forward_returns',
     'orientation',
     'rebalance_dates',

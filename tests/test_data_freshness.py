@@ -239,6 +239,27 @@ def test_file_mtime_detects_stale_names(tmp_path: Path) -> None:
     assert results['names'].covered_count == 1
 
 
+def test_latest_glob_max_uses_name_not_mtime(tmp_path: Path) -> None:
+    """全量重建同秒重写全部月分区时按分区名取最新，不按 mtime。"""
+    _write_daily(tmp_path, 'limit_202612.parquet', [
+        {'ts_code': '000001.SZ', 'trade_date': TODAY},
+    ])
+    old = tmp_path / 'limit_202306.parquet'
+    _write_daily(tmp_path, 'limit_202306.parquet', [
+        {'ts_code': '000001.SZ', 'trade_date': date(2023, 6, 30)},
+    ])
+    os.utime(old, None)  # 历史分区后写：mtime 比当月新
+    entry = _entry('limit', 'limit_202612.parquet')
+    entry['source'] = {
+        'kind': 'latest_glob_max',
+        'path_glob': 'limit_[0-9]*.parquet',
+        'column': 'trade_date',
+    }
+    results = _run(tmp_path, [entry])
+    assert results['limit'].latest_date == TODAY
+    assert results['limit'].severity == 'ok'
+
+
 def test_single_dataset_api(tmp_path: Path) -> None:
     _write_daily(tmp_path, 'quotes.parquet', [
         {'ts_code': '000001.SZ', 'trade_date': TODAY},

@@ -147,11 +147,16 @@ def _coerce_date(value: Any) -> date | None:
 
 
 def _latest_file(root: Path, pattern: str) -> Path | None:
-    """返回 glob 中 mtime 最新的文件。"""
+    """返回 glob 中文件名最新的分区文件（分区名零填充，按名排序即按时间）。
+
+    不按 mtime：一次全量重建会在同一秒内重写全部月分区，mtime 顺序退化为
+    遍历顺序，可能选中历史分区（2026-12-23 实测 ``limit_daily`` 全量重写后
+    选中 ``limit_daily_202306.parquet``，整表被误判落后 845 个交易日）。
+    """
     candidates = [path for path in root.glob(pattern) if path.is_file()]
     if not candidates:
         return None
-    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
+    return max(candidates, key=lambda path: path.name)
 
 
 def _read_max(root: Path, source: dict[str, Any]) -> tuple[date | None, str]:
