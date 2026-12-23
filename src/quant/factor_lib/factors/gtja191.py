@@ -419,11 +419,17 @@ def gtja_056(panel: pl.DataFrame) -> pl.Series:
 # ----------------------------------------------------------------------
 
 _UNAVAILABLE = {
+    # gtja_005 与 a101_026 为同一公式（TSMAX(CORR(TSRANK(VOLUME,5),TSRANK(HIGH,5),5),3)），
+    # 唯一正式因子是 a101_026；本条目只作「GTJA 编号 → Alpha101 编号」别名台账保留，
+    # 不计算、不纳入评估族、不单独维护第二套实现。
     'gtja_005': ('-1 * TSMAX(CORR(TSRANK(VOLUME,5), TSRANK(HIGH,5),5), 3)', 'volume, high',
-                 '与 Alpha101#26 公式逐字相同（重复因子），保留 a101_026，不重复纳入'),
+                 '重复因子：公式与 a101_026 逐字相同，保留 a101_026 为唯一实现；'
+                 '本条仅登记为别名（GTJA 编号 ↔ Alpha101 编号），不计算'),
     'gtja_030': ('WMA((REGRESI(CLOSE/DELAY(CLOSE)-1, MKT, SMB, HML, 60))^2, 20)',
                  'close, 市场指数, FF 三因子',
-                 '需要 MKT/SMB/HML 三因子收益序列，本地库无 FF 因子数据'),
+                 '需要 MKT/SMB/HML 三因子日频收益序列：本地无 FF 因子序列，'
+                 'MKT 可用指数或股票池等权收益代理，但 SMB/HML 无任何来源'
+                 '（不造占位数据）→ 不可算'),
 }
 
 

@@ -10,8 +10,12 @@ Fama-French 风格因子 —— 规模 / 价值 / 动量 / 反转 / 波动 / 流
     - Amihud (2002), "Illiquidity and stock returns", JFM。
 
 口径与限制：
-    - 规模（SMB）需要流通股本/总市值，价值（HML）需要净资产（B/P），
-      本项目本地库没有股本与财务数据 → 登记为不可用，不做事后拟合；
+    - 规模（SMB）与价值（HML）在 2026-12-23 改判为「可算（approx）」：总股本取
+      本地正式表 ``meta/factors/stock_shares.parquet``，估值取
+      ``factors/factor_panel.parquet`` 的 ``bp`` / ``ep``，均按 as-of 前向对齐，
+      不重算、不插值、不造占位数据（此前「本地库无股本/财务数据」的登记已过时）；
+    - 投资（CMA）仍需连续两期财报总资产，本地财报派生表没有任何资产负债类列
+      → 保持不可用；
     - 动量、短期反转、波动、Amihud 非流动性、市场 beta 可由量价数据计算，
       其中 beta 的市场代理为「股票池等权收益」（status=approx）；
     - Amihud 非流动性 ``mean(|ret| / amount)`` 的量纲随 amount 单位（元）走，
@@ -19,6 +23,9 @@ Fama-French 风格因子 —— 规模 / 价值 / 动量 / 反转 / 波动 / 流
 """
 
 from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
 
 import polars as pl
 
@@ -90,26 +97,87 @@ def ff_turnover_20(_panel: pl.DataFrame) -> pl.Expr:
     return o.safe_div(C('amount'), o.ts_mean(C('amount'), 20))
 
 
+@lru_cache(maxsize=1)
+def _official_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
+    """只读本地正式估值表与股本表（同一进程只读一次）。
+
+    - ``factors/factor_panel.parquet``：月末截面 ``signal_date`` + ``bp`` / ``ep``；
+    - ``meta/factors/stock_shares.parquet``：``effective_date`` + ``total_share``。
+    """
+    from src.quant.factor_lib import data as _data
+
+    root = Path(_data._store().root)
+    valuation = pl.read_parquet(
+        root / 'factors' / 'factor_panel.parquet',
+        columns=['ts_code', 'signal_date', 'bp', 'ep'],
+    ).sort(['ts_code', 'signal_date'])
+    shares = pl.read_parquet(
+        root / 'meta' / 'factors' / 'stock_shares.parquet',
+        columns=['ts_code', 'effective_date', 'total_share'],
+    ).sort(['ts_code', 'effective_date'])
+    return valuation, shares
+
+
+def _asof_align(panel: pl.DataFrame, right: pl.DataFrame, right_key: str,
+                value: pl.Expr, left_cols: tuple[str, ...] = ()) -> pl.Series:
+    """按 ``(ts_code, date)`` 做向后 as-of 对齐，返回与面板行序一致的 Series。
+
+    as-of 只取「观测日不晚于面板日期」的最新一条，故不会引入未来信息；
+    行序用行号回排，避免排序后与面板错位。
+    """
+    left = panel.select(['ts_code', 'date', *left_cols]).with_row_index('_row')
+    joined = left.sort(['ts_code', 'date']).join_asof(
+        right, left_on='date', right_on=right_key, by='ts_code', strategy='backward',
+    )
+    return joined.sort('_row').select(value.alias('_v'))['_v']
+
+
+@factor('ff_size', 'famafrench',
+         'SIZE = ln(原始收盘价 × 生效总股本)',
+         'raw_close, 总股本（meta/factors/stock_shares.parquet）', '+', SOURCE_FF93,
+         status='approx',
+         note='总股本按 effective_date as-of 对齐；价格用原始收盘价（与股本同口径、'
+              '不复权）；股本单位沿用源表原值，常数尺度不改变截面排序与标准化结果')
+def ff_size(panel: pl.DataFrame) -> pl.Series:
+    """规模因子：ln(市值)，市值 = 原始收盘价 × 当日生效总股本。"""
+    shares = _official_frames()[1]
+    mv = C('raw_close') * C('total_share')
+    return _asof_align(
+        panel, shares, 'effective_date',
+        pl.when(mv > 0).then(mv.log()).otherwise(None),
+        left_cols=('raw_close',),
+    )
+
+
+@factor('ff_value_bp', 'famafrench',
+         'HML = 账面市值比 B/P',
+         'factors/factor_panel.parquet 的 bp 列', '+', SOURCE_FF93, status='approx',
+         note='直接取本地正式表 bp（月末信号截面），按 signal_date as-of 对齐到日频；'
+              '不重算、不插值、不外推，前值沿用到下一期信号日')
+def ff_value_bp(panel: pl.DataFrame) -> pl.Series:
+    """价值因子：账面市值比，取自正式估值表的现成列。"""
+    valuation = _official_frames()[0]
+    return _asof_align(panel, valuation, 'signal_date', C('bp'))
+
+
+@factor('ff_value_ep', 'famafrench',
+         'E/P = 净利润 / 总市值',
+         'factors/factor_panel.parquet 的 ep 列', '+', SOURCE_FF93, status='approx',
+         note='直接取本地正式表 ep（月末信号截面），按 signal_date as-of 对齐到日频；'
+              '不重算、不插值、不外推，前值沿用到下一期信号日')
+def ff_value_ep(panel: pl.DataFrame) -> pl.Series:
+    """价值因子：盈利收益率，取自正式估值表的现成列。"""
+    valuation = _official_frames()[0]
+    return _asof_align(panel, valuation, 'signal_date', C('ep'))
+
+
 _UNAVAILABLE = {
-    'ff_size': (
-        'SIZE = ln(总市值)',
-        '总股本/流通股本（本项目本地库无股本数据）',
-        '需要每天的总股本或流通股本，本地列存只有行情与复权因子，无法计算',
-    ),
-    'ff_value_bp': (
-        'HML = 账面市值比 (B/P)',
-        '净资产、总市值（需要财务报表 + 股本）',
-        '需要季度财报的净资产与股本，本地库无财务数据；不得用价格倒推',
-    ),
-    'ff_value_ep': (
-        'E/P = 净利润 / 总市值',
-        '净利润（TTM）、总市值',
-        '需要财报净利润，本地库无财务数据',
-    ),
     'ff_investment': (
         'CMA = 总资产同比增速',
         '资产负债表总资产（连续两期）',
-        '需要财报总资产，本地库无财务数据',
+        '需要财报总资产：行情列存与 ``factors/factor_panel.parquet`` 均无资产负债类列'
+        '（该表只有 ep/bp/dy/b_ocf_ttm/roe_ttm/accruals/gross_margin，2026-12-23 核）；'
+        '缺两期总资产即不可算，不造占位数据',
     ),
 }
 

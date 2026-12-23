@@ -44,9 +44,13 @@ def test_ghost_registrations_are_gone():
 
 def test_registry_counts_after_cleanup():
     specs = _loaded()
-    # 176 = 183（含 v2 的 7 条）− 7；可计算 170 = 176 − 6 条 unavailable
+    # 176 = 183（含 v2 的 7 条）− 7；可计算 173 = 176 − 3 条 unavailable
+    # （2026-12-23 清账：ff_size/ff_value_bp/ff_value_ep 补 builder 改判可算；
+    #  剩余 unavailable 为 gtja_005（a101_026 别名）、gtja_030、ff_investment）
     assert len(specs) == 176
-    assert len([spec for spec in specs if spec.computable]) == 170
+    assert len([spec for spec in specs if spec.computable]) == 173
+    unavailable = sorted(spec.name for spec in specs if not spec.computable)
+    assert unavailable == ['ff_investment', 'gtja_005', 'gtja_030']
     by_category = {}
     for spec in specs:
         by_category[spec.category] = by_category.get(spec.category, 0) + 1
