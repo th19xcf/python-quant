@@ -6,7 +6,7 @@
 - 优先复用 ``factor_lib`` 已登记公式（公开口径，带 lookback/status）；
 - ``src/tech_analysis/indicators/formulas.py`` 是 EMA/RSI/ATR/KDJ 的唯一真源；
 - 新增技术指标只做「取指标 → 构造无量纲因子」，不重写平滑公式；
-- 输出列名统一 ``ext_*``，与现有 12 因子列不冲突；
+- 输出列名统一 ``ext_*``，与现有打分列（``factor_panel.SCORE_COLUMNS``）不冲突；
 - 所有窗口算子都是 ``rolling_*``/``shift``，只用当日及以前数据。
 
 风格分组（用于分层接入与组内共线控制）：
