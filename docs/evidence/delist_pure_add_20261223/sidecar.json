@@ -1,0 +1,57 @@
+{
+ "task": "delist_pure_add_20261223",
+ "mode": "read-only-confirmation",
+ "rows_added": 0,
+ "writes_to_data": 0,
+ "coverage": {
+  "delisted_total": 340,
+  "early_stop_95": 95,
+  "early_stop_with_susp_after": 0,
+  "early_stop_adj_last_eq_lastq": 95,
+  "placeholder_112": 112,
+  "placeholder_same_close": 112,
+  "placeholder_susp_on_last": 0,
+  "exdate_missing_cash_181": 181,
+  "exdate_same_key_has_value": 1,
+  "limit_daily_rows_in_95_gap": 0,
+  "limit_daily_suspended_in_95_gap": 0,
+  "limit_daily_rows_on_112_lastday": 27
+ },
+ "baseline": {
+  "window": "2015-01-30~2026-10-30",
+  "ann_with_delisted": 0.057426,
+  "ann_without_delisted": 0.063917,
+  "diff_pp": 0.6491,
+  "registered_diff_pp": -0.6496,
+  "delta_vs_registered_pp": 0.0005
+ },
+ "formal_sha256": {
+  "stock_dividend": "7679ebee6916693af299402cac5934036d1bb9c4c8fb990d8e912f02d4e5f6cf",
+  "stock_adj_factor": "b2d456cd117dc2ad9f2e1926154291fed896345dce9013e761586fac5c170b14",
+  "suspension_daily": "03d8fb64ffa837acf16686e87c5ddd509f6b12b872ac9a54635ef69e7380b6c1"
+ },
+ "evidence_files": {
+  "early_stop_95.csv": {
+   "rows": 95,
+   "bytes": 6204,
+   "sha256": "8bd26a4ae9d0fbd0963bcc2e5faee463c6cea3edd9aae76f57e508591bb6fb38"
+  },
+  "exdate_181_review.csv": {
+   "rows": 181,
+   "bytes": 13354,
+   "sha256": "9a405cd26ca86a0a4df031d6ddbe2bac976387551aa487bc57a07b7d37603a3f"
+  },
+  "placeholder_112.csv": {
+   "rows": 112,
+   "bytes": 7242,
+   "sha256": "eac48c97ef15ed08fb1188d4e7e5d09848a50fbce66f1bef8e49f74e39bef423"
+  }
+ },
+ "repro": ".venv\\Scripts\\python.exe work\\_scratch\\delist_pure_add_run_20261223.py",
+ "gates": {
+  "table_invariants": "pass45/unknown1/fail0",
+  "limit_residual_check": "rc0, 2 known unimplemented exdate rows",
+  "daily_data_gate": "factor/freshness OK; backup check FAIL on pre-existing artifacts/data_gate/gate_20261223.json drift"
+ },
+ "partition_rebuild": "none (0 rows written)"
+}
