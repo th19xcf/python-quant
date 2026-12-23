@@ -49,6 +49,16 @@ def _within_corr(frame: pl.DataFrame, column: str) -> float:
     return float(corr)
 
 
+def _max_abs_daily_corr(frame: pl.DataFrame, columns: list[str]) -> float:
+    """逐日截面相关 ``max_d max_c |corr(sig, c)|``（逐日 OLS 的残差正交判据）。"""
+    daily = frame.group_by('date').agg(
+        [pl.corr('sig', column).alias(column) for column in columns])
+    worst = 0.0
+    for column in columns:
+        worst = max(worst, float(daily[column].abs().max()))
+    return worst
+
+
 def _panel(stocks: int = 8, rows: int = 240) -> pl.DataFrame:
     """满足评估列契约的合成面板（用于 evaluate_all 的既有口径快照）。"""
     dates = [date(2021, 1, 4) + timedelta(days=i) for i in range(rows)]
@@ -95,7 +105,9 @@ def test_default_none_keeps_legacy_metrics_bitwise():
     dates = evaluate.rebalance_dates(panel, config.horizon)
     direct = evaluate.evaluate_factor(values, fwd, spec, config, dates,
                                       evaluate.cost_rates())
-    assert direct['mean_ic'] == out['mean_ic'][0]
+    # group_by 聚合顺序在不同调用间不保证一致，nanmean 求和顺序会带来末位差异，
+    # 因此与上面对 evaluate_all 的比对同样用 1e-12 容差
+    assert abs(direct['mean_ic'] - out['mean_ic'][0]) <= 1e-12
     untouched, _ = evaluate.apply_neutralization(values, neutralize='none')
     assert untouched.equals(values)
     assert manifest['mode'] == 'none'
@@ -119,7 +131,7 @@ def test_industry_mv_zeroes_industry_means_and_mv_leak():
 
 
 def test_style_mode_rejects_missing_exposure_panel():
-    """缺风格列 / 整列全空 / 模式非法：一律显式报错，不静默退回 none。"""
+    """缺风格列 / 整列全空 / 整日缺列 / 模式非法：一律显式报错，不静默退回 none。"""
     frame = _exposed_frame()
     with pytest.raises(ValueError, match=STYLES[0]):
         evaluate.apply_neutralization(frame.drop(STYLES[0]),
@@ -128,21 +140,53 @@ def test_style_mode_rejects_missing_exposure_panel():
     with pytest.raises(ValueError, match='全为空'):
         evaluate.apply_neutralization(blank, neutralize='industry_mv_style',
                                       columns=['sig'])
+    last_day = frame['date'].max()
+    one_blank_day = frame.with_columns(
+        pl.when(pl.col('date') == last_day).then(None).otherwise(pl.col(STYLES[2]))
+        .alias(STYLES[2]))
+    with pytest.raises(ValueError, match='整日为空'):
+        evaluate.apply_neutralization(one_blank_day, neutralize='industry_mv_style',
+                                      columns=['sig'])
     with pytest.raises(ValueError, match='未知中性化模式'):
         evaluate.apply_neutralization(frame, neutralize='industry_style',  # type: ignore[arg-type]
                                       columns=['sig'])
 
 
-def test_style_mode_leaves_residual_within_two_sweep_tolerance():
-    """industry_mv_style：两轮序贯 FWL 后残差对 12 个控制变量的组内相关 < 2e-2。"""
+def test_style_mode_residual_orthogonal_to_controls():
+    """industry_mv_style：逐日截面 OLS 后残差对 lnMV 与十风格逐日相关 < 1e-8。
+
+    当日行数不足 ``min_obs`` 的整日保留原值并记入 manifest 的 ``skipped_rows``。
+    """
     frame = _exposed_frame()
+    thin_day = date(2024, 1, 1) + timedelta(days=40)
+    thin = frame.filter(pl.col('date') == frame['date'].min()).head(5).with_columns(
+        pl.lit(thin_day).alias('date'))
+    frame = pl.concat([frame, thin], how='vertical')
     out, manifest = evaluate.apply_neutralization(
         frame, neutralize='industry_mv_style', columns=['sig'])
-    assert manifest['style_sweeps'] == 2
+    assert manifest['style_method'] == 'cross_section_ols'
+    assert manifest['skipped_rows'] == thin.height == 5
+    assert manifest['dropped_columns'] == {}
+    assert manifest['design_columns'][0] == 'intercept'
+    assert manifest['design_columns'][1] == 'ind_code#dummies(excl. baseline)'
     assert len(manifest['style_columns']) == len(STYLES) == 10
     assert manifest['controls'] == ['ind_code', 'ln_mv', *STYLES]
-    group_mean = out.select(
+    full_days = out.filter(pl.col('date') != thin_day)
+    group_mean = full_days.select(
         pl.col('sig').mean().over(['date', 'ind_code']).abs().max()).item()
-    assert group_mean < 1e-10
-    leaks = [abs(_within_corr(out, column)) for column in ('ln_mv', *STYLES)]
-    assert max(leaks) < 2e-2  # 实测最大 8.1e-3（两轮 backfitting 的残差量级）
+    assert group_mean < 1e-10  # 行业哑变量被吸收，组内均值归零
+    assert _max_abs_daily_corr(full_days, ['ln_mv', *STYLES]) < 1e-8
+    kept = out.filter(pl.col('date') == thin_day)['sig'].to_list()
+    assert kept == thin['sig'].to_list()  # 样本不足的当日保留原值
+
+
+def test_style_mode_solves_with_near_collinear_styles():
+    """两列风格近乎完全相关时仍走 lstsq 出解，不抛错且残差仍与控制列正交。"""
+    frame = _exposed_frame()
+    frame = frame.with_columns(
+        (pl.col(STYLES[0]) + 1e-6 * pl.col(STYLES[3])).alias(STYLES[1]))
+    out, manifest = evaluate.apply_neutralization(
+        frame, neutralize='industry_mv_style', columns=['sig'])
+    assert manifest['style_method'] == 'cross_section_ols'
+    assert out['sig'].is_not_null().all()
+    assert _max_abs_daily_corr(out, ['ln_mv', *STYLES]) < 1e-8

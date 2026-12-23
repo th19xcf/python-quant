@@ -48,11 +48,9 @@ NEUTRALIZE_MODES: Final[tuple[str, ...]] = (
     'none', 'industry', 'industry_mv', 'industry_mv_style')
 #: 十类风格控制变量：唯一来源是 ``src.risk.style_exposure.STYLE_COLUMNS``
 NEUTRALIZE_STYLE_COLUMNS: Final[tuple[str, ...]] = tuple(STYLE_COLUMNS.values())
-#: 风格 backfitting 轮数：风格列本身已由 ``build_style_exposure`` 对「行业+lnMV」
-#: 残差化并 z-score，两轮序贯 FWL 已把残差对各控制变量的组内相关压到 1e-2 量级
-#: （压力用例实测最大 8.1e-3，见 ``tests/test_factor_eval_neutralize.py``）；
-#: 不追加轮次，避免为 1e-6 精度付出多轮全表重算
-STYLE_SWEEPS: Final[int] = 2
+#: 逐日截面 OLS 的设计矩阵常量列阈值：列标准差低于此值即视为常量列，
+#: 当日剔除并计入 manifest 的 ``dropped_columns``
+DESIGN_CONST_EPS: Final[float] = 1e-12
 #: 只做行业中性化时借用 ``neutralize_industry_mv`` 的常数控制列
 #: （常数对行业哑变量回归的残差即「行业内去均值」）
 _UNIT_MV: Final[str] = '__unit_mv'
@@ -324,6 +322,125 @@ def _factor_columns(values: pl.DataFrame, columns: Sequence[str] | None,
             if c not in skip and dtype.is_numeric()]
 
 
+def _day_rows(frame: pl.DataFrame) -> list[tuple[object, np.ndarray]]:
+    """按 ``date`` 分组的行下标（保持原表行序，残差按位回填）。"""
+    grouped = frame.select('date').with_row_index('__row').group_by(
+        'date', maintain_order=True).agg(pl.col('__row').alias('__rows'))
+    return [(row['date'], np.asarray(row['__rows'], dtype=np.int64))
+            for row in grouped.iter_rows(named=True)]
+
+
+def _require_full_day_column(frame: pl.DataFrame, column: str) -> None:
+    """整日缺列即失败：任一交易日该控制列全空都不许静默跳过。"""
+    counts = frame.group_by('date').agg(
+        pl.col(column).is_not_null().sum().alias('__n'))
+    blank = counts.filter(pl.col('__n') == 0)
+    if blank.height:
+        raise ValueError(
+            f"中性化模式 industry_mv_style 的控制列 {column!r} 在 "
+            f'{blank.height} 个交易日整日为空（首个 {_iso(blank["date"][0])}）：'
+            '逐日截面 OLS 要求当日该列可用，请补齐后重跑，不要退回 neutralize=none')
+
+
+def _style_cross_section_ols(
+    frame: pl.DataFrame,
+    factors: Sequence[str],
+    *,
+    industry_col: str,
+    mv_col: str,
+    styles: Sequence[str],
+    min_obs: int,
+) -> tuple[pl.DataFrame, dict[str, object]]:
+    """逐日截面一次性 OLS：行业哑变量（去基准组）+ 截距 + lnMV + 十风格。
+
+    每个 ``date`` 内用当日全部股票求解一次
+    ``y = α + Σ_j γ_j·1[行业=j] + β·lnMV + Σ_k δ_k·style_k + ε``，
+    取 ε 作为中性化后的因子值；行业哑变量去掉基准组、由截距吸收该组均值，
+    避免与截距完全共线。求解统一走 ``numpy.linalg.lstsq(rcond=None)``（SVD 伪逆），
+    因此风格列近乎完全相关时仍能出解，不抛错。
+
+    当日有效样本（行业 + lnMV + 十风格均非空）不足 ``min_obs`` 时，**该日全部
+    股票保留原始因子值**，行数计入 ``skipped_rows``；控制列常量（列标准差
+    < :data:`DESIGN_CONST_EPS`）当日剔除，受影响行数计入 ``dropped_columns``。
+    回归日内因子值缺失的行不参与求解，残差置 null（不做任何 0 填充）。
+    """
+    for column in (mv_col, *styles):
+        _require_full_day_column(frame, column)
+
+    # 行业标签一次性转成整数码：循环外做一遍 cast/unique，避免逐日对每个样本
+    # 再做 Python 级 ``str()``（原实现 4,000 日 × 5,000 只 ≈ 2×10⁷ 次调用）。
+    # ``cast(pl.String)`` 与原 ``str(value)`` 同口径；``np.unique`` 升序即原
+    # ``sorted(set(codes))`` 的顺序，基准组仍是「当日最小标签」。
+    industry_labels = frame[industry_col].cast(pl.String).to_list()
+    industry_ok = np.array(
+        [value is not None and value.strip() != '' for value in industry_labels])
+    industry_levels, industry_code = np.unique(
+        np.asarray([value or '' for value in industry_labels], dtype=object),
+        return_inverse=True)
+    industry_code = industry_code.astype(np.int64)
+    mv = frame[mv_col].cast(pl.Float64).to_numpy()
+    style_mat = frame.select([pl.col(c).cast(pl.Float64) for c in styles]).to_numpy()
+    factor_mat = frame.select(
+        [pl.col(c).cast(pl.Float64) for c in factors]).to_numpy()
+    base_ok = (industry_ok & np.isfinite(mv)
+               & np.isfinite(style_mat).all(axis=1))
+
+    residual = np.full(factor_mat.shape, np.nan, dtype=float)
+    keep_original = np.zeros(frame.height, dtype=bool)
+    dropped: dict[str, int] = {}
+    skipped_rows = 0
+    for _day, rows in _day_rows(frame):
+        usable_rows = base_ok[rows]
+        if int(usable_rows.sum()) < min_obs:
+            keep_original[rows] = True
+            skipped_rows += int(rows.size)
+            continue
+        selected = rows[usable_rows]
+        codes = industry_code[selected]
+        parts: list[np.ndarray] = [np.ones(selected.size)]
+        for level_code in np.unique(codes)[1:]:
+            level = str(industry_levels[level_code])
+            dummy = (codes == level_code).astype(float)
+            if dummy.std() < DESIGN_CONST_EPS:
+                dropped[f'{industry_col}={level}'] = (
+                    dropped.get(f'{industry_col}={level}', 0) + selected.size)
+                continue
+            parts.append(dummy)
+        for label, column in [(mv_col, mv[selected])] + [
+                (name, style_mat[selected, position])
+                for position, name in enumerate(styles)]:
+            if column.std() < DESIGN_CONST_EPS:
+                dropped[label] = dropped.get(label, 0) + selected.size
+            else:
+                parts.append(column)
+        design = np.column_stack(parts)
+        for position in range(len(factors)):
+            target = factor_mat[selected, position]
+            present = np.isfinite(target)
+            if int(present.sum()) <= design.shape[1]:
+                continue
+            matrix = design[present]
+            coef, *_ = np.linalg.lstsq(matrix, target[present], rcond=None)
+            values = np.full(selected.size, np.nan)
+            values[present] = target[present] - matrix @ coef
+            residual[selected, position] = values
+
+    out = frame
+    for position, column in enumerate(factors):
+        values = residual[:, position].copy()
+        values[keep_original] = factor_mat[keep_original, position]
+        out = out.with_columns(
+            pl.Series(column, values, nan_to_null=True, dtype=pl.Float64))
+    return out, {
+        'style_method': 'cross_section_ols',
+        'design_columns': ['intercept', f'{industry_col}#dummies(excl. baseline)',
+                           mv_col, *styles],
+        'dropped_columns': dropped,
+        'skipped_rows': skipped_rows,
+        'min_obs': int(min_obs),
+    }
+
+
 def apply_neutralization(
     values: pl.DataFrame,
     *,
@@ -338,28 +455,31 @@ def apply_neutralization(
 ) -> tuple[pl.DataFrame, dict[str, object]]:
     """按模式对因子宽表做截面中性化，返回（新宽表, manifest）。
 
-    三种模式全部复用 ``preprocess.neutralize_industry_mv`` 的 FWL 实现
-    （行业饱和哑变量 + 单个连续控制的联合 OLS 残差），不另写算法：
+    ``industry`` / ``industry_mv`` 复用 ``preprocess.neutralize_industry_mv``
+    的 FWL 实现（行业饱和哑变量 + 单个连续控制的联合 OLS 残差）：
 
     - ``industry``：控制列取常数 1.0，残差即「行业内去均值」；
     - ``industry_mv``：控制列取 ``mv_col``（默认 ``ln_mv``）；
-    - ``industry_mv_style``：先 ``ln_mv``、再逐个 ``local_style_*`` 序贯投影，
-      共 :data:`STYLE_SWEEPS` 轮（backfitting 收敛到「行业+lnMV+十风格」的
-      联合 OLS 残差）。
+    - ``industry_mv_style``：逐 ``date`` 截面一次性 OLS
+      （行业哑变量去基准组 + 截距 + ``ln_mv`` + 十列 ``local_style_*``），
+      ``numpy.linalg.lstsq(rcond=None)`` 求残差，见
+      :func:`_style_cross_section_ols`；不再做多轮序贯 FWL。
 
     Args:
         values: 因子宽表，须含 ``date``/``ts_code``；控制变量可在表内，
             也可经 ``exposures`` 左连补充。
         columns: 待中性化因子列；``None`` 时取除控制变量外的全部数值列。
         exposures: 可选暴露面板（``date|trade_date, ts_code`` + 控制变量列）。
-        min_obs / min_group_size: 逐日有效样本下限、行业内样本下限（同 preprocess）。
+        min_obs: 逐日有效样本下限；风格模式当日样本不足则整日保留原值。
+        min_group_size: 行业内样本下限（仅 ``industry`` / ``industry_mv`` 使用）。
 
     Returns:
         (新宽表, manifest)。manifest 记录模式、控制变量清单、控制列名、
         参数、参与的股票池与日期范围、因子数与算法出处，供复现对账。
 
     Raises:
-        ValueError: 模式非法；控制列缺失或整列全空（显式失败，不静默退回 none）。
+        ValueError: 模式非法；控制列缺失、整列全空、或风格模式下任一交易日
+            该控制列整日为空（显式失败，不静默退回 none）。
     """
     if neutralize not in NEUTRALIZE_MODES:
         raise ValueError(
@@ -377,15 +497,21 @@ def apply_neutralization(
         if neutralize == 'industry_mv_style':
             controls.extend(styles)
     factors = _factor_columns(frame, columns, set(controls))
+    is_style = neutralize == 'industry_mv_style'
     manifest: dict[str, object] = {
         'mode': neutralize,
         'controls': controls,
-        'engine': 'src.alpha.cross_section.preprocess.neutralize_industry_mv(FWL)',
+        'engine': ('numpy.linalg.lstsq(rcond=None) per-date cross-section OLS'
+                   if is_style else
+                   'src.alpha.cross_section.preprocess.neutralize_industry_mv(FWL)'),
         'industry_col': industry_col if neutralize != 'none' else None,
         'mv_col': mv_col if neutralize in ('industry_mv', 'industry_mv_style') else None,
-        'style_columns': list(styles) if neutralize == 'industry_mv_style' else [],
+        'style_columns': list(styles) if is_style else [],
         'style_source': 'src.risk.style_exposure.local_style_*',
-        'style_sweeps': STYLE_SWEEPS if neutralize == 'industry_mv_style' else 0,
+        'style_method': 'cross_section_ols' if is_style else None,
+        'design_columns': [],
+        'dropped_columns': {},
+        'skipped_rows': 0,
         'min_obs': int(min_obs),
         'min_group_size': int(min_group_size),
         'exposures_source': ('joined' if exposures is not None and neutralize != 'none'
@@ -405,16 +531,17 @@ def apply_neutralization(
             min_obs=min_obs, min_group_size=min_group_size, suffix='',
             collect_diagnostics=False)
         return work.drop(_UNIT_MV), manifest
+    if is_style:
+        out, stats = _style_cross_section_ols(
+            frame, factors, industry_col=industry_col, mv_col=mv_col,
+            styles=styles, min_obs=min_obs)
+        manifest |= stats
+        return out, manifest
 
-    out = frame
-    passes = (mv_col,) if neutralize == 'industry_mv' else (mv_col, *styles)
-    sweeps = 1 if neutralize == 'industry_mv' else STYLE_SWEEPS
-    for _sweep in range(sweeps):
-        for control in passes:
-            out, _ = neutralize_industry_mv(
-                out, factors, industry_col=industry_col, mv_col=control,
-                min_obs=min_obs, min_group_size=min_group_size, suffix='',
-                collect_diagnostics=False)
+    out, _ = neutralize_industry_mv(
+        frame, factors, industry_col=industry_col, mv_col=mv_col,
+        min_obs=min_obs, min_group_size=min_group_size, suffix='',
+        collect_diagnostics=False)
     return out, manifest
 
 
@@ -484,7 +611,6 @@ def evaluate_all(
 __all__ = [
     'NEUTRALIZE_MODES',
     'NEUTRALIZE_STYLE_COLUMNS',
-    'STYLE_SWEEPS',
     'EvalConfig',
     'NeutralizeMode',
     'apply_neutralization',
