@@ -146,7 +146,7 @@
 - **持仓跨分红日样本占比**：除权日股数分档 v3 short 7.19% / mid 49.77% / long 43.04%（涉税股数 56.96%）；lowvol short 17.72% / mid 61.69% / long 20.59%（涉税 79.41%）。捕获现金分红事件 35,464 / 11,036 起（约每月每 13~14 只持仓 1 起）。
 - **合理性核对**：逐档复算 `0.2×short毛额 + 0.1×mid毛额` 与账本代扣税差值 <1e-6 元（30,311,908.74 / 47,479,039.99 完全对上）；实际税率 × 股息率 = 6.9bp / 15.9bp，与实测年化差同量级，税负与股息暴露（1.09% / 1.64%）相称，未出现「低股息却大差异」的接线错误。
 - **结论方向不变**：v3 10.27%→10.19%、lowvol 6.34%→6.18%，排序与成本结论不变；v3 零成本实验的成本优势不受分红税影响，lowvol 成本降 1.8% 来自现金减少而非成本模型变化。两结果自此可按新默认口径引用，解除 TODO-0021 阻断。
-- 复跑：`.venv\Scripts\python.exe docs/evidence/dividend_tax_rerun_20261207/run_rerun.py`（已有 JSON 跳过）后 `compare.py`；单run与汇总 JSON 在 `work/dividend_tax_rerun_20261207/`（work 不入库）。
+- 复跑：`.venv\Scripts\python.exe work/_scratch/dividend_tax_rerun_20261207/run_rerun.py`（已有 JSON 跳过）后 `compare.py`；单run与汇总 JSON 在 `work/dividend_tax_rerun_20261207/`（work 不入库）。
 - 其他 2026-11-30 之前跑过、含现金分红但未留 spec/recipe 的临时实验：只要走 `run_backtest` 默认入口，都会按新分档口径解释；如需旧数，必须显式 flat/0 重跑。
 
 ### 4.5 不受影响

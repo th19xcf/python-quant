@@ -142,6 +142,6 @@ close=4.09 完全吻合。真实涨幅 +0.25%（4.09/4.08），**+10.63% 是复�
 tests/test_limit_table_rules.py tests/test_limit_table_contract.py
 tests/test_limit_board_prefix.py tests/test_pending_items.py` 127 例通过。
 逐字段对照 `fix_600691_20261212.csv`；复现
-`docs/evidence/limit_600691_fix_20261212/rebuild_201507.py --apply --allow-standalone
+`work/_scratch/limit_600691_fix_20261212/rebuild_201507.py --apply --allow-standalone
 --standalone-reason "600691 2015-07-09 档位定案重建"`。
 
