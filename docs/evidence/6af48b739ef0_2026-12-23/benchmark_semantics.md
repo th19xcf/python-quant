@@ -11,8 +11,8 @@ lineage_id=6af48b739ef0 candidate=C3 verdict=eliminate state=ELIMINATED DSR=0.00
 基准为同期同池等权（`equal_weight_all_market` + `total_return`，21 交易日再平衡，t+1 开盘→t+22 开盘，`open` 已乘 `hfq_factor`，剔 ST/停牌/上市<60 日/退市后，日有效 ≥100），同实现复算 2010-01-12~2026-10-27 年化 **8.48%**（议案窗口 2011-08-03 起 8.66%）；000985 同窗口 **2.10%**。
 实现位置：`tools/l3_contract.py:109-127`、`tools/l3_thresholds_cs.py:31`。
 
-| 成本档 | 策略净年化 | `annualized_net_excess`（逐期复利） | 策略年化 − 等权基准年化 |
-|---|---|---|---|
+| 成本档 | 策略净年化 | `annualized_net_excess`（逐期复利） | 策略年化 − 等权基准年化 | 策略年化 − 000985 年化 |
+|---|---|---|---|---|
 | cost_16_5bp | 1.03% | -0.063353 | -7.45pp | 未复算 |
 | cost_25bp | 0.51% | -0.068149 | -7.97pp | 未复算 |
 | cost_21_7bp | 0.71% | -0.066290 | -7.77pp | 未复算 |
