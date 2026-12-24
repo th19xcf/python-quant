@@ -10,7 +10,14 @@ import polars as pl
 import pytest
 
 from tools.benchmark_equal_weight import _annualize
-from tools.excess_alignment import TOL, align_excess, annualize
+from tools.excess_alignment import (
+    TOL,
+    WindowShiftError,
+    align_excess,
+    annualize,
+    default_benchmark_path,
+    main,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_JSON = ROOT / 'work' / 'benchmark_equal_weight_2026-12-24.json'
@@ -49,11 +56,15 @@ def test_strategy_shorter_than_benchmark_truncates():
     strategy = _series(_flat(60, 0.02))
     with pytest.raises(ValueError, match='allow-partial'):
         align_excess(strategy, benchmark)
-    result = align_excess(strategy, benchmark, allow_partial=True)
+    with pytest.raises(WindowShiftError, match='窗口位移'):
+        align_excess(strategy, benchmark, allow_partial=True)
+    result = align_excess(strategy, benchmark, allow_partial=True,
+                          accept_window_shift=True)
     assert result['K'] == 60
     assert result['start'] == FIRST.isoformat()
     assert result['dropped']['count'] == 40
     assert result['dropped']['dates'] == benchmark['date'].to_list()[60:]
+    assert result['window_shift']['triggered'] is True
 
 
 def test_middle_gap_dropped_on_both_sides():
@@ -64,9 +75,12 @@ def test_middle_gap_dropped_on_both_sides():
     benchmark = _series(benchmark_returns)
     missing = strategy['date'][40]
     strategy = strategy.filter(pl.col('date') != missing)
-    result = align_excess(strategy, benchmark)
+    result = align_excess(strategy, benchmark, accept_window_shift=True)
     assert result['K'] == 89
-    assert result['dropped'] == {'count': 1, 'dates': [missing]}
+    assert result['dropped']['count'] == 1
+    assert result['dropped']['dates'] == [missing]
+    assert result['window_shift']['triggered'] is True
+    assert abs(result['window_shift']['impact'] - 0.0078) < 1e-4
     assert result['start'] == FIRST.isoformat()
     cum_s = 1.004 ** 89 - 1.0
     assert abs(result['strategy_cumulative'] - cum_s) < 1e-9
@@ -84,11 +98,33 @@ def test_date_index_misaligned_raises():
 def test_coverage_guard_boundary():
     """覆盖率 80% 恰好在阈值上放行，79% 必须报错。"""
     benchmark = _series(_flat(100, 0.004))
-    at_limit = align_excess(_series(_flat(80, 0.01)), benchmark)
+    at_limit = align_excess(_series(_flat(80, 0.01)), benchmark,
+                            accept_window_shift=True)
     assert at_limit['K'] == 80
     assert abs(at_limit['coverage'] - 0.8) < TOL
     with pytest.raises(ValueError, match='覆盖率'):
         align_excess(_series(_flat(79, 0.01)), benchmark)
+
+
+def test_tail_big_period_triggers_window_shift_warning(tmp_path, capsys):
+    """末尾 −12% 大单期被剔除时触发告警，未带 --accept-window-shift 退出码非 0。"""
+    returns = _flat(60, 0.004)
+    returns[-1] = -0.12
+    benchmark = _series(returns)
+    strategy = _series(returns[:-1])
+    with pytest.raises(WindowShiftError, match='窗口位移'):
+        align_excess(strategy, benchmark)
+    strategy_path = tmp_path / 'strategy.csv'
+    benchmark_path = tmp_path / 'benchmark.csv'
+    strategy.write_csv(strategy_path)
+    benchmark.write_csv(benchmark_path)
+    argv = ['--strategy', str(strategy_path), '--benchmark', str(benchmark_path)]
+    assert main(argv) == 2
+    printed = capsys.readouterr().out
+    assert '窗口位移告警' in printed
+    assert '同窗口径' in printed and '交集口径' in printed
+    assert main([*argv, '--accept-window-shift']) == 0
+    assert '窗口位移告警' in capsys.readouterr().out
 
 
 def test_duplicated_dates_rejected():
@@ -104,6 +140,13 @@ def test_annualize_matches_benchmark_tool():
     assert abs(annualize(2.7523839510953563, 195) - 0.0847807900293418) < 1e-12
     assert abs(annualize(2.7523839510953563, 195)
                - _annualize(2.7523839510953563, 195, 21)) < TOL
+
+
+@pytest.mark.skipif(not BENCH_JSON.is_file(), reason='本地无判决基准逐期产物')
+def test_default_benchmark_resolves_to_tool_output():
+    """``--benchmark`` 缺省时只认判决基准工具的逐期输出，不退回其它来源。"""
+    assert default_benchmark_path().name.startswith('benchmark_equal_weight_')
+    assert default_benchmark_path() == BENCH_JSON
 
 
 @pytest.mark.skipif(not BENCH_JSON.is_file(), reason='本地无判决基准逐期产物')

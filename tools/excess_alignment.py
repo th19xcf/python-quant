@@ -25,6 +25,11 @@
 
 序列格式：``date`` + 逐期收益列（``return`` / ``ret`` / ``r`` 任一），
 ``.csv`` 直接读，``.json`` 支持 ``{"periods": [...]}`` 或记录数组。
+
+基准侧只有一个合法来源：``tools/benchmark_equal_weight.py --json`` 的逐期输出
+（``work/benchmark_equal_weight_<日期>.json``）。``--benchmark`` 缺省即取该目录
+下最新一份，禁止另造第二条基准序列（策略自带的基准列、回测产物的 benchmark 列
+一律不得混入）。
 """
 
 from __future__ import annotations
@@ -41,11 +46,16 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+#: 基准序列唯一来源：判决基准工具的逐期输出文件名模式
+BENCHMARK_GLOB = 'benchmark_equal_weight_*.json'
+
 #: 再平衡间隔（交易日）与年化轴，与 ``tools/benchmark_equal_weight.py`` 一致
 HORIZON = 21
 TRADING_DAYS = 252.0
 #: 交集覆盖率下限：低于它即视为日期索引错位，须显式 ``--allow-partial``
 MIN_COVERAGE = 0.8
+#: 被剔除期对累计收益的影响上限（小数）：超过即视为窗口位移，须显式确认
+WINDOW_SHIFT_PP = 0.005
 #: 数值比较容差：年化一律按容差比较，禁用 ``==``
 TOL = 1e-12
 
@@ -114,6 +124,18 @@ def _normalize(source: object, label: str) -> pl.DataFrame:
     return series
 
 
+class WindowShiftError(ValueError):
+    """被剔除期显著改变累计收益：须显式接受窗口位移才放行。
+
+    ``payload`` 带完整结果（含 ``window_shift`` 与剔除明细），供调用方打印后
+    以非 0 退出码结束，而不是静默按交集口径出数。
+    """
+
+    def __init__(self, message: str, payload: dict[str, object]):
+        super().__init__(message)
+        self.payload = payload
+
+
 def align_excess(
     strategy: object,
     benchmark: object,
@@ -122,6 +144,7 @@ def align_excess(
     trading_days: float = TRADING_DAYS,
     min_coverage: float = MIN_COVERAGE,
     allow_partial: bool = False,
+    accept_window_shift: bool = False,
 ) -> dict[str, object]:
     """取交集窗口后在共同期数上复利年化，返回超额与剔除清单。
 
@@ -133,13 +156,16 @@ def align_excess(
         trading_days: 年化交易日轴（252）。
         min_coverage: 交集期数 / 较长序列期数 的下限，默认 0.8。
         allow_partial: 覆盖率不达标时是否降级计算；``False`` 直接抛错。
+        accept_window_shift: 被剔除期令任一侧累计收益偏移超过
+            ``WINDOW_SHIFT_PP`` 时是否放行；``False`` 抛 ``WindowShiftError``。
 
     Returns:
-        含交集起止、共同期数、两侧年化、逐期超额复利年化、被剔除日期清单
-        （仅列只在一侧出现的期）等字段的字典。
+        含交集起止、共同期数、两侧年化、逐期超额复利年化、被剔除日期与收益
+        清单（仅列只在一侧出现的期），以及 ``window_shift`` 窗口位移块。
 
     Raises:
         ValueError: 序列格式非法、交集为空，或覆盖率不足且未 ``allow_partial``。
+        WindowShiftError: 被判为窗口位移且未 ``accept_window_shift``。
     """
     left = _normalize(strategy, '策略')
     right = _normalize(benchmark, '基准')
@@ -172,7 +198,35 @@ def align_excess(
     # 只列「仅在一侧出现」的期：两侧都有的窗口已进交集，不算剔除
     dropped = sorted((set(left['date'].to_list()) | set(right['date'].to_list()))
                      - set(joined['date'].to_list()))
-    return {
+    left_map = dict(zip(left['date'].to_list(), left['ret'].to_list(), strict=True))
+    right_map = dict(zip(right['date'].to_list(), right['ret'].to_list(), strict=True))
+    detail = [{'date': day, 'strategy': left_map.get(day),
+               'benchmark': right_map.get(day)} for day in dropped]
+
+    # 窗口位移检测：被剔除期让任一侧累计收益偏移多少
+    cum_s_full = float(np.prod(1.0 + left['ret'].to_numpy()) - 1.0)
+    cum_b_full = float(np.prod(1.0 + right['ret'].to_numpy()) - 1.0)
+    impact = max(abs(cum_s_full - cum_s), abs(cum_b_full - cum_b))
+    triggered = impact > WINDOW_SHIFT_PP
+    window_shift = {
+        'triggered': triggered,
+        'accepted': bool(accept_window_shift),
+        'impact': impact,
+        'threshold': WINDOW_SHIFT_PP,
+        'own_window': {
+            'strategy_annualized': annualize(cum_s_full, n_s, horizon, trading_days),
+            'benchmark_annualized': annualize(cum_b_full, n_b, horizon, trading_days),
+            'strategy_periods': n_s,
+            'benchmark_periods': n_b,
+        },
+        'intersection': {
+            'strategy_annualized': ann_s,
+            'benchmark_annualized': ann_b,
+            'annualized_net_excess': ann_e,
+            'K': k,
+        },
+    }
+    result = {
         'horizon': horizon,
         'trading_days': trading_days,
         'strategy_periods': n_s,
@@ -189,28 +243,76 @@ def align_excess(
         'strategy_cumulative': cum_s,
         'benchmark_cumulative': cum_b,
         'excess_cumulative': cum_e,
-        'dropped': {'count': len(dropped), 'dates': dropped},
+        'window_shift': window_shift,
+        'dropped': {'count': len(dropped), 'dates': dropped, 'detail': detail},
     }
+    if triggered and not accept_window_shift:
+        raise WindowShiftError(
+            f'窗口位移：被剔除 {len(dropped)} 期令累计收益偏移 {impact:.2%}'
+            f'（阈值 {WINDOW_SHIFT_PP:.1%}），同窗口径与交集口径不可混用；'
+            '确认按交集窗口对标请加 --accept-window-shift', result)
+    return result
+
+
+def default_benchmark_path(root: Path = ROOT) -> Path:
+    """取判决基准工具最近一次的逐期输出；没有则要求先生成，不退回其它来源。"""
+    candidates = sorted((root / 'work').glob(BENCHMARK_GLOB))
+    if not candidates:
+        raise SystemExit(
+            '未找到判决基准逐期输出，请先跑 '
+            'tools/benchmark_equal_weight.py --json work/benchmark_equal_weight_<日期>.json')
+    return candidates[-1]
+
+
+def _print_window_shift(result: dict[str, object]) -> None:
+    """在有窗口位移时于输出顶部打印显式告警与两套年化。"""
+    shift = result['window_shift']
+    own = shift['own_window']
+    inter = shift['intersection']
+    print(f"!!! 窗口位移告警：被剔除 {result['dropped']['count']} 期，累计收益偏移 "
+          f"{shift['impact'] * 100:.2f}pp（阈值 {shift['threshold'] * 100:.1f}pp）")
+    print('!!! 剔除明细：'
+          + json.dumps(result['dropped']['detail'][:20], ensure_ascii=False))
+    print(f"!!! 同窗口径：策略 {own['strategy_annualized']:.4%}"
+          f"（{own['strategy_periods']} 期）、基准 {own['benchmark_annualized']:.4%}"
+          f"（{own['benchmark_periods']} 期）")
+    print(f"!!! 交集口径：策略 {inter['strategy_annualized']:.4%}、基准 "
+          f"{inter['benchmark_annualized']:.4%}、逐期超额 "
+          f"{inter['annualized_net_excess']:.4%}（{inter['K']} 期）")
+    if not shift['accepted']:
+        print('!!! 确认按交集窗口对标请加 --accept-window-shift')
 
 
 def main(argv: list[str] | None = None) -> int:
     """命令行入口：打印标量摘要（``--json`` 另存完整结果）。"""
     parser = argparse.ArgumentParser(description='超额对标：交集窗口 + 逐期超额复利年化')
     parser.add_argument('--strategy', required=True, help='策略逐期收益序列（csv/json）')
-    parser.add_argument('--benchmark', required=True, help='基准逐期收益序列（csv/json）')
+    parser.add_argument('--benchmark', default=None,
+                        help='基准逐期收益序列；缺省取 work/benchmark_equal_weight_*.json 最新一份')
     parser.add_argument('--horizon', type=int, default=HORIZON)
     parser.add_argument('--trading-days', type=float, default=TRADING_DAYS)
     parser.add_argument('--min-coverage', type=float, default=MIN_COVERAGE)
     parser.add_argument('--allow-partial', action='store_true',
-                        help='覆盖率不足 80% 时仍按部分交集计算')
+                        help='覆盖率不足 80%% 时仍按部分交集计算')
+    parser.add_argument('--accept-window-shift', action='store_true',
+                        help='被剔除期令累计收益偏移超 0.5pp 时仍按交集口径计算')
     parser.add_argument('--json', dest='json_path', default=None,
                         help='把完整结果（含被剔除日期清单）写到该路径')
     args = parser.parse_args(argv)
 
-    result = align_excess(
-        args.strategy, args.benchmark, horizon=args.horizon,
-        trading_days=args.trading_days, min_coverage=args.min_coverage,
-        allow_partial=args.allow_partial)
+    benchmark = args.benchmark or default_benchmark_path()
+    try:
+        result = align_excess(
+            args.strategy, benchmark, horizon=args.horizon,
+            trading_days=args.trading_days, min_coverage=args.min_coverage,
+            allow_partial=args.allow_partial,
+            accept_window_shift=args.accept_window_shift)
+    except WindowShiftError as err:
+        result = err.payload
+        _print_window_shift(result)
+        return 2
+    if result['window_shift']['triggered']:
+        _print_window_shift(result)
     if args.json_path:
         target = Path(args.json_path)
         target.parent.mkdir(parents=True, exist_ok=True)
