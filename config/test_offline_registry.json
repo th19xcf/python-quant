@@ -79,6 +79,7 @@
     "tests/test_baostock_schema_coverage.py",
     "tests/test_baseline_reclaim.py",
     "tests/test_benchmark_alignment.py",
+    "tests/test_benchmark_equal_weight.py",
     "tests/test_beta_matched_baseline.py",
     "tests/test_build_area_map.py",
     "tests/test_build_breadth_ma.py",
