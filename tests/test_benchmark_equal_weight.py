@@ -6,8 +6,14 @@ import datetime as dt
 
 import numpy as np
 import polars as pl
+import pytest
 
-from tools.benchmark_equal_weight import equal_weight_benchmark
+from tools.benchmark_equal_weight import (
+    LOAD_START,
+    SAMPLE_START,
+    equal_weight_benchmark,
+    resolve_start,
+)
 
 D0 = dt.date(2024, 1, 1)
 HORIZON = 2  # 合成面板用 2 日再平衡，口径与生产 21 日同构
@@ -175,3 +181,29 @@ def test_nav_and_annualization_follow_252_axis():
     assert abs(result['cumulative_return'] - (nav[-1] - 1.0)) < 1e-12
     expected = (nav[-1]) ** (252.0 / (len(rets) * HORIZON)) - 1.0
     assert abs(result['annualized_return'] - expected) < 1e-12
+
+
+def test_default_start_keeps_legacy_window():
+    """不传 ``--start`` 时面板起读日与样本起点仍是 2008-12-01 / 2010-01-01。
+
+    这正是既有 195 期结果（2010-01-12~2026-10-27）的输入窗口；两者一旦漂移，
+    默认输出就不再逐位一致。
+    """
+    assert resolve_start() == (LOAD_START, SAMPLE_START)
+    assert resolve_start(None, None) == (dt.date(2008, 12, 1), dt.date(2010, 1, 1))
+
+
+def test_start_moves_panel_and_sample_alike():
+    """``--start`` 同时抬起面板起读日与样本起点；显式 ``--sample-start`` 优先。"""
+    assert resolve_start('2005-01-04') == (dt.date(2005, 1, 4),
+                                           dt.date(2005, 1, 4))
+    assert resolve_start('2005-01-04', '2006-01-04') == (dt.date(2005, 1, 4),
+                                                         dt.date(2006, 1, 4))
+    assert resolve_start(None, '2012-01-04') == (LOAD_START,
+                                                 dt.date(2012, 1, 4))
+
+
+def test_start_before_sample_start_rejected():
+    """样本起点早于面板起读日直接报错，不允许静默产出空序列。"""
+    with pytest.raises(ValueError, match='样本起点早于面板起读日'):
+        resolve_start('2010-01-04', '2009-01-04')

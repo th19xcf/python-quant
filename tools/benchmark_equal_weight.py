@@ -18,11 +18,23 @@
 ``step != horizon`` 时逐期收益区间重叠或留空，年化仍按 ``horizon`` 折算，只用于
 同网格对标的诊断用途。
 
+``LOAD_START`` 与 ``--start`` 的关系：
+
+- 常量 ``LOAD_START = 2008-12-01`` 是**面板起读日**的默认值，只为让再平衡网格有
+  足够相位、并能算出「上市满 60 日」；它同时决定 ``--sample-start`` 的默认值
+  来源。判决样本起点由 ``SAMPLE_START = 2010-01-01`` 单独控制。
+- ``--start`` 同时覆盖这两处：给定 ``--start D`` 时面板从 ``D`` 起读，
+  ``--sample-start`` 缺省也随之取 ``D``；显式给 ``--sample-start`` 时以它为准。
+  故 ``--start 2005-01-04 --step 21 --horizon 21`` 即「2005-01-04 起算的同一口径」。
+- 不传 ``--start`` 时不触碰任何默认值，输出与既有 195 期结果逐位一致（回归用例
+  ``test_default_start_keeps_legacy_window`` 守着 ``resolve_start`` 的返回值）。
+
 用法::
 
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --json work/bench.json
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --step 20 --horizon 20
+    .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --start 2005-01-04
 """
 
 from __future__ import annotations
@@ -55,6 +67,25 @@ SAMPLE_START = date(2010, 1, 1)
 #: 上市满 60 个交易日才纳入；信号日有效股数下限
 MIN_LISTED_DAYS = 60
 MIN_NAMES = 100
+
+
+def resolve_start(start: str | None = None,
+                  sample_start: str | None = None) -> tuple[date, date]:
+    """把 ``--start`` / ``--sample-start`` 解析成「面板起读日 + 判决样本起点」。
+
+    缺省（两者都未给）时返回 ``(LOAD_START, SAMPLE_START)``，即 2008-12-01 /
+    2010-01-01，与引入 ``--start`` 之前的硬编码行为逐位一致；只给 ``--start D``
+    时样本起点跟随 ``D``；显式 ``--sample-start`` 优先。
+    """
+    load_start = date.fromisoformat(start) if start else LOAD_START
+    if sample_start:
+        sample = date.fromisoformat(sample_start)
+    else:
+        sample = load_start if start else SAMPLE_START
+    if sample < load_start:
+        raise ValueError(f'样本起点早于面板起读日：sample_start={sample} '
+                         f'load_start={load_start}')
+    return load_start, sample
 
 
 def _calendar_index(calendar: list, values: pl.Series, default: int) -> np.ndarray:
@@ -259,13 +290,18 @@ def main(argv: list[str] | None = None) -> int:
                         help='持有期（交易日），远期收益 open[t+h+1]/open[t+1]-1')
     parser.add_argument('--min-names', type=int, default=MIN_NAMES)
     parser.add_argument('--min-listed', type=int, default=MIN_LISTED_DAYS)
-    parser.add_argument('--sample-start', default=SAMPLE_START.isoformat())
+    parser.add_argument('--start', default=None,
+                        help='面板起读日（默认 2008-12-01）；给定后 --sample-start '
+                             '缺省同取该日')
+    parser.add_argument('--sample-start', default=None,
+                        help='判决样本起点（默认 2010-01-01，或 --start 的值）')
     args = parser.parse_args(argv)
 
-    panel, basic, st_intervals = load_panel()
+    load_start, sample_start = resolve_start(args.start, args.sample_start)
+    panel, basic, st_intervals = load_panel(load_start)
     result = equal_weight_benchmark(
         panel, basic, st_intervals, step=args.step, horizon=args.horizon,
-        sample_start=date.fromisoformat(args.sample_start),
+        sample_start=sample_start,
         min_names=args.min_names, min_listed_days=args.min_listed)
     if args.json_path:
         target = Path(args.json_path)
