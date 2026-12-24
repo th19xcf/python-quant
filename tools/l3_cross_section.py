@@ -9,22 +9,25 @@
   收盘动量 ``close[t] / close[t-lookback] - 1``（``lookback`` 取
   ``signal_definition.lookback``，缺省 20）。后者与仓库既有 RankIC 研究口径
   （``src/advice/factor_eval.py`` 的每日截面 Spearman）同源。
-- **前瞻收益**：``close[window.end] / close[signal_date] - 1``，即 h 个交易日
-  close-to-close；与 ``factor_eval.add_forward_returns`` 的
-  ``close.shift(-h)/close - 1`` 同口径。执行仍在 t+1 开盘，IC 与执行价分离。
+- **前瞻收益**：``open[signal_date+1] / open[signal_date+1+h]`` 反向，即
+  ``open.shift(-(h+1))/open.shift(-1) - 1``：t+1 开盘进、t+h+1 开盘出（标准
+  §2.7 / RD-14 的 ``t+1→t+22`` 开盘口径，h=21）。价格取冻结行情 ``open``
+  列（点时前复权、as_of=data_end；区间内复权因子恒定，比值与后复权一致）。
 - **中性化**：主口径 ``none``（``spec.ic_definition.neutralization`` 缺省
   ``none``）。仓库既有实测（``docs/中性化AB实测_2026-11-11.md``）显示主链路
   A1 不中性化，行业+lnMV 只是规范、未接主口径；其它取值显式失败，不静默降级。
 - **样本筛选**：当日有收盘价、非停牌（``volume<=0`` 视为停牌）、上市满 60 个
-  交易日（A.4.5）、未被 ``spec.excluded_codes`` 排除；ST 无风险警示名单接入，
-  ``metadata.st_filter`` 记 ``unwired``（标准已登记为已知限制）。
+  交易日（A.4.5）、未被 ``spec.excluded_codes`` 排除；ST 按日区间剔除（
+  ``meta/st/raw/namechange_tushare_20261121.parquet`` 的 tushare ``namechange``
+  重建区间），ST 票不进基准池也不进分组，``metadata.st_filter`` 记 ``wired``。
 - **缺失处理**：因子或前瞻收益缺失的个股按 pairwise 剔除，不补值、不插值。
 - **截面聚合**：每个调仓日（窗口信号日）一个 Spearman RankIC；有效股票少于
   ``MIN_PAIRS=30`` 的调仓日 RankIC 记 NaN 并不参与均值。
 - **新股**：上市不足 60 个交易日不进入截面，也不进入持仓（A.4.5）。
 - **退市回收**：按 A.4.7 固定优先顺序。调用方可用 ``delisting_recovery`` 传入
   ``{code: {"price": x, "basis": "..."}}``；未提供时按最后收盘价乘 0.5 核销，
-  ``basis`` 记「折价」。
+  ``basis`` 记「折价」。折价口径保留为主列，同时并列输出「零回收」敏感性
+  （``*_zero_recovery``：折价票直接剔除，不替代主列）。
 
 本模块只做横截面输入构造：不取数（只消费 S2 冻结描述与 S3 窗口）、不撮合、
 不统计、不判决。
@@ -34,12 +37,19 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 import polars as pl
 
 from tools import l3_stats as stats
+
+#: ST 区间原始来源（tushare ``namechange`` 全量改名记录）。
+ST_RAW_REL = 'data/local_store/meta/st/raw/namechange_tushare_20261121.parquet'
+#: 缺 ``end_date`` 的 ST 区间视为仍有效，用远未来日兜底（与 ``st_filter_ab`` 同口径）。
+ST_OPEN_END = date(2099, 12, 31)
+ROOT = Path(__file__).resolve().parents[1]
 
 #: 单日 RankIC 所需的最少有效股票数（与既有研究 MIN_PAIRS 一致）。
 MIN_PAIRS = 30
@@ -109,6 +119,71 @@ def _value_map(frame: pl.DataFrame, dates: Sequence[date],
     return out
 
 
+def load_st_intervals(path: str | Path | None = None
+                      ) -> dict[str, list[tuple[date, date]]]:
+    """从 tushare ``namechange`` 原始表重建逐段 ST 区间（与 ``st_filter_ab`` 同源）。
+
+    返回 ``{ts_code: [(start, end), ...]}``，``end`` 缺省记为 :data:`ST_OPEN_END`。
+    源文件缺失直接抛错，不得静默退化为「ST 未接线」。
+    """
+    target = Path(path) if path is not None else ROOT / ST_RAW_REL
+    if not target.exists():
+        raise CrossSectionError(f'ST 名单缺失：{target}（禁止退化为未接线）')
+    frame = pl.read_parquet(target)
+    missing = [column for column in ('ts_code', 'name', 'start_date', 'end_date')
+               if column not in frame.columns]
+    if missing:
+        raise CrossSectionError(f'ST 名单缺列：{missing}（{target}）')
+
+    def as_date(column: str) -> pl.Expr:
+        if frame.schema[column] == pl.Utf8:
+            return (pl.when(pl.col(column).str.strip_chars().str.len_chars() == 0)
+                    .then(None).otherwise(pl.col(column))
+                    .str.strptime(pl.Date, '%Y%m%d', strict=False))
+        if isinstance(frame.schema[column], pl.Datetime):
+            return pl.col(column).dt.date()
+        return pl.col(column).cast(pl.Date)
+
+    named = frame.select(
+        pl.col('ts_code').cast(pl.Utf8),
+        pl.col('name').cast(pl.Utf8).str.to_uppercase().str.contains('ST')
+        .alias('is_st'),
+        as_date('start_date').alias('start_date'),
+        as_date('end_date').alias('end_date'),
+    ).filter(pl.col('is_st'))
+    out: dict[str, list[tuple[date, date]]] = {}
+    for code, start, end in zip(named['ts_code'].to_list(),
+                                named['start_date'].to_list(),
+                                named['end_date'].to_list(), strict=False):
+        if start is None:
+            continue
+        out.setdefault(code, []).append((start, end or ST_OPEN_END))
+    return out
+
+
+def _normalize_st_intervals(
+        intervals: Mapping[str, Any] | None
+) -> dict[str, list[tuple[date, date]]]:
+    if intervals is None:
+        return load_st_intervals()
+    out: dict[str, list[tuple[date, date]]] = {}
+    for code, spans in intervals.items():
+        rows: list[tuple[date, date]] = []
+        for span in spans or ():
+            start = _parse_date(span[0], f'st_intervals[{code}].start')
+            raw_end = span[1] if len(span) > 1 else None
+            end = (_parse_date(raw_end, f'st_intervals[{code}].end')
+                   if raw_end else ST_OPEN_END)
+            rows.append((start, end))
+        out[str(code)] = rows
+    return out
+
+
+def _is_st(code: str, day: date,
+           intervals: Mapping[str, Sequence[tuple[date, date]]]) -> bool:
+    return any(start <= day <= end for start, end in intervals.get(code, ()))
+
+
 def _conventions(spec: Mapping[str, Any]) -> dict[str, Any]:
     signal = spec.get('signal_definition')
     if not isinstance(signal, Mapping):
@@ -127,10 +202,11 @@ def _conventions(spec: Mapping[str, Any]) -> dict[str, Any]:
         raise CrossSectionError(
             f'横截面主口径只支持 neutralization=none，实际 {neutral!r}；'
             '行业/lnMV 中性化尚未接入主链路，不得静默降级')
-    forward_price = str(ic.get('forward_price', 'close')).strip().lower()
-    if forward_price != 'close':
+    forward_price = str(ic.get('forward_price', 'open')).strip().lower()
+    if forward_price != 'open':
         raise CrossSectionError(
-            f'横截面主口径只支持 close-to-close，实际 forward_price={forward_price!r}')
+            '横截面主口径只支持 open[t+1]→open[t+h+1]，'
+            f'实际 forward_price={forward_price!r}')
     return {
         'factor_field': factor_field,
         'lookback': lookback,
@@ -251,6 +327,7 @@ def build_cross_section(  # noqa: C901
     factor_field: str | None = None,
     list_dates: Mapping[str, Any] | None = None,
     delisting_recovery: Mapping[str, Any] | None = None,
+    st_intervals: Mapping[str, Any] | None = None,
     min_pairs: int = MIN_PAIRS,
     min_valid_stocks: int = DEFAULT_MIN_VALID_STOCKS,
 ) -> dict[str, Any]:
@@ -285,26 +362,34 @@ def build_cross_section(  # noqa: C901
 
     dates_map: dict[str, list[date]] = {}
     close_map: dict[str, dict[date, float]] = {}
+    open_map: dict[str, dict[date, float]] = {}
     volume_map: dict[str, dict[date, float]] = {}
     factor_map: dict[str, dict[date, float]] = {}
     listed_map: dict[str, date | None] = {}
     for code in universe:
         frame = frames[code]
+        if 'open' not in frame.columns:
+            raise CrossSectionError(
+                f'{code}: 行情缺 open 列，无法按 open[t+1]→open[t+h+1] 计算前瞻收益')
         dates = _frame_dates(frame, code)
         dates_map[code] = dates
         close_map[code] = _value_map(frame, dates, 'close')
+        open_map[code] = _value_map(frame, dates, 'open')
         if 'volume' in frame.columns:
             volume_map[code] = _value_map(frame, dates, 'volume')
         if field and field in frame.columns:
             factor_map[code] = _value_map(frame, dates, field)
         listed_map[code] = _listed_date(code, dates, sample_start, list_dates)
     use_field = bool(field) and bool(factor_map)
+    st_map = _normalize_st_intervals(st_intervals)
 
     calendar = sorted({day for dates in dates_map.values() for day in dates})
     calendar_index = {day: index for index, day in enumerate(calendar)}
 
     rank_ic: list[float] = []
     long_excess: list[float] = []
+    long_excess_zero: list[float] = []
+    benchmark_zero: list[float] = []
     stock_counts: list[int] = []
     weights: list[list[float]] = []
     window_ids: list[str] = []
@@ -325,11 +410,21 @@ def build_cross_section(  # noqa: C901
             skipped.append(f'{window["window_id"]}:no_signal_date')
             continue
         signal_date = _parse_date(signal_value, 'window.signal_date')
-        window_end = _parse_date(window['end'], 'window.end')
+        position = calendar_index.get(signal_date)
+        entry_position = None if position is None else position + 1
+        exit_position = None if entry_position is None else entry_position + h
+        if exit_position is None or exit_position >= len(calendar):
+            skipped.append(f'{window["window_id"]}:forward_beyond_calendar')
+            continue
+        entry_date = calendar[entry_position]
+        exit_date = calendar[exit_position]
         scores: dict[str, float] = {}
         forwards: dict[str, float] = {}
+        forwards_zero: dict[str, float] = {}
         for code in universe:
             if code in excluded:
+                continue
+            if _is_st(code, signal_date, st_map):
                 continue
             dates = dates_map[code]
             if not dates or not _is_mature(code, signal_date, dates, listed_map[code]):
@@ -349,12 +444,16 @@ def build_cross_section(  # noqa: C901
                 continue
             scores[code] = value
             forward, basis = _forward_return_with_code(
-                code, close, dates, signal_date, window_end, delisting_recovery)
+                code, open_map[code], close, dates, entry_date, exit_date,
+                delisting_recovery)
             if forward is not None:
                 forwards[code] = forward
-            if basis and basis != 'close':
+                if basis == 'open':
+                    forwards_zero[code] = forward
+            if basis and basis != 'open':
                 delisting.append({'window_id': window['window_id'], 'ts_code': code,
-                                  'basis': basis, 'forward_return': forward})
+                                  'basis': basis, 'forward_return': forward,
+                                  'forward_return_zero_recovery': None})
         valid = sorted(scores)
         if len(valid) < min_pairs:
             skipped.append(f'{window["window_id"]}:valid_stocks_lt_{min_pairs}')
@@ -390,9 +489,21 @@ def build_cross_section(  # noqa: C901
             skipped.append(f'{window["window_id"]}:{label}_decile_empty')
             continue
         excess = float(top_mean - benchmark)
+        # 零回收敏感性主列并列：折价票直接剔除（不折价、不按最后价），
+        # 基准池与多头组同口径重算，仅作对照，不替代折价主列。
+        benchmark_zero_value = _mean(list(forwards_zero.values()))
+        top_zero_mean = _mean([forwards_zero[code] for code in top
+                               if code in forwards_zero])
+        if benchmark_zero_value is None:
+            excess_zero = float('nan')
+        else:
+            benchmark_zero.append(benchmark_zero_value)
+            excess_zero = (float('nan') if top_zero_mean is None
+                           else float(top_zero_mean - benchmark_zero_value))
 
         rank_ic.append(ic)
         long_excess.append(excess)
+        long_excess_zero.append(excess_zero)
         stock_counts.append(len(valid))
         segments[int(window['segment'])].append(ic)
         window_ids.append(window['window_id'])
@@ -406,9 +517,9 @@ def build_cross_section(  # noqa: C901
         panel_forward.append({code: forwards[code] for code in ic_codes})
 
     ic_by_lag = _ic_by_lag(
-        windows, universe, dates_map, close_map, factor_map if use_field else None,
-        excluded, listed_map, lookback, h, calendar, calendar_index,
-        delisting_recovery)
+        windows, universe, dates_map, open_map, close_map,
+        factor_map if use_field else None, excluded, listed_map, lookback, h,
+        calendar, calendar_index, delisting_recovery, st_map)
     n_windows = len(rank_ic)
     reasons: list[str] = []
     if n_windows == 0:
@@ -428,7 +539,7 @@ def build_cross_section(  # noqa: C901
             'formula': ('field_value' if use_field
                         else 'close[t]/close[t-lookback]-1'),
         },
-        'forward': 'close[window.end]/close[signal_date]-1',
+        'forward': 'open[signal_date+1]/open[signal_date+h+1]-1',
         'neutralization': conventions['neutralization'],
         'forward_price': conventions['forward_price'],
         'winsorize': conventions['winsorize'],
@@ -439,13 +550,16 @@ def build_cross_section(  # noqa: C901
         'new_stock_days': NEW_STOCK_DAYS,
         'line': line,
         'long_group_index': int(long_index),
-        'st_filter': 'unwired',
+        'st_filter': 'wired:tushare_namechange',
         'delisting_default_basis': '折价',
+        'zero_recovery_basis': 'drop_delisted',
         'skipped_windows': skipped,
     }
     return {
         'rank_ic': rank_ic,
         'long_excess': long_excess,
+        'long_excess_zero_recovery': long_excess_zero,
+        'benchmark_zero_recovery': benchmark_zero,
         'cost': [0.0] * n_windows,
         'decile_annual_net_excess': decile_annual,
         'year_net_excess': year_net,
@@ -471,19 +585,20 @@ def build_cross_section(  # noqa: C901
     }
 
 
-def _forward_return_with_code(  # noqa: C901
-    code: str, close: Mapping[date, float], dates: Sequence[date],
-    signal_date: date, window_end: date,
+def _forward_return_with_code(
+    code: str, open_prices: Mapping[date, float], close: Mapping[date, float],
+    dates: Sequence[date], entry_date: date, exit_date: date,
     recovery: Mapping[str, Any] | None,
 ) -> tuple[float | None, str]:
-    start = close.get(signal_date)
+    """open[t+1]→open[t+h+1]；退市按 A.4.7 回收价对 entry 开盘折价核销。"""
+    start = open_prices.get(entry_date)
     if start is None or start <= 0:
         return None, ''
-    end = close.get(window_end)
+    end = open_prices.get(exit_date)
     if end is not None and end > 0:
-        return float(end / start - 1.0), 'close'
+        return float(end / start - 1.0), 'open'
     last = dates[-1] if dates else None
-    if last is not None and last < window_end:
+    if last is not None and last < exit_date:
         last_close = close.get(last)
         if last_close is None or last_close <= 0:
             return None, ''
@@ -496,6 +611,7 @@ def _ic_by_lag(
     windows: Mapping[str, Any],
     universe: Sequence[str],
     dates_map: Mapping[str, Sequence[date]],
+    open_map: Mapping[str, Mapping[date, float]],
     close_map: Mapping[str, Mapping[date, float]],
     factor_map: Mapping[str, Mapping[date, float]] | None,
     excluded: set[str],
@@ -505,6 +621,7 @@ def _ic_by_lag(
     calendar: Sequence[date],
     calendar_index: Mapping[date, int],
     delisting_recovery: Mapping[str, Any] | None,
+    st_map: Mapping[str, Sequence[tuple[date, date]]],
 ) -> list[float]:
     results: list[float] = []
     for lag in range(LAG_MAX + 1):
@@ -516,14 +633,18 @@ def _ic_by_lag(
             position = calendar_index.get(signal_date)
             if position is None:
                 continue
-            end_position = position + (lag + 1) * h
-            if end_position >= len(calendar):
+            entry_position = position + lag * h + 1
+            exit_position = entry_position + h
+            if exit_position >= len(calendar):
                 continue
-            window_end = calendar[end_position]
+            entry_date = calendar[entry_position]
+            exit_date = calendar[exit_position]
             scores: dict[str, float] = {}
             forwards: dict[str, float] = {}
             for code in universe:
                 if code in excluded:
+                    continue
+                if _is_st(code, signal_date, st_map):
                     continue
                 dates = dates_map[code]
                 if not dates or not _is_mature(code, signal_date, dates,
@@ -538,7 +659,8 @@ def _ic_by_lag(
                 if value is None:
                     continue
                 forward, _basis = _forward_return_with_code(
-                    code, close, dates, signal_date, window_end, delisting_recovery)
+                    code, open_map[code], close, dates, entry_date, exit_date,
+                    delisting_recovery)
                 if forward is None:
                     continue
                 scores[code] = value

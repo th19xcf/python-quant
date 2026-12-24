@@ -72,7 +72,7 @@ def _unit_spec(codes: list[str], start: str) -> dict:
                 'standardize': 'zscore', 'missing': 'drop',
             },
         },
-        'ic_definition': {'method': 'spearman'},
+        'ic_definition': {'method': 'spearman', 'forward_price': 'open'},
         'stock_universe': {'codes': codes, 'start': start},
     }
 
@@ -86,6 +86,13 @@ def _frozen(spec: dict, frames: dict[str, pl.DataFrame], start: str,
 
 def _codes(count: int) -> list[str]:
     return [f'{600000 + index:06d}.SH' for index in range(count)]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_st_names(monkeypatch):
+    """单测不依赖本地 ST 原始表；ST 用例显式传 ``st_intervals``。"""
+    monkeypatch.setattr(cross_section, 'load_st_intervals',
+                        lambda path=None: {})
 
 
 def test_normal_cross_section_builds_rank_ic_sequence():
@@ -171,6 +178,15 @@ def _delisting_env():
     return delisted, frames, spec, frozen, windows
 
 
+def _open_entry(frames: dict[str, pl.DataFrame], code: str,
+                signal_date: date) -> tuple[date, float]:
+    frame = frames[code]
+    dates = frame['date'].to_list()
+    entry = next(day for day in dates if day > signal_date)
+    values = dict(zip(dates, frame['open'].to_list(), strict=True))
+    return entry, values[entry]
+
+
 def test_delisting_default_recovery_is_half_last_close():
     delisted, frames, spec, frozen, windows = _delisting_env()
 
@@ -180,12 +196,14 @@ def test_delisting_default_recovery_is_half_last_close():
     assert result['delisting']
     record = result['delisting'][0]
     assert record['basis'] == '折价'
+    assert record['forward_return_zero_recovery'] is None
     window = next(item for item in windows['windows']
                   if item['window_id'] == record['window_id'])
     frame = frames[delisted]
     dates = frame['date'].to_list()
     close = dict(zip(dates, frame['close'].to_list(), strict=True))
-    start = close[date.fromisoformat(window['signal_date'])]
+    _, start = _open_entry(frames, delisted,
+                           date.fromisoformat(window['signal_date']))
     last_close = close[dates[-1]]
     expected = 0.5 * last_close / start - 1.0
     assert math.isclose(record['forward_return'], expected,
@@ -207,9 +225,100 @@ def test_delisting_recovery_override_uses_provided_price():
     assert record['basis'] == '清算'
     window = next(item for item in windows['windows']
                   if item['window_id'] == record['window_id'])
-    start = close[date.fromisoformat(window['signal_date'])]
+    _, start = _open_entry(frames, delisted,
+                           date.fromisoformat(window['signal_date']))
     assert math.isclose(record['forward_return'], last_close / start - 1.0,
                         rel_tol=0, abs_tol=1e-12)
+
+
+def test_zero_recovery_sensitivity_column_is_reported_alongside_discount():
+    delisted, frames, spec, frozen, windows = _delisting_env()
+
+    result = cross_section.build_cross_section(
+        spec, frozen, frames, windows, min_pairs=3, min_valid_stocks=11)
+
+    assert result['metadata']['delisting_default_basis'] == '折价'
+    assert result['metadata']['zero_recovery_basis'] == 'drop_delisted'
+    assert len(result['long_excess_zero_recovery']) == result['n_windows']
+    assert result['long_excess'] and all(
+        math.isfinite(value) for value in result['long_excess'])
+    assert result['delisting']
+    assert all(record['forward_return_zero_recovery'] is None
+               for record in result['delisting'])
+    discounted = {record['window_id'] for record in result['delisting']}
+    for position, window_id in enumerate(result['window_ids']):
+        if window_id in discounted:
+            value = result['long_excess_zero_recovery'][position]
+            assert math.isnan(value) or math.isfinite(value)
+
+
+def _manual_env(h: int = 2):
+    codes = [f'{600000 + index:06d}.SH' for index in range(5)]
+    days = _weekdays(date(2020, 1, 1), 8)
+    frames: dict[str, pl.DataFrame] = {}
+    for index, code in enumerate(codes):
+        base = 10.0 + index
+        entry = 100.0 + index
+        forward = 0.05 * (index + 1)
+        frames[code] = pl.DataFrame({
+            'date': days,
+            'open': [7.0, 8.0, entry, entry * 1.02,
+                     entry * (1.0 + forward), entry, entry, entry],
+            'close': [base + 0.1 * (index + 1) * step for step in range(8)],
+            'volume': [1_000_000.0] * len(days),
+        })
+    frozen = {'universe': codes, 'sample_start': days[0].isoformat()}
+    windows = {
+        'line': 'cs_bottom_decile_long', 'h': h, 'K_void': 0,
+        'windows': [{
+            'window_id': 'cs#0000', 'index': 0,
+            'line': 'cs_bottom_decile_long',
+            'segment': 0, 'start': days[2].isoformat(),
+            'end': days[2 + h].isoformat(),
+            'days': [day.isoformat() for day in days[2:2 + h]],
+            'day_count': h, 'signal_date': days[1].isoformat(),
+            'observation_start': None, 'observation_end': None,
+            'void': False, 'void_reason': None, 'missing_days': [],
+        }],
+    }
+    spec = {
+        'hold_period_h': h,
+        'signal_definition': {'lookback': 1},
+        'ic_definition': {'method': 'spearman', 'forward_price': 'open'},
+    }
+    return codes, days, frames, frozen, windows, spec
+
+
+def test_forward_return_uses_next_open_to_open_at_h_plus_one():
+    codes, days, frames, frozen, windows, spec = _manual_env()
+
+    result = cross_section.build_cross_section(
+        spec, frozen, frames, windows, st_intervals={},
+        min_pairs=3, min_valid_stocks=3)
+
+    assert result['n_windows'] == 1
+    forwards = result['panel']['forward_returns'][0]
+    # t+1 开盘 100 → t+3（h=2）开盘 105；收盘价（约 10 元）完全不参与
+    assert forwards[0] == pytest.approx(105.0 / 100.0 - 1.0, rel=0, abs=1e-12)
+    assert forwards[-1] == pytest.approx(0.25, rel=0, abs=1e-12)
+    assert result['metadata']['forward'] == (
+        'open[signal_date+1]/open[signal_date+h+1]-1')
+    assert result['metadata']['forward_price'] == 'open'
+
+
+def test_st_codes_are_removed_from_pool_and_groups():
+    codes, days, frames, frozen, windows, spec = _manual_env()
+
+    result = cross_section.build_cross_section(
+        spec, frozen, frames, windows,
+        st_intervals={codes[0]: [(days[0], days[-1])]},
+        min_pairs=2, min_valid_stocks=2)
+
+    assert result['metadata']['st_filter'] == 'wired:tushare_namechange'
+    assert result['stock_counts'] == [len(codes) - 1]
+    assert np.isnan(result['panel']['signal'][0][0])
+    assert np.isnan(result['panel']['forward_returns'][0][0])
+    assert set(result['execution_signal']['cs#0000']) == {codes[1]}
 
 
 def _e2e_spec(codes: list[str]) -> dict:
@@ -230,7 +339,7 @@ def _e2e_spec(codes: list[str]) -> dict:
         },
         'ic_definition': {
             'method': 'spearman', 'neutralization': 'none',
-            'forward_price': 'close',
+            'forward_price': 'open',
         },
         'stock_universe': {'codes': codes},
         'nw_lag_rule': contract.NW_LAG_RULE,
