@@ -505,18 +505,27 @@ def _build_engine(config: Any) -> Any:
     return AdviceEngine(config=config)
 
 
-def resolve_signal_date(store_root: Path, reference: date) -> date:
-    """本地个股行情的最新日期（不晚于 ``reference``），读不到时退回 ``reference``。"""
+def latest_stock_date(store_root: Path) -> date | None:
+    """``meta/daily_index.parquet`` 里个股行情的最新日期；读不到返回 ``None``。"""
     import polars as pl  # noqa: PLC0415
 
     path = store_root / 'meta' / 'daily_index.parquet'
     if not path.is_file():
-        return reference
+        return None
     frame = pl.read_parquet(path, columns=['data_type', 'end'])
     ends = [item for item in frame.filter(
         pl.col('data_type') == 'stock')['end'].to_list()
-        if isinstance(item, date) and item <= reference]
-    return max(ends) if ends else reference
+        if isinstance(item, date)]
+    return max(ends) if ends else None
+
+
+def resolve_signal_date(store_root: Path, reference: date) -> date:
+    """信号日 = 本地个股行情实际末端；读不到才用 ``reference``。
+
+    末端早于 ``reference`` 时不再静默回退：是否允许按旧数据出单由 ``main``
+    的 ``--allow-fallback`` 决定，且输出必须标注实际使用日期。
+    """
+    return latest_stock_date(store_root) or reference
 
 
 def build_universe(config: Any, store_root: Path,
@@ -553,6 +562,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         help='忽略收盘后 15:30 的时间检查')
     parser.add_argument('--allow-stale', action='store_true',
                         help='数据 critical 陈旧时仍出单（输出标记 STALE）')
+    parser.add_argument('--allow-fallback', action='store_true',
+                        help='行情末端早于基准日时按实际末端出单（输出标注实际使用日期）')
     return parser
 
 
@@ -600,6 +611,12 @@ def main(argv: list[str] | None = None, *,
     config = default_config()
     signal_day, universe = (universe_builder or build_universe)(
         config, args.store_root, reference)
+    if signal_day < reference and not args.allow_fallback:
+        print_data_status(fresh)
+        print(f'[拒绝出单] 本地个股行情只到 {signal_day}，早于请求基准日 {reference}'
+              f'（缺信号日 {signal_day} 之后至 {reference} 的行情）；'
+              f'确需按旧数据出单请显式加 --allow-fallback，输出会标注实际使用日期')
+        return EXIT_STALE
     if not universe.kept:
         print_data_status(fresh)
         print(f'[数据不足] 选池后无剩余标的（信号日 {signal_day}）：{universe.counts_text()}；'
@@ -607,10 +624,16 @@ def main(argv: list[str] | None = None, *,
         return EXIT_NO_DATA
     engine = (engine_factory or _build_engine)(config)
     args.out_root.mkdir(parents=True, exist_ok=True)
-    result = engine.generate(as_of=signal_day, equity=args.equity,
-                             tiers=default_output_tiers(),
-                             daily_dir=args.out_root, persist_daily=True,
-                             generated_at=generated_at, codes=universe.kept)
+    try:
+        result = engine.generate(as_of=signal_day, equity=args.equity,
+                                 tiers=default_output_tiers(),
+                                 daily_dir=args.out_root, persist_daily=True,
+                                 generated_at=generated_at, codes=universe.kept,
+                                 strict_as_of=not args.allow_fallback)
+    except ValueError as exc:
+        print_data_status(fresh)
+        print(f'[拒绝出单] {exc}')
+        return EXIT_STALE
     total = sum(len(advice.rows) for advice in result.tiers.values())
     if not result.tiers or total == 0:
         print_data_status(fresh)
@@ -618,6 +641,10 @@ def main(argv: list[str] | None = None, *,
               f'检查 {args.store_root} 是否有该日数据、meta/names.json 是否就绪')
         return EXIT_NO_DATA
 
+    fallback = result.trade_date < reference
+    if fallback:
+        print(f'[FALLBACK] 请求基准日 {reference}，行情只到 {result.trade_date}，'
+              f'实际使用 {result.trade_date}（--allow-fallback）')
     trade_dir = args.out_root / f'{result.trade_date:%Y%m%d}'
     trade_dir.mkdir(parents=True, exist_ok=True)
     counts_path = write_available_counts(args.out_root, result, universe,
@@ -627,17 +654,24 @@ def main(argv: list[str] | None = None, *,
                                generated_at=generated_at,
                                update_command=update_command,
                                universe=universe)
+    if fallback:
+        markdown = (f'> [FALLBACK] 请求基准日 {reference}，行情只到 '
+                    f'{result.trade_date}，实际使用 {result.trade_date}'
+                    f'（--allow-fallback）\n\n') + markdown
     markdown += (f'\n> 可买只数时间序列：`{counts_path}`'
                  f'（按信号日 × 档位幂等追加；`score_pass` 高而 `all_gates_pass`'
                  f' 长期为 0 说明规则冲突，两者都低说明是市场状态）\n')
     md_path = trade_dir / 'daily_advice.md'
     md_path.write_text(markdown, encoding='utf-8')
     json_path = trade_dir / 'daily_advice.json'
-    json_path.write_text(json.dumps(
-        _payload(result, fresh, stale_override=bool(fresh.get('blocking')),
-                 generated_at=generated_at, update_command=update_command,
-                 universe=universe),
-        ensure_ascii=False, indent=2), encoding='utf-8')
+    payload = _payload(result, fresh, stale_override=bool(fresh.get('blocking')),
+                       generated_at=generated_at, update_command=update_command,
+                       universe=universe)
+    if fallback:
+        payload['requested_date'] = reference.isoformat()
+        payload['actual_signal_date'] = result.trade_date.isoformat()
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                         encoding='utf-8')
 
     print_console(result, fresh, bool(fresh.get('blocking')), universe)
     print(f'清单: {md_path}')

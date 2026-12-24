@@ -190,6 +190,18 @@ class AdviceEngine:
                    equity: float, holdings: dict[str, HoldingState]) -> Path:
         state_dir.mkdir(parents=True, exist_ok=True)
         path = state_dir / f'{tier_key}.json'
+        # 日期只增不减：旧日结果不得覆盖更新日的状态（否则链条会出现整日漏记）。
+        if path.is_file():
+            try:
+                previous = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                previous = {}
+            previous_date = str(previous.get('trade_date') or '')
+            if previous_date and previous_date > trade_date.isoformat():
+                logger.warning(
+                    f'[advice] 拒绝回退覆盖状态: {path} 已有 {previous_date}'
+                    f' > 本次 {trade_date}')
+                return path
         payload = {
             'tier': tier_key,
             'trade_date': trade_date.isoformat(),
@@ -200,7 +212,24 @@ class AdviceEngine:
         # 下次 load_state 解析失败即按空仓处理，等于丢掉全部持仓。
         write_text_atomic(
             json.dumps(payload, ensure_ascii=False, indent=2), path)
+        self._verify_state_write(path, payload)
         return path
+
+    @staticmethod
+    def _verify_state_write(path: Path, payload: dict[str, Any]) -> None:
+        """写入后读回比对：日期与持仓集合必须与本次一致，否则显式失败。"""
+        try:
+            back = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f'状态写入后读回失败: {path}: {exc}') from exc
+        expected = sorted(str(item['ts_code']) for item in payload['holdings'])
+        actual = sorted(str(item.get('ts_code'))
+                        for item in back.get('holdings', []))
+        if back.get('trade_date') != payload['trade_date'] or actual != expected:
+            raise RuntimeError(
+                f'状态写入后校验不一致: {path} 期望日期 {payload["trade_date"]}'
+                f'/持仓 {len(expected)} 条，读回 {back.get("trade_date")}'
+                f'/持仓 {len(actual)} 条')
 
     # ------------------------------------------------------------------
     # 主流程
@@ -212,6 +241,7 @@ class AdviceEngine:
                  codes: Iterable[str] | None = None,
                  daily_dir: str | Path | None = None,
                  persist_daily: bool = False,
+                 strict_as_of: bool = False,
                  generated_at: datetime | None = None) -> AdviceResult:
         """生成指定日期（默认最新交易日）的三档推荐清单。
 
@@ -257,6 +287,14 @@ class AdviceEngine:
             factors = attach_factor_lib_columns(factors, lib_columns)
         trade_date = _resolve_as_of(self.config, factors['date'].unique().to_list(),
                                     as_of_date)
+        # 数据末端早于请求基准日：strict 直接失败（不得先用旧日结果落盘状态），
+        # 非 strict 才允许回退，但必须告警说明实际使用日期。
+        if as_of_date is not None and trade_date < as_of_date:
+            message = (f'本地面板最新交易日 {trade_date} 早于请求基准日 {as_of_date}；'
+                       f'缺 {trade_date} 之后至 {as_of_date} 的行情')
+            if strict_as_of:
+                raise ValueError(f'[advice] {message}')
+            logger.warning(f'[advice] {message}，按 {trade_date} 出单')
         meta = build_meta(factors['ts_code'].unique().to_list(),
                           self.name_map, self.industry_map)
         trading_dates = panel_trading_dates(factors)

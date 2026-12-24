@@ -21,7 +21,9 @@ from tools.daily_advice import (
     EXIT_NO_DATA,
     EXIT_OK,
     EXIT_STALE,
+    latest_stock_date,
     main,
+    resolve_signal_date,
     run_local_update,
 )
 
@@ -99,6 +101,66 @@ def _row(code: str, direction: str) -> FakeRow:
     return FakeRow(ts_code=code, name=code, score=0.8, score_percentile=0.9,
                    direction=direction,
                    top_factors=[('momentum_20', 1.2), ('roe', 0.4)])
+
+
+def test_resolve_signal_date_returns_data_end(tmp_path: Path) -> None:
+    """信号日取行情实际末端，不再静默把请求日当作信号日。"""
+    import polars as pl
+
+    store = tmp_path / 'store'
+    (store / 'meta').mkdir(parents=True)
+    pl.DataFrame({'data_type': ['stock', 'stock', 'fund'],
+                  'end': [date(2026, 11, 11), date(2026, 11, 12),
+                          date(2026, 11, 13)]}).write_parquet(
+        store / 'meta' / 'daily_index.parquet')
+    assert resolve_signal_date(store, date(2026, 11, 16)) == date(2026, 11, 12)
+    assert latest_stock_date(tmp_path / 'missing') is None
+
+
+def _engine_at(day: date):
+    result = FakeResult(signal_date=day, trade_date=day, earliest_exec_date=day,
+                        exec_status='待次日开盘', exec_date_basis='T+1 开盘',
+                        equity=1_000_000.0,
+                        tiers={'mid': FakeAdvice(
+                            label='中期', candidates=1, turnover=0.1,
+                            filter_stats={'ic_gate_blocked': False}, notes=[],
+                            rows=[_row('600000.SH', 'BUY')])})
+    return lambda config: type('E', (), {'generate': lambda self, **kw: result})()
+
+
+def test_as_of_after_data_end_fails_without_allow_fallback(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """行情末端早于请求日必须显式失败，并说明缺哪段。"""
+    out = tmp_path / 'reports'
+    code = main(['--as-of', '2026-11-16', '--out-root', str(out),
+                 '--store-root', str(tmp_path / 'store')],
+                freshness_probe=lambda *_: _fresh(),
+                engine_factory=_engine(False, [_row('600000.SH', 'BUY')]),
+                universe_builder=lambda *_: (
+                    date(2026, 11, 12), _universe(['600000.SH'])))
+    text = capsys.readouterr().out
+    assert code == EXIT_STALE
+    assert '2026-11-12' in text and '2026-11-16' in text
+    assert '--allow-fallback' in text
+    assert not list(out.rglob('daily_advice.md'))
+
+
+def test_allow_fallback_marks_actual_date(tmp_path: Path) -> None:
+    """显式放行回退时，输出必须标注实际使用日期。"""
+    out = tmp_path / 'reports'
+    code = main(['--as-of', '2026-11-16', '--allow-fallback',
+                 '--out-root', str(out), '--store-root', str(tmp_path / 'store')],
+                freshness_probe=lambda *_: _fresh(),
+                engine_factory=_engine_at(date(2026, 11, 12)),
+                universe_builder=lambda *_: (
+                    date(2026, 11, 12), _universe(['600000.SH'])))
+    assert code == EXIT_OK
+    markdown = (out / '20261112' / 'daily_advice.md').read_text(encoding='utf-8')
+    payload = json.loads((out / '20261112' / 'daily_advice.json')
+                         .read_text(encoding='utf-8'))
+    assert '[FALLBACK]' in markdown
+    assert payload['actual_signal_date'] == '2026-11-12'
+    assert payload['requested_date'] == '2026-11-16'
 
 
 def test_stale_data_blocks_output(tmp_path: Path) -> None:

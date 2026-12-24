@@ -265,6 +265,31 @@ def test_save_state_is_atomic_on_interruption(tmp_path, monkeypatch):
     assert engine.load_state(state_dir, 'short')['600000.SH'].shares == 100
 
 
+def test_save_state_verifies_readback(tmp_path, monkeypatch):
+    """写入后读回比对：落盘内容与本次不一致必须显式报错。"""
+    engine = AdviceEngine(config=default_config('legacy'), store_root=tmp_path)
+    state_dir = tmp_path / 'state'
+    monkeypatch.setattr(
+        'src.advice.pipeline.write_text_atomic',
+        lambda text, path: Path(path).write_text(
+            '{"trade_date": "2026-11-16", "holdings": []}', encoding='utf-8'))
+    with pytest.raises(RuntimeError, match='校验不一致'):
+        engine.save_state(state_dir, 'short', date(2026, 11, 16), 1_000_000,
+                          {'600000.SH': _holding('600000.SH', 100)})
+
+
+def test_save_state_rejects_date_regression(tmp_path):
+    """旧日结果不得覆盖更新日的状态，避免链条整日漏记。"""
+    engine = AdviceEngine(config=default_config('legacy'), store_root=tmp_path)
+    state_dir = tmp_path / 'state'
+    path = engine.save_state(state_dir, 'short', date(2026, 11, 17),
+                             1_000_000, {'600000.SH': _holding('600000.SH', 200)})
+    engine.save_state(state_dir, 'short', date(2026, 11, 16),
+                      1_000_000, {'600000.SH': _holding('600000.SH', 100)})
+    assert '"2026-11-17"' in path.read_text(encoding='utf-8')
+    assert engine.load_state(state_dir, 'short')['600000.SH'].shares == 200
+
+
 def test_deferred_sell_does_not_free_cash_or_slot(tmp_path):
     """卖出被换手上限延后时，未释放的资金与槽位不得用于开新仓。"""
     config = default_config('legacy')
