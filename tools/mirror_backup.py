@@ -22,7 +22,15 @@ git-clean 之类的外部清理命令。备份侧独有文件意味着「源侧�
 
 同步过程持有备份互斥锁（:mod:`tools.backup_lock`）：并发会话同时触发时后到者
 不等待、直接退出（退出码 3）并提示「已有备份在进行」，不得并行写同一备份仓。
-同步完成后对源侧全部文件逐个复算 SHA256，任一不一致即返回非零，不静默通过。
+
+**校验范围（默认只校验本次写入）**：收尾复核默认只对**本次实际写入的文件**（补缺拷贝的
++ 同名但内容不同被覆盖的）复算 SHA256，不再对源侧全部文件重哈希——全量哈希约 29.7k 项，
+是 ``_locks/backup.lock`` 被长期占用的主因。任一被写入文件不一致即返回非零，不静默通过。
+
+**全量安全网不丢**：全量哈希由 :mod:`tools.backup_consistency_check` 独立承担（它按
+「两仓并集」逐文件比对，``--full`` 强制忽略增量基线全量重算；链尾 ``--sync`` 一次遍历
+完成补齐 + 校验）。因此「每次镜像只需校验本次写入、全量哈希由对账脚本负责」。
+需要镜像内自证全量时加 ``--full-verify``，恢复旧行为（对源侧全部文件重哈希）。
 
 备份仓根目录不写死盘符，一律经 :func:`tools.backup_root.resolve_backup_root` 解析并
 校验（``QUANT_BACKUP_ROOT`` → ``.trae/backup.local.json`` → 报错）。
@@ -30,7 +38,9 @@ git-clean 之类的外部清理命令。备份侧独有文件意味着「源侧�
 用法::
 
     python tools/mirror_backup.py --dry-run
-    python tools/mirror_backup.py
+    python tools/mirror_backup.py                  # 默认：只校验本次写入的文件
+    python tools/mirror_backup.py --full-verify    # 全量重哈希（旧行为）
+    python tools/backup_consistency_check.py --full  # 全量哈希安全网（独立对账）
 """
 
 from __future__ import annotations
@@ -103,8 +113,15 @@ class MirrorResult:
     src_count: int = 0
     dst_count: int = 0
     copied: list[str] = field(default_factory=list)
+    #: 同名但内容不同、本次被覆盖的文件（与 ``copied`` 一起构成收尾校验范围）。
+    overwritten: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
     mismatch: list[str] = field(default_factory=list)
+    #: 收尾校验的文件数与哈希字节数（用于对照默认 / 全量两种模式的成本）。
+    verified: int = 0
+    verify_bytes: int = 0
+    #: 是否走了 ``--full-verify`` 全量重哈希。
+    full_verify: bool = False
 
     @property
     def ok(self) -> bool:
@@ -119,9 +136,14 @@ def plan(src_root: Path, dst_root: Path) -> tuple[list[str], list[str]]:
 
 
 def mirror_subdir(
-    subdir: str, *, src_base: Path, dst_base: Path, dry_run: bool = False
+    subdir: str, *, src_base: Path, dst_base: Path, dry_run: bool = False,
+    full_verify: bool = False,
 ) -> MirrorResult:
-    """镜像一个子目录：补缺 + SHA256 校验；备份侧独有文件只登记不删除。"""
+    """镜像一个子目录：补缺 + SHA256 校验；备份侧独有文件只登记不删除。
+
+    收尾校验范围默认只覆盖**本次实际写入的文件**（补缺拷贝 + 同名覆盖），
+    ``full_verify=True`` 时恢复旧行为（源侧全部文件重哈希）。
+    """
     src_root = src_base / subdir
     dst_root = dst_base / subdir
     missing, extra = plan(src_root, dst_root)
@@ -130,8 +152,10 @@ def mirror_subdir(
         src_count=len(rel_files(src_root)),
         dst_count=len(rel_files(dst_root)),
         extra=extra,
+        full_verify=full_verify,
     )
 
+    written: list[str] = []
     for rel in missing:
         if dry_run:
             result.copied.append(rel)
@@ -143,34 +167,53 @@ def mirror_subdir(
             result.mismatch.append(rel)
         else:
             result.copied.append(rel)
+            written.append(rel)
 
     if not dry_run:
         for rel in sorted(rel_files(src_root) & rel_files(dst_root)):
             if sha256(src_root / rel) != sha256(dst_root / rel):
-                shutil.copy2(src_root / rel, dst_root / rel)
-        # 同步后全量复核：源侧每个文件都必须存在且 SHA256 一致。
-        # 选择全量而非抽样：备份范围是代码、文档与权威数据，逐文件哈希是可接受的
-        # 成本，且这里只读校验、不涉及删除，不会扩大影响面。
-        result.mismatch = verify_subdir(subdir, src_base=src_base, dst_base=dst_base)
+                target = dst_root / rel
+                shutil.copy2(src_root / rel, target)
+                result.overwritten.append(rel)
+                written.append(rel)
+        # 同步后复核：默认只复核本次写入的文件（拷贝后复算，确保落盘内容与源一致）；
+        # 全量哈希由 tools/backup_consistency_check.py 独立负责，--full-verify 可在此内证。
+        # 这里只读校验、不涉及删除，不会扩大影响面。
+        rels = sorted(rel_files(src_root)) if full_verify else sorted(set(written))
+        result.mismatch, result.verify_bytes = verify_files(
+            rels, subdir=subdir, src_base=src_base, dst_base=dst_base)
+        result.verified = len(rels)
     return result
 
 
-def verify_subdir(subdir: str, *, src_base: Path, dst_base: Path) -> list[str]:
-    """返回源侧文件在备份侧缺失或 SHA256 不一致的相对路径清单。"""
+def verify_files(
+    rels, *, subdir: str, src_base: Path, dst_base: Path
+) -> tuple[list[str], int]:
+    """逐个校验给定相对路径：返回 (备份侧缺失或 SHA256 不一致的清单, 已哈希字节数)。"""
     src_root = src_base / subdir
     dst_root = dst_base / subdir
     bad: list[str] = []
-    for rel in sorted(rel_files(src_root)):
+    hashed_bytes = 0
+    for rel in sorted(rels):
+        source = src_root / rel
         target = dst_root / rel
-        if not target.is_file() or sha256(src_root / rel) != sha256(target):
+        hashed_bytes += source.stat().st_size
+        if not target.is_file() or sha256(source) != sha256(target):
             bad.append(rel)
+    return bad, hashed_bytes
+
+
+def verify_subdir(subdir: str, *, src_base: Path, dst_base: Path) -> list[str]:
+    """全量复核：返回源侧文件在备份侧缺失或 SHA256 不一致的相对路径清单。"""
+    bad, _ = verify_files(rel_files(src_base / subdir), subdir=subdir,
+                          src_base=src_base, dst_base=dst_base)
     return bad
 
 
 def run(
     *, src_base: Path = ROOT, dst_base: Path | None = None,
     subdirs: tuple[str, ...] = DEFAULT_SUBDIRS, dry_run: bool = False,
-    use_lock: bool = True,
+    use_lock: bool = True, full_verify: bool = False,
 ) -> list[MirrorResult]:
     if dst_base is None:
         dst_base = resolve_backup_root()
@@ -182,11 +225,15 @@ def run(
     try:
         results = []
         for subdir in subdirs:
-            result = mirror_subdir(subdir, src_base=src_base, dst_base=dst_base, dry_run=dry_run)
+            result = mirror_subdir(subdir, src_base=src_base, dst_base=dst_base,
+                                   dry_run=dry_run, full_verify=full_verify)
             results.append(result)
+            scope = '全量' if result.full_verify else '本次写入'
             print(
                 f'{subdir}: 源 {result.src_count} 备份 {result.dst_count} '
-                f'补缺 {len(result.copied)} 仅备份存在 {len(result.extra)} '
+                f'补缺 {len(result.copied)} 覆盖 {len(result.overwritten)} '
+                f'仅备份存在 {len(result.extra)} '
+                f'校验({scope}) {result.verified} 个 / {result.verify_bytes} bytes '
                 f'SHA256 不一致 {len(result.mismatch)}'
             )
             for rel in result.extra:
@@ -207,6 +254,10 @@ def main(argv: list[str] | None = None) -> int:
         help='备份仓库根（缺省经 QUANT_BACKUP_ROOT / .trae/backup.local.json 解析并校验）')
     parser.add_argument('--sub', action='append', dest='subdirs', help='待镜像子目录，可重复')
     parser.add_argument('--dry-run', action='store_true', help='只输出计划，不复制')
+    parser.add_argument(
+        '--full-verify', action='store_true',
+        help='收尾对源侧全部文件重哈希（旧行为，持锁更久）；缺省只校验本次写入的文件，'
+             '全量哈希由 tools/backup_consistency_check.py --full 负责')
     args = parser.parse_args(argv)
 
     try:
@@ -215,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             dst_base=args.dst,
             subdirs=tuple(args.subdirs) if args.subdirs else DEFAULT_SUBDIRS,
             dry_run=args.dry_run,
+            full_verify=args.full_verify,
         )
     except BackupBusy:
         print('已有备份在进行（backup.lock），本次退出，避免并发写同一备份仓', file=sys.stderr)

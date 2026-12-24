@@ -163,5 +163,9 @@
     }
   ],
   "verdict": "不通过",
-  "verdict_zone": "挂起（0.80<=DSR<0.85 或 p>0.05）"
+  "verdict_zone": "挂起（0.80<=DSR<0.85 或 p>0.05）",
+  "statistical_pass": false,
+  "economic_positive": null,
+  "verdict_label": "ELIMINATED",
+  "economic_positive_basis": "not_recorded"
 }

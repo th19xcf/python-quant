@@ -264,5 +264,9 @@
       "gate": true,
       "pass": true
     }
-  ]
+  ],
+  "statistical_pass": false,
+  "economic_positive": true,
+  "verdict_label": "ELIMINATED",
+  "economic_positive_basis": "verdict_summary:top_decile_16_5bp.annualized_net_excess"
 }

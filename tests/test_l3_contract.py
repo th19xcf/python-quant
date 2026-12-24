@@ -478,3 +478,26 @@ def test_lineage_check_reads_external_unfilled_orders(tmp_path):
     with pytest.raises(ValueError) as exc:
         l3.parse_verdict(path)
     assert 'unfilled_orders_sha256' in str(exc.value)
+
+
+def test_judgement_flags_split_statistical_and_economic():
+    """统计显著但净超额为负：两字段并列，不得互相替代。"""
+    flags = contract.judgement_flags('STATISTICAL_PASS', -0.0693)
+    assert flags['statistical_pass'] is True
+    assert flags['economic_positive'] is False
+    assert flags['verdict_label'] == 'STATISTICAL_PASS'
+    positive = contract.judgement_flags('STATISTICAL_PASS', 0.0123)
+    assert positive['statistical_pass'] is True
+    assert positive['economic_positive'] is True
+    # 净超额不可得：记 None（不可判），不得用 False 或常数顶替
+    assert contract.judgement_flags('STATISTICAL_PASS', None)[
+        'economic_positive'] is None
+
+
+def test_pending_review_label_not_mixed_with_pass():
+    """PENDING_REVIEW 在输出层保留原状态名，不与 STATISTICAL_PASS 混同。"""
+    stat = contract.judgement_flags('STATISTICAL_PASS', 0.01)
+    pending = contract.judgement_flags('PENDING_REVIEW', 0.01)
+    assert pending['statistical_pass'] is True
+    assert pending['verdict_label'] == 'PENDING_REVIEW'
+    assert stat['verdict_label'] != pending['verdict_label']

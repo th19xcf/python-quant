@@ -66,6 +66,32 @@ VERDICT_STATE = {
 UNFREEZES = ('none', 'extend_K30_judge2', 'extend_data')
 NONSTATISTICAL_STATES = ('RETURNED', 'DATA_INSUFFICIENT')
 
+#: 「统计显著」与「经济有效」并列口径（2026-12-24 定版）：
+#: 1. ``statistical_pass`` 直接沿用既有 pass 判定（DSR>=0.85 且
+#:    p_empirical<=0.05，见 §3.1-§3.3）；``PENDING_REVIEW`` 是样本受限后
+#:    待人工复核的统计通过态，按同一 pass 判定计为 True，但 ``verdict_label``
+#:    保留原状态名，输出层不得与 ``STATISTICAL_PASS`` 混同。
+#: 2. ``economic_positive`` 按「逐期复利净超额 > 0」单列判定；超额符号不参与
+#:    pass 判定，两者并列输出，不得用一个替代另一个。
+#: 3. 净超额序列未落盘时 ``economic_positive=None``（不可判），不得用 False、
+#:    0 或任何常数顶替；对外表述必须同时给出净超额数值与来源。
+STATISTICAL_PASS_STATES = ('STATISTICAL_PASS', 'PENDING_REVIEW')
+
+
+def judgement_flags(state: str,
+                    annualized_net_excess: float | None) -> dict[str, Any]:
+    """输出层并列给出 ``statistical_pass`` / ``economic_positive`` / 标签。
+
+    ``state`` 为判决状态机状态；``annualized_net_excess`` 为逐期复利净超额
+    年化值，缺失（``None``）时 ``economic_positive`` 记 ``None`` 表示不可判。
+    """
+    return {
+        'statistical_pass': state in STATISTICAL_PASS_STATES,
+        'economic_positive': (None if annualized_net_excess is None
+                              else float(annualized_net_excess) > 0.0),
+        'verdict_label': state,
+    }
+
 NW_LAG_RULE = 'floor(4*(T_eff/100)^(2/9))'
 SEGMENT_SPLITS = [
     '2010-01-01~2015-12-31',
@@ -995,6 +1021,7 @@ __all__ = [
     'SPEC_REQUIRED',
     'SIGNAL_REQUIRED',
     'STATES',
+    'STATISTICAL_PASS_STATES',
     'TOP_LEVEL_REQUIRED',
     'TRANSFORM_REQUIRED',
     'UNCOMPUTABLE_REASONS',
@@ -1014,6 +1041,7 @@ __all__ = [
     'canonical_value',
     'evidence_json',
     'is_nonstatistical',
+    'judgement_flags',
     'load_verdict_document',
     'parse_evidence_line',
     'parse_verdict_document',

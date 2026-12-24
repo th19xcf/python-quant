@@ -986,13 +986,44 @@ def _verdict_event(record: Verdict, n_trials: int, batch_key: str,
 
     ``verdict=pass`` 只表示统计结论通过，落的 state 是 ``STATISTICAL_PASS``，
     不是已接受的 ``PASS``；写入已接受清单仍只由复核后的 ``accepted`` 事件触发。
+
+    输出层并列写入 ``statistical_pass`` / ``economic_positive`` /
+    ``verdict_label``：统计显著与经济有效分开记账，净超额缺失时
+    ``economic_positive=None``（不可判），不得用 False 顶替。
     """
     event = _base_event(record, 'verdict', n_trials, batch_key, spec_hash)
+    state = contract.VERDICT_STATE[record.verdict]
     event.update({'judge_seq': record.judge_seq,
                   'verdict': record.verdict,
-                  'state': contract.VERDICT_STATE[record.verdict],
+                  'state': state,
                   'n_trials': n_trials})
+    event.update(contract.judgement_flags(state,
+                                          _summary_net_excess(record)))
     return event
+
+
+def _summary_net_excess(record: Verdict) -> float | None:
+    """从 verdict 同目录 ``verdict_summary_*.json`` 取逐期复利净超额年化值。
+
+    只认已登记的净超额块；目录内没有或字段缺失时返回 ``None``（不可判），
+    不用其它口径折算或常数顶替。
+    """
+    if record.path is None:
+        return None
+    for path in sorted(Path(record.path).parent.glob('verdict_summary_*.json')):
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key in ('cost_16_5bp', 'top_decile_16_5bp'):
+            block = payload.get(key)
+            if isinstance(block, dict):
+                value = block.get('annualized_net_excess')
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return float(value)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:  # noqa: C901

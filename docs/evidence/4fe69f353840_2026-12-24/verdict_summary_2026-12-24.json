@@ -199,5 +199,9 @@
   "criteria_pass_all": false,
   "criteria_failed": [
     "p"
-  ]
+  ],
+  "statistical_pass": false,
+  "economic_positive": true,
+  "verdict_label": "SUSPENDED",
+  "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
 }

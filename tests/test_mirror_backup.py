@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import tools.mirror_backup as mirror_backup
 from tools.backup_lock import acquire, release
 from tools.mirror_backup import (
     is_bytecode_artifact,
@@ -131,6 +132,74 @@ def test_verify_subdir_reports_hash_mismatch(tmp_path: Path) -> None:
     _write(dst / 'reports' / 'r' / 'same_size.csv', 'aaaa')
     _write(dst / 'reports' / 'r' / 'missing.csv', 'x')
     assert verify_subdir('reports', src_base=src, dst_base=dst) == []
+
+
+def _spy_verify_files(monkeypatch) -> dict[str, list[str]]:
+    """把 verify_files 包一层，记录收尾校验实际覆盖的相对路径。"""
+    seen: dict[str, list[str]] = {}
+    original = mirror_backup.verify_files
+
+    def spy(rels, **kwargs):
+        seen['rels'] = sorted(rels)
+        return original(rels, **kwargs)
+
+    monkeypatch.setattr(mirror_backup, 'verify_files', spy)
+    return seen
+
+
+def test_default_verify_covers_only_written_files(tmp_path: Path, monkeypatch) -> None:
+    """默认只校验本次写入的文件：未改动的同名文件不进收尾哈希范围。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'a.csv', 'new-a')
+    _write(dst / 'reports' / 'a.csv', 'old-a')
+    _write(src / 'reports' / 'b.csv', 'b')
+    _write(src / 'reports' / 'same.csv', 'same')
+    _write(dst / 'reports' / 'same.csv', 'same')
+    seen = _spy_verify_files(monkeypatch)
+
+    result = mirror_subdir('reports', src_base=src, dst_base=dst)
+
+    assert seen['rels'] == ['a.csv', 'b.csv'], '默认模式出现全量重哈希'
+    assert result.overwritten == ['a.csv']
+    assert result.copied == ['b.csv']
+    assert result.verified == 2
+    assert result.full_verify is False
+    assert result.mismatch == []
+
+
+def test_full_verify_restores_full_hash_scope(tmp_path: Path, monkeypatch) -> None:
+    """--full-verify 回到全量：收尾哈希范围等于源侧全部文件。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'a.csv', 'new-a')
+    _write(dst / 'reports' / 'a.csv', 'old-a')
+    _write(src / 'reports' / 'b.csv', 'b')
+    _write(src / 'reports' / 'same.csv', 'same')
+    _write(dst / 'reports' / 'same.csv', 'same')
+    seen = _spy_verify_files(monkeypatch)
+
+    result = mirror_subdir('reports', src_base=src, dst_base=dst, full_verify=True)
+
+    assert seen['rels'] == ['a.csv', 'b.csv', 'same.csv']
+    assert result.verified == 3
+    assert result.full_verify is True
+    assert result.mismatch == []
+
+
+def test_corrupted_copy_is_reported(tmp_path: Path, monkeypatch) -> None:
+    """拷贝后内容与源不一致时必须报出来，不得静默通过。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / 'reports' / 'r' / 'x.csv', 'payload')
+    (dst / 'reports' / 'r').mkdir(parents=True, exist_ok=True)
+
+    def broken_copy(source, target):
+        Path(target).write_text('corrupted', encoding='utf-8')
+
+    monkeypatch.setattr(mirror_backup.shutil, 'copy2', broken_copy)
+
+    result = mirror_subdir('reports', src_base=src, dst_base=dst)
+
+    assert result.mismatch == ['r/x.csv']
+    assert result.copied == []
 
 
 def test_concurrent_run_exits_busy(tmp_path: Path, monkeypatch, capsys) -> None:

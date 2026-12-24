@@ -1042,6 +1042,11 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
     pipeline = orchestrator.run_pipeline(handlers, mode=mode)
 
     last = pipeline["ran"][-1] if pipeline["ran"] else {}
+    # 输出层并列记账：统计显著（沿用既有 pass 判定）与经济有效（逐期复利净
+    # 超额 > 0）分开给出；``verdict_label`` 保留原状态名，避免 PENDING_REVIEW
+    # 与 STATISTICAL_PASS 在 ``verdict`` 映射下混同。净超额未算出时记 None。
+    net_excess = (ctx.get("stats_block") or {}).get("annualized_net_excess")
+    flags = contract.judgement_flags(ctx["state"], net_excess)
     result = {
         "pipeline_version": PIPELINE_VERSION,
         "mode": mode,
@@ -1052,6 +1057,9 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         "status": "ok" if pipeline["exit_code"] == 0 else "stopped",
         "state": ctx["state"],
         "verdict": (VERDICT_FOR_STATE[ctx["state"]] if ctx["state"] else None),
+        "statistical_pass": flags["statistical_pass"],
+        "economic_positive": flags["economic_positive"],
+        "verdict_label": flags["verdict_label"],
         "DSR": ctx["dsr"],
         "p_empirical": ctx["p"],
         "drawdown": ctx.get("drawdown"),
