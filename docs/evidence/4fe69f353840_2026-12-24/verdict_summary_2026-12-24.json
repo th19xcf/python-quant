@@ -1,0 +1,203 @@
+{
+  "family_id": "l3-formal-b10-top50-buffer-v1",
+  "lineage_id": "4fe69f353840",
+  "candidate": "D1",
+  "spec_hash": "4fe69f353840385e794f158b6820b13332e56c3aa14be4817f9701c4d531b03e",
+  "prereg_file_sha256": "e08dcec6ed60bca61bcd0517772308f0f31a9b3a946702fad45f635acf54e74b",
+  "batch_key": "l3-formal-b10-top50-buffer-20261224",
+  "data_end": "2026-10-27",
+  "h": 21,
+  "n_trials": 1,
+  "K": 195,
+  "T_eff": 4095,
+  "K_seg": [
+    70,
+    58,
+    67
+  ],
+  "DSR": 0.988587325564481,
+  "DSR_n5": 0.8275771654207144,
+  "p_empirical": 0.23377960865087538,
+  "p_distribution": {
+    "B": 1000,
+    "seed": 17457953411257668128,
+    "null_p50": 0.4331615457205339,
+    "null_p95": 0.9999999999961283,
+    "method": "block_bootstrap block_len=21 交易日（=1 窗口），单序列 max-stat"
+  },
+  "veto": "none",
+  "direction_veto": false,
+  "reverse_segment_veto": false,
+  "reverse_segment_detail": [
+    {
+      "segment": "2010-2015",
+      "ic_mean": 0.07136170585988343,
+      "se": 0.016827060138934192,
+      "hit": false
+    },
+    {
+      "segment": "2016-2020",
+      "ic_mean": 0.05595119237614298,
+      "se": 0.020442466917569225,
+      "hit": false
+    },
+    {
+      "segment": "2021-2026",
+      "ic_mean": 0.10290514318723894,
+      "se": 0.020379469171718935,
+      "hit": false
+    }
+  ],
+  "cost_16_5bp": {
+    "annualized_net": 0.08776581298668984,
+    "annualized_gross": 0.10529678846810753,
+    "annualized_net_excess": 0.01122768920838646,
+    "annualized_gross_excess": 0.027559918651575588,
+    "max_drawdown": 0.5088810878479466,
+    "sharpe": 0.4066590870351212,
+    "turnover_mean": 0.809796357382694,
+    "cost_drag_annual": 0.016033967876177342,
+    "dsr_v1_n1": 0.988587325564481,
+    "dsr_v1_n5": 0.8275771654207144
+  },
+  "cost_25bp": {
+    "annualized_net": 0.07883433655265559,
+    "annualized_gross": 0.10529678846810753,
+    "annualized_net_excess": 0.0029071978201842263,
+    "annualized_gross_excess": 0.027559918651575588,
+    "max_drawdown": 0.5230011008734612,
+    "sharpe": 0.3835900715478097,
+    "turnover_mean": 0.809796357382694,
+    "cost_drag_annual": 0.024293890721480815,
+    "dsr_v1_n1": 0.9111319255230537,
+    "dsr_v1_n5": 0.5271444360497866
+  },
+  "cost_21_7bp": {
+    "annualized_net": 0.08229385211260554,
+    "annualized_gross": 0.10529678846810753,
+    "annualized_net_excess": 0.006130033496822174,
+    "annualized_gross_excess": 0.027559918651575588,
+    "max_drawdown": 0.5175669104025256,
+    "sharpe": 0.3925463416005744,
+    "turnover_mean": 0.809796357382694,
+    "cost_drag_annual": 0.021087097146245348,
+    "dsr_v1_n1": 0.9555201428146833,
+    "dsr_v1_n5": 0.6555931029701547
+  },
+  "turnover": {
+    "mean": 0.809796357382694,
+    "p50": 0.8188703238996904,
+    "p95": 0.9301543644211542
+  },
+  "holdings": {
+    "mean": 50.0,
+    "p50": 50.0,
+    "p95": 50.0,
+    "max": 50
+  },
+  "sells_mean": 39.45641025641026,
+  "segments": [
+    {
+      "segment": "2010-2015",
+      "K_seg": 70,
+      "annualized_net_excess": 0.02577095346720748,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2016-2020",
+      "K_seg": 58,
+      "annualized_net_excess": -0.05610070230546349,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2021-2026",
+      "K_seg": 67,
+      "annualized_net_excess": 0.05748344094770652,
+      "K_seg_ok": true
+    }
+  ],
+  "ic": {
+    "ic_mean": 0.07761606749514433,
+    "ic_std": 0.15496160262685266,
+    "nw_lag": 0,
+    "n_days": 195,
+    "segments": {
+      "2010-2015": {
+        "n": 70,
+        "ic_mean": 0.07136170585988343,
+        "ic_std": 0.14078528582331165
+      },
+      "2016-2020": {
+        "n": 58,
+        "ic_mean": 0.05595119237614298,
+        "ic_std": 0.15568518976833637
+      },
+      "2021-2026": {
+        "n": 67,
+        "ic_mean": 0.10290514318723894,
+        "ic_std": 0.16681314447401874
+      }
+    }
+  },
+  "insufficient_days": [],
+  "insufficient_count": 0,
+  "v3": "no_control",
+  "v3_n": 0,
+  "judge_seq": 1,
+  "state": "SUSPENDED",
+  "verdict": "挂起",
+  "verdict_raw": "suspend",
+  "verdict_zone": "挂起（0.80<=DSR<0.85 或 p>0.05）",
+  "checks": [
+    {
+      "id": "DSR",
+      "name": "DSR>=0.85（n_trials=1）",
+      "value": 0.988587325564481,
+      "pass": true
+    },
+    {
+      "id": "DSR_eliminate",
+      "name": "DSR>=0.80 淘汰线",
+      "value": 0.988587325564481,
+      "pass": true
+    },
+    {
+      "id": "p",
+      "name": "p_empirical<=0.05",
+      "value": 0.23377960865087538,
+      "pass": false
+    },
+    {
+      "id": "K",
+      "name": "K>=30",
+      "value": 195,
+      "pass": true
+    },
+    {
+      "id": "K_seg",
+      "name": "三段 K_seg>=30",
+      "value": [
+        70,
+        58,
+        67
+      ],
+      "pass": true
+    },
+    {
+      "id": "direction_veto",
+      "name": "全样本 RankIC 方向否决",
+      "value": false,
+      "pass": true
+    },
+    {
+      "id": "reverse_segment_veto",
+      "name": "分段反向否决",
+      "value": false,
+      "pass": true
+    }
+  ],
+  "criteria_pass_all": false,
+  "criteria_failed": [
+    "p"
+  ]
+}

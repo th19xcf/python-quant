@@ -200,6 +200,89 @@ def _dsr_from_returns(values, n_trials: int, h: int, t_eff: int) -> float:
     return float(value) if np.isfinite(value) else float("nan")
 
 
+REGIME_LABEL_GLOB = "市场状态标签_*.json"
+REGIME_TABLE_COLUMNS = ("verdict编号,批次,象限,期数,策略年化,基准年化,"
+                        "逐期超额复利年化,数据来源")
+
+
+def _latest_regime_labels() -> Path | None:
+    candidates = sorted((ROOT / "work").glob(REGIME_LABEL_GLOB))
+    return candidates[-1] if candidates else None
+
+
+def _annualize(returns: list[float], k: int, h: int = 21) -> float:
+    if k <= 0:
+        return float("nan")
+    equity = 1.0
+    for r in returns:
+        equity *= (1.0 + r)
+    return equity ** (252.0 / (h * k)) - 1.0
+
+
+def write_regime_table(out_dir: Path, curve_path: Path, *,
+                       lineage_id: str, batch_key: str) -> Path | None:
+    """判决固定步骤：把四象限表现写入本判决证据目录 regime_table.csv。
+
+    与 ``work/判决象限表现总表`` 同格式（同列、同 21 日复利年化口径）。
+    标签文件缺失、曲线空、期数对不上时返回 None，不影响判决主流程；
+    已存在同名文件时不覆盖（返回原路径）。
+    """
+    target = out_dir / "regime_table.csv"
+    if target.exists():
+        return target
+    labels_path = _latest_regime_labels()
+    if labels_path is None or not curve_path.exists():
+        return None
+    payload = json.loads(labels_path.read_text(encoding="utf-8"))
+    label_rows = payload["labels"]["rows"]
+    labels = [str(r["label"]) for r in label_rows]
+    bench = [float(r["period_return"]) for r in label_rows]
+
+    navs: dict[str, float] = {}
+    order: list[str] = []
+    for line in curve_path.read_text(encoding="utf-8").splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) < 4:
+            continue
+        window_id = parts[3]
+        if window_id not in navs:
+            order.append(window_id)
+        navs[window_id] = float(parts[1])
+    if not order:
+        return None
+    strat: list[float] = []
+    prev_nav = None
+    for window_id in order:
+        end_nav = navs[window_id]
+        base = 1.0 if prev_nav is None else prev_nav
+        strat.append(end_nav / base - 1.0)
+        prev_nav = end_nav
+    if len(strat) != len(labels):
+        return None
+
+    lines = [REGIME_TABLE_COLUMNS]
+    for quadrant in ("up_high", "up_low", "down_high", "down_low",
+                     "unclassified"):
+        idx = [i for i, lab in enumerate(labels) if lab == quadrant]
+        if not idx:
+            continue
+        s = [strat[i] for i in idx]
+        b = [bench[i] for i in idx]
+        excess = [s[j] - b[j] for j in range(len(idx))]
+        lines.append(",".join([
+            lineage_id, batch_key, quadrant, str(len(idx)),
+            f"{_annualize(s, len(idx)):.6f}", f"{_annualize(b, len(idx)):.6f}",
+            f"{_annualize(excess, len(idx)):.6f}", "现有(判决产物)"]))
+    all_excess = [strat[i] - bench[i] for i in range(len(labels))]
+    lines.append(",".join([
+        lineage_id, batch_key, "全样本", str(len(labels)),
+        f"{_annualize(strat, len(labels)):.6f}",
+        f"{_annualize(bench, len(bench)):.6f}",
+        f"{_annualize(all_excess, len(all_excess)):.6f}", "现有(判决产物)"]))
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    return target
+
+
 def equity_curve_metrics(windows: Mapping[str, Any],
                          exec_result: Mapping[str, Any]) -> dict[str, Any]:
     """由 S4 窗口净收益摊出逐日净值曲线，并算最大回撤、回撤区间与 Calmar。
@@ -938,6 +1021,10 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         (out_dir / "drawdown.json").write_text(
             json.dumps(ctx["drawdown"], ensure_ascii=False, sort_keys=True,
                        indent=2, default=str) + "\n", encoding="utf-8")
+        # 固定步骤：四象限表现表（复用 P7 产出钩子，不另造并行流程）。
+        ctx["regime_table"] = write_regime_table(
+            out_dir, curve_path, lineage_id=lineage_id,
+            batch_key=str(case["batch_key"]))
         ctx["verdict_created"] = created
         ctx["verdict_path"] = out_dir / "verdict.md"
         return orchestrator.ok("VERDICT_WRITTEN")
@@ -978,6 +1065,8 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         "skipped": pipeline["skipped"],
         "verdict_path": (str(ctx["verdict_path"])
                          if ctx.get("verdict_path") else None),
+        "regime_table": (str(ctx["regime_table"])
+                         if ctx.get("regime_table") else None),
         "exit_code": pipeline["exit_code"],
     }
     out_dir.mkdir(parents=True, exist_ok=True)
