@@ -88,10 +88,10 @@
       "verdict": "eliminate",
       "n_trials": 1,
       "statistical_pass": false,
-      "economic_positive": null,
+      "economic_positive": false,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "not_recorded",
-      "economic_positive_pending": "net_excess_not_recorded"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.17769394105405434
     },
     {
       "event": "verdict",
@@ -107,7 +107,8 @@
       "statistical_pass": true,
       "economic_positive": false,
       "verdict_label": "STATISTICAL_PASS",
-      "economic_positive_basis": "docs/evidence/4eee68f6a610_2026-12-11/经济性与稳健性证据_2026-12-12.md#L28"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.06930429683665296
     },
     {
       "event": "preregister",
@@ -133,7 +134,8 @@
       "statistical_pass": true,
       "economic_positive": false,
       "verdict_label": "STATISTICAL_PASS",
-      "economic_positive_basis": "docs/evidence/a67ffee75bd3_2026-12-14/ep_neutral首判结论摘要_2026-12-15.md#L28"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.06812635449100712
     },
     {
       "event": "preregister",
@@ -198,7 +200,8 @@
       "statistical_pass": false,
       "economic_positive": true,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:top_decile_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": 0.016449241014481863
     },
     {
       "event": "verdict",
@@ -215,7 +218,8 @@
       "statistical_pass": false,
       "economic_positive": true,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:top_decile_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": 0.022294592119149748
     },
     {
       "event": "preregister",
@@ -272,7 +276,8 @@
       "statistical_pass": false,
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.031215427728255363
     },
     {
       "event": "verdict",
@@ -289,7 +294,8 @@
       "statistical_pass": false,
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.09261887316571915
     },
     {
       "event": "verdict",
@@ -306,7 +312,8 @@
       "statistical_pass": false,
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.06332351915645884
     },
     {
       "event": "verdict",
@@ -323,7 +330,8 @@
       "statistical_pass": false,
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": -0.04872738317279912
     },
     {
       "event": "preregister",
@@ -350,7 +358,8 @@
       "statistical_pass": false,
       "economic_positive": true,
       "verdict_label": "SUSPENDED",
-      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+      "economic_positive_basis": "verdict_summary:net_excess_annualized",
+      "net_excess_annualized": 0.01122768920838646
     }
   ]
 }
