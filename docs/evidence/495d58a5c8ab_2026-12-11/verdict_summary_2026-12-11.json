@@ -165,7 +165,10 @@
       "judge_seq": "evidence.json",
       "state": "run_summary.json",
       "verdict": "run_summary.json",
-      "checks": "calibration_check.json"
+      "checks": "calibration_check.json",
+      "statistical_pass": "verdict_summary.state",
+      "verdict_label": "verdict_summary.state",
+      "economic_positive": "null：目录内无 net_excess 序列或净超额块"
     },
     "null_due_to_missing_source": [
       "candidate",
@@ -188,8 +191,12 @@
       "verdict_raw",
       "verdict_zone",
       "criteria_pass_all",
-      "criteria_failed"
+      "criteria_failed",
+      "economic_positive"
     ],
     "note": "本文件为回填件，非判决时生成；verdict 取值沿用产物中的英文枚举，未合成中文标签"
-  }
+  },
+  "statistical_pass": false,
+  "economic_positive": null,
+  "verdict_label": "ELIMINATED"
 }

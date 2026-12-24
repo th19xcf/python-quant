@@ -165,7 +165,10 @@
       "judge_seq": "evidence.json",
       "state": "run_summary.json",
       "verdict": "run_summary.json",
-      "checks": "calibration_check.json"
+      "checks": "calibration_check.json",
+      "statistical_pass": "verdict_summary.state",
+      "verdict_label": "verdict_summary.state",
+      "economic_positive": "docs/evidence/4eee68f6a610_2026-12-11/经济性与稳健性证据_2026-12-12.md#L28"
     },
     "null_due_to_missing_source": [
       "candidate",
@@ -191,5 +194,8 @@
       "criteria_failed"
     ],
     "note": "本文件为回填件，非判决时生成；verdict 取值沿用产物中的英文枚举，未合成中文标签"
-  }
+  },
+  "statistical_pass": true,
+  "economic_positive": false,
+  "verdict_label": "STATISTICAL_PASS"
 }

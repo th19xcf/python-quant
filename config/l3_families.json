@@ -36,7 +36,8 @@
       "statistical_pass": false,
       "economic_positive": null,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "not_recorded"
+      "economic_positive_basis": "not_recorded",
+      "economic_positive_pending": "net_excess_not_recorded"
     },
     {
       "event": "verdict",
@@ -52,7 +53,8 @@
       "statistical_pass": false,
       "economic_positive": null,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "not_recorded"
+      "economic_positive_basis": "not_recorded",
+      "economic_positive_pending": "net_excess_not_recorded"
     },
     {
       "event": "preregister",
@@ -88,7 +90,8 @@
       "statistical_pass": false,
       "economic_positive": null,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "not_recorded"
+      "economic_positive_basis": "not_recorded",
+      "economic_positive_pending": "net_excess_not_recorded"
     },
     {
       "event": "verdict",
@@ -157,7 +160,8 @@
       "statistical_pass": false,
       "economic_positive": null,
       "verdict_label": "ELIMINATED",
-      "economic_positive_basis": "not_recorded"
+      "economic_positive_basis": "not_recorded",
+      "economic_positive_pending": "net_excess_not_recorded"
     },
     {
       "event": "preregister",
