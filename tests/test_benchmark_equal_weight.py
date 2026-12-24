@@ -116,6 +116,51 @@ def test_delisted_stock_has_no_price_after_delist():
     assert abs(_period(result, 2)['return']) < 1e-12
 
 
+def test_prelisted_stock_is_not_delayed_by_panel_start():
+    """面板起点前已上市的老股不受「上市满 N 日」门槛延迟（list_idx 不夹到 0）。"""
+    dates = _dates(12)
+    panel = _panel({'A.SZ': _flat(12), 'B.SZ': _spike(12, 3)})
+    # B 的真实上市日早于面板起点：面板截断后 searchsorted 只能给 0
+    basic = _basic([('A.SZ', dates[0], None),
+                    ('B.SZ', dates[0] - dt.timedelta(days=365), None)])
+    result = equal_weight_benchmark(panel, basic, None, horizon=HORIZON,
+                                    min_names=1, min_listed_days=4)
+    # 首期就是面板起点：存量股 B 已视为满门槛，A 仍按真实上市日等 4 日
+    assert _period(result, 0)['date'] == dates[0].isoformat()
+    assert _period(result, 0)['n'] == 1
+    assert abs(_period(result, 0)['return'] - 1.0) < 1e-12
+    # A 满门槛（dates[4]）后两票同在池
+    assert _period(result, 2)['date'] == dates[4].isoformat()
+    assert _period(result, 2)['n'] == 2
+
+
+def test_step_and_horizon_decouple_grid_and_holding():
+    """``step`` 决定调仓间隔、``horizon`` 决定持有期，两者可不同。"""
+    panel = _panel({'A.SZ': _spike(12, 4, 20.0)})
+    result = equal_weight_benchmark(panel, _basic([('A.SZ', D0, None)]), None,
+                                    step=3, horizon=2, min_names=1,
+                                    min_listed_days=0)
+    assert result['step'] == 3 and result['horizon'] == 2
+    # 网格 = dates[:-(2+1)][::3] → dates[0], dates[3], dates[6]
+    assert [item['date'] for item in result['periods']] == [
+        _dates(12)[i].isoformat() for i in (0, 3, 6)]
+    # 持有 2 日：dates[0] 买 open[1]=10 卖 open[3]=10 → 0；dates[3] 买 open[4]=20 卖 open[6]=10 → -50%
+    assert abs(_period(result, 0)['return']) < 1e-12
+    assert abs(_period(result, 1)['return'] + 0.5) < 1e-12
+    assert abs(_period(result, 2)['return']) < 1e-12
+
+
+def test_step_defaults_to_horizon():
+    """不传 ``step`` 时步长等于持有期，与旧口径同网格。"""
+    panel = _panel({'A.SZ': _flat(12), 'B.SZ': _spike(12, 5)})
+    result = equal_weight_benchmark(panel, _basic([('A.SZ', D0, None),
+                                                   ('B.SZ', D0, None)]), None,
+                                    horizon=HORIZON, min_names=1,
+                                    min_listed_days=0)
+    assert result['step'] == HORIZON
+    assert result['K'] == 5
+
+
 def test_nav_and_annualization_follow_252_axis():
     """累计净值 = 逐期复利，年化 = 252 轴复利开方。"""
     panel = _panel({'A.SZ': _flat(12), 'B.SZ': _spike(12, 5)})

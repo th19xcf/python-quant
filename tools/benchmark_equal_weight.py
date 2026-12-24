@@ -5,18 +5,24 @@
 是该基准在仓库内的唯一实现，供 L3 判决链复现「全样本 2010-01-12~2026-10-27、
 195 期、年化 8.48%」：
 
-- 再平衡：每 21 个交易日一期（非重叠），信号日 t 收盘出信号，
-  **t+1 开盘买入 / t+22 开盘卖出**（``open[t+22] / open[t+1] - 1``）；
+- 再平衡：每 ``step`` 个交易日一期（默认 ``step = horizon``，即 21），信号日 t
+  收盘出信号，**t+1 开盘买入 / t+h+1 开盘卖出**（``open[t+h+1] / open[t+1] - 1``）；
 - 价格：``open`` 已乘 ``hfq_factor``（后复权、分红再投），毛收益、不扣基准换手成本；
 - 股票池：剔 ST（``meta/st/st_intervals.parquet`` 按日区间，区间含首尾）、
   上市满 60 个交易日、``volume > 0 & close > 0``（停牌/无价）、退市日及以后剔除；
 - 门槛：信号日有效股数 ≥100 的调仓日才计入（不足的整期跳过，不做补齐）；
-- 年化：252 交易日轴，``(1+累计)^(252/(K×21)) - 1``。
+- 年化：252 交易日轴，``(1+累计)^(252/(K×horizon)) - 1``。
+
+``--step`` 与 ``--horizon`` 解耦是为让因子探索层（``evaluate_all`` 默认 step=h=20）
+能生成同 step/h 的基准网格：默认值不变（21/21），既有 195 期结果逐位不变；
+``step != horizon`` 时逐期收益区间重叠或留空，年化仍按 ``horizon`` 折算，只用于
+同网格对标的诊断用途。
 
 用法::
 
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --json work/bench.json
+    .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --step 20 --horizon 20
 """
 
 from __future__ import annotations
@@ -36,7 +42,7 @@ if str(ROOT) not in sys.path:
 
 from src.advice.data import LocalPanelLoader  # noqa: E402
 from src.data.local_store.store import LocalQuoteStore  # noqa: E402
-from src.quant.factor_lib.evaluate import forward_returns, rebalance_dates  # noqa: E402
+from src.quant.factor_lib.evaluate import forward_returns  # noqa: E402
 
 STORE = ROOT / 'data' / 'local_store'
 #: 再平衡间隔（交易日）与年化轴
@@ -90,12 +96,24 @@ def _annualize(cumulative: float, periods: int, horizon: int) -> float:
     return float((1.0 + cumulative) ** (1.0 / years) - 1.0)
 
 
+def _grid(calendar: list, step: int, horizon: int) -> list:
+    """调仓网格：末尾留足 ``horizon+1`` 日后按 ``step`` 等间隔取。
+
+    ``step == horizon`` 时与 ``evaluate.rebalance_dates(panel, horizon)`` 逐位相同；
+    ``step != horizon`` 时步长与持有期解耦（因子探索层同网格对标用）。
+    """
+    if len(calendar) <= horizon + 1:
+        return []
+    return calendar[: -(horizon + 1)][::step]
+
+
 def benchmark_panel(
     panel: pl.DataFrame,
     basic: pl.DataFrame,
     st_intervals: pl.DataFrame | None,
     *,
     horizon: int = HORIZON,
+    step: int | None = None,
     sample_start: date = SAMPLE_START,
     min_names: int = MIN_NAMES,
     min_listed_days: int = MIN_LISTED_DAYS,
@@ -108,7 +126,8 @@ def benchmark_panel(
         basic: 标的生命周期，须含 ``ts_code`` / ``list_date`` / ``delist_date``。
         st_intervals: ST 区间 ``ts_code`` / ``start_date`` / ``end_date``；
             ``end_date`` 为空表示至今，传 ``None`` 表示不做 ST 剔除。
-        horizon: 再平衡间隔（交易日），远期收益 = ``open[t+h+1]/open[t+1]-1``。
+        horizon: 持有期（交易日），远期收益 = ``open[t+h+1]/open[t+1]-1``。
+        step: 再平衡步长（交易日）；``None`` 表示与 ``horizon`` 相同（默认口径）。
         sample_start: 样本起点（含），此前调仓日剔除。
         min_names: 信号日有效股数下限，不足的调仓日整期跳过。
         min_listed_days: 上市满多少交易日才纳入。
@@ -116,8 +135,11 @@ def benchmark_panel(
     Returns:
         ``date`` / ``ts_code`` / ``fwd`` / ``cal_idx`` 四列，已按全部口径过滤。
     """
+    if horizon < 1 or (step is not None and step < 1):
+        raise ValueError(f'step/horizon 必须是正整数：step={step!r} horizon={horizon!r}')
+    step_value = horizon if step is None else int(step)
     calendar = panel['date'].unique().sort().to_list()
-    rebal = rebalance_dates(panel.select(['date', 'ts_code']), horizon)
+    rebal = _grid(calendar, step_value, horizon)
     if not rebal:
         raise ValueError(f'调仓日不足：交易日 {len(calendar)} 个、horizon={horizon}')
 
@@ -134,15 +156,26 @@ def benchmark_panel(
 
     life = basic.select(['ts_code', 'list_date', 'delist_date']).unique(
         subset=['ts_code'], keep='first')
+    # 上市序号必须取「真实上市日」，不能因面板截断被夹到 0：面板起点前已上市的
+    # 存量股，list_date 早于 calendar[0]，searchsorted 只能返回 0，会把它们误判为
+    # 「面板起点上市」再白等 min_listed_days 期，导致面板起点后若干期被整期跳过。
+    # 故对「被夹到 0 且真实上市日早于面板起点」的标的记 ``_prelisted``，直接视为
+    # 已满上市门槛（其真实上市日距面板起点至少早一个交易日）。
+    cal = np.array(calendar, dtype='datetime64[D]')
+    raw_list = life['list_date'].to_numpy().astype('datetime64[D]')
+    prelisted = np.where(life['list_date'].is_null().to_numpy(), False,
+                         raw_list < cal[0])
     life = life.with_columns([
         pl.Series('list_idx', _calendar_index(calendar, life['list_date'], 0)),
         pl.Series('delist_idx',
                   _calendar_index(calendar, life['delist_date'], len(calendar))),
+        pl.Series('_prelisted', prelisted),
     ]).drop(['list_date', 'delist_date'])
     frame = frame.join(life, on='ts_code', how='left')
 
     frame = frame.filter(
-        pl.col('cal_idx') >= pl.col('list_idx') + min_listed_days,
+        (pl.col('cal_idx') >= pl.col('list_idx') + min_listed_days)
+        | pl.col('_prelisted'),
         pl.col('cal_idx') < pl.col('delist_idx'),
         pl.col('volume') > 0,
         pl.col('close') > 0,
@@ -157,7 +190,7 @@ def benchmark_panel(
     counts = frame.group_by('date').len().rename({'len': '_n'})
     frame = frame.join(counts, on='date', how='left').filter(
         pl.col('_n') >= min_names).drop('_n')
-    return frame.filter(pl.col('date') >= pl.lit(sample_start))
+    return frame.filter(pl.col('date') >= pl.lit(sample_start)).drop('_prelisted')
 
 
 def equal_weight_benchmark(
@@ -168,6 +201,8 @@ def equal_weight_benchmark(
 ) -> dict[str, object]:
     """同期同池等权基准：逐期收益、累计净值、年化、期数、起止日。"""
     horizon = int(kwargs.get('horizon', HORIZON))
+    step = kwargs.get('step')
+    step_value = horizon if step is None else int(step)
     frame = benchmark_panel(panel, basic, st_intervals, **kwargs)
     series = (frame.group_by('date').agg(
         pl.col('fwd').mean().alias('ret'),
@@ -179,6 +214,7 @@ def equal_weight_benchmark(
     cumulative = float(nav[-1] - 1.0) if nav.size else 0.0
     return {
         'benchmark': 'equal_weight_all_market:total_return',
+        'step': step_value,
         'horizon': horizon,
         'K': int(rets.size),
         'start': dates[0] if dates else None,
@@ -213,10 +249,14 @@ def load_panel(load_start: date = LOAD_START,
 
 def main(argv: list[str] | None = None) -> int:
     """命令行入口：打印标量摘要，``--json`` 另存完整逐期结果。"""
-    parser = argparse.ArgumentParser(description='同期同池等权判决基准（21 日再平衡）')
+    parser = argparse.ArgumentParser(
+        description='同期同池等权判决基准（默认 21 日再平衡 / 持有 21 日）')
     parser.add_argument('--json', dest='json_path', default=None,
                         help='把完整结果（含逐期收益）写到该路径')
-    parser.add_argument('--horizon', type=int, default=HORIZON)
+    parser.add_argument('--step', type=int, default=None,
+                        help='再平衡步长（交易日），默认与 --horizon 相同')
+    parser.add_argument('--horizon', type=int, default=HORIZON,
+                        help='持有期（交易日），远期收益 open[t+h+1]/open[t+1]-1')
     parser.add_argument('--min-names', type=int, default=MIN_NAMES)
     parser.add_argument('--min-listed', type=int, default=MIN_LISTED_DAYS)
     parser.add_argument('--sample-start', default=SAMPLE_START.isoformat())
@@ -224,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
 
     panel, basic, st_intervals = load_panel()
     result = equal_weight_benchmark(
-        panel, basic, st_intervals, horizon=args.horizon,
+        panel, basic, st_intervals, step=args.step, horizon=args.horizon,
         sample_start=date.fromisoformat(args.sample_start),
         min_names=args.min_names, min_listed_days=args.min_listed)
     if args.json_path:
