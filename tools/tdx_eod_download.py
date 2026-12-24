@@ -37,8 +37,9 @@ import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 LOG_DIR = PROJECT_ROOT / 'work' / 'logs'
-TDX_HOME_DEFAULT = Path(r'H:\zxzq')
 TDX_EXE_NAME = 'TdxW.exe'
 TDX_MAIN_CLASS = 'TdxW_MainFrame_Class'
 
@@ -848,8 +849,8 @@ def _finish(payload: dict, code: int) -> int:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='通达信盘后日线下载 + 落盘校验')
-    parser.add_argument('--home', type=Path, default=TDX_HOME_DEFAULT,
-                        help='通达信安装目录（默认 H:\\zxzq）')
+    parser.add_argument('--home', type=Path, default=None,
+                        help='通达信安装目录（默认按 QUANT_TDX_ROOT / DATA__TDX_DATA_PATH 解析）')
     parser.add_argument('--expect-date', default=None,
                         help='目标交易日 YYYYMMDD（默认今天，周末回退到周五）')
     parser.add_argument('--verify-only', action='store_true',
@@ -865,7 +866,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help='对话框已打开时跳过键盘打开步骤（验证/重试）')
     parser.add_argument('--force-open', action='store_true',
                         help='打开前先关闭已存在的下载对话框')
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.home is None:
+        from src.utils.config import resolve_tdx_install_dir  # noqa: PLC0415
+
+        args.home = resolve_tdx_install_dir()
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

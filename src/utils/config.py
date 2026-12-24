@@ -16,6 +16,7 @@ r"""
 4. 详细的配置文档
 """
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -385,6 +386,36 @@ config_manager = ConfigManager()
 def get_config() -> Config:
     """获取全局配置实例"""
     return config_manager.get_config()
+
+
+def resolve_tdx_install_dir() -> Path:
+    """解析通达信安装目录（环境变量 ``QUANT_TDX_ROOT`` → 配置 ``tdx_data_path`` 的父目录）。
+
+    两者都没有时抛错，不再静默回退某个默认盘符。
+    """
+    override = os.environ.get('QUANT_TDX_ROOT')
+    if override:
+        return Path(override)
+    raw = str(getattr(get_config().data, 'tdx_data_path', '') or '')
+    if not raw:
+        raise RuntimeError(
+            '未解析到通达信安装目录：请设置环境变量 QUANT_TDX_ROOT '
+            '或配置项 DATA__TDX_DATA_PATH')
+    path = Path(raw)
+    return path.parent if path.name.lower() == 'vipdoc' else path
+
+
+def resolve_tdx_data_dir() -> Path:
+    """解析通达信 vipdoc 数据目录，不存在时抛错。
+
+    配置值本身即 ``vipdoc`` 目录时直接使用，否则按 ``<安装目录>/vipdoc`` 推断。
+    """
+    install = resolve_tdx_install_dir()
+    vipdoc = install / 'vipdoc'
+    path = vipdoc if vipdoc.is_dir() else install
+    if not path.is_dir():
+        raise FileNotFoundError(f'通达信数据目录不存在: {path}')
+    return path
 
 
 def remote_sources_enabled(config_obj: Any) -> bool:

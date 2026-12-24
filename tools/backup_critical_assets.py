@@ -175,7 +175,7 @@ CRITICAL_DIRS: tuple[str, ...] = (
 #: 项目外的不可重建源数据：(相对通达信安装目录, 备份目录内相对键)。
 #: ``names.json`` 只能由这三份 .tnf 码表（tools/build_names_json.py）重建。
 #: 安装目录按 ``QUANT_TDX_ROOT`` → 项目配置 ``data.tdx_data_path``（vipdoc 的
-#: 父目录）解析，不再写死盘符；两者都没有时才回退历史默认值。
+#: 父目录）解析，不再写死盘符；两者都读不到时直接报错。
 #: 备份键统一放 external/ 前缀，避免与项目内相对路径混淆。
 EXTERNAL_ASSET_KEYS: tuple[tuple[str, str], ...] = (
     ('T0002/hq_cache/shs.tnf', 'external/tdx_hq_cache/shs.tnf'),
@@ -185,22 +185,18 @@ EXTERNAL_ASSET_KEYS: tuple[tuple[str, str], ...] = (
 
 
 def _resolve_tdx_root() -> Path:
-    """通达信安装目录：环境变量优先，其次取配置 ``tdx_data_path`` 的父目录。"""
+    """通达信安装目录：环境变量优先，其次取配置 ``tdx_data_path`` 的父目录。
+
+    两者都读不到时抛错（由 ``resolve_tdx_install_dir`` 给出明确报错）。
+    """
     override = os.environ.get('QUANT_TDX_ROOT')
     if override:
         return Path(override)
-    try:
-        if str(PROJECT_ROOT) not in sys.path:
-            sys.path.insert(0, str(PROJECT_ROOT))
-        from src.utils.config import get_config  # noqa: PLC0415
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    from src.utils.config import resolve_tdx_install_dir  # noqa: PLC0415
 
-        raw = str(getattr(get_config().data, 'tdx_data_path', '') or '')
-    except Exception:  # noqa: BLE001 - 配置不可读时退回历史默认，不阻断备份
-        raw = ''
-    if raw:
-        path = Path(raw)
-        return path.parent if path.name.lower() == 'vipdoc' else path
-    return Path('D:/zxzq')
+    return resolve_tdx_install_dir()
 
 MANIFEST_NAME = 'manifest.json'
 #: 归档区目录名（相对备份根）：源已不存在的孤儿副本移入此处，保留原相对路径。

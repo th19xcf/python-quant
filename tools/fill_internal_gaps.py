@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.data.atomic_write import write_text_atomic  # noqa: E402
+from src.data.dataset_contracts import write_dataset  # noqa: E402
 from src.data.local_store.build import discover_local_files  # noqa: E402
 from src.data.local_store.session_guard import (  # noqa: E402
     filter_nontrading_rows,
@@ -46,10 +47,13 @@ from src.data.local_store.session_guard import (  # noqa: E402
 from src.data.local_store.store import LocalFactorStore, LocalQuoteStore  # noqa: E402
 from src.data.staging import staging_dir_for_store  # noqa: E402
 from src.data.tdx_day_parser import parse_day_file  # noqa: E402
-from src.data.dataset_contracts import write_dataset
 
 STORE = ROOT / 'data' / 'local_store'
-TDX = Path(r'd:\zxzq\vipdoc')
+def tdx_root() -> Path:
+    """通达信 vipdoc 数据目录（环境变量 / 配置解析，读不到即抛错）。"""
+    from src.utils.config import resolve_tdx_data_dir  # noqa: PLC0415
+
+    return resolve_tdx_data_dir()
 UNIVERSE = STORE / 'meta' / 'universe'
 EXCLUSIONS = UNIVERSE / 'universe_exclusions.parquet'
 JUMPS = UNIVERSE / 'universe_price_jumps.parquet'
@@ -73,7 +77,7 @@ def _local_path(kind: str, ts_code: str) -> Path:
 
 
 def _tdx_paths() -> dict[tuple[str, str], Path]:
-    return {(kind, code): path for kind, code, path in discover_local_files(TDX, 'all')}
+    return {(kind, code): path for kind, code, path in discover_local_files(tdx_root(), 'all')}
 
 
 def _load_gap_codes() -> pl.DataFrame:
@@ -628,7 +632,7 @@ def _baseline_short_rows(di: pl.DataFrame, prep: dict[str, int],
     local_end = {r['ts_code']: r['end'] for r in di.iter_rows(named=True)}
     local_codes = {(r['data_type'], r['ts_code']) for r in di.iter_rows(named=True)}
     out: list[dict[str, Any]] = []
-    for asset_class, ts_code, path in discover_local_files(TDX, 'all'):
+    for asset_class, ts_code, path in discover_local_files(tdx_root(), 'all'):
         if (asset_class, ts_code) not in local_codes:
             continue
         tdx = tu._read_tdx_days(path)
@@ -653,7 +657,7 @@ def refresh_exclusions() -> dict[str, Any]:
 
     di = pl.read_parquet(STORE / 'meta' / 'daily_index.parquet')
     snapshot = max(di['end'].drop_nulls().to_list())
-    gap, _short_now = tu._tdx_rows(di, STORE, TDX, snapshot)
+    gap, _short_now = tu._tdx_rows(di, STORE, tdx_root(), snapshot)
     inv = pl.read_csv(INVENTORY)
     prep = {r['ts_code']: int(r['local_rows']) for r in inv.iter_rows(named=True)}
     short = _baseline_short_rows(di, prep, snapshot)

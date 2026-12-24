@@ -234,8 +234,9 @@ def main() -> None:
 
     # ---- 4. 与 TDX .day 抽样比对 --------------------------------------
     from src.data.tdx_day_parser import parse_day_file
+    from src.utils.config import resolve_tdx_data_dir
 
-    tdx_root = Path('d:/zxzq/vipdoc')
+    tdx_root = resolve_tdx_data_dir()
     samples = ['510300.SH', '510050.SH', '510500.SH', '510880.SH',
                '159915.SZ', '512880.SH', '518880.SH', '511010.SH']
     tdx_cmp = []

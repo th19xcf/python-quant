@@ -38,15 +38,14 @@
     python tools/verify_rights_issue.py --source all
     python tools/verify_rights_issue.py --tol 0.01 --limit 20 --store-root data/local_store
 
-通达信安装目录默认取 ``QUANT_TDX_ROOT``（缺省 ``D:/zxzq``），可用
-``--gbbq-path`` 直接指定 gbbq 文件路径。
+通达信安装目录按 ``QUANT_TDX_ROOT`` → 配置 ``DATA__TDX_DATA_PATH`` 解析，读不到即
+报错；可用 ``--gbbq-path`` 直接指定 gbbq 文件路径。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -95,7 +94,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--gbbq-tol', type=float, default=DEFAULT_GBBQ_TOL,
                         help=f'gbbq 相对误差阈值（默认 {DEFAULT_GBBQ_TOL}）')
     parser.add_argument('--gbbq-path', default=None,
-                        help='gbbq 文件路径（默认 $QUANT_TDX_ROOT/T0002/hq_cache/gbbq）')
+                        help='gbbq 文件路径（默认取 QUANT_TDX_ROOT / DATA__TDX_DATA_PATH）')
     parser.add_argument('--limit', type=int, default=0,
                         help='只处理前 N 只（0=全部，调试用）')
     parser.add_argument('--codes', default='',
@@ -106,8 +105,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _default_gbbq_path() -> Path:
-    root = os.environ.get('QUANT_TDX_ROOT', 'D:/zxzq')
-    return Path(root) / 'T0002' / 'hq_cache' / 'gbbq'
+    from src.utils.config import resolve_tdx_install_dir  # noqa: PLC0415
+
+    return resolve_tdx_install_dir() / 'T0002' / 'hq_cache' / 'gbbq'
 
 
 def _gbbq_rows(ev: pd.DataFrame, gbbq_path: Path, tol: float) -> list[dict] | None:
