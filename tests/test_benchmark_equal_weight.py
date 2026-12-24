@@ -1,0 +1,132 @@
+"""判决基准工具（``tools/benchmark_equal_weight.py``）的口径单元测试。"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import numpy as np
+import polars as pl
+
+from tools.benchmark_equal_weight import equal_weight_benchmark
+
+D0 = dt.date(2024, 1, 1)
+HORIZON = 2  # 合成面板用 2 日再平衡，口径与生产 21 日同构
+SCHEMA = {'ts_code': pl.String, 'list_date': pl.Date, 'delist_date': pl.Date}
+
+
+def _dates(count: int) -> list[dt.date]:
+    return [D0 + dt.timedelta(days=offset) for offset in range(count)]
+
+
+def _panel(prices: dict[str, list[float]]) -> pl.DataFrame:
+    """按 ``{ts_code: 逐日 open}`` 造面板（close=open、volume 恒定）。"""
+    dates = _dates(len(next(iter(prices.values()))))
+    rows = []
+    for code, opens in prices.items():
+        for day, price in zip(dates, opens, strict=True):
+            rows.append({'date': day, 'ts_code': code, 'open': float(price),
+                         'close': float(price), 'volume': 100.0})
+    return pl.DataFrame(rows)
+
+
+def _basic(rows: list[tuple[str, dt.date | None, dt.date | None]]) -> pl.DataFrame:
+    return pl.DataFrame({
+        'ts_code': [item[0] for item in rows],
+        'list_date': [item[1] for item in rows],
+        'delist_date': [item[2] for item in rows],
+    }, schema=SCHEMA)
+
+
+def _flat(count: int, price: float = 10.0) -> list[float]:
+    return [price] * count
+
+
+def _spike(count: int, index: int, price: float = 20.0) -> list[float]:
+    values = _flat(count)
+    values[index] = price
+    return values
+
+
+def _period(result: dict, position: int) -> dict:
+    return result['periods'][position]
+
+
+def test_st_interval_rows_are_excluded():
+    """ST 区间内的调仓日不把该票计入等权。"""
+    dates = _dates(12)
+    panel = _panel({'A.SZ': _flat(12), 'B.SZ': _spike(12, 5)})
+    st = pl.DataFrame({'ts_code': ['B.SZ'], 'start_date': [dates[2]],
+                       'end_date': [dates[2]]},
+                      schema={'ts_code': pl.String, 'start_date': pl.Date,
+                              'end_date': pl.Date})
+    result = equal_weight_benchmark(panel, _basic([('A.SZ', dates[0], None),
+                                                   ('B.SZ', dates[0], None)]),
+                                    st, horizon=HORIZON, min_names=1,
+                                    min_listed_days=0)
+    assert result['K'] == 5
+    # dates[2] 落在 ST 区间：B 的 +100% 不得进等权，只剩 A
+    assert _period(result, 1)['date'] == dates[2].isoformat()
+    assert _period(result, 1)['n'] == 1
+    assert abs(_period(result, 1)['return']) < 1e-12
+    # 区间外（dates[4]）该票回到池内：A 0% 与 B -50% 的等权
+    assert _period(result, 2)['n'] == 2
+    assert abs(_period(result, 2)['return'] - (-0.25)) < 1e-12
+
+
+def test_listed_days_gate():
+    """上市不满 60（此处参数化 2）个交易日的标的被剔除。"""
+    dates = _dates(12)
+    panel = _panel({'A.SZ': _flat(12), 'C.SZ': _spike(12, 5)})
+    basic = _basic([('A.SZ', dates[0], None), ('C.SZ', dates[2], None)])
+    result = equal_weight_benchmark(panel, basic, None, horizon=HORIZON,
+                                    min_names=1, min_listed_days=2)
+    # dates[2] 是 C 上市第 0 日 < 2 日门槛：仅 A 计入（dates[0] 全员未满门槛整期跳过）
+    assert [item['date'] for item in result['periods']][0] == dates[2].isoformat()
+    assert _period(result, 0)['n'] == 1
+    assert abs(_period(result, 0)['return']) < 1e-12
+    # dates[4] 起满足门槛：C 的 -50% 与 A 的 0% 等权
+    assert _period(result, 1)['n'] == 2
+    assert abs(_period(result, 1)['return'] - (-0.25)) < 1e-12
+
+
+def test_min_names_threshold_drops_whole_period():
+    """有效股数不足门槛的调仓日整期跳过，不做任何补齐。"""
+    panel = _panel({'A.SZ': _flat(12)})
+    result = equal_weight_benchmark(panel, _basic([('A.SZ', D0, None)]), None,
+                                    horizon=HORIZON, min_names=2,
+                                    min_listed_days=0)
+    assert result['K'] == 0
+    assert result['periods'] == []
+    assert result['start'] is None and result['end'] is None
+    assert np.isnan(result['annualized_return'])
+
+
+def test_delisted_stock_has_no_price_after_delist():
+    """退市日及以后即使行情文件里仍有价格行，也不再计入。"""
+    dates = _dates(12)
+    panel = _panel({'A.SZ': _flat(12), 'D.SZ': _spike(12, 5)})
+    basic = _basic([('A.SZ', dates[0], None), ('D.SZ', dates[0], dates[4])])
+    result = equal_weight_benchmark(panel, basic, None, horizon=HORIZON,
+                                    min_names=1, min_listed_days=0)
+    assert _period(result, 0)['n'] == 2
+    assert abs(_period(result, 1)['return'] - 0.5) < 1e-12
+    # dates[4] 为退市日：D 的 -50% 必须缺席，只剩 A 的 0%
+    assert _period(result, 2)['date'] == dates[4].isoformat()
+    assert _period(result, 2)['n'] == 1
+    assert abs(_period(result, 2)['return']) < 1e-12
+
+
+def test_nav_and_annualization_follow_252_axis():
+    """累计净值 = 逐期复利，年化 = 252 轴复利开方。"""
+    panel = _panel({'A.SZ': _flat(12), 'B.SZ': _spike(12, 5)})
+    result = equal_weight_benchmark(panel, _basic([('A.SZ', D0, None),
+                                                   ('B.SZ', D0, None)]), None,
+                                    horizon=HORIZON, min_names=1,
+                                    min_listed_days=0)
+    rets = np.array([item['return'] for item in result['periods']])
+    nav = np.cumprod(1.0 + rets)
+    assert result['K'] == len(rets) == 5
+    assert abs(result['cumulative_nav'] - nav[-1]) < 1e-12
+    assert abs(result['cumulative_return'] - (nav[-1] - 1.0)) < 1e-12
+    expected = (nav[-1]) ** (252.0 / (len(rets) * HORIZON)) - 1.0
+    assert abs(result['annualized_return'] - expected) < 1e-12

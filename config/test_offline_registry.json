@@ -178,6 +178,7 @@
     "tests/test_exception_handler_loguru_braces.py",
     "tests/test_exception_handler_optional_gui.py",
     "tests/test_exception_handling.py",
+    "tests/test_excess_alignment.py",
     "tests/test_exception_handling_optimized.py",
     "tests/test_exchange_holiday_probe.py",
     "tests/test_execution_boundary_baseline.py",
