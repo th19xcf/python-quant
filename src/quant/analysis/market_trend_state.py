@@ -228,9 +228,13 @@ def _prepare_frame(panel: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
     if missing:
         raise ValueError(f'index 面板缺列: {sorted(missing)}')
 
+    # Polars 2.0 移除 string→Date 的 cast；本地面板 date 列为字符串时走 str.to_date。
+    date_expr = (pl.col('date').str.to_date()
+                 if index_frame.schema['date'] == pl.String
+                 else pl.col('date').cast(pl.Date))
     frame = (
         index_frame.select(['date', 'close', 'amount'])
-        .with_columns(pl.col('date').cast(pl.Date))
+        .with_columns(date_expr)
         .sort('date')
         .with_columns(
             pl.col('close').rolling_mean(200, min_samples=200).alias('ma200'),

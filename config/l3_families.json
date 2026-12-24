@@ -30,14 +30,19 @@
       "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0",
       "batch_key": "l3-formal-firstrun-20261206",
       "at": "2026-12-11",
-      "judge_seq": 1,
-      "verdict": "eliminate",
-      "n_trials": 1,
+      "judge_seq": 2,
+      "verdict": "suspend",
+      "n_trials": 2,
       "statistical_pass": false,
-      "economic_positive": null,
-      "verdict_label": "ELIMINATED",
+      "economic_positive": false,
+      "verdict_label": "SUSPENDED",
       "economic_positive_basis": "not_recorded",
-      "economic_positive_pending": "net_excess_not_recorded"
+      "economic_positive_pending": "net_excess_not_recorded",
+      "DSR": 0.856787191766784,
+      "net_excess_annualized": -0.09759882314622648,
+      "max_drawdown": -0.3920935265906862,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -51,10 +56,15 @@
       "verdict": "eliminate",
       "n_trials": 1,
       "statistical_pass": false,
-      "economic_positive": null,
+      "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "not_recorded",
-      "economic_positive_pending": "net_excess_not_recorded"
+      "economic_positive_pending": "net_excess_not_recorded",
+      "DSR": 0.04938510731316495,
+      "net_excess_annualized": -0.2502329203758702,
+      "max_drawdown": -0.9454919931830367,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -91,7 +101,11 @@
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.17769394105405434
+      "net_excess_annualized": -0.16672325678706246,
+      "DSR": 0.3360717978357565,
+      "max_drawdown": -0.7404454438054413,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -108,7 +122,11 @@
       "economic_positive": false,
       "verdict_label": "STATISTICAL_PASS",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.06930429683665296
+      "net_excess_annualized": -0.06273633260853717,
+      "DSR": 0.9399174065565774,
+      "max_drawdown": -0.3928619059940047,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -135,7 +153,11 @@
       "economic_positive": false,
       "verdict_label": "STATISTICAL_PASS",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.06812635449100712
+      "net_excess_annualized": -0.04357679027598127,
+      "DSR": 0.9570193173122561,
+      "max_drawdown": -0.438753304974386,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -160,10 +182,15 @@
       "verdict": "eliminate",
       "n_trials": 1,
       "statistical_pass": false,
-      "economic_positive": null,
+      "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "not_recorded",
-      "economic_positive_pending": "net_excess_not_recorded"
+      "economic_positive_pending": "net_excess_not_recorded",
+      "DSR": 0.9203101310405188,
+      "net_excess_annualized": -0.010474239548570186,
+      "max_drawdown": -0.22370535331831565,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -201,7 +228,11 @@
       "economic_positive": true,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": 0.016449241014481863
+      "net_excess_annualized": 0.016417172014122627,
+      "DSR": 0.6272448970804502,
+      "max_drawdown": 0.445340375950498,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -219,7 +250,11 @@
       "economic_positive": true,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": 0.022294592119149748
+      "net_excess_annualized": 0.02229459213523377,
+      "DSR": 0.7311524797021792,
+      "max_drawdown": 0.4499833184448492,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -277,7 +312,11 @@
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.031215427728255363
+      "net_excess_annualized": -0.0312,
+      "DSR": 0.078,
+      "max_drawdown": -0.7011,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -295,7 +334,11 @@
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.09261887316571915
+      "net_excess_annualized": -0.0926,
+      "DSR": 0.1814,
+      "max_drawdown": -0.9385,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -313,7 +356,11 @@
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.06332351915645884
+      "net_excess_annualized": -0.0634,
+      "DSR": 0.0,
+      "max_drawdown": -0.6526,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "verdict",
@@ -331,7 +378,11 @@
       "economic_positive": false,
       "verdict_label": "ELIMINATED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
-      "net_excess_annualized": -0.04872738317279912
+      "net_excess_annualized": -0.0488,
+      "DSR": 0.0003,
+      "max_drawdown": -0.5779,
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
       "event": "preregister",
@@ -360,6 +411,37 @@
       "verdict_label": "SUSPENDED",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
       "net_excess_annualized": 0.01122768920838646
+    },
+    {
+      "event": "preregister",
+      "family_id": "l3-formal-b10-top50-buffer-v1",
+      "lineage_id": "4fe69f353840",
+      "n_seq": 1,
+      "spec_hash": "4fe69f353840385e794f158b6820b13332e56c3aa14be4817f9701c4d531b03e",
+      "batch_key": "l3-formal-b10-top50-buffer-20261224",
+      "at": "2026-12-24",
+      "source": "docs/evidence/4fe69f353840_2026-12-24/preregistration.json"
+    },
+    {
+      "event": "verdict",
+      "family_id": "l3-formal-b10-top50-buffer-v1",
+      "lineage_id": "4fe69f353840",
+      "n_seq": 1,
+      "spec_hash": "4fe69f353840385e794f158b6820b13332e56c3aa14be4817f9701c4d531b03e",
+      "batch_key": "l3-formal-b10-top50-buffer-20261224",
+      "at": "2026-12-24",
+      "source": "docs/evidence/4fe69f353840_2026-12-24/verdict.md",
+      "judge_seq": 1,
+      "verdict": "suspend",
+      "n_trials": 1,
+      "DSR": 0.988587325564481,
+      "net_excess_annualized": 0.01122768920838646,
+      "max_drawdown": -0.5088810878479466,
+      "statistical_pass": false,
+      "economic_positive": true,
+      "verdict_label": "SUSPENDED",
+      "rerun_index": 1,
+      "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     }
   ]
 }

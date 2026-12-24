@@ -1,4 +1,4 @@
-# 交接：涨跌幅榜冷启动快照（2026-12-22）
+﻿# 交接：涨跌幅榜冷启动快照（2026-12-22）
 
 ## 状态
 代码与测试已完成并验证，**提交被 backup.lock 拦住，尚未入库**。
@@ -31,3 +31,30 @@ token 流水已补录（`logs/token_log.csv` 601 行，calls 48 / 63 min），�
 - `tools/daily_update.py:2478` 有既有 ruff C416（非本次引入，未改）
 - 快照失效判据依赖 build 重写 `meta/daily_index.parquet`；绕过 build 直接改写 quotes 分片属数据治理违规，不在判据覆盖内（已在模块 docstring 写明）
 - 本机 `.git/index.lock` / backup.lock 出现时按规则停手，不删除
+
+---
+
+# 交接：L3 13 条判决新口径重跑（2026-12-24）
+
+## 状态：完成
+口径 eb692043（期末组合市值/期初组合市值−1，成本随成交进权益）。13 条全部重跑并回填族表。
+
+## 结果（详表 docs/evidence/l3_新口径重跑_2026-12-24/对照表_2026-12-24.md）
+- 改判 1 条：a8b43d5da8fd ELIMINATED→SUSPENDED（DSR 0.7045→0.8568，p 0.0481→0.9501，净超额 −9.76%）；judge_seq 2 / rerun_index 1 / n_trials 2。
+- 数字变判定不变 4 条：be41(DSR 0.0494)、495d(0.3361)、4eee(0.9399，仍 STATISTICAL_PASS)、a67ffee(0.9570，仍 STATISTICAL_PASS)。
+- 结构不受影响 8 条：topn×4、score×2、b10、overlay 逐位复核一致（overlay K 3541→3542 仅多一个交易日）。
+
+## 修掉的阻断
+src/quant/analysis/market_trend_state.py:231 对字符串 date 做 cast(pl.Date)，Polars 2.0 已移除该转换，导致 overlay（3897cc57ac8f）无法重跑。改为按 dtype 走 str.to_date()；	ests/test_market_trend_state.py、	ests/test_etf_timing_state.py 37 例通过，ruff 全绿。根因在代码 API 兼容，不在数据侧，未改任何口径。
+
+## 族表与台账
+改前快照 work/l3新口径重跑_2026-12-24/族表改前快照_2026-12-24.json（同件已复制到 docs/evidence）；变更台账 族表变更台账_2026-12-24.csv（13 条：旧/新 DSR、判定变化、原因「窗口收益分母与成本漏计修复」）。事件为就地回填（沿用既有 backfill 做法），未新增 verdict 事件。
+
+## 复查
+- 重跑脚本：work/l3新口径重跑_2026-12-24/重跑5条管线判决.py --only <lineage>（5 条管线判决，写独立 runs_pipeline/<lineage>_<data_end> 与独立 ledger）
+- 自建 harness：work/_scratch/topn_construction_run.py、work/_scratch/score_scheme_ab_run.py、work/_scratch/b10_top50_buffer_20261224.py、work/择时overlay对照_2026-12-23/run_overlay_compare.py
+- 出表与回填：work/l3新口径重跑_2026-12-24/对照与回填.py [--apply]
+- 环境：4 个全市场进程并行会 OOM，实测 2~3 并行安全；EP 中性化单条最慢约 33 分钟。
+
+## 未做
+topn/score/b10/overlay 的 verdict_summary_*.json 未按新值改写（本次只回填族表与台账）；如需同步证据文件，另单处理。
