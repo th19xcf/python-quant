@@ -1,0 +1,195 @@
+{
+  "family_id": "l3-formal-cs-ep-v1",
+  "lineage_id": "4eee68f6a610",
+  "candidate": null,
+  "spec_hash": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+  "prereg_file_sha256": null,
+  "batch_key": "l3-formal-ep-20261212",
+  "data_end": "2026-12-11",
+  "h": 21,
+  "n_trials": 1,
+  "K": 195,
+  "T_eff": 4095,
+  "K_seg": [
+    70,
+    58,
+    67
+  ],
+  "DSR": 0.8780459732154682,
+  "DSR_n5": null,
+  "p_empirical": 0.0001999600079984003,
+  "p_distribution": null,
+  "veto": "none",
+  "direction_veto": null,
+  "reverse_segment_veto": null,
+  "reverse_segment_detail": null,
+  "cost_16_5bp": null,
+  "cost_25bp": null,
+  "cost_21_7bp": null,
+  "turnover": null,
+  "holdings": null,
+  "sells_mean": null,
+  "segments": null,
+  "ic": null,
+  "insufficient_days": null,
+  "insufficient_count": null,
+  "v3": "no_control",
+  "v3_n": 0,
+  "judge_seq": 1,
+  "state": "STATISTICAL_PASS",
+  "verdict": "pass",
+  "verdict_raw": null,
+  "verdict_zone": null,
+  "checks": [
+    {
+      "case": "spec_hash",
+      "pass": true,
+      "recomputed": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "prereg": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "evidence": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "verdict": "4eee68f6a61016ba13b373ab77e32a47fceb205a2236c2178a3cd315fa8f99b0",
+      "lineage_prefix": true
+    },
+    {
+      "case": "dsr_recompute",
+      "pass": true,
+      "recomputed": 0.8780459732154682,
+      "evidence": 0.8780459732154682,
+      "run_summary": 0.8780459732154682,
+      "verdict": 0.878045973215
+    },
+    {
+      "case": "empirical_p",
+      "pass": true,
+      "p_empirical": 0.0001999600079984003,
+      "B": 5000,
+      "B_final": 5000,
+      "p_first": 0.0001999600079984003,
+      "expanded": false,
+      "p_expand_blocked": false,
+      "method": "cross_section_permutation",
+      "implied_rank": 1
+    },
+    {
+      "case": "state_gate",
+      "pass": true,
+      "expected": "STATISTICAL_PASS",
+      "evidence": "STATISTICAL_PASS",
+      "run_summary": "STATISTICAL_PASS",
+      "verdict": "STATISTICAL_PASS",
+      "verdict_word": "pass",
+      "veto": "none"
+    },
+    {
+      "case": "equity_drawdown",
+      "pass": true,
+      "rows": 4095,
+      "reported_rows": 4095,
+      "cum": 0.7432121918000001,
+      "reported_cum": 0.7432121918419428,
+      "annual": 0.03462681422323932,
+      "reported_annual": 0.0346268142247641,
+      "mdd": -0.7708945719985165,
+      "reported_mdd": -0.7708945720035443
+    },
+    {
+      "case": "calibration_gate",
+      "pass": true,
+      "rows": [
+        {
+          "case": "K=210,N=4,ann=0.66",
+          "expected": 0.95,
+          "got": 0.950965,
+          "diff": 0.000965,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=4,ann=0.51",
+          "expected": 0.85,
+          "got": 0.850276,
+          "diff": 0.000276,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=10,ann=0.79",
+          "expected": 0.95,
+          "got": 0.950685,
+          "diff": 0.000685,
+          "pass": true
+        },
+        {
+          "case": "K=210,N=20,ann=0.87",
+          "expected": 0.95,
+          "got": 0.949979,
+          "diff": 2.1e-05,
+          "pass": true
+        },
+        {
+          "case": "N=1,K=90,ann=0.60",
+          "expected": 0.947587,
+          "got": 0.947587,
+          "diff": 0.0,
+          "pass": true
+        }
+      ],
+      "tolerance": 0.005
+    },
+    {
+      "case": "crosscheck_status",
+      "pass": true,
+      "status": "not_run",
+      "note": "L3 契约可选字段，not_run 属预期（对拍属 L6 工具验收）"
+    }
+  ],
+  "criteria_pass_all": null,
+  "criteria_failed": null,
+  "_provenance": {
+    "backfilled_at": "2026-12-24",
+    "method": "从同目录既有产物逐字段抄录，未重算、未推测；无源字段写 null",
+    "field_origin": {
+      "family_id": "run_summary.json",
+      "lineage_id": "run_summary.json",
+      "spec_hash": "run_summary.json",
+      "batch_key": "evidence.json",
+      "data_end": "run_summary.json",
+      "h": "evidence.json",
+      "n_trials": "evidence.json",
+      "K": "evidence.json",
+      "T_eff": "evidence.json",
+      "K_seg": "evidence.json",
+      "DSR": "run_summary.json",
+      "p_empirical": "run_summary.json",
+      "veto": "evidence.json",
+      "v3": "evidence.json",
+      "v3_n": "evidence.json",
+      "judge_seq": "evidence.json",
+      "state": "run_summary.json",
+      "verdict": "run_summary.json",
+      "checks": "calibration_check.json"
+    },
+    "null_due_to_missing_source": [
+      "candidate",
+      "prereg_file_sha256",
+      "DSR_n5",
+      "p_distribution",
+      "direction_veto",
+      "reverse_segment_veto",
+      "reverse_segment_detail",
+      "cost_16_5bp",
+      "cost_25bp",
+      "cost_21_7bp",
+      "turnover",
+      "holdings",
+      "sells_mean",
+      "segments",
+      "ic",
+      "insufficient_days",
+      "insufficient_count",
+      "verdict_raw",
+      "verdict_zone",
+      "criteria_pass_all",
+      "criteria_failed"
+    ],
+    "note": "本文件为回填件，非判决时生成；verdict 取值沿用产物中的英文枚举，未合成中文标签"
+  }
+}

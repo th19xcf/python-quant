@@ -32,7 +32,11 @@
       "at": "2026-12-11",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": false,
+      "economic_positive": null,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "not_recorded"
     },
     {
       "event": "verdict",
@@ -44,7 +48,11 @@
       "at": "2026-12-11",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": false,
+      "economic_positive": null,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "not_recorded"
     },
     {
       "event": "preregister",
@@ -76,7 +84,11 @@
       "at": "2026-12-14",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": false,
+      "economic_positive": null,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "not_recorded"
     },
     {
       "event": "verdict",
@@ -88,7 +100,11 @@
       "at": "2026-12-14",
       "judge_seq": 1,
       "verdict": "pass",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": true,
+      "economic_positive": false,
+      "verdict_label": "STATISTICAL_PASS",
+      "economic_positive_basis": "docs/evidence/4eee68f6a610_2026-12-11/经济性与稳健性证据_2026-12-12.md#L28"
     },
     {
       "event": "preregister",
@@ -110,7 +126,11 @@
       "at": "2026-12-15",
       "judge_seq": 1,
       "verdict": "pass",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": true,
+      "economic_positive": false,
+      "verdict_label": "STATISTICAL_PASS",
+      "economic_positive_basis": "docs/evidence/a67ffee75bd3_2026-12-14/ep_neutral首判结论摘要_2026-12-15.md#L28"
     },
     {
       "event": "preregister",
@@ -133,7 +153,11 @@
       "source": "docs/evidence/3897cc57ac8f_2026-12-23/verdict_summary_2026-12-23.json",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": false,
+      "economic_positive": null,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "not_recorded"
     },
     {
       "event": "preregister",
@@ -166,7 +190,11 @@
       "source": "docs/evidence/df3b6a0cc22a_2026-12-23/verdict_summary_2026-12-23.json",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 2
+      "n_trials": 2,
+      "statistical_pass": false,
+      "economic_positive": true,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:top_decile_16_5bp.annualized_net_excess"
     },
     {
       "event": "verdict",
@@ -179,7 +207,11 @@
       "source": "docs/evidence/34155c9625a2_2026-12-23/verdict_summary_2026-12-23.json",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 2
+      "n_trials": 2,
+      "statistical_pass": false,
+      "economic_positive": true,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:top_decile_16_5bp.annualized_net_excess"
     },
     {
       "event": "preregister",
@@ -232,7 +264,11 @@
       "source": "docs/evidence/cbdfc615a37c_2026-12-23/verdict.md",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 4
+      "n_trials": 4,
+      "statistical_pass": false,
+      "economic_positive": false,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
     },
     {
       "event": "verdict",
@@ -245,7 +281,11 @@
       "source": "docs/evidence/76f2de17d706_2026-12-23/verdict.md",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 4
+      "n_trials": 4,
+      "statistical_pass": false,
+      "economic_positive": false,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
     },
     {
       "event": "verdict",
@@ -258,7 +298,11 @@
       "source": "docs/evidence/6af48b739ef0_2026-12-23/verdict.md",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 4
+      "n_trials": 4,
+      "statistical_pass": false,
+      "economic_positive": false,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
     },
     {
       "event": "verdict",
@@ -271,7 +315,11 @@
       "source": "docs/evidence/01316b6c9f6b_2026-12-23/verdict.md",
       "judge_seq": 1,
       "verdict": "eliminate",
-      "n_trials": 4
+      "n_trials": 4,
+      "statistical_pass": false,
+      "economic_positive": false,
+      "verdict_label": "ELIMINATED",
+      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
     },
     {
       "event": "preregister",
@@ -294,7 +342,11 @@
       "source": "docs/evidence/4fe69f353840_2026-12-24/verdict.md",
       "judge_seq": 1,
       "verdict": "suspend",
-      "n_trials": 1
+      "n_trials": 1,
+      "statistical_pass": false,
+      "economic_positive": true,
+      "verdict_label": "SUSPENDED",
+      "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
     }
   ]
 }
