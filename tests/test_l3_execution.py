@@ -368,3 +368,92 @@ def test_missing_total_mv_warns_fallback_not_silent():
     assert '降级到兜底档' in warnings[0]['impact']
     assert STOCK in warnings[0]['error']
     assert result['cost_inputs']['fallback_symbols'] == [STOCK]
+
+
+
+# --- 窗口收益分母口径：默认初始资本 / 可选引擎权益 -------------------------
+
+def _basis_fixture(*, trade_cost: float = 0.0):
+    """两区间单标的窗口：d1(建仓)->d2 涨 10%，d2->d3 再涨等比例。
+
+    初始资本 1000、持仓 10 股，d1 开盘 10 元 => 历史口径权重 0.1；
+    权益口径给 d1 权益 100（权重 1.0）、d2 权益 200（权重 0.55）。
+    """
+    d1, d2, d3 = date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6)
+    payload = {'windows': [{
+        'window_id': 'W1', 'index': 0, 'segment': 0, 'void': False,
+        'days': [d1.isoformat(), d2.isoformat()],
+    }]}
+    curve = {('A', d1): 10, ('A', d2): 10, ('A', d3): 10}
+    opens = {'A': {d1: 10.0, d2: 11.0, d3: 12.0}}
+    closes = {'A': {d1: 10.0, d2: 11.0, d3: 12.0}}
+    trades = ([{'date': d1, 'cost': trade_cost}] if trade_cost else [])
+    return payload, curve, [d1, d2, d3], opens, closes, trades
+
+
+def test_window_returns_default_basis_is_initial_capital():
+    payload, curve, calendar, opens, closes, _ = _basis_fixture()
+    rows = execution._window_returns(
+        payload, [], curve, calendar, opens, closes, ['A'],
+        initial_capital=1000.0)
+    row = rows[0]
+    assert row['weight_start'] == pytest.approx(0.1)
+    expected = 1.01 * (1.0 + 0.11 * (12.0 / 11.0 - 1.0)) - 1.0
+    assert row['gross_return'] == pytest.approx(expected)
+    assert row['net_return'] == pytest.approx(expected)
+
+
+def test_window_returns_equity_basis_uses_daily_equity_as_denominator():
+    payload, curve, calendar, opens, closes, _ = _basis_fixture()
+    equity = {calendar[0]: 100.0, calendar[1]: 200.0, calendar[2]: 200.0}
+    rows = execution._window_returns(
+        payload, [], curve, calendar, opens, closes, ['A'],
+        initial_capital=1000.0, equity_by_day=equity)
+    row = rows[0]
+    assert row['weight_start'] == pytest.approx(1.0)
+    expected = 1.10 * (1.0 + 0.55 * (12.0 / 11.0 - 1.0)) - 1.0
+    assert row['gross_return'] == pytest.approx(expected)
+    # 权益口径单期收益约为真实涨幅 20%，不再被 10 倍杠杆放大
+    assert row['net_return'] == pytest.approx(expected)
+
+
+def test_window_returns_equity_basis_does_not_double_charge_cost():
+    payload, curve, calendar, opens, closes, trades = _basis_fixture(
+        trade_cost=5.0)
+    base = execution._window_returns(
+        payload, trades, curve, calendar, opens, closes, ['A'],
+        initial_capital=1000.0)[0]
+    equity = {calendar[0]: 100.0, calendar[1]: 200.0, calendar[2]: 200.0}
+    equity_row = execution._window_returns(
+        payload, trades, curve, calendar, opens, closes, ['A'],
+        initial_capital=1000.0, equity_by_day=equity)[0]
+    assert base['net_return'] < base['gross_return'] - 0.004
+    assert equity_row['net_return'] == pytest.approx(equity_row['gross_return'])
+
+
+def test_window_returns_equity_basis_missing_equity_raises():
+    payload, curve, calendar, opens, closes, _ = _basis_fixture()
+    with pytest.raises(execution.L3ExecutionError, match='引擎权益缺失'):
+        execution._window_returns(
+            payload, [], curve, calendar, opens, closes, ['A'],
+            initial_capital=1000.0, equity_by_day={calendar[0]: 100.0})
+
+
+def test_execute_return_basis_default_matches_legacy():
+    days = _weekdays(date(2024, 1, 2), 40)
+    frame = _frame(days, [10.0] * 40, [10.0] * 40)
+
+    class _Spy(dict):
+        pass
+
+    payload = _manual_windows(days)
+    signal = _signal(payload, {1: 1.0})
+    legacy = execution.execute(signal, payload, {CODE: frame},
+                               limit_table=False)
+    same = execution.execute(signal, payload, {CODE: frame},
+                             limit_table=False,
+                             return_basis='initial_capital')
+    assert legacy['window_returns'] == same['window_returns']
+    with pytest.raises(execution.L3ExecutionError, match='return_basis'):
+        execution.execute(signal, payload, {CODE: frame},
+                          limit_table=False, return_basis='nav')

@@ -732,7 +732,8 @@ def _ep_provider(base: Callable[..., Any],
 def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  # noqa: C901
              provider=None, out_root: Path | None = None,
              ledger_path: Path | None = None, batch_size: int = 1,
-             limit_table: bool | None = None) -> dict[str, Any]:
+             limit_table: bool | None = None,
+             return_basis: str = "initial_capital") -> dict[str, Any]:
     """跑单个 case 的 P0–P7；返回状态、产物路径与阶段轨迹。"""
     if mode not in MODES:
         raise PipelineError("input", "MODE_INVALID", f"未知模式 {mode}")
@@ -857,7 +858,7 @@ def run_case(case: Mapping[str, Any], *, data_end: str, mode: str = "shadow",  #
         ctx["exec"] = execution.execute(
             signal, win, ctx["frames"],
             primary_symbol=case.get("primary_symbol"),
-            limit_table=limit_table)
+            limit_table=limit_table, return_basis=return_basis)
         if line == "cs_top_decile_long":
             cross_section.attach_execution_costs(ctx["cs"], ctx["exec"])
         if not replay:
