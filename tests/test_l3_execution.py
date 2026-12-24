@@ -112,8 +112,12 @@ def test_normal_fill_and_cost_accounting():
     entry = next(row for row in result['window_returns']
                  if row['index'] == 1)
     weight = buy['shares'] * 10.0 / execution.DEFAULT_INITIAL_CAPITAL
-    expected = weight * (11.0 / 10.0 - 1.0) - (
-        buy['cost'] / execution.DEFAULT_INITIAL_CAPITAL)
+    assert weight > 0.0
+    # 分母＝期初组合市值（初始资金扣买入成本后的开盘成交后权益），
+    # 期末＝期初 + 持仓价差 − 卖出成本；不再用初始资金当分母。
+    begin = execution.DEFAULT_INITIAL_CAPITAL - buy['cost']
+    expected = (begin + buy['shares'] * (11.0 - 10.0)
+                - sell['cost']) / begin - 1.0
     assert entry['net_return'] == pytest.approx(expected, abs=1e-12)
 
     assert result['evidence']['target_turnover'] == pytest.approx(1.0)
@@ -371,89 +375,70 @@ def test_missing_total_mv_warns_fallback_not_silent():
 
 
 
-# --- 窗口收益分母口径：默认初始资本 / 可选引擎权益 -------------------------
+# --- 窗口收益唯一口径：期末组合市值 ÷ 期初组合市值 − 1 ---------------------
 
 def _basis_fixture(*, trade_cost: float = 0.0):
-    """两区间单标的窗口：d1(建仓)->d2 涨 10%，d2->d3 再涨等比例。
+    """两区间单标的窗口：d1 建仓 10 股（初始 1000、开盘 10 元），d2/d3 涨到 11/12。
 
-    初始资本 1000、持仓 10 股，d1 开盘 10 元 => 历史口径权重 0.1；
-    权益口径给 d1 权益 100（权重 1.0）、d2 权益 200（权重 0.55）。
+    ``equity`` 是引擎逐日收盘权益：1000 → 1010 → 1020，与持仓/价格自洽。
     """
     d1, d2, d3 = date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 6)
     payload = {'windows': [{
         'window_id': 'W1', 'index': 0, 'segment': 0, 'void': False,
-        'days': [d1.isoformat(), d2.isoformat()],
+        'days': [d1.isoformat(), d2.isoformat(), d3.isoformat()],
     }]}
     curve = {('A', d1): 10, ('A', d2): 10, ('A', d3): 10}
     opens = {'A': {d1: 10.0, d2: 11.0, d3: 12.0}}
     closes = {'A': {d1: 10.0, d2: 11.0, d3: 12.0}}
     trades = ([{'date': d1, 'cost': trade_cost}] if trade_cost else [])
-    return payload, curve, [d1, d2, d3], opens, closes, trades
+    equity = {d1: 1000.0, d2: 1010.0, d3: 1020.0}
+    return payload, curve, [d1, d2, d3], opens, closes, trades, equity
 
 
-def test_window_returns_default_basis_is_initial_capital():
-    payload, curve, calendar, opens, closes, _ = _basis_fixture()
+def test_window_returns_use_portfolio_market_value_not_initial_capital():
+    payload, curve, calendar, opens, closes, _, equity = _basis_fixture()
     rows = execution._window_returns(
         payload, [], curve, calendar, opens, closes, ['A'],
-        initial_capital=1000.0)
+        equity_by_day=equity, final_equity=1020.0)
     row = rows[0]
     assert row['weight_start'] == pytest.approx(0.1)
-    expected = 1.01 * (1.0 + 0.11 * (12.0 / 11.0 - 1.0)) - 1.0
-    assert row['gross_return'] == pytest.approx(expected)
-    assert row['net_return'] == pytest.approx(expected)
+    # 期初市值 1000 → 期末市值 1020；权重随价格漂移，链式复利＝2%
+    assert row['net_return'] == pytest.approx(1020.0 / 1000.0 - 1.0)
+    assert row['gross_return'] == pytest.approx(row['net_return'])
 
 
-def test_window_returns_equity_basis_uses_daily_equity_as_denominator():
-    payload, curve, calendar, opens, closes, _ = _basis_fixture()
-    equity = {calendar[0]: 100.0, calendar[1]: 200.0, calendar[2]: 200.0}
-    rows = execution._window_returns(
-        payload, [], curve, calendar, opens, closes, ['A'],
-        initial_capital=1000.0, equity_by_day=equity)
-    row = rows[0]
-    assert row['weight_start'] == pytest.approx(1.0)
-    expected = 1.10 * (1.0 + 0.55 * (12.0 / 11.0 - 1.0)) - 1.0
-    assert row['gross_return'] == pytest.approx(expected)
-    # 权益口径单期收益约为真实涨幅 20%，不再被 10 倍杠杆放大
-    assert row['net_return'] == pytest.approx(expected)
+def test_window_returns_chain_mismatch_raises():
+    payload, curve, calendar, opens, closes, _, equity = _basis_fixture()
+    with pytest.raises(execution.L3ExecutionError, match='引擎净值'):
+        execution._window_returns(
+            payload, [], curve, calendar, opens, closes, ['A'],
+            equity_by_day=equity, final_equity=1050.0)
 
 
-def test_window_returns_equity_basis_does_not_double_charge_cost():
-    payload, curve, calendar, opens, closes, trades = _basis_fixture(
-        trade_cost=5.0)
-    base = execution._window_returns(
-        payload, trades, curve, calendar, opens, closes, ['A'],
-        initial_capital=1000.0)[0]
-    equity = {calendar[0]: 100.0, calendar[1]: 200.0, calendar[2]: 200.0}
-    equity_row = execution._window_returns(
-        payload, trades, curve, calendar, opens, closes, ['A'],
-        initial_capital=1000.0, equity_by_day=equity)[0]
-    assert base['net_return'] < base['gross_return'] - 0.004
-    assert equity_row['net_return'] == pytest.approx(equity_row['gross_return'])
-
-
-def test_window_returns_equity_basis_missing_equity_raises():
-    payload, curve, calendar, opens, closes, _ = _basis_fixture()
+def test_window_returns_missing_equity_raises():
+    payload, curve, calendar, opens, closes, _, equity = _basis_fixture()
+    equity.pop(calendar[1])
     with pytest.raises(execution.L3ExecutionError, match='引擎权益缺失'):
         execution._window_returns(
             payload, [], curve, calendar, opens, closes, ['A'],
-            initial_capital=1000.0, equity_by_day={calendar[0]: 100.0})
+            equity_by_day=equity, final_equity=1020.0)
 
 
-def test_execute_return_basis_default_matches_legacy():
-    days = _weekdays(date(2024, 1, 2), 40)
-    frame = _frame(days, [10.0] * 40, [10.0] * 40)
-
-    class _Spy(dict):
-        pass
-
-    payload = _manual_windows(days)
-    signal = _signal(payload, {1: 1.0})
-    legacy = execution.execute(signal, payload, {CODE: frame},
-                               limit_table=False)
-    same = execution.execute(signal, payload, {CODE: frame},
-                             limit_table=False,
-                             return_basis='initial_capital')
-    assert legacy['window_returns'] == same['window_returns']
-    with pytest.raises(execution.L3ExecutionError, match='return_basis'):
-        execution.execute(signal, payload, {CODE: frame},
-                          limit_table=False, return_basis='nav')
+def test_period_return_invariants_raise():
+    from tools.l3_portfolio_returns import (
+        PortfolioReturnError,
+        check_weights,
+        compound,
+        period_gross_return,
+        period_return,
+    )
+    with pytest.raises(PortfolioReturnError, match='期末市值'):
+        period_return(100.0, -1.0)
+    assert period_return(100.0, 0.0) == -1.0
+    with pytest.raises(PortfolioReturnError, match='跌破'):
+        period_gross_return({'A': 1.0}, {'A': -1.5})
+    with pytest.raises(PortfolioReturnError, match='权重和'):
+        check_weights({'A': 0.7, 'B': 0.5})
+    check_weights({'A': 0.6, 'B': 0.4}, require_full=True)
+    with pytest.raises(PortfolioReturnError, match='跌破'):
+        compound([0.1, -1.2])

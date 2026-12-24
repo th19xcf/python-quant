@@ -19,15 +19,14 @@
   研究口径 ETF 往返 16.5bp（佣金 2.5bp×2 + 滑点 5.75bp×2，免印花税/过户费）；
 - 整手向下取整、现金逐手回退；不可成交（涨停买入、跌停卖出、停牌、ST 收窄）
   时保留原持仓并逐条记录原因与数量，不静默丢弃；
-- 窗口净收益 = ``Π(1 + p·r − cost_rate) − 1``，区间 ``r`` 为后复权开盘价
-  open[t+1]/open[t] − 1，``p`` 为引擎实际成交后的持仓权重，``cost`` 为当日
-  实际成交成本 / 分母；口径与 ``work/shadow/fixtures/run_l3_shadow.py``
-  的日区间归集一致，只是把理想仓位换成引擎实际可成交仓位。
-- 分母默认为 ``initial_capital``（历史口径，逐位不变）。``execute`` 传
-  ``return_basis='equity'`` 时改用引擎当日权益 ``equity_curve`` 逐日作分母：
-  持仓权重 = 当日市值 / 当日权益，成本已随成交计入权益，不再二次扣减。
-  这样可消除「当前权益 / 初始资本」的隐形杠杆（权益翻 9 倍即把单期收益放大
-  9 倍），不改变引擎撮合与成交。
+- 窗口净收益 = ``期末组合市值 ÷ 期初组合市值 − 1``（唯一口径，实现在
+  ``tools/l3_portfolio_returns.py``）：两端都取引擎「当日开盘成交后权益」
+  ＝ 当日收盘权益 − 持仓收盘市值 + 持仓开盘市值，区间内买入持有、权重随
+  价格漂移，成本已随成交扣进权益、不再二次扣减。
+- 不变量：单期收益不得跌破 −100%，持仓权重逐项 ∈ [0,1] 且 Σw ≤ 1，逐期
+  复利回算净值与引擎净值相对误差 < 1e-9；任一违反直接抛错。不再保留
+  ``initial_capital`` 作分母的分支：那等于给每期收益乘上「权益/初始资本」
+  的隐形杠杆，跌破 −100% 后会被摊成 0%、净值永久归零。
 
 显式失败（``L3ExecutionError``）：行情缺执行必需列、窗口信号非法、窗口首日
 无可成交开盘价、信号日不在交易日历内。
@@ -56,6 +55,12 @@ from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngin
 from src.backtest.strategies.base_strategy import BaseStrategy
 from src.core.market_rules import ExecutionRules
 from tools.l3_contract import EVIDENCE_FIELDS
+from tools.l3_portfolio_returns import (
+    PortfolioReturnError,
+    assert_nav_matches,
+    check_weights,
+    period_return,
+)
 
 EXECUTION_VERSION = 'L3-EXEC-v2'
 COST_VERSION = 'L3-COST-v2'
@@ -343,14 +348,15 @@ def _window_returns(  # noqa: C901
     closes: Mapping[str, Mapping[date, float]],
     codes: Sequence[str],
     *,
-    initial_capital: float,
-    equity_by_day: Mapping[date, float] | None = None,
+    equity_by_day: Mapping[date, float],
+    final_equity: float,
 ) -> list[dict[str, Any]]:
-    """按窗口归集毛/净收益。
+    """按窗口归集毛/净收益（唯一口径：期初组合市值作分母）。
 
-    ``equity_by_day`` 为 ``None`` 时沿用历史口径（分母恒为 ``initial_capital``，
-    输出逐位不变）；给出时按当日开盘口径权益（收盘权益 − 持仓收盘市值 + 持仓开盘
-    市值）作分母，且成本不再二次扣减（权益已扣）。
+    期初/期末市值都取引擎「当日开盘成交后权益」＝ 当日收盘权益 − 持仓收盘
+    市值 + 持仓开盘市值；成本已随成交扣进权益，不再二次扣减。末窗末段取
+    当日收盘权益。逐窗复利回算净值与 ``final_equity`` 误差超 1e-9 直接抛错，
+    禁止把跌破 −100% 的收益摊成 0%。
     """
     cost_by_day: dict[date, float] = {}
     trade_days: dict[date, int] = {}
@@ -358,7 +364,6 @@ def _window_returns(  # noqa: C901
         cost_by_day[trade['date']] = (
             cost_by_day.get(trade['date'], 0.0) + trade['cost'])
         trade_days[trade['date']] = trade_days.get(trade['date'], 0) + 1
-    results: list[dict[str, Any]] = []
     price_dates = {code: sorted(closes[code]) for code in codes}
 
     def price_on(code: str, day: date) -> float | None:
@@ -371,12 +376,41 @@ def _window_returns(  # noqa: C901
             return None
         return closes[code][price_dates[code][index]]
 
+    def open_equity(day: date, where: str) -> float:
+        """当日开盘成交后权益（成本已扣）；缺失或非正当场抛错。"""
+        equity_day = equity_by_day.get(day)
+        if equity_day is None or not math.isfinite(equity_day) or equity_day <= 0:
+            raise L3ExecutionError(
+                f'{where} {day.isoformat()}: 引擎权益缺失或非正（{equity_day!r}），'
+                '禁止按组合市值口径归集')
+        holdings_open = holdings_close = 0.0
+        for code in codes:
+            shares = curve[(code, day)]
+            if shares == 0:
+                continue
+            open_price = price_on(code, day)
+            if open_price is not None:
+                holdings_open += shares * open_price
+            close_price = closes[code].get(day)
+            if close_price is None:
+                close_price = open_price
+            if close_price is not None:
+                holdings_close += shares * close_price
+        value = float(equity_day) - holdings_close + holdings_open
+        if not math.isfinite(value) or value <= 0:
+            raise L3ExecutionError(
+                f'{where} {day.isoformat()}: 开盘口径组合市值非正（{value!r}）')
+        return value
+
+    results: list[dict[str, Any]] = []
+    covered: list[date] = []
     for window in windows['windows']:
         if window['void']:
             continue
         days = [_as_date(value) for value in window['days']]
         if not days:
             raise L3ExecutionError(f'{window["window_id"]}: 窗口无交易日')
+        covered.extend(days)
         next_day = _next_calendar(calendar, days[-1])
         intervals = list(zip(days, days[1:], strict=False))
         exit_basis = 'next_open'
@@ -386,72 +420,61 @@ def _window_returns(  # noqa: C901
         else:
             intervals.append((days[-1], next_day))
         gross_product = net_product = 1.0
-        weight_start = 0.0
+        weight_start: dict[str, float] = {}
         for offset, (day, later) in enumerate(intervals):
-            denominator = initial_capital
-            cost_rate = cost_by_day.get(day, 0.0) / initial_capital
-            if equity_by_day is not None:
-                equity_day = equity_by_day.get(day)
-                if equity_day is None or not math.isfinite(equity_day) \
-                        or equity_day <= 0:
-                    raise L3ExecutionError(
-                        f'{window["window_id"]} {day.isoformat()}: '
-                        f'引擎权益缺失或非正（{equity_day!r}），禁止按权益口径归集')
-                holdings_open = holdings_close = 0.0
+            begin_value = open_equity(day, window['window_id'])
+            if later is None:
+                # 末窗末段：当日开盘成交后权益 → 当日收盘权益。
+                end_value = float(equity_by_day[day])
+                cost_next = 0.0
+            else:
+                end_value = open_equity(later, window['window_id'])
+                # 期末那一端的成交也在开盘价上完成，成本已从期末权益扣掉；
+                # 毛收益口径把它加回来，毛/净之差即该期成交成本。
+                cost_next = cost_by_day.get(later, 0.0)
+            net = period_return(
+                begin_value, end_value,
+                label=f'{window["window_id"]} {day.isoformat()}')
+            gross = ((end_value + cost_next) / begin_value - 1.0
+                     if later is not None else net)
+            if offset == 0:
                 for code in codes:
                     shares = curve[(code, day)]
                     if shares == 0:
                         continue
-                    open_price = price_on(code, day)
-                    if open_price is not None:
-                        holdings_open += shares * open_price
-                    close_price = closes[code].get(day)
-                    if close_price is None:
-                        close_price = open_price
-                    if close_price is not None:
-                        holdings_close += shares * close_price
-                # 当日开盘口径权益 = 收盘权益 − 持仓收盘市值 + 持仓开盘市值。
-                # 全仓时权重恰为 1，逐日复利回到引擎权益比，不带隐形杠杆。
-                denominator = float(equity_day) - holdings_close + holdings_open
-                if not math.isfinite(denominator) or denominator <= 0:
-                    raise L3ExecutionError(
-                        f'{window["window_id"]} {day.isoformat()}: '
-                        f'开盘口径权益非正（{denominator!r}），禁止按权益口径归集')
-                # 成本已随成交计入权益（现金已扣），不再二次扣减。
-                cost_rate = 0.0
-            gross = 0.0
-            for code in codes:
-                if curve[(code, day)] == 0:
-                    continue
-                entry_price = price_on(code, day)
-                if entry_price is None:
-                    continue
-                if later is None:
-                    exit_price = closes[code].get(day)
-                    if exit_price is None:
-                        exit_price = price_on(code, day)
-                else:
-                    exit_price = price_on(code, later)
-                if exit_price is None:
-                    continue
-                weight = curve[(code, day)] * entry_price / denominator
-                if offset == 0:
-                    weight_start += weight
-                gross += weight * (exit_price / entry_price - 1.0)
+                    price = price_on(code, day)
+                    if price is not None:
+                        weight_start[code] = shares * price / begin_value
+                check_weights(
+                    weight_start,
+                    label=f'{window["window_id"]} 首日持仓权重')
             gross_product *= 1.0 + gross
-            net_product *= 1.0 + gross - cost_rate
+            net_product *= 1.0 + net
         results.append({
             'window_id': window['window_id'],
             'index': window['index'],
             'segment': window['segment'],
             'start': days[0].isoformat(),
             'end': days[-1].isoformat(),
-            'weight_start': weight_start,
+            'weight_start': math.fsum(weight_start.values()),
             'gross_return': gross_product - 1.0,
             'net_return': net_product - 1.0,
             'fills': sum(trade_days.get(day, 0) for day in days),
             'exit_basis': exit_basis,
         })
+
+    # 覆盖日必须从首窗首日连续到样本末日（末窗末段收到收盘权益），链式复利才
+    # 恰好等于引擎净值；有作废窗/缺口时按契约不参与归集，跳过该断言而不是摊平。
+    if covered:
+        start = calendar.index(covered[0])
+        if covered == list(calendar[start:]):
+            begin_equity = open_equity(covered[0], '样本首日')
+            try:
+                assert_nav_matches(
+                    (row['net_return'] for row in results), final_equity,
+                    begin_equity, label='逐期复利净值 vs 引擎净值')
+            except PortfolioReturnError as exc:
+                raise L3ExecutionError(str(exc)) from exc
     return results
 
 
@@ -703,7 +726,6 @@ def execute(  # noqa: C901
     pending_ttl_days: int = DEFAULT_PENDING_TTL_DAYS,
     blocked_sell_ttl_days: int = DEFAULT_BLOCKED_SELL_TTL_DAYS,
     rules: ExecutionRules | None = None,
-    return_basis: str = 'initial_capital',
 ) -> dict[str, Any]:
     """按窗口信号执行成交并归集窗口净收益与受限统计。
 
@@ -713,9 +735,6 @@ def execute(  # noqa: C901
         windows: ``tools/l3_windows.build_windows`` 的输出。
         frames: ``{ts_code: DataFrame}``，必须含 date/open/high/low/close/volume。
         rules: 可选的外部规则实例；默认按 ``limit_table`` 新建同口径规则。
-        return_basis: 窗口收益分母口径。``initial_capital``（默认）与历史输出
-            逐位一致；``equity`` 改用引擎逐日权益作分母，消除权益/初始资本的
-            隐形杠杆，成本已含在权益内故不再二次扣减。
     """
     if not isinstance(windows, Mapping) or 'windows' not in windows:
         raise L3ExecutionError('windows 必须是 l3_windows.build_windows 的输出')
@@ -727,9 +746,6 @@ def execute(  # noqa: C901
         raise L3ExecutionError(f'lot_size 必须是正整数，实际 {lot_size!r}')
     if initial_capital <= 0:
         raise L3ExecutionError(f'initial_capital 必须为正，实际 {initial_capital!r}')
-    if return_basis not in ('initial_capital', 'equity'):
-        raise L3ExecutionError(
-            f'return_basis 必须是 initial_capital 或 equity，实际 {return_basis!r}')
 
     codes = sorted(frames)
     normalized = {code: _normalize_frame(code, frames[code]) for code in codes}
@@ -780,16 +796,16 @@ def execute(  # noqa: C901
     data_quality = _cost_input_quality(cost_inputs)
     trades = _normalized_trades(result)
     curve = _position_curve(trades, calendar, codes)
-    equity_by_day: dict[date, float] | None = None
-    if return_basis == 'equity':
-        equity_by_day = {}
-        for row in result.get('equity_curve') or []:
-            equity_by_day[_as_date(row['date'])] = float(row['equity'])
-        if not equity_by_day:
-            raise L3ExecutionError('return_basis=equity 但引擎未返回 equity_curve')
+    equity_by_day: dict[date, float] = {}
+    for row in result.get('equity_curve') or []:
+        equity_by_day[_as_date(row['date'])] = float(row['equity'])
+    if not equity_by_day:
+        raise L3ExecutionError('引擎未返回 equity_curve，无法按组合市值口径归集')
     window_returns = _window_returns(
         windows, trades, curve, calendar, opens, closes, codes,
-        initial_capital=initial_capital, equity_by_day=equity_by_day)
+        equity_by_day=equity_by_day,
+        final_equity=float(result.get('final_equity') or equity_by_day[
+            max(equity_by_day)]))
 
     if rules is None:
         rules = (LimitTableRules(lot_size=lot_size) if use_table

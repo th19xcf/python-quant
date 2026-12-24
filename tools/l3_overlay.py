@@ -190,6 +190,8 @@ def overlay_curve(  # noqa: C901
     mults = [_match_multiplier(value, f'multipliers[{day}]')
              for day, value in zip(days, multipliers, strict=True)]
 
+    from tools.l3_portfolio_returns import period_gross_return
+
     single_side = round_trip / 2.0 / 10_000.0
     rows: list[dict[str, Any]] = []
     equity = 1.0
@@ -201,8 +203,12 @@ def overlay_curve(  # noqa: C901
         exec_multiplier = initial if index == 0 else mults[index - 1]
         turnover = 0.0 if index == 0 else abs(exec_multiplier - previous_exec)
         cost = turnover * single_side
-        net = (exec_multiplier * returns[index]
-               + (1.0 - exec_multiplier) * cash - cost)
+        # 组合逐期收益统一走 tools/l3_portfolio_returns.py：满仓基准权重 +
+        # 现金权重（可为负＝杠杆），毛收益＝Σw·r，成本按期初权益线性扣减。
+        net = period_gross_return(
+            {'benchmark': exec_multiplier, '__CASH__': 1.0 - exec_multiplier},
+            {'benchmark': returns[index], '__CASH__': cash},
+            allow_leverage=True, label=f'overlay {day}') - cost
         equity *= 1.0 + net
         if turnover > 0.0:
             rebalance_days += 1

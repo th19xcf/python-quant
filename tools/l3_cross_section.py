@@ -306,7 +306,12 @@ def _annualize(series: Sequence[float], window_len: int) -> float | None:
 
 def _mean(values: Sequence[float]) -> float | None:
     array = np.asarray([value for value in values if np.isfinite(value)], dtype=float)
-    return float(array.mean()) if array.size else None
+    from tools.l3_portfolio_returns import period_gross_return
+    if not array.size:
+        return None
+    weights = dict.fromkeys(range(array.size), 1.0 / array.size)
+    returns = dict(zip(weights, array.tolist(), strict=True))
+    return float(period_gross_return(weights, returns))
 
 
 def _panel(universe: Sequence[str], rows: Sequence[Mapping[str, float]]) -> np.ndarray:

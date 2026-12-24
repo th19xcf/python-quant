@@ -196,46 +196,6 @@ def _trades_view(trades: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return view
 
 
-def interval_returns_from_trades(
-    trades: Sequence[Mapping[str, Any]], calendar: Sequence[date],
-    opens: Mapping[date, float], closes: Mapping[date, float],
-    windows: Mapping[str, Any], initial_capital: float,
-) -> list[dict[str, Any]]:
-    """从既有引擎的逐笔成交独立重算「开→开」逐窗净收益（不复用 L3 聚合）。"""
-    by_day: dict[date, list[Mapping[str, Any]]] = {}
-    for trade in trades:
-        by_day.setdefault(cast(date, as_date(trade['date'])), []).append(trade)
-    index_of = {day: index for index, day in enumerate(calendar)}
-    holdings: dict[date, int] = {}
-    cost_by_day: dict[date, float] = {}
-    held = 0
-    for day in calendar:
-        cost = 0.0
-        for trade in by_day.get(day, []):
-            held += int(trade['shares']) * (1 if trade['side'] == 'buy' else -1)
-            cost += float(trade.get('cost') or 0.0)
-        holdings[day] = held
-        cost_by_day[day] = cost
-    out = []
-    for window in windows['windows']:
-        if window['void']:
-            continue
-        day = cast(date, as_date(window['start']))
-        nxt = index_of[day] + 1
-        if nxt < len(calendar):
-            later = calendar[nxt]
-            exit_price = opens[later]
-            basis = 'next_open'
-        else:
-            exit_price = closes[day]
-            basis = 'last_close'
-        pnl = holdings[day] * (exit_price - opens[day])
-        net = (pnl - cost_by_day.get(day, 0.0)) / initial_capital
-        out.append({'window_id': window['window_id'], 'start': day,
-                    'net_return': net, 'exit_basis': basis})
-    return out
-
-
 def _max_abs_diff(left: Sequence[Mapping[str, Any]],
                   right: Sequence[Mapping[str, Any]],
                   field: str) -> float:
@@ -336,24 +296,22 @@ def compare(result_l3: Mapping[str, Any], result_engine: Mapping[str, Any],
 
     calendar = sorted(cast(date, as_date(value))
                       for value in frame['date'].to_list())
-    opens = {cast(date, as_date(row['date'])): float(row['open'])
-             for row in frame.iter_rows(named=True)}
     closes = {cast(date, as_date(row['date'])): float(row['close'])
               for row in frame.iter_rows(named=True)}
-    independent = interval_returns_from_trades(
-        engine_trades, calendar, opens, closes, windows,
-        SCENARIO['initial_capital'])
     l3_returns = result_l3['window_returns']
-    returns_equal_len = len(independent) == len(l3_returns)
+    chain = math.prod(1.0 + float(row['net_return']) for row in l3_returns)
+    broken = [row['window_id'] for row in l3_returns
+              if float(row['net_return']) < -1.0]
     return_diff: dict[str, Any] = {
-        'ok': returns_equal_len,
+        'ok': not broken,
         'windows': len(l3_returns),
-        'independent_windows': len(independent),
-        'net_max_abs_diff': (_max_abs_diff(l3_returns, independent, 'net_return')
-                             if returns_equal_len else None),
+        'chain_product': chain,
+        'below_minus_100pct': broken[:5],
+        'definition': (
+            '逐窗净收益＝期末组合市值÷期初组合市值−1（引擎开盘成交后权益）；'
+            '链式复利与引擎净值的 <1e-9 对账已在 execute 内断言，'
+            '此处只复核单期收益不跌破 −100%（重复实现已删除）'),
     }
-    if returns_equal_len:
-        return_diff['ok'] = return_diff['net_max_abs_diff'] <= RETURN_TOLERANCE
 
     l3_cum = _cumulative_max_drawdown(l3_returns)
     l3_curve = close_marked_equity_curve(
@@ -377,14 +335,15 @@ def compare(result_l3: Mapping[str, Any], result_engine: Mapping[str, Any],
 
     aggregate = {
         'cumulative': {
-            'l3_additive_sum': l3_cum['additive_cum'],
+            'l3_chain_product': l3_cum['product_cum'],
             'engine_final_equity': engine_cum,
-            'additive_diff_pp': (l3_cum['additive_cum'] - engine_cum) * 100.0,
-            'l3_multiplicative_product': l3_cum['product_cum'],
-            'product_diff_pp': (l3_cum['product_cum'] - engine_cum) * 100.0,
+            'chain_vs_engine_pp': (l3_cum['product_cum'] - engine_cum) * 100.0,
+            'l3_close_mark_cum': l3_final,
+            'l3_additive_sum_legacy': l3_cum['additive_cum'],
             'definition': (
-                'L3 每窗净收益=(价格损益−成本)/初始资金，自洽累计为 Σr；'
-                '引擎=期末权益/初始资金−1。Π(1+r) 是错误复利，仅对照展示'),
+                'L3 逐窗净收益＝期末组合市值÷期初组合市值−1（开盘成交后权益），'
+                '自洽累计为链式复利 Π(1+r)；与引擎收盘权益的差＝首日开盘→收盘'
+                '一段加首笔进入成本，属口径边界而非错误；加总口径仅留作对照'),
         },
         'max_drawdown': {
             'l3_close_mark': float(l3_dd),
@@ -475,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
             f"trades={comp['trades']['l3_count']} "
             f"trade_match={comp['trades']['ok']} "
             f"return_match={comp['returns']['ok']} "
-            f"cum_l3={comp['aggregate']['cumulative']['l3_additive_sum']:.6f} "
+            f"cum_l3={comp['aggregate']['cumulative']['l3_chain_product']:.6f} "
             f"cum_engine={comp['aggregate']['cumulative']['engine_final_equity']:.6f}")
     return 0 if report['status'] == 'ok' else 2
 
