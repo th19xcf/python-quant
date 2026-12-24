@@ -323,6 +323,7 @@
     "tests/test_manifest_sha_case.py",
     "tests/test_margin_daily.py",
     "tests/test_market_breadth.py",
+    "tests/test_market_regime.py",
     "tests/test_market_trend_state.py",
     "tests/test_memory_manager.py",
     "tests/test_memory_optimizer.py",
