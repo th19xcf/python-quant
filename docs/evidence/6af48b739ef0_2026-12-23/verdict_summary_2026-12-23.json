@@ -230,5 +230,22 @@
   "statistical_pass": false,
   "economic_positive": false,
   "verdict_label": "ELIMINATED",
-  "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess"
+  "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess",
+  "_provenance": {
+    "net_excess_note": "无 equity_curve.csv，未按主口径重算；net_excess_annualized=null 表示未测，economic_positive 沿用原记录来源",
+    "net_excess_method": "annualize(prod(1 + r_strategy - r_benchmark) - 1, K)；r 为 21 交易日一期复利净收益，年化 = (1+累计)^(252/(21K))-1",
+    "net_excess_annualized_diff_method": "annualize(cum_strategy, K) - annualize(cum_benchmark, K)（年化水平相减，非超额序列年化）",
+    "net_excess_inputs": {
+      "strategy_series": "docs/evidence/6af48b739ef0_2026-12-23/period_returns.csv（列 ret）",
+      "benchmark_series": "work/_regime_attrib_v2_compat.json::labels.rows[].period_return（同池等权）",
+      "K": 195,
+      "horizon": 21,
+      "cost_tier": "equity_curve 实扣成本（同首判台账）",
+      "strategy_annualized": 0.010303913337712967,
+      "benchmark_annualized": 0.0847807900293418
+    },
+    "economic_positive": "net_excess_annualized > 0（2026-12-24 改按逐期复利口径重算）"
+  },
+  "net_excess_annualized": -0.06332351915645884,
+  "net_excess_annualized_diff": -0.07447687669162883
 }

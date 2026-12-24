@@ -167,5 +167,9 @@
   "statistical_pass": false,
   "economic_positive": null,
   "verdict_label": "ELIMINATED",
-  "economic_positive_basis": "not_recorded"
+  "economic_positive_basis": "not_recorded",
+  "_provenance": {
+    "net_excess_note": "无 equity_curve.csv / period_returns.csv，未按主口径重算；net_excess_annualized=null 表示未测，economic_positive 沿用原记录来源"
+  },
+  "net_excess_annualized": null
 }

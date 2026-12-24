@@ -193,9 +193,32 @@
       "criteria_pass_all",
       "criteria_failed"
     ],
-    "note": "本文件为回填件，非判决时生成；verdict 取值沿用产物中的英文枚举，未合成中文标签"
+    "note": "本文件为回填件，非判决时生成；verdict 取值沿用产物中的英文枚举，未合成中文标签",
+    "net_excess_method": "annualize(prod(1 + r_strategy - r_benchmark) - 1, K)；r 为 21 交易日一期复利净收益，年化 = (1+累计)^(252/(21K))-1",
+    "net_excess_annualized_diff_method": "annualize(cum_strategy, K) - annualize(cum_benchmark, K)（年化水平相减，非超额序列年化）",
+    "net_excess_inputs": {
+      "strategy_series": "docs/evidence/4eee68f6a610_2026-12-11/equity_curve.csv（窗口末净值→逐期收益）",
+      "benchmark_series": "work/_regime_attrib_v2_compat.json::labels.rows[].period_return（同池等权）",
+      "K": 195,
+      "horizon": 21,
+      "cost_tier": "equity_curve 实扣成本（同首判台账）",
+      "strategy_annualized": 0.03479023882124754,
+      "benchmark_annualized": 0.0847807900293418
+    },
+    "economic_positive": "net_excess_annualized > 0（2026-12-24 改按逐期复利口径重算）",
+    "net_excess_superseded": {
+      "recorded_value_pp": -2.4585704075894728,
+      "source": "run_summary.json::cost_fix_comparison.before.excess_annual_pp（年化水平相减，基准年化 5.796%，成本档 75.68bp；修复后同口径 -2.3373）",
+      "why_different": "该值用 5.796% 基准年化水平相减（cs-ep 另为成本修复前 75.68bp 档）；主口径用同池等权 8.48% 逐期超额复利",
+      "difference_decomposition_pp": {
+        "benchmark_definition": -2.68,
+        "arithmetic_vs_compounded": -1.7878
+      }
+    }
   },
   "statistical_pass": true,
   "economic_positive": false,
-  "verdict_label": "STATISTICAL_PASS"
+  "verdict_label": "STATISTICAL_PASS",
+  "net_excess_annualized": -0.06930429683665296,
+  "net_excess_annualized_diff": -0.04999055120809426
 }
