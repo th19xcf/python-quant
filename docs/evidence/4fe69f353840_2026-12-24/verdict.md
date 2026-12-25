@@ -1,2 +1,2 @@
-lineage_id=4fe69f353840 parent_lineage_id=none family_id=l3-formal-b10-top50-buffer-v1 judge_seq=1 verdict=suspend DSR=0.988587 n_trials=1 data_end=2026-10-27 unfreeze=extend_K30_judge2 v3=no_control
+lineage_id=4fe69f353840 parent_lineage_id=none family_id=l3-formal-b10-top50-buffer-v1 judge_seq=1 verdict=suspend DSR=0.988587 n_trials=1 data_end=2026-10-27 unfreeze=extend_data v3=no_control
 evidence: {"K": 195, "T_eff": 4095, "h": 21, "K_seg": [70, 58, 67], "B": 1000, "batch_key": "l3-formal-b10-top50-buffer-20261224", "p_empirical": 0.23378, "M_batch": 1, "v3_n": 0, "veto": "none", "diag_missing": 0, "nw_lag": 0}
