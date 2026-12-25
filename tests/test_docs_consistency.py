@@ -10,6 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = REPO_ROOT / 'README.md'
 PYPROJECT = REPO_ROOT / 'pyproject.toml'
+GATE_DOC = REPO_ROOT / 'docs' / '工程门禁_覆盖率与mypy棘轮_2026-12-06.md'
 
 _SRC_BLOCK_END = '```'
 _SRC_DIR_ENTRY = re.compile(r'^    [├└]── ([a-z_]+)/')
@@ -59,4 +60,16 @@ def test_readme_coverage_gate_matches_pyproject():
     readme_text = README.read_text(encoding='utf-8')
     assert f'fail_under = {gate}' in readme_text, (
         f'README 声明的覆盖率门禁与 pyproject（fail_under = {gate}）不一致'
+    )
+
+
+def test_coverage_gate_doc_references_single_source():
+    """门禁文档只能引用 pyproject 的 fail_under，不得自持第二份门槛数字"""
+    match = re.search(r'fail_under\s*=\s*(\d+)', PYPROJECT.read_text(encoding='utf-8'))
+    assert match, 'pyproject.toml 未配置 [tool.coverage.report] fail_under'
+    gate = match.group(1)
+
+    declared = set(re.findall(r'fail_under\s*=\s*(\d+)', GATE_DOC.read_text(encoding='utf-8')))
+    assert declared == {gate}, (
+        f'门禁文档自持的覆盖率数字 {sorted(declared)} 与 pyproject（{gate}）不一致'
     )
