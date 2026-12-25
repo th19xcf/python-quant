@@ -1,0 +1,87 @@
+{
+  "family_id": "l3-formal-cs-ep-enhance-v1",
+  "lineage_id": "754d18f23aae",
+  "candidate": "B",
+  "spec_hash": "754d18f23aae27503d2e273dd2321ecab36ea9b401f8bccf0685572e5a6caf67",
+  "prereg_file_sha256": "a60f15b960fca762ea73aab3b9a72323a6c5095d691dd9e1d9ee80dc0958a041",
+  "prereg_file": "work/EP提升两方案_预注册_2026-12-25.md",
+  "batch_key": "l3-formal-ep-enhance-20261225",
+  "data_end": "2026-12-11",
+  "h": 21,
+  "n_trials": 2,
+  "K": 195,
+  "T_eff": 4095,
+  "K_seg": [
+    70,
+    58,
+    67
+  ],
+  "DSR": 0.8893291596800623,
+  "DSR_n1_runtime": 0.9578374807755559,
+  "DSR_n2": 0.8893291596800623,
+  "p_empirical": 0.000999000999000999,
+  "B": 1000,
+  "economic": {
+    "annualized_gross_excess": -0.05102520429507113,
+    "annualized_net_excess": -0.057191005401938666,
+    "annualized_benchmark": 0.0847807900293418,
+    "max_drawdown": -0.42628926665041744,
+    "turnover_mean": 0.3114040963064412,
+    "cost_drag_annual": 0.006165801106867537,
+    "method": "annualize(prod(1+r)-1, K)"
+  },
+  "checks": [
+    {
+      "id": "DSR",
+      "name": "DSR>=0.85（n_trials=2）",
+      "value": 0.8893291596800623,
+      "pass": true
+    },
+    {
+      "id": "p",
+      "name": "p_empirical<=0.05",
+      "value": 0.000999000999000999,
+      "pass": true
+    },
+    {
+      "id": "econ",
+      "name": "净超额年化>0",
+      "value": -0.057191005401938666,
+      "pass": false
+    },
+    {
+      "id": "K",
+      "name": "K>=30",
+      "value": 195,
+      "pass": true
+    },
+    {
+      "id": "K_seg",
+      "name": "三段 K_seg>=30",
+      "value": [
+        70,
+        58,
+        67
+      ],
+      "pass": true
+    }
+  ],
+  "criteria_pass_all": false,
+  "criteria_failed": [
+    "econ"
+  ],
+  "statistical_pass": true,
+  "economic_positive": false,
+  "state": "ELIMINATED",
+  "verdict": "淘汰",
+  "verdict_raw": "eliminate",
+  "verdict_label": "ELIMINATED",
+  "verdict_zone": "经济为负（净超额 <= 0）",
+  "judge_seq": 1,
+  "rerun_index": 1,
+  "_provenance": {
+    "runtime_note": "verdict.md / evidence.json 为运行时产物（族表尚未登记时回退 n_trials=1，DSR 记 runtime N=1）；正式判决按预注册 §0 n_trials=2 复算，登记值取本文件 DSR/DSR_n2 字段",
+    "gross_note": "毛超额 = 逐期（净收益+当期成本）减同期等权基准后复利年化；结果文件 excess.annualized_gross_excess 未扣成本回退值，以本字段为准",
+    "artifacts": "work/EP提升_分层与多因子_2026-12-25/runs_v2/754d18f23aae_2026-12-11"
+  }
+}
