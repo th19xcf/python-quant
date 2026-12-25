@@ -122,5 +122,56 @@ def test_pair_trades_fifo_per_stock():
     assert pairs[1][1]['stock_code'] == 'B'
 
 
+# ----------------------------------------------------------------------
+# 口径契约回归：回撤符号唯一、波动率/夏普统一 ddof=1
+# ----------------------------------------------------------------------
+
+def test_max_drawdown_sign_contract_is_single():
+    """回撤符号唯一契约：曲线 <=0 小数、内核 <=0 百分数，两处不得异号。"""
+    from datetime import date
+
+    import pytest
+
+    from src.backtest.performance.performance_analyzer import max_drawdown_curve
+
+    curve = [
+        {'date': date(2024, 1, 2), 'equity': 100.0},
+        {'date': date(2024, 1, 3), 'equity': 80.0},
+        {'date': date(2024, 1, 4), 'equity': 90.0},
+    ]
+    dd, dd_day = max_drawdown_curve([(c['date'], c['equity']) for c in curve])
+    assert dd == pytest.approx(-0.2)
+    assert dd_day == date(2024, 1, 3)
+
+    kernel = PerformanceAnalyzer().analyze(curve, [])
+    assert kernel['max_drawdown'] == pytest.approx(-20.0)
+    assert kernel['max_drawdown'] <= 0
+    # Calmar 用回撤幅度作分母，符号只跟随年化收益
+    assert kernel['calmar'] == pytest.approx(kernel['annual_return'] / 20.0)
+
+
+def test_volatility_and_sharpe_use_sample_std():
+    """波动率与夏普统一 ddof=1（样本标准差），与 benchmark_eval 的 IR 同口径。"""
+    from datetime import date, timedelta
+
+    import pytest
+
+    analyzer = PerformanceAnalyzer()
+    returns_in = [0.01, -0.02, 0.015, -0.005, 0.003, 0.0, 0.02]
+    equity = 100.0
+    curve = [{'date': date(2024, 1, 1), 'equity': equity}]
+    for i, r in enumerate(returns_in):
+        equity *= 1.0 + r
+        curve.append({'date': date(2024, 1, 1) + timedelta(days=i + 1), 'equity': equity})
+    result = analyzer.analyze(curve, [])
+
+    equities = np.asarray([c['equity'] for c in curve], dtype=float)
+    returns = (equities[1:] - equities[:-1]) / equities[:-1]
+    assert result['volatility'] == pytest.approx(
+        float(np.std(returns, ddof=1)) * np.sqrt(252) * 100)
+    assert result['sharpe_ratio'] == pytest.approx(
+        float(np.mean(returns)) / float(np.std(returns, ddof=1)) * np.sqrt(252))
+
+
 if __name__ == "__main__":
     test_backtest_analyzer()

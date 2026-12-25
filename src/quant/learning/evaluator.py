@@ -443,7 +443,9 @@ def evaluate_scheme(name: str, frame: pl.DataFrame, panel: pl.DataFrame,
         monotonicity=monotonicity,
         turnover=float(simulation['turnover']),
         annual_return=float(performance.get('annual_return', 0.0)),
-        max_drawdown=float(performance.get('max_drawdown', 0.0)),
+        # 叙事指标按「回撤幅度」正数展示：内核口径为负百分数，这里只取绝对值，
+        # 不改内核契约（见 performance_analyzer 文件头符号约定）
+        max_drawdown=abs(float(performance.get('max_drawdown', 0.0))),
         sharpe_ratio=float(performance.get('sharpe_ratio', 0.0)),
         total_return=float(performance.get('total_return', 0.0)),
         n_periods=int(stats['n_periods']),

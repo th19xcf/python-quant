@@ -151,14 +151,15 @@ class TestSelectBestParams:
         assert best_params == {'n': 10}
         assert best_value == 1.8
 
-    def test_max_drawdown_picks_minimum(self):
+    def test_max_drawdown_picks_shallowest(self):
+        # 回撤口径为负值（<=0），越接近 0 越好 → 取最大值
         results = [
-            {'params': {'n': 5}, 'performance': {'max_drawdown': 0.12}},
-            {'params': {'n': 10}, 'performance': {'max_drawdown': 0.04}},
+            {'params': {'n': 5}, 'performance': {'max_drawdown': -0.12}},
+            {'params': {'n': 10}, 'performance': {'max_drawdown': -0.04}},
         ]
         best_params, best_value = _engine()._select_best_params(results, 'max_drawdown')
         assert best_params == {'n': 10}
-        assert best_value == 0.04
+        assert best_value == -0.04
 
     def test_unknown_objective_falls_back_to_total_return(self):
         results = [
@@ -207,8 +208,8 @@ class TestSelectBestParams:
 
     def test_max_drawdown_ties_resolve_by_param_order(self):
         results = [
-            {'params': {'n': 20}, 'performance': {'max_drawdown': 0.05}},
-            {'params': {'n': 5}, 'performance': {'max_drawdown': 0.05}},
+            {'params': {'n': 20}, 'performance': {'max_drawdown': -0.05}},
+            {'params': {'n': 5}, 'performance': {'max_drawdown': -0.05}},
         ]
         picks = {
             tuple(sorted(_engine()._select_best_params(list(order), 'max_drawdown')[0].items()))
@@ -302,25 +303,26 @@ class TestBuildStabilityReport:
         assert report['stable_ratio'] == 0.0
 
     def test_drawdown_objective_uses_relative_ceiling(self):
+        # 负值口径：最优 = 最接近 0 的 -0.05，容差为幅度再放大 10%（-0.055）
         results = [
-            {'params': {'n': 5}, 'performance': {'max_drawdown': 0.05}},
-            {'params': {'n': 10}, 'performance': {'max_drawdown': 0.06}},
+            {'params': {'n': 5}, 'performance': {'max_drawdown': -0.05}},
+            {'params': {'n': 10}, 'performance': {'max_drawdown': -0.06}},
         ]
         report = _engine()._build_stability_report(results, 'max_drawdown')
-        assert report['best_value'] == pytest.approx(0.05)
+        assert report['best_value'] == pytest.approx(-0.05)
         entry = report['param_stability'][0]
-        # 0.06 > 0.05 * 1.1 不成立？0.055 为界：0.06 超界 → 不稳定
+        # -0.06 < -0.05 * 1.1 = -0.055，超出 10% 容差 → 不稳定
         assert entry['stable'] is False
 
     def test_drawdown_non_positive_best_uses_absolute_compare(self):
-        """最优回撤非正数时不能乘 1.1（负数放大会更宽松），必须直接比较"""
+        """回撤为负值口径时容差按幅度放大 10%，不得按数值大小方向反判"""
         results = [
             {'params': {'n': 5}, 'performance': {'max_drawdown': -0.10}},
             {'params': {'n': 10}, 'performance': {'max_drawdown': -0.05}},
         ]
         report = _engine()._build_stability_report(results, 'max_drawdown')
-        assert report['best_value'] == pytest.approx(-0.10)
-        # n=-0.05 比最优 -0.10 更大（回撤更小并不成立），判不稳定
+        assert report['best_value'] == pytest.approx(-0.05)
+        # -0.10 比 -0.055 更深，判不稳定
         assert report['param_stability'][0]['stable'] is False
 
     def test_result_missing_param_is_skipped(self):

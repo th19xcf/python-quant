@@ -369,10 +369,12 @@ class BaseBacktestEngine:
                     best_value = sharpe
                     best_params = result.get('params', {})
         elif objective == 'max_drawdown':
-            best_value = float('inf')
+            # 回撤口径为 <=0 的负值（见 performance_analyzer 文件头契约）：
+            # 越接近 0 越好，因此在全负口径下取最大值
+            best_value = -float('inf')
             for result in ordered:
-                drawdown = result.get('performance', {}).get('max_drawdown', float('inf'))
-                if drawdown < best_value:
+                drawdown = result.get('performance', {}).get('max_drawdown', -float('inf'))
+                if drawdown > best_value:
                     best_value = drawdown
                     best_params = result.get('params', {})
         else:
@@ -436,7 +438,8 @@ class BaseBacktestEngine:
             return {'param_stability': [], 'stable_ratio': 0.0, 'best_value': 0.0}
 
         values = [self._objective_value(r, objective) for r in results]
-        best_value = max(values) if objective != 'max_drawdown' else min(values)
+        # 三类目标都是越大越好：收益/夏普为正指标，回撤为 <=0 的负值（越接近 0 越好）
+        best_value = max(values)
 
         param_names = sorted({name for r in results for name in (r.get('params') or {})})
         stability = []
@@ -453,8 +456,9 @@ class BaseBacktestEngine:
             for value, bucket_values in sorted(buckets.items(), key=lambda item: item[0]):
                 mean_value = sum(bucket_values) / len(bucket_values)
                 if objective == 'max_drawdown':
-                    # 回撤越小越好：允许比最优值高 10% 以内
-                    is_stable = mean_value <= best_value * 1.1 if best_value > 0 else mean_value <= best_value
+                    # 回撤为负值，越接近 0 越好：允许回撤幅度比最优值大 10% 以内
+                    is_stable = (mean_value >= best_value * 1.1 if best_value < 0
+                                 else mean_value >= best_value)
                 else:
                     # 收益类目标越大越好：允许平均表现比最优值低 10% 以内
                     is_stable = mean_value >= best_value * 0.9

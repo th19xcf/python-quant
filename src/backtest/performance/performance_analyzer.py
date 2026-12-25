@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
 
-"""
-绩效分析器，用于计算回测的各种绩效指标
+"""绩效分析器，用于计算回测的各种绩效指标。
+
+口径契约（唯一口径，2026-12-25 定案，改动须同步 ``docs/回测引擎实现说明`` §6.6）：
+
+1. **回撤符号**：本模块所有 ``max_drawdown`` 字段一律为 **非正值**（``<= 0``），
+   底层唯一实现是 :func:`max_drawdown_curve`（小数，如 ``-0.12``）；内核
+   ``analyze`` 返回负百分数（如 ``-12.0``），runner
+   ``pipeline.performance_metrics`` 返回负小数（如 ``-0.12``）。
+   调用方不得再取反；仅渲染层需要「回撤幅度」时可对幅度取绝对值，数值层
+   不得改符号。
+2. **波动率自由度**：波动率与夏普的标准差一律用样本标准差 ``ddof=1``，
+   唯一实现是 :func:`sample_std`，与 ``benchmark_eval`` 的 IR / DSR 同口径。
 """
 
 from collections import defaultdict, deque
@@ -30,6 +40,18 @@ _FREQUENCY_ALIASES = {
 # 年化收益的唯一折算基数：日历天数 / 365.25。runner 口径与内核口径共用，
 # 避免 365 与 365.25 两个基数在两条链路里各算一遍。
 CALENDAR_DAYS_PER_YEAR = 365.25
+
+
+def sample_std(values: Iterable[float]) -> float:
+    """样本标准差（``ddof=1``）的**唯一实现**。
+
+    波动率、夏普、以及 ``benchmark_eval`` 的 IR / DSR 都走这一个自由度，
+    避免同一「波动」概念出现 ``ddof=0`` 与 ``ddof=1`` 两套口径。
+    """
+    arr = np.asarray(list(values), dtype=float)
+    if arr.size < 2:  # 单点样本标准差无定义，按 0 处理，避免 nan 扩散
+        return 0.0
+    return float(np.std(arr, ddof=1))
 
 
 def annualized_return(start_equity: float, end_equity: float, days: int) -> float:
@@ -90,7 +112,9 @@ class PerformanceAnalyzer:
                 daily，并在返回值的 frequency_fallback 中标注。
 
         Returns:
-            Dict[str, Any]: 绩效分析结果
+            Dict[str, Any]: 绩效分析结果。除 ``max_drawdown`` 为**负百分数**外，
+                其余金额/比率字段为百分数；``units='percent'`` 只描述百分数量纲，
+                回撤符号以文件头契约为准（一律 ``<= 0``）。
         """
         if not equity_curve:
             return {}
@@ -130,7 +154,7 @@ class PerformanceAnalyzer:
         if returns:
             sharpe_ratio = self._calculate_sharpe_ratio(returns, periods_per_year=periods_per_year)
             max_drawdown = self._calculate_max_drawdown(equities)
-            volatility = np.std(returns) * np.sqrt(periods_per_year) * 100
+            volatility = sample_std(returns) * np.sqrt(periods_per_year) * 100
             winning_rate = self._calculate_winning_rate(trades)
             average_profit_loss = self._calculate_average_profit_loss(trades)
         else:
@@ -142,8 +166,8 @@ class PerformanceAnalyzer:
 
         # 最长水下按月计（月末净值连续低于前高的月数），与 max_drawdown 同表
         longest_underwater_months = self.calculate_longest_underwater_months(equity_curve)
-        # Calmar = 年化收益 / 最大回撤（两者均为百分数，比值无量纲）
-        calmar = annual_return / max_drawdown if max_drawdown > 0 else 0
+        # Calmar = 年化收益 / 最大回撤幅度（回撤为负百分数，取绝对值使 Calmar 符号跟随收益）
+        calmar = annual_return / abs(max_drawdown) if max_drawdown < 0 else 0
 
         return {
             'total_return': total_return,
@@ -160,7 +184,7 @@ class PerformanceAnalyzer:
             'frequency': resolved_frequency,
             'annualization_factor': periods_per_year,
             'frequency_fallback': fallback,
-            # 口径可观测性：内核口径=全样本、百分数；对外报告见 runner metrics
+            # 口径可观测性：内核口径=全样本、百分数（max_drawdown 为负百分数）；对外报告见 runner metrics
             'scope': 'full_sample',
             'units': 'percent',
         }
@@ -194,7 +218,7 @@ class PerformanceAnalyzer:
             return 0
 
         avg_return = np.mean(returns)
-        std_return = np.std(returns)
+        std_return = sample_std(returns)  # 样本标准差 ddof=1，与 IR / DSR 同口径
 
         if std_return == 0:
             return 0
@@ -229,14 +253,13 @@ class PerformanceAnalyzer:
             equities: 权益序列
 
         Returns:
-            float: 最大回撤（百分比，正数）
-
-        与 runner 共用 ``max_drawdown_curve``，这里只把小数负数取反成百分数。
+            float: 最大回撤（**负数**百分数，例如 ``-12.0`` 表示回撤 12%；与
+                :func:`max_drawdown_curve` 同符号，模块契约见文件头）
         """
         if not equities:
-            return 0
+            return 0.0
         worst, _ = max_drawdown_curve((None, equity) for equity in equities)
-        return -worst * 100
+        return worst * 100
 
     def calculate_longest_underwater_months(
             self, equity_curve: List[Dict[str, Any]]) -> int:

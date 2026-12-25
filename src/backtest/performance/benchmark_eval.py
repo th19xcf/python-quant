@@ -2,11 +2,14 @@
 
 """评估侧基准与显著性工具。
 
-补齐三件此前分散在临时脚本里的能力：
+本模块**不构造任何基准序列**，只消费调用方传入的策略与基准收益：
 
-1. **等权全市场基准**——复用 ``src.quant.learning.regimes.market_series``
-   的聚合逻辑（逐标的日收益按日等权平均），保证研究侧与评估侧口径一致；
-2. **IR**——月度超额序列的年化超额 / 超额波动；
+1. **基准来源**——判决基准的唯一实现在 ``tools/benchmark_equal_weight.py``
+   （同期同池等权全市场、21 日再平衡、t+1→t+22 开盘、后复权总收益、252 轴），
+   见 ``docs/决策登记_基准口径与优化器开关_2026-12-24.md`` §1.2；``000985``
+   等价格指数只作披露列，不得冒充基准；
+2. **IR**——月度超额序列的年化超额 / 超额波动（样本标准差 ``ddof=1``，
+   与 ``performance_analyzer.sample_std`` 同口径）；
 3. **α 与 Newey-West t 值**——对基准做月度回归，协方差矩阵用 HAC
    （默认滞后 3 期，可传 3~6），避免朴素 OLS 低估 t 值。
 """
@@ -19,6 +22,8 @@ from typing import Iterable
 import numpy as np
 import polars as pl
 
+from src.backtest.performance.performance_analyzer import sample_std
+
 #: 等权基准最少样本：少于 12 个月不报 IR / α，避免小样本结论。
 MIN_MONTHS = 12
 
@@ -30,7 +35,7 @@ def information_ratio(excess_returns: Iterable[float], *,
     x = x[np.isfinite(x)]
     if x.size < 2:
         return float('nan')
-    std = float(np.std(x, ddof=1))
+    std = sample_std(x)
     if std == 0:
         return float('nan')
     return float(np.mean(x) * periods_per_year / (std * math.sqrt(periods_per_year)))
@@ -51,7 +56,7 @@ def alpha_beta_hac(strategy_returns: Iterable[float],
 
     mask = np.isfinite(y) & np.isfinite(x)
     y, x = y[mask], x[mask]
-    if y.size < MIN_MONTHS or np.std(x) == 0:
+    if y.size < MIN_MONTHS or sample_std(x) == 0:
         # 基准无波动时回归不可识别（HAC 会把常数项并掉），直接不报 α
         return {}
 
@@ -103,7 +108,7 @@ def deflated_sharpe_ratio(returns: Iterable[float], *, n_trials: int = 1,
     n = x.size
     if n < 3 or n_trials < 1:
         return float('nan')
-    std = float(np.std(x, ddof=1))
+    std = sample_std(x)
     if std == 0:
         return float('nan')
     sr = float(np.mean(x) / std)
