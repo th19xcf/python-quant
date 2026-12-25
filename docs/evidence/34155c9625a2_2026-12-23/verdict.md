@@ -1,0 +1,2 @@
+lineage_id=34155c9625a2 parent_lineage_id=none family_id=l3-formal-score-scheme-v1 judge_seq=1 verdict=eliminate DSR=0.731152 n_trials=2 data_end=2026-10-27 unfreeze=none v3=no_control
+evidence: {"K": 195, "T_eff": 4095, "h": 21, "K_seg": [70, 58, 67], "B": 1000, "batch_key": "l3-formal-score-scheme-20261223", "p_empirical": 0.123876, "M_batch": 2, "v3_n": 0, "veto": "none", "diag_missing": 0, "nw_lag": 9}

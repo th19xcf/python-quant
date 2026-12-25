@@ -1,0 +1,23 @@
+{
+  "removed_from": "config/l3_families.json",
+  "removed_at": "2026-12-26",
+  "reason": "族表 4fe69f353840 同 judge_seq=1 重复事件：本条为无 DSR/max_drawdown/rerun_index 的旧式追加（来源同 verdict.md，与同日 DSR=0.988587 那条重复）；保留有完整数值的 DSR 版，本条留档不删。",
+  "event": {
+    "event": "verdict",
+    "family_id": "l3-formal-b10-top50-buffer-v1",
+    "lineage_id": "4fe69f353840",
+    "n_seq": 1,
+    "spec_hash": "4fe69f353840385e794f158b6820b13332e56c3aa14be4817f9701c4d531b03e",
+    "batch_key": "l3-formal-b10-top50-buffer-20261224",
+    "at": "2026-12-24",
+    "source": "docs/evidence/4fe69f353840_2026-12-24/verdict.md",
+    "judge_seq": 1,
+    "verdict": "suspend",
+    "n_trials": 1,
+    "statistical_pass": false,
+    "economic_positive": true,
+    "verdict_label": "SUSPENDED",
+    "economic_positive_basis": "verdict_summary:net_excess_annualized",
+    "net_excess_annualized": 0.01122768920838646
+  }
+}
