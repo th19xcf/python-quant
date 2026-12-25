@@ -99,6 +99,15 @@ def scan_quote_files(root: Path | str, workers: int = 8) -> dict[tuple[str, str]
             return None
         if frame.is_empty():
             return None
+        # ``date`` 列的唯一契约在 ``src/data/quote_schema.py``（Date）。分片若因
+        # 历史回填直写而是字符串日期，原样返回会让 ``end`` 变成 str，下游
+        # ``latest - cov.end`` 抛 TypeError 且报错点离真因很远（2026-12-25
+        # ``000985.SH`` 实例）。这里按契约统一转 Date，不可解析即抛错，不兜底。
+        dtype = frame.schema['date']
+        if dtype == pl.String:
+            frame = frame.select(pl.col('date').str.to_date().alias('date'))
+        elif dtype != pl.Date:
+            frame = frame.select(pl.col('date').cast(pl.Date).alias('date'))
         data_type = path.parents[1].name
         ts_code = path.stem
         first = frame['date'].min()

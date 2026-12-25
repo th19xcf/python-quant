@@ -208,6 +208,27 @@ def test_merge_incremental_is_idempotent() -> None:
 # ----------------------------------------------------------------------
 # 端到端（离线）
 # ----------------------------------------------------------------------
+def test_scan_quote_files_coerces_string_date_to_date(tmp_path) -> None:
+    """分片 ``date`` 为字符串（历史回填直写）时仍按契约返回 ``date``。
+
+    回归 2026-12-25：``000985.SH`` 分片 date 落成 String，``scan_quote_files``
+    原样透传后 ``latest - cov.end`` 抛
+    ``TypeError: '<' not supported between 'str' and 'date'``。
+    """
+    path = tmp_path / 'quotes' / 'index' / 'sh' / '000985.SH.parquet'
+    path.parent.mkdir(parents=True)
+    pl.DataFrame({
+        'date': ['2026-12-22', '2026-12-23'],
+        'ts_code': ['000985.SH', '000985.SH'],
+    }).write_parquet(path)
+
+    coverage = scan_quote_files(tmp_path)[('index', '000985.SH')]
+
+    assert coverage.end == date(2026, 12, 23)
+    assert coverage.start == date(2026, 12, 22)
+    assert isinstance(coverage.end, date)
+
+
 def test_fill_daily_gap_writes_rows_and_refreshes_meta(tmp_path) -> None:
     store = LocalQuoteStore(tmp_path, enabled=True)
     store.write_daily('stock', '600000.SH', _existing_frame(), full=True)
