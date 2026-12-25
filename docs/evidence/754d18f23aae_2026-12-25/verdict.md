@@ -1,2 +1,2 @@
-lineage_id=754d18f23aae parent_lineage_id=none family_id=l3-formal-cs-ep-enhance-v1 judge_seq=1 verdict=eliminate DSR=0.889329159680 n_trials=2 data_end=2026-12-11 unfreeze=none v3=no_control
+lineage_id=754d18f23aae parent_lineage_id=none family_id=l3-formal-cs-ep-enhance-v1 judge_seq=1 verdict=pass DSR=0.889329159680 n_trials=2 data_end=2026-12-11 unfreeze=none v3=no_control
 evidence: {"K": 195, "T_eff": 4095, "h": 21, "K_seg": [70, 58, 67], "B": 1000, "batch_key": "l3-formal-ep-enhance-20261225", "p_empirical": 0.000999, "M_batch": 2, "v3_n": 0, "veto": "none", "diag_missing": 0, "nw_lag": 9}

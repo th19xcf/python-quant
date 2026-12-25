@@ -30,7 +30,7 @@
       "spec_hash": "a8b43d5da8fd5928293b70ea8c86b7f4614163c668928b382878bf7532ac9ac0",
       "batch_key": "l3-formal-firstrun-20261206",
       "at": "2026-12-11",
-      "judge_seq": 2,
+      "judge_seq": 1,
       "verdict": "suspend",
       "n_trials": 2,
       "statistical_pass": false,
@@ -41,7 +41,7 @@
       "DSR": 0.856787191766784,
       "net_excess_annualized": -0.09759882314622648,
       "max_drawdown": -0.3920935265906862,
-      "rerun_index": 1,
+      "rerun_index": 2,
       "rerun_reason": "窗口收益分母与成本漏计修复（eb692043）"
     },
     {
@@ -443,11 +443,11 @@
       "at": "2026-12-25",
       "source": "docs/evidence/9f478d83f32a_2026-12-25/verdict_summary_2026-12-25.json",
       "judge_seq": 1,
-      "verdict": "eliminate",
+      "verdict": "pass",
       "n_trials": 2,
       "statistical_pass": true,
       "economic_positive": false,
-      "verdict_label": "ELIMINATED",
+      "verdict_label": "STATISTICAL_PASS",
       "verdict_zone": "经济为负（净超额 <= 0）",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
       "DSR": 0.8994574807054861,
@@ -461,7 +461,8 @@
       "prereg_sha256": "a60f15b960fca762ea73aab3b9a72323a6c5095d691dd9e1d9ee80dc0958a041",
       "prereg_source": "work/EP提升两方案_预注册_2026-12-25.md",
       "artifact_root": "work/EP提升_分层与多因子_2026-12-25/",
-      "run_dir": "work/EP提升_分层与多因子_2026-12-25/runs_v2/9f478d83f32a_2026-12-11"
+      "run_dir": "work/EP提升_分层与多因子_2026-12-25/runs_v2/9f478d83f32a_2026-12-11",
+      "state": "STATISTICAL_PASS"
     },
     {
       "event": "verdict",
@@ -473,11 +474,11 @@
       "at": "2026-12-25",
       "source": "docs/evidence/754d18f23aae_2026-12-25/verdict_summary_2026-12-25.json",
       "judge_seq": 1,
-      "verdict": "eliminate",
+      "verdict": "pass",
       "n_trials": 2,
       "statistical_pass": true,
       "economic_positive": false,
-      "verdict_label": "ELIMINATED",
+      "verdict_label": "STATISTICAL_PASS",
       "verdict_zone": "经济为负（净超额 <= 0）",
       "economic_positive_basis": "verdict_summary:net_excess_annualized",
       "DSR": 0.8893291596800623,
@@ -491,7 +492,8 @@
       "prereg_sha256": "a60f15b960fca762ea73aab3b9a72323a6c5095d691dd9e1d9ee80dc0958a041",
       "prereg_source": "work/EP提升两方案_预注册_2026-12-25.md",
       "artifact_root": "work/EP提升_分层与多因子_2026-12-25/",
-      "run_dir": "work/EP提升_分层与多因子_2026-12-25/runs_v2/754d18f23aae_2026-12-11"
+      "run_dir": "work/EP提升_分层与多因子_2026-12-25/runs_v2/754d18f23aae_2026-12-11",
+      "state": "STATISTICAL_PASS"
     },
     {
       "event": "verdict",

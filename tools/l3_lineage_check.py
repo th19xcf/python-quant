@@ -148,6 +148,7 @@ class Verdict:
     evidence: dict
     state: str | None = None
     spec_hash: str | None = None
+    rerun_index: int = 1
 
 
 def _parse_evidence(line: str, path: Path) -> dict:  # noqa: C901
@@ -243,6 +244,7 @@ def _parse_contract_verdict(path: Path | None, first: str, second: str) -> Verdi
         evidence=payload,
         state=fields['state'],
         spec_hash=fields['spec_hash'],
+        rerun_index=fields['rerun_index'],
     )
 
 
@@ -527,7 +529,11 @@ def _validate_ledger(record: Verdict, events: list[dict],
     if not verdict_rows:
         errors.append(f'{record.lineage_id}: 族表缺 judge_seq={record.judge_seq} 判决事件')
     else:
-        expected = verdict_rows[-1]['n_trials']
+        # 同一 judge_seq 的重跑只递增 rerun_index（标准 §0.3 第 4/6 条），
+        # 族表可能留下多条同序号事件；优先取 rerun_index 一致的那条，缺该键按 1 计。
+        matched = [row for row in verdict_rows
+                   if int(row.get('rerun_index', 1)) == record.rerun_index]
+        expected = (matched[-1] if matched else verdict_rows[-1])['n_trials']
         if record.n_trials != expected:
             errors.append(f'{record.lineage_id}: n_trials={record.n_trials} '
                           f'!= 族表判决事件 {expected}')
