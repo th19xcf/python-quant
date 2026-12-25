@@ -156,6 +156,17 @@ BENCHMARK_FIXED = {
         'benchmark_rebalance': 'same_rebalance_t1_open',
         'benchmark_dividend': 'reinvest_on_ex_date',
     },
+    # 「同源剔除」构造线（2026-12-26 起登记，预注册
+    # ``work/组合构造同源剔除_预注册_2026-12-25.md``）：全底池等权为底，按信号
+    # 剔最差 ``exclude_pct`` 后其余等权；主基准仍是同期同池等权（等权全市场、
+    # 总收益、除息再投），与横截面线同口径。只新增该取值，既有形态不受影响。
+    'exclusion': {
+        'benchmark_code': 'equal_weight_all_market',
+        'benchmark_return_type': 'total_return',
+        'benchmark_weighting': 'equal_weight',
+        'benchmark_rebalance': 'same_rebalance_t1_open',
+        'benchmark_dividend': 'reinvest_on_ex_date',
+    },
     # overlay 形态（tools/l3_overlay.py）：基准 = 指定标的满仓后复权（分红再投），
     # 组合 = 基准收益 × 五档乘子 + 现金余项；形态自 2026-12-23 预注册
     # ``l3-formal-ts-etf-overlay-v1`` 起登记，既有形态不受影响。

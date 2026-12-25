@@ -85,6 +85,18 @@
       "formula_digest": "5dd9e62321777ea7967e0e8e1ce9b80cc746fb61de20bcff57174888a4e31127"
     },
     {
+      "formula_id": "v_std_60",
+      "formula_version": 1,
+      "status": "economic",
+      "panel": "v_std_60",
+      "input_fields": [
+        "close"
+      ],
+      "lookback": 60,
+      "canonical": "rolling_std(returns(x1),window=60,min_periods=60,ddof=1)",
+      "formula_digest": "e54eabf2eb1ad3082470b56f4a419ef55f306458d2d2fd43f199934d817300a6"
+    },
+    {
       "formula_id": "v_cfp",
       "formula_version": 1,
       "status": "economic",

@@ -665,6 +665,26 @@ def test_preregister_rejects_existing_lineage(tmp_path, capsys):
     assert '拒绝' in capsys.readouterr().out
 
 
+def test_spec_exclusion_construction_requires_exclude_pct():
+    spec = _spec()
+    spec['nominal_portfolio'] = {
+        'name': 'exclusion', 'exclude_pct': 0.2, 'rank_field': 'signal_score',
+        'weight_scheme': 'equal_weight_after_exclusion'}
+    spec['benchmark_definition']['benchmark_rebalance'] = 'same_rebalance_t1_open'
+    assert l3._validate_spec(spec, BATCH) == []
+    nominal = spec['nominal_portfolio']
+    nominal.pop('exclude_pct')
+    assert 'exclusion 必须写死 exclude_pct（0<p<1 的数值）' in l3._validate_spec(
+        spec, BATCH)
+    nominal['exclude_pct'] = 1.2
+    assert 'exclusion 必须写死 exclude_pct（0<p<1 的数值）' in l3._validate_spec(
+        spec, BATCH)
+    nominal['exclude_pct'] = 0.2
+    nominal.pop('rank_field')
+    assert 'exclusion 必须写死 rank_field（剔除所依信号分值字段）' in l3._validate_spec(
+        spec, BATCH)
+
+
 def test_cli_verdict_seq2_requires_ntrials_two(tmp_path, capsys):
     evidence = tmp_path / 'evidence'
     _write_verdict(evidence, 'a/verdict.md', L1, 1, 'suspend',

@@ -801,7 +801,7 @@ def _validate_benchmark_definition(benchmark, nominal_name) -> list[str]:
     for key, value in fixed.items():
         if benchmark.get(key) != value:
             errors.append(f'spec.benchmark_definition.{key} 必须是 {value}')
-    if nominal_name in ('cs_top_decile_long', 'cs_topn_long'):
+    if nominal_name in ('cs_top_decile_long', 'cs_topn_long', 'exclusion'):
         rebalance = benchmark.get('benchmark_rebalance')
         if not isinstance(rebalance, str) or not rebalance:
             errors.append('spec.benchmark_definition.benchmark_rebalance 必须非空')
@@ -814,8 +814,10 @@ def _validate_nominal(nominal) -> list[str]:
     errors = []
     name = nominal.get('name')
     if name not in ('cs_top_decile_long', 'ts_long_flat',
-                    'ts_etf_overlay_multiplier', 'cs_topn_long'):
+                    'ts_etf_overlay_multiplier', 'cs_topn_long', 'exclusion'):
         errors.append('spec.nominal_portfolio.name 非法')
+    if name == 'exclusion':
+        errors.extend(_validate_exclusion(nominal))
     if name == 'cs_topn_long':
         top_n = nominal.get('top_n')
         if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 1:
@@ -842,6 +844,22 @@ def _validate_nominal(nominal) -> list[str]:
         if nominal.get('cash_residual') is not True:
             errors.append(
                 'ts_etf_overlay_multiplier.cash_residual 必须是 true')
+    return errors
+
+
+def _validate_exclusion(nominal: dict) -> list[str]:
+    """同源剔除构造：全底池等权为底，按信号剔最差 ``exclude_pct`` 后等权持有。"""
+    errors = []
+    pct = nominal.get('exclude_pct')
+    if (not isinstance(pct, (int, float)) or isinstance(pct, bool)
+            or not 0 < pct < 1):
+        errors.append('exclusion 必须写死 exclude_pct（0<p<1 的数值）')
+    scheme = nominal.get('weight_scheme')
+    if not isinstance(scheme, str) or not scheme.strip():
+        errors.append('exclusion 必须写死 weight_scheme')
+    field = nominal.get('rank_field')
+    if not isinstance(field, str) or not field.strip():
+        errors.append('exclusion 必须写死 rank_field（剔除所依信号分值字段）')
     return errors
 
 

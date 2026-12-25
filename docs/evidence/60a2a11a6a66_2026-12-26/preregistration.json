@@ -1,0 +1,84 @@
+{
+  "batch_key": "l3-formal-excl20-20261226",
+  "family_id": "l3-formal-cs-excl20-construction-v1",
+  "spec": {
+    "benchmark_definition": {
+      "benchmark_code": "equal_weight_all_market",
+      "benchmark_dividend": "reinvest_on_ex_date",
+      "benchmark_rebalance": "same_rebalance_t1_open",
+      "benchmark_return_type": "total_return",
+      "benchmark_weighting": "equal_weight"
+    },
+    "direction": "long",
+    "etf_round_trip_bp": 16.5,
+    "exit_rules": {
+      "delisting_recovery": "A.4.7",
+      "eliminate_dsr": 0.8,
+      "eliminate_on_veto": true,
+      "p_empirical_max": 0.05,
+      "pass_dsr": 0.85,
+      "rejudge_limit": 1,
+      "return_on_insufficient": true,
+      "suspend_on_low_power": true
+    },
+    "hold_period_h": 21,
+    "ic_definition": {
+      "method": "spearman"
+    },
+    "n_groups": 10,
+    "nominal_portfolio": {
+      "etf_round_trip_bp": 16.5,
+      "exclude_pct": 0.2,
+      "name": "exclusion",
+      "rank_field": "signal_score",
+      "select_count": "floor(0.20*N+0.5)",
+      "tie_break": "score asc, ts_code asc",
+      "weight_scheme": "equal_weight_after_exclusion"
+    },
+    "null_distribution": {
+      "B": 1000,
+      "batch_key": "l3-formal-excl20-20261226",
+      "block_len": 21,
+      "method": "cross_section_permutation",
+      "seed": 20261225,
+      "sided": "two_sided",
+      "statistic": "period_mean_net_excess"
+    },
+    "nw_lag_rule": "floor(4*(T_eff/100)^(2/9))",
+    "segment_splits": [
+      "2010-01-01~2015-12-31",
+      "2016-01-01~2020-12-31",
+      "2021-01-01~data_end"
+    ],
+    "signal_definition": {
+      "input_fields": [
+        "close"
+      ],
+      "lag": 0,
+      "lookback": 60,
+      "transform_params": {
+        "formula_canonicalizer_version": "L3-FORMULA-CANON-v1",
+        "formula_digest_algorithm": "sha256",
+        "formula_id": "v_std_60",
+        "formula_registry_version": "L3-FORMULA-REG-v1",
+        "formula_version": 1,
+        "missing": "drop",
+        "neutralize": "none",
+        "standardize": "none",
+        "winsorize": "none",
+        "winsorize_threshold": "none"
+      }
+    },
+    "stock_universe": {
+      "basis": "all_a_share_incl_delisted",
+      "exclude": [
+        "st_interval",
+        "listed_lt_60_trade_days",
+        "suspended_or_no_fill"
+      ],
+      "st_source": "tushare namechange 区间，按信号日可见"
+    },
+    "v_rule": "V1"
+  },
+  "spec_hash": "d6723f0b28b5870a0e5747e0a36b09c66a169d94cd10bf10c2b2d8b977fa3fb7"
+}

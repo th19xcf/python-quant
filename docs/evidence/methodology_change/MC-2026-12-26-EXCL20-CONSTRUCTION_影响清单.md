@@ -18,7 +18,7 @@
 2. **持有集与基准的重叠度不同**：top-N 只保留底池约 10%，剔除法保留约 80%，与等权基准的成分交集量级相差一个数量级，超额来源（选择效应 vs 剔除效应）不可混算。
 3. **成本口径可比但不同量级**：两构造都按 16.5bp×单边换手，但换手差一个量级，净超额不可直接横向排名。
 4. **族与 N 不同**：`n_trials` 只在 `family_id` 内计数（跨族不合并），本轮 N=2 属新族 `l3-formal-cs-excl20-construction-v1`，不能与既有族的 N 合并去偏，也不得把本轮 DSR 与旧族 DSR 直接比大小。
-5. **契约缺口（已知）**：`tools/l3_contract.py` 的 `nominal_portfolio.name` 枚举只有 `cs_top_decile_long` / `cs_topn_long` / `ts_long_flat` / `ts_etf_overlay_multiplier`，**没有「剔除法」条目**；因此本轮无法生成契约规范的 `canonical_spec_hash`，族表 `spec_hash` 字段写的是本轮自定候选定义摘要（sha256 of canonical JSON，见 `work/组合构造同源剔除_2026-12-25/稳健性披露_2026-12-26.json` 的 `spec_digests`），并在两条 evidence 的 `spec_hash_note` 中标注。补齐契约枚举属后续独立工单，本清单不擅自扩枚举。
+5. **契约已补齐（2026-12-26，同一工单内收口）**：`tools/l3_contract.py` 的 `BENCHMARK_FIXED` 与 `tools/l3_lineage_check.py` 的 `_validate_nominal` 新增构造取值 `exclusion`（全底池等权为底、按信号剔最差 `exclude_pct` 后其余等权，须写死 `exclude_pct` / `weight_scheme` / `rank_field`），既有四个取值与字段含义未改；两条判决改用规范哈希（EP `60a2b3a4357c…`、vol60 `d6723f0b28b5…`，`sha256` 由 `l3_contract.canonical_spec_hash` 生成）并补登记 `preregister` 事件，`l3_lineage_check --check` 对这两条不再报错。原自定候选摘要保留在各 evidence 的 `spec_hash_note` 中备查。
 
 ## 三、既有判决是否受影响（结论：不影响）
 
