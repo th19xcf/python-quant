@@ -26,8 +26,12 @@
 - ``--start`` 同时覆盖这两处：给定 ``--start D`` 时面板从 ``D`` 起读，
   ``--sample-start`` 缺省也随之取 ``D``；显式给 ``--sample-start`` 时以它为准。
   故 ``--start 2005-01-04 --step 21 --horizon 21`` 即「2005-01-04 起算的同一口径」。
-- 不传 ``--start`` 时不触碰任何默认值，输出与既有 195 期结果逐位一致（回归用例
-  ``test_default_start_keeps_legacy_window`` 守着 ``resolve_start`` 的返回值）。
+- ``--load-start`` 只覆盖**面板起读日**，不动 ``--sample-start`` 的缺省值：
+  ``--load-start 2005-01-04`` 得到「2005 起读、2010 起算」，网格相位靠前但判决
+  样本不变；与 ``--start`` 同给时面板起读日取 ``--load-start``。
+- 不传 ``--start`` / ``--load-start`` 时不触碰任何默认值，输出与既有 195 期结果
+  逐位一致（回归用例 ``test_default_start_keeps_legacy_window`` 守着
+  ``resolve_start`` 的返回值）。
 
 用法::
 
@@ -35,6 +39,7 @@
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --json work/bench.json
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --step 20 --horizon 20
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --start 2005-01-04
+    .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --load-start 2005-01-04
 """
 
 from __future__ import annotations
@@ -70,22 +75,35 @@ MIN_NAMES = 100
 
 
 def resolve_start(start: str | None = None,
-                  sample_start: str | None = None) -> tuple[date, date]:
-    """把 ``--start`` / ``--sample-start`` 解析成「面板起读日 + 判决样本起点」。
+                  sample_start: str | None = None,
+                  load_start: str | None = None) -> tuple[date, date]:
+    """把 ``--start`` / ``--sample-start`` / ``--load-start`` 解析成
+    「面板起读日 + 判决样本起点」。
 
-    缺省（两者都未给）时返回 ``(LOAD_START, SAMPLE_START)``，即 2008-12-01 /
+    缺省（三者都未给）时返回 ``(LOAD_START, SAMPLE_START)``，即 2008-12-01 /
     2010-01-01，与引入 ``--start`` 之前的硬编码行为逐位一致；只给 ``--start D``
     时样本起点跟随 ``D``；显式 ``--sample-start`` 优先。
+
+    ``--load-start D`` 只抬起面板起读日、不改样本起点缺省值（前延到 2005 起读
+    但判决样本仍从 2010 起算时用）；它与 ``--start`` 同时给出时，面板起读日取
+    ``--load-start``，样本起点缺省仍跟随 ``--start``。
     """
-    load_start = date.fromisoformat(start) if start else LOAD_START
+    if load_start:
+        load_start_date = date.fromisoformat(load_start)
+    elif start:
+        load_start_date = date.fromisoformat(start)
+    else:
+        load_start_date = LOAD_START
     if sample_start:
         sample = date.fromisoformat(sample_start)
+    elif start:
+        sample = date.fromisoformat(start)
     else:
-        sample = load_start if start else SAMPLE_START
-    if sample < load_start:
+        sample = SAMPLE_START
+    if sample < load_start_date:
         raise ValueError(f'样本起点早于面板起读日：sample_start={sample} '
-                         f'load_start={load_start}')
-    return load_start, sample
+                         f'load_start={load_start_date}')
+    return load_start_date, sample
 
 
 def _calendar_index(calendar: list, values: pl.Series, default: int) -> np.ndarray:
@@ -293,11 +311,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--start', default=None,
                         help='面板起读日（默认 2008-12-01）；给定后 --sample-start '
                              '缺省同取该日')
+    parser.add_argument('--load-start', dest='load_start', default=None,
+                        help='只指定面板起读日（默认 2008-12-01），不改 --sample-start '
+                             '缺省值；用于前延到 2005 起读而判决样本仍从 2010 起算')
     parser.add_argument('--sample-start', default=None,
                         help='判决样本起点（默认 2010-01-01，或 --start 的值）')
     args = parser.parse_args(argv)
 
-    load_start, sample_start = resolve_start(args.start, args.sample_start)
+    load_start, sample_start = resolve_start(args.start, args.sample_start,
+                                             args.load_start)
     panel, basic, st_intervals = load_panel(load_start)
     result = equal_weight_benchmark(
         panel, basic, st_intervals, step=args.step, horizon=args.horizon,

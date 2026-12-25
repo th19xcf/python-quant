@@ -207,3 +207,46 @@ def test_start_before_sample_start_rejected():
     """样本起点早于面板起读日直接报错，不允许静默产出空序列。"""
     with pytest.raises(ValueError, match='样本起点早于面板起读日'):
         resolve_start('2010-01-04', '2009-01-04')
+
+
+def test_load_start_only_moves_panel_read_start():
+    """``--load-start`` 只抬面板起读日，判决样本起点仍是 2010-01-01。"""
+    assert resolve_start(load_start='2005-01-04') == (dt.date(2005, 1, 4),
+                                                     SAMPLE_START)
+    assert resolve_start(None, '2012-01-04', '2005-01-04') == (
+        dt.date(2005, 1, 4), dt.date(2012, 1, 4))
+    # 与 --start 同给：面板起读日取 --load-start，样本起点缺省仍跟随 --start
+    assert resolve_start('2010-01-04', None, '2005-01-04') == (
+        dt.date(2005, 1, 4), dt.date(2010, 1, 4))
+
+
+def test_load_start_default_is_bitwise_identical():
+    """不传 ``--load-start`` 时返回值与传 ``2008-12-01`` 完全相同。"""
+    assert resolve_start(None, None, None) == resolve_start(
+        load_start=LOAD_START.isoformat()) == (LOAD_START, SAMPLE_START)
+
+
+def test_load_start_after_sample_start_rejected():
+    """面板起读日晚于样本起点同样报错。"""
+    with pytest.raises(ValueError, match='样本起点早于面板起读日'):
+        resolve_start(None, '2009-01-04', '2010-01-04')
+
+
+def test_cli_load_start_reaches_load_panel(monkeypatch):
+    """``--load-start`` 必须真的传进 ``load_panel``，默认仍传 ``LOAD_START``。"""
+    from tools import benchmark_equal_weight as mod
+
+    seen: list[dt.date] = []
+
+    def fake_load_panel(load_start=LOAD_START, load_end=None):
+        seen.append(load_start)
+        return pl.DataFrame(), pl.DataFrame(), None
+
+    def fake_benchmark(*args, **kwargs):
+        return {'K': 0, 'periods': []}
+
+    monkeypatch.setattr(mod, 'load_panel', fake_load_panel)
+    monkeypatch.setattr(mod, 'equal_weight_benchmark', fake_benchmark)
+    assert mod.main(['--load-start', '2005-01-04']) == 0
+    assert mod.main([]) == 0
+    assert seen == [dt.date(2005, 1, 4), LOAD_START]

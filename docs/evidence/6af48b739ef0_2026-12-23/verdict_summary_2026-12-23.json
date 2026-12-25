@@ -35,14 +35,14 @@
     },
     {
       "segment": "2016-2020",
-      "ic_mean": 0.057280872799325824,
-      "se": 0.021293531997401922,
+      "ic_mean": 0.057280872797050485,
+      "se": 0.021293531997910405,
       "hit": false
     },
     {
       "segment": "2021-2026",
-      "ic_mean": 0.10236692216747388,
-      "se": 0.021228715495908622,
+      "ic_mean": 0.10236692510956798,
+      "se": 0.021228715435842916,
       "hit": false
     }
   ],
@@ -105,10 +105,10 @@
     }
   ],
   "ic": {
-    "ic_mean": 0.07772181103780566,
-    "ic_std": 0.16411459423897215,
-    "icir": 0.4735825683158478,
-    "nw_t": 7.646815792637099,
+    "ic_mean": 0.07772181204800224,
+    "ic_std": 0.16411459421566602,
+    "icir": 0.473582574538536,
+    "nw_t": 7.646815858097849,
     "nw_lag": 4,
     "n_days": 195,
     "segments": {
@@ -119,22 +119,22 @@
       },
       "2016-2020": {
         "n": 58,
-        "ic_mean": 0.057280872799325824,
-        "ic_std": 0.16216670831466615
+        "ic_mean": 0.057280872797050485,
+        "ic_std": 0.16216670831853863
       },
       "2021-2026": {
         "n": 67,
-        "ic_mean": 0.10236692216747388,
-        "ic_std": 0.17376452522772728
+        "ic_mean": 0.10236692510956798,
+        "ic_std": 0.1737645247360683
       }
     }
   },
   "ic_decay": {
-    "1": 0.027451448100613687,
-    "3": 0.046423431381846056,
-    "5": 0.04620185709690206,
-    "10": 0.0655570945002301,
-    "21": 0.07772181103780566
+    "1": 0.027451459501087766,
+    "3": 0.04642343309251155,
+    "5": 0.04620185630409429,
+    "10": 0.06555709245495753,
+    "21": 0.07772181204800224
   },
   "benchmark": "equal_weight_all_market:total_return；同一调仓日 T+1 开盘；毛收益、不扣基准换手成本",
   "benchmark_000985": {
@@ -205,47 +205,5 @@
       "value": false,
       "pass": true
     }
-  ],
-  "benchmark_semantics": {
-    "annualized_net_excess_definition": "逐期超额序列复利年化：每个 21 交易日窗口先算（策略净收益 − 同期同池等权基准收益），得逐期超额序列后按窗口复利年化；不等于「策略年化 − 基准年化」",
-    "benchmark_name": "equal_weight_all_market + total_return（同期同池等权，21 交易日再平衡，t+1→t+22 开盘，后复权）",
-    "benchmark_impl_location": "tools/l3_contract.py:109-127（benchmark_definition 五自由度进 spec_hash）、tools/l3_thresholds_cs.py:31",
-    "benchmark_annualized_same_impl": 0.0848,
-    "benchmark_annualized_note": "同实现同池复算 2010-01-12~2026-10-27（K=195）；议案窗口 2011-08-03 起为 8.66%",
-    "benchmark_000985_annualized": 0.021,
-    "direct_gap_vs_benchmark": {
-      "cost_16_5bp": -0.074496,
-      "cost_25bp": -0.079658,
-      "cost_21_7bp": -0.077657
-    },
-    "direct_gap_vs_000985": {
-      "cost_16_5bp": null,
-      "cost_25bp": null,
-      "cost_21_7bp": null
-    },
-    "direct_gap_definition": "策略净年化（cost_* 的 annualized_net，同一判决窗口）− 基准年化",
-    "not_interchangeable": true,
-    "note": "两种口径不可互替：判据与 DSR 只用 annualized_net_excess；本文件 verdict/DSR/judge_seq/state 未改"
-  },
-  "statistical_pass": false,
-  "economic_positive": false,
-  "verdict_label": "ELIMINATED",
-  "economic_positive_basis": "verdict_summary:cost_16_5bp.annualized_net_excess",
-  "_provenance": {
-    "net_excess_note": "无 equity_curve.csv，未按主口径重算；net_excess_annualized=null 表示未测，economic_positive 沿用原记录来源",
-    "net_excess_method": "annualize(prod(1 + r_strategy - r_benchmark) - 1, K)；r 为 21 交易日一期复利净收益，年化 = (1+累计)^(252/(21K))-1",
-    "net_excess_annualized_diff_method": "annualize(cum_strategy, K) - annualize(cum_benchmark, K)（年化水平相减，非超额序列年化）",
-    "net_excess_inputs": {
-      "strategy_series": "docs/evidence/6af48b739ef0_2026-12-23/period_returns.csv（列 ret）",
-      "benchmark_series": "work/_regime_attrib_v2_compat.json::labels.rows[].period_return（同池等权）",
-      "K": 195,
-      "horizon": 21,
-      "cost_tier": "equity_curve 实扣成本（同首判台账）",
-      "strategy_annualized": 0.010303913337712967,
-      "benchmark_annualized": 0.0847807900293418
-    },
-    "economic_positive": "net_excess_annualized > 0（2026-12-24 改按逐期复利口径重算）"
-  },
-  "net_excess_annualized": -0.06332351915645884,
-  "net_excess_annualized_diff": -0.07447687669162883
+  ]
 }
