@@ -1,2 +1,2 @@
-lineage_id=3897cc57ac8f parent_lineage_id=none family_id=l3-formal-ts-etf-overlay-v1 judge_seq=1 verdict=eliminate DSR=0.92031 n_trials=1 data_end=2026-12-22 unfreeze=none v3=no_control
+lineage_id=3897cc57ac8f parent_lineage_id=none family_id=l3-formal-ts-etf-overlay-v1 judge_seq=1 verdict=suspend DSR=0.92031 n_trials=1 data_end=2026-12-22 unfreeze=extend_data v3=no_control
 evidence: {"K": 3541, "T_eff": 3541, "h": 1, "K_seg": [876, 1218, 1447], "B": 500, "batch_key": "l3-formal-ts-etf-overlay-20261223", "p_empirical": 0.301397, "M_batch": 1, "v3_n": 0, "veto": "none", "diag_missing": 0, "nw_lag": 8}

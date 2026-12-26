@@ -162,11 +162,11 @@
       "pass": true
     }
   ],
-  "verdict": "不通过",
-  "verdict_zone": "挂起（0.80<=DSR<0.85 或 p>0.05）",
+  "verdict": "挂起",
+  "verdict_zone": "挂起（DSR>=0.85 且 p>0.05，标准 §3.3 第 1 条）",
   "statistical_pass": false,
   "economic_positive": null,
-  "verdict_label": "ELIMINATED",
+  "verdict_label": "SUSPENDED",
   "economic_positive_basis": "not_recorded",
   "_provenance": {
     "net_excess_note": "无 equity_curve.csv / period_returns.csv，未按主口径重算；net_excess_annualized=null 表示未测，economic_positive 沿用原记录来源"

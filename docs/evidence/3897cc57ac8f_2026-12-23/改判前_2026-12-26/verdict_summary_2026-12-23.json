@@ -1,0 +1,175 @@
+{
+  "family_id": "l3-formal-ts-etf-overlay-v1",
+  "lineage_id": "3897cc57ac8f",
+  "spec_hash": "3897cc57ac8f015df3eff2ad4a02a7bfcd6bfc64e45781633f6293569987afea",
+  "etf": "510300.SH",
+  "h": 1,
+  "block_len": 1,
+  "cash_return": 0.0,
+  "round_trip_bp": 16.5,
+  "round_trip_bp_sensitivity": 25.0,
+  "n_trials": 1,
+  "seed": 11790898017593565838,
+  "null_shifts_used": 500,
+  "null_shifts_M": 3540,
+  "K": 3541,
+  "K_void": 0,
+  "T_eff": 3541,
+  "DSR": 0.9137088872605985,
+  "p_empirical": 0.3013972055888224,
+  "null_dsr_p50": 0.8671406309076337,
+  "multiplier_mean": 0.5075543631742445,
+  "level_counts": {
+    "0": 48,
+    "1": 997,
+    "2": 1425,
+    "3": 945,
+    "4": 127
+  },
+  "run_a": {
+    "T_total": 3541,
+    "annualized_net": 0.03688665225959609,
+    "max_drawdown": -0.22370535331831665,
+    "annualized_sharpe": 0.36502414583763537,
+    "annual_turnover": 1.9392826885060717,
+    "cost_bp_total": 224.8125,
+    "cost_bp_annual": 15.99908218017509,
+    "rebalance_days": 109,
+    "equity_end": 1.6636022874561094,
+    "data_start": "2012-05-29",
+    "data_end": "2026-12-22"
+  },
+  "run_b": {
+    "T_total": 3541,
+    "annualized_net": 0.049131802254891443,
+    "max_drawdown": -0.45453253123128,
+    "annualized_sharpe": 0.3280885644937716,
+    "annual_turnover": 0.0,
+    "cost_bp_total": 0.0,
+    "cost_bp_annual": 0.0,
+    "rebalance_days": 0,
+    "equity_end": 1.9619832423960384,
+    "data_start": "2012-05-29",
+    "data_end": "2026-12-22"
+  },
+  "delta": {
+    "annualized_net": -0.012245149995295357,
+    "annualized_sharpe": 0.036935581343863766,
+    "max_drawdown": 0.23082717791296337
+  },
+  "segments_a": [
+    {
+      "segment": "2010-2015",
+      "K_seg": 876,
+      "annualized_net": 0.08897165149671338,
+      "annualized_sharpe": 0.624911450434215,
+      "K_seg_ok": true,
+      "delta_sharpe": 0.06758481173589492
+    },
+    {
+      "segment": "2016-2020",
+      "K_seg": 1218,
+      "annualized_net": 0.04795438185470058,
+      "annualized_sharpe": 0.46876991889446645,
+      "K_seg_ok": true,
+      "delta_sharpe": -0.05835781511108035
+    },
+    {
+      "segment": "2021-2026",
+      "K_seg": 1447,
+      "annualized_net": -0.002382582913685205,
+      "annualized_sharpe": 0.02121619204714771,
+      "K_seg_ok": true,
+      "delta_sharpe": 0.08160864045565622
+    }
+  ],
+  "segments_b": [
+    {
+      "segment": "2010-2015",
+      "K_seg": 876,
+      "annualized_net": 0.12796583594451927,
+      "annualized_sharpe": 0.5573266386983201,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2016-2020",
+      "K_seg": 1218,
+      "annualized_net": 0.08921902774709056,
+      "annualized_sharpe": 0.5271277340055468,
+      "K_seg_ok": true
+    },
+    {
+      "segment": "2021-2026",
+      "K_seg": 1447,
+      "annualized_net": -0.027089259144257083,
+      "annualized_sharpe": -0.060392448408508506,
+      "K_seg_ok": true
+    }
+  ],
+  "sensitivity_25bp": {
+    "annualized_net": 0.036033871723786914,
+    "annualized_sharpe": 0.35810286667478697,
+    "max_drawdown": -0.22560192872642726,
+    "cost_bp_total": 340.625
+  },
+  "checks": [
+    {
+      "id": "P1",
+      "name": "Δ年化净超额 > 0",
+      "value": -0.012245149995295357,
+      "pass": false
+    },
+    {
+      "id": "P2",
+      "name": "Δ年化净 Sharpe >= 0.10",
+      "value": 0.036935581343863766,
+      "pass": false
+    },
+    {
+      "id": "P3",
+      "name": "Δ最大回撤 >= 0（不恶化）",
+      "value": 0.23082717791296337,
+      "pass": true
+    },
+    {
+      "id": "P4",
+      "name": "基准=同标的满仓后复权（构造）",
+      "value": "full_hold",
+      "pass": true
+    },
+    {
+      "id": "DSR",
+      "name": "DSR >= 0.85",
+      "value": 0.9137088872605985,
+      "pass": true
+    },
+    {
+      "id": "p",
+      "name": "p_empirical <= 0.05",
+      "value": 0.3013972055888224,
+      "pass": false
+    },
+    {
+      "id": "K_seg",
+      "name": "三段 K_seg >= 30",
+      "value": 876,
+      "pass": true
+    },
+    {
+      "id": "K",
+      "name": "K >= 30",
+      "value": 3541,
+      "pass": true
+    }
+  ],
+  "verdict": "不通过",
+  "verdict_zone": "挂起（0.80<=DSR<0.85 或 p>0.05）",
+  "statistical_pass": false,
+  "economic_positive": null,
+  "verdict_label": "ELIMINATED",
+  "economic_positive_basis": "not_recorded",
+  "_provenance": {
+    "net_excess_note": "无 equity_curve.csv / period_returns.csv，未按主口径重算；net_excess_annualized=null 表示未测，economic_positive 沿用原记录来源"
+  },
+  "net_excess_annualized": null
+}
