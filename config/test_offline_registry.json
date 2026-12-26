@@ -301,6 +301,7 @@
     "tests/test_limit_table_rules.py",
     "tests/test_lineage_writers.py",
     "tests/test_listing_intervals.py",
+    "tests/test_live_guard_and_shutdown.py",
     "tests/test_live_order_reconcile.py",
     "tests/test_local_first_basic.py",
     "tests/test_local_first_consumers.py",

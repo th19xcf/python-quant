@@ -10,9 +10,9 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 import sys
+import threading
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -177,6 +177,8 @@ def parse_args():
     parser.add_argument('--skip-anomaly-lists', action='store_true',
                         help='数据写入完成后不刷新异常台账清单（默认刷新；失败不影响补数）')
     parser.add_argument('--plugins', action='store_true', help='显示已加载的插件')
+    parser.add_argument('--live', action='store_true',
+                        help='以实盘模式启动：先过实盘护栏（shadow 须显式关闭、远程 MySQL 须启用 TLS）')
     parser.add_argument('--workbench', action='store_true',
                         help='只启动回测工作台的浏览器通道（仅绑 127.0.0.1，打印地址）；'
                              '桌面通道仍是默认行为，入口在菜单「量化分析 → 回测工作台」')
@@ -729,7 +731,48 @@ def _launch_gui(config, data_manager, plugin_manager):
     return app, app.exec()
 
 
-def main():
+#: 退出阶段等待非 daemon 线程结束的上限（秒）；超时即放弃等待，避免关窗后挂死
+_EXIT_JOIN_TIMEOUT_S = 5.0
+
+
+def _shutdown_and_exit(exit_code: int, join_timeout: float = _EXIT_JOIN_TIMEOUT_S) -> None:
+    """GUI 关窗后的显式收尾再退出（替代 ``os._exit`` 硬终止）。
+
+    审查（2026-12-26 工程侧第 13 条）指出 ``os._exit`` 会跳过 atexit 与日志刷盘。
+    这里按正常清理路径收尾：
+    1. ``logger.complete()`` 刷净异步日志 sink；
+    2. 回收回测长驻取数资源（线程池 / 子进程池）；
+    3. 对非 daemon 线程（含 ThreadPoolExecutor 工作线程）逐个 join 并带超时，
+       避免解释器退出阶段被卡住的取数任务无限拖住；
+    4. ``sys.exit(exit_code)`` 退出，退出码语义与改造前一致。
+    """
+    try:
+        logger.complete()
+    # 兜底理由：收尾阶段日志刷盘失败不得改变退出码
+    except Exception as flush_error:  # noqa: BLE001
+        logger.warning(f"日志刷盘失败: {flush_error}")
+
+    try:
+        from src.usecases.run_backtest import shutdown as backtest_shutdown
+
+        backtest_shutdown()
+    # 兜底理由：收尾阶段资源释放失败不得改变退出码
+    except Exception as backtest_error:  # noqa: BLE001
+        logger.warning(f"回测取数资源收尾失败: {backtest_error}")
+
+    current = threading.current_thread()
+    for thread in threading.enumerate():
+        if thread is current or thread.daemon:
+            continue
+        thread.join(timeout=join_timeout)
+        if thread.is_alive():
+            logger.warning(f"线程 {thread.name} 在 {join_timeout}s 内未结束，放弃等待")
+
+    logger.info(f"GUI 已退出（退出码 {exit_code}），显式收尾完成")
+    sys.exit(exit_code)
+
+
+def main():  # noqa: C901 启动分支多且各自早退，拆分收益低于回归风险
     """主函数"""
     args = parse_args()
 
@@ -742,6 +785,16 @@ def main():
     try:
         config = get_config()
         logger.info("配置加载成功")
+
+        if args.live:
+            # 实盘启动护栏（外部审查 2026-12-26 工程侧第 13/14 条）：影子期未显式
+            # 关闭、或远程 MySQL 明文时直接拒绝启动，不静默降级。当前仓库尚无下单
+            # 适配层，该入口只做前置校验；后续任何实盘入口都必须先过这道闸。
+            from src.utils.live_guard import assert_live_startup
+
+            assert_live_startup()
+            logger.info("实盘启动护栏通过：shadow 已显式关闭、MySQL 连接无明文风险")
+            return
 
         plugin_manager, cpu_count = _initialize_system(config)
 
@@ -803,13 +856,13 @@ def main():
     finally:
         _cleanup_system(plugin_manager, db_manager)
 
-    # 桌面 GUI 正常关窗：资源已清理，强制终止进程。
+    # 桌面 GUI 正常关窗：资源已清理，走显式收尾后按原退出码退出。
     # ThreadPoolExecutor 的工作线程是非 daemon 的，若某个取数/网络任务卡住，
-    # 解释器退出会在 atexit 阶段被它拖住，表现为关窗后进程残留。
+    # 解释器退出会在 atexit 阶段被它拖住，表现为关窗后进程残留——由
+    # ``_shutdown_and_exit`` 带超时 join 处理，不再用 os._exit 跳过 atexit 与刷盘。
     if app_exit_code is not None:
         if isinstance(app, _REAL_QAPPLICATION):
-            logger.info(f"GUI 已退出（退出码 {app_exit_code}），强制终止进程")
-            os._exit(app_exit_code)
+            _shutdown_and_exit(app_exit_code)
         # 非真实 GUI（测试打桩的 App）：保持原有 SystemExit 语义，不硬退出
         sys.exit(app_exit_code)
 
