@@ -65,6 +65,16 @@ HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 `
   复算不等）才算失败，并按文件清单逐条打印；不带 ``--sync`` 时只读报错，不做任何写入；
 - ``extra`` 一律不删除（只增不删红线），只在 git 范围时判红灯，镜像范围只登记。
 
+**git 侧两项闸门**（``--require-clean-git``，2026-12-26，默认关闭）：本工具原先只比
+文件内容，而镜像（``mirror_backup``）只写盘、提交责任在收尾
+（``finalize_commit.commit_backup``）。某单跑完镜像却没走收尾时，备份仓留下 ``M``，
+内容却与主仓一致——逐文件哈希看不出任何差异，于是「文件到位、提交没落、远端缺版本」
+完全静默（2026-12-25 夜间连续漏掉两批）。开关打开后额外判两项：备份仓工作区无
+``M`` / ``??``（``_locks/``、``_archive/`` 等规则排除项与预期独有区除外）；备份仓
+``HEAD`` 与上游（缺省 ``origin/main``）一致、无未推送/未拉取提交。不满足即判 blocking。
+日更两步**不传**该开关（日更可能与别的会话并发提交，会误红）；收尾链
+（``finalize_commit.run_consistency_check``）传 ``require_clean_git=True``。
+
 不一致清单写 ``work/logs/backup_consistency_<时间戳>.json``，由日更与收尾的非致命
 巡检步骤按 ``ledger_gate`` 同一 warning 通道告警。
 
@@ -75,6 +85,7 @@ HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 `
     python tools/backup_consistency_check.py --no-mirror
     python tools/backup_consistency_check.py --json --sync
     python tools/backup_consistency_check.py --json --sync --full   # 强制全量复核
+    python tools/backup_consistency_check.py --json --require-clean-git  # 收尾链：加判 git
 """
 
 from __future__ import annotations
@@ -119,6 +130,10 @@ MIRROR_SUBDIRS = ('data/local_store', 'reports', '_backup/snapshots')
 #: ``/_archive/``）。只枚举备份侧并计入 ``expected_extra``，不进 ``extra``、不判红灯，
 #: 报告里单列「_archive 预期独有 N 件」供审计。
 EXPECTED_ONLY_SUBDIRS = ('_archive',)
+
+#: ``--require-clean-git`` 的例外：只落备份仓磁盘、不进任何一仓 git 的原件目录。
+#: 规则排除项（``data/``、``work/``、``_locks/`` 等）由 :func:`is_excluded` 另行过滤。
+GIT_CLEAN_EXEMPT_PREFIXES = EXPECTED_ONLY_SUBDIRS
 
 REPORT_DIR = ROOT / 'work' / 'logs'
 
@@ -315,6 +330,10 @@ class ConsistencyReport:
     cache_state: str = ''
     cache_note: str = ''
     elapsed_sec: float = 0.0
+    #: ``--require-clean-git`` 才填的 git 侧状态（未传开关时为 ``None``，输出保持原样）。
+    git: BackupGitState | None = None
+    #: 是否把 git 侧差异计入 :attr:`blocking`（只有 ``--require-clean-git`` 置真）。
+    git_strict: bool = False
 
     @property
     def reused(self) -> int:
@@ -349,12 +368,17 @@ class ConsistencyReport:
         return [rel for rel in (*self.missing, *self.behind) if not self._in_git(rel)]
 
     @property
+    def git_blocking(self) -> bool:
+        """git 侧判据：开关打开且备份仓未收口（工作区脏 / 提交不同步）才算红。"""
+        return bool(self.git_strict and self.git is not None and not self.git.clean)
+
+    @property
     def blocking(self) -> bool:
         """红灯判定：任何 ``missing`` / ``behind``，或 git 跟踪范围的 ``extra``。"""
-        return bool(self.missing or self.behind or self.extra_git)
+        return bool(self.missing or self.behind or self.extra_git) or self.git_blocking
 
     def as_dict(self) -> dict:
-        return {
+        payload = {
             'checked': self.checked,
             'ok': self.ok,
             'blocking': self.blocking,
@@ -385,6 +409,9 @@ class ConsistencyReport:
             'cache_note': self.cache_note,
             'elapsed_sec': self.elapsed_sec,
         }
+        if self.git_strict and self.git is not None:
+            payload.update(self.git.as_dict())
+        return payload
 
 
 def _under_sync_scope(rel: str) -> bool:
@@ -583,6 +610,117 @@ def _untracked(root: Path) -> list[str]:
     return out
 
 
+@dataclass
+class BackupGitState:
+    """备份仓 git 侧状态：工作区是否干净、``HEAD`` 是否与上游一致（只读）。
+
+    ``--require-clean-git`` 专用判据。镜像只写盘、提交责任在收尾
+    （``finalize_commit.commit_backup``），所以「文件到位、提交没落」在逐文件哈希
+    上完全不可见；这两项把「备份仓已收口」单独证一遍。``ahead`` 是本地未推送的
+    提交数，``behind`` 是上游有、本地没有的提交数，两者任一非零都算未收口。
+    """
+
+    dirty: list[str] = field(default_factory=list)
+    ahead: int = 0
+    behind: int = 0
+    upstream: str = ''
+    note: str = ''
+    #: git 命令失败的原因（非空即「无法判定」，按未收口处理，不静默放行）。
+    error: str = ''
+
+    @property
+    def clean(self) -> bool:
+        """工作区无未提交项（例外已过滤），且与上游比对成功且一致。"""
+        return not self.error and not self.dirty and not self.ahead and not self.behind
+
+    def summary(self) -> str:
+        """人读一行：不干净时点名是哪一类（工作区 / 未推送），干净时写明基准。"""
+        parts: list[str] = []
+        if self.error:
+            parts.append(f'无法判定（{self.error}）')
+        if self.dirty:
+            sample = '、'.join(self.dirty[:5])
+            more = f' 等 {len(self.dirty)} 项' if len(self.dirty) > 5 else ''
+            parts.append(f'工作区不干净（{sample}{more}）')
+        if self.ahead or self.behind:
+            parts.append(
+                f'未推送/未同步（{self.upstream or "上游"}：领先 {self.ahead}、落后 {self.behind}）'
+            )
+        if self.note:
+            parts.append(self.note)
+        if not parts:
+            return f'工作区干净，HEAD 与 {self.upstream or "上游"} 一致'
+        return '；'.join(parts)
+
+    def as_dict(self) -> dict:
+        return {
+            'git_clean': self.clean,
+            'git_summary': self.summary(),
+            'git_upstream': self.upstream,
+            'git_dirty_count': len(self.dirty),
+            'git_dirty': self.dirty,
+            'git_ahead': self.ahead,
+            'git_behind': self.behind,
+            'git_note': self.note,
+            'git_error': self.error,
+        }
+
+
+def _is_git_clean_exempt(rel: str) -> bool:
+    """git 侧判据的例外：规则排除项与预期独有区（只落备份仓盘的原件）。"""
+    if is_excluded(rel):
+        return True
+    return any(rel == sub or rel.startswith(f'{sub}/') for sub in GIT_CLEAN_EXEMPT_PREFIXES)
+
+
+def collect_git_dirty(root: Path) -> list[str]:
+    """备份仓工作区里未提交的 ``M`` / ``??`` 等条目（``<状态> <路径>``，已过滤例外）。"""
+    proc = _git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'])
+    if proc.returncode != 0:
+        raise RuntimeError(f'git status 失败：{root}（{proc.stderr.strip()[:200]}）')
+    out: list[str] = []
+    for entry in proc.stdout.split('\0'):
+        if len(entry) < 4:
+            continue
+        rel = entry[3:]
+        if _is_git_clean_exempt(rel):
+            continue
+        out.append(f'{entry[:2]} {rel}')
+    return out
+
+
+def _upstream_ref(root: Path) -> str:
+    """备份仓当前分支的上游引用；无上游时回落 ``origin/main`` / ``origin/master``。"""
+    proc = _git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    for candidate in ('origin/main', 'origin/master'):
+        verify = _git(root, ['rev-parse', '--verify', '--quiet', f'{candidate}^{{commit}}'])
+        if verify.returncode == 0:
+            return candidate
+    return ''
+
+
+def git_state(root: Path) -> BackupGitState:
+    """备份仓 git 侧状态：未提交清单 + 与上游的领先/落后条数（只读，绝不改工作区）。"""
+    state = BackupGitState()
+    try:
+        state.dirty = collect_git_dirty(root)
+        state.upstream = _upstream_ref(root)
+        if not state.upstream:
+            state.note = '无上游分支引用，仅判工作区是否干净'
+            return state
+        proc = _git(root, ['rev-list', '--left-right', '--count', f'{state.upstream}...HEAD'])
+        if proc.returncode != 0:
+            state.error = f'比对 {state.upstream} 失败：{proc.stderr.strip()[:120]}'
+            return state
+        counts = proc.stdout.split()
+        state.behind, state.ahead = int(counts[0]), int(counts[1])
+    except (RuntimeError, OSError, ValueError, IndexError) as exc:
+        state.error = str(exc)
+    return state
+
+
 def collect_scope(src_root: Path, dst_root: Path) -> list[str]:
     """对账范围：两仓已跟踪文件并集 + 主仓应入库的未跟踪文件，过滤规则排除项。"""
     rels = set(_tracked(src_root)) | set(_tracked(dst_root)) | set(_untracked(src_root))
@@ -694,6 +832,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--full', '--full-hash', dest='full', action='store_true',
                         help='强制全量哈希（不读基线结论；换机 / 恢复备份仓 / 怀疑基线后'
                              '必须跑一次复核。--full-hash 为旧名同义别名）')
+    parser.add_argument('--require-clean-git', action='store_true',
+                        help='加判备份仓 git 侧两项：工作区无未提交文件、HEAD 与上游'
+                             '（缺省 origin/main）一致；不满足即 blocking（退出码 1）。'
+                             '缺省关闭；收尾链打开，日更不传（并发提交时会误红）')
     args = parser.parse_args(argv)
 
     try:
@@ -735,6 +877,10 @@ def main(argv: list[str] | None = None) -> int:
         report = verify(args.src, dst_root, rels, manifest=manifest,
                         full=args.full, git_scope=git_rels, stat_cache=stat_cache,
                         expected_only=expected_only)
+    if args.require_clean_git:
+        # 只读 git 状态：加判「备份仓已收口」（工作区干净、HEAD 与上游一致）。
+        report.git_strict = True
+        report.git = git_state(dst_root)
     path = write_report(report, args.out_dir)
 
     if args.json:
@@ -755,6 +901,10 @@ def main(argv: list[str] | None = None) -> int:
               f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'
               f'{coarse} / 基线 {report.cache_state}（{report.cache_note}）/ '
               f'耗时 {report.elapsed_sec:.1f}s')
+        if report.git is not None:
+            print(f'备份仓 git：{report.git.summary()}')
+            for item in report.git.dirty[:20]:
+                print(f'  DIRTY   {item}（备份仓未提交）')
         for rel in report.missing:
             print(f'  MISSING {rel}')
         for rel in report.behind:

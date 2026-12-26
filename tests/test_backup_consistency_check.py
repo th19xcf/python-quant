@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import types
 from pathlib import Path
 
@@ -508,9 +509,137 @@ def test_finalize_consistency_syncs_mirror_in_process(tmp_path: Path, monkeypatc
     monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
     monkeypatch.setattr(bcc, 'DEFAULT_MANIFEST', tmp_path / 'manifest.json')
 
-    payload = fc.run_consistency_check(dst, src_root=src)
+    payload = fc.run_consistency_check(dst, src_root=src, require_clean_git=False)
 
     assert isinstance(payload, dict), payload
     assert payload['copied'] == 1
     assert payload['exit_code'] == 0
+    assert 'git_clean' not in payload
     assert (dst / rel).read_text(encoding='utf-8') == '{"v": 2}\n'
+
+
+# ----------------------------------------------------------------------
+# --require-clean-git：备份仓 git 侧两项（工作区干净 / HEAD 与 origin/main 一致）
+# ----------------------------------------------------------------------
+def _git_cmd(cwd: Path, *args: str) -> str:
+    """临时仓里跑 git（测试专用；不碰真备份仓、不 reset/clean）。"""
+    proc = subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', check=False)
+    assert proc.returncode == 0, f'git {args} 失败：{proc.stderr}'
+    return proc.stdout
+
+
+def _synced_repo(tmp_path: Path) -> Path:
+    """建一个「有 origin 且已推送一致」的临时备份仓，返回其路径。"""
+    origin = tmp_path / 'origin.git'
+    _git_cmd(tmp_path, 'init', '--bare', '-q', str(origin))
+    repo = tmp_path / 'dst'
+    repo.mkdir()
+    _git_cmd(repo, 'init', '-q', '-b', 'main')
+    _git_cmd(repo, 'config', 'user.email', 'test@example.com')
+    _git_cmd(repo, 'config', 'user.name', 'test')
+    _write(repo / 'tools' / 'a.py', 'print(1)\n')
+    _git_cmd(repo, 'add', 'tools/a.py')
+    _git_cmd(repo, 'commit', '-q', '-m', 'init')
+    _git_cmd(repo, 'remote', 'add', 'origin', str(origin))
+    _git_cmd(repo, 'push', '-q', '-u', 'origin', 'main')
+    return repo
+
+
+def _git_check_argv(src: Path, dst: Path, tmp_path: Path, *extra: str) -> list[str]:
+    """git 侧判据的最小参数：只查 git 范围、锁与基线隔离到 tmp。"""
+    return ['--src', str(src), '--dst', str(dst),
+            '--manifest', str(tmp_path / 'manifest.json'),
+            '--out-dir', str(tmp_path / 'logs'), '--no-mirror', *extra]
+
+
+def test_require_clean_git_flags_dirty_backup_worktree(tmp_path: Path, monkeypatch,
+                                                        capsys) -> None:
+    """① 备份仓留未提交 ``M`` / ``??``：带开关返回 1，文案指明「工作区不干净」。"""
+    src = tmp_path / 'src'
+    repo = _synced_repo(tmp_path)
+    _write(repo / 'tools' / 'a.py', 'print(2)\n')     # 已跟踪文件改动未提交
+    _write(repo / 'tools' / 'b.py', 'x = 1\n')        # 未跟踪
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--require-clean-git'))
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert '工作区不干净' in out
+    assert 'M tools/a.py' in out and '?? tools/b.py' in out
+
+
+def test_require_clean_git_flags_unpushed_commit(tmp_path: Path, monkeypatch, capsys) -> None:
+    """② 备份仓有未推送提交：带开关返回 1，文案指明「未推送」。"""
+    src = tmp_path / 'src'
+    repo = _synced_repo(tmp_path)
+    _write(repo / 'tools' / 'a.py', 'print(3)\n')
+    _git_cmd(repo, 'commit', '-q', '-am', 'local only')  # 只提交不推送
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--require-clean-git', '--json'))
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 1
+    assert payload['git_ahead'] == 1 and payload['git_behind'] == 0
+    assert '未推送' in payload['git_summary']
+
+
+def test_require_clean_git_flags_remote_ahead(tmp_path: Path, monkeypatch, capsys) -> None:
+    """③ HEAD 落后 origin/main（远端有新提交未拉取）：带开关返回 1，文案指明「未推送」。"""
+    src = tmp_path / 'src'
+    repo = _synced_repo(tmp_path)
+    other = tmp_path / 'other'
+    _git_cmd(tmp_path, 'clone', '-q', '-b', 'main', str(tmp_path / 'origin.git'), str(other))
+    _git_cmd(other, 'config', 'user.email', 'test@example.com')
+    _git_cmd(other, 'config', 'user.name', 'test')
+    _write(other / 'tools' / 'a.py', 'print(4)\n')
+    _git_cmd(other, 'commit', '-q', '-am', 'remote advance')
+    _git_cmd(other, 'push', '-q', 'origin', 'main')
+    _git_cmd(repo, 'fetch', '-q', 'origin')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--require-clean-git'))
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert '未推送' in out and '落后 1' in out
+
+
+def test_require_clean_git_default_off_keeps_old_behavior(tmp_path: Path, monkeypatch,
+                                                          capsys) -> None:
+    """④ 不传开关：同一脏备份仓仍返回 0，JSON 不多出 git 键（默认行为逐位不变）。"""
+    src = tmp_path / 'src'
+    repo = _synced_repo(tmp_path)
+    _write(repo / 'tools' / 'a.py', 'print(2)\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--json'))
+
+    out = capsys.readouterr().out
+    payload = json.loads(out.strip().splitlines()[-1])
+    assert rc == 0
+    assert payload['blocking'] is False
+    assert 'git_clean' not in payload and 'git_summary' not in payload
+    assert '备份仓 git' not in out
+
+
+def test_require_clean_git_passes_when_clean_and_pushed(tmp_path: Path, monkeypatch,
+                                                        capsys) -> None:
+    """⑤ 干净且已推送：带开关返回 0，文案说明「工作区干净」。"""
+    src = tmp_path / 'src'
+    repo = _synced_repo(tmp_path)
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--require-clean-git'))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert '工作区干净' in out
+

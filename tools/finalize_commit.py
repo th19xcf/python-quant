@@ -700,7 +700,8 @@ def sync_backup(
 
 
 def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
-                          *, full: bool = False) -> dict | str:
+                          *, full: bool = False,
+                          require_clean_git: bool = True) -> dict | str:
     """镜像补齐 + 两仓一致性对账，结果整理成字典；失败返回说明字符串（不阻断收口）。
 
     2026-12-20：原来只做只读对账，``data/local_store`` / ``reports`` /
@@ -713,6 +714,11 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
     2026-12-22：默认走增量（``work/cache/.backup_verify_manifest.json`` 基线，
     size+mtime 未变即复用），单次收口由 267s 降到秒级；``full=True``（CLI ``--full``）
     强制全量哈希复核。
+
+    2026-12-26：``require_clean_git``（缺省开）在逐文件比对之外加判 git 侧两项——
+    备份仓工作区无未提交文件、``HEAD`` 与上游一致。只比内容时，「镜像跑完但没走收尾」
+    留下的 ``M`` 完全静默（内容已一致、提交与远端版本却没落），这是本轮修复的漏洞；
+    收尾自己就是提交方，所以在这里开、日更只读两步不开。
     """
     from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 按需导入，避免循环
 
@@ -726,6 +732,9 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
                             full=full, git_scope=git_rels, stat_cache=stat_cache)
     except Exception as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
         return f'运行失败：{exc}'
+    if require_clean_git:
+        report.git_strict = True
+        report.git = bcc.git_state(backup_root)
     payload = report.as_dict()
     payload['exit_code'] = 1 if report.blocking else 0
     return payload
@@ -1893,7 +1902,8 @@ def finalize_apply(
     written = sorted(written)
     backup_short, push_state = commit_backup(backup_root, written, head, push=push)
     emit(f'备份仓 {backup_short}｜{push_state}')
-    consistency = run_consistency_check(backup_root, full=getattr(args, 'full', False))
+    consistency = run_consistency_check(backup_root, full=getattr(args, 'full', False),
+                                       require_clean_git=True)
     log_path = write_sync_log(head, decisions, consistency)
     log_rel = log_path.relative_to(ROOT).as_posix()
     if isinstance(consistency, dict):
@@ -1908,6 +1918,10 @@ def finalize_apply(
         if consistency.get('blocking'):
             print('两仓对账不一致（镜像已尽力补齐，仍有 git 范围差异或补后不一致），'
                   f'详见 {log_rel}', file=sys.stderr)
+        if consistency.get('git_clean') is False:
+            # 「文件到位、提交没落」：内容比对看不出来，只在 git 侧可见，必须点名。
+            print(f'备份仓 git 未收口：{consistency.get("git_summary")}｜详见 {log_rel}',
+                  file=sys.stderr)
     else:
         print(f'两仓对账：{consistency}｜日志 {log_rel}', file=sys.stderr)
     emit(f'工作区未纳入：{len(changes) - len(chosen)} 项（保持原样）')
@@ -1928,6 +1942,9 @@ def finalize_apply(
         else:
             check = '异常'
         suffix = f'｜冲突跳过{len(conflicts)}' if conflicts else ''
+        if isinstance(consistency, dict) and consistency.get('git_clean') is False:
+            suffix += (f'｜备份仓git脏{consistency.get("git_dirty_count")}'
+                       f'/未推送{consistency.get("git_ahead")}')
         print(f'收口 {short}｜备份 {backup_short}（{push_state}）｜对账 {check}'
               f'{suffix}｜流水 {token_result["state"]}')
     return 0

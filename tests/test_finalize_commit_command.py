@@ -85,7 +85,7 @@ def _args(**kwargs) -> argparse.Namespace:
 
 
 def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -> None:
-    """--oneline 成功只输出一行摘要；冲突跳过仍走 stderr 告警。"""
+    """--oneline 成功只输出一行摘要；冲突跳过与备份仓 git 未收口仍走 stderr 告警。"""
     changes = [fc.Change('M', 'a.txt')]
     decisions = [
         fc.SyncDecision('a.txt', 'copy', '目标缺失，补齐'),
@@ -97,9 +97,17 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
     monkeypatch.setattr(fc, 'sync_backup', lambda *a, **k: decisions)
     monkeypatch.setattr(fc, 'commit_backup',
                         lambda *a, **k: ('b' * 7, '已推送 origin/main'))
-    monkeypatch.setattr(fc, 'run_consistency_check', lambda *a, **k: {
-        'checked': 2, 'missing_count': 0, 'behind_count': 0, 'extra_count': 0,
-    })
+    check_kwargs: dict = {}
+
+    def _fake_check(*_a, **kwargs):
+        check_kwargs.update(kwargs)
+        return {
+            'checked': 2, 'missing_count': 0, 'behind_count': 0, 'extra_count': 0,
+            'git_clean': False, 'git_dirty_count': 1, 'git_ahead': 1,
+            'git_summary': '工作区不干净（?? tools/x.py）',
+        }
+
+    monkeypatch.setattr(fc, 'run_consistency_check', _fake_check)
     monkeypatch.setattr(fc, 'write_sync_log',
                         lambda *a, **k: fc.ROOT / 'work' / 'logs' / 'fake.json')
     monkeypatch.setattr(fc, 'record_ledger', lambda *a, **k: True)
@@ -114,7 +122,10 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
     assert len(captured.out.strip().splitlines()) == 1
     assert '备份' in captured.out and '对账' in captured.out
     assert '冲突跳过1' in captured.out
+    assert '备份仓git脏1' in captured.out
     assert '目标侧较新' in captured.err
+    assert '备份仓 git 未收口' in captured.err
+    assert check_kwargs.get('require_clean_git') is True
 
 
 def test_rerun_without_changes_exits_zero_without_commit(monkeypatch, capsys) -> None:
