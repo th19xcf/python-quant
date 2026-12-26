@@ -241,6 +241,39 @@ def _apply(node: dict[str, Any], path: Path, facts: dict[str, Any]) -> list[str]
                 changed.append('date_range')
     if 'min_trade_date' in node or 'max_trade_date' in node:
         changed += _apply_trade_date_bounds(node, path, columns)
+    stats_node = node.get('stats')
+    if isinstance(stats_node, dict):
+        changed += _apply_stats_block(stats_node, path, facts)
+    return changed
+
+
+def _apply_stats_block(node: dict[str, Any], path: Path,
+                       facts: dict[str, Any]) -> list[str]:
+    """回写嵌套 ``stats`` 块里随追加漂移的 ``rows`` / ``start`` / ``end``。
+
+    行情侧车的 ``stats`` 是人工登记块（``dup_dates`` / ``date_sorted`` /
+    ``null_cells`` 等质量字段），追加行不会自动改它：2026-12-26 实测 10,961 件带
+    ``stats`` 的行情侧车里 9,165 件 ``rows`` 停在旧值、``end`` 停在 2026-11-13，
+    面板读到的末日与实际最新交易日相差 6 周。这里只重算随行数漂移的三项；质量
+    字段留给产者，逐件重扫会让 manifest 步退化成全库重扫。
+    """
+    changed: list[str] = []
+    rows = facts.get('rows')
+    if rows is not None and node.get('rows') != rows:
+        node['rows'] = rows
+        changed.append('stats.rows')
+    if 'start' not in node and 'end' not in node:
+        return changed
+    columns = facts.get('columns') or []
+    column = _resolve_date_column(node, columns)
+    bounds = _date_bounds(path, column) if column is not None else None
+    if bounds is None:
+        return changed
+    low, high = bounds
+    for key, value in (('start', low), ('end', high)):
+        if key in node and node[key] != value:
+            node[key] = value
+            changed.append(f'stats.{key}')
     return changed
 
 

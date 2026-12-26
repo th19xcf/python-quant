@@ -97,12 +97,14 @@ def _last_trading_day(day: date) -> date:
 
 #: 维护档复用日更子集步骤（执行顺序由 ``STEP_PLAN`` 决定，与本元组顺序无关）：
 #: 名录/退市（code_table）、分红除权（dividend）、covered_codes 对齐（factor_cover）、
+#: manifest 回写（manifest，2026-12-26 并入：休市档此前不回写侧车，``stats.end``
+#: 会一直停在人工登记那天）、
 #: 数据一致性巡检（freshness / backup_consistency / dataset_health / todo_scan）、
 #: 账本门禁（ledger_gate）、交易日历剩余覆盖告警（calendar_coverage）与
 #: 交易所年度休市公告探测（exchange_holiday_probe，周频非致命）。
 #: 明确不含行情拉取、因子重算、信号与回测类步骤。
 MAINTENANCE_ONLY: tuple[str, ...] = (
-    'code_table', 'dividend', 'factor_cover',
+    'code_table', 'dividend', 'factor_cover', 'manifest',
     'freshness', 'backup_consistency', 'dataset_health', 'ledger_gate', 'todo_scan',
     'calendar_coverage', 'exchange_holiday_probe')
 
@@ -110,20 +112,23 @@ MAINTENANCE_ONLY: tuple[str, ...] = (
 def maintenance_steps(day: date) -> tuple[tuple[str, list[str]], ...]:
     """休市日维护档：五组步骤，全部与行情无关。
 
-    ① 备份同步；② 账本门禁（待派 = 0 + 当日 commit 缺口）；③ 数据一致性巡检与
-    公司行为/名录（复用 ``daily_update --only`` 子集，``--end`` 取不晚于当天的
-    最近交易日，避免探测当日行情）；④ 代码质量门禁（L3 lineage 只读校验）。
+    ① 备份同步；② 数据一致性巡检与公司行为/名录（复用 ``daily_update --only``
+    子集，``--end`` 取不晚于当天的最近交易日，避免探测当日行情）；③ 代码质量门禁
+    （L3 lineage 只读校验）；④ 账本门禁（待派 = 0）。
+
+    ④ 排在末位：门禁失败仍让整轮退出码非 0（不降级、不改成只告警），但只读巡检
+    与 manifest 回写先跑完——一条未派单不应该让整轮维护没有任何产出。
     """
     py = sys.executable
     last = _last_trading_day(day).isoformat()
     return (
         ('① backup', [py, 'tools/mirror_backup.py']),
         ('① sync_work_backup', [py, 'tools/sync_work_backup.py']),
-        ('② todo_ledger', [py, 'tools/todo_ledger.py', 'gate']),
-        ('③ consistency_corporate', [py, 'tools/daily_update.py', '--apply',
+        ('② consistency_corporate', [py, 'tools/daily_update.py', '--apply',
                                      '--allow-remote', '--end', last,
                                      '--only', ','.join(MAINTENANCE_ONLY)]),
-        ('④ l3_lineage', [py, 'tools/l3_lineage_check.py', '--check']),
+        ('③ l3_lineage', [py, 'tools/l3_lineage_check.py', '--check']),
+        ('④ todo_ledger', [py, 'tools/todo_ledger.py', 'gate']),
     )
 
 

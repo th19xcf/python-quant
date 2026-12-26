@@ -44,6 +44,74 @@ def _frame(days):
     }).with_columns(pl.col('effective_date').str.to_date('%Y-%m-%d'))
 
 
+def test_sidecar_stats_block_refreshed_rows_start_end(tmp_path):
+    """嵌套 ``stats`` 块的 rows/start/end 必须随盘面实测回写，质量字段原样保留。"""
+    root = tmp_path / 'store'
+    target = root / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    target.parent.mkdir(parents=True)
+    pl.DataFrame({
+        'ts_code': ['600000.SH'] * 3,
+        'date': [date(2026, 12, 22), date(2026, 12, 24), date(2026, 12, 25)],
+        'close': [10.0, 10.5, 10.8],
+    }).write_parquet(target)
+    sidecar = target.with_suffix('.manifest.json')
+    rel = 'quotes/stock/sh/600000.SH.parquet'
+    _write_manifest(sidecar, {
+        'path': rel,
+        'ts_code': '600000.SH',
+        **STALE,
+        'columns': ['ts_code', 'date', 'close'],
+        'stats': {'rows': 1, 'start': '2026-11-01', 'end': '2026-11-13',
+                  'dup_dates': 0, 'date_sorted': True, 'null_cells': 0},
+        'note': '人工登记项不得被回写覆盖',
+    })
+
+    refreshed = refresh_manifest_files(sidecar, root, [target])
+    assert refreshed == [rel]
+    payload = json.loads(sidecar.read_text(encoding='utf-8'))
+    assert payload['rows'] == 3
+    assert payload['stats'] == {'rows': 3, 'start': '2026-12-22', 'end': '2026-12-25',
+                               'dup_dates': 0, 'date_sorted': True, 'null_cells': 0}
+    assert payload['note'] == '人工登记项不得被回写覆盖'
+    # 幂等：第二次调用无改动即不重写文件。
+    before = sidecar.read_bytes()
+    assert refresh_manifest_files(sidecar, root, [target]) == [rel]
+    assert sidecar.read_bytes() == before
+
+
+def test_daily_resweep_fixes_only_stale_sidecar_stats(tmp_path):
+    """日更 manifest 步的侧车收口：只改 rows 不符的件，已一致的件不重写（幂等）。"""
+    from tools import daily_update as du
+
+    root = tmp_path / 'store'
+    stale = root / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    fresh = root / 'quotes' / 'stock' / 'sh' / '000001.SZ.parquet'
+    for path, days in ((stale, 3), (fresh, 2)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({
+            'ts_code': [path.stem] * days,
+            'date': [date(2026, 12, 22 + i) for i in range(days)],
+            'close': [10.0 + i for i in range(days)],
+        }).write_parquet(path)
+        _write_manifest(path.with_suffix('.manifest.json'), {
+            'path': path.relative_to(root).as_posix(), **STALE,
+            'columns': ['ts_code', 'date', 'close'],
+            'stats': {'rows': 1, 'start': '2026-11-01', 'end': '2026-11-13'},
+        })
+    fresh_side = fresh.with_suffix('.manifest.json')
+    payload = json.loads(fresh_side.read_text(encoding='utf-8'))
+    payload.update({'rows': 2, 'bytes': fresh.stat().st_size, 'sha256': _sha(fresh)})
+    payload['stats'].update({'rows': 2, 'start': '2026-12-22', 'end': '2026-12-23'})
+    _write_manifest(fresh_side, payload)
+    before = fresh_side.read_bytes()
+
+    assert du._resweep_quote_sidecars(root, None, 1) == 1
+    fixed = json.loads(stale.with_suffix('.manifest.json').read_text(encoding='utf-8'))
+    assert fixed['stats'] == {'rows': 3, 'start': '2026-12-22', 'end': '2026-12-24'}
+    assert fresh_side.read_bytes() == before
+    assert du._resweep_quote_sidecars(root, None, 1) == 0
+
+
 def test_factors_layout_detects_drift_then_refresh_passes(tmp_path):
     """布局 A：写盘不回写 → --check 报不一致；回写后 PASS，人工字段不动。"""
     root = tmp_path / 'store'

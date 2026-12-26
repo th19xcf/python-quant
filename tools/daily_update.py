@@ -4585,6 +4585,42 @@ def _write_manifest_summary(summary: dict[str, Any]) -> Path | None:
     return path
 
 
+def _resweep_quote_sidecars(root: Path, cache: FactsCache | None, workers: int) -> int:
+    """修正 quotes 侧车 ``stats`` 块里与磁盘不符的 ``rows`` / ``start`` / ``end``。
+
+    侧车 ``stats`` 是人工登记块，行数是追加进去的、块本身没人回写：2026-12-26 实测
+    10,961 件带 ``stats`` 的行情侧车里 9,165 件 ``rows`` 停在旧值、``end`` 停在
+    2026-11-13（顶层 ``rows`` 已 6457 / ``stats.rows`` 6422），面板据此判断的末日
+    比实际最新交易日落后 6 周。本函数按盘面实测收口：``rows`` 与事实一致即跳过
+    （不读日期列、不写盘），不一致才交给 :func:`refresh_manifest_files` 重算。
+    幂等，一致时零写盘。
+    """
+    sides = sorted((root / 'quotes').rglob('*.manifest.json'))
+
+    def _one(manifest: Path) -> int:
+        try:
+            payload = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return 0
+        stats = payload.get('stats')
+        if not isinstance(stats, dict):
+            return 0
+        parquet = manifest.with_name(manifest.name.replace('.manifest.json', '.parquet'))
+        if not parquet.is_file():
+            return 0
+        try:
+            facts = file_facts(parquet, cache)
+        except OSError:
+            return 0
+        if facts.get('rows') is not None and int(stats.get('rows') or -1) == int(facts['rows']):
+            return 0
+        return len(refresh_manifest_files(
+            manifest, root, [parquet], facts_cache=cache,
+            facts={parquet.relative_to(root).as_posix(): facts}))
+
+    return sum(_parallel_map(_one, sides, workers))
+
+
 def _step_manifest(plan: _Plan, args: argparse.Namespace,
                    state: dict[str, Any]) -> tuple[bool, str]:
     """回写本次改动件的 manifest，并做逐件对账与预期差集检查（致命步）。
@@ -4627,6 +4663,11 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
                              index=index)
     t_refresh = time.perf_counter()
     _record_sidecar_refresh(refreshed, started, datetime.now(), root)
+    # 历史遗留：侧车 ``stats`` 块不随追加回写，休市档长期没有 manifest 步更没人收口。
+    # 放在对账之前，同一轮就能把 rows/start/end 与盘面实测拉平；与上面的批量回写
+    # 同口径挂起 changelog 逐件记录（9k+ 件逐条写盘会淹没变更流水）。
+    with suspend_changelog_recording():
+        stats_fixed = _resweep_quote_sidecars(root, cache, workers)
     # 新表（如地域成分 / 地域映射）此前只告警「未登记」而不入账：补登放在对账之前，
     # 本轮就能核到，且只追加缺失条目，已有条目与统计值一律不动。
     registered = _register_missing_entries(root, data_facts, index)
@@ -4659,6 +4700,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     cache.save()
     t_end = time.perf_counter()
     detail = (f'变更 {len(changed)} 件 | manifest 回写 {refreshed} 条 | '
+              f'侧车 stats 修正 {stats_fixed} 件 | '
               f'补登 {registered} 条 | '
               f"+{report['added']:,}/-{report['deleted']:,} 行 | 差异 {len(report['problems'])} | "
               f'哈希 重算 {cache.recomputed}/复用 {cache.hits} | 并发 {workers}')

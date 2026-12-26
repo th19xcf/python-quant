@@ -56,18 +56,20 @@ def test_maintenance_steps_include_required(monkeypatch):
     monkeypatch.setattr(me, '_last_trading_day', lambda d: date(2026, 11, 27))
     steps = dict(me.maintenance_steps(day))
     labels = list(steps)
-    assert labels == ['① backup', '① sync_work_backup', '② todo_ledger',
-                      '③ consistency_corporate', '④ l3_lineage']
+    # 账本门禁置末：失败仍让整轮退出码非 0（不降级），但不挡住只读巡检与 manifest 回写。
+    assert labels == ['① backup', '① sync_work_backup', '② consistency_corporate',
+                      '③ l3_lineage', '④ todo_ledger']
 
     joined = ' '.join(' '.join(cmd) for cmd in steps.values())
     assert 'tools/mirror_backup.py' in joined
     assert 'tools/sync_work_backup.py' in joined
     assert 'tools/todo_ledger.py gate' in joined
     assert 'tools/l3_lineage_check.py --check' in joined
-    daily = steps['③ consistency_corporate']
+    daily = steps['② consistency_corporate']
     assert '--end' in daily and daily[daily.index('--end') + 1] == '2026-11-27'
     only = daily[daily.index('--only') + 1].split(',')
-    assert only == ['code_table', 'dividend', 'factor_cover',
+    # manifest 必须在子集里：休市档不回写侧车，stats.end 会一直停在人工登记那天。
+    assert only == ['code_table', 'dividend', 'factor_cover', 'manifest',
                     'freshness', 'backup_consistency', 'dataset_health',
                     'ledger_gate', 'todo_scan', 'calendar_coverage',
                     'exchange_holiday_probe']
@@ -93,7 +95,7 @@ def test_calendar_coverage_wired_in_both_tiers():
 
 def test_maintenance_steps_exclude_market_mutating():
     steps = dict(me.maintenance_steps(date(2026, 11, 28)))
-    only = steps['③ consistency_corporate']
+    only = steps['② consistency_corporate']
     selected = only[only.index('--only') + 1].split(',')
     for forbidden in ('fill', 'build', 'fund_quote', 'factor', 'factor_panel',
                       'b_topn_picks', 'daily_signal'):
