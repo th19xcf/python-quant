@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.utils.idempotency import write_csv_if_changed  # noqa: E402
+from src.utils.run_state import RunState  # noqa: E402
 from tools.live_order_reconcile import derive_orders  # noqa: E402
 from tools.paper_account import ledger, matching  # noqa: E402
 from tools.paper_account.matching import SpecError  # noqa: E402
@@ -198,8 +200,13 @@ def run_day(day: str, *, tier: str = TIER, account_id: str = ACCOUNT_ID,
     cash = float(nav['cash'].iloc[-1]) if len(nav) else capital
     prev_equity = float(nav['equity'].iloc[-1]) if len(nav) else capital
 
+    state_path = ledger.account_dir(root, account_id) / 'run_state.json'
+    state = RunState.load(state_path, subject=f'paper:{account_id}')
     orders = derive_day_orders(targets['rows'], book)
     pending = load_pending(root, account_id)
+    if not pending:
+        # 崩溃恢复：pending.json 尚未落盘时，退回状态文件里的队列（TODO-0080）
+        pending = state.pending_rows()
     orders = _merge_orders(orders, pending)
 
     fill_date = next_trade_day(store_root, signal_date)
@@ -232,6 +239,10 @@ def run_day(day: str, *, tier: str = TIER, account_id: str = ACCOUNT_ID,
     _write_json(base / 'pending.json', {'signal_date': signal_date,
                                         'next_trade_date': fill_date,
                                         'orders': carry})
+    state.mark_step(f'day:{fill_date}', detail={
+        'orders': len(orders),
+        'filled': sum(f['status'] == 'filled' for f in fills)})
+    state.set_pending(carry)
     return {
         'signal_date': signal_date, 'fill_date': fill_date,
         'orders': len(orders), 'filled': sum(f['status'] == 'filled' for f in fills),
@@ -348,12 +359,8 @@ def _read_csv(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
 
 def _write_csv(path: Path, rows: Iterable[Mapping[str, Any]],
                columns: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('w', encoding='utf-8', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({col: row.get(col, '') for col in columns})
+    """整行去重后写 CSV；内容未变即跳过（同日重跑不产生重复行，见 TODO-0079）。"""
+    write_csv_if_changed(path, rows, columns)
 
 
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
