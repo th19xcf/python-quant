@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,7 +103,7 @@ def fail_closed_main(fn: Callable[..., int | bool | None], *args: Any,
     except SystemExit:
         raise
     except FailClosedError as exc:
-        print(f'[fail-closed] {exc}')
+        sys.stderr.write(f'[fail-closed] {exc}\n')
         return 1
     except Exception as exc:  # noqa: BLE001 - 未预期异常同样判停
         audit('cli', f'{type(exc).__name__}: {exc}',

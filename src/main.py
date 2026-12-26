@@ -794,6 +794,13 @@ def main():  # noqa: C901 启动分支多且各自早退，拆分收益低于回
 
             assert_live_startup()
             logger.info("实盘启动护栏通过：shadow 已显式关闭、MySQL 连接无明文风险")
+
+            # 人工审批闸（外部审查 2026-12-26 附录 D-5）：实盘启动属高风险动作，
+            # 未获人工审批一律拒绝并留痕，无环境变量开关可绕过。
+            from src.utils.approval_gate import require_approval
+
+            require_approval('live_start', {'mode': 'live'})
+            logger.info("实盘启动人工审批通过")
             return
 
         plugin_manager, cpu_count = _initialize_system(config)

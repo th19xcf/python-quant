@@ -858,4 +858,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    from src.utils.fail_closed import fail_closed_main
+
+    sys.exit(fail_closed_main(main))

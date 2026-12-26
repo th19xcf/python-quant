@@ -2417,8 +2417,26 @@ def _run_source_recovery(root: Path) -> str:
     return lines[-1] if lines else f'源端恢复探测无输出（rc={proc.returncode}）'
 
 
+def _limit_fallback_warning(root: Path) -> str | None:
+    """涨跌停表回退量体检（只读，非致命）：超阈值返回告警文本，否则 ``None``。"""
+    from src.data.quality.limit_table_fallback import (  # noqa: PLC0415
+        audit_limit_table_fallback,
+    )
+
+    try:
+        result = audit_limit_table_fallback(root)
+    except Exception as exc:  # noqa: BLE001 - 体检自身失败不得反噬日更
+        return f'涨跌停表回退体检跳过（{type(exc).__name__}: {exc}）'
+    return result['message']
+
+
 def _run_freshness(root: Path) -> tuple[bool, str]:
-    """日更收尾跑一次保鲜体检，返回（是否无 error/warning，单行状态）。"""
+    """日更收尾跑一次保鲜体检，返回（是否无 error/warning，单行状态）。
+
+    同时回放近 30 个交易日的涨跌停表回退量（``_limit_fallback_warning``）：
+    表大面积缺行时执行层会静默回退按板块/ST 估算，这里并入同一告警通道，
+    只记 warning、不改退出码。
+    """
     cmd = [sys.executable, '-m', 'src.data.quality.freshness', '--summary',
            '--store-root', str(root)]
     proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
@@ -2427,7 +2445,13 @@ def _run_freshness(root: Path) -> tuple[bool, str]:
         return False, f'体检异常（rc={proc.returncode}）：{(proc.stderr or "").strip()[:200]}'
     line = (proc.stdout or '').strip().splitlines()
     summary = line[-1] if line else '无输出'
-    return proc.returncode == 0, f'{summary} | {_run_source_recovery(root)}'
+    detail = f'{summary} | {_run_source_recovery(root)}'
+    warn = _limit_fallback_warning(root)
+    if warn:
+        detail += f' | {warn}'
+        if proc.returncode == 0:
+            return True, f'{WARNING_TAG}{detail}'
+    return proc.returncode == 0, detail
 
 
 def _run_dataset_admission(root: Path) -> tuple[bool, str]:
