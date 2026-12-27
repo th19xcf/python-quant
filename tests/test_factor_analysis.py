@@ -16,7 +16,10 @@ import pytest
 from src.alpha.evaluation.factor_analysis import (
     FactorAnalysisConfig,
     analyze_factor,
+    assign_quantiles,
+    compute_factor_rank_autocorr,
     compute_information_coefficient,
+    compute_quantile_autocorr,
     compute_quantile_turnover,
     compute_rank_autocorrelation,
     render_html,
@@ -107,6 +110,42 @@ def test_quantile_turnover_and_rank_autocorrelation():
         {'A': [1, 2], 'B': [1, 2], 'C': [2, 1], 'D': [2, 1]}, index=dates)
     rotated_turnover = compute_quantile_turnover(rotated, 2)
     assert rotated_turnover.iloc[1] == pytest.approx(1.0)
+
+
+def test_autocorrelation_three_keys_coexist_with_legacy_values(config):
+    """三键并存：旧键 rank_autocorrelation 与 quantile_autocorr 数值逐位一致。"""
+    result = analyze_factor(synthetic_panel(), config)
+    turnover = result.turnover
+
+    for key in ('rank_autocorrelation', 'quantile_autocorr',
+                'factor_rank_autocorr'):
+        assert key in turnover.columns
+    pd.testing.assert_series_equal(
+        turnover['rank_autocorrelation'], turnover['quantile_autocorr'],
+        check_names=False)
+    # 因子秩自相关与分位归属自相关不是同一条序列（语义不同）
+    assert turnover['factor_rank_autocorr'].notna().sum() > 0
+    assert abs(float(turnover['factor_rank_autocorr'].mean()
+                     - turnover['quantile_autocorr'].mean())) > 1e-6
+
+
+def test_factor_rank_autocorr_distinguishes_raw_rank_jitter():
+    """分组不变、组内原始秩互换：分位归属自相关=1，原始因子秩自相关下降。"""
+    dates = pd.date_range('2024-01-02', periods=2, freq='B')
+    day1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    day2 = [2.0, 1.0, 3.0, 5.0, 4.0, 6.0]   # 两层成员不变，仅组内前后互换
+    factor = pd.DataFrame([day1, day2], index=dates, columns=list('abcdef'))
+
+    assigned = assign_quantiles(factor, 2)
+    assert assigned.iloc[0].tolist() == assigned.iloc[1].tolist()
+
+    assert compute_quantile_autocorr(assigned).iloc[1] == pytest.approx(1.0)
+    raw = compute_factor_rank_autocorr(factor)
+    assert raw.iloc[1] == pytest.approx(15.5 / 17.5, abs=1e-12)
+    assert raw.iloc[1] < compute_quantile_autocorr(assigned).iloc[1]
+
+    same = pd.DataFrame([day1, day1], index=dates, columns=list('abcdef'))
+    assert compute_factor_rank_autocorr(same).iloc[1] == pytest.approx(1.0)
 
 
 def test_missing_values_reduce_coverage_without_crash(config):

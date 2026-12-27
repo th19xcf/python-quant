@@ -14,7 +14,10 @@
    截面 IC 序列的 ``mean / std(ddof=1)``（默认用 Rank IC 口径）。
 5. **分层**：按日截面因子秩等分 ``quantiles`` 层（``rank(method="first")``），
    层内等权平均前向收益，再对交易日取均值；多空 = 顶层 − 底层。
-6. **换手**：顶/底分位 ``1 - |S_t ∩ S_{t-1}| / |S_{t-1}|``，另给因子秩自相关。
+6. **换手**：顶/底分位 ``1 - |S_t ∩ S_{t-1}| / |S_{t-1}|``；自相关三键并存：
+   ``factor_rank_autocorr``（原始连续因子值的逐期秩自相关）、
+   ``quantile_autocorr``（分位归属的自相关）、``rank_autocorrelation``
+   （历史键，实为分位归属自相关，已 deprecated，只为兼容旧调用方保留）。
 7. **覆盖率**：当日有效因子数 / 当日有价格标的数，按交易日取均值。
 
 本模块只产出研究评估结果，不参与撮合、不改 ``data/``、不替代 L3 判据。
@@ -239,6 +242,12 @@ def compute_quantile_returns(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """逐日分层收益与分层归属。
 
+    2026-12-27：不再构造 ``repeat/ravel`` 的长表中间 DataFrame，改为在
+    宽表上把「日期 × 标的」压平后，用 ``np.bincount`` 按分位标签一次累加
+    求和与计数（累加顺序与旧长表行序一致），峰值内存由整张长表降为若干
+    一维数组。与旧实现逐位一致：同一 ``(date, quantile)`` 的成员相同、
+    累加次序相同，除法仍在最后一步。
+
     Returns:
         (daily, assigned):
             daily: index=交易日、columns=1..quantiles 的层内等权前向收益；
@@ -247,20 +256,37 @@ def compute_quantile_returns(
     assigned = assign_quantiles(factor_wide, quantiles)
     returns = forward_returns.reindex(
         index=assigned.index, columns=assigned.columns)
-    long = pd.DataFrame({
-        'date': np.repeat(assigned.index.to_numpy(), assigned.shape[1]),
-        'quantile': assigned.to_numpy(dtype=float).ravel(),
-        'ret': returns.to_numpy(dtype=float).ravel(),
-    }).dropna(subset=['quantile', 'ret'])
-    if long.empty:
-        empty = pd.DataFrame(columns=range(1, int(quantiles) + 1), dtype=float)
+    n_quantiles = int(quantiles)
+    n_dates = int(assigned.shape[0])
+    labels = assigned.to_numpy(dtype=float).ravel()
+    values = returns.to_numpy(dtype=float).ravel()
+
+    # 旧实现 dropna(subset=['quantile', 'ret'])：只剔 NaN，inf 保留参与均值。
+    valid = ~np.isnan(labels) & ~np.isnan(values)
+    if not valid.any():
+        empty = pd.DataFrame(columns=range(1, n_quantiles + 1), dtype=float)
         empty.index.name = 'date'
         return empty, assigned
-    long['quantile'] = long['quantile'].astype(int)
-    daily = long.groupby(['date', 'quantile'])['ret'].mean().unstack('quantile')
-    daily = daily.reindex(columns=range(1, int(quantiles) + 1))
+
+    bins = (np.repeat(np.arange(n_dates, dtype=np.int32), assigned.shape[1])[valid]
+            * n_quantiles + (labels[valid] - 1.0)).astype(np.int32)
+    weights = values[valid]
+    size = n_dates * n_quantiles
+    counts = np.bincount(bins, minlength=size).reshape(n_dates, n_quantiles)
+    sums = np.bincount(
+        bins, weights=weights, minlength=size).reshape(n_dates, n_quantiles)
+    data = np.full((n_dates, n_quantiles), np.nan, dtype=float)
+    np.divide(sums, counts, out=data, where=counts > 0)
+
+    # 旧实现的 daily 只含有至少一个可用配对的交易日。
+    keep = counts.sum(axis=1) > 0
+    daily = pd.DataFrame(
+        data[keep],
+        index=assigned.index[keep],
+        columns=pd.Index(range(1, n_quantiles + 1), name='quantile',
+                         dtype='int64'),
+    )
     daily.index.name = 'date'
-    daily.columns.name = 'quantile'
     return daily, assigned
 
 
@@ -300,12 +326,43 @@ def compute_quantile_turnover(assigned: pd.DataFrame, quantile: int) -> pd.Serie
     return pd.Series(values, index=pd.DatetimeIndex(dates), name=str(quantile))
 
 
-def compute_rank_autocorrelation(assigned: pd.DataFrame) -> pd.Series:
-    """因子秩自相关：相邻交易日截面因子秩的相关系数。"""
-    ranks = assigned.rank(axis=1, method='average')
+def _adjacent_row_rank_autocorr(frame: pd.DataFrame, name: str) -> pd.Series:
+    """相邻交易日「行内秩」的相关序列（逐行 ``corrwith``，成对剔 NaN）。"""
+    ranks = frame.rank(axis=1, method='average')
     autocorr = ranks.corrwith(ranks.shift(1), axis=1)
-    autocorr.name = 'rank_autocorrelation'
+    autocorr.name = name
     return autocorr
+
+
+def compute_factor_rank_autocorr(factor_wide: pd.DataFrame) -> pd.Series:
+    """原始连续因子值的逐期秩（Spearman）自相关：``rank(因子_t)`` 与
+    ``rank(因子_{t-1})`` 在共同标的上的皮尔逊相关。
+
+    这是"因子秩稳定性"的原本含义：衡量因子值排序本身是否延续，不受分层
+    切点影响。与 ``quantile_autocorr``（分位归属稳定性）可能明显不同——
+    因子整体单调平移但仍留在同组时，本指标会明显下降，而分位归属自相关
+    可能仍是 1.0。
+    """
+    return _adjacent_row_rank_autocorr(factor_wide, 'factor_rank_autocorr')
+
+
+def compute_quantile_autocorr(assigned: pd.DataFrame) -> pd.Series:
+    """分位归属自相关（显式命名的 ``rank_autocorrelation`` 同算法版本）。
+
+    输入为 ``assign_quantiles`` 的分位归属宽表，只关心"标的昨天在 Q_k、
+    今天是否仍在 Q_k"，跨日换组即下降；因子在组内的排序抖动不影响本值。
+    """
+    return _adjacent_row_rank_autocorr(assigned, 'quantile_autocorr')
+
+
+def compute_rank_autocorrelation(assigned: pd.DataFrame) -> pd.Series:
+    """Deprecated：名字叫"因子秩自相关"，实为**分位归属稳定性**。
+
+    保留仅为兼容旧调用方（``turnover['rank_autocorrelation']``），数值与
+    改名前逐位一致；新代码请按语义择优使用 ``compute_factor_rank_autocorr``
+    （原始因子秩自相关）或 ``compute_quantile_autocorr``（分位归属自相关）。
+    """
+    return _adjacent_row_rank_autocorr(assigned, 'rank_autocorrelation')
 
 
 def compute_coverage(factor_wide: pd.DataFrame,
@@ -513,7 +570,10 @@ def analyze_factor(panel: Any, config: FactorAnalysisConfig,
     turnover = pd.DataFrame({
         'top_quantile': top_turnover,
         'bottom_quantile': bottom_turnover,
+        # 旧键：名为因子秩自相关，实为分位归属稳定性，数值保持逐位不变
         'rank_autocorrelation': compute_rank_autocorrelation(assigned),
+        'quantile_autocorr': compute_quantile_autocorr(assigned),
+        'factor_rank_autocorr': compute_factor_rank_autocorr(factor_wide),
     })
     turnover.index.name = 'date'
 
@@ -773,8 +833,10 @@ __all__ = [
     'assign_quantiles',
     'build_factor_inputs',
     'compute_coverage',
+    'compute_factor_rank_autocorr',
     'compute_forward_returns',
     'compute_information_coefficient',
+    'compute_quantile_autocorr',
     'compute_quantile_returns',
     'compute_quantile_turnover',
     'compute_rank_autocorrelation',
