@@ -925,6 +925,98 @@ def test_weekly_mark_registers_gate_registry(tmp_path):
     assert report['unexpected'] == []
 
 
+# ----------------------------------------------------------------------
+# 期望写入清单（expected-writes）：多写判失败、必写缺失也判失败、齐全才通过
+# ----------------------------------------------------------------------
+def _must_write_plan(tmp_path):
+    """必写步骤的 plan：带 ``missing_expected`` 收集器（与 ``_Plan`` 同字段）。"""
+    return types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 7),
+                                 expected=set(), missing_expected=[], marker_ts=0.0)
+
+
+def test_expected_writes_registry_shape():
+    """登记表只收本步具体产出：必写步骤必须真在登记表里，禁 ``**`` 与目录级通配。"""
+    assert du.PERIODIC_MUST_WRITE <= set(du.STEP_PERIODIC_OUTPUTS)
+    for key, patterns in du.STEP_PERIODIC_OUTPUTS.items():
+        for pattern in patterns:
+            assert '**' not in pattern, (key, pattern)
+            assert not pattern.endswith('/'), (key, pattern)
+
+
+def test_expected_writes_ok_when_all_declared_files_exist(tmp_path, monkeypatch):
+    """登记件全部落盘 → manifest 校验通过（无预期外改动、无期望写入缺失）。"""
+    key = 'session_ledger_monthly'
+    assert key in du.PERIODIC_MUST_WRITE
+    written = [_materialize_output(tmp_path, pattern)
+               for pattern in du.STEP_PERIODIC_OUTPUTS[key]]
+
+    def _fake_run(cmd, label, timeout=None):
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', _fake_run)
+    monkeypatch.setattr(du, '_period_gate', lambda plan, k, cadence: (False, '2026-12'))
+    plan = _must_write_plan(tmp_path)
+
+    ok, _detail = du._step_periodic_run(plan, key, '测试步', [['noop']], 'monthly')
+
+    assert ok is True
+    assert set(written) <= plan.expected
+    assert plan.missing_expected == []
+    report = du._verify(tmp_path, du._walk(tmp_path, plan.marker_ts),
+                        plan.expected, {}, {}, missing=plan.missing_expected)
+    assert report['problems'] == []
+
+
+def test_expected_writes_extra_unlisted_file_fails(tmp_path, monkeypatch):
+    """期望集合与豁免清单外的多余文件 → 判「预期外改动」，不得被白名单放过。"""
+    key = 'session_ledger_monthly'
+
+    def _fake_run(cmd, label, timeout=None):
+        for pattern in du.STEP_PERIODIC_OUTPUTS[key]:
+            _materialize_output(tmp_path, pattern)
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', _fake_run)
+    monkeypatch.setattr(du, '_period_gate', lambda plan, k, cadence: (False, '2026-12'))
+    plan = _must_write_plan(tmp_path)
+    ok, _detail = du._step_periodic_run(plan, key, '测试步', [['noop']], 'monthly')
+    assert ok is True
+
+    rogue = tmp_path / 'meta' / 'trading_calendar' / 'rogue_extra.parquet'
+    rogue.parent.mkdir(parents=True, exist_ok=True)
+    rogue.write_bytes(b'x')
+
+    report = du._verify(tmp_path, du._walk(tmp_path, plan.marker_ts),
+                        plan.expected, {}, {}, missing=plan.missing_expected)
+
+    assert report['unexpected'] == ['meta/trading_calendar/rogue_extra.parquet']
+    assert any('预期外改动' in item for item in report['problems'])
+
+
+def test_expected_writes_missing_declared_file_fails(tmp_path, monkeypatch):
+    """必写步骤执行成功但登记件没落盘 → 判「期望写入缺失」，不得静默放过。"""
+    key = 'session_ledger_monthly'
+    declared = list(du.STEP_PERIODIC_OUTPUTS[key])
+    # 只落第一件，其余缺失
+    _materialize_output(tmp_path, declared[0])
+
+    def _fake_run(cmd, label, timeout=None):
+        return 0
+
+    monkeypatch.setattr(du, '_run_module', _fake_run)
+    monkeypatch.setattr(du, '_period_gate', lambda plan, k, cadence: (False, '2026-12'))
+    plan = _must_write_plan(tmp_path)
+
+    ok, _detail = du._step_periodic_run(plan, key, '测试步', [['noop']], 'monthly')
+
+    assert ok is True
+    assert plan.missing_expected == declared[1:]
+    report = du._verify(tmp_path, du._walk(tmp_path, plan.marker_ts),
+                        plan.expected, {}, {}, missing=plan.missing_expected)
+    assert report['expected_missing'] == declared[1:]
+    assert report['problems'] == [f'期望写入缺失 {rel}' for rel in declared[1:]]
+
+
 def test_ledger_gate_gap_is_warning_and_run_stays_zero(tmp_path, monkeypatch, capsys):
     """账本缺口时步骤状态记 warning、日更整体 rc=0、汇总失败数为 0。"""
     log_file = tmp_path / 'daily_update.log'
@@ -1945,6 +2037,55 @@ def test_factors_manifest_totals_refreshed_after_late_factor_panel(tmp_path):
     assert payload['totals']['bytes'] == (factors / 'factor_panel.parquet').stat().st_size
     assert payload['files']['factor_panel.manifest.json']['sha256'] == sha256_file(
         factors / 'factor_panel.manifest.json')
+    assert du._summary_problems(root) == []
+
+
+def test_summary_problems_rejects_stale_factors_totals(tmp_path):
+    """汇总字段与条目求和不等即报错（构造坏样本，断言校验失败而非静默）。"""
+    root = tmp_path / 'store'
+    factors = root / 'factors'
+    factors.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600000.SH', '000001.SZ']}).write_parquet(
+        factors / 'factor_panel.parquet')
+    (factors / 'meta.json').write_text('{}', encoding='utf-8')
+    (factors / 'manifest.json').write_text(json.dumps({
+        'files': {
+            'factor_panel.parquet': {'kind': 'parquet', 'rows': 2, 'bytes': 100},
+            'meta.json': {'kind': 'state', 'bytes': 2},
+        },
+        'totals': {'parquet_files': 2, 'other_files': 0, 'rows': 1, 'bytes': 100},
+    }, ensure_ascii=False), encoding='utf-8')
+
+    problems = du._summary_problems(root)
+
+    assert any('totals.rows' in item for item in problems)
+    assert any('totals.parquet_files' in item for item in problems)
+    assert any('totals.other_files' in item for item in problems)
+
+
+def test_register_manifest_files_keeps_totals_in_sync(tmp_path):
+    """补登新条目后 totals 按条目现算，不得停在补登前（2026-12-01/12-02 缺陷）。"""
+    from src.data.manifest_refresh import register_manifest_files
+
+    root = tmp_path / 'store'
+    factors = root / 'factors'
+    factors.mkdir(parents=True)
+    pl.DataFrame({'ts_code': ['600000.SH']}).write_parquet(factors / 'a.parquet')
+    pl.DataFrame({'ts_code': ['600000.SH', '000001.SZ']}).write_parquet(
+        factors / 'b.parquet')
+    manifest = factors / 'manifest.json'
+    manifest.write_text(json.dumps({
+        'files': {'a.parquet': {'kind': 'parquet', 'rows': 1, 'bytes': 1}},
+        'totals': {'parquet_files': 1, 'other_files': 0, 'rows': 1, 'bytes': 1},
+    }, ensure_ascii=False), encoding='utf-8')
+
+    register_manifest_files(manifest, root, [factors / 'b.parquet'])
+
+    payload = json.loads(manifest.read_text(encoding='utf-8'))
+    assert payload['totals']['parquet_files'] == 2
+    assert payload['totals']['rows'] == 3
+    # 已有条目 bytes 保持登记值（补登只追加），新增件按实测计入
+    assert payload['totals']['bytes'] == 1 + (factors / 'b.parquet').stat().st_size
     assert du._summary_problems(root) == []
 
 

@@ -53,6 +53,40 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型标注
 STAT_KEYS = ('rows', 'bytes', 'sha256', 'columns', 'cols', 'date_range')
 #: 回写时无条件重算的键。
 ALWAYS_KEYS = ('rows', 'bytes', 'sha256')
+#: 目录级 ``totals`` 汇总块的键：一律由 ``files`` 条目现算，不手写、不增量累加。
+TOTALS_KEYS = ('parquet_files', 'other_files', 'rows', 'bytes')
+
+
+def recompute_totals(payload: dict[str, Any]) -> list[str]:
+    """按 ``files`` 条目现算 ``totals``，返回被改写的键（无变化返回空列表）。
+
+    ``totals`` 是 factors 这类目录级汇总块（parquet 件数 / 其它件数 / 行数 /
+    字节数）。条目在生成后被别的步骤增删或回写时，手写值或增量累加都会与条目
+    失配（2026-12-01/12-02 日更因 totals 落后判致命失败），故所有写路径都调用
+    本函数整块重算。只在 ``files`` 是逐文件名字典且 ``totals`` 已带汇总键时生效，
+    别的布局（``files`` 为整数、无 totals）原样不动。
+    """
+    files = payload.get('files')
+    totals = payload.get('totals')
+    if not isinstance(files, dict) or not isinstance(totals, dict):
+        return []
+    if not any(key in totals for key in TOTALS_KEYS):
+        return []
+    entries = [(name, item) for name, item in files.items() if isinstance(item, dict)]
+    parquet = [(name, item) for name, item in entries
+               if item.get('kind') == 'parquet' or str(name).lower().endswith('.parquet')]
+    computed = {
+        'parquet_files': len(parquet),
+        'other_files': len(entries) - len(parquet),
+        'rows': sum(int(item.get('rows') or 0) for _, item in parquet),
+        'bytes': sum(int(item.get('bytes') or 0) for _, item in parquet),
+    }
+    changed: list[str] = []
+    for key in TOTALS_KEYS:
+        if key in totals and totals[key] != computed[key]:
+            totals[key] = computed[key]
+            changed.append(key)
+    return changed
 #: ``date_range`` 未登记 ``date_column`` 时按此顺序找日期列（与 manifest_tool 同序）。
 DATE_COLUMNS = (
     'trade_date', 'date', 'end_date', 'ex_date', 'start_date', 'effective_date',
@@ -360,6 +394,9 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
         refreshed.append(rel)
     if not refreshed:
         return []
+    # 条目被回写后目录级 totals 必须同轮重算，否则汇总与条目求和不符。
+    if recompute_totals(payload):
+        mutated = True
     # 逐节点比对统计字段：全部与磁盘一致时连序列化都不做（10k+ 件侧车下
     # json.dumps 本身就是主要开销），更不落盘。
     if mutated:
@@ -446,6 +483,8 @@ def register_manifest_files(manifest_path: Path | str, store_root: Path | str,
         added.append(rel)
     if not added:
         return []
+    # 补登加了条目，totals 必须跟着条目现算，不得停在补登前的值。
+    recompute_totals(payload)
     text = _dump_payload(payload, original)
     if text != original:
         write_text_atomic(text, target)

@@ -15,6 +15,7 @@ from src.data.quality._freshness_tables import (
     classify_uncovered,
     format_report,
     format_summary,
+    load_unmonitored_enforcement,
 )
 from tools.daily_update import (
     SIDE_OUTPUTS,
@@ -64,12 +65,13 @@ def test_pool_warns_beyond_one_week(tmp_path):
 def _unmonitored_row(rel: str) -> FreshnessRow:
     return FreshnessRow(label=rel.rsplit('/', 1)[-1], rel_path=rel, kind='unmonitored',
                         data_end=None, quotes_end=date(2026, 12, 25), lag=None,
-                        verdict='warning',
-                        detail='未纳入监控且未登记豁免（config/unmonitored_registry.json）')
+                        verdict='unmonitored',
+                        detail='未纳入监控且未登记豁免（config/unmonitored_registry.json）；'
+                               'advisory，不阻断门禁')
 
 
-def test_unmonitored_table_warns_and_fails_ok():
-    """未监控且未豁免 → 按 warning 计入报告，且 report.ok 为假。"""
+def test_unmonitored_table_is_advisory_in_advisory_mode():
+    """advisory 模式（历史默认）：未纳管表单列一栏可见，但不进 warning、不影响 report.ok。"""
     uncovered = ['meta/st/st_price_inferred.parquet']
     exempted, unmonitored = classify_uncovered(uncovered, registry={}, coverage={})
     assert exempted == []
@@ -78,14 +80,53 @@ def test_unmonitored_table_warns_and_fails_ok():
     report = FreshnessReport(quotes_end=date(2026, 12, 25),
                              rows=[_unmonitored_row(uncovered[0])],
                              doc_uncovered=uncovered, unmonitored=unmonitored)
-    assert [row.verdict for row in report.rows] == ['warning']
+    assert [row.verdict for row in report.rows] == ['unmonitored']
+    assert report.warnings == []
+    assert report.ok is True
+    assert '未纳管 1 张（advisory）' in format_summary(report)
+    rendered = format_report(report)
+    assert '未纳管表 1 张（advisory，不阻断门禁' in rendered
+    assert '  - meta/st/st_price_inferred.parquet' in rendered
+
+
+def test_unmonitored_blocking_switch_restores_gate():
+    """显式开关恢复阻断：同一批未纳管表让 report.ok 变假，且报告写明阻断。"""
+    uncovered = ['meta/st/st_price_inferred.parquet']
+    report = FreshnessReport(quotes_end=date(2026, 12, 25),
+                             rows=[_unmonitored_row(uncovered[0])],
+                             doc_uncovered=uncovered, unmonitored=uncovered,
+                             unmonitored_blocking=True)
     assert report.ok is False
-    assert '未处理 1 张' in format_summary(report)
-    assert '未处理（未监控且未登记豁免）1 张' in format_report(report)
+    assert '未纳管 1 张（阻断门禁）' in format_summary(report)
+    assert '未纳管表 1 张（阻断门禁' in format_report(report)
+
+
+def test_shipped_enforcement_is_blocking():
+    """仓内配置 2026-12-28 起默认 blocking：未纳管即失败，且报告能指到具体表。"""
+    assert load_unmonitored_enforcement() == 'blocking'
+    rel = 'meta/probe/unregistered_probe.parquet'
+    report = FreshnessReport(quotes_end=date(2026, 12, 25),
+                             rows=[_unmonitored_row(rel)], doc_uncovered=[rel],
+                             unmonitored=[rel],
+                             unmonitored_blocking=load_unmonitored_enforcement() == 'blocking')
+    assert report.ok is False
+    rendered = format_report(report)
+    assert '未纳管表 1 张（阻断门禁' in rendered
+    assert f'  - {rel}' in rendered
+
+
+def test_unmonitored_enforcement_falls_back_to_advisory(tmp_path):
+    """配置缺文件 / 缺字段 / 值非法一律回落 advisory（仅解析失败的安全侧降级）。"""
+    assert load_unmonitored_enforcement(tmp_path / 'missing.json') == 'advisory'
+    path = tmp_path / 'registry.json'
+    path.write_text(json.dumps({'enforcement': 'blocking', 'tables': []}), encoding='utf-8')
+    assert load_unmonitored_enforcement(path) == 'blocking'
+    path.write_text(json.dumps({'enforcement': 'maybe', 'tables': []}), encoding='utf-8')
+    assert load_unmonitored_enforcement(path) == 'advisory'
 
 
 def test_registered_exemption_is_silent():
-    """已登记豁免 → 既不计入未处理，也不影响 report.ok。"""
+    """已登记豁免 → 既不计入未纳管，也不影响 report.ok。"""
     uncovered = ['meta/st/st_price_inferred.parquet']
     registry = {uncovered[0]: {'rel_path': uncovered[0], 'reason': '按需重建',
                                'rebuild_trigger': 'ST 链重裁定', 'registered': '2026-12-27'}}
@@ -96,8 +137,8 @@ def test_registered_exemption_is_silent():
     report = FreshnessReport(quotes_end=date(2026, 12, 25), doc_uncovered=uncovered,
                              exempted=exempted)
     assert report.ok is True
-    assert '未处理 0 张' in format_summary(report)
-    assert '未处理（未监控且未登记豁免）' not in format_report(report)
+    assert '未纳管 0 张' in format_summary(report)
+    assert '未纳管表' not in format_report(report)
 
 
 def test_monitored_or_scheduled_table_is_silent():

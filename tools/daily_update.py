@@ -186,7 +186,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
 from functools import cache
@@ -307,6 +307,10 @@ SIDE_OUTPUTS = (
     'meta/registry/external_rule_watch.json',
     'meta/registry/source_drift_baseline.json',
     'meta/registry/source_drift_alerts.jsonl',
+    # 外部源探活状态文件（tools/external_source_probe.py，由 ops 日链在同窗调用）：
+    # 与上面三件同属运维状态，不是研究数据集；不登记会被 manifest 步按 mtime 判
+    # 「预期外改动」致致命失败（2026-12-21 实测：差异 1 件 → exit=1）。
+    'meta/external_source_probe.json',
     # 尾缺口登记表：申万行业指数等源端发布晚于日更时登记 / 次日重试 / 补齐销号。
     # 属运维状态文件，不是研究数据集，不计入 manifest 逐件对账。
     'meta/registry/tail_gap_pending.json',
@@ -553,6 +557,28 @@ STEP_PERIODIC_OUTPUTS: dict[str, tuple[str, ...]] = {
         'meta/macro/manifest.json',
     ),
 }
+#: 周期步里「执行成功即必写全部登记件」的步骤（期望写入集合的缺失判据）。
+#: ``STEP_PERIODIC_OUTPUTS`` 原先只有白名单语义：多写不判异常，**漏写也不判**，
+#: 于是「该产出的表没产出」这一整类真实故障无人发现。这里按各步骤工具的实际
+#: 产出逻辑（``--apply`` / ``--promote`` / ``--fetch`` 成功即整表重写或补写
+#: 侧车，工具内无「内容未变则跳过写盘」分支）逐个核对后登记：
+#: 本集合内的步骤若执行成功而登记件缺失，manifest 步判「期望写入缺失」失败；
+#: 通配登记件按零命中判缺失。
+#: 条件写步骤（``calendar_monthly`` 幂等未变不写、``stock_shares_weekly`` 只写
+#: 心跳且落库在日链外、``*_weekly`` 的 rc=3 源端 EMPTY 分支）不列入，缺失放过。
+PERIODIC_MUST_WRITE: frozenset[str] = frozenset({
+    'universe_layers',
+    'new_share_weekly',
+    'exclusions_weekly',
+    'fund_corporate_actions_monthly',
+    'etf_fee_monthly',
+    'index_weight_monthly',
+    'st_raw_weekly',
+    'credit_curve_weekly',
+    'session_ledger_monthly',
+    'cn_bond_weekly',
+    'treasury_10y_weekly',
+})
 #: 周期步门控标记：``_weekly_mark`` 每次写盘都属本步合法写入。
 WEEKLY_STEPS_REL = 'meta/registry/weekly_steps.json'
 #: 增量清点跳过 ``backtest_runs``：回测运行记录是结果归档（json/csv/log 与索引），
@@ -2514,7 +2540,7 @@ def _run_table_invariants(root: Path) -> tuple[bool, str]:
               f' / fail {summary.get("fail", 0)}')
     if proc.returncode == 0:
         return True, detail
-    bad = [item for item in (summary.get('failed') or [])][:5]
+    bad = list(summary.get('failed') or [])[:5]
     lines = [f'{item.get("table")}:{item.get("assertion")}={item.get("observed")}'
              for item in bad]
     if lines:
@@ -3276,12 +3302,20 @@ def _summary_problems(root: Path) -> list[str]:
             payload = {}
         totals = payload.get('totals') if isinstance(payload, dict) else None
         if isinstance(totals, dict):
-            tables = [item for item in (payload.get('files') or {}).values()
-                      if isinstance(item, dict) and item.get('kind') == 'parquet']
+            entries = {name: item for name, item in (payload.get('files') or {}).items()
+                       if isinstance(item, dict)}
+            tables = {name: item for name, item in entries.items()
+                      if item.get('kind') == 'parquet'
+                      or str(name).lower().endswith('.parquet')}
             for field in ('rows', 'bytes'):
-                if field in totals and sum(int(item.get(field) or 0) for item in tables) != int(totals[field]):
+                if field in totals and sum(int(item.get(field) or 0) for item in tables.values()) != int(totals[field]):
                     problems.append(
                         f'factors/manifest.json totals.{field} 与 parquet 条目求和不符')
+            for field, expected in (('parquet_files', len(tables)),
+                                    ('other_files', len(entries) - len(tables))):
+                if field in totals and int(totals[field] or 0) != expected:
+                    problems.append(
+                        f'factors/manifest.json totals.{field} 与条目数不符')
     return problems
 
 
@@ -3291,7 +3325,8 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
             cache: FactsCache | None = None,
             facts: dict[str, dict[str, Any]] | None = None,
             workers: int = 1,
-            index: _ManifestIndex | None = None) -> dict[str, Any]:
+            index: _ManifestIndex | None = None,
+            missing: Sequence[str] = ()) -> dict[str, Any]:
     """逐件核对 manifest 登记值与磁盘实测；``workers`` > 1 时受控并行。
 
     每件只读自己的 sidecar / 目录 manifest 与磁盘事实，件间互不依赖，可并行；
@@ -3336,10 +3371,13 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         added += max(0, new - old)
         deleted += max(0, old - new)
     summary_problems = _summary_problems(root)
-    problems = mismatches + [f'预期外改动 {rel}' for rel in unexpected] + summary_problems
+    missing_expected = sorted(set(missing))
+    problems = (mismatches + [f'预期外改动 {rel}' for rel in unexpected]
+                + [f'期望写入缺失 {rel}' for rel in missing_expected] + summary_problems)
     return {
         'added': added, 'deleted': deleted, 'problems': problems,
         'unregistered': unregistered, 'unexpected': unexpected,
+        'expected_missing': missing_expected,
         'checked': checked,
         'failed': len({item.split(':')[0] for item in mismatches}),
         'mismatches': mismatches,
@@ -3616,6 +3654,8 @@ class _Plan:
     plan_quote: set[str]
     range_label: str
     marker_ts: float
+    #: 期望写入集合里「该有却没有」的登记件（由周期步登记时记入，manifest 步判失败）。
+    missing_expected: list[str] = field(default_factory=list)
 
 
 def _build_plan(args: argparse.Namespace) -> _Plan:
@@ -4696,7 +4736,8 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     # 本轮就能核到，且只追加缺失条目，已有条目与统计值一律不动。
     registered = _register_missing_entries(root, data_facts, index)
     report = _verify(root, changed, plan.expected, plan.coverage, _coverage(root),
-                     cache, data_facts, workers=workers, index=index)
+                     cache, data_facts, workers=workers, index=index,
+                     missing=getattr(plan, 'missing_expected', ()))
     t_verify = time.perf_counter()
     digest = _sha256_text(
         f'{rel}:'
@@ -4749,6 +4790,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
             'mismatch_count': len(report['mismatches']),
             'unregistered_count': len(report['unregistered']),
             'unexpected_count': len(report['unexpected']),
+            'expected_missing_count': len(report['expected_missing']),
             'summary_problem_count': len(report['summary_problems']),
             'problems': report['problems'][:200],
             'problems_truncated': max(0, len(report['problems']) - 200),
@@ -5549,20 +5591,28 @@ def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
-def _register_periodic_outputs(plan: _Plan, key: str) -> None:
-    """把周期步实际写出的件登记进 ``plan.expected``（白名单语义，缺失不报）。
+def _register_periodic_outputs(plan: _Plan, key: str, complete: bool = False) -> None:
+    """把周期步写出的件登记进 ``plan.expected``。
 
-    字面路径直接登记（与 ``AUX_*_OUTPUTS`` 先例一致：文件没写也不判差异）；
-    通配只在**步骤执行后**按磁盘展开，只登记真实存在的文件，因此既能容忍文件
-    缺失，也不会把同目录其他步骤的产物一并放行。
+    登记是白名单语义（多写不算异常）；``complete=True``（本步执行成功）且该步在
+    ``PERIODIC_MUST_WRITE`` 里时，额外核对登记件是否真的落盘：缺失的登记件记进
+    ``plan.missing_expected``，由 manifest 步判「期望写入缺失」失败。通配只在
+    **步骤执行后**按磁盘展开，零命中即判该通配缺失；literal 路径直接登记。
     """
+    require = complete and key in PERIODIC_MUST_WRITE
+    missing = getattr(plan, 'missing_expected', None)
     for pattern in STEP_PERIODIC_OUTPUTS.get(key, ()):
         if not any(ch in pattern for ch in '*?['):
             plan.expected.add(pattern)
+            if require and not (plan.root / pattern).is_file():
+                if missing is not None:
+                    missing.append(pattern)
             continue
-        for path in plan.root.glob(pattern):
-            if path.is_file():
-                plan.expected.add(path.relative_to(plan.root).as_posix())
+        hits = [path for path in plan.root.glob(pattern) if path.is_file()]
+        for path in hits:
+            plan.expected.add(path.relative_to(plan.root).as_posix())
+        if require and not hits and missing is not None:
+            missing.append(pattern)
 
 
 def _step_weekly_run(plan: _Plan, key: str, label: str,
@@ -5571,14 +5621,17 @@ def _step_weekly_run(plan: _Plan, key: str, label: str,
     skip, info = _weekly_gate(plan, key)
     if skip:
         return _skip(info)
+    ok = False
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
             if code != 0:
                 return False, f'rc={code}'
+        ok = True
     finally:
-        # 失败也要登记：子进程可能已写出部分文件，不登记会二次误判预期外改动。
-        _register_periodic_outputs(plan, key)
+        # 失败也要登记：子进程可能已写出部分文件，不登记会二次误判预期外改动；
+        # 只有成功时才判「期望写入缺失」，避免失败步再叠一层误判。
+        _register_periodic_outputs(plan, key, complete=ok)
     _weekly_mark(plan, key, info)
     return True, f'本周已重建（{info}）'
 
@@ -5663,13 +5716,15 @@ def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[st
     skip, period = _period_gate(plan, key, cadence)
     if skip:
         return _skip(period)
+    ok = False
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
             if code != 0:
                 return False, f'rc={code}'
+        ok = True
     finally:
-        _register_periodic_outputs(plan, key)
+        _register_periodic_outputs(plan, key, complete=ok)
     _weekly_mark(plan, key, period)
     return True, f'本周期已重建（{period}）'
 
@@ -5683,11 +5738,13 @@ def _step_credit_probe(plan: _Plan) -> tuple[bool, str]:
     skip, period = _period_gate(plan, 'credit_curve_weekly', 'weekly')
     if skip:
         return _skip(period)
+    code = None
     try:
         code = _run_module([sys.executable, _tool('build_credit_yield_curve.py'), '--fetch'],
                            '信用债曲线（周更探测）', timeout=1800)
     finally:
-        _register_periodic_outputs(plan, 'credit_curve_weekly')
+        _register_periodic_outputs(plan, 'credit_curve_weekly',
+                                   complete=(code == 0))
     if code == 3:
         _weekly_mark(plan, 'credit_curve_weekly', period)
         return _skip('源端返回 EMPTY，本周期跳过')
@@ -5772,6 +5829,7 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
     skip, period = _period_gate(plan, key, cadence)
     if skip:
         return _skip(period)
+    ok = False
     try:
         for cmd in commands:
             code = _run_module(cmd, label, timeout=timeout)
@@ -5780,8 +5838,9 @@ def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[
                 return _skip('源端返回 EMPTY，本周期跳过')
             if code != 0:
                 return False, f'rc={code}'
+        ok = True
     finally:
-        _register_periodic_outputs(plan, key)
+        _register_periodic_outputs(plan, key, complete=ok)
     _weekly_mark(plan, key, period)
     return True, f'本周期已重建（{period}）'
 
@@ -5868,7 +5927,7 @@ def _step_universe_layers(plan: _Plan) -> tuple[bool, str]:
         [sys.executable, str(root / 'tools' / 'build_universe_layers.py'),
          '--apply', '--as-of', plan.latest.isoformat()],
         '股票池分层（周更）', timeout=3600)
-    _register_periodic_outputs(plan, 'universe_layers')
+    _register_periodic_outputs(plan, 'universe_layers', complete=(code == 0))
     if code != 0:
         return False, f'rc={code}'
     payload = json.loads(manifest.read_text(encoding='utf-8'))

@@ -30,6 +30,7 @@ import polars as pl
 
 from src.data.atomic_write import write_text_atomic
 from src.data.local_store.paths import default_store_root
+from src.data.manifest_refresh import recompute_totals
 
 MANIFEST_NAME = 'manifest.json'
 #: 逐文件记账时用来取日期区间的候选列（按顺序取第一个命中的）。
@@ -211,8 +212,6 @@ def collect_factors_manifest(
     root = Path(store_root) if store_root is not None else default_store_root()
     factors_dir = root / 'factors'
     files: dict[str, Any] = {}
-    table_rows = 0
-    table_bytes = 0
     if factors_dir.is_dir():
         for path in sorted(factors_dir.iterdir()):
             if not path.is_file() or path.name == MANIFEST_NAME:
@@ -220,8 +219,6 @@ def collect_factors_manifest(
             relative = str(path.relative_to(root)).replace('\\', '/')
             if path.suffix == '.parquet':
                 files[path.name] = _table_entry(path, relative)
-                table_rows += files[path.name]['rows']
-                table_bytes += files[path.name]['bytes']
             else:
                 kind = 'state' if path.name.endswith('.json') else 'sidecar'
                 files[path.name] = _text_entry(path, relative, kind)
@@ -254,10 +251,7 @@ def collect_factors_manifest(
         'produced_by': 'src/data/factors_manifest.py（rebuild-factors 收尾自动刷新）',
         'files': files,
         'totals': {
-            'parquet_files': sum(1 for v in files.values() if v['kind'] == 'parquet'),
-            'other_files': sum(1 for v in files.values() if v['kind'] != 'parquet'),
-            'rows': table_rows,
-            'bytes': table_bytes,
+            'parquet_files': 0, 'other_files': 0, 'rows': 0, 'bytes': 0,
         },
         'upstream': _upstream(root),
         'sub_manifests': sub_manifests,
@@ -275,6 +269,8 @@ def collect_factors_manifest(
     corrections = _existing_corrections(root)
     if corrections:
         payload['corrections'] = corrections
+    # totals 唯一算法：按 files 条目现算（占位零值只为了让汇总块形状固定）。
+    recompute_totals(payload)
     return payload
 
 

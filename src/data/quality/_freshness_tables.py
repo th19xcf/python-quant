@@ -41,19 +41,27 @@
 已决策的例外（如封闭式基金 505888.SH）登记在 ``KNOWN_BASE_INFO_EXCEPTIONS``，
 命中后判为 ``known_exception``：仍在明细里逐行列出，但不计入 warning / error。
 
+未纳管表（权威清单登记、却无保鲜契约也无日更门控、且未登记豁免）单列一栏，
+判定值为 ``unmonitored``，不进 warning 计数。``config/unmonitored_registry.json``
+的 ``enforcement`` 自 2026-12-28 起为 ``blocking``（默认阻断）：出现未纳管表即
+``report.ok`` 为假、退出码非 0；``advisory`` 是清零前的历史模式，只在汇总与明细里
+点名「当前有 N 张表未纳管」而不阻断。``--unmonitored-blocking`` 只用于临时强制阻断，
+不能把配置的阻断降级为 advisory。新表落地前须先登记（纳入监控或写清豁免理由）。
+
 覆盖口径来自 ``docs/数据权威路径清单.md``：本模块的 ``TABLE_SPECS`` 每一条
 都必须在清单里登记，未登记即抛错（``_assert_doc_registered``）。
 新增登记表时同步在这里加一行并注明 ``kind``。
 
 输出约定：正常时只打印一行汇总；出现 ``warning`` / ``error`` 才打印逐表明细
 （error 红、warning 黄，仅 TTY 或 ``--color always``）；``--detail`` 可强制明细，
-``--summary`` 只出单行（供日更收尾调用）。
+``--summary`` 只出单行（供日更收尾调用，含「未纳管 N 张」）。
 
 用法::
 
     python -m src.data.quality.freshness
     python -m src.data.quality.freshness --summary
     python -m src.data.quality.freshness --detail --no-doc-guard
+    python -m src.data.quality.freshness --unmonitored-blocking
 """
 # ruff: noqa: T201  # 自检命令面向终端输出
 
@@ -84,6 +92,10 @@ KIND_POOL = 'pool'
 POOL_LAG_WARN_MAX = 5
 KIND_ST_WATERMARK = 'st_watermark'
 KIND_UNIVERSE = 'universe'
+#: 权威清单登记、却既无保鲜契约也无日更门控、且未登记豁免的表
+KIND_UNMONITORED = 'unmonitored'
+#: 未纳管表的判定值：单列一档，不进 warning / error 计数
+VERDICT_UNMONITORED = 'unmonitored'
 
 #: 数据层全集口径：这三类行情目录里的每只标的都必须进入日更缺口计划。
 UNIVERSE_KINDS = ('stock', 'fund', 'index')
@@ -126,6 +138,12 @@ QUOTES_ROOT = Path('quotes') / 'stock'
 
 ROOT = Path(__file__).resolve().parents[3]
 DOC_PATH = ROOT / 'docs' / '数据权威路径清单.md'
+#: 未监控表的路径级豁免唯一清单（表名 / 理由 / 触发重建条件 / 登记日期）
+UNMONITORED_REGISTRY_PATH = ROOT / 'config' / 'unmonitored_registry.json'
+#: 保鲜频率契约（含路径模式的 dataset 键即视作「已监控」）
+FRESHNESS_CONTRACT_PATH = ROOT / 'config' / 'dataset_freshness_contract.json'
+#: 键级豁免台账（index_membership 等），命中即视作已登记豁免
+CONTRACT_EXEMPTIONS_PATH = ROOT / 'config' / 'extended_contract_exemptions.json'
 
 
 @dataclass(frozen=True)
@@ -192,8 +210,15 @@ class FreshnessReport:
     quotes_end: date | None
     rows: list[FreshnessRow] = field(default_factory=list)
     doc_uncovered: list[str] = field(default_factory=list)
+    #: 清单里已登记未监控豁免（config/unmonitored_registry.json 或键级豁免）的路径
+    exempted: list[str] = field(default_factory=list)
+    #: 清单里既未监控也未登记豁免的路径：逐条按 warning 计入，并让 ``ok`` 为假
+    unmonitored: list[str] = field(default_factory=list)
     #: 数据层全集：各行情目录的标的数（stock / fund / index）
     universe: dict[str, int] = field(default_factory=dict)
+    #: 未纳管表是否阻断（由 config/unmonitored_registry.json 的 ``enforcement``
+    #: 或命令行开关决定）；默认 advisory，只列明细不影响 ``ok``
+    unmonitored_blocking: bool = False
 
     @property
     def universe_total(self) -> int:
@@ -212,8 +237,21 @@ class FreshnessReport:
         return [row for row in self.rows if row.verdict == 'known_exception']
 
     @property
+    def unmonitored_rows(self) -> list[FreshnessRow]:
+        """未纳管表的逐表明细（单列一栏，与 warning / error 分开计数）。"""
+        return [row for row in self.rows if row.verdict == VERDICT_UNMONITORED]
+
+    @property
     def ok(self) -> bool:
-        return not self.errors
+        """无 error **且**（``unmonitored_blocking`` 为真时）无未纳管表才算通过。
+
+        配置默认已是 ``blocking``（2026-12-28 起，未纳管即红）；只有
+        ``config/unmonitored_registry.json`` 的 ``enforcement`` 被改回 ``advisory``
+        时才只列明细不阻断。清零前的 advisory 依据：日更本身已有失败率。
+        """
+        if self.errors:
+            return False
+        return not (self.unmonitored and self.unmonitored_blocking)
 
     @property
     def max_lag(self) -> int:
@@ -712,9 +750,122 @@ def _assert_doc_registered(doc_path: Path) -> list[str]:
                   if path.endswith('.parquet'))
 
 
+def load_unmonitored_registry(path: Path | None = None) -> dict[str, dict]:
+    """读取未监控表豁免清单（``rel_path`` → 登记项）；文件缺失或损坏返回空字典。"""
+    target = path or UNMONITORED_REGISTRY_PATH
+    if not target.is_file():
+        return {}
+    try:
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    entries = payload.get('tables') if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        return {}
+    registry: dict[str, dict] = {}
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get('rel_path'):
+            registry[str(entry['rel_path'])] = entry
+    return registry
+
+
+def load_unmonitored_enforcement(path: Path | None = None) -> str:
+    """未纳管表的处置模式：``advisory``（默认）或 ``blocking``。
+
+    读 ``config/unmonitored_registry.json`` 顶层的 ``enforcement`` 字段；缺文件、
+    缺字段或值非法一律回落 ``advisory``——降级是安全侧，恢复阻断必须显式配置。
+    """
+    target = path or UNMONITORED_REGISTRY_PATH
+    try:
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 'advisory'
+    value = payload.get('enforcement') if isinstance(payload, dict) else None
+    return 'blocking' if value == 'blocking' else 'advisory'
+
+
+def _coverage_index(paths: list[str]) -> dict[str, str]:
+    """清单路径 → 覆盖状态：``monitored`` / ``scheduled`` / ``exempted``。
+
+    三种来源都算「不静默」：① ``config/dataset_freshness_contract.json`` 登记
+    （``CONTRACTS`` 命中路径模式的 dataset，或该表条目直接用 ``paths`` 声明路径）；
+    ② ``dataset_cadence.CADENCE`` 里有日更门控的 dataset；③ 键级豁免
+    （``extended_contract_exemptions.json`` 与 ``dataset_cadence.STALE`` 停更登记）。
+    """
+    import fnmatch  # noqa: PLC0415
+
+    from src.data.dataset_contracts import CONTRACTS  # noqa: PLC0415
+    from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
+
+    declared: dict[str, str] = {}
+    try:
+        payload = json.loads(FRESHNESS_CONTRACT_PATH.read_text(encoding='utf-8'))
+        entries = payload.get('tables', []) if isinstance(payload, dict) else []
+        keys = {str(item.get('key')) for item in entries if item.get('key')}
+        # 无 DatasetContract 的派生表在频率契约里用 ``paths`` 直接声明路径，
+        # 有消费方且已登记更新周期的表据此判为「已纳管」。
+        for item in entries:
+            for rel in item.get('paths') or ():
+                declared[str(rel)] = str(item.get('key') or '')
+    except (OSError, ValueError):
+        keys = set()
+    try:
+        payload = json.loads(CONTRACT_EXEMPTIONS_PATH.read_text(encoding='utf-8'))
+        exempt_keys = {str(key) for key in payload} if isinstance(payload, dict) else set()
+    except (OSError, ValueError):
+        exempt_keys = set()
+    status: dict[str, str] = {}
+    for rel in paths:
+        if rel in declared:
+            status[rel] = 'monitored'
+            continue
+        for contract in CONTRACTS:
+            if not (fnmatch.fnmatch(rel, contract.pattern) or rel == contract.pattern):
+                continue
+            key = contract.key
+            if key in keys:
+                status[rel] = 'monitored'
+            elif key in exempt_keys or key in STALE:
+                status[rel] = 'exempted'
+            elif key in CADENCE:
+                status[rel] = 'scheduled'
+            break
+    return status
+
+
+def classify_uncovered(uncovered: list[str], *,
+                       registry: dict[str, dict] | None = None,
+                       coverage: dict[str, str] | None = None,
+                       ) -> tuple[list[str], list[str]]:
+    """把「清单里未自检的路径」二分：已登记豁免 / 未处理。
+
+    已监控（保鲜契约）与已门控（日更 CADENCE）都静默跳过；登记在豁免清单或
+    键级豁免的也静默；两者都不命中的才计入未处理。
+    """
+    reg = load_unmonitored_registry() if registry is None else registry
+    cov = _coverage_index(uncovered) if coverage is None else coverage
+    exempted: list[str] = []
+    unmonitored: list[str] = []
+    for rel in uncovered:
+        state = cov.get(rel)
+        if state in {'monitored', 'scheduled'}:
+            continue
+        if state == 'exempted' or rel in reg:
+            exempted.append(rel)
+        else:
+            unmonitored.append(rel)
+    return sorted(exempted), sorted(unmonitored)
+
+
 def run_check(store_root: Path, *, calendar: list[date] | None = None,
-              doc_path: Path | None = DOC_PATH) -> FreshnessReport:
-    """执行全量新鲜度自检。"""
+              doc_path: Path | None = DOC_PATH,
+              registry_path: Path | None = None,
+              unmonitored_blocking: bool | None = None) -> FreshnessReport:
+    """执行全量新鲜度自检。
+
+    ``unmonitored_blocking`` 为 ``None`` 时取配置（``config/unmonitored_registry.json``
+    的 ``enforcement``，默认 ``advisory``）；显式传 ``True/False`` 可临时覆盖。
+    """
     end = quotes_end(store_root)
     if end is None:
         raise FileNotFoundError(f'未找到权威行情目录或日线为空: {store_root / QUOTES_ROOT}')
@@ -722,12 +873,26 @@ def run_check(store_root: Path, *, calendar: list[date] | None = None,
         from src.data.trading_calendar import get_calendar
 
         calendar = list(get_calendar(store_root, as_of=end).authoritative_dates())
+    blocking = (load_unmonitored_enforcement(registry_path) == 'blocking'
+                if unmonitored_blocking is None else unmonitored_blocking)
     universe = universe_files(store_root)
     report = FreshnessReport(quotes_end=end,
                              rows=collect_rows(store_root, calendar, end, universe),
-                             universe={kind: len(items) for kind, items in universe.items()})
+                             universe={kind: len(items) for kind, items in universe.items()},
+                             unmonitored_blocking=blocking)
     if doc_path is not None and doc_path.is_file():
-        report.doc_uncovered = _assert_doc_registered(doc_path)
+        uncovered = _assert_doc_registered(doc_path)
+        report.doc_uncovered = uncovered
+        report.exempted, report.unmonitored = classify_uncovered(
+            uncovered, registry=load_unmonitored_registry(registry_path))
+        # 未纳管表单列一栏（verdict=unmonitored），不进 warning 计数；默认 advisory
+        # 不影响 ``ok``，``enforcement=blocking`` 时才让门禁变红。
+        stance = '阻断门禁' if blocking else 'advisory，不阻断门禁'
+        for rel in report.unmonitored:
+            report.rows.append(FreshnessRow(
+                label=Path(rel).name, rel_path=rel, kind=KIND_UNMONITORED,
+                data_end=None, quotes_end=end, lag=None, verdict=VERDICT_UNMONITORED,
+                detail=f'未纳入监控且未登记豁免（config/unmonitored_registry.json）；{stance}'))
     return report
 
 
@@ -767,6 +932,16 @@ def format_report(report: FreshnessReport, *, color: bool = False,
     if show_uncovered and report.doc_uncovered:
         lines.append(f'权威清单中尚未纳入自检的固定路径 {len(report.doc_uncovered)} 条: '
                      + ', '.join(report.doc_uncovered))
+    if report.unmonitored:
+        stance = '阻断门禁' if report.unmonitored_blocking else 'advisory，不阻断门禁'
+        lines.append('')
+        lines.append(f'未纳管表 {len(report.unmonitored)} 张（{stance}；'
+                     '登记豁免见 config/unmonitored_registry.json）:')
+        for rel in report.unmonitored:
+            lines.append(f'  - {rel}')
+    if report.exempted:
+        lines.append(f'已登记未监控豁免 {len(report.exempted)} 张'
+                     '（config/unmonitored_registry.json）')
     return '\n'.join(lines)
 
 
@@ -808,6 +983,14 @@ def code_gaps(store_root: Path | str, quotes_end_date: date | None,
     return len(codes), len(codes)
 
 
+def _labels(rows: list[FreshnessRow], limit: int = 5) -> str:
+    """汇总行的表名列表：超过 ``limit`` 只点名前几个并给总数，避免刷屏。"""
+    names = [row.label for row in rows]
+    if len(names) <= limit:
+        return ', '.join(names)
+    return ', '.join(names[:limit]) + f' 等 {len(names)} 张'
+
+
 def format_summary(report: FreshnessReport, store_root: Path | str | None = None) -> str:
     """一行汇总：正常时只看这一行，异常时点名 error / warning 的表。"""
     parts = [
@@ -824,10 +1007,21 @@ def format_summary(report: FreshnessReport, store_root: Path | str | None = None
         f'最大滞后 {report.max_lag} 天',
         f'error {len(report.errors)} / warning {len(report.warnings)}',
     ]
+    if report.unmonitored:
+        names = report.unmonitored
+        shown = ', '.join(Path(rel).name for rel in names[:5])
+        if len(names) > 5:
+            shown += f' 等 {len(names)} 张'
+        stance = '阻断门禁' if report.unmonitored_blocking else 'advisory'
+        parts.append(f'未纳管 {len(names)} 张（{stance}）: {shown}')
+    else:
+        parts.append('未纳管 0 张')
     if report.errors:
-        parts.append('红: ' + ', '.join(row.label for row in report.errors))
+        parts.append('红: ' + _labels(report.errors))
     elif report.warnings:
-        parts.append('黄: ' + ', '.join(row.label for row in report.warnings))
+        parts.append('黄: ' + _labels(report.warnings))
+    elif report.unmonitored and report.unmonitored_blocking:
+        parts.append(f'红: 未纳管 {len(report.unmonitored)} 张')
     else:
         parts.append('全部正常')
     if store_root is not None:
@@ -843,6 +1037,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--store-root', default=None, help='local_store 根（默认取项目配置）')
     parser.add_argument('--summary', action='store_true', help='只输出一行汇总（日更收尾用）')
     parser.add_argument('--detail', action='store_true', help='无论是否异常都输出逐表明细')
+    parser.add_argument('--unmonitored-blocking', action='store_true',
+                        help='未纳管表强制阻断（配置默认已是 blocking；本开关只上不下）')
     parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto',
                         help='error 红 / warning 黄；auto 仅在 TTY 上色')
     args = parser.parse_args(argv)
@@ -852,7 +1048,8 @@ def main(argv: list[str] | None = None) -> int:
 
     store_root = (Path(args.store_root) if args.store_root
                   else resolve_store_root(get_config()))
-    report = run_check(store_root, doc_path=None if args.no_doc_guard else DOC_PATH)
+    report = run_check(store_root, doc_path=None if args.no_doc_guard else DOC_PATH,
+                       unmonitored_blocking=True if args.unmonitored_blocking else None)
     color = args.color == 'always' or (args.color == 'auto' and sys.stdout.isatty())
     if args.json:
         print(json.dumps({
@@ -865,6 +1062,8 @@ def main(argv: list[str] | None = None) -> int:
                       'detail': row.detail}
                      for row in report.rows],
             'doc_uncovered': report.doc_uncovered,
+            'exempted': report.exempted,
+            'unmonitored': report.unmonitored,
         }, ensure_ascii=False, indent=2))
     elif args.summary:
         print(format_summary(report, store_root))
