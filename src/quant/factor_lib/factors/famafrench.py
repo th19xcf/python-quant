@@ -91,8 +91,13 @@ def ff_beta_60(panel: pl.DataFrame) -> pl.Series:
 
 @factor('ff_turnover_20', 'famafrench',
          'TURN20 = amount / mean(amount, 20)', 'amount', '?',
-         '换手率代理：成交额相对自身 20 日均值的放大倍数（无股本数据，非真实换手率）',
-         lookback=20, status='approx', note='缺流通股本，以成交额放大倍数代替换手率')
+         '换手率代理：成交额相对自身 20 日均值的放大倍数（非真实换手率；'
+         '流通股本与换手率精确列均已具备）',
+         lookback=20, status='approx',
+         note='数据已具备（stock_shares.float_share / stock_turnover.turn），保留成交额'
+              '放大倍数代理仅为历史一致性、不改计算；代理与精确口径的排序等价性未单独'
+              '实测（见 work/近似因子与依赖盘点_2026-12-27 结论 §4），已发生的淘汰判决'
+              '用精确换手率、不受影响')
 def ff_turnover_20(_panel: pl.DataFrame) -> pl.Expr:
     return o.safe_div(C('amount'), o.ts_mean(C('amount'), 20))
 
@@ -136,8 +141,9 @@ def _asof_align(panel: pl.DataFrame, right: pl.DataFrame, right_key: str,
          'SIZE = ln(原始收盘价 × 生效总股本)',
          'raw_close, 总股本（meta/factors/stock_shares.parquet）', '+', SOURCE_FF93,
          status='approx',
-         note='总股本按 effective_date as-of 对齐；价格用原始收盘价（与股本同口径、'
-              '不复权）；股本单位沿用源表原值，常数尺度不改变截面排序与标准化结果')
+         note='数据已具备：valuation_daily.total_mv 逐日 1,820 万行；实测 ln(总股本 '
+              'as-of × 原始收盘价) 与 ln(total_mv) 两期 Spearman=1.0、|Δln|=0，排序等价；'
+              '保留 as-of 股本口径仅为历史一致性，常数尺度不改变截面排序与标准化')
 def ff_size(panel: pl.DataFrame) -> pl.Series:
     """规模因子：ln(市值)，市值 = 原始收盘价 × 当日生效总股本。"""
     shares = _official_frames()[1]
