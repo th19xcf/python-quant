@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "note": "manifest 覆盖率豁免登记：data/local_store 下未被任何 manifest record 定位、但按定性不该补登为数据集的非 parquet 文件。由 tools/manifest_tool.py --check 读取；命中即从「未定位 / 非 parquet 未登记」缺口里移出，单列为「已登记豁免」并打印计数。未列入本文件的文件照旧报缺口——豁免必须逐条显式登记，不做目录级放行。parquet 实体表一律不得在此豁免，必须补 manifest。",
+  "source": "work/覆盖缺口清单_2026-12-28.csv（67 行：11 parquet 已补登 + 56 非 parquet 逐条定性）",
+  "categories": {
+    "state": "构建 / 派生产物的状态台账、覆盖声明、质量侧车：每次重建或日更覆盖写，rows/sha 天生漂移，登记成数据记录只会长期报不一致",
+    "archive": "一次性核查清单、带日期的证据快照、备份副本、文档：完成后只读不再更新，不属于数据集",
+    "register_pending": "确实是数据，但现有登记工具只支持 parquet；待工具支持后补登，登记前不得当已纳管引用"
+  },
+  "entries": [
+    {
+      "category": "state",
+      "paths": [
+        "meta/data_version.json",
+        "meta/derived_versions.json"
+      ],
+      "generator": "src/data/data_version.py（VERSION_FILE / DERIVED_FILE）",
+      "rebuild_trigger": "每次日更或派生表重建后覆盖写版本号与时间戳",
+      "reason": "数据版本记录本身不是数据集：内容是「哪张表在什么时刻重建过」，改一次变一次"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/state.json"
+      ],
+      "generator": "src/data/local_store/store.py",
+      "rebuild_trigger": "存储版本与最近一次构建信息变更时覆盖写",
+      "reason": "存储层元信息，无观测值"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/names.json"
+      ],
+      "generator": "通达信当日码表快照（src/data/name_consistency.py 读，src/advice/pipeline.py:163 默认读取）",
+      "rebuild_trigger": "日更重建：源端码表全量覆盖",
+      "reason": "当日码表快照，整份随源端覆盖；登记成固定 rows/sha 的记录会每天漂移。可读性由 name_history 覆盖度台账与 meta/name_history_coverage.json 保证"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/name_history_coverage.json"
+      ],
+      "generator": "tools/build_name_history.py（tools/daily_update.py:394 备份清单内）",
+      "rebuild_trigger": "码表历史重建后覆盖写覆盖度与验收数字",
+      "reason": "覆盖度验收侧车，不是数据表"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/external_source_probe.json",
+        "meta/registry/exchange_holiday_probe.json",
+        "meta/registry/external_rule_watch.json",
+        "meta/registry/source_drift_baseline.json",
+        "meta/registry/source_drift_alerts.jsonl",
+        "meta/registry/source_recovery_state.json",
+        "meta/registry/unserved_sources.json",
+        "meta/registry/tail_gap_pending.json",
+        "meta/registry/weekly_steps.json",
+        "meta/registry/cadence_reminded.json"
+      ],
+      "generator": "tools/external_source_probe.py、tools/exchange_holiday_probe.py、tools/external_rule_monitor.py、tools/source_drift_probe.py、src/data/quality/source_recovery.py、tools/daily_update.py（均登记在 daily_update 备份清单 L300-394）",
+      "rebuild_trigger": "每次日更 / 周更按探针结果覆盖写（状态机与告警台账）",
+      "reason": "源端探针状态机与告警台账：内容是「上次探测结果」，逐次覆盖，非观测数据"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/registry/auto_register.json",
+        "meta/registry/standalone_writes.jsonl"
+      ],
+      "generator": "src/data/dataset_contracts.py（STANDALONE_LEDGER_REL）、tools/backfill_ledger.py",
+      "rebuild_trigger": "每次契约 write_dataset 追加/刷新一行",
+      "reason": "写入台账（append-only 日志），用于溯源审计；作为数据集登记会与自身写入互递归"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/unavailable_sources.json"
+      ],
+      "generator": "tools/data_closure_check.py（tools/_oneshot/external_gaps_closure_20261216.py 写入）",
+      "rebuild_trigger": "缺口复探后更新不可达来源清单",
+      "reason": "不可达来源登记，供 data_closure_check 读取，非数据表"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/code_migration_unresolved.csv"
+      ],
+      "generator": "src/data/quality/code_migration.py",
+      "rebuild_trigger": "代码迁移核对发现未解析映射时重写（当前 58B，仅表头）",
+      "reason": "未解析映射清单，核对产物；当前为空表"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/anomalies/weekend_calendar_registry.json"
+      ],
+      "generator": "tools/build_session_ledger.py:24（DG-1 已收敛为 session 台账一份，本文件为迁移前的历史登记）",
+      "rebuild_trigger": "不再更新：内容已迁入 meta/trading_calendar/session_ledger.parquet",
+      "reason": "迁移遗留的历史登记快照，只读；保留仅为溯源，不参与任何计算"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/breadth/coverage.json",
+        "meta/events/coverage.json",
+        "meta/index_members/coverage.json",
+        "meta/industry_pit/coverage.json",
+        "meta/suspension/coverage.json",
+        "meta/trading_calendar/coverage.json"
+      ],
+      "generator": "各表构建脚本（src/data/events.py:150、src/data/st_history.py:330、src/data/industry_pit.py:103 等各自 coverage_path）",
+      "rebuild_trigger": "对应表重建后覆盖写导入区间与完整性声明",
+      "reason": "覆盖声明（有哪段、缺哪段），随重建覆盖写；数据本身在各自 parquet 里已登记"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/industry_pit/industry_pit_sw_coverage.json",
+        "meta/industry_pit/validation.json"
+      ],
+      "generator": "src/data/industry_pit.py:21/103、src/data/industry_pit_probe.py:42、config/extended_contract_exemptions 相关核对（tools/daily_update.py:473 备份清单）",
+      "rebuild_trigger": "行业 PIT 重建后覆盖写覆盖度与抽样/全量比对结果",
+      "reason": "覆盖度与验证结果侧车；验证结论属证据，不是可供回测引用的数据"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/limit/comparison.json",
+        "meta/limit/freshness.json",
+        "meta/st/daily/comparison.json"
+      ],
+      "generator": "src/data/limit_board.py:452/460、tools/build_st_daily.py:439",
+      "rebuild_trigger": "涨跌停 / ST 日表每次重建后覆盖写比对与新鲜度摘要",
+      "reason": "质量侧车（比对摘要 / 新鲜度），随重建覆盖写"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/margin_detail/completeness.json"
+      ],
+      "generator": "src/data/margin_quality.py:21",
+      "rebuild_trigger": "两融明细重建后覆盖写完整性摘要",
+      "reason": "完整性摘要侧车"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/st/open_intervals_pending.csv",
+        "meta/st/daily/incremental_state.json"
+      ],
+      "generator": "tools/build_st_daily.py:76、tools/fix_st_open_intervals.py:19、tools/daily_update.py:2228",
+      "rebuild_trigger": "ST 日表增量构建后覆盖写断点与待确认开区间（当前 open_intervals_pending.csv 为 26B，仅表头）",
+      "reason": "构建断点与待人工确认清单，不是 ST 数据本身（ST 数据在 meta/st/daily/** 已登记）"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/events/excluded_codes.csv"
+      ],
+      "generator": "src/data/events.py:155（事件表构建读取）",
+      "rebuild_trigger": "剔除名单变更时人工/脚本更新",
+      "reason": "事件表构建的剔除名单，属构建输入配置而非数据表；登记成带 rows/sha 的数据记录会在每次名单微调时报漂移"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/dividend_status/daily_refresh_state.json",
+        "meta/dividend_status/window_rejected_stock.csv"
+      ],
+      "generator": "tools/refresh_dividend_daily.py:16、tools/build_no_dividend_ledger.py:49",
+      "rebuild_trigger": "分红状态每日刷新后覆盖写状态台账与被拒窗口清单",
+      "reason": "刷新状态台账与拒绝清单，随日更覆盖写"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/factors/stock_shares.meta.json"
+      ],
+      "generator": "src/data/local_store/share_capital.py:109（SHARES_META_FILENAME）、tools/derive_free_float_fill.py:304",
+      "rebuild_trigger": "股本表重建后覆盖写字段元信息",
+      "reason": "股本表的字段元信息（列含义/来源），随表重建覆盖写；表本身 meta/factors/stock_shares 已有 manifest"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/trading_calendar/date_coverage_explanations.json",
+        "meta/trading_calendar/provisional_future.json"
+      ],
+      "generator": "src/data/trading_calendar.py:44、src/data/quality/l0_health.py:903（config/calendar_coverage_gaps.json 引用）",
+      "rebuild_trigger": "日历核对后覆盖写逐日解释与临时未来交易日",
+      "reason": "日历覆盖解释与临时标记，随核对覆盖写；正式日历 session_ledger.parquet 已登记"
+    },
+    {
+      "category": "state",
+      "paths": [
+        "meta/universe/layers/counts_by_year.csv"
+      ],
+      "generator": "tools/build_universe_layers.py:566（tools/daily_update.py:485 备份清单）",
+      "rebuild_trigger": "分层池重建后覆盖写逐年计数",
+      "reason": "分层池的逐年计数派生表，随重建覆盖写；池成员本身已登记"
+    },
+    {
+      "category": "archive",
+      "paths": [
+        "meta/dividend_status/README.md"
+      ],
+      "generator": "人工编写（说明该目录台账口径）",
+      "rebuild_trigger": "不重建",
+      "reason": "文档，不是数据文件"
+    },
+    {
+      "category": "archive",
+      "paths": [
+        "meta/dividend_status/probe_evidence_2026-11-18.json",
+        "meta/dividend_status/probe_evidence_stock_2026-11-18.json",
+        "meta/dividend_status/probe_evidence_stock_2026-12-07.json",
+        "meta/dividend_status/probe_evidence_stock_2026-12-11.json",
+        "meta/dividend_status/probe_evidence_stock_delisted_2026-12-11.json",
+        "meta/dividend_status/probe_evidence_stock_delisted_2026-12-12.json"
+      ],
+      "generator": "一次性分红状态探针（带日期命名，源码零引用）",
+      "rebuild_trigger": "不重建：每次探针另存新日期文件",
+      "reason": "带日期的探针证据快照，只读留证"
+    },
+    {
+      "category": "archive",
+      "paths": [
+        "meta/events/name_list_gap_8.csv"
+      ],
+      "generator": "tools/_oneshot/external_gaps_closure_retest_20261216.py:134（tools/data_closure_check.py 只读引用作证据）",
+      "rebuild_trigger": "不重建：一次性核查清单",
+      "reason": "一次性缺口核查清单，作为 data_closure_check 的证据输入，只读"
+    },
+    {
+      "category": "archive",
+      "paths": [
+        "meta/registry/a11_factor_without_action_20261130.csv",
+        "meta/registry/a11_factor_without_action_20261207.csv",
+        "meta/registry/stock_dividend_exdate_unresolved_20261130.csv",
+        "meta/registry/stock_dividend_exdate_unresolved_20261224.csv"
+      ],
+      "generator": "一次性核查导出（源码零引用，仅 tests 造数时同名）",
+      "rebuild_trigger": "不重建：每次核查另存新日期文件",
+      "reason": "带日期的核查明细清单，只读留证；不是周期更新的数据集"
+    },
+    {
+      "category": "archive",
+      "paths": [
+        "meta/registry/stock_dividend_exdate_unresolved_20261130.bak_20261212.csv",
+        "meta/registry/stock_dividend_exdate_unresolved_20261130.csv.bak_20261223"
+      ],
+      "generator": "人工备份副本（.bak_<日期> 后缀）",
+      "rebuild_trigger": "不重建",
+      "reason": "核查清单的备份副本，只读；不是正式数据文件"
+    },
+    {
+      "category": "register_pending",
+      "paths": [
+        "meta/macro/cn_treasury_yield_10y.csv"
+      ],
+      "generator": "tools/treasury_yield.py:69（TARGET_CSV，tools/daily_update.py:556 备份清单）",
+      "rebuild_trigger": "国债收益率更新时覆盖写",
+      "reason": "确实是数据（10Y 国债收益率日频序列，245KB），应登记进 meta/macro/manifest.json；但 manifest_tool --write 与 register_manifest_files 只支持 parquet，工具支持前不得手改 JSON，故先按待补登豁免，等工具补齐后转正"
+    }
+  ]
+}

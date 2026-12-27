@@ -80,6 +80,10 @@ SKIP_SUBTREES = frozenset({
     'scripts', 'audit', 'backup', 'backup_dir', 'backup_path', 'rollback',
 })
 STAT_KEYS = ('rows', 'bytes', 'sha256', 'columns', 'cols', 'date_range')
+#: 覆盖率豁免登记（逐条显式，不做目录级放行；parquet 不得豁免，必须补 manifest）。
+EXEMPTION_FILE = Path('config') / 'manifest_coverage_exemptions.json'
+#: 最近一次覆盖率统计里「登记了但没命中」的豁免条目（文件已删或已被 record 覆盖），由 render 打印。
+_EXEMPT_UNUSED: list[str] = []
 
 
 # --------------------------------------------------------------------------- #
@@ -836,7 +840,35 @@ def covered_paths(results: Iterable[ManifestResult], root: Path) -> set[str]:
     return covered
 
 
-def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[str, list[str]]]:
+def load_coverage_exemptions() -> dict[str, dict[str, str]]:
+    """读 ``config/manifest_coverage_exemptions.json``：相对路径 → {category, reason, generator}。
+
+    只认逐条登记的精确路径（含 glob 通配写法）；文件缺失或解析失败时返回空表，
+    即「一条都不豁免」，缺口照旧全报——不静默放水。
+    """
+    path = Path(__file__).resolve().parents[1] / EXEMPTION_FILE
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    table: dict[str, dict[str, str]] = {}
+    for entry in data.get('entries') or []:
+        if not isinstance(entry, dict):
+            continue
+        for rel in entry.get('paths') or []:
+            key = str(rel).strip()
+            if key:
+                table[key] = {
+                    'category': str(entry.get('category', 'unknown')).strip(),
+                    'reason': str(entry.get('reason', '')).strip(),
+                    'generator': str(entry.get('generator', '')).strip(),
+                }
+    return table
+
+
+def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, Any]:
     """未被任何 record 定位的数据文件，按类型与「目录是否本身有 manifest」分类。
 
     ``no_manifest``：parquet 且该目录下没有任何 manifest 文件（完全没登记）。
@@ -867,8 +899,11 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
     """
     covered = covered_paths(results, root)
     manifest_dirs = {path.parent.resolve() for path in discover(root)}
+    exempt = load_coverage_exemptions()
     gaps: dict[str, dict[str, list[str]]] = {
-        'no_manifest': {}, 'not_located': {}, 'no_manifest_nonparquet': {}}
+        'no_manifest': {}, 'not_located': {}, 'no_manifest_nonparquet': {},
+        'exempted': {}}
+    used_exempt: set[str] = set()
     for path in sorted(root.rglob('*')):
         if not path.is_file() or path.name.endswith('manifest.json'):
             continue
@@ -877,12 +912,21 @@ def coverage_gaps(results: list[ManifestResult], root: Path) -> dict[str, dict[s
             continue
         if str(path.resolve()).lower() in covered:
             continue
+        registration = exempt.get(rel)
+        if registration is not None:
+            gaps['exempted'].setdefault(registration['category'], []).append(rel)
+            used_exempt.add(rel)
+            continue
         directory = path.parent.relative_to(root).as_posix()
         if path.suffix.lower() != '.parquet':
             gaps['no_manifest_nonparquet'].setdefault(directory, []).append(rel)
             continue
         bucket = 'not_located' if path.parent.resolve() in manifest_dirs else 'no_manifest'
         gaps[bucket].setdefault(directory, []).append(rel)
+    # 失效豁免：登记了但文件已不存在、或已被 record 覆盖——同样要报，否则豁免表会烂在配置里。
+    # 单独放模块级变量，不塞进 gaps（gaps 的形状被调用方按「桶 → 目录 → 文件」遍历） 。
+    global _EXEMPT_UNUSED
+    _EXEMPT_UNUSED = sorted(set(exempt) - used_exempt)
     return gaps
 
 
@@ -1067,7 +1111,19 @@ def _print_format_alerts(results: list[ManifestResult]) -> None:
                 print(f'  {result.rel}  {issue.target}: {issue.detail}')
 
 
-def render(results: list[ManifestResult], gaps: dict[str, dict[str, list[str]]],
+def _print_exemptions(gaps: dict[str, Any], count: int) -> None:
+    """打印已登记豁免（config/manifest_coverage_exemptions.json）与失效条目。"""
+    block = gaps.get('exempted', {})
+    detail = ', '.join(f'{k} {len(v)}' for k, v in sorted(block.items()))
+    print(f'已登记豁免（config/manifest_coverage_exemptions.json，逐条写明生成方 / 重建触发 / 理由）：'
+          f'{count} 个文件 / {len(block)} 类别' + (f'（{detail}）' if detail else ''))
+    if _EXEMPT_UNUSED:
+        print(f'  失效豁免登记 {len(_EXEMPT_UNUSED)} 条（文件已不存在或已被 record 覆盖，应删除该登记）：'
+              f'{", ".join(_EXEMPT_UNUSED[:6])}')
+    print('')
+
+
+def render(results: list[ManifestResult], gaps: dict[str, Any],
            max_details: int, json_path: Path | None,
            coverage_checked: bool = True) -> int:
     total_records = sum(len(r.records) for r in results)
@@ -1079,6 +1135,7 @@ def render(results: list[ManifestResult], gaps: dict[str, dict[str, list[str]]],
     gap_no_manifest = sum(len(v) for v in gaps.get('no_manifest', {}).values())
     gap_not_located = sum(len(v) for v in gaps.get('not_located', {}).values())
     gap_nonparquet = sum(len(v) for v in gaps.get('no_manifest_nonparquet', {}).values())
+    gap_exempted = sum(len(v) for v in gaps.get('exempted', {}).values())
     missing_sem = sum(len(r.missing_semantics) for r in results)
 
     def failing(result: ManifestResult) -> list[Issue]:
@@ -1150,6 +1207,9 @@ def render(results: list[ManifestResult], gaps: dict[str, dict[str, list[str]]],
             print(f'  {directory:28s} {len(files):3d}  {shown}{more}')
         print('')
 
+    if coverage_checked:
+        _print_exemptions(gaps, gap_exempted)
+
     sem = [r for r in results if r.missing_semantics]
     if sem:
         print('语义项未登记（只报，不用目录名/文件名反推）')
@@ -1170,6 +1230,7 @@ def render(results: list[ManifestResult], gaps: dict[str, dict[str, list[str]]],
           f'无法定位 {unresolved} 条 / 无 manifest {human(gap_no_manifest)} 个 / '
           f'未定位 {human(gap_not_located)} 个 / '
           f'非 parquet 未登记 {human(gap_nonparquet)} 个（非失败，不计入退出码）/ '
+          f'已登记豁免 {human(gap_exempted)} 个（失效 {len(_EXEMPT_UNUSED)}）/ '
           f'语义未登记 {human(missing_sem)} 项 / '
           f'非数据集声明 {len(declared)} 份（通过 {passed_nd}）')
 
