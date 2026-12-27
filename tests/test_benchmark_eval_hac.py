@@ -8,8 +8,8 @@
   ``alpha_ann = α × periods_per_year``，不做无风险利率扣减；
 - 标准误为 Newey-West HAC，滞后阶数由 ``maxlags`` 控制（默认 3），
   点估计不随 ``maxlags`` 变化，只有 t 值变化；
-- 退化输入（样本不足、滞后超过样本量、基准零方差）一律返回空字典，
-  这是实现现状，测试只钉住行为，不反向迁就实现。
+- 退化输入（样本不足、滞后超过样本量、基准含非有限值或极差为零）
+  一律返回空字典，与实现中的单点退化判定同口径。
 """
 
 from __future__ import annotations
@@ -89,19 +89,28 @@ def test_default_maxlags_is_three_and_keyword_is_passed_through() -> None:
 
 
 def test_constant_benchmark_degenerate_behavior() -> None:
-    """常数基准的实际行为：严格零方差返回空字典，浮点常数则抛 IndexError。
+    """常数基准一律返回空字典（严格零与浮点常数同口径）。
 
-    - ``x`` 全为 ``0.0``：``sample_std`` 恰为 0，实现提前返回空字典；
-    - ``x`` 全为 ``0.01``：``np.std(ddof=1)`` 留下 1e-18 级浮点残差，绕过
-      零方差闸门，而 ``statsmodels.add_constant`` 因 ``ptp == 0`` 不追加
-      常数项，``params`` 只剩一列，取下标 1 时抛 ``IndexError``。
-    这是实现现状，只钉住行为，不反向迁就测试、也不改实现。
+    - ``x`` 全为 ``0.0``：基准无波动，回归不可识别；
+    - ``x`` 全为 ``0.01``：``np.std(ddof=1)`` 会留下 1e-18 级浮点残差，
+      旧实现靠方差闸门放行后由 ``statsmodels.add_constant`` 因 ``ptp == 0``
+      不追加常数项，取 ``params[1]`` 时抛 ``IndexError``；现改为回归前用
+      极差判零，两条路径统一返回空字典。
     """
     y_list, _ = _synthetic_pair()
 
     assert alpha_beta_hac(y_list, [0.0] * N_MONTHS) == {}, '严格零方差基准应返回空字典'
-    with pytest.raises(IndexError):
-        alpha_beta_hac(y_list, [0.01] * N_MONTHS)
+    assert alpha_beta_hac(y_list, [0.01] * N_MONTHS) == {}, '浮点常数基准应返回空字典'
+
+
+def test_nan_benchmark_returns_empty_dict() -> None:
+    """基准含 NaN 且有效样本不足 MIN_MONTHS 时返回空字典。"""
+    y_list, x_list = _synthetic_pair()
+    x_nan = list(x_list)
+    for i in range(N_MONTHS - MIN_MONTHS + 1):
+        x_nan[i] = math.nan
+
+    assert alpha_beta_hac(y_list, x_nan) == {}, 'NaN 过滤后样本不足应返回空字典'
 
 
 def test_short_sample_returns_empty_dict() -> None:

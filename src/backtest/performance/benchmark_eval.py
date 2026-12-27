@@ -48,6 +48,10 @@ def alpha_beta_hac(strategy_returns: Iterable[float],
 
     策略与基准按位置对齐（调用方先做月度表 join），同一期内两个序列
     必须成对。样本少于 ``MIN_MONTHS`` 或滞后超过样本量时返回空字典。
+
+    口径提示：``alpha`` 是对基准回归的截距项，**不扣无风险利率**，因此
+    不是 CAPM 意义上的 α；``alpha_ann`` 为 ``alpha × periods_per_year``
+    的线性年化（月度序列即 ``×12``），不做复利换算。
     """
     y = np.asarray(list(strategy_returns), dtype=float)
     x = np.asarray(list(benchmark_returns), dtype=float)
@@ -56,8 +60,12 @@ def alpha_beta_hac(strategy_returns: Iterable[float],
 
     mask = np.isfinite(y) & np.isfinite(x)
     y, x = y[mask], x[mask]
-    if y.size < MIN_MONTHS or sample_std(x) == 0:
-        # 基准无波动时回归不可识别（HAC 会把常数项并掉），直接不报 α
+    if y.size < MIN_MONTHS:
+        return {}
+    # 退化判定集中在此一处：基准有效样本不足、含非有限值、或极差为零
+    # （浮点常数序列亦命中，否则 add_constant 判定已有常数项而不追加，
+    # 取 params[1] 会 IndexError）。用极差判零比方差更稳，避免浮点相消。
+    if not np.all(np.isfinite(x)) or float(np.ptp(x)) <= 0.0:
         return {}
 
     import statsmodels.api as sm
