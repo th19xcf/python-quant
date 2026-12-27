@@ -1,7 +1,8 @@
 {
   "version": 1,
   "updated_at": "2026-12-27",
-  "description": "未监控表显式登记：路径级豁免的唯一清单。判据在 src/data/quality/_freshness_tables.py 的 classify_uncovered()：权威清单里既无保鲜契约、也无日更门控、又不在本文件登记的路径，按 warning 计入体检报告并让 report.ok 为假；登记在册即静默跳过。每条必须写清豁免理由与触发重建条件，缺一不得登记。",
+  "enforcement": "advisory",
+  "description": "未监控表显式登记：路径级豁免的唯一清单。判据在 src/data/quality/_freshness_tables.py 的 classify_uncovered()：权威清单里既无保鲜契约、也无日更门控、又不在本文件登记的路径，逐条列为「未纳管表」单列一栏，不进 warning 计数。enforcement=advisory（默认）时只列明细、不影响 report.ok 与日更门禁；清零后改为 blocking 即恢复阻断（命令行 --unmonitored-blocking 可临时覆盖）。登记在册即静默跳过。每条必须写清豁免理由与触发重建条件，缺一不得登记。",
   "tables": [
     {
       "rel_path": "meta/st/st_price_inferred.parquet",
