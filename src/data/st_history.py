@@ -1518,7 +1518,13 @@ _MANIFEST_DATE_COLUMNS: dict[str, tuple[str, str]] = {
 
 
 def _manifest_entry(path: Path, rel: str) -> dict[str, Any]:
-    """按磁盘实测生成一条 files 记录（DG-3：rows / bytes / sha256 / 列清单）。"""
+    """按磁盘实测生成一条 files 记录（DG-3：rows / bytes / sha256 / 列清单）。
+
+    非 parquet（如 ``coverage.json``）没有行语义，只登记 bytes / sha256。
+    """
+    if path.suffix != '.parquet':
+        return {'path': rel, 'bytes': path.stat().st_size,
+                'sha256': _sha256_file(path)}
     frame = pl.read_parquet(path)
     entry: dict[str, Any] = {
         'path': rel,
@@ -1569,6 +1575,8 @@ def refresh_manifest_files(store_root: Path | str,
         entry = _manifest_entry(path, rel)
         for index, old in enumerate(entries):
             if isinstance(old, dict) and old.get('path') == rel:
+                if 'note' in old and 'note' not in entry:
+                    entry['note'] = old['note']
                 entries[index] = entry
                 break
         else:
@@ -1585,7 +1593,8 @@ def _refresh_manifest_after_write(root: Path, out_root: Path) -> None:
     if out_root.resolve() != root.resolve():
         return
     refreshed = refresh_manifest_files(
-        out_root, [intervals_path(out_root), coverage_path(out_root)])
+        out_root, [intervals_path(out_root), coverage_path(out_root),
+                   coverage_json_path(out_root)])
     if refreshed:
         logger.info(f'[st] manifest files 段已按磁盘回写: {refreshed}')
 
