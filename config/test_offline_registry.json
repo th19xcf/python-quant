@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-23",
+  "updated": "2026-12-27",
   "doc": ".github/workflows/ci.yml offline-full job",
   "marker": "requires_data",
   "method": "在无 data/local_store 的独立 git worktree（detached HEAD 5f9a2ab）跑全量 pytest 得离线基线；失败按「缺真实列存 / 既有非数据型失败」两分类，逐 nodeid 记入 requires_data 与 known_failures",
@@ -80,6 +80,7 @@
     "tests/test_baostock_schema_coverage.py",
     "tests/test_baseline_reclaim.py",
     "tests/test_benchmark_alignment.py",
+    "tests/test_benchmark_daily.py",
     "tests/test_benchmark_equal_weight.py",
     "tests/test_beta_matched_baseline.py",
     "tests/test_build_area_map.py",
@@ -214,6 +215,7 @@
     "tests/test_fetch_margin_partial.py",
     "tests/test_fetch_raw_cache.py",
     "tests/test_fetch_sector_members.py",
+    "tests/test_finalize_commit.py",
     "tests/test_finalize_commit_backup_sync.py",
     "tests/test_finalize_commit_command.py",
     "tests/test_finalize_commit_ledger.py",
