@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "updated_at": "2026-12-27",
-  "enforcement": "advisory",
-  "description": "未监控表显式登记：路径级豁免的唯一清单。判据在 src/data/quality/_freshness_tables.py 的 classify_uncovered()：权威清单里既无保鲜契约、也无日更门控、又不在本文件登记的路径，逐条列为「未纳管表」单列一栏，不进 warning 计数。enforcement=advisory（默认）时只列明细、不影响 report.ok 与日更门禁；清零后改为 blocking 即恢复阻断（命令行 --unmonitored-blocking 可临时覆盖）。登记在册即静默跳过。每条必须写清豁免理由与触发重建条件，缺一不得登记。",
+  "updated_at": "2026-12-28",
+  "enforcement": "blocking",
+  "description": "未监控表显式登记：路径级豁免的唯一清单。判据在 src/data/quality/_freshness_tables.py 的 classify_uncovered()：权威清单里既无保鲜契约、也无日更门控、又不在本文件登记的路径，逐条列为「未纳管表」单列一栏，不进 warning 计数。enforcement 已于 2026-12-28 由 advisory 改为 blocking（默认阻断）：未纳管表会让体检 report.ok 变假、退出码非 0、日更门禁变红；清零前的历史模式 advisory 只列明细不阻断，命令行 --unmonitored-blocking 只能临时强制阻断、不能降级回 advisory。登记在册即静默跳过。**新增任何数据表必须先登记再从落地算起：要么纳入监控（config/dataset_freshness_contract.json 的 dataset/paths，或 dataset_cadence 里接日更门控），要么在本文件 tables 写清豁免理由与触发重建条件；两者都缺时该表落地当次体检就会红（本条即门禁的准入前置，新表提交前先看这里）。** 本文件缺失或 enforcement 值非法时回落 advisory，仅为解析失败的安全侧降级，不构成「可以不登记」的依据。每条登记必须写清豁免理由与触发重建条件，缺一不得登记。",
   "tables": [
     {
       "rel_path": "meta/st/st_price_inferred.parquet",
@@ -111,9 +111,9 @@
     },
     {
       "rel_path": "meta/etf_gap_calendar.parquet",
-      "category": "on_demand",
-      "reason": "证据不足，暂豁免：全仓 *.py 对 etf_gap_calendar 的写入/读取点 0 命中（grep 覆盖 src/ tools/ tests/ scripts/），既无消费方也无生成脚本可证更新周期，疑为一次性产物或仓外脚本落盘",
-      "rebuild_trigger": "一旦出现消费方，先补生成脚本与更新周期再登记进 config/dataset_freshness_contract.json",
+      "category": "archive",
+      "reason": "仅存档（2026-12-28 定性）：一次性三源判定结果，生成方 _staging/etf_gap_calendar_20261113/build_table.py（仓外、/_staging/ 已忽略），产出后未再跑；全仓 *.py 静态引用 0 命中，且无 glob 扫描 meta 下 parquet 的读取点，配置侧亦无登记，无消费方；停用原因为「缺口已定版登记、无需日更重算」，本表作为 docs/数据缺口登记_正式表_2026-11-12.md G-020/G-021 的证据载体留档，不再更新",
+      "rebuild_trigger": "不再按周期重建；仅在缺口判定口径变更或 G-020/G-021 需复核时手工重跑 _staging 脚本并留新旧行数与段级对拍",
       "registered": "2026-12-28"
     },
     {
