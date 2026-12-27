@@ -82,6 +82,7 @@
     "tests/test_benchmark_alignment.py",
     "tests/test_benchmark_daily.py",
     "tests/test_benchmark_equal_weight.py",
+    "tests/test_benchmark_eval_hac.py",
     "tests/test_beta_matched_baseline.py",
     "tests/test_build_area_map.py",
     "tests/test_build_breadth_ma.py",
