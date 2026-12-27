@@ -134,6 +134,32 @@ def test_empty_and_short_panel_raise(config):
         analyze_factor(short, config)
 
 
+def test_long_short_is_nan_when_bottom_quantile_empty():
+    """5 分位但只有 4 只股票（Q1 恒空）：多空必须是 NaN，不是「最大−最小」。"""
+    config = FactorAnalysisConfig(factor_column='factor', periods=(1,),
+                                  quantiles=5)
+    result = analyze_factor(synthetic_panel(n_assets=4), config)
+
+    spread = result.long_short['1D']
+    assert spread.isna().all(), (
+        f'Q1 为空时多空应为 NaN（不可比），旧算法会把 Q5−Q2 当多空：'
+        f'非空 {spread.dropna().head(3).to_dict()}')
+    row = result.summary.loc['1D']
+    assert math.isnan(row['long_short_return'])
+    assert row['long_short_comparable_days'] == 0
+    assert row['long_short_uncomparable_days'] == len(spread)
+
+
+def test_long_short_equals_top_minus_bottom_quantile(config):
+    """正常分组时多空 = Q5 − Q1（不是「可用组最大−最小」）。"""
+    result = analyze_factor(synthetic_panel(n_assets=20), config)
+    quantiles = result.quantile_returns['1D']
+
+    assert result.summary.loc['1D', 'long_short_return'] == pytest.approx(
+        quantiles.loc[5] - quantiles.loc[1], abs=1e-12)
+    assert result.summary.loc['1D', 'long_short_uncomparable_days'] == 0
+
+
 def test_yearly_and_segment_summary():
     config = FactorAnalysisConfig(
         factor_column='factor',

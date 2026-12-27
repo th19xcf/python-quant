@@ -22,6 +22,7 @@ legacy 动量/趋势翻成 ``direction=-1`` 而基线快照未同步；守护用
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 from src.advice.config import default_config
@@ -30,6 +31,7 @@ from src.quant.factor_lib.factors import load_all
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT_GLOB = '因子IC快照_*.json'
+CONFIG_PATH = ROOT / 'config' / 'advice_score_weights.json'
 #: 方向判定统一按最长持有期（long 档 60 日）的 OOS IC 符号
 REFERENCE_HORIZON = 60
 REG_SIGN = {'+': 1, '-': -1}
@@ -90,6 +92,29 @@ def test_ic_snapshot_covers_every_scored_factor() -> None:
         f'IC 快照缺这些打分因子的实测值：{missing}\n'
         f'新增因子必须先补 OOS IC 实测并写进 {_snapshot_path().name}，'
         '不允许在没有实测符号的情况下进配置。')
+
+
+def snapshot_freshness_warning(snapshot_mtime: float,
+                              config_mtime: float) -> str | None:
+    """打分权重配置晚于 IC 快照时返回告警文案（只告警、不失败）。"""
+    if config_mtime > snapshot_mtime:
+        return (f'{CONFIG_PATH.name} 的 mtime 晚于 IC 快照，'
+                '快照可能没覆盖最新因子集或最新方向，请重新导出 OOS IC 快照')
+    return None
+
+
+def test_snapshot_freshness_against_config_mtime() -> None:
+    """快照与配置的先后关系：配置更新在后即告警（不阻断，提示重导出）。"""
+    snapshot = _snapshot_path()
+    message = snapshot_freshness_warning(
+        snapshot.stat().st_mtime, CONFIG_PATH.stat().st_mtime)
+    if message:
+        warnings.warn(message, UserWarning, stacklevel=2)
+
+
+def test_freshness_warning_covers_both_branches() -> None:
+    assert snapshot_freshness_warning(100.0, 200.0) is not None
+    assert snapshot_freshness_warning(200.0, 100.0) is None
 
 
 def test_registry_config_and_ic_signs_agree() -> None:

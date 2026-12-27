@@ -210,6 +210,29 @@ def test_cli_requires_data_exit_code(tmp_path: Path):
     assert not (tmp_path / 'out').exists()
 
 
+def test_cli_parses_chinese_output_under_cp936(tmp_path: Path):
+    """父进程按 UTF-8 读子进程 stdout：中文原因不得触发 UnicodeDecodeError。
+
+    子进程在 Windows 下默认按 cp936 写管道，父进程按 UTF-8 解码会失败
+    （``completed.stdout`` 为 None，随后 ``json.loads`` 崩）；用例覆盖这条路径。
+    """
+    factor_path = tmp_path / '因子面板_缺失.csv'
+    returns_path = tmp_path / '收益面板.csv'
+    _to_long(_return_wide(), 'ret').to_csv(returns_path, index=False)
+    completed = subprocess.run(
+        [sys.executable, str(CLI), '--factor', str(factor_path),
+         '--returns', str(returns_path)],
+        cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8')
+    assert completed.returncode == 3, completed.stderr
+    assert completed.stdout is not None, '子进程输出中文后父进程解码失败'
+    assert '\ufffd' not in completed.stdout, (
+        f'父进程按 UTF-8 解码出现替换字符，说明子进程未按 UTF-8 写出：'
+        f'{completed.stdout[:200]!r}')
+    payload = json.loads(completed.stdout)
+    assert payload['status'] == 'requires_data'
+    assert '因子面板_缺失.csv' in payload['reason']
+
+
 def test_cli_writes_outputs(tmp_path: Path):
     factor_path = tmp_path / 'factor.csv'
     returns_path = tmp_path / 'returns.csv'

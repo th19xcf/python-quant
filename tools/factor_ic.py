@@ -20,6 +20,7 @@ parquet / csv 皆可。默认把 t 日因子对 t+1 日已实现收益评估，�
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
 from collections.abc import Sequence
@@ -86,7 +87,32 @@ def _write_outputs(result, output_dir: Path) -> None:
         result.to_markdown(), encoding='utf-8')
 
 
+def _force_utf8_stdio() -> None:
+    """把 stdout/stderr 固定为 UTF-8。
+
+    Windows 下子进程写管道默认按 cp936 编码，父进程按 UTF-8 解码即抛
+    ``UnicodeDecodeError``（``completed.stdout`` 变 None，随后 ``json.loads`` 崩）。
+    优先用 ``reconfigure``，没有时用 ``io.TextIOWrapper`` 重新包装 ``buffer``。
+    """
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            continue
+        encoding = (getattr(stream, 'encoding', '') or '').lower().replace('-', '')
+        if encoding == 'utf8':
+            continue
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if callable(reconfigure):
+            reconfigure(encoding='utf-8')
+            continue
+        buffer = getattr(stream, 'buffer', None)
+        if buffer is not None:
+            setattr(sys, name, io.TextIOWrapper(
+                buffer, encoding='utf-8', line_buffering=True))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _force_utf8_stdio()
     args = build_parser().parse_args(argv)
     config = FactorICConfig(
         quantiles=args.quantiles,

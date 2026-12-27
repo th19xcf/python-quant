@@ -264,6 +264,20 @@ def compute_quantile_returns(
     return daily, assigned
 
 
+def long_short_spread(daily: pd.DataFrame, quantiles: int) -> pd.Series:
+    """逐日多空价差 = 最高分位组 − 最低分位组（Q_N − Q_1）。
+
+    任一端口当日为空即返回 NaN（不可比），不得退化为「当日可用组最大 − 最小」：
+    后者在分组缺失时把 Q_N−Q_1 换成「次高−次低」，系统性放大价差。
+    返回序列与 ``daily`` 同索引；NaN 表示不可比，0.0 表示真零收益。
+    """
+    top, bottom = int(quantiles), 1
+    columns = set(daily.columns)
+    if top not in columns or bottom not in columns:
+        return pd.Series(np.nan, index=daily.index, dtype=float)
+    return (daily[top] - daily[bottom]).astype(float)
+
+
 def compute_quantile_turnover(assigned: pd.DataFrame, quantile: int) -> pd.Series:
     """单一分位的逐日换手率 ``1 - |S_t ∩ S_{t-1}| / |S_{t-1}|``。
 
@@ -365,6 +379,7 @@ def _build_summary(
         mean_returns = quantile_returns[period]
         rho, increasing, decreasing = _monotonicity(mean_returns)
         ls = long_short[period].dropna()
+        ls_days = int(len(long_short[period]))
         rows.append({
             'period': period,
             'n_dates': rank_stats['n_dates'],
@@ -381,6 +396,9 @@ def _build_summary(
             if len(mean_returns) else float('nan'),
             'long_short_return': float(ls.mean()) if len(ls) else float('nan'),
             'long_short_win_ratio': float((ls > 0).mean()) if len(ls) else float('nan'),
+            # 可比日数 / 不可比日数（Q1 或 Q_N 为空）：把「不可比」与「零收益」分开
+            'long_short_comparable_days': int(len(ls)),
+            'long_short_uncomparable_days': ls_days - int(len(ls)),
             'quantile_monotonicity': rho,
             'monotonic_increasing': increasing,
             'monotonic_decreasing': decreasing,
@@ -480,7 +498,7 @@ def analyze_factor(panel: Any, config: FactorAnalysisConfig,
         daily, frame_assigned = compute_quantile_returns(
             factor_wide, frame, config.quantiles)
         quantile_daily[name] = daily.mean(axis=0)
-        long_short[name] = daily.max(axis=1) - daily.min(axis=1)
+        long_short[name] = long_short_spread(daily, config.quantiles)
         if assigned is None:
             assigned = frame_assigned
 

@@ -2,7 +2,7 @@
   "version": "advice_score_v2",
   "as_of": "2026-12-23",
   "created_at": "2026-12-23T20:35:02+08:00",
-  "sha256": "600b2ada59c931e3b45084207725dcdb7d92a083cbe65ed9a7a2ec63f2372b65",
+  "sha256": "f6baa03e09daa8cea08c9b8482d8273dedb4832cc43e11b72f724d88a1738121",
   "columns": [
     "momentum_1m",
     "volume_momentum_20",
@@ -130,19 +130,19 @@
         "column": "tech_ma_gap_5_20",
         "label": "MA5/MA20价差",
         "weight": 0.2,
-        "direction": 1.0
+        "direction": -1.0
       },
       {
         "column": "tech_up_streak",
         "label": "20日上涨占比",
         "weight": 0.2,
-        "direction": 1.0
+        "direction": -1.0
       },
       {
         "column": "tech_volume_ratio_5",
         "label": "5日量比",
         "weight": 0.2,
-        "direction": 1.0
+        "direction": -1.0
       },
       {
         "column": "tech_ema_bias_20",
