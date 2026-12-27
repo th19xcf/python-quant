@@ -8,8 +8,13 @@ import polars as pl
 from src.data.quality._freshness_tables import (
     KIND_POOL,
     POOL_LAG_WARN_MAX,
+    FreshnessReport,
+    FreshnessRow,
     TableSpec,
     _pool_row,
+    classify_uncovered,
+    format_report,
+    format_summary,
 )
 from tools.daily_update import (
     SIDE_OUTPUTS,
@@ -54,6 +59,54 @@ def test_pool_warns_beyond_one_week(tmp_path):
                      KIND_POOL, 'coverage_end')
     row = _pool_row(_store(tmp_path, date(2026, 11, 19)), spec, end, cal)
     assert row.verdict == 'warning'
+
+
+def _unmonitored_row(rel: str) -> FreshnessRow:
+    return FreshnessRow(label=rel.rsplit('/', 1)[-1], rel_path=rel, kind='unmonitored',
+                        data_end=None, quotes_end=date(2026, 12, 25), lag=None,
+                        verdict='warning',
+                        detail='未纳入监控且未登记豁免（config/unmonitored_registry.json）')
+
+
+def test_unmonitored_table_warns_and_fails_ok():
+    """未监控且未豁免 → 按 warning 计入报告，且 report.ok 为假。"""
+    uncovered = ['meta/st/st_price_inferred.parquet']
+    exempted, unmonitored = classify_uncovered(uncovered, registry={}, coverage={})
+    assert exempted == []
+    assert unmonitored == uncovered
+
+    report = FreshnessReport(quotes_end=date(2026, 12, 25),
+                             rows=[_unmonitored_row(uncovered[0])],
+                             doc_uncovered=uncovered, unmonitored=unmonitored)
+    assert [row.verdict for row in report.rows] == ['warning']
+    assert report.ok is False
+    assert '未处理 1 张' in format_summary(report)
+    assert '未处理（未监控且未登记豁免）1 张' in format_report(report)
+
+
+def test_registered_exemption_is_silent():
+    """已登记豁免 → 既不计入未处理，也不影响 report.ok。"""
+    uncovered = ['meta/st/st_price_inferred.parquet']
+    registry = {uncovered[0]: {'rel_path': uncovered[0], 'reason': '按需重建',
+                               'rebuild_trigger': 'ST 链重裁定', 'registered': '2026-12-27'}}
+    exempted, unmonitored = classify_uncovered(uncovered, registry=registry, coverage={})
+    assert unmonitored == []
+    assert exempted == uncovered
+
+    report = FreshnessReport(quotes_end=date(2026, 12, 25), doc_uncovered=uncovered,
+                             exempted=exempted)
+    assert report.ok is True
+    assert '未处理 0 张' in format_summary(report)
+    assert '未处理（未监控且未登记豁免）' not in format_report(report)
+
+
+def test_monitored_or_scheduled_table_is_silent():
+    """有保鲜契约 / 日更门控的路径不算未处理。"""
+    uncovered = ['factors/x.parquet', 'meta/y.parquet', 'meta/z.parquet']
+    coverage = {'factors/x.parquet': 'monitored', 'meta/y.parquet': 'scheduled'}
+    exempted, unmonitored = classify_uncovered(uncovered, registry={}, coverage=coverage)
+    assert unmonitored == ['meta/z.parquet']
+    assert exempted == []
 
 
 def test_valuation_budget_matches_measured_throughput():

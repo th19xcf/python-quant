@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-27",
+  "description": "未监控表显式登记：路径级豁免的唯一清单。判据在 src/data/quality/_freshness_tables.py 的 classify_uncovered()：权威清单里既无保鲜契约、也无日更门控、又不在本文件登记的路径，按 warning 计入体检报告并让 report.ok 为假；登记在册即静默跳过。每条必须写清豁免理由与触发重建条件，缺一不得登记。",
+  "tables": [
+    {
+      "rel_path": "meta/st/st_price_inferred.parquet",
+      "category": "on_demand",
+      "reason": "价格反推的疑似 ST 段，只作 ST 链旁证：st_history.status_at 默认 include_suspected=False，st_intervals 只取确证源；全量离线重算需 120 日窗口闭合，未接日更，产物是 2026-11-13 B4 裁定所用证据",
+      "rebuild_trigger": "ST 区间表重裁定时，或 name_history / 复权口径变更后，重跑 python -m src.data.st_price_infer（输出须留新旧 SHA256 与段级对拍）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/index_members/membership_intervals.parquet",
+      "category": "scheduled",
+      "reason": "月频派生表：由 index_weight_monthly 面板做进出差分，已在日更 index_weight_monthly 步内重建（tools/daily_update.py 的 membership --commit）；coverage.end=2026-11-30 与权重面板同月，in_date 只记录新进成分、不能当内容末日判陈旧",
+      "rebuild_trigger": "index_weight_monthly 月更（每 ISO 月首个交易日门控，含 rebuild_membership）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/financials/ann_date_map.parquet",
+      "category": "event",
+      "reason": "财报公告日 upsert 缓存（键 period+symbol），由财报采集的 fetch_ann_date_map 写入；内容末日=最近一份报告首次披露日，季报披露结束即合法停住（现为 2026Q3 的 2026-11-04）",
+      "rebuild_trigger": "财报采集步骤出现新报告公告日时自动 upsert（下一批为 2026 年报，2027-01~04）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/industry_pit/industry_change_pit.parquet",
+      "category": "on_demand",
+      "reason": "行业分类变动长表（12 套 standard 并存），由 extended_builders.build_industry_pit 产出，未接任何日更步骤；只作变更审计与增量断点，历史行业口径只认 industry_pit_sw.parquet",
+      "rebuild_trigger": "申万官方行业变更事件发布后，跑 python -m src.data.quality.extended_builders industry --commit（源端需联网，未接调度）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/industry_pit/industry_snapshot_recent.parquet",
+      "category": "frozen",
+      "reason": "通达信近 6 日快照视图，读取侧 assert_recent_snapshot_view 明令禁止回溯，生产读取 0 处；替代物为 meta/industry_pit/industry_pit_sw.parquet",
+      "rebuild_trigger": "仅当恢复使用时重建，并同步 coverage.json 与 manifest；不得当历史 PIT 区间表",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/financials/valuation_pre2018_patch.parquet",
+      "category": "frozen",
+      "reason": "2018 年前估值补丁段（1,948,774 行），按设计冻结、不随日更推进；正式估值表为 meta/financials/valuation_daily.parquet",
+      "rebuild_trigger": "仅在 2018 前估值口径变更时整段重建",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/code_migration.parquet",
+      "category": "manual",
+      "reason": "旧代码迁移映射（25 行），人工维护的静态对照表，无更新周期语义",
+      "rebuild_trigger": "出现新的代码迁移/改名事件时人工追加",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/anomalies/quarantine_rows.parquet",
+      "category": "append_only",
+      "reason": "异常行隔离区，只追加、不改既有行；末日停在最近一次发现异常之日属正常",
+      "rebuild_trigger": "质检发现新异常行时自动追加",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "_staging/st_pending_review_20261112/pending_review.parquet",
+      "category": "non_formal",
+      "reason": "staging 残留件（3 行 / 2008 年数据），不在正式路径，本就不属监控对象",
+      "rebuild_trigger": "无（正式产物为 meta/st/pending_review 流程，staging 件不得提升为正式表）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/factors/raw/em_equity_all_20261105.parquet",
+      "category": "raw_snapshot",
+      "reason": "东财全市场原始采集快照（325,334 行），采集原件不参与正式表监控；正式派生表在 factors/ 下",
+      "rebuild_trigger": "重新采集时按日期另落新快照文件",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/st/raw/sz_change_name.parquet",
+      "category": "raw_snapshot",
+      "reason": "深交所简称变更原始采集件，属 ST 链上游原件；正式区间表为 meta/st/st_intervals.parquet",
+      "rebuild_trigger": "st_raw_weekly 步（周更）重采时覆盖",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/limit/daily/limit_daily_YYYYMM.parquet",
+      "category": "placeholder",
+      "reason": "权威清单里的分片模板占位，磁盘无此文件；实际分片按 dataset_contracts 的分片契约落盘",
+      "rebuild_trigger": "无（模板路径，不产生文件）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/margin_detail/margin_detail_YYYYMM.parquet",
+      "category": "placeholder",
+      "reason": "权威清单里的分片模板占位，磁盘无此文件；实际分片按 dataset_contracts 的分片契约落盘",
+      "rebuild_trigger": "无（模板路径，不产生文件）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/st/daily/st_daily_YYYYMM.parquet",
+      "category": "placeholder",
+      "reason": "权威清单里的分片模板占位，磁盘无此文件；实际分片按 dataset_contracts 的分片契约落盘",
+      "rebuild_trigger": "无（模板路径，不产生文件）",
+      "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/st/pending_review.parquet",
+      "category": "placeholder",
+      "reason": "权威清单里登记但磁盘无此文件（待复核清单未落正式表），不构成陈旧",
+      "rebuild_trigger": "若恢复待复核流程，另建正式表并登记契约",
+      "registered": "2026-12-27"
+    }
+  ]
+}
