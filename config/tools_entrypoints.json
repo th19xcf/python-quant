@@ -589,6 +589,20 @@
       ]
     },
     {
+      "path": "tools/build_dep_graph.py",
+      "category": "体检与校验",
+      "purpose": "包级 import 依赖图生成（只读源码）：ast 扫描 src 与 tools 的 import，按包聚合产出 docs/代码依赖图.md（Mermaid + 边表 + 入出度排名 + 循环依赖），内置 --check 漂移校验。",
+      "usage": [
+        "python tools/build_dep_graph.py --help",
+        "python tools/build_dep_graph.py --apply",
+        "python tools/build_dep_graph.py --check"
+      ],
+      "callers": [
+        "docs/架构与数据流.md 模块依赖段校准",
+        "人工巡检"
+      ]
+    },
+    {
       "path": "tools/factor_report.py",
       "category": "回测与评估",
       "purpose": "原生 Alphalens 风格因子评估（无 alphalens 依赖）：因子面板 → 分组收益 / IC / 换手 / 分位价差，输出 Markdown 与 HTML tear sheet 及状态 JSON；只读研究评估，不写 data/，缺数据时 status=requires_data。",

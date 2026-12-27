@@ -156,6 +156,7 @@
     "tests/test_dataset_health.py",
     "tests/test_datasource_registry.py",
     "tests/test_date_contract.py",
+    "tests/test_dep_graph.py",
     "tests/test_derive_turnover_step.py",
     "tests/test_dimension_exemption_consumption.py",
     "tests/test_dispatch_cost_report.py",

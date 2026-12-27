@@ -1,0 +1,77 @@
+"""包级依赖图守卫：包集合、``--check`` 漂移、循环依赖检测三点。
+
+生成器 ``tools/build_dep_graph.py`` 是架构文档 ``docs/架构与数据流.md`` 的
+判断依据，因此它自己必须有门禁：
+
+- 节点集合必须等于 ``src/`` 下真实的一级目录（多一个 / 少一个都要失败，
+  防止扫描静默漏包）；
+- ``--check`` 必须能抓到已落盘文件与源码不一致（不允许恒真）；
+- 循环依赖检测要能被证伪也能被证实（合成图上跑，避免依赖真仓库恰好有环）。
+"""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOL = REPO_ROOT / 'tools' / 'build_dep_graph.py'
+
+
+def _load_tool():
+    spec = importlib.util.spec_from_file_location('build_dep_graph', TOOL)
+    module = importlib.util.module_from_spec(spec)
+    # 必须先登记进 sys.modules：@dataclass 解析注解时要回查 cls.__module__
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+dep_graph = _load_tool()
+
+
+def _expected_packages() -> set[str]:
+    packages = {f'src/{path.name}' for path in (REPO_ROOT / 'src').iterdir()
+                if path.is_dir() and path.name != '__pycache__'}
+    return packages | {'src', 'tools'}
+
+
+def test_nodes_match_src_packages():
+    """节点集合 = src 一级目录 + src 顶层模块节点 + tools 节点。"""
+    graph = dep_graph.collect(REPO_ROOT)
+    assert set(graph.nodes) == _expected_packages()
+    assert all(count > 0 for count in graph.nodes.values()), '有节点没统计到文件'
+
+
+def test_edges_are_cross_package():
+    """边必须是跨节点、两端都是已登记节点、次数为正。"""
+    graph = dep_graph.collect(REPO_ROOT)
+    assert graph.edges, '没有解析出任何跨包依赖，扫描口径可能失效'
+    for (src, dst), count in graph.edges.items():
+        assert src != dst, f'包内 import 不应计入：{src}'
+        assert src in graph.nodes and dst in graph.nodes
+        assert count > 0
+
+
+def test_check_detects_stale_file(tmp_path):
+    """文件内容与源码不一致时 --check 返回非 0，写入当前结果后返回 0。"""
+    stale = tmp_path / '代码依赖图.md'
+    stale.write_text('# 旧版依赖图\n\n无循环依赖\n', encoding='utf-8')
+    assert dep_graph.check(REPO_ROOT, stale) != 0
+
+    stale.write_text(dep_graph.render(dep_graph.collect(REPO_ROOT)),
+                     encoding='utf-8')
+    assert dep_graph.check(REPO_ROOT, stale) == 0
+
+
+def test_check_fails_when_file_missing(tmp_path):
+    """文件缺失同样判失败，不允许「没有文件就算通过」。"""
+    assert dep_graph.check(REPO_ROOT, tmp_path / '不存在.md') != 0
+
+
+def test_detect_cycles_both_ways():
+    """有环要报出来，无环（含长链、菱形）必须报 0 组。"""
+    assert dep_graph.detect_cycles(['a', 'b'], [('a', 'b'), ('b', 'a')]) == [['a', 'b']]
+    assert dep_graph.detect_cycles(['a'], [('a', 'a')]) == [['a']]
+
+    dag = [('a', 'b'), ('b', 'c'), ('a', 'c'), ('d', 'a')]
+    assert dep_graph.detect_cycles(['a', 'b', 'c', 'd'], dag) == []
