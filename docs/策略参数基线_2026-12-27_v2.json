@@ -363,17 +363,17 @@
           "tech_ma_gap_5_20": {
             "label": "MA5/MA20价差",
             "weight": 0.2,
-            "direction": -1.0
+            "direction": 1.0
           },
           "tech_up_streak": {
             "label": "20日上涨占比",
             "weight": 0.2,
-            "direction": -1.0
+            "direction": 1.0
           },
           "tech_volume_ratio_5": {
             "label": "5日量比",
             "weight": 0.2,
-            "direction": -1.0
+            "direction": 1.0
           },
           "tech_ema_bias_20": {
             "label": "EMA20乖离",

@@ -76,7 +76,7 @@ def tech_boll_pos_20(_panel: pl.DataFrame) -> pl.Expr:
 
 
 @factor('tech_volume_ratio_5', 'technical',
-         'VR5 = volume / mean(volume, 5) - 1', 'volume', '-', SOURCE, lookback=5)
+         'VR5 = volume / mean(volume, 5) - 1', 'volume', '+', SOURCE, lookback=5)
 def tech_volume_ratio_5(_panel: pl.DataFrame) -> pl.Expr:
     return o.safe_div(C('volume'), o.ts_mean(C('volume'), 5)) - 1.0
 
@@ -88,13 +88,13 @@ def tech_mom_20(_panel: pl.DataFrame) -> pl.Expr:
 
 
 @factor('tech_ma_gap_5_20', 'technical',
-         'MA_GAP = MA5 / MA20 - 1', 'close', '-', SOURCE, lookback=20)
+         'MA_GAP = MA5 / MA20 - 1', 'close', '+', SOURCE, lookback=20)
 def tech_ma_gap_5_20(_panel: pl.DataFrame) -> pl.Expr:
     return o.safe_div(o.ts_mean(C('close'), 5), o.ts_mean(C('close'), 20)) - 1.0
 
 
 @factor('tech_up_streak', 'technical',
-         'UP_STREAK20 = count(close > delay(close,1), 20) / 20', 'close', '-',
+         'UP_STREAK20 = count(close > delay(close,1), 20) / 20', 'close', '+',
          SOURCE, lookback=21)
 def tech_up_streak(_panel: pl.DataFrame) -> pl.Expr:
     return o.ts_count(C('close') > o.delay(C('close'), 1), 20) / 20.0
