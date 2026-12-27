@@ -2,6 +2,8 @@
 
 对外主入口 :func:`analyze_factor_ic`：宽表/长表因子 + 收益 → 逐日 IC/RankIC、
 ICIR、分位分层组合与多空净值。缺数据抛 :class:`RequiresDataError`（CLI 退出码 3）。
+
+本链非判决口径；判决口径见 ``src/alpha/evaluation/``，基准 8.4781%/195 期。
 """
 
 from __future__ import annotations
@@ -16,11 +18,18 @@ from .panels import (
     forward_return_wide,
     read_table,
     to_long_panel,
+    to_wide_panel,
     wide_panel,
 )
-from .pipeline import FactorICConfig, FactorICResult, analyze_factor_ic
+from .pipeline import (
+    CALIBER_NOTE,
+    FactorICConfig,
+    FactorICResult,
+    analyze_factor_ic,
+)
 
 __all__ = [
+    'CALIBER_NOTE',
     'FACTOR_COL',
     'RETURN_MODES',
     'RET_COL',
@@ -36,5 +45,6 @@ __all__ = [
     'summarize_ic',
     'summarize_layers',
     'to_long_panel',
+    'to_wide_panel',
     'wide_panel',
 ]

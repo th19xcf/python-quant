@@ -7,6 +7,11 @@ parquet / csv 皆可。默认把 t 日因子对 t+1 日已实现收益评估，�
 输出：逐日 IC / RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层，可配 10）的
 年化收益 / 超额 / 换手 / 多空净值；``--output-dir`` 落 JSON / CSV / Markdown。
 
+**口径提示**：本链非判决口径；判决口径见 ``src/alpha/evaluation/``，基准
+8.4781%/195 期。输出的年化绝对值不得直接当判决值。21 日网格须加
+``--period-days 21``，否则会按「每期=1 交易日」放大年化约 21 倍。
+``--legacy`` 复现改动前的旧行为（年化按每期 1 交易日、min_obs=3、旧排序域）。
+
 缺数据或缺列时输出 ``{"status": "requires_data", ...}`` 并以退出码 3 结束，
 不写任何数值产物。
 
@@ -33,6 +38,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.quant.factor_ic import (  # noqa: E402
+    CALIBER_NOTE,
     RETURN_MODES,
     FactorICConfig,
     RequiresDataError,
@@ -69,6 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help='每层最少代码数，默认 2')
     parser.add_argument('--annualization', type=int, default=252,
                         help='年化交易日数，默认 252')
+    parser.add_argument('--period-days', type=int, default=1,
+                        help='每期实际交易日数：日频 1（默认），21 日网格传 21')
+    parser.add_argument('--legacy', action='store_true',
+                        help='复现改动前旧行为：min_obs=3、每期=1 交易日年化、旧排序域')
     parser.add_argument('--return-mode', choices=RETURN_MODES, default='next',
                         help='next=用下一交易日收益（默认）；given=收益面板已给前瞻收益')
     parser.add_argument('--output-dir', default=None,
@@ -120,6 +130,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_names_per_layer=args.min_names_per_layer,
         annualization=args.annualization,
         return_mode=args.return_mode,
+        period_days=args.period_days,
+        legacy=args.legacy,
     )
     try:
         config.validate()
@@ -139,6 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     payload = result.to_dict()
     print(json.dumps(payload, ensure_ascii=False))
+    print(f'[factor_ic] {CALIBER_NOTE}', file=sys.stderr)
     if args.output_dir:
         _write_outputs(result, Path(args.output_dir))
     return EXIT_OK

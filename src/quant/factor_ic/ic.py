@@ -45,22 +45,31 @@ def daily_ic(
         raise RequiresDataError(
             '因子面板与收益面板没有共同交易日或共同代码，无法计算 IC')
 
+    if dates.equals(factor_wide.index) and codes.equals(factor_wide.columns):
+        factor = factor_wide
+    else:
+        factor = factor_wide.loc[dates, codes]
+    if dates.equals(forward_wide.index) and codes.equals(forward_wide.columns):
+        forward = forward_wide
+    else:
+        forward = forward_wide.loc[dates, codes]
+    # 秩只算一次：先在「因子∩收益有效」子集上置 NaN 再整表 rank(axis=1)，
+    # 与逐日对有效子集 rank 的秩值逐位相同；逐行再取有效列做相关。
+    valid = factor.notna() & forward.notna()
+    f_values = factor.to_numpy(dtype='float64')
+    r_values = forward.to_numpy(dtype='float64')
+    f_ranks = factor.where(valid).rank(axis=1).to_numpy(dtype='float64')
+    r_ranks = forward.where(valid).rank(axis=1).to_numpy(dtype='float64')
+    valid_np = valid.to_numpy()
+
     records: dict[pd.Timestamp, tuple[float, float, int]] = {}
-    factor = factor_wide.loc[dates, codes]
-    forward = forward_wide.loc[dates, codes]
-    for day in dates:
-        f = factor.loc[day]
-        r = forward.loc[day]
-        mask = f.notna() & r.notna()
+    for position, day in enumerate(dates):
+        mask = valid_np[position]
         n_obs = int(mask.sum())
         if n_obs < min_obs:
             continue
-        x = f[mask].to_numpy(dtype='float64')
-        y = r[mask].to_numpy(dtype='float64')
-        ic = _safe_corr(x, y)
-        rank_ic = _safe_corr(
-            pd.Series(x).rank().to_numpy(dtype='float64'),
-            pd.Series(y).rank().to_numpy(dtype='float64'))
+        ic = _safe_corr(f_values[position][mask], r_values[position][mask])
+        rank_ic = _safe_corr(f_ranks[position][mask], r_ranks[position][mask])
         if math.isnan(ic) and math.isnan(rank_ic):
             continue
         records[day] = (ic, rank_ic, n_obs)

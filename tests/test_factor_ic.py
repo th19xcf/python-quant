@@ -20,7 +20,10 @@ from src.quant.factor_ic import (
     FactorICConfig,
     RequiresDataError,
     analyze_factor_ic,
+    build_layer_portfolios,
+    summarize_layers,
 )
+from src.quant.factor_ic.layers import _build_layer_portfolios_loop
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'tools' / 'factor_ic.py'
@@ -231,6 +234,103 @@ def test_cli_parses_chinese_output_under_cp936(tmp_path: Path):
     payload = json.loads(completed.stdout)
     assert payload['status'] == 'requires_data'
     assert '因子面板_缺失.csv' in payload['reason']
+
+
+def test_default_min_obs_is_five_and_legacy_uses_three():
+    assert FactorICConfig().min_obs == 5
+    factor = _factor_wide()
+    returns = _return_wide()
+    # 某天只剩 3 只因子/收益均有效：默认 min_obs=5 跳过，legacy（min_obs=3）保留
+    factor.iloc[20, 3:] = np.nan
+    returns.iloc[21, 3:] = np.nan  # fwd[20] = ret[21]
+    default = analyze_factor_ic(factor, returns)
+    legacy = analyze_factor_ic(
+        factor, returns, config=FactorICConfig(legacy=True))
+    assert DATES[20] not in default.ic_daily.index
+    assert DATES[20] in legacy.ic_daily.index
+    assert legacy.config.legacy is True
+
+
+def test_rank_domain_default_is_factor_full_domain():
+    """默认在因子非空全域排名；legacy 在因子∩收益子集排名，层收益应不同。"""
+    factor = _factor_wide()
+    returns = _return_wide()
+    returns.iloc[:, 5:15] = np.nan  # 中段标的收益缺失，仍参与默认排序域
+    default = analyze_factor_ic(factor, returns)
+    legacy = analyze_factor_ic(
+        factor, returns, config=FactorICConfig(legacy=True))
+    shared = default.layer_daily.index.intersection(legacy.layer_daily.index)
+    diff = (default.layer_daily.loc[shared, 'layer_1']
+            - legacy.layer_daily.loc[shared, 'layer_1']).abs().max()
+    assert diff > 0.0 or (
+        default.layer_daily.loc[shared, 'layer_5']
+        - legacy.layer_daily.loc[shared, 'layer_5']).abs().max() > 0.0
+
+
+def test_period_days_annualization_matches_actual_grid():
+    """21 日网格：年化因子 = 252/21，不得按每期 1 交易日乘 252。"""
+    result = analyze_factor_ic(
+        _factor_wide(), _return_wide(),
+        config=FactorICConfig(period_days=21))
+
+    def expected_ann(series: pd.Series) -> float:
+        values = series.dropna()
+        return float((1.0 + values).prod()) ** (252 / 21 / len(values)) - 1.0
+
+    assert result.long_short['ann_return'] == pytest.approx(
+        expected_ann(result.layer_daily['long_short']), rel=1e-12, abs=1e-12)
+    assert result.layer_summary.loc['layer_1', 'ann_return'] == pytest.approx(
+        expected_ann(result.layer_daily['layer_1']), rel=1e-12, abs=1e-12)
+    ls_std = float(result.layer_daily['long_short'].dropna().std(ddof=1))
+    assert result.long_short['ann_vol'] == pytest.approx(
+        ls_std * np.sqrt(252 / 21), rel=1e-12)
+
+
+def test_period_days_must_be_positive():
+    with pytest.raises(ValueError):
+        FactorICConfig(period_days=0).validate()
+
+
+def test_vectorized_layers_match_loop_reference():
+    """向量化默认实现与逐日参考实现（同排序域）数值一致到 1e-12。"""
+    rng = np.random.default_rng(23)
+    factor = pd.DataFrame(rng.normal(size=(30, 40)), index=DATES[:30],
+                          columns=[f'{i:06d}' for i in range(40)])
+    returns = pd.DataFrame(rng.normal(0.001, 0.02, size=(30, 40)),
+                           index=DATES[:30], columns=factor.columns)
+    factor.iloc[3, :7] = np.nan
+    returns.iloc[5, 10:19] = np.nan
+    fast = build_layer_portfolios(factor, returns, quantiles=5,
+                                  min_names_per_layer=2, rank_domain='factor')
+    ref = _build_layer_portfolios_loop(factor, returns, quantiles=5,
+                                       min_names_per_layer=2,
+                                       rank_domain='factor')
+    assert fast.daily.index.equals(ref.daily.index)
+    for column in fast.daily.columns:
+        gap = (fast.daily[column] - ref.daily[column]).abs().max()
+        assert gap <= 1e-12, f'{column} 与参考实现差 {gap}'
+    fast_summary, fast_ls, fast_mono = summarize_layers(fast, quantiles=5)
+    ref_summary, ref_ls, ref_mono = summarize_layers(ref, quantiles=5)
+    assert (fast_summary - ref_summary).abs().max().max() <= 1e-12
+    assert abs(fast_mono - ref_mono) <= 1e-12
+    for key, value in fast_ls.items():
+        assert abs(value - ref_ls[key]) <= 1e-12, key
+
+
+def test_cli_legacy_flag_marks_config(tmp_path: Path):
+    factor_path = tmp_path / 'factor.csv'
+    returns_path = tmp_path / 'returns.csv'
+    _to_long(_factor_wide(), 'factor').to_csv(factor_path, index=False)
+    _to_long(_return_wide(), 'ret').to_csv(returns_path, index=False)
+    completed = subprocess.run(
+        [sys.executable, str(CLI), '--factor', str(factor_path),
+         '--returns', str(returns_path), '--legacy', '--period-days', '21'],
+        cwd=str(ROOT), capture_output=True, text=True, encoding='utf-8')
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload['config']['legacy'] is True
+    assert payload['config']['period_days'] == 21
+    assert 'src/alpha/evaluation' in payload['caliber']
 
 
 def test_cli_writes_outputs(tmp_path: Path):

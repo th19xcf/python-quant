@@ -2,6 +2,11 @@
 
 一次调用完成：面板归一化 → 前瞻收益 → 逐日 IC/RankIC → 分层组合 → 汇总。
 缺数据统一抛 :class:`RequiresDataError`，由 CLI 转成 ``requires_data`` 与退出码 3。
+
+**本链非判决口径**：判决口径唯一来源为 ``src/alpha/evaluation/``（同期同池等权
+基准 8.4781%、195 期、21 日网格、hfq 开盘→开盘）。本链只做研究评估与日频 IC
+探索，输出的年化收益 / Sharpe / 超额不得直接当判决值；年化按每期实际交易日数
+折算（``period_days``），21 日网格须显式传 ``period_days=21``。
 """
 
 from __future__ import annotations
@@ -25,22 +30,30 @@ from .panels import (
     RETURN_MODES,
     RequiresDataError,
     forward_return_wide,
-    to_long_panel,
-    wide_panel,
+    to_wide_panel,
 )
 
 MAX_QUANTILES = 20
+CALIBER_NOTE = ('本链非判决口径；判决口径见 src/alpha/evaluation/，'
+                '基准 8.4781%/195 期')
 
 
 @dataclass(frozen=True)
 class FactorICConfig:
-    """评估口径；默认值与产品默认一致（5 分层、下一交易日收益）。"""
+    """评估口径；默认与判决链路对齐（5 分层、min_obs=5、因子非空全域排序）。
+
+    ``period_days`` 为每期实际交易日数：日频传 1（年化 252 倍），21 日网格传
+    21（年化 252/21=12 倍）。``legacy=True`` 复现改动前的旧行为：min_obs=3、
+    「因子∩收益非空」排序域、每期当 1 个交易日年化。
+    """
 
     quantiles: int = 5
     min_obs: int = 5
     min_names_per_layer: int = 2
     annualization: int = 252
     return_mode: str = 'next'
+    period_days: int = 1
+    legacy: bool = False
 
     def validate(self) -> None:
         if not 2 <= self.quantiles <= MAX_QUANTILES:
@@ -51,6 +64,8 @@ class FactorICConfig:
             raise ValueError('min_names_per_layer 至少为 1')
         if self.annualization <= 0:
             raise ValueError('annualization 必须为正')
+        if self.period_days < 1:
+            raise ValueError('period_days 至少为 1')
         if self.return_mode not in RETURN_MODES:
             raise ValueError(f'return_mode 必须是 {RETURN_MODES} 之一')
 
@@ -79,6 +94,7 @@ class FactorICResult:
         }
         payload: dict[str, Any] = {
             'status': 'ok',
+            'caliber': CALIBER_NOTE,
             'config': asdict(self.config),
             'n_codes': self.n_codes,
             'n_ic_days': self.n_days,
@@ -93,17 +109,24 @@ class FactorICResult:
     def to_markdown(self) -> str:
         cfg = self.config
         ic = self.ic_summary
+        periods_per_year = cfg.annualization / (1 if cfg.legacy else cfg.period_days)
         lines = [
             '# 因子分层与 IC 链结果',
             '',
+            f'> 口径提示：{CALIBER_NOTE}。',
+            '',
             '## 口径',
             '',
-            f'- 分层：{cfg.quantiles} 分位，层内等权，`layer_1` 为因子最小层。',
+            f'- 分层：{cfg.quantiles} 分位，层内等权，`layer_1` 为因子最小层；'
+            + ('排序域 = 因子∩收益非空子集（legacy）。' if cfg.legacy
+               else '排序域 = 因子非空全域。'),
             f'- 收益：`{cfg.return_mode}` '
             + ('（t 日因子对 t+1 日已实现收益，无前视）' if cfg.return_mode == 'next'
                else '（调用方已给前瞻收益，仅用于对拍）'),
-            f'- 有效样本：每日 ≥ {cfg.min_obs} 只、每层 ≥ {cfg.min_names_per_layer} 只；'
-            f'年化 {cfg.annualization} 个交易日；未扣交易成本。',
+            f'- 有效样本：每日 ≥ {3 if cfg.legacy else cfg.min_obs} 只、'
+            f'每层 ≥ {cfg.min_names_per_layer} 只；'
+            f'年化按每期 {1 if cfg.legacy else cfg.period_days} 个交易日折算'
+            f'（约 {periods_per_year:.4g} 倍/年）；未扣交易成本。',
             f'- 覆盖：{self.n_codes} 只代码，IC 有效 {self.n_days} 个交易日，'
             f'分层有效 {len(self.layer_daily)} 个交易日。',
             '',
@@ -137,6 +160,8 @@ class FactorICResult:
             '',
             '## 多空（最高层 − 最低层）',
             '',
+            '> 以下绝对值按本链口径折算，非判决口径（判决见 `src/alpha/evaluation/`，'
+            '基准 8.4781%/195 期）。',
             f'- 年化收益：{_pct(ls.get("ann_return"))}；'
             f'年化波动：{_pct(ls.get("ann_vol"))}；'
             f'Sharpe：{_fmt(ls.get("sharpe"))}',
@@ -203,10 +228,14 @@ def analyze_factor_ic(
     cfg = config or FactorICConfig()
     cfg.validate()
 
-    factor_long = to_long_panel(factor_panel, value_col=factor_col, kind='factor')
-    returns_long = to_long_panel(return_panel, value_col=ret_col, kind='ret')
-    factor_wide = wide_panel(factor_long, FACTOR_COL)
-    forward_wide = forward_return_wide(returns_long, mode=cfg.return_mode)
+    # 宽表输入直接消费，免去 melt→pivot 往返（真实全市场面板约省 1.1 s / 113 MB）
+    factor_wide = to_wide_panel(
+        factor_panel, value_col=factor_col, kind=FACTOR_COL)
+    forward_wide = forward_return_wide(
+        return_panel, ret_col=ret_col, mode=cfg.return_mode)
+    effective_min_obs = 3 if cfg.legacy else cfg.min_obs
+    effective_period_days = 1 if cfg.legacy else cfg.period_days
+    rank_domain = 'valid' if cfg.legacy else 'factor'
 
     common_codes = factor_wide.columns.intersection(forward_wide.columns)
     need = cfg.quantiles * cfg.min_names_per_layer
@@ -218,14 +247,16 @@ def analyze_factor_ic(
     factor_wide = factor_wide.loc[:, common_codes]
     forward_wide = forward_wide.loc[:, common_codes]
 
-    ic_daily = daily_ic(factor_wide, forward_wide, min_obs=cfg.min_obs)
+    ic_daily = daily_ic(factor_wide, forward_wide, min_obs=effective_min_obs)
     ic_summary = summarize_ic(ic_daily)
     portfolios = build_layer_portfolios(
         factor_wide, forward_wide,
         quantiles=cfg.quantiles,
-        min_names_per_layer=cfg.min_names_per_layer)
+        min_names_per_layer=cfg.min_names_per_layer,
+        rank_domain=rank_domain)
     layer_summary, long_short, monotonicity = summarize_layers(
-        portfolios, quantiles=cfg.quantiles, annualization=cfg.annualization)
+        portfolios, quantiles=cfg.quantiles, annualization=cfg.annualization,
+        period_days=effective_period_days)
 
     return FactorICResult(
         config=cfg,

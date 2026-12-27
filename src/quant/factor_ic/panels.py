@@ -142,15 +142,51 @@ def wide_panel(long: pd.DataFrame, name: str) -> pd.DataFrame:
     return wide.astype('float64')
 
 
-def forward_return_wide(returns_long: pd.DataFrame, *, mode: str = 'next') -> pd.DataFrame:
-    """收益长表 → 前瞻收益宽表。
+def to_wide_panel(
+    frame: pd.DataFrame,
+    *,
+    value_col: str | None = None,
+    kind: str = 'factor',
+) -> pd.DataFrame:
+    """宽表或长表 → 宽表，宽表输入免去 melt→pivot 往返。
+
+    已是宽表（索引为 ``DatetimeIndex`` 且无日期列）时只做类型/排序归一化，
+    不再先 melt 成长表再 pivot 回来——那一步在真实全市场面板上会多出
+    约 85 MB（melt）+ 113 MB（pivot）峰值与约 1.1 s 耗时。长表仍走
+    :func:`to_long_panel` + :func:`wide_panel`，口径与原来一致。
+    """
+    if frame is None or frame.empty:
+        raise RequiresDataError('面板为空')
+    is_wide = (not any(str(col) in DATE_ALIASES for col in frame.columns)
+               and isinstance(frame.index, pd.DatetimeIndex))
+    if not is_wide:
+        return wide_panel(to_long_panel(
+            frame, value_col=value_col, kind=kind), kind)
+    wide = frame.copy()
+    wide.index = pd.DatetimeIndex(wide.index).sort_values()
+    wide = wide.loc[:, ~wide.columns.duplicated(keep='last')]
+    wide.columns = wide.columns.astype(str)
+    if all(pd.api.types.is_numeric_dtype(dtype) for dtype in wide.dtypes):
+        numeric = wide.astype('float64')  # 已全为数值列，免逐列 apply 开销
+    else:
+        numeric = wide.apply(pd.to_numeric, errors='coerce').astype('float64')
+    return numeric.sort_index()
+
+
+def forward_return_wide(
+    frame: pd.DataFrame,
+    *,
+    ret_col: str | None = None,
+    mode: str = 'next',
+) -> pd.DataFrame:
+    """收益面板（宽表或长表）→ 前瞻收益宽表。
 
     ``mode='next'``：``shift(-1)``，末个交易日无下一日 → 全 NaN（不奖励无未来）。
     ``mode='given'``：原样返回，视调用方已给前瞻收益（仅用于对拍/回归）。
     """
     if mode not in RETURN_MODES:
         raise ValueError(f'mode 必须是 {RETURN_MODES} 之一，收到 {mode!r}')
-    wide = wide_panel(returns_long, RET_COL)
+    wide = to_wide_panel(frame, value_col=ret_col, kind=RET_COL)
     if mode == 'given':
         return wide
     return wide.shift(-1)
