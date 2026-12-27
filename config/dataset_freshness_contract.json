@@ -392,7 +392,8 @@
     {
       "key": "stock_turnover",
       "frequency": "daily",
-      "note": "个股换手率，参与 freshness_config"
+      "paths": ["factors/stock_turnover.parquet"],
+      "note": "个股换手率，参与 freshness_config；消费方 src/risk/tradability.py、src/advice/exclusion_layer.py、src/ui/sector/assembly.py，由个股因子落盘时一并重建"
     },
     {
       "key": "breadth_daily",
@@ -402,12 +403,14 @@
     {
       "key": "st_status",
       "frequency": "daily",
-      "note": "ST 状态快照，参与 freshness_config"
+      "paths": ["meta/st_status/st_status_history.parquet"],
+      "note": "ST 状态快照，参与 freshness_config；消费方 tools/build_universe_layers.py（L3 分层）、src/advice 风险过滤、scripts/run_multi_resonance_backtest.py"
     },
     {
       "key": "industry",
       "frequency": "daily",
-      "note": "行业分类快照，参与 freshness_config"
+      "paths": ["meta/industry/industry_history.parquet"],
+      "note": "行业分类快照，参与 freshness_config；消费方 src/data/data_manager.py 与风险过滤"
     },
     {
       "key": "names_json",
@@ -439,6 +442,38 @@
     {
       "key": "northbound_daily",
       "frequency": "daily"
+    },
+    {
+      "key": "meta_daily_index",
+      "frequency": "daily",
+      "paths": ["meta/daily_index.parquet"],
+      "note": "行情覆盖索引：每次采集落盘后由 flush_meta 重建（tools/daily_update.py 的 SIDE_OUTPUTS），全仓消费方最多（data_version / universe_filter / screen_stocks / build_new_share 等）；无 DatasetContract，按 paths 声明路径纳入监控"
+    },
+    {
+      "key": "industry_pit_sw",
+      "frequency": "monthly",
+      "paths": ["meta/industry_pit/industry_pit_sw.parquet"],
+      "note": "申万行业 PIT 区间表，日更 industry_pit_monthly 步按月重建（覆盖声明 industry_pit_sw_coverage.json 判滞后）；消费方 src/ui/sector/assembly.py、src/quant/strategy_lab/panels.py、tools/b_topn_picks.py"
+    },
+    {
+      "key": "universe_layers",
+      "frequency": "weekly",
+      "paths": [
+        "meta/universe/layers/l0_all_history.parquet",
+        "meta/universe/layers/l1_listed_120d.parquet",
+        "meta/universe/layers/l2_tradable.parquet",
+        "meta/universe/layers/l3_risk_excluded.parquet",
+        "meta/universe/layers/l4_liquid.parquet",
+        "meta/universe/layers/l5_pool.parquet",
+        "meta/universe/universe_price_jumps.parquet"
+      ],
+      "note": "L0–L5 分层矩阵与价格跳变清单，日更 universe_layers 步每周首个交易日重建（tools/build_universe_layers.py --apply）；消费方 src/data/universe_filter.py、工具链 fill_internal_gaps.py / error_oriented_audit.py"
+    },
+    {
+      "key": "stale_status",
+      "frequency": "daily",
+      "paths": ["meta/universe/stale_status.parquet"],
+      "note": "停更台账：日更收尾按 daily_index 缺口重算（src/data/quality/stale_status.py 的 build_stale_status）；消费方体检 _universe_row（不计断裂）与宇宙层构建"
     }
   ]
 }

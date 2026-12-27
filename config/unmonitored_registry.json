@@ -108,6 +108,48 @@
       "reason": "权威清单里登记但磁盘无此文件（待复核清单未落正式表），不构成陈旧",
       "rebuild_trigger": "若恢复待复核流程，另建正式表并登记契约",
       "registered": "2026-12-27"
+    },
+    {
+      "rel_path": "meta/etf_gap_calendar.parquet",
+      "category": "on_demand",
+      "reason": "证据不足，暂豁免：全仓 *.py 对 etf_gap_calendar 的写入/读取点 0 命中（grep 覆盖 src/ tools/ tests/ scripts/），既无消费方也无生成脚本可证更新周期，疑为一次性产物或仓外脚本落盘",
+      "rebuild_trigger": "一旦出现消费方，先补生成脚本与更新周期再登记进 config/dataset_freshness_contract.json",
+      "registered": "2026-12-28"
+    },
+    {
+      "rel_path": "meta/events/proxy/equity_issue_proxy.parquet",
+      "category": "event",
+      "reason": "定增事件代理表，事件驱动批量生成、未接日更；消费方 src/data/events.py:456，事件本身稀疏，无新增公告时内容末日合法停住",
+      "rebuild_trigger": "出现新定增公告或代理口径变更后重跑代理生成脚本，并留新旧行数与段级对拍",
+      "registered": "2026-12-28"
+    },
+    {
+      "rel_path": "meta/events/proxy/unlock_proxy.parquet",
+      "category": "event",
+      "reason": "限售解禁代理表，事件驱动批量生成、未接日更；消费方 src/data/events.py:496，事件稀疏，无新增解禁时内容末日合法停住",
+      "rebuild_trigger": "出现新解禁公告或代理口径变更后重跑代理生成脚本，并留新旧行数与段级对拍",
+      "registered": "2026-12-28"
+    },
+    {
+      "rel_path": "meta/research_inputs/analysis_monthly.parquet",
+      "category": "on_demand",
+      "reason": "研究面板阶段 1/3，由 tools/research/build_analysis_monthly.py 手工构建、未接日更；消费方 tools/research/build_multifactor_signals.py，只在开研究单时重建",
+      "rebuild_trigger": "开因子/信号研究单时按需重跑 tools/research/build_analysis_monthly.py",
+      "registered": "2026-12-28"
+    },
+    {
+      "rel_path": "meta/research_inputs/new_factors.parquet",
+      "category": "on_demand",
+      "reason": "研究面板阶段 3/3（accruals/sue 等扩展因子），由 tools/research/build_new_factors.py 手工构建；消费方 tools/research/build_multifactor_signals.py:56，随研究单重建",
+      "rebuild_trigger": "study 单需要新因子时按需重跑 tools/research/build_new_factors.py（须先有 analysis_monthly）",
+      "registered": "2026-12-28"
+    },
+    {
+      "rel_path": "meta/universe/listing_intervals.parquet",
+      "category": "on_demand",
+      "reason": "上市区间派生表，由 src/data/quality/listing_intervals.py 手工 --write 生成、未接日更；消费方 tools/build_universe_layers.py 的 UPSTREAM_FILES、src/data/quality/l0_health.py、tools/build_breadth_ma.py，每次重建前现算亦可",
+      "rebuild_trigger": "新股上市/退市或 universe_layers 周更重建前，跑 python -m src.data.quality.listing_intervals --write",
+      "registered": "2026-12-28"
     }
   ]
 }
