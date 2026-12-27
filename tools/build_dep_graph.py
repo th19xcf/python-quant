@@ -17,6 +17,8 @@ r"""包级 import 依赖图生成器（``docs/代码依赖图.md``）。
 - **相对导入**：按文件所在包上溯 ``level`` 解析，与 ``src.`` 绝对导入等价处理；
 - **循环依赖**：对包级边做 Tarjan 强连通分量，分量内节点数 > 1 或存在自环即算
   循环，逐个列出（只报告，不改代码）；
+- **人工段**：``MANUAL:BEGIN`` 与 ``MANUAL:END`` 两行标记之间是人工维护内容（如拆环
+  约定），重写时从既有文件原样带回；既有文件没有该段就不写，不留空段；
 - **幂等**：输出不含生成时刻与文件系统时间，连跑两次逐字节一致。
 
 只读约束：本脚本只读 ``src/**/*.py`` 与 ``tools/*.py``，只写 ``docs/`` 下一份 md
@@ -42,6 +44,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEP_MAP_MD = ROOT / 'docs' / '代码依赖图.md'
+
+#: 人工段标记：整文件重写时，两行标记之间的内容从既有文件原样带回。
+MANUAL_BEGIN = '<!-- MANUAL:BEGIN -->'
+MANUAL_END = '<!-- MANUAL:END -->'
 
 #: 顶层模块节点（``src/main.py`` 这类直接放在 ``src/`` 下的文件）。
 SRC_ROOT_NODE = 'src'
@@ -227,6 +233,17 @@ def _mermaid_id(name: str) -> str:
     return ''.join(ch if ch.isalnum() else '_' for ch in name)
 
 
+def extract_manual(text: str) -> str | None:
+    """从既有文件取人工段（含两行标记）；无标记或标记不闭合返回 ``None``。"""
+    start = text.find(MANUAL_BEGIN)
+    if start < 0:
+        return None
+    end = text.find(MANUAL_END, start)
+    if end < 0:
+        return None
+    return text[start:end + len(MANUAL_END)].strip('\n')
+
+
 def _degrees(graph: Graph) -> tuple[dict[str, int], dict[str, int]]:
     out_degree: dict[str, int] = dict.fromkeys(graph.nodes, 0)
     in_degree: dict[str, int] = dict.fromkeys(graph.nodes, 0)
@@ -236,8 +253,12 @@ def _degrees(graph: Graph) -> tuple[dict[str, int], dict[str, int]]:
     return out_degree, in_degree
 
 
-def render(graph: Graph) -> str:
-    """生成 ``docs/代码依赖图.md`` 全文（幂等，无时间戳）。"""
+def render(graph: Graph, manual: str | None = None) -> str:
+    """生成 ``docs/代码依赖图.md`` 全文（幂等，无时间戳）。
+
+    ``manual`` 是既有文件里取出的人工段（含两行标记），原样追加到文末；传
+    ``None`` 表示没有可沿用的段落，此时不写空段。
+    """
     node_count, edge_count, ref_total = graph.counts()
     cycles = detect_cycles(sorted(graph.nodes), sorted(graph.edges))
     out_degree, in_degree = _degrees(graph)
@@ -302,6 +323,8 @@ def render(graph: Graph) -> str:
     else:
         lines.append('无：包级依赖图是有向无环图（DAG）。')
     lines.append('')
+    if manual:
+        lines += [manual, '']
     return '\n'.join(lines)
 
 
@@ -315,12 +338,20 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
+def _render_for(graph: Graph, target: Path) -> str:
+    """渲染全文，并把既有文件里的人工段原样带到同一位置。"""
+    manual = (extract_manual(target.read_text(encoding='utf-8'))
+              if target.is_file() else None)
+    return render(graph, manual)
+
+
 def refresh(root: Path = ROOT, md_path: Path | None = None) -> tuple[bool, int, int]:
     """重算并落盘（内容未变不重写），返回（是否写入, 边数, 循环组数）。"""
     graph = collect(root)
-    text = render(graph)
+    target = md_path or DEP_MAP_MD
+    text = _render_for(graph, target)
     cycles = detect_cycles(sorted(graph.nodes), sorted(graph.edges))
-    return _write_if_changed(md_path or DEP_MAP_MD, text), len(graph.edges), len(cycles)
+    return _write_if_changed(target, text), len(graph.edges), len(cycles)
 
 
 def check(root: Path = ROOT, md_path: Path | None = None) -> int:
@@ -328,7 +359,7 @@ def check(root: Path = ROOT, md_path: Path | None = None) -> int:
     started = time.perf_counter()
     target = md_path or DEP_MAP_MD
     graph = collect(root)
-    text = render(graph)
+    text = _render_for(graph, target)
     node_count, edge_count, ref_total = graph.counts()
     problems: list[str] = []
     if not target.is_file():

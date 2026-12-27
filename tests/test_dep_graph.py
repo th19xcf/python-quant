@@ -68,6 +68,23 @@ def test_check_fails_when_file_missing(tmp_path):
     assert dep_graph.check(REPO_ROOT, tmp_path / '不存在.md') != 0
 
 
+def test_manual_block_survives_repeated_writes(tmp_path):
+    """人工段连跑两次写盘都不丢，且 --check 不会因它恒判不一致。"""
+    target = tmp_path / '代码依赖图.md'
+    graph = dep_graph.collect(REPO_ROOT)
+    target.write_text(dep_graph.render(graph), encoding='utf-8')
+    # 没有人工段时不得凭空写出空段
+    assert dep_graph.MANUAL_BEGIN not in target.read_text(encoding='utf-8')
+
+    manual = (f'{dep_graph.MANUAL_BEGIN}\n## 五、拆环约定\n\n- 人工内容\n'
+              f'{dep_graph.MANUAL_END}')
+    target.write_text(dep_graph.render(graph, manual), encoding='utf-8')
+    for _ in range(2):
+        assert dep_graph.refresh(REPO_ROOT, target)[0] is False
+        assert manual in target.read_text(encoding='utf-8')
+    assert dep_graph.check(REPO_ROOT, target) == 0
+
+
 def test_detect_cycles_both_ways():
     """有环要报出来，无环（含长链、菱形）必须报 0 组。"""
     assert dep_graph.detect_cycles(['a', 'b'], [('a', 'b'), ('b', 'a')]) == [['a', 'b']]
