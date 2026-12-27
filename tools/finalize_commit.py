@@ -341,8 +341,49 @@ def print_plan(changes: list[Change], chosen: set[str]) -> None:
         print(f'  {family}: {head}{more}')
 
 
+_PATH_PREFIXES = ('./', '../', '.\\', '..\\', 'work/', 'work\\', 'docs/', 'docs\\')
+_PATH_SUFFIXES = ('.txt', '.md', '.json', '.csv')
+
+
+def _path_like_reason(value: str) -> str:
+    """判定「文本参数被误传成文件路径」，命中返回依据，否则返回空串。
+
+    只对单行、无空白的取值判定（含空格或换行的正文是合法内联文本，不误伤）：
+      1. 以 ``./`` ``../`` ``work/`` ``work\\`` ``docs/`` ``docs\\`` 开头；
+      2. 以 ``C:`` 形式盘符开头；
+      3. 以 ``.txt`` ``.md`` ``.json`` ``.csv`` 结尾（同名文件常见于临时文件）；
+      4. 该取值在磁盘上确实存在（决定性证据）。
+    """
+    text = value.strip()
+    if not text or any(ch.isspace() for ch in text):
+        return ''
+    if text[1:3] in (':/', ':\\') and text[0].isalpha():
+        return '盘符绝对路径'
+    if text.startswith(_PATH_PREFIXES):
+        return '以 ./ ../ 或 work/ docs/ 等目录开头'
+    if text.lower().endswith(_PATH_SUFFIXES):
+        return '以 .txt/.md/.json/.csv 等文件后缀结尾'
+    if os.path.exists(text):
+        return '同名文件/目录在磁盘上确实存在'
+    return ''
+
+
+def reject_path_like(value: str, flag: str, hint: str) -> None:
+    """文本型参数收到路径形态取值时直接报错，避免把路径字符串当成文本落库。"""
+    reason = _path_like_reason(value)
+    if reason:
+        raise FinalizeError(
+            f'{flag} 收到的是文件路径 `{value.strip()}`（{reason}），该参数只接受内联文本；{hint}'
+        )
+
+
 def validate_message(message: str) -> str:
-    """校验提交信息：非空、无空行、无 BOM；返回去掉首尾换行的正文。"""
+    """校验提交信息：非空、无空行、无 BOM、非路径；返回去掉首尾换行的正文。"""
+    reject_path_like(
+        message, '--message',
+        '请把提交信息直接写在 --message 的引号里（例如 --message "chore(tools): 收尾脚本"）；'
+        '本工具不支持从文件读取提交信息。',
+    )
     if message.startswith('\ufeff') or message.encode('utf-8').startswith(BOM):
         raise FinalizeError('提交信息不得带 BOM')
     text = message.replace('\r\n', '\n').replace('\r', '\n').strip('\n')
@@ -2008,6 +2049,12 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = None
     try:
+        for flag, value in (
+            ('--title', args.title),
+            ('--topic', args.topic),
+            ('--skip-token-gate-reason', args.skip_token_gate_reason),
+        ):
+            reject_path_like(value, flag, '请把该文本直接写进命令（若需长文本，先自行读文件再内联传入）。')
         selectors = normalize_selectors(args.paths)
         message = validate_message(args.message)
         changes = list_changes()
