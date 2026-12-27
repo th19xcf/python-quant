@@ -33,10 +33,19 @@
   逐位一致（回归用例 ``test_default_start_keeps_legacy_window`` 守着
   ``resolve_start`` 的返回值）。
 
+``--daily``：把判决基准展开成逐日净值正式产物（口径定版见
+``work/等权基准逐日净值_结论_2026-12-27.md``）：期内成分固定、权重 buy-and-hold
+自然漂移（不每日重置等权）；买点 ``t+1`` 与卖点 ``t+h+1`` 用后复权 ``open``、期内
+中间日 ``t+2..t+h`` 用后复权 ``close`` 标记；期终结转强制取判决序列的期收益，故
+逐日净值在每个 ``t+h+1`` 与 21 日序列逐点吻合。指标定义唯一出处是
+:func:`risk_metrics`。**不传 ``--daily`` 时输出逐位不变**，判据位仍是 195 期 /
+21 日 / 8.4781%。
+
 用法::
 
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --json work/bench.json
+    .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --daily --json work/bench.json
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --step 20 --horizon 20
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --start 2005-01-04
     .venv\\Scripts\\python.exe tools/benchmark_equal_weight.py --load-start 2005-01-04
@@ -72,6 +81,8 @@ SAMPLE_START = date(2010, 1, 1)
 #: 上市满 60 个交易日才纳入；信号日有效股数下限
 MIN_LISTED_DAYS = 60
 MIN_NAMES = 100
+#: 逐日产物的 Beta 参照指数（中证全指；不在库时自动跳过）
+BETA_INDEX = '000985.SH'
 
 
 def resolve_start(start: str | None = None,
@@ -278,6 +289,278 @@ def equal_weight_benchmark(
     }
 
 
+def _ffill_down(matrix: np.ndarray) -> np.ndarray:
+    """按期内存量标记价向下前向填充（停牌日权重冻结在最近一次可得价）。"""
+    out = matrix.copy()
+    for i in range(1, out.shape[0]):
+        missing = ~np.isfinite(out[i])
+        out[i][missing] = out[i - 1][missing]
+    return out
+
+
+def period_path(price: np.ndarray,
+                close: np.ndarray,
+                row: int,
+                cols: np.ndarray,
+                horizon: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """单期逐日净值比（buy-and-hold，期内不重置等权）。
+
+    Args:
+        price: 「交易日 × 标的」后复权 ``open`` 矩阵（``NaN`` 表示当日无价）。
+        close: 同形状的后复权 ``close`` 矩阵。
+        row: 信号日在交易日轴上的下标，买点 ``row+1``、卖点 ``row+horizon+1``。
+        cols: 当期成分标的的列下标。
+        horizon: 持有期（交易日）。
+
+    Returns:
+        ``(ratio, kept, raw, dropped, ffill_cells)``。``ratio`` 是该期 ``horizon+1``
+        个标记点的等权净值比（首点恒为 1）；``kept`` 为买入日有价、实际留在组合里的
+        列下标；``raw`` 是未填充的标记价矩阵；``dropped`` 为买入日无价被剔除的标的数；
+        ``ffill_cells`` 为期内被前向填充的「标的-日」数。
+    """
+    buy, sell = row + 1, row + horizon + 1
+    entry = price[buy][cols]
+    keep = np.isfinite(entry)
+    kept = cols[keep]
+    raw = np.empty((horizon + 1, kept.size), dtype=float)
+    raw[0] = entry[keep]
+    raw[1:horizon] = close[buy + 1:sell][:, kept]
+    raw[horizon] = price[sell][kept]
+    filled = _ffill_down(raw)
+    ratio = (filled / filled[0]).mean(axis=1)
+    return ratio, kept, raw, int((~keep).sum()), int(np.isnan(raw[1:]).sum())
+
+
+def risk_metrics(rets, dates, step: int = 1) -> dict:
+    """对一串收益序列算全套风险指标（日频 ``step=1``、期频 ``step=horizon``）。
+
+    指标定义唯一出处（别处不得另写一套）：
+
+    - ``cagr``：``nav[-1] ** (252 / (N * step)) - 1``，``nav = cumprod(1 + r)``；
+    - ``vol_ann``：``r.std(ddof=1) * sqrt(252 / step)``；
+    - ``sharpe``：``cagr / vol_ann``（几何口径）；``sharpe_arith`` 为
+      ``r.mean() * (252 / step) / vol_ann``（算术口径，仅作对照）；
+    - ``mdd``：``min(nav / cummax - 1)``，峰值序列含起点 1.0（故恒 ≤ 0）；
+    - ``calmar``：``cagr / abs(mdd)``；
+    - ``longest_under_trading_days``：净值严格低于历史峰值的最长连续观测数乘
+      ``step``（日频即交易日数）；
+    - ``mdd_recovery_trading_days``：自谷底恢复到前高所需观测数乘 ``step``，
+      未修复为 ``None``；``mdd_trough_date`` 为谷底日期；
+    - ``yearly``：按 ``dates`` 的年份切分，年内收益复利（首年以净值 1.0 起算）。
+    """
+    r = np.asarray(rets, dtype=float)
+    nav = np.cumprod(1.0 + r)
+    n = r.size
+    cagr = float(nav[-1] ** (TRADING_DAYS / (n * step)) - 1.0) if n else float('nan')
+    vol = float(r.std(ddof=1) * np.sqrt(TRADING_DAYS / step)) if n > 1 else float('nan')
+    sharpe = cagr / vol if vol else float('nan')
+    sharpe_arith = (float(r.mean() * (TRADING_DAYS / step) / vol)
+                    if vol else float('nan'))
+    peak = np.maximum.accumulate(np.concatenate(([1.0], nav)))[1:]
+    deficit = nav / peak - 1.0 if n else np.array([], dtype=float)
+    mdd = float(deficit.min()) if n else float('nan')
+    calmar = cagr / abs(mdd) if mdd else float('nan')
+    under = nav < peak
+    longest = cur = 0
+    for flag in under:
+        cur = cur + 1 if flag else 0
+        longest = max(longest, cur)
+    trough = int(np.argmin(deficit)) if n else 0
+    recover = None
+    if n:
+        for j in range(trough + 1, n):
+            if nav[j] >= peak[trough]:
+                recover = j
+                break
+    yearly: dict[str, float] = {}
+    prev_last, prev_year = 1.0, None
+    for i, d in enumerate(dates):
+        year = str(d)[:4]
+        if prev_year is not None and year != prev_year:
+            yearly[prev_year] = nav[i - 1] / prev_last - 1.0
+            prev_last = nav[i - 1]
+        prev_year = year
+    if prev_year is not None and n:
+        yearly[prev_year] = nav[-1] / prev_last - 1.0
+    return {
+        'N': int(n), 'step': int(step), 'cagr': cagr,
+        'mdd': mdd, 'vol_ann': vol, 'sharpe': sharpe,
+        'sharpe_arith': sharpe_arith, 'calmar': calmar,
+        'nav_end': float(nav[-1]) if n else float('nan'),
+        'longest_under_obs': int(longest),
+        'longest_under_trading_days': int(longest * step),
+        'mdd_trough_date': str(dates[trough]) if n else None,
+        'mdd_recovery_trading_days': int((recover - trough) * step)
+        if recover is not None else None,
+        'mdd_recovered': recover is not None,
+        'yearly': yearly,
+    }
+
+
+def beta_vs_index(rets, dates, index_code: str = BETA_INDEX,
+                  min_pairs: int = 200) -> dict:
+    """对指数（默认中证全指 ``000985.SH``）算 Beta 与相关系数。
+
+    两边都用同一日历日的简单日收益；指数不在库、读取失败或有效配对不足
+    ``min_pairs`` 时返回 ``beta=None`` 并在 ``skipped`` 说明原因，不抛错。
+    """
+    out: dict[str, object] = {'index': index_code, 'beta': None, 'corr': None,
+                              'n_days': 0}
+    try:
+        store = LocalQuoteStore(STORE, enabled=True)
+        idx = store.read_file('index', index_code).select(['date', 'close'])
+    except Exception as exc:  # noqa: BLE001 - 指数缺失不应打断逐日产物
+        out['skipped'] = f'{type(exc).__name__}: {exc}'
+        return out
+    idx = idx.sort('date').with_columns(
+        (pl.col('close') / pl.col('close').shift(1) - 1.0).alias('idx_ret'))
+    mapping = {str(d)[:10]: float(v) for d, v in
+               zip(idx['date'].to_list(), idx['idx_ret'].to_list(), strict=True)
+               if v is not None}
+    pairs = [(float(a), mapping[d]) for a, d in zip(rets, dates, strict=True)
+             if d in mapping]
+    if len(pairs) < min_pairs:
+        out['skipped'] = f'有效配对 {len(pairs)} 个 < {min_pairs}'
+        return out
+    a = np.array([item[0] for item in pairs])
+    b = np.array([item[1] for item in pairs])
+    out.update({'beta': float(np.cov(a, b)[0, 1] / b.var(ddof=1)),
+                'corr': float(np.corrcoef(a, b)[0, 1]),
+                'n_days': len(pairs)})
+    return out
+
+
+def daily_nav_series(panel: pl.DataFrame,
+                     basic: pl.DataFrame,
+                     st_intervals: pl.DataFrame | None,
+                     *,
+                     result: dict | None = None,
+                     index_code: str = BETA_INDEX,
+                     **kwargs) -> dict:
+    """把判决基准展开成逐日净值序列 + 全套指标（``--daily`` 的唯一实现）。
+
+    口径定版：``work/等权基准逐日净值_结论_2026-12-27.md``。成分、过滤、买点卖点、
+    复权全部复用 :func:`benchmark_panel` / :func:`equal_weight_benchmark`；本函数
+    只新增「期内逐日估值」与指标汇总。关键性质：
+
+    - 期内成分固定、权重 buy-and-hold 自然漂移，**不做每日重置等权**；
+    - 期终结转强制取判决序列的期收益（``fwd``，停牌隐式顺延），故逐日净值在每个
+      ``t+h+1`` 与 21 日序列逐点吻合（``selfcheck.endpoint_max_rel_gap``）；
+    - 逐日轴长度 = ``K * horizon``，与期轴 ``K * horizon / 252`` 年等价。
+
+    Args:
+        panel / basic / st_intervals: 同 :func:`benchmark_panel`。
+        result: 已算好的 :func:`equal_weight_benchmark` 结果，传入可省一次全量筛选。
+        index_code: 算 Beta 的指数代码；不在库时自动跳过并说明。
+        **kwargs: 透传 ``horizon`` / ``step`` / ``sample_start`` / ``min_names`` /
+            ``min_listed_days``；``--daily`` 要求 ``step == horizon``（期区间必须连续）。
+
+    Returns:
+        含 ``axis_days`` / ``metrics`` / ``sampled_metrics`` / ``selfcheck`` /
+        ``turnover_mean_per_period`` / ``beta`` / ``diagnostics`` / ``series`` 的字典。
+    """
+    horizon = int(kwargs.get('horizon', HORIZON))
+    step = kwargs.get('step')
+    if step is not None and int(step) != horizon:
+        raise ValueError(f'--daily 要求 step == horizon（当前 step={step} '
+                         f'horizon={horizon}）：期收益区间不连续，拼不出逐日轴')
+    if result is None:
+        result = equal_weight_benchmark(panel, basic, st_intervals, **kwargs)
+    members = benchmark_panel(panel, basic, st_intervals, **kwargs)
+
+    dates = panel['date'].unique().sort().to_list()
+    codes = panel['ts_code'].unique().sort().to_list()
+    grid = (panel.select(['date', 'ts_code', 'open', 'close'])
+            .join(pl.DataFrame({'date': dates,
+                                '_di': np.arange(len(dates), dtype=np.int64)}),
+                  on='date')
+            .join(pl.DataFrame({'ts_code': codes,
+                                '_ci': np.arange(len(codes), dtype=np.int64)}),
+                  on='ts_code'))
+    rows_i = grid['_di'].to_numpy()
+    cols_i = grid['_ci'].to_numpy()
+    price = np.full((len(dates), len(codes)), np.nan)
+    close = np.full((len(dates), len(codes)), np.nan)
+    price[rows_i, cols_i] = grid['open'].to_numpy().astype(float)
+    close[rows_i, cols_i] = grid['close'].to_numpy().astype(float)
+    didx = {d: i for i, d in enumerate(dates)}
+    cidx = {code: i for i, code in enumerate(codes)}
+    hold = {str(row['date'])[:10]: row['ts_code']
+            for row in members.group_by('date', maintain_order=True)
+            .agg(pl.col('ts_code')).iter_rows(named=True)}
+
+    periods = result['periods']
+    p_dates = [str(item['date'])[:10] for item in periods]
+    p_rets = np.array([float(item['return']) for item in periods], dtype=float)
+    p_nav = np.array([float(item['nav']) for item in periods], dtype=float)
+    daily_rets: list[float] = []
+    daily_dates: list[str] = []
+    period_end: list[str] = []
+    drift_weights: list[dict[str, float]] = []
+    hold_sets: list[set[str]] = []
+    dropped = ffill_cells = sell_missing = 0
+    settle_gap = 0.0
+    for p_date, target in zip(p_dates, p_rets, strict=True):
+        row = didx[date.fromisoformat(p_date)]
+        cols = np.array([cidx[code] for code in hold[p_date]], dtype=np.int64)
+        ratio, kept, raw, n_dropped, n_ffill = period_path(
+            price, close, row, cols, horizon)
+        dropped += n_dropped
+        ffill_cells += n_ffill
+        sell_missing += int((~np.isfinite(raw[-1])).sum())
+        settle_gap = max(settle_gap, abs(float(ratio[-1]) - (1.0 + float(target))))
+        ratio = ratio.copy()
+        ratio[-1] = 1.0 + float(target)
+        daily_rets.extend((ratio[1:] / ratio[:-1] - 1.0).tolist())
+        daily_dates.extend(str(v)[:10] for v in dates[row + 2:row + horizon + 2])
+        period_end.append(str(dates[row + horizon + 1])[:10])
+        weights = np.where(np.isfinite(raw[-1]), raw[-1] / raw[0], np.nan)
+        weights = np.nan_to_num(weights, nan=1.0)
+        weights = weights / weights.sum()
+        drift_weights.append({str(codes[j]): float(v)
+                              for j, v in zip(kept, weights, strict=True)})
+        hold_sets.append({str(codes[j]) for j in kept})
+
+    turns = []
+    for k in range(len(drift_weights) - 1):
+        drift = drift_weights[k]
+        target_set = hold_sets[k + 1]
+        equal = 1.0 / len(target_set)
+        turns.append(0.5 * sum(abs((equal if c in target_set else 0.0)
+                                   - drift.get(c, 0.0))
+                               for c in set(drift) | target_set))
+
+    nav = np.cumprod(1.0 + np.asarray(daily_rets, dtype=float))
+    if p_rets.size:
+        idx_end = np.cumsum([horizon] * p_rets.size) - 1
+        gap = float(np.max(np.abs(nav[idx_end] / p_nav - 1.0)))
+    else:
+        gap = float('nan')
+    daily = risk_metrics(daily_rets, daily_dates, 1)
+    sampled = risk_metrics(p_rets, period_end, horizon)
+    return {
+        'axis_days': int(len(daily_rets)),
+        'metrics': daily,
+        'sampled_metrics': sampled,
+        'selfcheck': {
+            'endpoint_max_rel_gap': gap,
+            'endpoint_tol': 1e-9,
+            'endpoint_pass': bool(np.isfinite(gap) and gap <= 1e-9),
+            'sampled_annual': float(sampled['cagr']),
+            'daily_annual': float(daily['cagr']),
+            'axis_equal': bool(np.isfinite(gap)
+                               and abs(daily['cagr'] - sampled['cagr']) < 1e-12),
+        },
+        'turnover_mean_per_period': float(np.mean(turns)) if turns else None,
+        'beta': beta_vs_index(daily_rets, daily_dates, index_code),
+        'diagnostics': {'dropped_buyday': dropped, 'ffill_cells': ffill_cells,
+                        'sell_missing': sell_missing,
+                        'max_endpoint_settlement_gap': settle_gap},
+        'series': [{'date': d, 'nav': float(v), 'ret': float(r)}
+                   for d, v, r in zip(daily_dates, nav, daily_rets, strict=True)],
+    }
+
+
 def load_panel(load_start: date = LOAD_START,
                load_end: date | None = None) -> tuple[pl.DataFrame, pl.DataFrame,
                                                       pl.DataFrame]:
@@ -316,6 +599,9 @@ def main(argv: list[str] | None = None) -> int:
                              '缺省值；用于前延到 2005 起读而判决样本仍从 2010 起算')
     parser.add_argument('--sample-start', default=None,
                         help='判决样本起点（默认 2010-01-01，或 --start 的值）')
+    parser.add_argument('--daily', action='store_true',
+                        help='另出逐日净值序列与全套日频指标（CAGR/MDD/波动/Sharpe/'
+                             'Calmar/水下/修复/分年度/Beta/换手）；不影响默认输出')
     args = parser.parse_args(argv)
 
     load_start, sample_start = resolve_start(args.start, args.sample_start,
@@ -325,12 +611,22 @@ def main(argv: list[str] | None = None) -> int:
         panel, basic, st_intervals, step=args.step, horizon=args.horizon,
         sample_start=sample_start,
         min_names=args.min_names, min_listed_days=args.min_listed)
+    if args.daily:
+        result['daily_nav'] = daily_nav_series(
+            panel, basic, st_intervals, result=result, step=args.step,
+            horizon=args.horizon, sample_start=sample_start,
+            min_names=args.min_names, min_listed_days=args.min_listed)
     if args.json_path:
         target = Path(args.json_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(result, ensure_ascii=False, indent=2),
                           encoding='utf-8')
     summary = {key: value for key, value in result.items() if key != 'periods'}
+    if args.daily:
+        # 逐日序列（4k+ 行）只落盘，不回显到终端
+        summary['daily_nav'] = {key: value
+                                for key, value in summary['daily_nav'].items()
+                                if key != 'series'}
     print(json.dumps(summary, ensure_ascii=False, indent=1))
     return 0
 
