@@ -137,12 +137,16 @@ def test_session_ledger_read_only_by_calendar_module() -> None:
     session/kind 用于解释差异日，不写台账（2026-11-23 随 A11-A14 固化接入）。
     ``src/data/manifest_semantics.py`` 只在语义侧车文本里引用台账路径，是
     纯字符串常量表，不读取台账内容（2026-12-12 随 trading_calendar 语义四项接入）。
+    ``src/data/industry_pit_probe.py`` 只定义路径常量 ``SESSION_LEDGER_REL`` 并
+    在 docstring 说明台账仅记例外日，交易日实际经 ``trading_calendar.get_calendar``
+    取得，全程不读写台账文件（2026-12-22 行业 PIT 月末快照修正时接入）。
     """
     #: 只登记契约/频率/语义文本、不读内容的元数据模块
     registry_only = {
         'src/data/dataset_contracts.py',
         'src/data/quality/dataset_cadence.py',
         'src/data/manifest_semantics.py',
+        'src/data/industry_pit_probe.py',
     }
     consumers = [
         path.relative_to(PROJECT_ROOT).as_posix()
@@ -152,3 +156,9 @@ def test_session_ledger_read_only_by_calendar_module() -> None:
     readers = [rel for rel in consumers if rel not in registry_only]
     assert readers == ['src/data/trading_calendar.py',
                        'src/data/quality/l0_health.py'], consumers
+    #: 新白名单条目自证：只定义路径常量、经 get_calendar 取交易日，不读写台账
+    probe_src = (PROJECT_ROOT / 'src/data/industry_pit_probe.py').read_text(encoding='utf-8')
+    assert 'SESSION_LEDGER_REL = Path(' in probe_src
+    assert 'read_parquet(SESSION_LEDGER_REL' not in probe_src
+    assert 'write_parquet(SESSION_LEDGER_REL' not in probe_src
+    assert 'get_calendar' in probe_src
