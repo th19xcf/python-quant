@@ -72,7 +72,7 @@ def test_maintenance_steps_include_required(monkeypatch):
     assert only == ['code_table', 'dividend', 'factor_cover', 'manifest',
                     'freshness', 'backup_consistency', 'dataset_health',
                     'ledger_gate', 'todo_scan', 'calendar_coverage',
-                    'exchange_holiday_probe']
+                    'exchange_holiday_probe', 'market_probe']
 
 
 def test_calendar_coverage_wired_in_both_tiers():
@@ -80,7 +80,9 @@ def test_calendar_coverage_wired_in_both_tiers():
     from tools import daily_update as du
 
     step_keys = [key for key, _, _ in du.STEP_PLAN]
-    for key in ('calendar_coverage', 'exchange_holiday_probe'):
+    # market_probe 同理：日历判休市时全量档被拒绝，探针只在维护档里才可能发现
+    # 「日历落后但市场其实开市」，两档都必须跑到。
+    for key in ('calendar_coverage', 'exchange_holiday_probe', 'market_probe'):
         assert key in me.MAINTENANCE_ONLY
         assert key in step_keys
     # 全量档由 maintenance_entry 的 DAILY_STEPS 调 daily_update 全量执行（不带 --only），

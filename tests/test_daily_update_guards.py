@@ -365,7 +365,9 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     # 非致命）：共 70 步。
     # 2026-12-24 新增 backup_gate_artifacts（gate 之后补备 artifacts/data_gate，
     # 非致命）：共 71 步。
-    assert len(keys) == 71
+    # 2026-12-28 新增 market_probe（当日行情探针：日历判休市但市场其实开市这类静默
+    # 漏跑，只读 1 根指数 bar 交叉判定，非致命）：共 72 步。
+    assert len(keys) == 72
     assert len(keys) == len(set(keys))
     # 派生校验：辅助键集不得残留计划里已删除的陈旧键。
     assert set(du.SOURCE_LAG_STEP_KEYS) <= set(keys)
@@ -374,6 +376,11 @@ def test_step_plan_keeps_hard_order_and_new_steps():
     assert keys.index('token_flush') < keys.index('code_table')
     # flush 失败只告警（critical=False），不得升级为致命阻断日更。
     assert not {key: critical for key, _, critical in du.STEP_PLAN}['token_flush']
+    # 2026-12-28：当日行情探针排在行情采集（fill）之前，且非致命、只走告警通道；
+    # 位置理由：休市日只看维护档，探针必须在「今天到底开不开市」被消费前给出结论。
+    assert keys.index('industry') < keys.index('market_probe') < keys.index('fill')
+    assert not {key: critical for key, _, critical in du.STEP_PLAN}['market_probe']
+    assert 'market_probe' in du.WARNING_STEP_KEYS
     assert keys.index('freshness') < keys.index('data_snapshot') < keys.index('version')
     # 排行榜快照必须在 version 之后：失效判据含 meta/data_version.json 与
     # daily_index / stock_basic / valuation_daily 的 size+mtime，生成在 version

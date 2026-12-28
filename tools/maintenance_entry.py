@@ -106,7 +106,10 @@ def _last_trading_day(day: date) -> date:
 MAINTENANCE_ONLY: tuple[str, ...] = (
     'code_table', 'dividend', 'factor_cover', 'manifest',
     'freshness', 'backup_consistency', 'dataset_health', 'ledger_gate', 'todo_scan',
-    'calendar_coverage', 'exchange_holiday_probe')
+    'calendar_coverage', 'exchange_holiday_probe',
+    # 休市档必须带当日行情探针：日历判休市时全量档被拒绝，行情步根本不跑，
+    # 「日历判休市但市场其实开市」只有在这里才可能被发现（只读 1 根指数 bar）。
+    'market_probe')
 
 
 def maintenance_steps(day: date) -> tuple[tuple[str, list[str]], ...]:

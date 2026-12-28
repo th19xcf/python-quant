@@ -619,6 +619,12 @@ STEP_PLAN: tuple[tuple[str, str, bool], ...] = (
     ('token_flush', 'token 流水队列补写（pending → logs/token_log.csv，非致命）', False),
     ('code_table', '证券码表（names.json / name_history / stock_basic）', False),
     ('industry', '行业快照', False),
+    # 2026-12-28：静默漏跑探针。maintenance_entry 按 trading_status 分流，判休市就只跑
+    # 维护档、行情步根本不执行；日历一旦落后（实际开市却判休市），当日行情缺口要等
+    # 事后 L0 体检 A2/A12 才暴露（那时要求 bar 已入库）。本步只拉 1 根指数日 bar 与当日
+    # 日历交叉判定，只告警、不写任何数据文件、不改 trading_calendar；排在行情采集
+    # （fill）之前，休市维护档同样执行（maintenance_entry.MAINTENANCE_ONLY）。
+    ('market_probe', '当日行情探针（日历 vs 源端当日 bar，非致命）', False),
     ('fill', '行情采集入库', True),
     ('build', '本地行情构建 + 末日断言', True),
     ('fund_quote', '基金行情刷新（通达信本地增量）', True),
@@ -3392,7 +3398,8 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency', 'mirror_sync',
                                'exchange_holiday_probe', 'todo_scan',
-                               'live_reconcile', 'backup_gate_artifacts'})
+                               'live_reconcile', 'backup_gate_artifacts',
+                               'market_probe'})
 #: 行情族两步：仅「末日落后目标（源端晚发布）」记 ``source_lag``，其余失败仍是真故障。
 SOURCE_LAG_STEP_KEYS = frozenset({'build', 'fund_quote'})
 #: 读行情末日的下游步骤：``source_lag`` 时它们的失败只算 amber，并注明基于 T-1 行情。
@@ -5279,6 +5286,54 @@ def _step_calendar_coverage(plan: _Plan,
     return True, detail
 
 
+def _probe_step_result(payload: dict[str, Any]) -> tuple[bool, str]:
+    """当日行情探针 JSON → 日更步结论。
+
+    只有「日历判休市但已有当日 bar」（日历落后）与「日历判开市、已过收盘仍无当日
+    bar」（源端滞后）返回 False 走告警通道；不可用与正常一律 True（只记 info），
+    两条路径都不改变日更退出码。
+    """
+    verdict = str(payload.get('verdict') or '')
+    detail = str(payload.get('detail') or verdict or '无输出')
+    if verdict in ('stale_calendar', 'missing_bar'):
+        return False, detail
+    return True, detail
+
+
+def _step_market_probe(plan: _Plan) -> tuple[bool, str]:
+    """当日行情探针（非致命）：日历判休市但市场其实开市这类静默漏跑的唯一可见口。
+
+    只读源端 1 根指数日 bar（单连接、串行、30s 上限）与当日交易日历交叉判定；
+    不写任何数据文件、不改 ``trading_calendar``、不改任何历史口径。命中告警的两类
+    结论走 ``WARNING_STEP_KEYS`` 的非致命 warning 通道；探针自身不可用（网络 /
+    解析 / 超时）只记一条 info，不判失败、不改退出码。排在行情采集之前，休市维护档
+    同样执行（``maintenance_entry.MAINTENANCE_ONLY``）。
+    """
+    del plan  # 探针只看当天日历与源端，与 --end / 本地末日无关
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / 'tools' / 'market_session_probe.py'),
+             '--run', '--json', '--timeout', '30'],
+            cwd=str(ROOT), capture_output=True, text=True,
+            encoding='utf-8', errors='replace', timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.info('[daily] 当日行情探针不可用（未跑通）：{}', exc)
+        return True, f'[info] 探针不可用（未跑通）：{type(exc).__name__}: {exc}'
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
+        logger.info('[daily] 当日行情探针输出不可解析')
+        return True, (f'[info] 探针不可用（输出不可解析）：'
+                      f'{tail[-1][:200] if tail else "无输出"}')
+    ok, detail = _probe_step_result(payload)
+    if ok:
+        logger.info('[daily] 当日行情探针：{}', detail)
+    else:
+        logger.warning('[daily] 当日行情探针告警：{}', detail)
+    return ok, detail
+
+
 def _step_exchange_holiday_probe(plan: _Plan) -> tuple[bool, str]:
     """交易所年度休市公告探测（周频，非致命）。
 
@@ -6141,6 +6196,7 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'todo_scan': lambda: _step_todo_scan(plan),
         'calendar_coverage': lambda: _step_calendar_coverage(plan),
         'exchange_holiday_probe': lambda: _step_exchange_holiday_probe(plan),
+        'market_probe': lambda: _step_market_probe(plan),
     }
     return [(key, name, critical, runners[key])
             for key, name, critical in STEP_PLAN]
