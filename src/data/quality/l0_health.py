@@ -91,14 +91,26 @@ def _stock_quote_glob(root: Path) -> str:
     return str(root / 'quotes' / 'stock' / '*' / '*.parquet')
 
 
-def _load_stock_dates(root: Path) -> tuple[list[date], pl.DataFrame, set[str]]:
+def _load_stock_quotes(root: Path) -> pl.DataFrame:
+    """一次性读入个股行情公共列（date/ts_code/OHLC）。
+
+    只合并扫描次数：A3 价格合法、A5 涨跌停、A7 退市匹配与自建交易日历共用
+    同一份帧，不改变任何检查的判据、阈值与扫描范围（仍为全历史、全标的）。
+    """
+    return (pl.scan_parquet(_stock_quote_glob(root))
+            .select('date', 'ts_code', 'open', 'high', 'low', 'close')
+            .collect())
+
+
+def _load_stock_dates(root: Path, quotes: pl.DataFrame | None = None
+                      ) -> tuple[list[date], pl.DataFrame, set[str]]:
     """行情实际交易日（自建日历）、逐日股票数与行情内标的集合。"""
-    lazy = pl.scan_parquet(_stock_quote_glob(root))
-    dates = (lazy.select('date').unique().collect()['date']
-             .drop_nulls().sort().to_list())
-    counts = (lazy.group_by('date').agg(pl.len().alias('actual'))
-              .sort('date').collect())
-    codes = set(lazy.select('ts_code').unique().collect()['ts_code'].to_list())
+    if quotes is None:
+        quotes = (pl.scan_parquet(_stock_quote_glob(root))
+                  .select('date', 'ts_code').collect())
+    dates = quotes['date'].drop_nulls().unique().sort().to_list()
+    counts = quotes.group_by('date').agg(pl.len().alias('actual')).sort('date')
+    codes = set(quotes['ts_code'].unique().to_list())
     return dates, counts, codes
 
 
@@ -254,10 +266,12 @@ def _check_a2(root: Path, cal: list[date], out: Path) -> Item:
     )
 
 
-def _check_a3(root: Path, out: Path) -> Item:
+def _check_a3(root: Path, out: Path,
+              quotes: pl.DataFrame | None = None) -> Item:
     """A3 价格合法：high/low 包络与价格为正。"""
-    lazy = pl.scan_parquet(_stock_quote_glob(root))
-    bad = lazy.select('date', 'ts_code', 'open', 'high', 'low', 'close').filter(
+    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+            else quotes.lazy())
+    bad = base.select('date', 'ts_code', 'open', 'high', 'low', 'close').filter(
         pl.col('high').is_null() | pl.col('low').is_null()
         | pl.col('open').is_null() | pl.col('close').is_null()
         | (pl.col('high') < pl.max_horizontal('open', 'close'))
@@ -328,10 +342,12 @@ def _check_a4(root: Path, out: Path, skip: bool = False) -> Item:
     )
 
 
-def _check_a5(root: Path, out: Path) -> Item:
+def _check_a5(root: Path, out: Path,
+              quotes: pl.DataFrame | None = None) -> Item:
     """A5 涨跌停：收盘价不得越过当日涨跌停价。"""
-    quotes = (pl.scan_parquet(_stock_quote_glob(root))
-              .select('date', 'ts_code', 'close').collect())
+    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+            else quotes.lazy())
+    quotes = base.select('date', 'ts_code', 'close').collect()
     files = sorted((root / 'meta' / 'limit' / 'daily').glob('limit_daily_*.parquet'))
     if not files:
         return Item('A5', '涨跌停', 'degraded', None,
@@ -427,12 +443,14 @@ def _check_a6(root: Path, out: Path, sample_size: int = 20) -> Item:
     )
 
 
-def _check_a7(root: Path, out: Path) -> Item:
+def _check_a7(root: Path, out: Path,
+              quotes: pl.DataFrame | None = None) -> Item:
     """A7 退市股：退市名单必须能在行情中匹配到。"""
     basic = pl.read_parquet(root / 'meta' / 'stock_basic.parquet')
     delisted = basic.filter(pl.col('status') == 'D')
-    last = (pl.scan_parquet(_stock_quote_glob(root))
-            .group_by('ts_code').agg(pl.col('date').max().alias('last_quote'))
+    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+            else quotes.lazy())
+    last = (base.group_by('ts_code').agg(pl.col('date').max().alias('last_quote'))
             .collect())
     joined = delisted.join(last, on='ts_code', how='left')
     joined = joined.with_columns(
@@ -1130,7 +1148,8 @@ def run_l0_health(root: Path | str, output_dir: Path | str | None = None,
     """执行 A1–A9 体检，返回结构化结果并落盘。"""
     started = time.perf_counter()
     root = Path(root)
-    cal, actual, quote_codes = _load_stock_dates(root)
+    quotes = _load_stock_quotes(root)
+    cal, actual, quote_codes = _load_stock_dates(root, quotes=quotes)
     cutoff = cal[-1] if cal else None
     stamp = cutoff.strftime('%Y%m%d') if cutoff else datetime.now().strftime('%Y%m%d')
     work_dir = Path(output_dir) if output_dir else Path('work') / f'l0_health_{stamp}'
@@ -1138,14 +1157,20 @@ def run_l0_health(root: Path | str, output_dir: Path | str | None = None,
     docs_dir = (Path(docs_dir) / f'l0_health_{stamp}'
                 if docs_dir else Path('docs') / 'evidence' / f'l0_health_{stamp}')
 
+    # 依赖共享行情帧的三项先算完并释放帧，避免与 A4 的复权全链同时驻留内存。
+    a3 = _check_a3(root, work_dir, quotes=quotes)
+    a5 = _check_a5(root, work_dir, quotes=quotes)
+    a7 = _check_a7(root, work_dir, quotes=quotes)
+    del quotes
+
     items = [
         _check_a1(root, cal, actual, quote_codes, work_dir),
         _check_a2(root, cal, work_dir),
-        _check_a3(root, work_dir),
+        a3,
         _check_a4(root, work_dir, skip=skip_factor),
-        _check_a5(root, work_dir),
+        a5,
         _check_a6(root, work_dir, sample_size=sample_size),
-        _check_a7(root, work_dir),
+        a7,
         _check_a8(root),
         _check_a9(root, cutoff),
         _check_a10(root, work_dir),
