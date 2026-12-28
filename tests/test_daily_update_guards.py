@@ -2667,6 +2667,85 @@ def test_print_run_summary_prints_top5(capsys, tmp_path: Path) -> None:
     assert '本地行情构建 8.0s（80.0%）' in out
 
 
+def test_print_run_summary_top5_shows_subprocess_calls(capsys, tmp_path: Path) -> None:
+    """Top N 行带子进程次数/耗时：外部请求多的步一眼可辨。"""
+    plan = types.SimpleNamespace(root=tmp_path, latest=date(2026, 12, 8),
+                                 range_label='x')
+    outcomes = [du._StepOutcome('build', '本地行情构建', True, True, '', 8.0,
+                                calls=2, call_seconds=7.5)]
+    assert du._print_run_summary(plan, outcomes, {}, 10.0) == 0
+    out = capsys.readouterr().out
+    assert '本地行情构建 8.0s（80.0%，子进程 2 次 7.5s）' in out
+
+
+def test_step_events_carry_times_rc_and_metrics(tmp_path, monkeypatch) -> None:
+    """分段记录：step_start/step_end 带起止时刻、rc、跳过标记、子进程次数与量化产出。"""
+    log_file = tmp_path / 'daily_update.log'
+    monkeypatch.setattr(du, 'DAILY_LOG', log_file)
+
+    def failed_step() -> tuple[bool, str]:
+        du._step_metrics().note_call('本地构建', 1.25)
+        return False, '变更 3 件 | 12 行 | rc=1'
+
+    steps = [('build', '本地行情构建', True, failed_step),
+             ('gate', '质量闸门', False, lambda: (True, du.SKIP_TAG + '未到周期'))]
+    outcomes = du._run_steps(steps)
+
+    assert outcomes[0].rc == 1 and outcomes[0].calls == 1
+    assert outcomes[0].call_seconds == pytest.approx(1.25)
+    assert outcomes[0].counts == {'files': 3, 'rows': 12}
+    assert outcomes[0].started_at and outcomes[0].ended_at
+    assert outcomes[1].status == 'skipped' and outcomes[1].rc is None
+
+    events = _read_events(log_file)
+    starts = [e for e in events if e.get('event') == 'step_start']
+    assert [e['step'] for e in starts] == ['build', 'gate']
+    assert starts[0]['ts'] == outcomes[0].started_at
+    ends = [e for e in events if e.get('event') == 'step_end']
+    assert ends[0]['rc'] == 1 and ends[0]['skipped'] is False
+    assert ends[0]['calls'] == 1 and ends[0]['call_seconds'] == 1.25
+    assert ends[0]['labels'] == ['本地构建']
+    assert ends[0]['counts'] == {'files': 3, 'rows': 12}
+    assert ends[0]['detail'] == '变更 3 件 | 12 行 | rc=1'
+    assert ends[1]['skipped'] is True and ends[1]['rc'] is None
+
+
+def test_step_history_appends_one_line_per_step(tmp_path, monkeypatch) -> None:
+    """每轮追加一份分步历史（一步一行），两轮后行数为步数×2（不覆盖前一轮）。"""
+    monkeypatch.setattr(du, 'WORK_LOG_DIR', tmp_path / 'logs')
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily_update.log')
+    monkeypatch.setenv('QUANT_RUN_TOKEN', json.dumps({'run_id': 'run-20261228-1'}))
+    plan = types.SimpleNamespace(latest=date(2026, 12, 28), range_label='2026-12-28 日更')
+    outcomes = [
+        du._StepOutcome('build', '本地行情构建', True, True, '变更 3 件', 12.0,
+                        started_at='2026-12-28T18:00:00', ended_at='2026-12-28T18:00:12',
+                        rc=0, calls=2, call_seconds=9.5, counts={'files': 3}),
+        du._StepOutcome('gate', '质量闸门', False, True, '未到周期', 0.5,
+                        category=du.PRECHECK_SKIP_CATEGORY, skipped=True,
+                        started_at='2026-12-28T18:00:12', ended_at='2026-12-28T18:00:12'),
+    ]
+
+    path = du._write_step_history(plan, outcomes, 12.5, 0)
+    du._write_step_history(plan, outcomes, 12.5, 0)
+
+    assert path == tmp_path / 'logs' / f'daily_steps_{datetime.now():%Y%m%d}.jsonl'
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+    assert len(rows) == 4 and [row['step'] for row in rows] == ['build', 'gate'] * 2
+    assert rows[0]['run_id'] == 'run-20261228-1'
+    assert rows[0]['seconds'] == 12.0 and rows[0]['calls'] == 2
+    assert rows[0]['call_seconds'] == 9.5 and rows[0]['counts'] == {'files': 3}
+    assert rows[0]['started_at'] == '2026-12-28T18:00:00'
+    assert rows[1]['status'] == 'skipped' and rows[1]['rc'] is None
+    assert rows[1]['counts'] is None
+
+
+def test_detail_counts_extracts_only_known_numbers() -> None:
+    """量化产出只认白名单短语；拿不到的键不记，不写 0 或占位值。"""
+    assert du._detail_counts('变更 1,240 件 | 写入 3 个文件 | rc=0') == {
+        'files': 1240, 'written': 3}
+    assert du._detail_counts('已对齐 2026-12-28') == {}
+
+
 
 # --- 2026-12-14 P0：股本周更步采集心跳的三态语义 ---
 def _heartbeat_payload(path: Path) -> dict:
