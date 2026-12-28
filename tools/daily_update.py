@@ -1754,6 +1754,7 @@ def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
                          else str(ROOT) + os.pathsep + existing)
     if env_extra:
         env.update(env_extra)
+    started_call = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True,
                             encoding='utf-8', errors='replace', env=env)
@@ -1765,6 +1766,7 @@ def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
             stdout, stderr = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             stdout, stderr = '', ''
+        _step_metrics().note_call(label, time.perf_counter() - started_call)
         _append_console(label, 'stdout', stdout)
         _append_console(label, 'stderr', stderr)
         logger.warning('[daily] {} 超时（>{:.0f}s），已终止整棵进程树并记失败',
@@ -1781,6 +1783,7 @@ def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
         tail = '\n'.join((stderr or stdout or '').strip().splitlines()[-5:])
         if tail:
             sys.stderr.write(f'[daily] {label} 失败输出（末尾 5 行）：\n{tail}\n')
+    _step_metrics().note_call(label, time.perf_counter() - started_call)
     return proc.returncode
 
 
@@ -3513,6 +3516,14 @@ class _StepOutcome:
     category: str = ''
     skipped: bool = False
     traceback: str = ''
+    # 分段观测：起止时刻、子进程退出码、本步派生的子进程次数与耗时（外部请求代理指标）、
+    # 从 detail 抽出的量化产出。默认值让既有构造方式（位置参数 9 个）保持可用。
+    started_at: str = ''
+    ended_at: str = ''
+    rc: int | None = None
+    calls: int = 0
+    call_seconds: float = 0.0
+    counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -3550,6 +3561,85 @@ def _step_exit_code(detail: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+#: 分段历史里明细只留首行、且不超过该长度（够看「失败摘要」，不撑爆一行 JSONL）。
+DETAIL_LINE_MAX_CHARS = 200
+
+#: 从明细里抽量化产出的白名单：键 → 正则（第一条命中为准）。只抽能跨轮比较的数字，
+#: 用于区分「慢是因为数据多」与「卡在外部请求」；抽不到就不记，不写占位值。
+_DETAIL_COUNT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ('files', re.compile(r'变更 (\d[\d,]*) 件')),
+    ('diffs', re.compile(r'差异 (\d[\d,]*) 件')),
+    ('rows', re.compile(r'(\d[\d,]*) 行')),
+    ('written', re.compile(r'写入 (\d[\d,]*) 个文件')),
+    ('covered', re.compile(r'覆盖 (\d[\d,]*)/\d[\d,]*')),
+    ('total', re.compile(r'覆盖 \d[\d,]*/(\d[\d,]*)')),
+    ('rows_written', re.compile(r'回写 (\d[\d,]*) 条')),
+    ('missing', re.compile(r'缺失 (\d[\d,]*)')),
+    ('codes', re.compile(r'(\d[\d,]*) 只')),
+)
+
+
+def _detail_line(detail: str, limit: int = DETAIL_LINE_MAX_CHARS) -> str:
+    """明细压成一行（只取首行并截断），供事件与分段历史保留「失败摘要一行」。"""
+    lines = (detail or '').strip().splitlines()
+    return lines[0][:limit] if lines else ''
+
+
+def _detail_counts(detail: str) -> dict[str, int]:
+    """从步骤明细里抽量化产出（件数 / 行数 / 覆盖数等）；抽不到返回空 dict。"""
+    counts: dict[str, int] = {}
+    for name, pattern in _DETAIL_COUNT_PATTERNS:
+        match = pattern.search(detail or '')
+        if not match:
+            continue
+        try:
+            counts[name] = int(match.group(1).replace(',', ''))
+        except ValueError:
+            continue
+    return counts
+
+
+class _StepMetrics:
+    """单个步骤的量化观测：本步派生的子进程次数、累计耗时与调用标签。
+
+    子进程是外部请求（采集脚本）与重任务（构建 / 重建）的唯一入口，因此
+    ``calls`` / ``call_seconds`` 能把「卡在外部请求」与「本地算得久」区分开。
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.call_seconds = 0.0
+        self.labels: list[str] = []
+
+    def reset(self) -> None:
+        self.calls = 0
+        self.call_seconds = 0.0
+        self.labels = []
+
+    def note_call(self, label: str, seconds: float) -> None:
+        self.calls += 1
+        self.call_seconds += max(seconds, 0.0)
+        if label and len(self.labels) < 8:
+            self.labels.append(label)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {'calls': self.calls, 'call_seconds': round(self.call_seconds, 2),
+                'labels': list(self.labels)}
+
+
+#: 线程局部：``_run_steps`` 单线程串行跑步骤，``_parallel_map`` 的线程另有自己的实例，
+#: 不会把并行子任务的调用记到当前步骤上。
+_STEP_METRICS = threading.local()
+
+
+def _step_metrics() -> _StepMetrics:
+    metrics = getattr(_STEP_METRICS, 'value', None)
+    if metrics is None:
+        metrics = _StepMetrics()
+        _STEP_METRICS.value = metrics
+    return metrics
+
+
 def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
                state: dict[str, Any] | None = None, *,
                skipped: dict[str, str] | None = None,
@@ -3579,6 +3669,11 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     stale = STALE_DOWNSTREAM_KEYS if stale_keys is None else frozenset(stale_keys)
     for key, name, critical, func in steps:
         started = time.perf_counter()
+        started_at = datetime.now().isoformat(timespec='seconds')
+        metrics = _step_metrics()
+        metrics.reset()
+        _log_event({'event': 'step_start', 'pid': os.getpid(), 'step': key,
+                    'name': name, 'critical': critical, 'ts': started_at})
         category = ''
         skipped_step = False
         warned_step = False
@@ -3623,14 +3718,31 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
             source_lag = True
         if warned_step and not category:
             category = WARNING_CATEGORY
-        outcomes.append(_StepOutcome(key, name, critical, ok, detail, elapsed,
-                                     category, skipped_step, tb_text))
+        ended_at = datetime.now().isoformat(timespec='seconds')
+        rc = _step_exit_code(detail)
+        calls = metrics.snapshot()
+        metrics.reset()
+        counts = _detail_counts(detail)
+        outcomes.append(_StepOutcome(
+            key, name, critical, ok, detail, elapsed, category, skipped_step, tb_text,
+            started_at=started_at, ended_at=ended_at, rc=rc,
+            calls=calls['calls'], call_seconds=calls['call_seconds'], counts=counts))
         # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
+        # 起止时刻 / rc / 跳过 / 子进程次数 / 量化产出同条留给分段历史与 Top N 归因。
         _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
                     'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
                     'category': category or None,
+                    'skipped': outcomes[-1].status == 'skipped',
+                    'rc': rc,
+                    'started_at': started_at,
+                    'ended_at': ended_at,
                     'seconds': round(elapsed, 2),
-                    'ts': datetime.now().isoformat(timespec='seconds')})
+                    'calls': calls['calls'],
+                    'call_seconds': calls['call_seconds'],
+                    'labels': calls['labels'],
+                    'counts': counts or None,
+                    'detail': _detail_line(detail),
+                    'ts': ended_at})
         if state is not None and not ok and not critical and category != 'source_lag':
             state.setdefault('failed_noncritical', []).append({
                 'step': key, 'name': name, 'exit': _step_exit_code(detail),
@@ -6215,7 +6327,19 @@ def _slowest_steps(outcomes: Sequence[_StepOutcome], seconds: float,
         'name': item.name,
         'seconds': round(item.seconds, 2),
         'pct': round(100.0 * item.seconds / total, 1) if total else 0.0,
+        # 子进程次数/耗时：把「本地算得久」与「卡在外部请求」分开，归因不必再翻日志。
+        'calls': item.calls,
+        'call_seconds': round(item.call_seconds, 2),
+        'rc': item.rc,
     } for item in ranked]
+
+
+def _slow_line(item: dict[str, Any]) -> str:
+    """Top N 一行：``名称 12.3s（45.0%，子进程 3 次 10.1s）``。"""
+    text = f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%'
+    if item.get('calls'):
+        text += f'，子进程 {item["calls"]} 次 {item["call_seconds"]:.1f}s'
+    return text + '）'
 
 
 def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
@@ -6251,9 +6375,7 @@ def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
     print(_summary_line(plan, outcomes, state, seconds))
     top = _slowest_steps(outcomes, seconds) if slowest is None else list(slowest)
     if top:
-        print('[日更] 耗时 Top 5 | ' + ' | '.join(
-            f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%）'
-            for item in top))
+        print('[日更] 耗时 Top 5 | ' + ' | '.join(_slow_line(item) for item in top))
     for item in outcomes:
         if item.category == 'source_lag' and item.status != 'failed':
             print(f'[告警] {item.name}（源端当日数据滞后，本次基于 T-1 行情计算）| {item.detail}')
@@ -6464,6 +6586,59 @@ def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
     print(f'[日更] 状态卡 {path.as_posix()}（{counts["steps"]} 步 / '
           f'失败 {counts["failed"]} / 告警 {counts["warning"]} / '
           f'跳过 {counts["skipped"]} / 未运行 {counts["not_run"]}）')
+    return path
+
+
+def _step_history_path(day: date | None = None) -> Path:
+    """分步历史文件：按运行日一切、逐轮追加（``work/logs``，不进 ``data/``）。"""
+    return WORK_LOG_DIR / f'daily_steps_{(day or date.today()):%Y%m%d}.jsonl'
+
+
+def _write_step_history(plan: _Plan, outcomes: Sequence[_StepOutcome],
+                        seconds: float, code: int) -> Path | None:
+    """本轮分步历史：一步一行 JSONL，逐轮追加（不覆盖），供耗时长尾分析。
+
+    每行字段：``run_id`` / ``target_date`` / ``step`` / ``name`` / ``status`` /
+    ``skipped`` / ``critical`` / ``category`` / ``rc`` / ``started_at`` / ``ended_at`` /
+    ``seconds`` / ``calls`` / ``call_seconds`` / ``counts`` / ``detail``。
+    ``calls`` 与 ``call_seconds`` 是本步派生子进程的次数与耗时（外部请求与重任务
+    的代理指标），``counts`` 是从明细抽出的量化产出（件数 / 行数 / 覆盖数），
+    两者合起来即可判「慢是因为数据多」还是「卡在外部请求」。
+    与状态卡互不替代：状态卡是「一天一份、可读摘要」，本文件是「一轮一段、
+    逐轮追加的时间序列」。落盘失败只告警，不影响退出码。
+    """
+    now = datetime.now()
+    path = _step_history_path(now.date())
+    target = getattr(plan, 'latest', None)
+    run_id = _run_id()
+    common = {'schema': 1, 'run_id': run_id, 'pid': os.getpid(),
+              'date': now.date().isoformat(),
+              'target_date': target.isoformat() if target is not None else None,
+              'range': getattr(plan, 'range_label', ''),
+              'run_seconds': round(seconds, 2), 'run_exit': code}
+    lines = []
+    for item in outcomes:
+        record = dict(common)
+        record.update({
+            'step': item.key, 'name': item.name, 'critical': item.critical,
+            'status': item.status, 'category': item.category or None,
+            'skipped': item.status == 'skipped', 'rc': item.rc,
+            'started_at': item.started_at, 'ended_at': item.ended_at,
+            'seconds': round(item.seconds, 2),
+            'calls': item.calls, 'call_seconds': round(item.call_seconds, 2),
+            'counts': item.counts or None, 'detail': _detail_line(item.detail),
+        })
+        lines.append(json.dumps(record, ensure_ascii=False))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as handle:
+            handle.write('\n'.join(lines) + '\n')
+    except OSError as exc:
+        logger.warning('[daily] 分步历史落盘失败（不影响判定）：{}', exc)
+        return None
+    _log_event({'event': 'step_history', 'pid': os.getpid(), 'path': str(path),
+                'run_id': run_id, 'steps': len(lines),
+                'seconds': round(seconds, 2)})
     return path
 
 
@@ -6883,7 +7058,9 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
                if item[0] not in done]
     _write_step_card(plan, outcomes, state, seconds, slowest, code, not_run,
                      verbose=bool(getattr(args, 'verbose', False)))
+    history_path = _write_step_history(plan, outcomes, seconds, code)
     _log_event({'event': 'run_end', 'exit': code, 'seconds': round(seconds, 2),
+                'step_history': str(history_path) if history_path else None,
                 'slowest': slowest,
                 'failed': [item.key for item in outcomes if item.status == 'failed'],
                 'skipped': [item.key for item in outcomes if item.status == 'skipped'],
