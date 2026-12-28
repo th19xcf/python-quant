@@ -14,6 +14,10 @@ r"""不可重建数据资产备份 + SHA256 校验。
 （路径 / 字节数 / sha256 / mtime）；``--verify`` 逐项复算哈希。
 只做复制与校验，**绝不删除任何文件**。
 
+复制采用 rsync 式增量：清单枚举仍是全量，但目标端已存在且 size + mtime 一致、
+且旧 manifest 已有该键 sha256 时跳过复制与源侧哈希，只对新增/变更件复制并重算；
+``--verify`` 不受影响，仍对 manifest 内每件全量复算。
+
 源端已删除 / 改名 / 退役的副本不再属于在役清单，但可能是某份数据的唯一
 留存，只能归档：``archive_orphans`` 把它们整体移入备份目录下的
 ``_archived_orphans/``（保留相对路径、逐件比对移入前后 sha256）。
@@ -244,6 +248,10 @@ def collect_assets(root: Path) -> list[tuple[Path, str]]:
                   key=lambda item: item[1])
 
 
+def _mtime_iso(stat: os.stat_result) -> str:
+    return datetime.fromtimestamp(stat.st_mtime).isoformat(timespec='seconds')
+
+
 def _entry(path: Path, key: str) -> dict[str, Any]:
     stat = path.stat()
     return {
@@ -251,8 +259,50 @@ def _entry(path: Path, key: str) -> dict[str, Any]:
         'source_path': str(path),
         'bytes': stat.st_size,
         'sha256': _sha256(path),
-        'mtime': datetime.fromtimestamp(stat.st_mtime).isoformat(timespec='seconds'),
+        'mtime': _mtime_iso(stat),
     }
+
+
+def _load_previous_entries(dest: Path) -> dict[str, dict[str, Any]]:
+    """读旧 manifest 的条目（备份键 → 条目），供增量跳过复用 sha256。
+
+    缺失或不可解析时返回空表（退化为全量复制，不跳过任何件）。
+    """
+    manifest_path = dest / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return {}
+    try:
+        payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        logger.warning(f'旧 manifest 不可读，按全量复制处理: {manifest_path}')
+        return {}
+    return {
+        str(item['relative_path']).replace('\\', '/'): item
+        for item in payload.get('files', [])
+        if item.get('relative_path')
+    }
+
+
+def _can_skip_copy(previous: dict[str, Any] | None, path: Path,
+                   source_stat: os.stat_result, target: Path) -> bool:
+    """rsync 式判等：源/旧清单/目标三侧的 size 与 mtime 均一致才跳过。
+
+    旧清单没有 sha256（无法填充 manifest）或源路径换了（同键不同源）时一律重算。
+    """
+    if not previous or not previous.get('sha256'):
+        return False
+    if int(previous.get('bytes', -1)) != source_stat.st_size:
+        return False
+    if str(previous.get('mtime', '')) != _mtime_iso(source_stat):
+        return False
+    previous_source = previous.get('source_path')
+    if previous_source and str(previous_source) != str(path):
+        return False
+    if not target.is_file():
+        return False
+    target_stat = target.stat()
+    return (target_stat.st_size == source_stat.st_size
+            and abs(target_stat.st_mtime - source_stat.st_mtime) < 1.0)
 
 
 def _is_archived(relative: str) -> bool:
@@ -308,24 +358,56 @@ def archive_orphans(dest: Path, relatives: Iterable[str]) -> list[dict[str, Any]
 
 
 def _copy_assets(assets: Iterable[tuple[Path, str]],
-                 dest: Path) -> list[dict[str, Any]]:
-    """按 (源, 备份键) 复制到 dest 并返回 manifest 条目；复制逻辑唯一实现。"""
+                 dest: Path, *,
+                 previous: dict[str, dict[str, Any]] | None = None,
+                 stats: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """按 (源, 备份键) 复制到 dest 并返回 manifest 条目；复制逻辑唯一实现。
+
+    增量口径：旧 manifest 条目与源、目标两侧 size + mtime 均一致时跳过复制与
+    源侧哈希，沿用旧 sha256；其余件 ``copy2`` 后重算。枚举不因此减少，manifest
+    仍登记传入的每一件。``stats`` 可选，累计「枚举 / 实际拷贝 / 跳过 / 校验」四数。
+    """
     dest.mkdir(parents=True, exist_ok=True)
+    if previous is None:
+        previous = {}
+    if stats is None:
+        stats = {'enumerated': 0, 'copied': 0, 'skipped': 0, 'hashed': 0}
     entries: list[dict[str, Any]] = []
     for path, key in assets:
+        stats['enumerated'] += 1
         target = dest / key
         target.parent.mkdir(parents=True, exist_ok=True)
+        source_stat = path.stat()
+        old = previous.get(key)
+        if _can_skip_copy(old, path, source_stat, target):
+            stats['skipped'] += 1
+            entries.append({
+                'relative_path': key,
+                'source_path': str(path),
+                'bytes': source_stat.st_size,
+                'sha256': str(old['sha256']),
+                'mtime': _mtime_iso(source_stat),
+            })
+            continue
         shutil.copy2(path, target)
+        stats['copied'] += 1
         entries.append(_entry(path, key))
+        stats['hashed'] += 1
     return entries
 
 
 def backup(root: Path, dest: Path) -> dict[str, Any]:
-    """复制资产并写 manifest，返回清单载荷。"""
+    """复制资产并写 manifest，返回清单载荷（枚举全量、复制增量）。"""
     assets = collect_assets(root)
     if not assets:
         raise RuntimeError('没有找到任何不可重建资产，拒绝生成空备份')
-    entries = _copy_assets(assets, dest)
+    stats = {'enumerated': 0, 'copied': 0, 'skipped': 0, 'hashed': 0}
+    entries = _copy_assets(assets, dest,
+                           previous=_load_previous_entries(dest), stats=stats)
+    logger.info(
+        f'增量备份: 枚举 {stats["enumerated"]} 件 / 实际拷贝 {stats["copied"]} 件 / '
+        f'跳过 {stats["skipped"]} 件 / 校验 {stats["hashed"]} 件'
+    )
     payload = {
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'source_root': str(root),
@@ -371,7 +453,7 @@ def backup_gate_artifacts(root: Path, dest: Path) -> dict[str, Any]:
     payload = json.loads(manifest_path.read_text(encoding='utf-8'))
     entries = {str(item['relative_path']).replace('\\', '/'): item
                for item in payload.get('files', [])}
-    fresh = _copy_assets(assets, dest)
+    fresh = _copy_assets(assets, dest, previous=entries)
     entries.update({item['relative_path']: item for item in fresh})
     payload['files'] = sorted(entries.values(),
                               key=lambda item: item['relative_path'])

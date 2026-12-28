@@ -76,6 +76,7 @@
     "tests/test_backtest_trust_benchmark.py",
     "tests/test_backup_consistency_check.py",
     "tests/test_backup_critical_assets_archive.py",
+    "tests/test_backup_critical_assets_incremental.py",
     "tests/test_backup_root.py",
     "tests/test_baostock_schema_coverage.py",
     "tests/test_baseline_reclaim.py",
