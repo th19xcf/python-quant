@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import os
 import re
@@ -219,12 +220,31 @@ def _path_key(path: Path | str) -> str | None:
         return None
 
 
+@functools.lru_cache(maxsize=32768)
+def _real_key(text: str) -> str | None:
+    """软链兜底用的 ``resolve()`` 归一键，按路径字符串缓存。
+
+    ``_same`` 在每个登记节点 × 每个待回写文件上都要判一次相等，而 ``resolve()``
+    在 Windows 上是 ``_getfinalpathname`` 系统调用：2026-12-28 实测 21 万次相等判定
+    触发 56 万次 syscall、吃掉 manifest 回写段 186 s（全段 199 s）。路径字符串集合
+    在一轮内很小（变更件 + 登记条目），缓存后每条路径只解析一次，判定语义不变。
+    """
+    try:
+        return os.path.normcase(str(Path(text).resolve()))
+    except (OSError, ValueError):
+        return None
+
+
 def _same(left: Path, right: Path) -> bool:
     try:
         left_key = _path_key(left)
         if left_key is not None and left_key == _path_key(right):
             return True
-        return left.resolve() == right.resolve()
+        left_real = _real_key(os.fspath(left))
+        right_real = _real_key(os.fspath(right))
+        if left_real is not None and left_real == right_real:
+            return True
+        return str(left.absolute()).lower() == str(right.absolute()).lower()
     except OSError:
         return str(left.absolute()).lower() == str(right.absolute()).lower()
 

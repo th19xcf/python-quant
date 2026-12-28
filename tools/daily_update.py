@@ -3470,7 +3470,11 @@ STEP_PARALLEL_POOLS = MID_READONLY_POOL | TAIL_READONLY_POOL
 #: ``clean_set`` 112.4 / 62.0 s、``datamap`` 68.8 / 21.3 s、``double_run`` 71.8 / 50.5 s——
 #: 同段多个全盘扫描并发时互把对方拖慢 1.4~3.2 倍，而段耗时由最长的那个决定，并发
 #: 收益被互相拖慢吃掉。故只把这三个重步串起来，轻 IO 步照旧并行、与它们错峰重叠。
-HEAVY_IO_STEPS = frozenset({'clean_set', 'datamap', 'double_run'})
+#: 2026-12-28 补入同日实测的同类 IO 争抢步：``freshness``（47 表新鲜度扫描，复跑放大
+#: 2.5×）与 ``manifest``（全量 walk + 10k+ 侧车回写，与 clean_set/datamap 读写同一批
+#: 文件，重叠会把 268 s 拖到 400 s 级）。``manifest`` 当前是串行步（不在任何并行池
+#: 内），登记在此是防日后入池时与重步重叠；轻 IO 步仍可与它们错峰并发。
+HEAVY_IO_STEPS = frozenset({'clean_set', 'datamap', 'double_run', 'freshness', 'manifest'})
 
 #: 组目录 manifest 的写者步骤 → 加进程间互斥的共享文件（相对 store 根）。
 #: 这些写者是「读-改-写」同一份目录 manifest，并行段一旦纳入其中任一步骤，
@@ -4448,6 +4452,10 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     remaining_stock: list[str] = []
     remaining_fund: list[str] = []
     refreshed = False
+    #: 本轮是否要跑「行情内嵌副本 vs 因子快照」全量比对。末日均已对齐时本步只是空跑，
+    #: 全量比对（10k+ 件行情读盘）不再执行，一致性由后续 ``gate`` 步全量复核（同一判据，
+    #: 每轮必跑、致命）。刷新过或被显式跳过刷新时仍按原口径比对。
+    verify_copies = True
     if args.skip_factor_refresh:
         notes.append('已跳过刷新（--skip-factor-refresh）')
     else:
@@ -4456,6 +4464,7 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         if not stock_codes and not fund_codes:
             notes.append(
                 f'个股/基金因子末日均对齐行情（{_daily_index_end(plan.root)}），跳过不重算')
+            verify_copies = False
         else:
             _register_quote_paths(plan, 'stock', stock_codes)
             _register_quote_paths(plan, 'fund', fund_codes)
@@ -4483,6 +4492,9 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
             remaining_fund = _stale_factor_codes(plan.root, 'fund')
             if remaining_stock or remaining_fund:
                 notes.append(f'仍落后 个股 {len(remaining_stock)} 只 / 基金 {len(remaining_fund)} 只')
+    if not verify_copies:
+        notes.append('副本比对跳过（对齐口径已由 gate 步全量复核）')
+        return _skip(' | '.join(notes))
     detail = _factor_copy_detail(plan)
     mismatch = {kind: int(info.get('mismatch_codes') or 0)
                 for kind, info in detail.items()}
