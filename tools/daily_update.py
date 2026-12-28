@@ -2775,6 +2775,10 @@ def _run_build(*, since: date | None, end: date | None,
     return _run_module(cmd, '本地构建', env_extra=env)
 
 
+#: 构建前预扫的并发度：逐件只读源尾部 + 本地末行比对，判据不变，仅并发读。
+BUILD_PRESCAN_WORKERS = 8
+
+
 def _scan_build_targets(plan: _Plan) -> dict[str, Any]:
     """父进程一次性预扫全部源 ``.day``：判定 + 源文件指纹。
 
@@ -2789,7 +2793,8 @@ def _scan_build_targets(plan: _Plan) -> dict[str, Any]:
 
     return scan_targets(
         Path(tdx_root), plan.store, data_type='all',
-        codes=plan.codes, max_date=plan.latest)
+        codes=plan.codes, max_date=plan.latest,
+        max_workers=BUILD_PRESCAN_WORKERS)
 
 
 def _registered_rels(plan: _Plan, scans: dict[str, Any]) -> set[str]:

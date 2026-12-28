@@ -433,28 +433,47 @@ def _scan_key(path: Path | str) -> str:
 def scan_targets(
     tdx_path: Path, quote_store: LocalQuoteStore, *,
     data_type: str = 'all', codes: Iterable[str] | None = None,
-    max_date: date | None = None,
+    max_date: date | None = None, max_workers: int = 1,
 ) -> dict[str, TargetScan]:
     """扫描全部源 ``.day``，返回 ``{归一化源路径: 判定 + 指纹}``。
 
     父进程（日更）用它一次算清 stale 集合与源文件指纹，把结果传给构建子进程，
     避免子进程用同一判定再扫一遍（9,802 个源文件实测 10-15s）。单个源文件读
     失败按「不重写」处理并跳过，与构建循环里的跳过一致。
+
+    ``max_workers>1`` 时按文件并发执行同一判定（判据逐字未变，仅并发读源尾部
+    与本地件）；结果是 ``{路径: 判定}``，与串行完全等价。
     """
     wanted = {code.strip().upper() for code in (codes or ()) if code.strip()}
-    scans: dict[str, TargetScan] = {}
-    for kind, ts_code, path in discover_local_files(tdx_path, data_type):
-        if wanted and ts_code.upper() not in wanted:
-            continue
+    targets = [
+        (kind, ts_code, path)
+        for kind, ts_code, path in discover_local_files(tdx_path, data_type)
+        if not wanted or ts_code.upper() in wanted
+    ]
+
+    def _one(item: tuple[str, str, Path]) -> tuple[str, TargetScan] | None:
+        kind, ts_code, path = item
         try:
             stale = _target_is_stale(
                 quote_store, kind, ts_code, path, max_date=max_date)
             stat = path.stat()
         except (OSError, ValueError, RuntimeError):
-            continue
-        scans[_scan_key(path)] = TargetScan(
+            return None
+        return _scan_key(path), TargetScan(
             kind=kind, ts_code=ts_code, path=str(path), stale=stale,
             size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+
+    if max_workers <= 1:
+        results = map(_one, targets)
+        scans = dict(item for item in results if item is not None)
+        return scans
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    scans: dict[str, TargetScan] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for item in pool.map(_one, targets):
+            if item is not None:
+                scans[item[0]] = item[1]
     return scans
 
 
