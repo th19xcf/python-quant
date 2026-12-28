@@ -479,6 +479,24 @@
       "text": "write_parquet_atomic(frame, target)",
       "count": 1,
       "reason": "地域映射表 meta/region/area_map.parquet 为非契约静态映射表，UI 装配层直接读，故走原子写而不走 write_dataset"
+    },
+    {
+      "file": "tools/daily_audit_gate.py",
+      "text": "marks.write_parquet(out)",
+      "count": 1,
+      "reason": "双跑门禁重算产物只写 tmp 临时目录，供内存比对，不落正式数据集"
+    },
+    {
+      "file": "tools/extract_event_strength.py",
+      "text": "out.to_parquet(dst, index=False)",
+      "count": 1,
+      "reason": "LEGACY 派生件 meta/events/events_enriched.parquet 无 dataset 契约（不在 CONTRACTS 内），源表 events 只读，按非契约派生表豁免"
+    },
+    {
+      "file": "tools/paper_account/ledger.py",
+      "text": "frame.to_parquet(tmp, index=False)",
+      "count": 1,
+      "reason": "纸上交易账本 positions 的原子写临时件，落 paper_account 目录，非 47 张契约数据集"
     }
   ]
 }
