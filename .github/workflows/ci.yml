@@ -58,6 +58,7 @@ jobs:
             tools/refresh_fundflow_valuation_daily.py \
             tools/build_data_map.py \
             tools/system_selfcheck.py \
+            tools/build_dep_graph.py \
             tools/factor_report.py tools/performance_report.py \
             tools/factor_ic.py \
             tools/portfolio_optimize.py tools/data_closure_check.py \

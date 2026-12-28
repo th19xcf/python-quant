@@ -73,8 +73,10 @@ def test_registry_covers_all_tracked_scripts():
     assert not missing, f'已跟踪但未登记 {sorted(missing)}'
     assert not extra, f'已登记但未跟踪 {sorted(extra)}'
     # 2026-12-22 合法新增 tools/daily_audit_gate.py（日更双跑 / 对账两道数值门禁）：57 个。
-    assert len(official) == 57
-    assert len(legacy) == 198
+    # 2026-12-27 新增 tools/build_dep_graph.py：58 个；同日补登记 7 个已跟踪未登记的研究 /
+    # 内部模块进 legacy（无稳定 CLI 契约、mypy 未清零，故不升正式入口）：legacy 206 个。
+    assert len(official) == 58
+    assert len(legacy) == 206
 
 
 def _mypy_files() -> list[str]:

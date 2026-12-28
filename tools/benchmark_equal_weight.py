@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 无稳定 CLI 契约（内部计算 / 研究模块），只读运行；不纳入 mypy 与冒烟门禁
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """判决基准：同期同池等权全市场（``equal_weight_all_market`` + ``total_return``）。
 
 口径唯一出处：`docs/决策登记_基准口径与优化器开关_2026-12-24.md` §1.2。本工具

@@ -42,6 +42,9 @@ CLAIM_WORDS = ('已收口', '已标识', '已实现', '已落地')
 MISMATCH_DIRS = (ROOT / '.trae' / 'rules', ROOT / 'docs', ROOT / 'docs' / 'ops')
 HEADER_HINTS = ('token_log', 'token 流水', 'token流水', '流水行')
 COLUMN_CLAIM = re.compile(r'(\d+)\s*列')
+#: 自述「已过时 / 已更正」的留痕行不算现行口径声明（历史流水只增不改，
+#: 只能靠标记识别；2026-12-28 自查 #1 的 5 处误报来源）。
+STALE_MARKERS = ('过时', '原记', '已更正', '已被取代', '作废')
 DATE_PATTERNS = (re.compile(r'(\d{4})-(\d{2})-(\d{2})'), re.compile(r'(\d{4})(\d{2})(\d{2})'))
 BACKTICK = re.compile(r'`([^`\n]{2,90})`')
 SNAKE = re.compile(r'[a-z][a-z0-9_]{2,}')
@@ -241,10 +244,20 @@ def _git_tracked_tools() -> list[str]:
     ]
 
 
+def _claimed_columns(line: str) -> list[int]:
+    """取一行里声明的账本列数；非口径声明行（无表头提示 / 自述已过时）返回空。"""
+    if not any(hint in line for hint in HEADER_HINTS):
+        return []
+    if any(mark in line for mark in STALE_MARKERS):
+        return []
+    return [int(match.group(1)) for match in COLUMN_CLAIM.finditer(line)]
+
+
 def check_column_claim(names: list[str]) -> dict[str, Any]:
     """检查点①：文档/留痕声明的账本列数是否等于实际表头列数。"""
     actual = len(names)
     mismatches = []
+    sources: list[tuple[str, list[str]]] = []
     for base in MISMATCH_DIRS:
         if not base.is_dir():
             continue
@@ -253,28 +266,17 @@ def check_column_claim(names: list[str]) -> dict[str, Any]:
                 lines = path.read_text(encoding='utf-8', errors='ignore').splitlines()
             except OSError:
                 continue
-            for lineno, line in enumerate(lines, 1):
-                if not any(hint in line for hint in HEADER_HINTS):
-                    continue
-                for match in COLUMN_CLAIM.finditer(line):
-                    claimed = int(match.group(1))
-                    if claimed != actual:
-                        mismatches.append({
-                            'file': path.relative_to(ROOT).as_posix(),
-                            'line': lineno,
-                            'claimed': claimed,
-                            'text': line.strip()[:120],
-                        })
+            sources.append((path.relative_to(ROOT).as_posix(), lines))
     if GATE_SKIP_LOG.is_file():
-        for lineno, line in enumerate(
-                GATE_SKIP_LOG.read_text(encoding='utf-8', errors='ignore').splitlines(), 1):
-            if not any(hint in line for hint in HEADER_HINTS):
-                continue
-            for match in COLUMN_CLAIM.finditer(line):
-                claimed = int(match.group(1))
+        sources.append((
+            'work/logs/token_gate_skip.log',
+            GATE_SKIP_LOG.read_text(encoding='utf-8', errors='ignore').splitlines()))
+    for rel, lines in sources:
+        for lineno, line in enumerate(lines, 1):
+            for claimed in _claimed_columns(line):
                 if claimed != actual:
                     mismatches.append({
-                        'file': 'work/logs/token_gate_skip.log',
+                        'file': rel,
                         'line': lineno,
                         'claimed': claimed,
                         'text': line.strip()[:120],

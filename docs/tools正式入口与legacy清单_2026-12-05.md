@@ -1,16 +1,16 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（254 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`，正式入口 56 / legacy 198，总数 254）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（264 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`；2026-12-27 新增依赖图生成器 `build_dep_graph`；2026-12-28 补登记 `backtest_manifest_check`、`benchmark_equal_weight`、`excess_alignment`、`extract_event_strength`、`l3_portfolio_returns`、`market_regime`、`risk_circuit_grid` 七个无稳定 CLI 契约的内部计算 / 研究模块为 legacy，正式入口 58 / legacy 206，总数 264）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
-- **正式入口**：以下 56 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
+- **正式入口**：以下 58 个脚本是各自领域唯一推荐命令行入口，带稳定参数与 `--help`；CI 对其跑 ruff、mypy 与 `--help` 冒烟测试。
 - **legacy**：冻结，不再新增功能（缺陷修复除外）；脚本头部有 `[LEGACY]` 标记。**不删除、不重写逻辑**，仍可被正式入口内部调用。
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（56 个）
+## 二、正式入口（58 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -71,6 +71,7 @@
 | 55 | `tools/style_attribution.py` | 回测与评估 | 类 Barra 自建风格模型的收益归因（只读）：本地列存 → 十大风格暴露 → 逐日 √流通市值加权 WLS 估计申万 L1 行业与风格因子收益 → 用持仓快照把组合日收益分解为行业贡献 + 风格贡献 + 特质收益，逐日闭合并落 csv/markdown 到 `work/`；`unavailable` 风格不进回归与贡献合计（不填 0），不新增外购数据、不写 `data/`。 | `tests/test_style_attribution.py`；人工归因复盘与回测报告风格拆解 |
 | 56 | `tools/factor_ic.py` | 回测与评估 | 因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（`shift(-1)`）禁止前视，缺数据或缺列返回 `requires_data` 与退出码 3，不产假数值。 | `tests/test_factor_ic.py`；人工因子初筛与分层单调性复核 |
 | 57 | `tools/daily_audit_gate.py` | 日更与数据管线 | 日更两道数值门禁（只读 `data/`）：`--mode double-run` 对核心派生表在隔离临时目录重算并与正式产物做规范化行内容哈希比对（st_intervals 走 `build_store(output_dir=…)` 官方对拍入口，limit_daily 复刻 `_prepare+_apply_marks` 落盘前口径）；`--mode reconcile` 把核心表与写入期登记（manifest rows）及上游覆盖索引（`meta/daily_index.parquet`）逐项核对行数、标的数、日期覆盖首尾，并区分「我方少算」与「源端未发布」。任一表不一致即退出码 1，不设 warn-only；重算产物只落 `work/_scratch/` 并即时删除。配置与阈值来源见 `config/daily_audit_gates.json` 的 `basis`。 | `tools/daily_update.py` 的 `double_run` / `reconcile` 两步（critical）；`tests/test_daily_audit_gate.py`；人工复跑门禁 |
+| 58 | `tools/build_dep_graph.py` | 体检与校验 | 包级 import 依赖图生成（只读源码）：ast 扫描 src 与 tools 的 import，按包聚合产出 `docs/代码依赖图.md`（Mermaid + 边表 + 入出度排名 + 循环依赖），内置 `--check` 漂移校验。 | `docs/架构与数据流.md` 模块依赖段校准；人工巡检 |
 
 常用命令：
 
@@ -146,30 +147,30 @@ python tools/token_weekly_review.py
 python tools/token_weekly_review.py --log <token_log.csv> --out-dir work
 ```
 
-## 三、legacy 清单（197 个）
+## 三、legacy 清单（206 个）
 
 替代入口列填写正式入口路径；填「无」表示只读研究 / 展示 / 一次性工具，冻结保留。
 
-### 3.1 已知边界（legacy 198 个）
+### 3.1 已知边界（legacy 206 个）
 
 - **只保证**：`python -m compileall -q tools scripts` 可编译、脚本头部有 `[LEGACY]` 标记、被正式入口内部调用时仍可用。
-- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 56 个正式入口，不列本清单；冒烟测试同理。
-- **为什么不整目录放开**：一次性把 198 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
+- **不承诺**：mypy 类型检查与 pytest 测试覆盖。`pyproject.toml [tool.mypy] files` 只列 58 个正式入口，不列本清单；冒烟测试同理。
+- **为什么不整目录放开**：一次性把 206 个脚本纳入 mypy 会把大量存量类型错误灌入门禁，让棘轮失去「只增不减」的信号；逐个纳入才有意义。
 - **将来纳入条件**：某个 legacy 脚本被提升为正式入口（同一提交更新 `config/tools_entrypoints.json`、本文、CI ruff 清单、`[tool.mypy] files` 与冒烟测试），或该脚本出现线上缺陷且需要长期维护。单脚本纳入时须同时清零其 mypy 错误，或按 `tools/mypy_ratchet.py` 规则登记基线并说明原因。
 - **禁止**：以「缺类型 / 缺测试」为由把 legacy 当缺陷反复提单；legacy 只做最小缺陷修复，不新增功能。
 
 | 类别 | 数量 | 替代入口 |
 |---|---:|---|
-| 日更与数据管线（采集 / 构建 / 补数 / 派生） | 63 | `tools/daily_update.py` |
-| 体检、校验与审计 | 46 | `tools/dataset_health_check.py` |
+| 日更与数据管线（采集 / 构建 / 补数 / 派生） | 64 | `tools/daily_update.py` |
+| 体检、校验与审计 | 47 | `tools/dataset_health_check.py` |
 | 数据修复 | 7 | `tools/repair_quote_anomalies.py` |
 | 记账与台账 | 5 | `tools/task_ledger.py` |
 | 运维、备份与巡检 | 10 | `tools/maintenance_entry.py` |
-| 研究与回测试验（只读，冻结） | 59 | 无 |
+| 研究与回测试验（只读，冻结） | 65 | 无 |
 | 报告与展示（非运维周报） | 3 | 无 |
-| 一次性迁移与内部工具 | 3 | 无 |
+| 一次性迁移与内部工具 | 5 | 无 |
 
-### 日更与数据管线（采集 / 构建 / 补数 / 派生）（63 个）
+### 日更与数据管线（采集 / 构建 / 补数 / 派生）（64 个）
 
 替代入口：`tools/daily_update.py`
 
@@ -180,14 +181,14 @@ build_futures_continuous  build_implied_suspension  build_limit_board  build_mul
 build_new_share  build_no_dividend_ledger  build_partition_manifest  build_session_ledger  build_st_daily  build_st_history_from_tushare
 build_state_vector  build_stock_basic  build_sw_industry_index  build_trading_calendar  build_universe_exclusions  build_universe_layers
 collect_financials  collect_index_valuation  collect_stock_dividend  derive_free_float_fill  derive_total_dividend  dividend_official_probe
-dividend_timing_probe  external_rule_monitor  factor_panel  fetch_cn_bond_data  fetch_etf_fee  fetch_futures_daily
+dividend_timing_probe  external_rule_monitor  external_source_probe  factor_panel  fetch_cn_bond_data  fetch_etf_fee  fetch_futures_daily
 fetch_margin_detail  fetch_stock_shares  fill_free_float_shares  fill_index_daily_gaps  fill_internal_gaps  margin_daily
 mark_fund_tradability  market_valuation_probe  probe_fund_dividend  probe_stock_dividend  pull_index_weight  refresh_anomaly_lists
 refresh_dividend_daily  refresh_dividend_monthly  resume_valuation  source_drift_probe  sync_st_name_history  tdx_eod_download
 treasury_yield  update_calibrate_stock_dividend  update_events
 ```
 
-### 体检、校验与审计（46 个）
+### 体检、校验与审计（47 个）
 
 替代入口：`tools/dataset_health_check.py`
 
@@ -196,7 +197,7 @@ a5_limit_reconcile  bench_local_store  bench_perf_baseline  calibrate_tdx_accura
 check_dataset_admission  check_entity_dedupe  check_module_coverage  check_name_consistency  check_quote_schema  cleanup_archives
 d7_history_check  daily_data_gate  data_freshness_check  etf_data_audit  freshness_parity  l1_dividend_reconcile_check
 l1_dividend_tax_reconcile_check  l1_repro_check  l1_toy_manual_check  l2_benchmark_calibration  l3_contract  l3_cross_section  l3_diagnostics
-l3_ep_panel  l3_execution  l3_factor_panel  l3_judge_model  l3_lineage_check  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
+l3_ep_panel  l3_execution  l3_factor_panel  l3_judge_model  l3_lineage_check  l3_overlay  l3_second_impl  l3_shadow_guard  l3_single_signal_check  l3_stats
 l3_thresholds_cs  l3_thresholds_ts  limit_residual_check  lineage_writers  manifest_tool  methodology_change_check
 scan_price_jumps  verify_breadth_ma  verify_futures_official  verify_rights_issue  verify_state_vector
 verify_stock_daily_consistency
@@ -234,22 +235,24 @@ backup_critical_assets  backup_lock  backup_root  data_asset_snapshot  finalize_
 patrol_local  sync_daily_non_git  sync_work_backup
 ```
 
-### 研究与回测试验（只读，冻结）（58 个）
+### 研究与回测试验（只读，冻结）（65 个）
 
 替代入口：无替代（冻结保留）
 
 ```text
-advice_stateful_backtest  alpha_authenticity_check  baseline_pv_val_equal_weight  benchmark_alignment  benchmark_reconcile
+advice_stateful_backtest  alpha_authenticity_check  backtest_manifest_check  baseline_pv_val_equal_weight  benchmark_alignment  benchmark_equal_weight  benchmark_reconcile
 beta_alpha_combo  beta_matched_baseline  broad_beta_probe  capacity_sensitivity  chip_prototype  chip_signals
 concentration_compare  cross_section_score  etf_momentum_backtest  eval_daily_advice  eval_fixed_benchmark  eval_position_management
-eval_regime_filter  eval_regime_fixed  event_buy_points_study  event_pe_forecast_alpha  excess_hedge_analysis  factor_equity_dump
+eval_regime_filter  eval_regime_fixed  event_buy_points_study  event_pe_forecast_alpha  excess_alignment  excess_hedge_analysis  extract_event_strength  factor_equity_dump
 factor_event_exclusion  factor_exclusion_combo  factor_exclusion_list  factor_lowvol_checks  factor_lowvol_freq  factor_lowvol_quantile
 factor_lowvol_variants  factor_tax_regime  factor_turnover_lowvol  factor_v3_cap_beta  factor_value_excl_combo  factor_value_precheck
-factor_value_quantile  factor_weighting  index_pool_classify  index_pool_sigma  macd_combo_event_study  nobuy_forward_weekly
+factor_value_quantile  factor_weighting  index_pool_classify  index_pool_sigma  l3_portfolio_returns  macd_combo_event_study  market_regime  nobuy_forward_weekly
 oos_forward_monthly  oversold_rebound  oversold_rebound_exposure  oversold_rebound_portfolio  oversold_rebound_staged  oversold_rebound_strength
-p0_benchmark_audit  position_management_sim  risk_metrics_benchmark  run_supertrend_backtest  signal_sweep
+p0_benchmark_audit  position_management_sim  risk_circuit_grid  risk_metrics_benchmark  run_supertrend_backtest  signal_sweep
 single_window_diag  st_filter_ab  target_holdings  three_min_flow_backtest  tune_advice  v3_risk_overlay
 ```
+
+`backtest_manifest_check`、`benchmark_equal_weight`、`excess_alignment`、`extract_event_strength`、`l3_portfolio_returns`、`market_regime`、`risk_circuit_grid` 为 2026-12-28 补登记的已跟踪脚本：无稳定 CLI 契约或 mypy 未清零，按第五节「新建即登记」登记为 legacy，不升正式入口；后续要长期维护再走晋升流程。
 
 ### 报告与展示（非运维周报）（3 个）
 
@@ -259,21 +262,21 @@ single_window_diag  st_filter_ab  target_holdings  three_min_flow_backtest  tune
 backtest_result_dashboard  backtest_run_index_page  recipe_builder_page
 ```
 
-### 一次性迁移与内部工具（3 个）
+### 一次性迁移与内部工具（5 个）
 
 替代入口：无替代（冻结保留）
 
 ```text
-app_main  generate_config_docs  rebuild_index_constituents
+app_main  generate_config_docs  l3_formula_registry  l3_ivol_panel  rebuild_index_constituents
 ```
 
 ## 四、质量门禁（CI）
 
 `.github/workflows/ci.yml` 现有三步：
 
-1. `Ruff (tools official entrypoints)`：对 29 个正式入口跑 `ruff check`；
+1. `Ruff (tools official entrypoints)`：对 59 个脚本（58 个正式入口 + legacy `l3_lineage_check`）跑 `ruff check`；
 2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
-3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 223 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 264 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
 
 legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
 

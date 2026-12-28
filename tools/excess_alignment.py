@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 无稳定 CLI 契约（内部计算 / 研究模块），只读运行；不纳入 mypy 与冒烟门禁
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """统一「超额对标」：两条逐期收益序列先对齐交集窗口，再算超额。
 
 判决链（``tools/benchmark_equal_weight.py``，同期同池等权、195 期、

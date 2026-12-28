@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [LEGACY] P2-1 冻结：不再新增功能（缺陷修复除外）。
+# 无稳定 CLI 契约（内部计算 / 研究模块），只读运行；不纳入 mypy 与冒烟门禁
+# 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 """从公告事件表 title 抽取强度、报告期、是否首次公告，生成派生表。
 
 只读 events.parquet，写 data/local_store/meta/events/events_enriched.parquet，不改原始表。
