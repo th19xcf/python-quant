@@ -285,6 +285,8 @@ def _declares(node: dict[str, Any], fallback: str | None, target: Path,
 
 
 def _date_bounds(path: Path, column: str) -> list[str] | None:
+    if path.suffix.lower() in ('.csv', '.tsv'):
+        return csv_date_bounds(path, column)
     try:
         series = pl.read_parquet(path, columns=[column])[column]
         low, high = series.min(), series.max()

@@ -192,15 +192,6 @@
       "reason": "日历覆盖解释与临时标记，随核对覆盖写；正式日历 session_ledger.parquet 已登记"
     },
     {
-      "category": "state",
-      "paths": [
-        "meta/universe/layers/counts_by_year.csv"
-      ],
-      "generator": "tools/build_universe_layers.py:566（tools/daily_update.py:485 备份清单）",
-      "rebuild_trigger": "分层池重建后覆盖写逐年计数",
-      "reason": "分层池的逐年计数派生表，随重建覆盖写；池成员本身已登记"
-    },
-    {
       "category": "archive",
       "paths": [
         "meta/dividend_status/README.md"

@@ -215,6 +215,32 @@ def test_refresh_skips_dump_and_write_when_nothing_changed(tmp_path):
         mr.write_text_atomic = real_write
 
 
+def test_refresh_covers_meta_csv_not_only_parquet(tmp_path):
+    """meta/ 下的 CSV 与 parquet 同批回写。
+
+    2026-12-28 回归：``_refresh`` 只回写 parquet，treasury 10Y CSV 追加 5 行后
+    条目停在 5491 行，日更 manifest 步判 rows/bytes/sha256 不符致命失败。
+    """
+    root = tmp_path / 'store'
+    macro = root / 'meta' / 'macro'
+    macro.mkdir(parents=True)
+    target = macro / 'cn_treasury_yield_10y.csv'
+    target.write_text('date,y10\n2026-12-24,1.80\n2026-12-25,1.81\n', encoding='utf-8')
+    manifest = macro / 'manifest.json'
+    manifest.write_text(json.dumps({'files': {'cn_treasury_yield_10y.csv': {
+        'rows': 1, 'bytes': 1, 'sha256': 'stale',
+        'columns': ['date', 'y10'], 'date_column': 'date',
+        'date_range': ['2026-12-24', '2026-12-24']}}}, indent=2), encoding='utf-8')
+
+    changed = {'meta/macro/cn_treasury_yield_10y.csv': target.stat().st_size}
+    facts = du._changed_data_facts(root, changed)
+    assert du._refresh(root, changed, None, facts, workers=1) == 1
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][
+        'cn_treasury_yield_10y.csv']
+    assert entry['rows'] == 2
+    assert entry['date_range'] == ['2026-12-24', '2026-12-25']
+
+
 def test_manifest_index_hits_relative_case_and_filename_forms(tmp_path):
     """纯字符串归一的命中：相对声明、``.`` 段、大小写（Windows）与文件名键。"""
     root = tmp_path / 'store'

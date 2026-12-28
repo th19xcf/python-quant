@@ -3203,16 +3203,15 @@ def _refresh(root: Path, changed: dict[str, int],
         grouped.setdefault(side_rel, []).append(rel)
     for rel in sorted(changed):
         # factors/ 与 meta/ 同为目录级 manifest：因子面板增量（factor_panel）写在 factors/，
-        # 2026-11-20 起因未回写目录 manifest，回写校验报 rows/bytes/sha256 不符、门禁致命失败
-        if not rel.startswith(('meta/', 'factors/')) or not rel.endswith('.parquet'):
+        # 2026-11-20 起因未回写目录 manifest，回写校验报 rows/bytes/sha256 不符、门禁致命失败。
+        # 后缀按 DATA_SUFFIXES 全收（不只 parquet）：对账核的就是这些后缀，
+        # 只回写 parquet 会让 CSV 条目停在旧值（2026-12-28 treasury 10Y CSV
+        # rows 5491/磁盘 5496 判致命失败）。未登记的 CSV 由回写函数静默跳过。
+        if not rel.startswith(('meta/', 'factors/')) or not rel.endswith(DATA_SUFFIXES):
             continue
         parent_rel = (Path(rel).parent / 'manifest.json').as_posix()
         if (root / parent_rel).is_file():
             grouped.setdefault(parent_rel, []).append(rel)
-    anomalies = [rel for rel in changed if rel.startswith('meta/anomalies/')
-                 and rel.endswith(('.csv', '.tsv'))]
-    if anomalies and (root / 'meta' / 'anomalies' / 'manifest.json').is_file():
-        grouped['meta/anomalies/manifest.json'] = anomalies
     if 'meta/daily_index.parquet' in changed:
         grouped['meta/daily_index.manifest.json'] = ['meta/daily_index.parquet']
 

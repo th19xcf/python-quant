@@ -227,6 +227,31 @@ def test_factors_layout_detects_drift_then_refresh_passes(tmp_path):
     assert entry['note'] == '人工登记项不得被回写覆盖'
 
 
+def test_refresh_csv_entry_recomputes_date_range(tmp_path):
+    """CSV 条目回写：rows/bytes/sha256 与 date_range 一并按盘实测重算。
+
+    2026-12-28 回归：treasury 10Y CSV 由 publish 追加 5 行后条目停在 5491 行，
+    ``_date_bounds`` 只认 parquet 还会让 CSV 的 date_range 永远不更新。
+    """
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'macro' / 'cn_treasury_yield_10y.csv'
+    _write_csv(target, ['date', 'y10'],
+               [['2024-01-02', '2.1'], ['2024-01-03', '2.2']])
+    manifest = target.parent / 'manifest.json'
+    _write_manifest(manifest, {'files': {'cn_treasury_yield_10y.csv': {
+        **STALE, 'columns': ['date', 'y10'], 'date_column': 'date',
+        'date_range': ['2020-01-01', '2020-01-01']}}})
+
+    assert refresh_manifest_files(manifest, root, [target], required=True) == [
+        'meta/macro/cn_treasury_yield_10y.csv']
+    after = _check(root, 'meta/macro/manifest.json')
+    assert after.bad == 0, after.issues
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][
+        'cn_treasury_yield_10y.csv']
+    assert entry['rows'] == 2
+    assert entry['date_range'] == ['2024-01-02', '2024-01-03']
+
+
 def test_csv_entry_with_top_level_dir(tmp_path):
     """布局 B：``dir`` + 裸文件名条目（meta/anomalies 的 CSV 台账）。"""
     root = tmp_path / 'store'

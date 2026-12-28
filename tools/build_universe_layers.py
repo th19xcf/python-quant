@@ -700,13 +700,22 @@ def main(argv: list[str] | None = None) -> int:
 
     summary, by_year, transitions = _counts(grid, dates)
     snapshot = _snapshot_comparison(grid, root, dates, st_keys)
+    counts_csv = staging / 'counts_by_year.csv'
+    by_year.write_csv(counts_csv)
     manifest = _manifest(root, staging, outputs, summary, transitions,
                          snapshot, end, stats, panel, orphan_stats)
+    # 年度计数 CSV 与六层表同批产出，必须同批登记：只登记 parquet 会让日更
+    # manifest 步把它判成「未登记」（2026-12-28 实测 1 件）。
+    manifest['files'][counts_csv.name] = {
+        'rows': by_year.height,
+        'bytes': counts_csv.stat().st_size,
+        'sha256': _sha256(counts_csv),
+        'columns': list(by_year.columns),
+    }
     from src.data.manifest_semantics import apply_semantics  # noqa: PLC0415
     apply_semantics(manifest, 'meta/universe/layers/manifest.json')
     (staging / 'manifest.json').write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    by_year.write_csv(staging / 'counts_by_year.csv')
     (staging / 'st_snapshot_vs_interval.json').write_text(
         json.dumps(snapshot, ensure_ascii=False, indent=2), encoding='utf-8')
 
