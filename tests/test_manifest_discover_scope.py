@@ -7,7 +7,15 @@
 只有 ``discover`` 漏了，导致同一工具两处口径互相矛盾。本用例锁住口径一致。
 """
 
-from tools.manifest_tool import coverage_gaps, discover, in_intermediate_dir
+import json
+
+from tools.manifest_tool import (
+    FactsCache,
+    check_manifest,
+    coverage_gaps,
+    discover,
+    in_intermediate_dir,
+)
 
 
 def test_intermediate_dirs_are_skipped_anywhere_in_path():
@@ -50,3 +58,30 @@ def test_coverage_gaps_skip_intermediate_and_run_archives(tmp_path):
     gaps = coverage_gaps([], root)
     listed = [rel for bucket in gaps.values() for rels in bucket.values() for rel in rels]
     assert listed == ['quotes/stock/sz/000001.SZ.parquet', 'quotes/stock/sz/000002.SZ.parquet']
+
+
+def test_check_manifest_path_filter_only_checks_matching_records(tmp_path):
+    """``--path`` 记录级过滤：只核对命中的表，未命中的错误不进入结论。"""
+    root = tmp_path / 'store'
+    manifest_dir = root / 'limit'
+    manifest_dir.mkdir(parents=True)
+    (manifest_dir / 'fund_limit.parquet').write_bytes(b'abc')
+    (manifest_dir / 'other.parquet').write_bytes(b'def')
+    manifest = {
+        'dir': 'limit',
+        'files': {
+            'fund_limit.parquet': {'bytes': 3},
+            'other.parquet': {'bytes': 999},
+        },
+    }
+    manifest_path = manifest_dir / 'manifest.json'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    cache = FactsCache()
+    full = check_manifest(manifest_path, root, cache)
+    assert [i.kind for i in full.issues] == ['bytes']
+
+    scoped = check_manifest(manifest_path, root, cache, ('fund_limit.parquet',))
+    assert scoped.issues == []
+    assert len(scoped.records) == 1
+    assert scoped.ok_records == 1

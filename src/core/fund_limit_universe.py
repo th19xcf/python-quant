@@ -32,7 +32,8 @@
 用法
 ----
 ``python -m src.core.fund_limit_universe --check`` 只比对，漂移时退出码 1；
-``--apply`` 重写下方数据块。
+``--apply`` 重写下方数据块；``--diagnose`` 只读输出差异诊断 JSON，把
+``source_sha256`` 不一致进一步区分成「源端内容变更」与「登记过期」。
 """
 
 from __future__ import annotations
@@ -286,6 +287,67 @@ def check_fund_universe(root: Path | str | None = None) -> dict[str, Any]:
     }
 
 
+def diagnose(root: Path | str | None = None) -> dict[str, Any]:
+    """只读差异诊断：把漂移拆成「源端内容变更」与「登记过期」两类。
+
+    与 :func:`check_fund_universe` 同源（都调 :func:`scan`），不改 ``--check`` /
+    ``--apply`` 的判定口径。判定顺序：
+
+    * 行数 / 20% 代码集 / 排除集任一变化 → ``content_changed``（源端内容真的变了，
+      须 ``--apply`` 后复核并提交）；
+    * 以上都不变但规则签名变化 → ``rule_changed``（规则文本变了，须重新派生）；
+    * 以上都不变、仅 ``source_sha256`` 不一致 → ``registration_stale``（登记过期，
+      ``--apply`` 只刷新元数据，派生结果不变）；
+    * 全部一致 → ``consistent``。
+    """
+    current = scan(root)
+    rows_now = int(current['source_rows'])
+    rows_expected = int(SOURCE_ROWS)
+
+    sections: dict[str, Any] = {}
+    for key, now, expected in (
+            ('chinext', current['chinext'], CHINEXT_CODES),
+            ('kechuang', current['kechuang'], KECHUANG_CODES),
+            ('excluded', set(current['excluded']), set(EXCLUDED_CODES))):
+        missing = sorted(now - expected)
+        stale = sorted(expected - now)
+        sections[key] = {
+            'changed': bool(missing or stale),
+            'missing': missing,
+            'stale': stale,
+            'missing_count': len(missing),
+            'stale_count': len(stale),
+        }
+
+    rows_changed = rows_now != rows_expected
+    sets_changed = rows_changed or any(s['changed'] for s in sections.values())
+    sha_match = current['source_sha256'] == SOURCE_SHA256
+    rule_match = current['rule_signature'] == RULE_SIGNATURE
+
+    if sets_changed:
+        verdict, action = 'content_changed', '源端内容变更：运行 --apply 重派生，复核代码集差异后提交'
+    elif not rule_match:
+        verdict, action = 'rule_changed', '名称规则签名变化：运行 --apply 重派生，确认口径变更后提交'
+    elif not sha_match:
+        verdict, action = 'registration_stale', '登记过期：运行 --apply 仅刷新来源元数据，派生结果不变'
+    else:
+        verdict, action = 'consistent', '无需动作'
+
+    return {
+        'verdict': verdict,
+        'action': action,
+        'source_rows': {'current': rows_now, 'expected': rows_expected,
+                        'delta': rows_now - rows_expected, 'changed': rows_changed},
+        'codes': sections,
+        'source_sha256': {'match': sha_match, 'current': current['source_sha256'],
+                          'expected': SOURCE_SHA256},
+        'rule_signature': {'match': rule_match,
+                           'current': current['rule_signature'],
+                           'expected': RULE_SIGNATURE},
+        'drift': bool(sets_changed or not sha_match or not rule_match),
+    }
+
+
 def _render_codes(name: str, codes: frozenset[str]) -> list[str]:
     lines = [f'{name}: frozenset[str] = frozenset({{']
     for code in sorted(codes):
@@ -339,12 +401,19 @@ def apply(root: Path | str | None = None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import json  # noqa: PLC0415 - 仅 --diagnose 需要
+
     parser = argparse.ArgumentParser(description='场内基金 20% 幅度派生索引维护')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--check', action='store_true', help='只比对漂移，退出码 1')
     group.add_argument('--apply', action='store_true', help='按 fund_basic 重写数据块')
+    group.add_argument('--diagnose', action='store_true',
+                       help='只读差异诊断，输出 JSON（区分内容变更 / 登记过期）')
     parser.add_argument('--root', default=None, help='local_store 根目录')
     args = parser.parse_args(argv)
+    if args.diagnose:
+        print(json.dumps(diagnose(args.root), ensure_ascii=False, indent=2))
+        return 0
     if args.apply:
         path = apply(args.root)
         print(f'已重写 {path}')

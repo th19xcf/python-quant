@@ -259,6 +259,66 @@ def test_fund_limit_universe_reports_source_change_with_stable_codes(monkeypatch
     assert result['expected_rule_signature'] == universe.RULE_SIGNATURE
 
 
+def test_fund_limit_universe_diagnose_registration_stale(monkeypatch):
+    """仅来源 SHA 变化：判「登记过期」，代码集与行数都不动。"""
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload(
+        source_sha256='0' * 64))
+    result = universe.diagnose()
+    assert result['verdict'] == 'registration_stale'
+    assert result['drift'] is True
+    assert result['codes']['chinext']['changed'] is False
+    assert result['source_rows']['changed'] is False
+
+
+def test_fund_limit_universe_diagnose_content_change(monkeypatch):
+    """行数或代码集变化：判「源端内容变更」，并给出差值明细。"""
+    import src.core.fund_limit_universe as universe
+
+    changed = _stable_universe_payload(source_rows=universe.SOURCE_ROWS + 1)
+    changed['chinext'] = universe.CHINEXT_CODES - {'159009.SZ'}
+    monkeypatch.setattr(universe, 'scan', lambda root=None: changed)
+    result = universe.diagnose()
+    assert result['verdict'] == 'content_changed'
+    assert result['source_rows']['delta'] == 1
+    assert result['codes']['chinext']['missing'] == []
+    assert result['codes']['chinext']['stale'] == ['159009.SZ']
+
+
+def test_fund_limit_universe_diagnose_rule_change(monkeypatch):
+    """派生集合一致但规则签名变了：判「规则变化」，不混同为内容变更。"""
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload(
+        rule_signature='fund-limit-name-rule-v2'))
+    result = universe.diagnose()
+    assert result['verdict'] == 'rule_changed'
+    assert result['rule_signature']['match'] is False
+
+
+def test_fund_limit_universe_diagnose_consistent(monkeypatch):
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload())
+    result = universe.diagnose()
+    assert result['verdict'] == 'consistent'
+    assert result['drift'] is False
+
+
+def test_fund_limit_universe_diagnose_cli_emits_json(monkeypatch, capsys):
+    """--diagnose 只读输出结构化 JSON，退出码 0。"""
+    import json
+
+    import src.core.fund_limit_universe as universe
+
+    monkeypatch.setattr(universe, 'scan', lambda root=None: _stable_universe_payload(
+        source_sha256='0' * 64))
+    assert universe.main(['--diagnose']) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['verdict'] == 'registration_stale'
+
+
 def test_risk_table_is_derived_from_same_source():
     limits = PriceLimitTradable.DEFAULT_LIMITS
     probes = {

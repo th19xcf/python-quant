@@ -1077,7 +1077,24 @@ def discover(root: Path) -> list[Path]:
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())
 
 
-def check_manifest(path: Path, root: Path, cache: FactsCache) -> ManifestResult:
+def record_rel(record: Record, root: Path) -> str:
+    """record 对应的仓库相对路径（posix），供 ``--path`` 过滤与定位。"""
+    if record.resolved is not None:
+        try:
+            return record.resolved.relative_to(root).as_posix()
+        except ValueError:
+            return record.resolved.as_posix()
+    return (record.raw_path or '').strip().replace('\\', '/')
+
+
+def record_matches_path(record: Record, root: Path, filters: tuple[str, ...]) -> bool:
+    """record 路径含任一过滤串即命中（支持单表文件名，如 ``fund_limit``）。"""
+    rel = record_rel(record, root)
+    return any(f in rel for f in filters)
+
+
+def check_manifest(path: Path, root: Path, cache: FactsCache,
+                   path_filters: tuple[str, ...] | None = None) -> ManifestResult:
     rel = path.relative_to(root).as_posix()
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
@@ -1095,6 +1112,8 @@ def check_manifest(path: Path, root: Path, cache: FactsCache) -> ManifestResult:
     own = self_describing_record(data, root)
     if own is not None:
         records.insert(0, own)
+    if path_filters:
+        records = [r for r in records if record_matches_path(r, root, path_filters)]
 
     if not records and any(k in data for k in ('rows', 'bytes', 'sha256')):
         top_path = data.get('path')
@@ -1112,7 +1131,9 @@ def check_manifest(path: Path, root: Path, cache: FactsCache) -> ManifestResult:
         else:
             result.ok_records += 1
 
-    result.issues.extend(check_summaries(data, root, cache))
+    # 汇总块核对的是整份 manifest 的合计，记录级过滤下不成立，跳过避免误报。
+    if not path_filters:
+        result.issues.extend(check_summaries(data, root, cache))
     result.missing_semantics = [
         k for k in SEMANTIC_KEYS
         if k not in data or str(data[k]).strip() in ('', '未登记', 'TBD')
@@ -1237,7 +1258,7 @@ def render(results: list[ManifestResult], gaps: dict[str, Any],
         print('')
 
     if not coverage_checked:
-        print('（已按 --only 过滤：本次未做全库覆盖率统计）')
+        print('（已按 --only / --path 过滤：本次未做全库覆盖率统计）')
         print('')
     for bucket, title, unit in (
             ('no_manifest', '完全无 manifest 的目录（只报不改）', 'parquet'),
@@ -1319,6 +1340,8 @@ def main(argv: list[str] | None = None) -> int:
                       help='给未登记的数据表补登条目（只追加，不改已有条目）')
     parser.add_argument('--only', action='append', default=None,
                         help='只核对/补登指定子树，可重复，如 --only factors --only meta/macro')
+    parser.add_argument('--path', action='append', default=None,
+                        help='--check 时只核对路径含该串的记录，可重复，如 --path meta/fund_basic.parquet')
     parser.add_argument('--json', dest='json_path', default=None,
                         help='把完整明细写成 JSON（唯一的写文件动作）')
     parser.add_argument('--max-details', type=int, default=8,
@@ -1331,6 +1354,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.write:
+        if args.path:
+            parser.error('--path 只用于 --check（--write 按目录补登，无记录级过滤）')
         prefixes = tuple(p.strip('/') for p in args.only) if args.only else None
         added, skipped = register_missing(root, prefixes)
         print(f'补登完成：新增 {len(added)} 条，无法补登 {len(skipped)} 个')
@@ -1346,8 +1371,12 @@ def main(argv: list[str] | None = None) -> int:
         manifests = [p for p in manifests
                      if p.relative_to(root).as_posix().startswith(prefixes)]
     cache = FactsCache()
-    results = [check_manifest(path, root, cache) for path in manifests]
-    scoped = bool(args.only)
+    path_filters = tuple(p.strip() for p in args.path) if args.path else None
+    results = [check_manifest(path, root, cache, path_filters) for path in manifests]
+    if path_filters and not any(r.records for r in results):
+        print(f'--path {",".join(path_filters)} 未匹配任何 manifest 记录（检查路径写法）')
+        return 2
+    scoped = bool(args.only or path_filters)
     gaps = ({'no_manifest': {}, 'not_located': {}, 'no_manifest_nonparquet': {}}
             if scoped else coverage_gaps(results, root))
     json_path = Path(args.json_path) if args.json_path else None
