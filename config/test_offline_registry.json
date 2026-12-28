@@ -325,6 +325,7 @@
     "tests/test_main_smoke.py",
     "tests/test_maintenance_entry.py",
     "tests/test_manifest_coverage_gaps.py",
+    "tests/test_market_session_probe.py",
     "tests/test_manifest_declared_unverifiable.py",
     "tests/test_manifest_discover_scope.py",
     "tests/test_manifest_hash_cache.py",
