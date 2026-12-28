@@ -180,6 +180,63 @@ def test_provisional_without_marker_is_rejected(tmp_path: Path) -> None:
     assert trading_status(date(2027, 1, 4), tmp_path)[0] is False
 
 
+def test_coverage_status_separates_authoritative_and_provisional(
+        tmp_path: Path) -> None:
+    """权威段末日与含推算段的覆盖末日分开报，并给出临时段提示（非 error）。"""
+    _write_root(tmp_path)
+    _write_provisional(tmp_path, pc.build_payload(generated_at="2026-12-06T00:00:00"))
+
+    status = coverage_status(tmp_path, as_of=date(2026, 12, 6))
+    assert status["authoritative_end"] == "2026-12-02"
+    assert status["coverage_end"] == "2027-12-31"
+    assert status["provisional_days"] == 243
+    assert status["provisional_range"] == {"start": "2027-01-04",
+                                           "end": "2027-12-31"}
+    # 权威段仅滞后 4 天：只出提示，不升级为 warning
+    assert status["authoritative_stale_days"] == 4
+    assert status["notice_level"] == "info"
+    notice = status["provisional_notice"]
+    assert pc.SOURCE in notice
+    assert "待交易所年度休市公告发布后由 official_future 替换" in notice
+    assert "不升级为 error" in notice
+
+
+def test_stale_authoritative_end_escalates_notice(tmp_path: Path) -> None:
+    """权威段停滞超过阈值（30 天）：提示升级为 warning。"""
+    _write_root(tmp_path)
+    _write_provisional(tmp_path, pc.build_payload(generated_at="2026-12-06T00:00:00"))
+
+    status = coverage_status(tmp_path, as_of=date(2027, 2, 1))
+    assert status["authoritative_end"] == "2026-12-02"
+    assert status["authoritative_stale_days"] == 61
+    assert status["notice_level"] == "warning"
+    assert status["warning"] is True
+
+
+def test_no_provisional_has_no_notice(tmp_path: Path) -> None:
+    """无临时段：临时字段为 0/None，且不产生提示。"""
+    _write_root(tmp_path, official_end=date(2027, 12, 31))
+
+    status = coverage_status(tmp_path, as_of=date(2026, 12, 6))
+    assert status["provisional"] is False
+    assert status["provisional_days"] == 0
+    assert status["provisional_range"] is None
+    assert status["provisional_notice"] is None
+    assert status["notice_level"] is None
+
+
+def test_authoritative_dates_excludes_provisional(tmp_path: Path) -> None:
+    """``authoritative_dates()`` 只含权威段（指数并集 − 台账 closed），不含推算段。"""
+    _write_root(tmp_path)
+    _write_provisional(tmp_path, pc.build_payload(generated_at="2026-12-06T00:00:00"))
+
+    cal = get_calendar(tmp_path, as_of=date(2026, 12, 6))
+    assert cal.provisional is True
+    assert cal.authoritative_dates() == (date(2026, 12, 1), date(2026, 12, 2))
+    assert date(2027, 1, 4) in cal.dates
+    assert date(2027, 1, 4) not in cal.authoritative_dates()
+
+
 def test_build_payload_follows_official_notice() -> None:
     payload = pc.build_payload(generated_at="2026-12-06T00:00:00")
     dates = {date.fromisoformat(d) for d in payload["trading_dates"]}

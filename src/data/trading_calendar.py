@@ -92,6 +92,11 @@ FUTURE_HORIZON_DAYS = 366
 HOLIDAY_CONFIG = Path(__file__).parent / 'quality' / 'freshness_config.json'
 #: 官方未来日历剩余覆盖告警阈值：交易日与自然日取小值，低于该值按 A 类告警。
 COVERAGE_WARN_DAYS = 30
+#: 权威段停滞阈值：权威段末日（基准指数实际交易日）距今超过该天数仍无推进，
+#: 覆盖报告里的 provisional 提示升级为 warning。取 30 天的理由：交易所年度休市
+#: 安排通常在上一年 12 月中下旬发布（国务院 2027 年节假日安排 2026-11-05 已发布），
+#: 一个自然月内权威段应有推进；超过一个月即说明采集侧停更或官方安排缺位。
+AUTHORITATIVE_STALE_WARN_DAYS = 30
 
 _CACHE: dict[tuple[str, tuple[int, ...], int, str], TradingCalendar] = {}
 
@@ -415,8 +420,17 @@ def coverage_status(root: Path | str | None = None, *,
     日历超出 ``coverage_end`` 后 ``trading_status`` 判「未覆盖」、两档编排静默
     落到保守维护档；本函数把剩余窗口显式量化，供日更在到期前告警。
 
-    返回 ``coverage_end`` / ``remaining_natural_days`` /
-    ``remaining_trading_days`` / ``covered`` / ``warning`` / ``detail``。
+    返回 ``authoritative_end`` / ``coverage_end`` / ``official_coverage_end`` /
+    ``provisional`` / ``provisional_source`` / ``provisional_days`` /
+    ``provisional_range`` / ``provisional_notice`` / ``authoritative_stale_days`` /
+    ``notice_level`` / ``remaining_natural_days`` / ``remaining_trading_days`` /
+    ``covered`` / ``warning`` / ``detail``。
+
+    ``authoritative_end``（权威段末日，交易所确证）与 ``coverage_end``（含推算段
+    的覆盖末日）分开给出，避免「覆盖到 2027-12-31」被误读成官方已确证；
+    provisional 段存在时 ``provisional_notice`` 给出明确提示（不升级为 error），
+    ``authoritative_end`` 停滞超过 ``AUTHORITATIVE_STALE_WARN_DAYS`` 天时
+    ``notice_level`` 升为 ``warning`` 且 ``warning`` 置真。
     ``coverage_end`` 为 ``None`` 表示全退化近似、不设覆盖上限，此时
     ``warning`` 恒为 ``False``。
     """
@@ -424,9 +438,12 @@ def coverage_status(root: Path | str | None = None, *,
     calendar = get_calendar(root, as_of=today)
     end = calendar.coverage_end
     official_end = calendar.official_coverage_end
+    auth_end = calendar.authoritative_end
+    auth_stale_days = (today - auth_end).days if auth_end else None
     payload: dict[str, Any] = {
         'as_of': today.isoformat(),
         'source': calendar.source,
+        'authoritative_end': auth_end.isoformat() if auth_end else None,
         'coverage_end': None,
         'official_coverage_end': None,
         'remaining_natural_days': None,
@@ -436,6 +453,11 @@ def coverage_status(root: Path | str | None = None, *,
         'covered': True,
         'provisional': calendar.provisional,
         'provisional_source': calendar.provisional_source,
+        'provisional_days': 0,
+        'provisional_range': None,
+        'provisional_notice': None,
+        'authoritative_stale_days': auth_stale_days,
+        'notice_level': None,
         'uncertain_dates': sorted(d.isoformat() for d in calendar.uncertain_dates),
         'warning': False,
     }
@@ -450,6 +472,8 @@ def coverage_status(root: Path | str | None = None, *,
                         if official_end else natural)
     official_trading = (calendar.count(today, official_end)
                         if official_end else trading)
+    stale = (auth_stale_days is not None
+             and auth_stale_days > AUTHORITATIVE_STALE_WARN_DAYS)
     payload.update({
         'coverage_end': end.isoformat(),
         'official_coverage_end': (
@@ -460,13 +484,33 @@ def coverage_status(root: Path | str | None = None, *,
         'official_remaining_trading_days': official_trading,
         'covered': covered,
         'warning': (min(official_natural, official_trading) < COVERAGE_WARN_DAYS
-                    or calendar.provisional),
+                    or calendar.provisional
+                    or stale),
     })
+    if calendar.provisional:
+        boundary = official_end or auth_end
+        prov = tuple(d for d in calendar.dates
+                     if boundary is None or d > boundary)
+        if prov:
+            payload['provisional_days'] = len(prov)
+            payload['provisional_range'] = {
+                'start': prov[0].isoformat(), 'end': prov[-1].isoformat()}
+            payload['provisional_notice'] = (
+                f'provisional 临时段 {prov[0].isoformat()}～{prov[-1].isoformat()} '
+                f'共 {len(prov)} 个交易日，来源 {calendar.provisional_source}'
+                '（按国务院节假日通知推算，非交易所确证）；'
+                f'权威段止于 {auth_end.isoformat() if auth_end else "无"}；'
+                '待交易所年度休市公告发布后由 official_future 替换，'
+                '该段按临时口径使用，不升级为 error')
+        payload['notice_level'] = 'warning' if stale else 'info'
+    elif stale:
+        payload['notice_level'] = 'warning'
     where = ('已超出覆盖终点（判未覆盖，两档走维护档）'
              if not covered else '覆盖内')
     if calendar.provisional:
         payload['detail'] = (
             f'正在使用 provisional 临时日历（来源 {calendar.provisional_source}），'
+            f'权威段止于 {auth_end.isoformat() if auth_end else "无"}，'
             f'交易覆盖延至 {end.isoformat()}（{where}）；官方覆盖止于 '
             f'{official_end.isoformat() if official_end else "无"}，'
             f'官方剩余 {official_trading} 个交易日 / {official_natural} 个自然日；'
@@ -618,6 +662,9 @@ def main(argv: list[str] | None = None) -> int:
     start = _as_date(args.start) or cal.dates[0]
     end = _as_date(args.end) or date.today()
     window = cal.between(start, end)
+    boundary = cal.official_coverage_end or cal.authoritative_end
+    prov = (tuple(d for d in cal.dates if boundary is None or d > boundary)
+            if cal.provisional else ())
     payload = {
         'source': cal.source,
         'authoritative_end': (cal.authoritative_end.isoformat()
@@ -625,6 +672,10 @@ def main(argv: list[str] | None = None) -> int:
         'approx_from': cal.approx_from.isoformat() if cal.approx_from else None,
         'coverage_end': (cal.coverage_end.isoformat()
                          if cal.coverage_end else None),
+        'provisional': cal.provisional,
+        'provisional_days': len(prov),
+        'provisional_range': ({'start': prov[0].isoformat(),
+                               'end': prov[-1].isoformat()} if prov else None),
         'dates_total': len(cal.dates),
         'window_start': start.isoformat(),
         'window_end': end.isoformat(),
