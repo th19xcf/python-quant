@@ -3460,6 +3460,13 @@ TAIL_READONLY_POOL = frozenset({
 #: 步骤 → 是否属并行池（其余一律串行，与历史逐字一致）。
 STEP_PARALLEL_POOLS = MID_READONLY_POOL | TAIL_READONLY_POOL
 
+#: 池内「IO 重」步骤：彼此互斥（同一时刻只跑一个），但仍与轻 IO 步并发。
+#: 依据 2026-12-28 实测（同一 13 步集、jobs=4，池内耗时 / 独占耗时）：
+#: ``clean_set`` 112.4 / 62.0 s、``datamap`` 68.8 / 21.3 s、``double_run`` 71.8 / 50.5 s——
+#: 同段多个全盘扫描并发时互把对方拖慢 1.4~3.2 倍，而段耗时由最长的那个决定，并发
+#: 收益被互相拖慢吃掉。故只把这三个重步串起来，轻 IO 步照旧并行、与它们错峰重叠。
+HEAVY_IO_STEPS = frozenset({'clean_set', 'datamap', 'double_run'})
+
 #: 组目录 manifest 的写者步骤 → 加进程间互斥的共享文件（相对 store 根）。
 #: 这些写者是「读-改-写」同一份目录 manifest，并行段一旦纳入其中任一步骤，
 #: 无锁就会互相整段覆盖；锁在步骤外圈整段持有，与写者在子进程内何时落盘无关。
@@ -3866,21 +3873,37 @@ def _run_pool_steps(group: Sequence[tuple[str, str, bool, Callable[[], tuple[boo
                     jobs: int) -> tuple[list[_StepOutcome], bool, bool]:
     """并行跑一个只读池段，outcome 仍按计划顺序返回。
 
+    :data:`HEAVY_IO_STEPS` 里的重 IO 步额外套一层互斥：池内同一时刻只跑一个重步，
+    轻 IO 步不受限制、与重步错峰重叠（实测见该常量的注释）。
+
     线程池本身出错（线程创建失败等）即整体退回串行：已完成步骤保留结果不重跑，
     未完成的按原顺序串行补跑，行为与 ``jobs=1`` 一致（步骤函数自身的异常在
     :func:`_execute_step` 内已收敛为 outcome，不会走到这里）。
     """
     results: dict[int, _StepOutcome] = {}
     futures: list[Any] = []
+    heavy_lock = threading.Lock()
+
+    def _throttled(item: tuple[str, str, bool, Callable[[], tuple[bool, str]]]
+                   ) -> Callable[[], tuple[bool, str]]:
+        key, _name, _critical, func = item
+        if key not in HEAVY_IO_STEPS:
+            return func
+
+        def _serialized() -> tuple[bool, str]:
+            with heavy_lock:
+                return func()
+        return _serialized
+
     try:
         with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(group))),
                                 thread_name_prefix='daily-step') as pool:
             futures = [
-                pool.submit(_execute_step, key, name, critical, func,
+                pool.submit(_execute_step, item[0], item[1], item[2], _throttled(item),
                             skips=skips, stale=stale, verbose=verbose, root=root,
                             state=state, source_lag=source_lag,
                             precheck_stale=precheck_stale)
-                for key, name, critical, func in group]
+                for item in group]
             for index, future in enumerate(futures):
                 results[index] = future.result()[0]
     except Exception as exc:  # noqa: BLE001 - 线程池自身故障：整体退回串行
