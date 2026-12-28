@@ -44,6 +44,82 @@ def _frame(days):
     }).with_columns(pl.col('effective_date').str.to_date('%Y-%m-%d'))
 
 
+def _write_csv(path, header, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [','.join(header)] + [','.join(rec) for rec in records]
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def test_register_csv_entry_with_date_column(tmp_path):
+    """非 parquet 补登：CSV 按盘实测 rows/bytes/sha256/columns，并登记识别出的 date_range。"""
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'macro' / 'cn_treasury_yield_10y.csv'
+    _write_csv(target, ['date', 'y10'],
+               [['2024-01-02', '2.5'], ['2024-01-03', '2.6']])
+    manifest = root / 'meta' / 'macro' / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'macro', 'files': []})
+
+    added = register_manifest_files(manifest, root, [target])
+
+    assert added == ['meta/macro/cn_treasury_yield_10y.csv']
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][0]
+    assert entry['rows'] == 2
+    assert entry['bytes'] == target.stat().st_size
+    assert entry['sha256'] == _sha(target)
+    assert entry['columns'] == ['date', 'y10']
+    assert entry['date_column'] == 'date'
+    assert entry['date_range'] == ['2024-01-02', '2024-01-03']
+    assert _check(root, 'meta/macro/manifest.json').bad == 0
+
+
+def test_register_csv_without_date_column_leaves_date_range_empty(tmp_path):
+    """认不出日期列时 date_range 留空并写 note，不按内容猜列。"""
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'registry' / 'ledger.csv'
+    _write_csv(target, ['kind', 'value'], [['a', '1'], ['b', '2']])
+    manifest = root / 'meta' / 'registry' / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'registry', 'files': []})
+
+    register_manifest_files(manifest, root, [target])
+
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][0]
+    assert 'date_range' not in entry
+    assert 'date_column' not in entry
+    assert '日期列未识别' in entry['note']
+
+
+def test_register_parquet_entry_keys_unchanged(tmp_path):
+    """parquet 补登路径行为不变：条目仍只有 path/rows/bytes/sha256/columns/note。"""
+    root = tmp_path / 'store'
+    target = root / 'meta' / 'factors' / 'x.parquet'
+    target.parent.mkdir(parents=True)
+    _frame(2).write_parquet(target)
+    manifest = root / 'meta' / 'factors' / 'manifest.json'
+    _write_manifest(manifest, {'dataset': 'factors', 'files': []})
+
+    register_manifest_files(manifest, root, [target])
+
+    entry = json.loads(manifest.read_text(encoding='utf-8'))['files'][0]
+    assert set(entry) == {'path', 'rows', 'bytes', 'sha256', 'columns', 'note'}
+    assert entry['rows'] == 2
+
+
+def test_register_missing_scans_csv_and_skips_exempt(tmp_path, monkeypatch):
+    """--write 的扫描面覆盖 CSV；豁免表里的文件一律不动。"""
+    root = tmp_path / 'store'
+    _write_csv(root / 'meta' / 'macro' / 'a.csv', ['date', 'v'], [['2024-01-02', '1']])
+    _write_csv(root / 'meta' / 'macro' / 'b.csv', ['k'], [['1']])
+    _write_manifest(root / 'meta' / 'macro' / 'manifest.json',
+                    {'dataset': 'macro', 'files': []})
+    monkeypatch.setattr('tools.manifest_tool.load_coverage_exemptions',
+                        lambda: {'meta/macro/b.csv': {'category': 'state'}})
+
+    added, skipped = register_missing(root)
+
+    assert added == ['meta/macro/a.csv']
+    assert skipped == []
+
+
 def test_sidecar_stats_block_refreshed_rows_start_end(tmp_path):
     """嵌套 ``stats`` 块的 rows/start/end 必须随盘面实测回写，质量字段原样保留。"""
     root = tmp_path / 'store'

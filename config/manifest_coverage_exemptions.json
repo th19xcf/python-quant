@@ -1,11 +1,10 @@
 {
   "version": 1,
   "note": "manifest 覆盖率豁免登记：data/local_store 下未被任何 manifest record 定位、但按定性不该补登为数据集的非 parquet 文件。由 tools/manifest_tool.py --check 读取；命中即从「未定位 / 非 parquet 未登记」缺口里移出，单列为「已登记豁免」并打印计数。未列入本文件的文件照旧报缺口——豁免必须逐条显式登记，不做目录级放行。parquet 实体表一律不得在此豁免，必须补 manifest。",
-  "source": "work/覆盖缺口清单_2026-12-28.csv（67 行：11 parquet 已补登 + 56 非 parquet 逐条定性）",
+  "source": "work/覆盖缺口清单_2026-12-28.csv（67 行：11 parquet 已补登 + 56 非 parquet 逐条定性；其中 meta/macro/cn_treasury_yield_10y.csv 已由 tools/manifest_tool.py --write 正式登记进 meta/macro/manifest.json 并移出本表）",
   "categories": {
     "state": "构建 / 派生产物的状态台账、覆盖声明、质量侧车：每次重建或日更覆盖写，rows/sha 天生漂移，登记成数据记录只会长期报不一致",
-    "archive": "一次性核查清单、带日期的证据快照、备份副本、文档：完成后只读不再更新，不属于数据集",
-    "register_pending": "确实是数据，但现有登记工具只支持 parquet；待工具支持后补登，登记前不得当已纳管引用"
+    "archive": "一次性核查清单、带日期的证据快照、备份副本、文档：完成后只读不再更新，不属于数据集"
   },
   "entries": [
     {
@@ -254,15 +253,6 @@
       "generator": "人工备份副本（.bak_<日期> 后缀）",
       "rebuild_trigger": "不重建",
       "reason": "核查清单的备份副本，只读；不是正式数据文件"
-    },
-    {
-      "category": "register_pending",
-      "paths": [
-        "meta/macro/cn_treasury_yield_10y.csv"
-      ],
-      "generator": "tools/treasury_yield.py:69（TARGET_CSV，tools/daily_update.py:556 备份清单）",
-      "rebuild_trigger": "国债收益率更新时覆盖写",
-      "reason": "确实是数据（10Y 国债收益率日频序列，245KB），应登记进 meta/macro/manifest.json；但 manifest_tool --write 与 register_manifest_files 只支持 parquet，工具支持前不得手改 JSON，故先按待补登豁免，等工具补齐后转正"
     }
   ]
 }

@@ -37,10 +37,11 @@
   ``local_adjustments`` / ``known_gaps`` / ``caveats`` 及任何未知字段一律
   原样透传，本工具不删除、不改写任何登记内容。
 * **只读**：``--check`` 全程不写任何文件（``--json`` 指定的输出文件除外）。
-* **补登**：``--write`` 只给「磁盘上有、任何 manifest 都未声明」的 ``.parquet``
-  实体表追加条目（rows / bytes / sha256 / columns），目标取同目录
-  ``manifest.json`` → 上级目录 ``manifest.json``；已有条目与不存在的文件一律不写，
-  重复执行幂等（实现见 :func:`src.data.manifest_refresh.register_manifest_files`）。
+* **补登**：``--write`` 只给「磁盘上有、任何 manifest 都未声明、且不在豁免表里」的
+  ``.parquet`` / ``.csv`` 实体表追加条目（rows / bytes / sha256 / columns，CSV 有可识别
+  日期列时另写 date_range，认不出就留空并写 note），目标取同目录 ``manifest.json`` →
+  上级目录 ``manifest.json``；已有条目与不存在的文件一律不写，重复执行幂等
+  （实现见 :func:`src.data.manifest_refresh.register_manifest_files`）。
 """
 
 from __future__ import annotations
@@ -379,7 +380,7 @@ class FactsCache:
             if suffix == '.parquet':
                 facts.rows, facts.columns = _parquet_meta(path)
             elif suffix == '.csv':
-                facts.rows = _csv_data_rows(path)
+                facts.rows, facts.columns = _csv_meta(path)
         self._items[key] = facts
         return facts
 
@@ -402,6 +403,24 @@ def _parquet_meta(path: Path) -> tuple[int | None, list[str] | None]:
         return None, None
 
 
+def _csv_meta(path: Path) -> tuple[int | None, list[str] | None]:
+    """CSV 表头与数据行数一次读盘取全（行数口径同 ``_csv_data_rows``：首行视为表头）。
+
+    补 ``columns`` 是为了让登记了 ``date_range`` 的 CSV 条目能被核对：此前 CSV 只取
+    rows、不取列名，任何带 date_range 的 CSV 条目都会被判「无可核对的日期列」。
+    """
+    try:
+        with open(path, encoding='utf-8-sig', newline='') as handle:
+            reader = csv.reader(handle)
+            header = next(reader, None)
+            total = sum(1 for _ in reader)
+    except (UnicodeDecodeError, csv.Error, OSError):
+        return None, None
+    if header is None:
+        return 0, []
+    return total, [name.strip() for name in header]
+
+
 def _csv_data_rows(path: Path) -> int | None:
     """CSV 数据行数：首行视为表头，按 ``csv`` 模块逐条记录计数（字段内换行不算新行）。
 
@@ -418,6 +437,8 @@ def _csv_data_rows(path: Path) -> int | None:
 
 
 def column_min_max(path: Path, column: str) -> tuple[str, str] | None:
+    if path.suffix.lower() == '.csv':
+        return _csv_column_bounds(path, column)
     try:
         import polars as pl
 
@@ -428,6 +449,26 @@ def column_min_max(path: Path, column: str) -> tuple[str, str] | None:
         return norm_date(low), norm_date(high)
     except Exception:  # noqa: BLE001 - 取不到 min/max 时由调用方报「无可核对」
         return None
+
+
+def _csv_column_bounds(path: Path, column: str) -> tuple[str, str] | None:
+    """CSV 单列 min/max 日（按 ISO 日归一后比较）；整列解析不出日期返回 ``None``。
+
+    与 ``src.data.manifest_refresh.csv_date_bounds`` 同口径，保证「登记时算的值」
+    与「核对时复算的值」来自同一判据，不会因两天实现不同而互报不一致。
+    """
+    values: list[str] = []
+    try:
+        with open(path, encoding='utf-8-sig', newline='') as handle:
+            for row in csv.DictReader(handle):
+                day = norm_date(row.get(column) or '')
+                if re.match(r'^\d{4}-\d{2}-\d{2}$', day):
+                    values.append(day)
+    except (UnicodeDecodeError, csv.Error, OSError):
+        return None
+    if not values:
+        return None
+    return min(values), max(values)
 
 
 # --------------------------------------------------------------------------- #
@@ -967,11 +1008,14 @@ def registration_target(path: Path, root: Path) -> Path | None:
 
 def register_missing(root: Path, prefixes: tuple[str, ...] | None = None
                      ) -> tuple[list[str], list[str]]:
-    """把未被任何 manifest 声明的 parquet 实体表补登到最近的目录级 manifest。
+    """把未被任何 manifest 声明的实体系数据表补登到最近的目录级 manifest。
 
-    只扫 ``.parquet``：CSV / JSON 里的审计记录与台账不是数据集，补登会污染登记面。
-    返回 ``(已补登的相对路径, 无法补登的相对路径)``；后者是没有可追加目录 manifest
-    的文件，只报不改。
+    扫 ``.parquet`` 与 ``.csv``：CSV 也是数据表（如 10Y 国债收益率日频序列），
+    只按磁盘实测登记 rows / bytes / sha256 / columns，有可识别日期列时另登记
+    ``date_range``；JSON / TXT / XLS 里的审计记录与台账不是数据集，仍不扫。
+    已在 ``config/manifest_coverage_exemptions.json`` 显式豁免的文件一律跳过，
+    豁免表与补登互不越界。返回 ``(已补登的相对路径, 无法补登的相对路径)``；后者是
+    没有可追加目录 manifest 的文件，只报不改。
     """
     repo = Path(__file__).resolve().parents[1]
     if str(repo) not in sys.path:
@@ -979,13 +1023,17 @@ def register_missing(root: Path, prefixes: tuple[str, ...] | None = None
     from src.data.manifest_refresh import register_manifest_files  # noqa: PLC0415
 
     covered = registered_paths(root)
+    exempt = load_coverage_exemptions()
     added: list[str] = []
     skipped: list[str] = []
-    for path in sorted(root.rglob('*.parquet')):
+    candidates = sorted(list(root.rglob('*.parquet')) + list(root.rglob('*.csv')))
+    for path in candidates:
         rel = path.relative_to(root).as_posix()
         if rel.startswith('backtest_runs/') or in_intermediate_dir(rel):
             continue
         if prefixes and not rel.startswith(prefixes):
+            continue
+        if rel in exempt:
             continue
         if str(path.resolve()).lower() in covered:
             continue

@@ -35,8 +35,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
@@ -94,6 +96,62 @@ DATE_COLUMNS = (
     'publish_date',
 )
 STORE_PREFIX = 'data/local_store'
+#: CSV 表头里可能出现的日期列名（中英文），与 ``DATE_COLUMNS`` 一起用于识别日期列。
+CSV_EXTRA_DATE_COLUMNS = ('日期', '日期列', 'date_col', 'trade_dt')
+_DATE_TEXT_RE = re.compile(r'^(\d{4})[-/]?(\d{2})[-/]?(\d{2})')
+
+
+def _as_day(text: str) -> str | None:
+    """把 ``2026-12-25`` / ``20261225`` / ``2026/12/25`` 归一成 ISO 日；非日期返回 ``None``。"""
+    match = _DATE_TEXT_RE.match(str(text).strip())
+    if match is None:
+        return None
+    return f'{match.group(1)}-{match.group(2)}-{match.group(3)}'
+
+
+def csv_date_column(path: Path, columns: list[str]) -> str | None:
+    """挑出 CSV 的可识别日期列：先认已知列名，再认「首列整列都是日期写法」。
+
+    只按列名或首列内容判定；认不出返回 ``None``，由调用方留空并写 note，不猜。
+    """
+    known = {name.lower() for name in DATE_COLUMNS + CSV_EXTRA_DATE_COLUMNS}
+    for name in columns:
+        if name.strip().lower() in known:
+            return name
+    if not columns:
+        return None
+    first = columns[0]
+    sample: list[str] = []
+    try:
+        with path.open('r', encoding='utf-8-sig', newline='') as handle:
+            for index, row in enumerate(csv.reader(handle)):
+                if index == 0:
+                    continue
+                sample.append(row[0] if row else '')
+                if len(sample) >= 50:
+                    break
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return None
+    values = [item for item in sample if item.strip()]
+    if values and all(_as_day(item) for item in values):
+        return first
+    return None
+
+
+def csv_date_bounds(path: Path, column: str) -> list[str] | None:
+    """CSV 日期列的最小 / 最大日；整列都解析不出日期时返回 ``None``（不猜）。"""
+    values: list[str] = []
+    try:
+        with path.open('r', encoding='utf-8-sig', newline='') as handle:
+            for row in csv.DictReader(handle):
+                day = _as_day(row.get(column) or '')
+                if day is not None:
+                    values.append(day)
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return None
+    if not values:
+        return None
+    return [min(values), max(values)]
 
 
 def file_facts(path: Path, cache: FactsCache | None = None) -> dict[str, Any]:
@@ -132,8 +190,6 @@ def file_facts(path: Path, cache: FactsCache | None = None) -> dict[str, Any]:
     elif suffix in ('.csv', '.tsv'):
         # 按 csv 模块逐条记录计数：字段内含换行/引号时行数与列数才与消费方一致，
         # 与 tools/manifest_tool.py::_csv_data_rows 同口径（首行视为表头）。
-        import csv  # noqa: PLC0415
-
         with path.open('r', encoding='utf-8-sig', newline='') as handle:
             records = list(csv.reader(handle))
         facts['columns'] = [c.strip() for c in records[0]] if records else []
@@ -410,6 +466,37 @@ def refresh_manifest_files(manifest_path: Path | str, store_root: Path | str,
 REGISTER_NOTE = '自动补登：manifest 原无该件条目，由登记步按磁盘实测写入统计字段'
 
 
+def _fill_csv_date_range(entry: dict[str, Any], path: Path, note: str) -> None:
+    """给非 parquet 条目补 ``date_range``：认得出日期列就登记，认不出留空并改 note。
+
+    只按列名 / 首列内容识别日期列，不猜（猜错会让 check 的 date_range 核对永久报假）。
+    """
+    columns = list(entry.get('columns') or [])
+    column = csv_date_column(path, columns) if columns else None
+    bounds = csv_date_bounds(path, column) if column else None
+    if column and bounds:
+        entry['date_column'] = column
+        entry['date_range'] = bounds
+    else:
+        entry['note'] = f'{note}；日期列未识别，date_range 留空（不猜）'
+
+
+def _entry_for(path: Path, rel: str, data: dict[str, Any], note: str) -> dict[str, Any]:
+    """按磁盘实测事实生成一条补登条目；非 parquet 另补可识别的 ``date_range``。"""
+    entry: dict[str, Any] = {
+        'path': rel,
+        'rows': data.get('rows'),
+        'bytes': data.get('bytes'),
+        'sha256': data.get('sha256'),
+    }
+    if data.get('columns') is not None:
+        entry['columns'] = list(data['columns'])
+    entry['note'] = note
+    if path.suffix.lower() == '.csv':
+        _fill_csv_date_range(entry, path, note)
+    return entry
+
+
 def register_manifest_files(manifest_path: Path | str, store_root: Path | str,
                             paths: Iterable[Path | str], *,
                             facts_cache: FactsCache | None = None,
@@ -465,15 +552,7 @@ def register_manifest_files(manifest_path: Path | str, store_root: Path | str,
         rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
         known = facts.get(rel) if facts else None
         data = known if known is not None else file_facts(path, facts_cache)
-        entry: dict[str, Any] = {
-            'path': rel,
-            'rows': data.get('rows'),
-            'bytes': data.get('bytes'),
-            'sha256': data.get('sha256'),
-        }
-        if data.get('columns') is not None:
-            entry['columns'] = list(data['columns'])
-        entry['note'] = note
+        entry = _entry_for(path, rel, data, note)
         if isinstance(container, list):
             container.append(entry)
         else:
