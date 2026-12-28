@@ -81,8 +81,10 @@ def _token() -> str:
 def _pro() -> Any:
     import tushare as ts  # noqa: PLC0415
 
-    ts.set_token(_token())
-    return ts.pro_api()
+    # tushare 1.4.x 的 set_token(token) 必然把 token 明文写到 ~/tk.csv，该路径不在
+    # 仓库内、也可能不可写（个人目录落在受控盘时抛 PermissionError）。直接传 token
+    # 给 pro_api 可跳过这次写盘，与 refresh_etf_share_daily.py 的取用方式一致。
+    return ts.pro_api(_token())
 
 
 def _retry(fn: Callable[..., Any], *args: Any, attempts: int = 3,

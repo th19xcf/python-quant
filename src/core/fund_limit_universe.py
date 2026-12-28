@@ -45,10 +45,10 @@ from src.utils.hashing import sha256_file
 
 # === BEGIN GENERATED DATA ===
 SOURCE_PATH = 'meta/fund_basic.parquet'
-SOURCE_SHA256 = '19f23e8cbcabef946b0d09a323e86df3fff87b5733b1fb1f1c3b7a18ca33b253'
-SOURCE_ROWS = 2667
+SOURCE_SHA256 = '074bacda8a314fbe3316484ebae6333fc90546c87a4cb4ca2c2342ef85807d67'
+SOURCE_ROWS = 2671
 RULE_SIGNATURE = 'fund-limit-name-rule-v1'
-GENERATED_AT = '2026-12-26T00:15:53'
+GENERATED_AT = '2026-12-28T18:47:03'
 
 #: 创业板指数型 ETF：2020-08-24 起 20%，此前 10%
 CHINEXT_CODES: frozenset[str] = frozenset({
