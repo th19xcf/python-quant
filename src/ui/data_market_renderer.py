@@ -61,13 +61,13 @@ class MarketTableRenderer:
         preclose = self._to_float(data_row[11]) if len(data_row) > 11 and data_row[11] != "-" else 0.0
         return self._make_market_cell(col, value, preclose)
 
-    def _make_market_cell(self, col, value, preclose):
+    def _make_market_cell(self, col, value, preclose) -> QTableWidgetItem:
         """按行内已解析好的昨收价构造单元格（填表热路径，避免逐格重复解析）。"""
         item = QTableWidgetItem(value)
 
         # 设置对齐方式
         if col in [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]:
-            item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         # 设置通达信风格的颜色
         if col in (3, 5):  # 涨跌幅%

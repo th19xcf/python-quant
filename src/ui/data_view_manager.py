@@ -47,7 +47,7 @@ class DataViewManager:
         logger.info("显示沪深京指数总览")
         return self.window._on_index_impl()
 
-    def show_broad_index_overview(self):
+    def show_broad_index_overview(self) -> None:
         """显示大盘（宽基）指数：复用指数总览页，按 index_basic.category='宽基' 过滤"""
         logger.info("显示大盘指数（宽基）")
         return self.window._load_index_data(

@@ -137,7 +137,7 @@ class MainWindowTechTabMixin:
         # 添加工具栏到布局
         tech_layout.addWidget(toolbar)
 
-    def _build_backtest_entry(self, toolbar_layout, button_style):
+    def _build_backtest_entry(self, toolbar_layout, button_style) -> None:
         """「加入回测」按钮：把当前标的写入回测草稿（P0 只记录状态，不触发运行）。"""
         self.add_to_backtest_btn = QPushButton("🧪 加入回测")
         self.add_to_backtest_btn.setObjectName('addToBacktestBtn')

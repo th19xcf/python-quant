@@ -308,7 +308,7 @@ class IndexDataController:
             (index_name, 5),
         )
 
-        def on_task_completed(completed_task_id, result):
+        def on_task_completed(completed_task_id, result) -> None:
             if completed_task_id != task_id:
                 return
             try:
@@ -332,7 +332,7 @@ class IndexDataController:
                 self.window.stock_table.setRowCount(0)
                 self.window.statusBar().showMessage(message, 5000)
 
-        def on_task_error(error_task_id, error_message):
+        def on_task_error(error_task_id, error_message) -> None:
             if error_task_id != task_id:
                 return
             try:
