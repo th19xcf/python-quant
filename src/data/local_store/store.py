@@ -1103,6 +1103,9 @@ def verify_quote_factor_consistency(
         subset=['ts_code', 'trade_date'], keep='last').sort(['ts_code', 'trade_date'])
 
     result: dict[str, Any] = {}
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    factor_columns = ['ts_code', 'date', 'qfq_factor', 'hfq_factor']
     for kind in kinds:
         files = sorted((quote_store.root / 'quotes' / kind).rglob('*.parquet'))
         if not files:
@@ -1113,9 +1116,12 @@ def verify_quote_factor_consistency(
         if kind in QUOTE_COLUMNS:
             assert_formal_quote_glob_schema(
                 quote_store.root, kind, [str(p) for p in files])
-        quotes = pl.scan_parquet([str(p) for p in files]).select(
-            ['ts_code', 'date', 'qfq_factor', 'hfq_factor']).collect().sort(
-            ['ts_code', 'date'])
+        columns = factor_columns
+        quotes = _scan_cache().frame(
+            f'quote_factor_{kind}', files, columns,
+            lambda paths=files, cols=factor_columns: pl.scan_parquet(
+                [str(p) for p in paths]).select(cols).collect(),
+        ).sort(['ts_code', 'date'])
         joined = quotes.join_asof(
             snapshot, left_on='date', right_on='trade_date',
             by='ts_code', strategy='backward', check_sortedness=False)  # 两侧已按 (by, on) 排序；by 分组下 polars 无法自检，显式关闭告警

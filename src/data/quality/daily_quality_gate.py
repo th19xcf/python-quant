@@ -97,14 +97,27 @@ def _write_violations(path: Path, rows: list[dict[str, Any]]) -> str:
 
 def _scan_window(root: Path, trade_date: date,
                  lookback_days: int) -> pl.DataFrame:
-    """读目标交易日往前 ``lookback_days`` 内全部个股行情（谓词下推，只扫尾部分区）。"""
+    """读目标交易日往前 ``lookback_days`` 内全部个股行情（窗口过滤不变）。
+
+    整帧按文件签名进共享扫描缓存：同一轮里 ``gate`` 的因子一致性校验与
+    ``dataset_health`` 的行情表行数/空值统计会复用同一份已加载帧，不再各自
+    重读同一批 parquet。扫描范围仍是全部分区，只保留窗口内的行。
+    """
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
     glob = (root / 'quotes' / 'stock' / '*' / '*.parquet').as_posix()
     window_start = trade_date - timedelta(days=lookback_days)
-    frame = pl.scan_parquet(glob).filter(
+    files = tuple(sorted((root / 'quotes' / 'stock').glob('*/*.parquet')))
+    condition = (
         (pl.col('date').cast(pl.Date) >= pl.lit(window_start, dtype=pl.Date))
         & (pl.col('date').cast(pl.Date) <= pl.lit(trade_date, dtype=pl.Date))
-    ).collect()
-    return prepare_frame(frame)
+    )
+    if not files:
+        return prepare_frame(pl.scan_parquet(glob).filter(condition).collect())
+    columns = tuple(pl.read_parquet_schema(str(files[0])).keys())
+    full = _scan_cache().frame(
+        'quotes_stock', files, columns, lambda: pl.scan_parquet(glob).collect())
+    return prepare_frame(full.filter(condition))
 
 
 def run_daily_quote_gate(root: Path | str, trade_date: Any, *,

@@ -179,17 +179,26 @@ def _manifest_rows(payload: dict[str, Any], contract: DatasetContract) -> int | 
 
 
 def _scan(files: list[Path], contract: DatasetContract) -> dict[str, Any]:
-    """一次扫描拿到行数、日期边界与关键列空值数。"""
+    """一次扫描拿到行数、日期边界与关键列空值数。
+
+    走共享扫描缓存：同一文件集合的逐列空值/日期边界只算一次，
+    ``quality_gate`` 里已加载过的整帧（如个股行情）可直接在内存里算完。
+    """
     null_cols = [c for c in contract.non_nullable if c != contract.date_column]
-    exprs = [
-        pl.len().alias('rows'),
-        pl.col(contract.date_column).min().alias('min_date'),
-        pl.col(contract.date_column).max().alias('max_date'),
-        pl.col(contract.date_column).null_count().alias('null_date'),
-    ]
-    exprs += [pl.col(c).null_count().alias(f'null_{c}') for c in null_cols]
-    frame = pl.scan_parquet([str(p) for p in files]).select(exprs).collect()
-    return frame.row(0, named=True)
+    columns = [contract.date_column, *null_cols]
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    record = _scan_cache().scan_columns(files, columns)
+    date_stats = record['cols'][contract.date_column]
+    stats: dict[str, Any] = {
+        'rows': record['rows'],
+        'min_date': date_stats['min'],
+        'max_date': date_stats['max'],
+        'null_date': date_stats['nulls'],
+    }
+    for column in null_cols:
+        stats[f'null_{column}'] = record['cols'][column]['nulls']
+    return stats
 
 
 def _record_null_rates(contract: DatasetContract, stats: dict[str, Any], rows: int,
@@ -278,13 +287,20 @@ class ReferenceResolver:
         if (key, column) in self._cache:
             return self._cache[(key, column)]
         value: date | None = None
-        files = resolve_files(contract, self.root)
+        files = _contract_files(contract, self.root)
         if files:
-            try:
+            from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+            def factory() -> date | None:
                 frame = pl.scan_parquet([str(p) for p in files]) \
                     .select(pl.col(column).max()).collect()
-                value = _as_date(frame.row(0, named=False)[0])
+                return _as_date(frame.row(0, named=False)[0])
+
             # 兜底理由：参考源取不到时必须落成 freshness_unknown，不能中断体检
+            try:
+                cache = _scan_cache()
+                value = cache.compute('ref_max', cache.signature(files), factory,
+                                      extra=(column,))
             except (OSError, pl.exceptions.PolarsError):
                 value = None
         self._cache[(key, column)] = value
@@ -314,25 +330,40 @@ def _load_member_state(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def _contract_files(contract: DatasetContract, root: Path) -> list[Path]:
+    """契约文件清单：同一轮里按 (数据集, 根) 复用 glob 结果。"""
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    return list(_scan_cache().files(
+        ('contract_files', contract.key, str(root)),
+        lambda: resolve_files(contract, root)))
+
+
 def _member_signature(files: list[Path]) -> tuple[str, int] | None:
     """快照成员签名（成员集合哈希, 成员数）；无 ts_code 时退化为总行数。"""
-    try:
-        frame = pl.scan_parquet([str(p) for p in files]).select(
-            'ts_code').collect() if files else None
-    # 兜底理由：成员列读取失败只影响观测，不影响新鲜度主判定
-    except (OSError, pl.exceptions.PolarsError):
-        frame = None
-    if frame is not None and 'ts_code' in frame.columns:
-        codes = sorted({str(c) for c in frame['ts_code'].to_list() if c is not None})
-        digest = hashlib.sha256('\n'.join(codes).encode('utf-8')).hexdigest()[:16]
-        return digest, len(codes)
-    try:
-        rows = pl.scan_parquet([str(p) for p in files]).select(pl.len()).collect().row(0)[0]
-    # 兜底理由：同上，观测失败不阻断主流程
-    except (OSError, pl.exceptions.PolarsError):
-        return None
-    digest = hashlib.sha256(str(rows).encode('utf-8')).hexdigest()[:16]
-    return digest, int(rows)
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    def factory() -> tuple[str, int] | None:
+        try:
+            frame = pl.scan_parquet([str(p) for p in files]).select(
+                'ts_code').collect() if files else None
+        # 兜底理由：成员列读取失败只影响观测，不影响新鲜度主判定
+        except (OSError, pl.exceptions.PolarsError):
+            frame = None
+        if frame is not None and 'ts_code' in frame.columns:
+            codes = sorted({str(c) for c in frame['ts_code'].to_list() if c is not None})
+            digest = hashlib.sha256('\n'.join(codes).encode('utf-8')).hexdigest()[:16]
+            return digest, len(codes)
+        try:
+            rows = pl.scan_parquet([str(p) for p in files]).select(pl.len()).collect().row(0)[0]
+        # 兜底理由：同上，观测失败不阻断主流程
+        except (OSError, pl.exceptions.PolarsError):
+            return None
+        digest = hashlib.sha256(str(rows).encode('utf-8')).hexdigest()[:16]
+        return digest, int(rows)
+
+    cache = _scan_cache()
+    return cache.compute('member_signature', cache.signature(files), factory)
 
 
 def _observe_members(key: str, signature: tuple[str, int] | None,
@@ -562,7 +593,7 @@ def check_dataset(contract: DatasetContract, root: Path, today: date,
             'level': WARN, 'kind': 'unlabeled_freshness',
             'detail': (f'未在表级频率契约登记（{contract.key}），'
                        f'按最严格口径 daily/{entry.max_lag_days} 天判定')})
-    files = resolve_files(contract, root)
+    files = _contract_files(contract, root)
     result: dict[str, Any] = {
         'key': contract.key,
         'label': contract.label,

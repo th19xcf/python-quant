@@ -176,6 +176,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -186,7 +187,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
@@ -5225,8 +5226,27 @@ def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
 
 
 def _step_gate(plan: _Plan) -> tuple[bool, str]:
-    code = _run_module([sys.executable, str(ROOT / 'tools' / 'daily_data_gate.py'),
-                        '--store-root', str(plan.root)], '每日数据门禁')
+    """每日数据门禁：同进程调用 ``tools/daily_data_gate.py``。
+
+    判据、落盘与退出码口径完全不变（仍写 ``artifacts/data_gate/gate_<日>.json``、
+    仍以 0/1 决定成败）；只把子进程改成同进程调用，使本轮 ``quality_gate``
+    已加载的行情整帧能经共享扫描缓存直接复用，不再重读同一批 parquet。
+    """
+    from tools import daily_data_gate as module
+
+    label = '每日数据门禁'
+    buffer = io.StringIO()
+    started = time.perf_counter()
+    try:
+        with redirect_stdout(buffer):
+            code = module.main(['--store-root', str(plan.root)])
+    except SystemExit as exc:  # argparse 不会触发，保底与子进程退出码同口径
+        code = int(exc.code or 1)
+    except Exception as exc:  # noqa: BLE001 - 与子进程崩溃同口径：记失败
+        _step_metrics().note_call(label, time.perf_counter() - started)
+        return False, f'门禁未跑通：{type(exc).__name__}: {exc}'
+    _step_metrics().note_call(label, time.perf_counter() - started)
+    _append_console(label, 'stdout', buffer.getvalue())
     return code == 0, f'rc={code}'
 
 
@@ -5780,14 +5800,23 @@ def _step_dataset_health(plan: _Plan, args: argparse.Namespace,
     按月生成的表（``freshness_rule='month_end'``）比较「应到月末」，不看日历日差。
     """
     out_dir = ROOT / 'artifacts' / 'dataset_health'
-    proc = subprocess.run(
-        [sys.executable, str(ROOT / 'tools' / 'dataset_health_check.py'),
-         '--root', str(plan.root), '--json'],
-        cwd=str(ROOT), capture_output=True, text=True,
-        encoding='utf-8', errors='replace')
-    if proc.returncode not in (0, 1):
-        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
-        return False, f'体检未跑通（rc={proc.returncode}）：{tail[-1][:200] if tail else "无输出"}'
+    from tools import dataset_health_check as module
+
+    label = '数据集体检'
+    buffer = io.StringIO()
+    started = time.perf_counter()
+    try:
+        with redirect_stdout(buffer):
+            code = module.main(['--root', str(plan.root), '--json'])
+    except SystemExit as exc:  # argparse 不会触发，保底与子进程退出码同口径
+        code = int(exc.code or 1)
+    except Exception as exc:  # noqa: BLE001 - 与子进程崩溃同口径：记失败
+        return False, f'体检未跑通：{type(exc).__name__}: {exc}'
+    _append_console(label, 'stdout', buffer.getvalue())
+    if code not in (0, 1):
+        tail = buffer.getvalue().strip().splitlines()
+        return False, f'体检未跑通（rc={code}）：{tail[-1][:200] if tail else "无输出"}'
+    logger.info('[daily] {} 耗时 {:.1f}s', label, time.perf_counter() - started)
 
     as_of = date.today().isoformat()
     report_path = out_dir / f'{as_of}.json'

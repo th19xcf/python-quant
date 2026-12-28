@@ -206,14 +206,26 @@ def _select_parquet(
     filter_spec: dict[str, Any] | None,
     aggregation: pl.Expr,
 ) -> pl.DataFrame:
-    """对 parquet 做惰性扫描，只读需要的列并聚合。"""
-    needed = list(columns)
-    if filter_spec:
-        needed.append(str(filter_spec['column']))
-    frame = pl.scan_parquet(path).select(needed)
-    if filter_spec:
-        frame = frame.filter(pl.col(str(filter_spec['column'])) == filter_spec['value'])
-    return frame.select(aggregation).collect()
+    """对 parquet 做惰性扫描，只读需要的列并聚合。
+
+    同一次运行内同一份文件（签名含大小与 mtime）的同一聚合只算一次：
+    ``gate`` 的 ``freshness`` 与 ``freshness_summary`` 两条支读同一批登记表，
+    改造前各扫一遍，改造后第二次直接复用。
+    """
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    def factory() -> pl.DataFrame:
+        needed = list(columns)
+        if filter_spec:
+            needed.append(str(filter_spec['column']))
+        frame = pl.scan_parquet(path).select(needed)
+        if filter_spec:
+            frame = frame.filter(pl.col(str(filter_spec['column'])) == filter_spec['value'])
+        return frame.select(aggregation).collect()
+
+    cache = _scan_cache()
+    return cache.compute('freshness_agg', cache.signature([path]), factory,
+                         extra=(tuple(columns), str(filter_spec), str(aggregation)))
 
 
 def _count_distinct(root: Path, spec: dict[str, Any] | None) -> int | None:
@@ -623,16 +635,26 @@ def quotes_end(store_root: Path | str) -> date | None:
     两条判据都以此为准。目录不存在或读取失败返回 ``None``，调用方回退到
     ``today``，保证纯内存巡检行为不变。
     """
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
     root = Path(store_root) / 'quotes' / 'stock'
     if not root.is_dir():
         return None
-    try:
+    files = tuple(sorted(root.glob('**/*.parquet')))
+    if not files:
+        return None
+    cache = _scan_cache()
+
+    def factory() -> date | None:
         found = pl.scan_parquet(
-            str(root / '**' / '*.parquet'), extra_columns='ignore',
+            [str(p) for p in files], extra_columns='ignore',
         ).select(pl.col('date').max()).collect().item()
+        return _coerce_date(found)
+
+    try:
+        return cache.compute('quotes_end', cache.signature(files), factory)
     except (OSError, PolarsError):
         return None
-    return _coerce_date(found)
 
 
 def count_lag(calendar: list[date], start: date | None, end: date | None) -> int | None:

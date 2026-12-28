@@ -100,25 +100,38 @@ def _scan_csv(path: Path, rel: str) -> list[dict[str, Any]]:
 
 
 def scan_store(root: Path | str) -> dict[str, Any]:
-    """只读扫描固定表清单，返回违规文件/列与代码清单。"""
+    """只读扫描固定表清单，返回违规文件/列与代码清单。
+
+    同一文件集合（签名含大小与 mtime）在同一轮进程内只扫一次：
+    ``dataset_health`` 的号段体检项与数值自洽 R5 共用同一份结果。
+    """
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
     base = Path(root)
-    findings: list[dict[str, Any]] = []
-    checked = 0
+    targets: list[tuple[Path, str]] = []
     for rel in _STATIC_FILES:
         path = base / rel
         if path.is_file():
-            checked += 1
-            findings.extend(_scan_parquet(path, rel))
+            targets.append((path, rel))
     for pattern in _GLOB_FILES:
         for path in sorted(base.glob(pattern)):
-            checked += 1
-            findings.extend(_scan_parquet(path, path.relative_to(base).as_posix()))
+            targets.append((path, path.relative_to(base).as_posix()))
     pending = base / 'meta' / 'st' / 'open_intervals_pending.csv'
     if pending.is_file():
-        checked += 1
-        findings.extend(_scan_csv(pending, 'meta/st/open_intervals_pending.csv'))
-    return {
-        'checked_files': checked,
-        'violations': findings,
-        'violation_count': sum(item['count'] for item in findings),
-    }
+        targets.append((pending, 'meta/st/open_intervals_pending.csv'))
+
+    def factory() -> dict[str, Any]:
+        findings: list[dict[str, Any]] = []
+        for path, rel in targets:
+            if path.suffix == '.csv':
+                findings.extend(_scan_csv(path, rel))
+            else:
+                findings.extend(_scan_parquet(path, rel))
+        return {
+            'checked_files': len(targets),
+            'violations': findings,
+            'violation_count': sum(item['count'] for item in findings),
+        }
+
+    cache = _scan_cache()
+    return cache.compute('code_suffix', cache.signature([p for p, _ in targets]), factory)
