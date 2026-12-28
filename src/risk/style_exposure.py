@@ -360,8 +360,8 @@ def _scan_daily(path: Path, date_column: str, start: date, end: date,
     # ts_code 为字符串标识，date_column 为日期，其余列（市值/因子/换手等）
     # 在调用方多有数值运算或比较（如 total_mv > 0），统一降级为 Float64，
     # 避免空表上的数值比较因类型不匹配而报错。
-    empty_schema = {c: (pl.Utf8 if c == 'ts_code' else pl.Float64)
-                    for c in columns}
+    empty_schema: dict[str, Any] = {c: (pl.Utf8 if c == 'ts_code' else pl.Float64)
+                                    for c in columns}
     empty_schema[date_column] = pl.Date
     fallback = pl.DataFrame(schema=empty_schema).rename({date_column: 'date'})
     return read_parquet_with_retry(

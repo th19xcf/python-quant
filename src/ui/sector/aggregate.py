@@ -119,7 +119,8 @@ def _read_stock_quotes(base: Path, target: date) -> tuple[pl.DataFrame, date | N
         return pl.DataFrame(), None, False
     if frame.height == 0:
         return pl.DataFrame(), None, True
-    latest = frame['date'].max()
+    latest_raw = frame['date'].max()
+    latest = latest_raw if isinstance(latest_raw, date) else None
     frame = frame.sort(['ts_code', 'date']).with_columns(
         (pl.col('close') * pl.col('hfq_factor')).alias('adj'))
     frame = frame.with_columns(
@@ -174,10 +175,12 @@ def _build_snapshot(base: Path, target: date) -> MarketSnapshot:
     quotes, trade_date, has_quotes = _read_stock_quotes(base, target)
     names, has_basic = _read_names(base)
     if quotes.height == 0 or trade_date is None:
-        required = [] if has_quotes else [STOCK_QUOTE_GLOB]
-        notes = ([] if has_quotes else ['缺个股行情（quotes/stock），六列聚合无法计算。'])
+        missing_required = [] if has_quotes else [STOCK_QUOTE_GLOB]
+        missing_notes = ([] if has_quotes
+                         else ['缺个股行情（quotes/stock），六列聚合无法计算。'])
         return MarketSnapshot(trade_date=None, rows=pl.DataFrame(),
-                              required_tables=tuple(required), notes=tuple(notes))
+                              required_tables=tuple(missing_required),
+                              notes=tuple(missing_notes))
 
     valuation, has_valuation = _read_valuation(base, trade_date)
     rows = quotes

@@ -30,7 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / 'work' / 'oos_forward' / 'records.csv'
@@ -121,7 +121,7 @@ def attribute_industry(rows: list[dict[str, Any]]) -> dict[str, Any]:
             n_skipped += 1
             continue
         try:
-            weighted = float(weight) * float(ret)
+            weighted = float(cast(float, weight)) * float(cast(float, ret))
         except (TypeError, ValueError):
             n_skipped += 1
             continue
@@ -261,7 +261,8 @@ def attribute_right_tail(rows: list[dict[str, Any]], *,
             skipped += 1
             continue
         try:
-            weighted.append((float(ret), float(weight) * float(ret)))
+            ret_value = cast(float, ret)
+            weighted.append((float(ret_value), float(cast(float, weight)) * float(ret_value)))
         except (TypeError, ValueError):
             skipped += 1
     if not weighted:

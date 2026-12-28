@@ -5,6 +5,7 @@
 """
 
 import contextlib
+from typing import Any
 
 from PySide6.QtCore import Qt
 
@@ -31,6 +32,11 @@ from src.utils.logger import logger
 
 
 class MainWindowNavigationMixin:
+    # 由宿主 MainWindow（QMainWindow + 其余 mixin）提供；仅供类型检查，不在此创建
+    market_list_pages: Any
+    market_tab: Any
+    tab_widget: Any
+
     def on_stock_clicked(self, index):
         """
         Single click on stock list item

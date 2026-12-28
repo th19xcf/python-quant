@@ -191,7 +191,7 @@ class IndexDataController:
 
         if hasattr(window, 'table_interaction_manager'):
             window.table_interaction_manager.restore_sort_state()
-        window.stock_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        window.stock_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         window.statusBar().showMessage(f"已加载 {window.stock_table.rowCount()} 个{title}", 3000)
 
     def _show_index_data_by_category_impl(self, category_name):
@@ -397,5 +397,5 @@ class IndexDataController:
 
         if hasattr(window, 'table_interaction_manager'):
             window.table_interaction_manager.restore_sort_state()
-        window.stock_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        window.stock_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         window.statusBar().showMessage(f"已加载 {index_name} 近5日数据（{len(records)} 条）", 3000)

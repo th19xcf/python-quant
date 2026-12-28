@@ -151,6 +151,9 @@ def merge_duplicate_rows(
 class AdviceEngine:
     """每日推荐引擎（无 UI 依赖）。"""
 
+    #: 本轮风控合并（shadow）命中项；开关关闭（默认）时恒为空列表
+    last_risk_shadow: list[Any]
+
     def __init__(self, config: AdviceConfig | None = None, store_root: Any = None,
                  name_map: dict[str, str] | None = None,
                  industry_map: dict[str, str] | None = None,

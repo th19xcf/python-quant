@@ -220,7 +220,7 @@ def build(store_root: str | Path | None = None, *, as_of: date | None = None,
     after = signature(base)
     rows = _snapshot_rows(live)
     trade_date = live.trade_date
-    meta = {
+    meta: dict[str, Any] = {
         'schema': SNAPSHOT_SCHEMA,
         'trade_date': None if trade_date is None else trade_date.isoformat(),
         'rows': rows.height,

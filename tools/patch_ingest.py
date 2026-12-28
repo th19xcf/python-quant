@@ -33,6 +33,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER_PATH = ROOT / 'docs' / 'ops' / 'patch_ledger.csv'
@@ -419,7 +420,7 @@ def plan_package(pkg: Package, root: Path | None = None,
             'raw': output, 'message': message}
 
 
-def _print_inspect(report: dict[str, object]) -> None:
+def _print_inspect(report: dict[str, Any]) -> None:
     print(f'包：{report["path"]}')
     print(f'sha256：{report["sha256"]}')
     print(f'字节数：{report["size"]}')
@@ -430,22 +431,22 @@ def _print_inspect(report: dict[str, object]) -> None:
         print('台账：未命中')
     files = report['files']
     print(f'包内文件（{len(files)}）：')
-    for rel in files:  # type: ignore[union-attr]
+    for rel in files:
         print(f'  - {rel}')
     print(f'三态判定：{report["state"]}')
     groups = report['groups']
     for key in ('已生效', '未生效', '无法判定'):
-        items = groups[key]  # type: ignore[index]
+        items = groups[key]
         if items:
             print(f'  {key}（{len(items)}）：{", ".join(items)}')
     print(f'建议动作：{report["recommend"]}')
 
 
-def _print_plan(report: dict[str, object]) -> None:
+def _print_plan(report: dict[str, Any]) -> None:
     print(f'临时树：{report["tree"]}')
     print(f'结论：{report["message"]}')
     conflicts = report['conflicts']
-    for rel, hunks in conflicts.items():  # type: ignore[union-attr]
+    for rel, hunks in conflicts.items():
         print(f'  冲突 {rel}: {", ".join(hunks)}')
 
 

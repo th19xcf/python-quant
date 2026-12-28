@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import numpy as np
 import polars as pl
@@ -572,7 +572,7 @@ def evaluate_score_scheme(
         'rebalance_dates': [str(d) for d in covered],
         'weights_version': version,
         'weights_sha256': sha256,
-        'weights_meta': dict(weights_meta),
+        'weights_meta': dict(cast('Mapping[str, object]', weights_meta)),
         'cost_model': {
             'source': 'src/backtest/costs/cost_model.py',
             'etf_round_trip_bps': ETF_ROUND_TRIP_BPS,
@@ -900,10 +900,11 @@ def evaluate_all(
         columns=[s.name for s in specs], industry_col=industry_col,
         mv_col=mv_col, style_columns=style_columns, min_obs=min_obs,
         min_group_size=min_group_size)
+    universe = cast('Mapping[str, object]', manifest['universe'])
     logger.info(
         f"中性化：{manifest['mode']}，控制变量 {manifest['controls'] or '无'}，"
-        f"股票池 {manifest['universe']['n_codes']} 只 / "
-        f"{manifest['universe']['start']}~{manifest['universe']['end']}")
+        f"股票池 {universe['n_codes']} 只 / "
+        f"{universe['start']}~{universe['end']}")
     fwd = forward_returns(panel, config.horizon)
     dates = rebalance_dates(panel, config.horizon)
     if not dates:

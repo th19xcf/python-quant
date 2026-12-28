@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
+from typing import cast
 
 import polars as pl
 from loguru import logger
@@ -117,10 +118,12 @@ def run(args: argparse.Namespace) -> dict:
     )
     report.check_tier_groups(tiers, config.n_groups)
     exposures = _load_exposures(trimmed, args.neutralize, args.start, args.end)
-    metrics, neutralize_manifest = evaluate.evaluate_all(
-        values.frame, trimmed, config, specs, neutralize=args.neutralize,
-        exposures=exposures, return_manifest=True,
-    )
+    metrics, neutralize_manifest = cast(
+        'tuple[pl.DataFrame, dict[str, object]]',
+        evaluate.evaluate_all(
+            values.frame, trimmed, config, specs, neutralize=args.neutralize,
+            exposures=exposures, return_manifest=True,
+        ))
 
     dates = evaluate.rebalance_dates(trimmed, args.horizon)
     corr = redundancy.correlation_matrix(values.frame, values.names, dates)

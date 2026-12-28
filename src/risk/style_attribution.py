@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Final, Mapping, Sequence
+from typing import Any, Final, Mapping, Sequence, cast
 
 import numpy as np
 import polars as pl
@@ -623,7 +623,7 @@ def attribute_portfolio(
             + '、'.join(factors.degraded_styles) + '。')
     return StyleAttributionResult(
         daily=daily, industry=industry_summary, styles=style_summary,
-        cumulative=cumulative, closure_error=float(closure.max() or 0.0),
+        cumulative=cumulative, closure_error=float(cast(float, closure.max() or 0.0)),
         excluded_styles=unavailable, notes=tuple(notes))
 
 

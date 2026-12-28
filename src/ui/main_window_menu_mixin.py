@@ -34,6 +34,7 @@ class MainWindowMenuMixin:
     data_view_manager: Any
     menuBar: Any
     statusBar: Any
+    show_market_list_page: Any
     tab_widget: Any
 
     #: 未实现入口的统一提示文案（与左侧导航共用同一份常量）

@@ -21,7 +21,7 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import polars as pl
 from loguru import logger
@@ -178,12 +178,13 @@ def refresh(root: Path, end: date, *, dry_run: bool = False,
     contract = contract_for_key('etf_share_daily')
     path = root / contract.pattern
     existing = (pl.read_parquet(path) if path.is_file()
-                else pl.DataFrame(schema=dict(contract.dtypes)))
+                else pl.DataFrame(schema=cast('dict[str, Any]', dict(contract.dtypes))))
     pool_path = root / 'meta/multi_asset/etf_pool.parquet'
     if not pool_path.is_file():
         raise CollectError(f'缺少 ETF 池 {pool_path}，先跑 pool 步骤')
     codes = set(pl.read_parquet(pool_path, columns=['ts_code'])['ts_code'].drop_nulls())
-    last = existing['trade_date'].max() if existing.height else None
+    last_raw = existing['trade_date'].max() if existing.height else None
+    last = last_raw if isinstance(last_raw, date) else None
     start = (last + timedelta(days=1)) if last else end
     days = _trading_days(root, start, end)[:max_days]
     if dry_run:

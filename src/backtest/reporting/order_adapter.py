@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 STATUS_OK = 'ok'
 STATUS_EMPTY = 'empty'
@@ -140,7 +140,7 @@ def reconcile_result(
                                    snapshots=snapshots, carry=before)
         carry[code] = position
         raw_target = target_map.get((day, code), _ABSENT)
-        target = None if raw_target is _ABSENT else raw_target
+        target = None if raw_target is _ABSENT else cast('int | None', raw_target)
         target_diff = None if target is None else position - target
         position_diff = position - (before + fill)
         reason = ''

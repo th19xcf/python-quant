@@ -1264,21 +1264,21 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         budget = entry.get('budget')
         floor = token_budget.empirical_baseline(
             item['task_class'], budget_config, class_samples.get(item['task_class'], 0))
-        verdict = token_budget.classify_overrun(
+        overrun_verdict = token_budget.classify_overrun(
             item['calls'], float(budget) if budget is not None else None,
             task_class=item['task_class'],
             baseline=token_budget.class_baseline(item['task_class'], budget_config),
             attribution=item['attribution_recorded'], overhead=overhead,
             structural_floor=floor)
-        item['overrun_kind'] = verdict['kind']
-        item['work_calls'] = verdict['work_calls']
+        item['overrun_kind'] = overrun_verdict['kind']
+        item['work_calls'] = overrun_verdict['work_calls']
         item['submit_overhead'] = overhead
         item['budget_calls_used'] = budget
-        item['baseline_calls'] = verdict['baseline']
+        item['baseline_calls'] = overrun_verdict['baseline']
         item['structural_floor'] = floor
-        item['within_band'] = verdict['within_band']
-        item['waste_signals'] = verdict['waste_signals']
-        item['structural_reason'] = verdict['structural_reason']
+        item['within_band'] = overrun_verdict['within_band']
+        item['waste_signals'] = overrun_verdict['waste_signals']
+        item['structural_reason'] = overrun_verdict['structural_reason']
     waste_overruns = [item for item in evaluated if item['overrun_kind'] == 'waste']
     structural_overruns = [item for item in evaluated
                            if item['overrun_kind'] == 'structural']
@@ -1331,7 +1331,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
                               if task.calls is None or task.duration is None)
     recent_missing_rate = (round(recent_missing_rows / len(recent_tasks), 3)
                            if recent_tasks else 0.0)
-    recent = {
+    recent: dict[str, Any] = {
         'days': RECENT_WINDOW_DAYS,
         'start': recent_start,
         'end': recent_end,
@@ -1341,7 +1341,7 @@ def build_report(tasks: list[Task], source: Path, round_size: int,
         'coverage': (round(1 - recent_missing_rate, 3) if recent_tasks else None),
         'excluded_legacy': len(window_tasks) - len(recent_tasks),
     }
-    history = {
+    history: dict[str, Any] = {
         'rows': len(tasks),
         'missing_rows': missing_rows,
         'missing_rate': missing_rate,

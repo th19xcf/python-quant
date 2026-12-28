@@ -37,7 +37,7 @@ import json
 import sys
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 
 import polars as pl
 from loguru import logger
@@ -95,7 +95,7 @@ def compute_symbol(frame: pl.DataFrame, code: str) -> pl.DataFrame:
 
     exprs: list[Any] = []
     for name in TECH_FACTORS:
-        built = get_spec(name).builder(frame)
+        built = cast('Callable[[pl.DataFrame], Any]', get_spec(name).builder)(frame)
         exprs.append(built.alias(name) if isinstance(built, pl.Series) else built.alias(name))
     frame = frame.with_columns(exprs).with_columns(
         [pl.col(name).cast(pl.Float64) for name in TECH_FACTORS])

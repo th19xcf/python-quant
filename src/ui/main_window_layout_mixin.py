@@ -101,6 +101,8 @@ class MainWindowLayoutMixin:
     STATUS_BAR_STALE_DAYS = 10
 
     # 由宿主 MainWindow（QMainWindow + 其余 mixin）提供；仅供类型检查，不在此创建
+    _market_info_thread: _MarketInfoBridge | None
+    _market_info_worker: threading.Thread | None
     create_indicator_menu: Any
     create_menu_bar: Any
     create_tool_bar: Any
@@ -549,7 +551,7 @@ class MainWindowLayoutMixin:
         # 添加状态栏信息：数值取自本地日线最新收盘，不再写死
         self.market_info_label = QLabel("指数行情加载中…")
         # 富文本只为给数值与涨跌幅上色，指数名与日期保持中性色
-        self.market_info_label.setTextFormat(Qt.RichText)
+        self.market_info_label.setTextFormat(Qt.TextFormat.RichText)
         status_bar.addWidget(self.market_info_label)
 
         # 当前标的：与行情页/技术分析页/收益归因页共用 AppState，页面间不再各存一份
@@ -561,7 +563,7 @@ class MainWindowLayoutMixin:
         status_bar.addWidget(self.stock_context_label)
 
         self._refresh_market_info()
-        self._market_info_timer = QTimer(self)
+        self._market_info_timer = QTimer(cast(QObject, self))
         self._market_info_timer.setInterval(self.STATUS_BAR_REFRESH_MS)
         self._market_info_timer.timeout.connect(self._refresh_market_info)
         self._market_info_timer.start()
@@ -574,7 +576,7 @@ class MainWindowLayoutMixin:
         self.time_label = QLabel("")
         status_bar.addWidget(self.time_label)
         self._refresh_clock()
-        self._clock_timer = QTimer(self)
+        self._clock_timer = QTimer(cast(QObject, self))
         self._clock_timer.setInterval(self.STATUS_BAR_CLOCK_REFRESH_MS)
         self._clock_timer.timeout.connect(self._refresh_clock)
         self._clock_timer.start()
@@ -595,7 +597,7 @@ class MainWindowLayoutMixin:
         self.data_basis_label.setToolTip("本地日线最新日期；回测/归因引用同一口径")
         status_bar.addWidget(self.data_basis_label)
         self._refresh_connection_status()
-        self._connection_timer = QTimer(self)
+        self._connection_timer = QTimer(cast(QObject, self))
         self._connection_timer.setInterval(self.STATUS_BAR_CONNECTION_REFRESH_MS)
         self._connection_timer.timeout.connect(self._refresh_connection_status)
         self._connection_timer.start()

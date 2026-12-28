@@ -269,7 +269,7 @@ def industry_coverage(
     merged = totals.join(per_symbol, on='ts_code', how='left').with_columns(
         pl.col('covered').fill_null(0))
     symbol_ratio = (merged['covered'] / merged['days']).to_numpy()
-    symbol_weighted = (float(merged['covered'].sum() / merged['days'].sum())
+    symbol_weighted = (float(merged['covered'].sum()) / float(merged['days'].sum())
                        if merged['days'].sum() else 0.0)
     return Coverage(
         day_weighted=day_weighted,

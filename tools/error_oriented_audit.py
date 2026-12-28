@@ -322,7 +322,7 @@ def audit() -> list[Finding]:
         matched = int(jump.select(['ts_code', 'date']).unique()
                       .join(dim_keys.lazy(), on=['ts_code', 'date'], how='semi')
                       .select(pl.len()).collect().item())
-    for label, part, note, status in (
+    for label, part_lf, note, status in (
             ('pre-2000', jump_old,
              '早期与现行 volume/amount 单位口径不同（rules.py 已说明结构性差异）',
              '已登记：早期单位口径差异（结构性，不整段修）'),
@@ -331,7 +331,7 @@ def audit() -> list[Finding]:
              '已登记：2006-07-13 amount 坏值'),
             ('2000+ 其他日', jump_other,
              '日内量纲跳变（非已知两段）', '新发现：逐条核源')):
-        exempted, remaining = split_dimension_hits(part, dim_keys)
+        exempted, remaining = split_dimension_hits(part_lf, dim_keys)
         f4.add('quotes/stock', f'单日量纲相对偏离({label})', remaining.height,
                remaining.select(['ts_code', 'date', 'ratio', 'med']).head(SAMPLE_LIMIT).to_dicts(),
                note, status)

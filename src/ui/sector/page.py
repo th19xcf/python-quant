@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
@@ -48,7 +48,7 @@ class MarketStackPage(QWidget):
             return
         self.stack.setCurrentIndex(index + self.sector_offset)
         page = self.stack.currentWidget()
-        if hasattr(page, 'ensure_loaded'):
+        if page is not None and hasattr(page, 'ensure_loaded'):
             page.ensure_loaded()
 
     def show_market(self) -> None:
@@ -61,4 +61,5 @@ class MarketStackPage(QWidget):
         return index if 0 <= index < len(TAB_LABELS) else None
 
     def current_page(self) -> QWidget:
-        return self.stack.currentWidget()
+        # 堆叠里至少有原行情内容页，currentWidget() 不会是 None
+        return cast(QWidget, self.stack.currentWidget())

@@ -59,7 +59,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import polars as pl
 
@@ -573,11 +573,12 @@ def run_double_run(root: Path, config: dict[str, Any], *,
             coverage_note = ''
             if report:
                 excluded = sum((report.get('excluded') or {}).values())
+                window = cast('list[Any]', report.get('window'))
                 coverage_note = (f' | 覆盖 {report.get("compared_codes")}'
                                  f'/{report.get("source_codes")} 只，合法剔除 {excluded}'
                                  f'、真缺失 {report.get("missing_codes")}'
-                                 f'（窗口 {report.get("window")[0]}~'
-                                 f'{report.get("window")[1]}）')
+                                 f'（窗口 {window[0]}~'
+                                 f'{window[1]}）')
             item['detail'] = ('；'.join(failures) + coverage_note) if failures else (
                 '一致 | ' + ' | '.join(
                     f'{entry["path"]} {entry["stored_rows"]} 行 {entry["stored_digest"]}'
