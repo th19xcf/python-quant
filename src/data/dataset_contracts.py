@@ -43,7 +43,11 @@ from typing import Any, Iterable, Sequence
 import polars as pl
 from loguru import logger
 
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.atomic_write import (
+    interprocess_lock,
+    write_parquet_atomic,
+    write_text_atomic,
+)
 from src.data.local_store.paths import default_store_root
 from src.data.quote_schema import QUOTE_COLUMNS, QUOTE_DTYPES
 from src.utils.env_settings import (
@@ -2042,23 +2046,28 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _update_ledger(root: Path, registration: dict[str, Any]) -> Path:
-    """把登记项写入 ``meta/registry/auto_register.json``（原子替换）。"""
+    """把登记项写入 ``meta/registry/auto_register.json``（原子替换）。
+
+    读改写全程持进程间互斥（``interprocess_lock``）：日更并行段里两个步骤同时
+    写这张全局台账时，无锁的读改后会互相整段覆盖（丢更新）。
+    """
     path = root / LEDGER_REL_PATH
-    payload = _read_json(path) or {'version': 1, 'datasets': {}}
-    datasets = payload.setdefault('datasets', {})
-    key = registration['dataset']
-    entry = datasets.setdefault(key, {})
-    if registration['partition'] == 'shard':
-        # 分片逐文件明细交给 meta/daily_index.parquet，ledger 只留最近一次写入
-        entry['last_write'] = registration
-        entry['shards_touched'] = int(entry.get('shards_touched', 0)) + 1
-    else:
-        entry.setdefault('entries', {})[registration['path']] = registration
-        entry['last_write'] = registration
-    entry['updated_at'] = registration['registered_at']
-    payload['updated_at'] = registration['registered_at']
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2), path)
+    with interprocess_lock(path):
+        payload = _read_json(path) or {'version': 1, 'datasets': {}}
+        datasets = payload.setdefault('datasets', {})
+        key = registration['dataset']
+        entry = datasets.setdefault(key, {})
+        if registration['partition'] == 'shard':
+            # 分片逐文件明细交给 meta/daily_index.parquet，ledger 只留最近一次写入
+            entry['last_write'] = registration
+            entry['shards_touched'] = int(entry.get('shards_touched', 0)) + 1
+        else:
+            entry.setdefault('entries', {})[registration['path']] = registration
+            entry['last_write'] = registration
+        entry['updated_at'] = registration['registered_at']
+        payload['updated_at'] = registration['registered_at']
+        write_text_atomic(json.dumps(payload, ensure_ascii=False, indent=2), path)
     return path
 
 
@@ -2068,27 +2077,28 @@ def _patch_dataset_manifest(root: Path, contract: DatasetContract,
     if contract.partition == 'shard' or not contract.manifest:
         return False
     manifest_path = root / contract.manifest
-    payload = _read_json(manifest_path)
-    entries = payload.get('files')
-    if not isinstance(entries, list):
-        return False
-    changed = False
-    for item in entries:
-        if not isinstance(item, dict):
-            continue
-        item_path = str(item.get('path') or '').replace('\\', '/')
-        if item_path != rel_path and not item_path.endswith(rel_path):
-            continue
-        item['rows'] = registration['rows']
-        item['bytes'] = registration['bytes']
-        item['sha256'] = registration['sha256']
-        if registration.get('max_date'):
-            item['date_range'] = [registration.get('min_date'), registration['max_date']]
-        changed = True
-    if changed:
-        payload['generated_at'] = registration['registered_at']
-        write_text_atomic(
-            json.dumps(payload, ensure_ascii=False, indent=2), manifest_path)
+    with interprocess_lock(manifest_path):
+        payload = _read_json(manifest_path)
+        entries = payload.get('files')
+        if not isinstance(entries, list):
+            return False
+        changed = False
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            item_path = str(item.get('path') or '').replace('\\', '/')
+            if item_path != rel_path and not item_path.endswith(rel_path):
+                continue
+            item['rows'] = registration['rows']
+            item['bytes'] = registration['bytes']
+            item['sha256'] = registration['sha256']
+            if registration.get('max_date'):
+                item['date_range'] = [registration.get('min_date'), registration['max_date']]
+            changed = True
+        if changed:
+            payload['generated_at'] = registration['registered_at']
+            write_text_atomic(
+                json.dumps(payload, ensure_ascii=False, indent=2), manifest_path)
     return changed
 
 

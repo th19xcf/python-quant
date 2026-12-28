@@ -352,6 +352,107 @@ _REPLACE_BASE_DELAY = 0.05
 _REPLACE_MAX_DELAY = 0.8
 
 
+#: 共享记账文件的进程间互斥锁目录：仓库根 ``_locks/``（不入库）。
+#: 锁文件**不写** ``data/``——数据目录里多出锁文件会污染 manifest 的文件清单与
+#: mtime 判据（``manifest`` 步按「预期外改动」判失败）。
+_LOCK_DIR = Path(__file__).resolve().parents[2] / '_locks'
+_LOCK_THREAD_GUARD = threading.Lock()
+_LOCK_THREADS: dict[str, threading.Lock] = {}
+#: 当前线程已持有的锁键：同一线程对同一目标的嵌套取锁直接放行。没有这一层，
+#: 步骤外圈锁（组目录 manifest）会与内层 ``write_dataset`` 的补丁写入自锁死
+#: （``threading.Lock`` 不可重入，``msvcrt`` 字节锁同进程不同句柄也会互斥）。
+_LOCK_HELD = threading.local()
+
+
+def _thread_lock(key: str) -> threading.Lock:
+    """同一进程内按锁文件再排一道队（跨线程互斥，先于跨进程取锁）。"""
+    with _LOCK_THREAD_GUARD:
+        lock = _LOCK_THREADS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOCK_THREADS[key] = lock
+        return lock
+
+
+def _try_os_lock(handle: Any) -> bool:
+    """非阻塞取跨进程独占锁；被占用返回 False（不抛异常）。"""
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt  # noqa: PLC0415 - 仅 Windows
+
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl  # noqa: PLC0415 - 仅 POSIX
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _release_os_lock(handle: Any) -> None:
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt  # noqa: PLC0415 - 仅 Windows
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl  # noqa: PLC0415 - 仅 POSIX
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def interprocess_lock(target: Path | str, *, timeout: float = 180.0,
+                      poll: float = 0.05) -> Iterator[None]:
+    """对共享写目标加进程间互斥（跨进程 + 跨线程），退出时释放。
+
+    只用于「读-改-写」的共享记账文件：``meta/registry/auto_register.json`` 与各
+    目录 ``manifest.json``。日更并行段里两个步骤若同时读改写同一份台账，后写者
+    会把先写者的条目整段覆盖掉（丢更新），故写侧统一走这把锁。
+
+    锁文件按目标绝对路径哈希命名、落在仓库 ``_locks/``；等锁超时抛
+    ``TimeoutError``（调用方据此判失败），不静默跳过写入、也不降级为无锁写。
+    """
+    key = hashlib.sha1(str(Path(target).resolve()).encode('utf-8')).hexdigest()[:16]
+    held = getattr(_LOCK_HELD, 'keys', None)
+    if held is None:
+        held = set()
+        _LOCK_HELD.keys = held
+    if key in held:
+        yield
+        return
+    _LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = _LOCK_DIR / f'{key}.lock'
+    thread_lock = _thread_lock(key)
+    deadline = time.monotonic() + max(timeout, 0.0)
+    if not thread_lock.acquire(timeout=max(timeout, 0.0)):
+        raise TimeoutError(f'等待同进程写锁超时：{target}')
+    try:
+        with open(lock_path, 'a+b') as handle:
+            while True:
+                if _try_os_lock(handle):
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'等待进程间写锁超时（{timeout:.0f}s）：{target}')
+                time.sleep(poll)
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.discard(key)
+                try:
+                    _release_os_lock(handle)
+                except OSError:
+                    pass
+    finally:
+        thread_lock.release()
+
+
 def _replace_with_retry(src: Path, dst: Path) -> None:
     """``os.replace`` 外层有限重试，专治 Windows 瞬时句柄占用。
 

@@ -186,6 +186,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
@@ -201,6 +202,7 @@ import polars as pl  # noqa: E402
 from loguru import logger  # noqa: E402
 
 from src.data.atomic_write import (  # noqa: E402
+    interprocess_lock,
     suspend_changelog_recording,
     write_text_atomic,
 )
@@ -3431,6 +3433,56 @@ WARNING_CATEGORY = 'quality_warning'
 DEPENDENCY_MISSING_PREFIX = '依赖缺失·该步未执行'
 DEPENDENCY_MISSING_CATEGORY = 'dependency_missing'
 
+#: 可并行的「中段只读池」：manifest 回写完成之后、backup 之前的一段。
+#: 收录判据：只读 data/ 或只写各自独占的侧车（``meta/clean``、``docs/``），两两不共享
+#: 写目标，故可并发。刻意排除五类：
+#: 1. ``version`` / ``ui_rank_snapshot``——后者判据读 ``meta/data_version.json``，必须排在
+#:    version 之后（串行绑定），并行会读到旧签名、页面首次加载再重建一次；
+#: 2. ``backup_consistency``——它比对 data/ 与备份仓，必须看到池内 ``clean_set`` 落盘后
+#:    的最终状态，否则同一份数据会随机报「备份侧缺失」；
+#: 3. ``dataset_health``——它在 ``backup_consistency`` 之后单步成段（同类只读闸门但位置
+#:    不连续），本就不进池；写 artifacts/ 的判据也不该与数据写入步重叠；
+#: 4. ``backup`` 及其后的汇合点——备份/镜像/门禁的先后是硬约束，永不入池；
+#: 5. 全部联网步——单连接串行，只与本地段整体错峰，绝不并发。
+MID_READONLY_POOL = frozenset({
+    'clean_set', 'freshness', 'd7_history', 'dataset_admission',
+    'extended_contracts', 'data_snapshot', 'datamap',
+})
+
+#: 可并行的「尾段只读池」：gate 与门禁产物补备之后的只读收尾闸门，全部只读 data/
+#: （``double_run`` 只写隔离临时目录），零写冲突。
+TAIL_READONLY_POOL = frozenset({
+    'live_reconcile', 'verdict_gate', 'table_invariants', 'double_run',
+    'reconcile', 'ledger_gate', 'todo_scan', 'calendar_coverage',
+    'exchange_holiday_probe',
+})
+
+#: 步骤 → 是否属并行池（其余一律串行，与历史逐字一致）。
+STEP_PARALLEL_POOLS = MID_READONLY_POOL | TAIL_READONLY_POOL
+
+#: 组目录 manifest 的写者步骤 → 加进程间互斥的共享文件（相对 store 根）。
+#: 这些写者是「读-改-写」同一份目录 manifest，并行段一旦纳入其中任一步骤，
+#: 无锁就会互相整段覆盖；锁在步骤外圈整段持有，与写者在子进程内何时落盘无关。
+STEP_SHARED_MANIFEST_LOCKS: dict[str, tuple[str, ...]] = {
+    'breadth': ('meta/breadth/manifest.json',),
+    'breadth_ma': ('meta/breadth/manifest.json',),
+    'state_vector': ('meta/breadth/manifest.json',),
+    'pool': ('meta/multi_asset/manifest.json',),
+    'etf_share': ('meta/multi_asset/manifest.json',),
+    'futures': ('meta/multi_asset/manifest.json',),
+    'etf_fee_monthly': ('meta/multi_asset/manifest.json',),
+    'macro': ('meta/macro/manifest.json',),
+    'treasury_10y_weekly': ('meta/macro/manifest.json',),
+    'credit_curve_weekly': ('meta/macro/manifest.json',),
+    'cn_bond_weekly': ('meta/macro/manifest.json',),
+    'index_valuation': ('meta/index_valuation/manifest.json',),
+    'fundflow_valuation': ('meta/index_valuation/manifest.json',),
+    'calendar_monthly': ('meta/trading_calendar/manifest.json',),
+    'session_ledger_monthly': ('meta/trading_calendar/manifest.json',),
+    'code_table': ('meta/manifest.json',),
+    'new_share_weekly': ('meta/manifest.json',),
+}
+
 #: 步骤 → 缺件即不执行的可选 SDK（模块名）。只登记真正必需且当前会被吞掉的依赖：
 #: 这些步把子进程/子模块的 ImportError 收敛成空数据或跳过，等于静默少跑。
 #: 依据：``tools/fetch_futures_daily.py``（模块级 import tushare）、
@@ -3630,6 +3682,8 @@ class _StepMetrics:
 #: 线程局部：``_run_steps`` 单线程串行跑步骤，``_parallel_map`` 的线程另有自己的实例，
 #: 不会把并行子任务的调用记到当前步骤上。
 _STEP_METRICS = threading.local()
+#: JSONL 事件日志的写入锁：并行段多线程同时写同一份日志时保证整行不交错。
+_LOG_LOCK = threading.Lock()
 
 
 def _step_metrics() -> _StepMetrics:
@@ -3640,12 +3694,114 @@ def _step_metrics() -> _StepMetrics:
     return metrics
 
 
+def _execute_step(key: str, name: str, critical: bool,
+                  func: Callable[[], tuple[bool, str]], *,
+                  skips: dict[str, str], stale: frozenset[str], verbose: bool,
+                  root: Path | None, state: dict[str, Any] | None,
+                  source_lag: bool,
+                  precheck_stale: bool) -> tuple[_StepOutcome, bool, bool]:
+    """执行单个步骤，返回 ``(outcome, source_lag, precheck_stale)``。
+
+    这是串行 :func:`_run_steps` 与并行段 :func:`_run_pool_steps` 的唯一执行体：
+    单步状态判定、``skipped`` / ``warning`` / ``dependency_missing`` / ``source_lag``
+    分类、分段观测（起止/rc/子进程次数）与 ``state`` 记账全部只此一份，避免两条
+    路径的口径分叉。跨步状态（``source_lag`` / ``precheck_stale``）以入参进出，
+    串行与并行都由调用方维护。
+    """
+    started = time.perf_counter()
+    started_at = datetime.now().isoformat(timespec='seconds')
+    metrics = _step_metrics()
+    metrics.reset()
+    _log_event({'event': 'step_start', 'pid': os.getpid(), 'step': key,
+                'name': name, 'critical': critical, 'ts': started_at})
+    category = ''
+    skipped_step = False
+    warned_step = False
+    tb_text = ''
+    if key in skips:
+        ok, detail = True, skips[key]
+        category = PRECHECK_SKIP_CATEGORY
+        skipped_step = True
+        precheck_stale = True
+    else:
+        gaps = _dependency_gaps(key, root)
+        if gaps:
+            # 缺件直接判「该步未执行」：不计 skipped（那等于冒充正常跳过）。
+            ok, detail = False, f'{DEPENDENCY_MISSING_PREFIX}（{"；".join(gaps)}）'
+            category = DEPENDENCY_MISSING_CATEGORY
+        else:
+            try:
+                ok, detail = func()
+            except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
+                ok, detail = False, f'{type(exc).__name__}: {exc}'
+                if verbose:
+                    tb_text = traceback.format_exc()
+            # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
+            if detail.startswith(SKIP_TAG):
+                detail = detail[len(SKIP_TAG):]
+                skipped_step = True
+            # ``WARNING_TAG`` 标记的「执行通过但只有告警」：终态记 warning。
+            elif detail.startswith(WARNING_TAG):
+                detail = detail[len(WARNING_TAG):]
+                warned_step = True
+    elapsed = time.perf_counter() - started
+    if not ok and not category:
+        reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
+        if reason is not None:
+            category = 'source_lag'
+            detail = f'{detail} | 源端当日数据滞后：{reason}，{SOURCE_LAG_RETRY_HINT}'
+        elif (source_lag or precheck_stale) and key in stale:
+            # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
+            category = 'source_lag'
+            detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
+    if category == 'source_lag':
+        source_lag = True
+    if warned_step and not category:
+        category = WARNING_CATEGORY
+    ended_at = datetime.now().isoformat(timespec='seconds')
+    rc = _step_exit_code(detail)
+    calls = metrics.snapshot()
+    metrics.reset()
+    counts = _detail_counts(detail)
+    outcome = _StepOutcome(
+        key, name, critical, ok, detail, elapsed, category, skipped_step, tb_text,
+        started_at=started_at, ended_at=ended_at, rc=rc,
+        calls=calls['calls'], call_seconds=calls['call_seconds'], counts=counts)
+    # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
+    # 起止时刻 / rc / 跳过 / 子进程次数 / 量化产出同条留给分段历史与 Top N 归因。
+    _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
+                'critical': critical, 'ok': ok, 'status': outcome.status,
+                'category': category or None,
+                'skipped': outcome.status == 'skipped',
+                'rc': rc,
+                'started_at': started_at,
+                'ended_at': ended_at,
+                'seconds': round(elapsed, 2),
+                'calls': calls['calls'],
+                'call_seconds': calls['call_seconds'],
+                'labels': calls['labels'],
+                'counts': counts or None,
+                'detail': _detail_line(detail),
+                'ts': ended_at})
+    if state is not None and not ok and not critical and category != 'source_lag':
+        state.setdefault('failed_noncritical', []).append({
+            'step': key, 'name': name, 'exit': _step_exit_code(detail),
+            'detail': detail})
+    if state is not None and category == 'source_lag':
+        state.setdefault('source_lag', []).append({
+            'step': key, 'name': name, 'exit': _step_exit_code(detail),
+            'detail': detail})
+    logger.info('[daily] 步骤 {} {}：{}', key, outcome.status, detail)
+    return outcome, source_lag, precheck_stale
+
+
 def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
                state: dict[str, Any] | None = None, *,
                skipped: dict[str, str] | None = None,
                stale_keys: Iterable[str] | None = None,
                verbose: bool = False,
-               root: Path | None = None) -> list[_StepOutcome]:
+               root: Path | None = None,
+               jobs: int = 1) -> list[_StepOutcome]:
     """按顺序执行步骤：单步失败或异常只记录，继续跑后续步骤。
 
     传入 ``state`` 时把非致命失败（步名 + 退出码）写进 ``state['failed_noncritical']``，
@@ -3661,97 +3817,122 @@ def _run_steps(steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, st
     ``root`` 给出 store 根时，执行前先按 :data:`STEP_REQUIRED_MODULES` /
     :data:`STEP_REQUIRED_TABLES` 判依赖：缺件即记 ``dependency_missing``，该步根本
     不执行（不再把 ImportError / 空表当正常结果），并按 critical 计失败或告警。
+
+    ``jobs > 1`` 时改走 :func:`_run_steps_parallel`：只把两段零写冲突的只读池放
+    线程池并发，其余步骤（含联网车道）顺序不变；``jobs = 1`` 与历史行为完全一致。
     """
+    if jobs and jobs > 1 and len(steps) > 1:
+        return _run_steps_parallel(steps, state, skipped=skipped, stale_keys=stale_keys,
+                                   verbose=verbose, root=root, jobs=jobs)
     outcomes: list[_StepOutcome] = []
     source_lag = False
     precheck_stale = False
     skips = skipped or {}
     stale = STALE_DOWNSTREAM_KEYS if stale_keys is None else frozenset(stale_keys)
     for key, name, critical, func in steps:
-        started = time.perf_counter()
-        started_at = datetime.now().isoformat(timespec='seconds')
-        metrics = _step_metrics()
-        metrics.reset()
-        _log_event({'event': 'step_start', 'pid': os.getpid(), 'step': key,
-                    'name': name, 'critical': critical, 'ts': started_at})
-        category = ''
-        skipped_step = False
-        warned_step = False
-        tb_text = ''
-        if key in skips:
-            ok, detail = True, skips[key]
-            category = PRECHECK_SKIP_CATEGORY
-            skipped_step = True
-            precheck_stale = True
+        outcome, source_lag, precheck_stale = _execute_step(
+            key, name, critical, func, skips=skips, stale=stale, verbose=verbose,
+            root=root, state=state, source_lag=source_lag,
+            precheck_stale=precheck_stale)
+        outcomes.append(outcome)
+    return outcomes
+
+
+def _parallel_segments(
+        steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
+        jobs: int) -> list[tuple[bool, list[tuple[str, str, bool,
+                                                  Callable[[], tuple[bool, str]]]]]]:
+    """把步骤序列切成「串行段 / 并行池段」，保持原顺序。
+
+    只有 :data:`STEP_PARALLEL_POOLS` 里登记、且连续出现 ≥2 步的段才并行；其余
+    （数据脊椎、联网车道、manifest / backup / gate 汇合点、以及被依赖顺序绑住的
+    ``version`` → ``ui_rank_snapshot``）一律保持串行，与现状逐字一致。
+    """
+    segments: list[tuple[bool, list]] = []
+    for item in steps:
+        is_pool = item[0] in STEP_PARALLEL_POOLS
+        if segments and segments[-1][0] == is_pool:
+            segments[-1][1].append(item)
         else:
-            gaps = _dependency_gaps(key, root)
-            if gaps:
-                # 缺件直接判「该步未执行」：不计 skipped（那等于冒充正常跳过）。
-                ok, detail = False, f'{DEPENDENCY_MISSING_PREFIX}（{"；".join(gaps)}）'
-                category = DEPENDENCY_MISSING_CATEGORY
-            else:
-                try:
-                    ok, detail = func()
-                except Exception as exc:  # noqa: BLE001 - 单步异常不得中断后续步骤
-                    ok, detail = False, f'{type(exc).__name__}: {exc}'
-                    if verbose:
-                        tb_text = traceback.format_exc()
-                # ``_skip()`` 标记的「本轮未执行」：ok=True 但终态是 skipped，不计成功。
-                if detail.startswith(SKIP_TAG):
-                    detail = detail[len(SKIP_TAG):]
-                    skipped_step = True
-                # ``WARNING_TAG`` 标记的「执行通过但只有告警」：终态记 warning。
-                elif detail.startswith(WARNING_TAG):
-                    detail = detail[len(WARNING_TAG):]
-                    warned_step = True
-        elapsed = time.perf_counter() - started
-        if not ok and not category:
-            reason = _source_lag_reason(key, detail) if key in SOURCE_LAG_STEP_KEYS else None
-            if reason is not None:
-                category = 'source_lag'
-                detail = f'{detail} | 源端当日数据滞后：{reason}，{SOURCE_LAG_RETRY_HINT}'
-            elif (source_lag or precheck_stale) and key in stale:
-                # 上游行情停在 T-1 时，下游读旧行情的失败不跟着报红，只记 amber。
-                category = 'source_lag'
-                detail = f'{detail} | 源端当日数据滞后：本次基于 T-1 行情计算'
-        if category == 'source_lag':
-            source_lag = True
-        if warned_step and not category:
-            category = WARNING_CATEGORY
-        ended_at = datetime.now().isoformat(timespec='seconds')
-        rc = _step_exit_code(detail)
-        calls = metrics.snapshot()
-        metrics.reset()
-        counts = _detail_counts(detail)
-        outcomes.append(_StepOutcome(
-            key, name, critical, ok, detail, elapsed, category, skipped_step, tb_text,
-            started_at=started_at, ended_at=ended_at, rc=rc,
-            calls=calls['calls'], call_seconds=calls['call_seconds'], counts=counts))
-        # 分步耗时观测：与 run_start / run_end 同一份 JSONL，省去事后拼 console log。
-        # 起止时刻 / rc / 跳过 / 子进程次数 / 量化产出同条留给分段历史与 Top N 归因。
-        _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': key, 'name': name,
-                    'critical': critical, 'ok': ok, 'status': outcomes[-1].status,
-                    'category': category or None,
-                    'skipped': outcomes[-1].status == 'skipped',
-                    'rc': rc,
-                    'started_at': started_at,
-                    'ended_at': ended_at,
-                    'seconds': round(elapsed, 2),
-                    'calls': calls['calls'],
-                    'call_seconds': calls['call_seconds'],
-                    'labels': calls['labels'],
-                    'counts': counts or None,
-                    'detail': _detail_line(detail),
-                    'ts': ended_at})
-        if state is not None and not ok and not critical and category != 'source_lag':
-            state.setdefault('failed_noncritical', []).append({
-                'step': key, 'name': name, 'exit': _step_exit_code(detail),
-                'detail': detail})
-        if state is not None and category == 'source_lag':
-            state.setdefault('source_lag', []).append({
-                'step': key, 'name': name, 'exit': _step_exit_code(detail),
-                'detail': detail})
-        logger.info('[daily] 步骤 {} {}：{}', key, outcomes[-1].status, detail)
+            segments.append((is_pool, [item]))
+    return [(flag and len(group) > 1 and jobs > 1, group)
+            for flag, group in segments]
+
+
+def _run_pool_steps(group: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
+                    state: dict[str, Any] | None, *, skips: dict[str, str],
+                    stale: frozenset[str], verbose: bool, root: Path | None,
+                    source_lag: bool, precheck_stale: bool,
+                    jobs: int) -> tuple[list[_StepOutcome], bool, bool]:
+    """并行跑一个只读池段，outcome 仍按计划顺序返回。
+
+    线程池本身出错（线程创建失败等）即整体退回串行：已完成步骤保留结果不重跑，
+    未完成的按原顺序串行补跑，行为与 ``jobs=1`` 一致（步骤函数自身的异常在
+    :func:`_execute_step` 内已收敛为 outcome，不会走到这里）。
+    """
+    results: dict[int, _StepOutcome] = {}
+    futures: list[Any] = []
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(group))),
+                                thread_name_prefix='daily-step') as pool:
+            futures = [
+                pool.submit(_execute_step, key, name, critical, func,
+                            skips=skips, stale=stale, verbose=verbose, root=root,
+                            state=state, source_lag=source_lag,
+                            precheck_stale=precheck_stale)
+                for key, name, critical, func in group]
+            for index, future in enumerate(futures):
+                results[index] = future.result()[0]
+    except Exception as exc:  # noqa: BLE001 - 线程池自身故障：整体退回串行
+        logger.warning('[daily] 并行段退回串行：{}: {}', type(exc).__name__, exc)
+        _log_event({'event': 'pool_fallback', 'pid': os.getpid(),
+                    'steps': [item[0] for item in group],
+                    'reason': f'{type(exc).__name__}: {exc}',
+                    'ts': datetime.now().isoformat(timespec='seconds')})
+        for index, future in enumerate(futures):
+            if index in results or future.cancelled():
+                continue
+            if future.done() and future.exception() is None:
+                results[index] = future.result()[0]
+    outcomes: list[_StepOutcome] = []
+    for index, (key, name, critical, func) in enumerate(group):
+        outcome = results.get(index)
+        if outcome is None:
+            outcome, source_lag, precheck_stale = _execute_step(
+                key, name, critical, func, skips=skips, stale=stale, verbose=verbose,
+                root=root, state=state, source_lag=source_lag,
+                precheck_stale=precheck_stale)
+        outcomes.append(outcome)
+    return outcomes, source_lag, precheck_stale
+
+
+def _run_steps_parallel(
+        steps: Sequence[tuple[str, str, bool, Callable[[], tuple[bool, str]]]],
+        state: dict[str, Any] | None = None, *,
+        skipped: dict[str, str] | None = None,
+        stale_keys: Iterable[str] | None = None,
+        verbose: bool = False,
+        root: Path | None = None,
+        jobs: int = 4) -> list[_StepOutcome]:
+    """分段执行：串行段原样交给 :func:`_run_steps`，只读池段走线程池。
+
+    并行段内的步骤都不是 ``source_lag`` 来源步、也不在「读旧行情下游」白名单里，
+    故段内不改变跨步状态；分段只影响同一段内步骤的起跑时刻，判定口径与串行一致。
+    """
+    skips = skipped or {}
+    stale = STALE_DOWNSTREAM_KEYS if stale_keys is None else frozenset(stale_keys)
+    outcomes: list[_StepOutcome] = []
+    source_lag = False
+    precheck_stale = False
+    for parallel, group in _parallel_segments(steps, jobs):
+        if not parallel:
+            outcomes.extend(_run_steps(group, state, skipped=skips, stale_keys=stale,
+                                       verbose=verbose, root=root))
+            continue
+        group_outcomes, source_lag, precheck_stale = _run_pool_steps(
+            group, state, skips=skips, stale=stale, verbose=verbose, root=root,
+            source_lag=source_lag, precheck_stale=precheck_stale, jobs=jobs)
+        outcomes.extend(group_outcomes)
     return outcomes
 
 
@@ -6309,8 +6490,33 @@ def _step_list(plan: _Plan, args: argparse.Namespace,
         'exchange_holiday_probe': lambda: _step_exchange_holiday_probe(plan),
         'market_probe': lambda: _step_market_probe(plan),
     }
-    return [(key, name, critical, runners[key])
+    return [(key, name, critical,
+             _with_shared_manifest_locks(runners[key], plan.root,
+                                         STEP_SHARED_MANIFEST_LOCKS[key])
+             if key in STEP_SHARED_MANIFEST_LOCKS else runners[key])
             for key, name, critical in STEP_PLAN]
+
+
+def _with_shared_manifest_locks(
+        func: Callable[[], tuple[bool, str]], root: Path | str,
+        rels: Sequence[str] | None = None) -> Callable[[], tuple[bool, str]]:
+    """把步骤整段包在组目录 manifest 的进程间互斥里（防止并行写互相覆盖）。
+
+    锁按共享文件（``meta/breadth/manifest.json`` 等）取，在步骤外圈整段持有：
+    写者可能是本步拉起的子进程，锁必须覆盖到子进程落盘完成的时刻。步骤键不在
+    :data:`STEP_SHARED_MANIFEST_LOCKS` 时直接返回原函数（不加锁、不加开销）。
+    """
+    files = tuple(rels or ())
+    if not files:
+        return func
+
+    def runner() -> tuple[bool, str]:
+        with ExitStack() as stack:
+            for rel in files:
+                stack.enter_context(interprocess_lock(Path(root) / rel))
+            return func()
+
+    return runner
 
 
 def _slowest_steps(outcomes: Sequence[_StepOutcome], seconds: float,
@@ -6783,11 +6989,16 @@ def _print_dry_plan(plan: _Plan, args: argparse.Namespace) -> None:
 
 
 def _log_event(payload: dict[str, Any]) -> None:
-    """统一日志：锁与 run 事件追加到同一份 JSONL（失败不影响执行）。"""
+    """统一日志：锁与 run 事件追加到同一份 JSONL（失败不影响执行）。
+
+    并行段的多个线程会同时写这份 JSONL，故整行写入持线程锁，避免两行交错。
+    """
     try:
         DAILY_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with DAILY_LOG.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False) + '\n')
+        line = json.dumps(payload, ensure_ascii=False) + '\n'
+        with _LOG_LOCK:
+            with DAILY_LOG.open('a', encoding='utf-8') as handle:
+                handle.write(line)
     except OSError as exc:
         logger.warning('[daily] 日志写入失败（不影响执行）：{}', exc)
 
@@ -7029,13 +7240,14 @@ def _run_apply(plan: _Plan, args: argparse.Namespace,
         run_start['skipped'] = sorted(skipped)
     _log_event(run_start)
     started = time.perf_counter()
+    jobs = max(1, int(getattr(args, 'jobs', 1) or 1))
     if skipped or stale_keys is not None:
         outcomes = _run_steps(steps, state, skipped=skipped, stale_keys=stale_keys,
                               verbose=bool(getattr(args, 'verbose', False)),
-                              root=getattr(plan, 'root', None))
+                              root=getattr(plan, 'root', None), jobs=jobs)
     else:
         outcomes = _run_steps(steps, state, verbose=bool(getattr(args, 'verbose', False)),
-                              root=getattr(plan, 'root', None))
+                              root=getattr(plan, 'root', None), jobs=jobs)
     seconds = time.perf_counter() - started
 
     report = state.get('report') or {}
@@ -7113,6 +7325,10 @@ def main(argv: list[str] | None = None) -> int:
                         help='显式 dry-run（默认行为；与 --apply 同给时以 dry-run 为准，不取锁不写盘）')
     parser.add_argument('--only', default='',
                         help='只执行指定步骤（逗号分隔步骤键，键见 dry-run 清单）')
+    parser.add_argument('--jobs', type=int, default=4,
+                        help='步骤级并发度（默认 4=1 条串行主链 + 3 个线程池 worker；'
+                             '只把中段只读池与尾段只读池并行，联网步与 data/ 写入步'
+                             '保持串行；1=整条串行，与未加并行前完全一致）')
     parser.add_argument('--full', action='store_true',
                         help='全量模式（等同 --full-derived：ST/涨跌停全量重建）')
     parser.add_argument('--allow-remote', action='store_true',

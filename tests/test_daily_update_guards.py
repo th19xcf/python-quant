@@ -16,8 +16,10 @@ import struct
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -2966,3 +2968,152 @@ def test_backup_gate_artifacts_enters_backup_set_and_failure_keeps_gate_rc(
     ])
     assert [item.status for item in outcomes] == ['ok', 'warning']
     assert du._print_run_summary(plan, outcomes, {}, 0.0) == 0
+
+def test_parallel_segments_only_cover_two_readonly_pools():
+    """步骤级并行只落在中段/尾段只读池；脊椎、联网、汇合点与 version→ui 保持串行。"""
+    def ok():
+        return True, 'ok'
+
+    steps = [(key, key, critical, ok) for key, _, critical in du.STEP_PLAN]
+    segments = du._parallel_segments(steps, jobs=4)
+    parallel_keys = [item[0] for flag, group in segments if flag for item in group]
+    assert set(parallel_keys) == du.MID_READONLY_POOL | du.TAIL_READONLY_POOL
+    # 分段只改变起跑时刻，不改变顺序
+    flattened = [item[0] for _, group in segments for item in group]
+    assert flattened == [key for key, _, _ in du.STEP_PLAN]
+    # 负向：写入 data/ 的脊椎步、联网步与汇合点永不进池
+    must_serial = {'fill', 'build', 'factor', 'quality_gate', 'manifest', 'backup',
+                   'mirror_sync', 'gate', 'version', 'ui_rank_snapshot',
+                   'backup_consistency', 'dataset_health', 'dividend', 'valuation'}
+    assert not set(parallel_keys) & must_serial
+    # jobs=1 全线串行，行为与未加并行前一致
+    assert not any(flag for flag, _ in du._parallel_segments(steps, jobs=1))
+
+
+def test_parallel_pool_matches_serial_status_and_is_faster(tmp_path, monkeypatch):
+    """同一批池内步骤：串行与并行的状态/明细逐项一致，且并行确实更省时。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+
+    def make(delay):
+        def run():
+            time.sleep(delay)
+            return True, '写入 3 个文件 | 12 行'
+        return run
+
+    keys = ['freshness', 'd7_history', 'dataset_admission']
+    steps = [(key, key, False, make(0.25)) for key in keys]
+    started = time.perf_counter()
+    serial = du._run_steps(steps, {}, jobs=1)
+    serial_secs = time.perf_counter() - started
+    started = time.perf_counter()
+    parallel = du._run_steps(steps, {}, jobs=4)
+    parallel_secs = time.perf_counter() - started
+
+    assert [(item.key, item.status, item.ok, item.detail) for item in parallel] == \
+        [(item.key, item.status, item.ok, item.detail) for item in serial]
+    assert [item.key for item in parallel] == keys
+    assert parallel_secs < serial_secs
+
+
+def test_pool_falls_back_to_serial_when_thread_pool_fails(tmp_path, monkeypatch):
+    """线程池自身故障时整段退回串行：每步仍各跑一次、顺序不变。"""
+    monkeypatch.setattr(du, 'DAILY_LOG', tmp_path / 'daily.log')
+
+    class BoomPool:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError('线程池不可用')
+
+    monkeypatch.setattr(du, 'ThreadPoolExecutor', BoomPool)
+    runs = []
+
+    def make(key):
+        def run():
+            runs.append(key)
+            return True, 'ok'
+        return run
+
+    steps = [(key, key, False, make(key)) for key in ('freshness', 'd7_history')]
+    outcomes = du._run_steps(steps, {}, jobs=4)
+    assert [item.status for item in outcomes] == ['ok', 'ok']
+    assert runs == ['freshness', 'd7_history']
+
+
+def test_interprocess_lock_serializes_threads(tmp_path):
+    """同一目标的进程间锁在进程内也互斥；不同目标互不阻塞。"""
+    from src.data.atomic_write import interprocess_lock
+
+    target = tmp_path / 'meta' / 'manifest.json'
+    order: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def worker(name):
+        barrier.wait()
+        with interprocess_lock(target):
+            order.append(f'{name}-in')
+            time.sleep(0.15)
+            order.append(f'{name}-out')
+
+    threads = [threading.Thread(target=worker, args=(name,)) for name in ('a', 'b')]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert order in (['a-in', 'a-out', 'b-in', 'b-out'],
+                     ['b-in', 'b-out', 'a-in', 'a-out'])
+
+    # 嵌套取同一目标不自杀（步骤外圈锁 + 内层 write_dataset 补丁）
+    with interprocess_lock(target):
+        with interprocess_lock(target):
+            order.append('nested')
+
+    # 不同目标互不阻塞
+    with interprocess_lock(target):
+        with interprocess_lock(tmp_path / 'meta' / 'other.json'):
+            order.append('independent')
+    assert order[-2:] == ['nested', 'independent']
+
+
+def test_auto_register_write_holds_interprocess_lock(tmp_path, monkeypatch):
+    """auto_register 台账的读改写必须持进程间互斥。"""
+    from src.data import dataset_contracts as dc
+
+    calls: list[str] = []
+
+    @contextmanager
+    def spy(target, **kwargs):
+        calls.append(Path(target).name)
+        yield
+
+    monkeypatch.setattr(dc, 'interprocess_lock', spy)
+    registration = {
+        'dataset': 'demo', 'partition': 'single', 'path': 'meta/demo.parquet',
+        'rows': 1, 'bytes': 2, 'sha256': '0' * 64,
+        'registered_at': '2026-12-28T20:00:00', 'max_date': None, 'min_date': None,
+    }
+    path = dc._update_ledger(tmp_path, registration)
+    assert calls == ['auto_register.json']
+    assert path.is_file()
+
+
+def test_group_manifest_locks_cover_six_groups_and_wrap_steps(tmp_path, monkeypatch):
+    """六组目录 manifest 各自有锁，且步骤执行体被整段包在锁里。"""
+    rels = {rel for files in du.STEP_SHARED_MANIFEST_LOCKS.values() for rel in files}
+    assert rels == {
+        'meta/breadth/manifest.json', 'meta/multi_asset/manifest.json',
+        'meta/macro/manifest.json', 'meta/index_valuation/manifest.json',
+        'meta/trading_calendar/manifest.json', 'meta/manifest.json',
+    }
+    assert set(du.STEP_SHARED_MANIFEST_LOCKS) <= {key for key, _, _ in du.STEP_PLAN}
+
+    calls: list[str] = []
+
+    @contextmanager
+    def spy(target, **kwargs):
+        calls.append(Path(target).relative_to(tmp_path).as_posix())
+        yield
+
+    monkeypatch.setattr(du, 'interprocess_lock', spy)
+    runner = du._with_shared_manifest_locks(
+        lambda: (True, 'ok'), tmp_path, ('meta/breadth/manifest.json',))
+    assert runner() == (True, 'ok')
+    assert calls == ['meta/breadth/manifest.json']
