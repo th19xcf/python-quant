@@ -42,6 +42,23 @@
    失效，需靠 ``--full`` 复核发现；尺寸变化、mtime 变化、新增、缺失、只在备份侧
    这几类仍在当日发现。
 
+**周期全量闸门**（2026-12-29）：上一版的 ``--full`` 只能人工触发，等于「没人跑就永不
+复核」，静默改写会一直累积。现由基线记录 ``last_full_at``，镜像范围内的运行距上次全量
+满 ``FULL_INTERVAL_DAYS``（缺省 7 天，``--full-interval-days`` 可调、``0`` 关闭）即自动
+提升为全量，``cache_state`` 标 ``periodic_full``；``--full`` 与周期提升都会回写
+``last_full_at``。``--no-mirror``（日更 ``backup_consistency`` 步只查 git 范围）不参与
+周期闸门，也不回写戳记，避免用一次小范围全量把镜像范围的全量挡掉一年。
+
+**全量档在以下情形仍会被触发**（判据固定，不会退化成永不触发）：显式 ``--full``；
+镜像范围运行距上次全量满 ``FULL_INTERVAL_DAYS``；基线缺失 / 不可解析 / 版本不符；
+两仓根与基线记录不一致（换机、换备份盘，整份作废）。
+
+**差异件并行**（2026-12-29）：基线命中的文件仍逐条跳过；未命中的「差异件」（尺寸或
+mtime 变化、新增、缺失）按 ``--jobs``（缺省 4）并发做「源侧哈希 → 与备份侧比对 →
+``copy2`` → 复算目标侧」，结果按输入顺序回填，报告与退出码不受线程数影响。2026-12-29
+日更镜像步 232.3s 的实测构成是 18,591 件真实内容差异（当日 16–17 点有 18,462 个 quotes
+分片被整体重写），不是「落后 3 件」触发的全量重扫——同一轮基线复用 10,730 件。
+
 判定口径：
 
 - 主仓有、备份仓无 → ``missing``（备份缺失）；
@@ -93,6 +110,7 @@ HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 `
     python tools/backup_consistency_check.py --no-mirror
     python tools/backup_consistency_check.py --json --sync
     python tools/backup_consistency_check.py --json --sync --full   # 强制全量复核
+    python tools/backup_consistency_check.py --json --sync --jobs 8 --full-interval-days 14
     python tools/backup_consistency_check.py --json --require-clean-git  # 收尾链：加判 git
 """
 
@@ -107,8 +125,9 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +170,10 @@ MANIFEST_VERSION = 2
 #: ``mtime`` 整秒精度（``% 1e9 == 0``）的文件不参与缓存命中：粗粒度时间戳无法区分
 #: 「同一秒内同尺寸改写」，只有这一类会退化为单文件重算。
 COARSE_MTIME_NS = 1_000_000_000
+#: 周期全量闸门：镜像范围运行距上次全量满该天数即自动提升为全量（``0`` 关闭）。
+FULL_INTERVAL_DAYS = 7
+#: 差异件并发数缺省值（纯 I/O + 哈希，线程足够，不起进程）。
+DEFAULT_JOBS = 4
 #: ``cache_state`` → 人读说明；未登记的状态按原样输出。
 CACHE_STATE_NOTES = {
     'off': '未传基线，不做复用',
@@ -160,6 +183,7 @@ CACHE_STATE_NOTES = {
     'root_mismatch': '两仓根与基线记录不一致，整份作废并全量重算',
     'loaded': '基线命中生效',
     'full': '--full 强制全量哈希',
+    'periodic_full': '距上次镜像范围全量已满周期，本轮自动全量哈希',
 }
 
 
@@ -200,6 +224,8 @@ class VerifyManifest:
         self.path = Path(path) if path is not None else None
         self.entries: dict[str, dict] = {}
         self.roots: dict[str, str] = {}
+        #: 上次「镜像范围全量哈希」的时刻（ISO 秒）；周期闸门据此判断是否提升全量。
+        self.last_full_at: str | None = None
         self.state = 'off' if self.path is None else 'missing'
         self.load()
 
@@ -224,6 +250,8 @@ class VerifyManifest:
         entries = payload.get('entries')
         self.entries = ({key: value for key, value in entries.items()
                          if isinstance(value, dict)} if isinstance(entries, dict) else {})
+        last_full = payload.get('last_full_at')
+        self.last_full_at = last_full if isinstance(last_full, str) and last_full else None
         self.state = 'loaded' if self.entries else 'missing'
 
     def bind(self, src_root: Path, dst_root: Path) -> bool:
@@ -243,9 +271,28 @@ class VerifyManifest:
         if self.roots != current:
             self.entries = {}
             self.roots = current
+            # 换根后旧的全量结论也不可复用：让周期闸门重新要求一次全量。
+            self.last_full_at = None
             self.state = 'root_mismatch'
             return False
         return True
+
+    def full_due(self, *, interval_days: int = FULL_INTERVAL_DAYS,
+                 now: datetime | None = None) -> bool:
+        """距上次镜像范围全量是否已满 ``interval_days``（``<=0`` 表示关闭周期闸门）。"""
+        if interval_days <= 0 or self.path is None:
+            return False
+        if not self.last_full_at:
+            return True
+        try:
+            last = datetime.fromisoformat(self.last_full_at)
+        except ValueError:
+            return True
+        return (now or datetime.now()) - last >= timedelta(days=interval_days)
+
+    def mark_full(self, now: datetime | None = None) -> None:
+        """记下本次全量哈希的时刻（``--full`` 与周期提升都要回写）。"""
+        self.last_full_at = (now or datetime.now()).isoformat(timespec='seconds')
 
     def identical_stats(self, rel: str, src_stat: os.stat_result,
                         dst_stat: os.stat_result) -> bool:
@@ -301,6 +348,7 @@ class VerifyManifest:
         if self.path is None:
             return
         text = json.dumps({'version': MANIFEST_VERSION, 'roots': self.roots,
+                           'last_full_at': self.last_full_at,
                            'entries': self.entries},
                           ensure_ascii=False, sort_keys=True)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -464,26 +512,59 @@ def _coarse_blocked(manifest: VerifyManifest | None, rel: str,
             and manifest.identical_stats(rel, src_stat, dst_stat))
 
 
-def _copy_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_result,
-                     src_hash: str, manifest: VerifyManifest | None,
-                     report: ConsistencyReport) -> None:
-    """``copy2`` 后复算目标侧哈希：仍不一致记落后，一致则登记增量基线。"""
+@dataclass
+class _DiffResult:
+    """单个差异件的处理结果；worker 只碰自己的目标文件，统计与基线由主线程按序回填。"""
+
+    kind: str  # equal / copied / missing / behind
+    rel: str
+    src_stat: os.stat_result
+    dst_stat: os.stat_result | None
+    src_hash: str
+
+
+def _write_and_verify(source: Path, target: Path, rel: str, src_stat: os.stat_result,
+                      src_hash: str) -> _DiffResult:
+    """``copy2`` 后复算目标侧哈希：一致记 ``copied``，仍不一致按 ``behind`` 上报。"""
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
-    if sha256(target) != src_hash:
-        report.behind.append(rel)
-        _drop_manifest(manifest, rel)
-    else:
-        report.copied += 1
-        _record_manifest(manifest, rel, src_stat, target.stat(), src_hash)
+    dst_stat = _file_stat(target)
+    if dst_stat is None or sha256(target) != src_hash:
+        return _DiffResult('behind', rel, src_stat, None, src_hash)
+    return _DiffResult('copied', rel, src_stat, dst_stat, src_hash)
+
+
+def _process_diff(source: Path, target: Path, rel: str, src_stat: os.stat_result,
+                  target_stat: os.stat_result | None, writable: bool) -> _DiffResult:
+    """处理一个差异件：源侧哈希 → 与备份侧比对 → 需要时 ``copy2`` 并复算。"""
+    src_hash = sha256(source)
+    if target_stat is None:
+        if not writable:
+            return _DiffResult('missing', rel, src_stat, None, src_hash)
+        return _write_and_verify(source, target, rel, src_stat, src_hash)
+    if target_stat.st_size == src_stat.st_size and sha256(target) == src_hash:
+        return _DiffResult('equal', rel, src_stat, target_stat, src_hash)
+    if not writable:
+        return _DiffResult('behind', rel, src_stat, target_stat, src_hash)
+    return _write_and_verify(source, target, rel, src_stat, src_hash)
+
+
+def _run_diffs(todo: list[tuple], jobs: int) -> list[_DiffResult]:
+    """按 ``jobs`` 并发处理差异件；结果顺序与输入一致，报告与退出码不因线程数变化。"""
+    if jobs <= 1 or len(todo) <= 1:
+        return [_process_diff(*item) for item in todo]
+    with ThreadPoolExecutor(max_workers=min(jobs, len(todo))) as pool:
+        futures = [pool.submit(_process_diff, *item) for item in todo]
+        return [future.result() for future in futures]
 
 
 def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
                  manifest: VerifyManifest | None, force_hash: bool,
                  write: bool, dry_run: bool = False,
                  stat_cache: dict | None = None,
-                 expected_only: set[str] | None = None) -> ConsistencyReport:
-    """一趟遍历：基线命中跳过哈希，stat 变化的文件重算，``force_hash`` 时全量重算。
+                 expected_only: set[str] | None = None,
+                 workers: int = DEFAULT_JOBS) -> ConsistencyReport:
+    """一趟遍历：基线命中跳过哈希，差异件（尺寸/mtime 变化、新增、缺失）按 ``workers`` 并发处理。
 
     ``write=False`` 为只读对账（缺失与落后只报错），``write=True`` 为 ``--sync``
     （镜像范围内缺失或落后当场 ``copy2`` 并复算，范围外仍只读报错）。凡是两侧哈希
@@ -497,6 +578,7 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
         manifest.bind(src_root, dst_root)
         report.cache_state = 'full' if force_hash else manifest.state
         report.cache_note = CACHE_STATE_NOTES.get(report.cache_state, report.cache_state)
+    todo: list[tuple] = []
     for rel in rels:
         source = src_root / rel
         target = dst_root / rel
@@ -519,25 +601,23 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
             continue
         if not force_hash and _coarse_blocked(manifest, rel, src_stat, target_stat):
             report.coarse += 1
-        src_hash = sha256(source)
-        report.hashed += 1
-        report.bytes_hashed += src_stat.st_size
         writable = write and not dry_run and _under_sync_scope(rel)
-        if target_stat is None:
-            if not writable:
-                report.missing.append(rel)
-                _drop_manifest(manifest, rel)
-                continue
-            _copy_and_verify(source, target, rel, src_stat, src_hash, manifest, report)
-            continue
-        if target_stat.st_size == src_stat.st_size and sha256(target) == src_hash:
-            _record_manifest(manifest, rel, src_stat, target_stat, src_hash)
-            continue
-        if not writable:
-            report.behind.append(rel)
-            _drop_manifest(manifest, rel)
-            continue
-        _copy_and_verify(source, target, rel, src_stat, src_hash, manifest, report)
+        todo.append((source, target, rel, src_stat, target_stat, writable))
+    # 每个差异件都要算一次源侧哈希，字节数按源侧尺寸累计（与逐条串行时口径一致）。
+    report.hashed = len(todo)
+    report.bytes_hashed = sum(item[3].st_size for item in todo)
+    for diff in _run_diffs(todo, workers):
+        if diff.kind == 'missing':
+            report.missing.append(diff.rel)
+            _drop_manifest(manifest, diff.rel)
+        elif diff.kind == 'behind':
+            report.behind.append(diff.rel)
+            _drop_manifest(manifest, diff.rel)
+        elif diff.kind == 'copied':
+            report.copied += 1
+            _record_manifest(manifest, diff.rel, diff.src_stat, diff.dst_stat, diff.src_hash)
+        else:  # equal：两侧哈希已相等，只登记基线、不拷贝
+            _record_manifest(manifest, diff.rel, diff.src_stat, diff.dst_stat, diff.src_hash)
     return report
 
 
@@ -546,7 +626,8 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
            dry_run: bool = False,
            git_scope: set[str] | None = None,
            stat_cache: dict | None = None,
-           expected_only: set[str] | None = None) -> ConsistencyReport:
+           expected_only: set[str] | None = None,
+           workers: int = DEFAULT_JOBS) -> ConsistencyReport:
     """增量比对（默认）+ ``full`` 全量复核，返回带复用 / 重算统计的对账结果。
 
     - 增量：基线命中（两侧 size/mtime 与记录一致、mtime 有亚秒精度）跳过哈希；
@@ -555,14 +636,16 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
     - ``full=True``：不读基线结论，两侧全量哈希（等价旧版逐件 SHA256）；
     - ``git_scope``：本次范围里属于 git 跟踪的路径集合，供 :attr:`ConsistencyReport.blocking`
       与 git / 镜像两类清单分流；缺省为空集，此时按旧口径（全部视为 git 范围）；
-    - ``stat_cache``：``collect_mirror_scope`` 回填的枚举期 stat，省掉二次 stat。
+    - ``stat_cache``：``collect_mirror_scope`` 回填的枚举期 stat，省掉二次 stat；
+    - ``workers``：差异件并发数（``1`` 为串行），只影响耗时，不影响结论。
 
     基线只在跑完后落盘一次（含 ``prune``：源侧已不存在的条目删除）。
     """
     started = time.perf_counter()
     report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
                           force_hash=full, write=write, dry_run=dry_run,
-                          stat_cache=stat_cache, expected_only=expected_only)
+                          stat_cache=stat_cache, expected_only=expected_only,
+                          workers=workers)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
@@ -573,15 +656,17 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
 
 def compare(src_root: Path, dst_root: Path, rels: list[str], *,
             manifest: VerifyManifest | None = None,
-            force_hash: bool = False) -> ConsistencyReport:
+            force_hash: bool = False,
+            workers: int = DEFAULT_JOBS) -> ConsistencyReport:
     """按给定相对路径清单逐文件比对 SHA256，返回对账结果（只读）。"""
     return _verify_pass(src_root, dst_root, rels, manifest=manifest,
-                        force_hash=force_hash, write=False)
+                        force_hash=force_hash, write=False, workers=workers)
 
 
 def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
                     dry_run: bool = False, manifest: VerifyManifest | None = None,
-                    force_hash: bool = False) -> ConsistencyReport:
+                    force_hash: bool = False,
+                    workers: int = DEFAULT_JOBS) -> ConsistencyReport:
     """一次遍历完成「补齐 + 校验」：镜像范围内缺失/落后即 ``copy2`` 并复算。
 
     判定口径与 :func:`compare` 完全一致（``missing`` / ``behind`` / ``extra`` 同类，
@@ -590,7 +675,8 @@ def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
     范围外的 git 文件（如 ``config/``）只读比对、绝不写入，缺失/落后照样报错。
     """
     return _verify_pass(src_root, dst_root, rels, manifest=manifest,
-                        force_hash=force_hash, write=True, dry_run=dry_run)
+                        force_hash=force_hash, write=True, dry_run=dry_run,
+                        workers=workers)
 
 
 def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess:
@@ -901,6 +987,32 @@ def _size_text(size: int) -> str:
     return f'{size}B'
 
 
+def _full_mode(args: argparse.Namespace,
+               manifest: VerifyManifest) -> tuple[bool, bool]:
+    """判定本轮是否全量：返回 ``(是否周期全量, 是否全量哈希)``。
+
+    ``--full`` 显式全量；``--no-mirror``（日更只查 git 范围）不参与周期闸门，也不回写
+    戳记，避免一次小范围全量把镜像范围的全量挡掉；其余情形按基线戳记判周期。
+    """
+    if args.full:
+        return False, True
+    if args.no_mirror:
+        return False, False
+    due = manifest.full_due(interval_days=args.full_interval_days)
+    return due, due
+
+
+def _apply_full_flags(report: ConsistencyReport, manifest: VerifyManifest, *,
+                      periodic_full: bool, full: bool, include_mirror: bool) -> None:
+    """把「周期提升」写进报告状态，并在镜像范围真的全量过一次后回写戳记。"""
+    if periodic_full:
+        report.cache_state = 'periodic_full'
+        report.cache_note = CACHE_STATE_NOTES['periodic_full']
+    if full and include_mirror:
+        manifest.mark_full()
+        manifest.save()
+
+
 def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
     """把不一致清单写 ``out_dir/backup_consistency_<时间戳>.json``，返回路径。"""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -925,6 +1037,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--full', '--full-hash', dest='full', action='store_true',
                         help='强制全量哈希（不读基线结论；换机 / 恢复备份仓 / 怀疑基线后'
                              '必须跑一次复核。--full-hash 为旧名同义别名）')
+    parser.add_argument('--full-interval-days', type=int, default=FULL_INTERVAL_DAYS,
+                        help=f'周期全量闸门：镜像范围运行距上次全量满该天数即自动全量'
+                             f'（缺省 {FULL_INTERVAL_DAYS}，0 关闭）。--no-mirror 不参与')
+    parser.add_argument('--jobs', type=int, default=DEFAULT_JOBS,
+                        help=f'差异件并发数（缺省 {DEFAULT_JOBS}，1 为串行；只影响耗时，'
+                             '不影响判断与退出码）')
     parser.add_argument('--require-clean-git', action='store_true',
                         help='加判备份仓 git 侧两项：工作区无未提交文件、HEAD 与上游'
                              '（缺省 origin/main）一致；不满足即 blocking（退出码 1）。'
@@ -954,6 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
                                                           stat_cache))
                       | expected_only)
     manifest = VerifyManifest(args.manifest)
+    periodic_full, full = _full_mode(args, manifest)
     if args.sync:
         lock = acquire('backup_consistency_sync')
         if lock is None:
@@ -962,14 +1081,16 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
-                            full=args.full, git_scope=git_rels, stat_cache=stat_cache,
-                            expected_only=expected_only)
+                            full=full, git_scope=git_rels, stat_cache=stat_cache,
+                            expected_only=expected_only, workers=args.jobs)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
-                        full=args.full, git_scope=git_rels, stat_cache=stat_cache,
-                        expected_only=expected_only)
+                        full=full, git_scope=git_rels, stat_cache=stat_cache,
+                        expected_only=expected_only, workers=args.jobs)
+    _apply_full_flags(report, manifest, periodic_full=periodic_full, full=full,
+                      include_mirror=not args.no_mirror)
     if args.require_clean_git:
         # 只读 git 状态：加判「备份仓已收口」（工作区干净、提交已镜像、HEAD 与上游一致）。
         report.git_strict = True

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import types
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -416,6 +417,90 @@ def test_full_flag_hashes_everything(tmp_path: Path, monkeypatch, capsys) -> Non
         payload = json.loads(capsys.readouterr().out)
         assert payload['recomputed'] == 1 and payload['reused'] == 0
         assert payload['cache_state'] == 'full'
+
+
+def test_parallel_jobs_match_serial_result(tmp_path: Path) -> None:
+    """差异件并发只改变耗时：并发与串行的清单、计数、补齐结果完全一致。"""
+    src = tmp_path / 'src'
+    for index in range(6):
+        _write(src / 'data' / 'local_store' / 'quotes' / f's{index}.parquet', f'new{index}\n')
+    _write(src / 'config' / 'git.json', '{"v": 2}\n')
+    reports = {}
+    for workers in (1, 4):
+        dst = tmp_path / f'dst{workers}'
+        for index in range(3):
+            _write(dst / 'data' / 'local_store' / 'quotes' / f's{index}.parquet', 'old\n')
+        _write(dst / 'config' / 'git.json', '{"v": 1}\n')
+        rels = sorted([f'data/local_store/quotes/s{i}.parquet' for i in range(6)]
+                      + ['config/git.json'])
+        reports[workers] = bcc.sync_and_verify(src, dst, rels, workers=workers)
+        for index in range(6):
+            rel = f'data/local_store/quotes/s{index}.parquet'
+            assert (dst / rel).read_text(encoding='utf-8') == (src / rel).read_text(encoding='utf-8')
+    serial, parallel = reports[1], reports[4]
+    for field in ('checked', 'copied', 'missing', 'behind', 'extra', 'hashed'):
+        assert getattr(serial, field) == getattr(parallel, field), field
+    assert serial.behind == parallel.behind == ['config/git.json']
+    assert serial.copied == parallel.copied == 6
+
+
+def test_periodic_full_due_after_interval() -> None:
+    """周期闸门：无戳记 / 超期 / 戳记不可解析都要求全量，未满期与关闭档不要求。"""
+    assert bcc.VerifyManifest(None).full_due(interval_days=7) is False   # 无基线不参与
+
+    manifest = bcc.VerifyManifest(Path('unused-manifest.json'))          # 文件不存在
+    assert manifest.full_due(interval_days=7) is True                    # 从未全量过
+    now = datetime(2026, 12, 29, 12, 0, 0)
+    manifest.last_full_at = (now - timedelta(days=10)).isoformat(timespec='seconds')
+    assert manifest.full_due(interval_days=7, now=now) is True
+    manifest.last_full_at = (now - timedelta(days=1)).isoformat(timespec='seconds')
+    assert manifest.full_due(interval_days=7, now=now) is False
+    assert manifest.full_due(interval_days=0, now=now) is False          # 0 关闭周期闸门
+    manifest.last_full_at = 'not-a-date'
+    assert manifest.full_due(interval_days=7, now=now) is True
+
+
+def test_main_periodic_full_promotes_and_stamps(tmp_path: Path, monkeypatch, capsys) -> None:
+    """镜像范围运行超期 → 自动全量（cache_state=periodic_full）并回写新戳记。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'data/local_store/meta/a.parquet'
+    _write(src / rel, 'new\n')
+    _mirror(src, dst, rel)
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    manifest_path = tmp_path / 'manifest.json'
+    payload = {'version': bcc.MANIFEST_VERSION,
+               'roots': {'src': str(src.resolve()), 'dst': str(dst.resolve())},
+               'last_full_at': (datetime.now() - timedelta(days=30)).isoformat(timespec='seconds'),
+               'entries': {}}
+    manifest_path.write_text(json.dumps(payload), encoding='utf-8')
+
+    assert bcc.main(_main_argv(src, dst, tmp_path) + ['--json']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['cache_state'] == 'periodic_full' and out['recomputed'] == 1
+    stamp = json.loads(manifest_path.read_text(encoding='utf-8'))['last_full_at']
+    assert (datetime.now() - datetime.fromisoformat(stamp)) < timedelta(minutes=5)
+
+    assert bcc.main(_main_argv(src, dst, tmp_path) + ['--json']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['cache_state'] == 'loaded' and out['recomputed'] == 0   # 戳记已刷新，回到增量
+
+
+def test_main_no_mirror_does_not_stamp_periodic_full(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``--no-mirror``（日更 git 范围步）不参与周期闸门、也不回写戳记。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    rel = 'tools/a.py'
+    _write(src / rel, 'print(1)\n')
+    _mirror(src, dst, rel)
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [rel])
+    manifest_path = tmp_path / 'manifest.json'
+    argv = ['--src', str(src), '--dst', str(dst), '--manifest', str(manifest_path),
+            '--out-dir', str(tmp_path / 'logs'), '--json', '--no-mirror']
+
+    assert bcc.main(argv) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['cache_state'] == 'missing'
+    assert json.loads(manifest_path.read_text(encoding='utf-8'))['last_full_at'] is None
 
 
 def _main_argv(src: Path, dst: Path, tmp_path: Path) -> list[str]:
