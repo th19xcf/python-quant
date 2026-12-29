@@ -22,6 +22,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Sequence
 
+from src.utils.hashing import sha256_bytes
+
 MANIFEST_SCHEMA = 'backtest_manifest/v1'
 NORMALIZATION_SCHEMA = 'artifact_canonical/v1'
 
@@ -30,10 +32,6 @@ EXCLUDED_KEY_TOKENS: Sequence[str] = (
     'time', 'path', 'dir', 'file', 'mtime', 'created')
 
 ARTIFACT_NAMES: Sequence[str] = ('trades', 'equity', 'metrics')
-
-
-def sha256_bytes(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
 
 
 def _key_excluded(key: str) -> bool:

@@ -72,3 +72,19 @@ def test_corrupt_ledger_fails_closed(tmp_path):
     path.write_text('{"scope": "paper", "key": "k1"}\nnot-json\n', encoding='utf-8')
     with pytest.raises(ValueError, match='幂等流水损坏'):
         IdempotencyLedger(path, scope='paper').seen('k1')
+
+
+def test_sha256_bytes_single_implementation():
+    """三处入口必须是同一对象，且对同一输入返回同一摘要。"""
+    import hashlib
+
+    from src.backtest.repro import fingerprint
+    from src.utils import hashing, idempotency
+
+    assert idempotency.sha256_bytes is hashing.sha256_bytes
+    assert fingerprint.sha256_bytes is hashing.sha256_bytes
+    payload = b'{"name":"demo","rows":3}'
+    expected = hashlib.sha256(payload).hexdigest()
+    assert idempotency.sha256_bytes(payload) == expected
+    assert fingerprint.sha256_bytes(payload) == expected
+    assert hashing.sha256_bytes(payload) == expected
