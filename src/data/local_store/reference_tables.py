@@ -20,7 +20,7 @@ from typing import Iterable
 
 import polars as pl
 
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import default_store_root, quote_symbol_paths
 from src.data.local_store.store import market_of, read_parquet_frame
 
 INDUSTRY_PIT_FILENAME = 'industry_pit_sw.parquet'
@@ -38,8 +38,15 @@ def industry_pit_sw_path(root: Path | str | None = None) -> Path:
 
 def index_daily_path(code: str = DEFAULT_MARKET_CODE,
                      root: Path | str | None = None) -> Path:
-    """基准指数日线：``<root>/quotes/index/<market>/<code>.parquet``。"""
-    return _root(root) / 'quotes' / 'index' / market_of(code) / f'{code}.parquet'
+    """基准指数日线主文件：旧布局 ``quotes/index/<market>/<code>.parquet``，
+    新布局 ``quotes/index/<market>/<code>/history.parquet``（读全部段用
+    :func:`_index_daily_paths`）。"""
+    return quote_symbol_paths(_root(root), 'index', market_of(code), code)[0]
+
+
+def _index_daily_paths(code: str, root: Path | str | None = None) -> tuple[Path, ...]:
+    """基准指数日线的全部读路径（单标的，深度随布局开关）。"""
+    return quote_symbol_paths(_root(root), 'index', market_of(code), code)
 
 
 def read_industry_pit_sw(root: Path | str | None = None,
@@ -56,11 +63,21 @@ def read_index_daily(code: str = DEFAULT_MARKET_CODE,
                      root: Path | str | None = None,
                      columns: Iterable[str] | None = None,
                      ) -> pl.DataFrame | None:
-    """读取基准指数日线；文件不存在返回 ``None``。"""
-    path = index_daily_path(code, root)
-    if not path.exists():
+    """读取基准指数日线；文件不存在返回 ``None``。
+
+    新布局下同一标的有 ``history`` + 各 ``current`` 分段，按行键去重合并
+    （与 :func:`src.data.local_store.paths.scan_quotes` 同口径）；旧布局只有
+    一件，行为与改造前逐值一致。
+    """
+    paths = [path for path in _index_daily_paths(code, root) if path.exists()]
+    if not paths:
         return None
-    return read_parquet_frame(path, columns=columns)
+    frames = [read_parquet_frame(path, columns=columns) for path in paths]
+    if len(frames) == 1:
+        return frames[0]
+    merged = pl.concat(frames, how='vertical_relaxed')
+    keys = [name for name in ('ts_code', 'date') if name in merged.columns]
+    return merged.unique(subset=keys, keep='last') if keys else merged
 
 
 __all__ = [

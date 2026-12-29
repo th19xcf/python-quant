@@ -42,6 +42,9 @@ from typing import Any, Callable, cast
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import quote_symbol_paths, quote_symbols
+from src.data.local_store.store import market_of
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORE = ROOT / 'data' / 'local_store'
 DATASET_DIR = Path('signals') / 'technical_wide'
@@ -130,29 +133,37 @@ def build(
     limit_codes: int | None = None,
 ) -> tuple[dict[int, pl.DataFrame], dict[str, Any]]:
     """全市场逐标的计算 → 按年分桶。返回 (parts, stats)。"""
-    files = sorted((store / 'quotes' / 'stock').glob('**/*.parquet'))
-    if not files:
-        raise SystemExit(f'[signal_wide] 未找到个股行情：{store / "quotes" / "stock"}')
+    codes = quote_symbols(store, 'stock', min_symbols=1,
+                          context='signal_wide 个股行情')
     if limit_codes:
-        files = files[:limit_codes]
+        codes = codes[:limit_codes]
     drop = _superseded_codes(store)
 
     buckets: dict[int, list[pl.DataFrame]] = {}
     stats: dict[str, Any] = {
-        'quote_files': len(files), 'codes': 0, 'excluded_superseded': 0,
+        'quote_files': 0, 'codes': 0, 'excluded_superseded': 0,
         'failed': [],
     }
-    for index, path in enumerate(files, 1):
-        code = path.stem
+    for index, code in enumerate(codes, 1):
         if code in drop:
             stats['excluded_superseded'] += 1
             continue
         try:
-            raw = pl.read_parquet(path, columns=_PRICE_COLUMNS)
+            paths = [path for path in quote_symbol_paths(
+                store, 'stock', market_of(code), code) if path.is_file()]
+            if len(paths) == 1:
+                # 旧单文件布局：与改造前逐值一致，不额外去重排序
+                raw = pl.read_parquet(paths[0], columns=_PRICE_COLUMNS)
+            else:
+                # 分片布局 history + current：同一只标的按 date 去重取源端最新值
+                raw = (pl.concat([pl.read_parquet(path, columns=_PRICE_COLUMNS)
+                                  for path in paths])
+                       .unique(subset=['date'], keep='last').sort('date'))
         except Exception as exc:  # noqa: BLE001 - 单只坏文件不中断全量
             stats['failed'].append({'ts_code': code,
                                     'reason': f'{type(exc).__name__}: {exc}'})
             continue
+        stats['quote_files'] += len(paths)
         if raw.height == 0:
             continue
         out = compute_symbol(raw, code)
@@ -168,7 +179,7 @@ def build(
             buckets.setdefault(int(year), []).append(
                 out.filter(pl.col('_year') == year).drop('_year'))
         if index % 500 == 0:
-            logger.info('[signal_wide] 已处理 {}/{} 只', index, len(files))
+            logger.info('[signal_wide] 已处理 {}/{} 只', index, len(codes))
 
     parts = {
         year: pl.concat(frames, how='vertical_relaxed').sort(['date', 'ts_code'])
@@ -303,9 +314,17 @@ def verify_samples(
     rows: list[dict[str, Any]] = []
     for item in probe.iter_rows(named=True):
         code = item['ts_code']
-        market = code.split('.')[-1].lower()
-        path = store / 'quotes' / 'stock' / market / f'{code}.parquet'
-        raw = pl.read_parquet(path, columns=_PRICE_COLUMNS).sort('date')
+        # 单标的读路径按布局取值：旧布局单文件；分片布局 history + current，
+        # 两段都读再按 date 去重（抽样日可能落在任一段）
+        paths = [path for path in quote_symbol_paths(
+            store, 'stock', market_of(code), code) if path.is_file()]
+        if not paths:
+            raise SystemExit(f'[signal_wide] 样本标的行情缺失：{code}')
+        raw = (pl.read_parquet(paths[0], columns=_PRICE_COLUMNS)
+               if len(paths) == 1
+               else pl.concat([pl.read_parquet(path, columns=_PRICE_COLUMNS)
+                               for path in paths])
+               .unique(subset=['date'], keep='last')).sort('date')
         direct = raw.with_columns([
             f.rsi_expr('close', 14).alias('tech_rsi_14'),
             (f.macd_exprs('close', 12, 26, 9)['hist'] / pl.col('close'))

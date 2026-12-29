@@ -56,7 +56,12 @@ from polars.exceptions import PolarsError
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.interval_semantics import finalize_open_ends
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    QUOTE_CURRENT_SHARD_RE,
+    QUOTE_HISTORY_NAME,
+    default_store_root,
+    quote_symbol_paths,
+)
 from src.data.quality.extended_contracts import CONTRACTS
 from src.data.staging import staging_dir_for_store
 from src.data.trading_calendar import get_calendar
@@ -140,6 +145,20 @@ def _quote_dates(path: Path) -> list[date]:
     return [d for d in frame['date'].to_list() if isinstance(d, date)]
 
 
+def _quote_key_of(path: str) -> tuple[str, str, str]:
+    """行情分片路径 → ``(data_type, market, ts_code)``。
+
+    旧布局 ``quotes/<kind>/<market>/<code>.parquet``（深度 3）；新布局
+    ``quotes/<kind>/<market>/<code>/<shard>.parquet``（深度 4）。
+    """
+    parsed = Path(path)
+    if (parsed.name == QUOTE_HISTORY_NAME
+            or QUOTE_CURRENT_SHARD_RE.match(parsed.name) is not None):
+        return (parsed.parent.parent.parent.name, parsed.parent.parent.name,
+                parsed.parent.name)
+    return parsed.parent.parent.name, parsed.parent.name, parsed.stem
+
+
 def _quote_days_by_group(
     store: Path, groups: dict[tuple[str, str], list[str]],
 ) -> tuple[dict[tuple[str, str, str], set[date]], list[tuple[str, str]]]:
@@ -156,11 +175,12 @@ def _quote_days_by_group(
     days_by_key: dict[tuple[str, str, str], set[date]] = {}
     failures: list[tuple[str, str]] = []
     for (data_type, market), codes in groups.items():
-        paths = [store / 'quotes' / data_type / market / f'{code}.parquet'
-                 for code in codes]
-        paths = [path for path in paths if path.is_file()]
-        if not paths:
+        by_code = {code: found for code in codes
+                   if (found := [path for path in quote_symbol_paths(
+                       store, data_type, market, code) if path.is_file()])}
+        if not by_code:
             continue
+        paths = [path for found in by_code.values() for path in found]
         try:
             frame = (
                 pl.scan_parquet([str(path) for path in paths],
@@ -171,20 +191,22 @@ def _quote_days_by_group(
         except _READ_ERRORS as exc:
             logger.warning(f'行情批量列扫描失败，回退逐文件读取 '
                            f'({data_type}/{market}): {exc}')
-            for path in paths:
-                try:
-                    days = _quote_dates(path)
-                except _READ_ERRORS as error:
-                    failures.append((str(path), f'{type(error).__name__}: {error}'))
-                    continue
-                days_by_key[(data_type, market, path.stem)] = set(days)
+            for code, found in by_code.items():
+                for path in found:
+                    try:
+                        days = _quote_dates(path)
+                    except _READ_ERRORS as error:
+                        failures.append((str(path), f'{type(error).__name__}: {error}'))
+                        continue
+                    days_by_key.setdefault((data_type, market, code), set()).update(days)
             continue
+        code_of = {str(path): code for code, found in by_code.items() for path in found}
         grouped = (frame.drop_nulls('date')
                    .group_by('__source__').agg(pl.col('date').unique()))
         for source, values in grouped.iter_rows():
-            # 文件名即 ``{ts_code}.parquet``，stem 即 ts_code
-            days_by_key[(data_type, market, Path(str(source)).stem)] = {
-                value for value in values if isinstance(value, date)}
+            code = code_of.get(str(source), _quote_key_of(str(source))[2])
+            days_by_key.setdefault((data_type, market, code), set()).update(
+                value for value in values if isinstance(value, date))
     return days_by_key, failures
 
 
@@ -250,8 +272,7 @@ def build_suspension(
     for path, error in failures:
         logger.error(f'[extended] 行情分片不可读，停牌表少算该标的: {path} <- {error}')
     # 读失败单独计入 failures，不再同时算进 skipped（两者口径互斥）
-    failed_keys = {(Path(path).parent.parent.name, Path(path).parent.name,
-                    Path(path).stem) for path, _error in failures}
+    failed_keys = {_quote_key_of(path) for path, _error in failures}
 
     rows: list[tuple[Any, ...]] = []
     covered = 0

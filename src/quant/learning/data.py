@@ -18,7 +18,8 @@ import polars as pl
 from loguru import logger
 
 from src.alpha.calculator.alpha_calculator import calculate_factors_cross_sectional
-from src.data.local_store.store import LocalQuoteStore
+from src.data.local_store.paths import quote_symbol_paths, quote_symbols
+from src.data.local_store.store import LocalQuoteStore, market_of
 from src.data.quality.code_migration import load_entity_index
 from src.quant.factor_lib.data import LIQUIDITY_LOOKBACK_DAYS
 from src.quant.learning.config import ADV_COL, TOTAL_MV_YI_COL
@@ -39,11 +40,6 @@ DEFAULT_FACTOR_COLS: tuple[str, ...] = (
 )
 
 
-def _code_from_path(path: Path) -> str:
-    """从文件名解析 ts_code，例如 ``600000.SH.parquet`` → ``600000.SH``。"""
-    return path.name.split('.parquet')[0]
-
-
 def _eligible_code(code: str) -> bool:
     """排除指数与板块代码，只保留可交易标的。"""
     numeric = code.split('.')[0]
@@ -58,22 +54,27 @@ def select_universe(root: Path, limit: int, asset: str = 'stock') -> List[str]:
     文件大小与历史长度/数据完整度正相关，可低成本避开刚上市、只有几百行
     的新股；真正的流动性过滤在 ``load_panel`` 里用近期成交额完成。
     """
-    store = root / 'data' / 'local_store' / 'quotes' / asset
-    entity_index = load_entity_index(store.parents[1]) if asset == 'stock' else None
-    files = sorted(store.glob('*/*.parquet'))
-    candidates = [path for path in files
-                  if _eligible_code(_code_from_path(path))
-                  and (entity_index is None
-                       or not entity_index.is_superseded(_code_from_path(path)))
-                  and path.stat().st_size >= 50_000]
+    store = root / 'data' / 'local_store'
+    entity_index = load_entity_index(store) if asset == 'stock' else None
+    candidates: list[tuple[str, int]] = []
+    for code in quote_symbols(store, asset, context='learning.select_universe'):
+        if not _eligible_code(code):
+            continue
+        if entity_index is not None and entity_index.is_superseded(code):
+            continue
+        # 体量取该标的全部现有分片之和：旧单文件布局下等于单文件大小，
+        # 分片布局下等于 history + current，口径仍是「历史长度/完整度」代理
+        size = sum(path.stat().st_size for path in quote_symbol_paths(
+            store, asset, market_of(code), code) if path.is_file())
+        if size >= 50_000:
+            candidates.append((code, size))
     if not candidates:
         return []
-    candidates.sort(key=lambda path: path.stat().st_size, reverse=True)
+    candidates.sort(key=lambda item: item[1], reverse=True)
     if limit >= len(candidates):
-        return [_code_from_path(path) for path in candidates]
+        return [code for code, _ in candidates]
     step = len(candidates) / float(limit)
-    picked = [candidates[int(index * step)] for index in range(limit)]
-    return [_code_from_path(path) for path in picked]
+    return [candidates[int(index * step)][0] for index in range(limit)]
 
 
 def load_panel(root: Path, start: date, end: date,
@@ -99,23 +100,23 @@ def load_panel(root: Path, start: date, end: date,
         codes = select_universe(root, limit, asset=asset)
     if not codes:
         raise ValueError('未找到可用标的，请检查本地列存是否已构建')
-    file_map = {_code_from_path(path): path
-                for path in (root / 'data' / 'local_store' / 'quotes' / asset).glob('*/*.parquet')}
-    missing = [code for code in codes if code not in file_map]
+    store = root / 'data' / 'local_store'
+    available = set(quote_symbols(store, asset, context='learning.load_panel'))
+    missing = [code for code in codes if code not in available]
     if missing:
         logger.warning(f'{len(missing)} 只标的不在本地列存中，已跳过: {missing[:5]}')
 
-    quote_store = LocalQuoteStore(root / 'data' / 'local_store')
+    quote_store = LocalQuoteStore(store)
     frames: List[pl.DataFrame] = []
     skipped = 0
     for code in codes:
-        path = file_map.get(code)
-        if path is None:
+        paths = quote_symbol_paths(store, asset, market_of(code), code)
+        if not any(path.is_file() for path in paths):
             continue
         try:
             frame = quote_store.read_file(asset, code, with_factors=True)
             if frame is None:
-                raise FileNotFoundError(path)
+                raise FileNotFoundError(paths[0])
         except Exception as exc:  # noqa: BLE001 - 单个坏文件不应中断整批加载
             logger.warning(f'读取 {code} 失败，已跳过: {exc}')
             skipped += 1

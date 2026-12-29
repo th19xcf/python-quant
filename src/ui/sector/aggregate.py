@@ -33,6 +33,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import polars as pl
+from loguru import logger
+
+from src.data.local_store.paths import QuoteGlobError, scan_quotes
 
 #: 六列聚合列头（三页同序，页面只引用不再各写一份）
 AGGREGATE_HEADERS: tuple[str, ...] = (
@@ -104,16 +107,24 @@ def _read_stock_quotes(base: Path, target: date) -> tuple[pl.DataFrame, date | N
     周末/节假日跑时 target 没有行情，严格按 target 过滤会整表落空。
 
     不再先 ``glob`` 一遍判存在：那等于把 5,926 个分片的目录遍历做两遍
-    （2026-12-22 实测 167 ms 纯浪费）。空 glob 由 ``scan_parquet`` 抛错判「缺表」。
+    （2026-12-22 实测 167 ms 纯浪费）。空 glob 由扫描层下限断言判「缺表」。
     """
     start = target - timedelta(days=SNAPSHOT_LOOKBACK_DAYS)
     try:
+        # 文件数下限取 1（而非 stock 的 3,500）：本页保留「缺表 → 空态提示」的
+        # 降级契约（用户没配数据时页面照常出空态），下限只为把「目录整体读不到 /
+        # 布局深度写错」从「无数据」里区分出来并留下告警。
         frame = (
-            pl.scan_parquet(str(base / 'quotes' / 'stock' / '**' / '*.parquet'))
-            .select(['date', 'ts_code', 'close', 'pct_chg', 'amount', 'hfq_factor'])
+            scan_quotes(base, 'stock',
+                        columns=['date', 'ts_code', 'close', 'pct_chg',
+                                 'amount', 'hfq_factor'],
+                        min_files=1, context='sector 个股日线')
             .filter((pl.col('date') <= pl.lit(target)) & (pl.col('date') >= pl.lit(start)))
             .collect()
         )
+    except QuoteGlobError as exc:
+        logger.warning('板块快照：{}', exc)
+        return pl.DataFrame(), None, False
     except (OSError, pl.exceptions.PolarsError):
         # 无任何分片（缺表）或分片不可读：按缺表处理，不伪造空数据
         return pl.DataFrame(), None, False

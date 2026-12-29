@@ -117,9 +117,11 @@ class _FakeFetcher:
 
 def test_load_universe_missing_and_empty_paths(tmp_path, monkeypatch):
     quotes = tmp_path / 'data' / 'local_store' / 'quotes' / 'stock'
-    quotes.mkdir(parents=True)
     for code in ('600001.SH', '000001.SZ'):
-        pl.DataFrame({'x': [1]}).write_parquet(quotes / f'{code}.parquet')
+        # 正式布局是 quotes/stock/<market>/<ts_code>.parquet（布局感知扫描按此深度取标的）
+        folder = quotes / code.rsplit('.', 1)[-1].lower()
+        folder.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({'x': [1]}).write_parquet(folder / f'{code}.parquet')
 
     monkeypatch.setattr(compute, 'ROOT', tmp_path)
     monkeypatch.setattr(compute, 'DataFetcher', _FakeFetcher)

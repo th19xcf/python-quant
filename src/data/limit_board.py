@@ -90,7 +90,15 @@ from loguru import logger
 from src.core.market_rules import ExecutionRules
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
+from src.data.local_store.paths import (
+    QUOTE_ROW_KEYS,
+    QUOTES_LAYOUT_SHARDED,
+    QuoteGlobError,
+    quote_kind_files,
+    quotes_layout,
+)
 from src.data.quality.limit_residual import PRICE_MISSING_LISTING_DAY_KEYS
+from src.data.quote_schema import quote_symbol_floor
 
 SCHEMA_VERSION = 'limit_board/v1'
 DEFAULT_START = date(2005, 1, 1)
@@ -480,10 +488,37 @@ from src.utils.hashing import sha256_file as _sha256
 # 输入
 # ----------------------------------------------------------------------
 def _quote_files(root: Path) -> list[str]:
-    files = sorted((root / 'quotes' / 'stock').rglob('*.parquet'))
-    if not files:
-        raise RuntimeError(f'{root}/quotes/stock 下没有个股行情，无法构建涨跌停标记')
+    """按当前布局列个股行情文件（旧布局深度 3 / 新布局深度 4，含标的数下限）。
+
+    兜底：没有 ``market`` 层的旧式平铺目录（``quotes/stock/*.parquet``，仅测试
+    夹具与早期快照存在）在布局解析为空时按浅层列出，保持改造前的可读性；
+    正式库走布局助手，深度写错仍按下限硬失败。
+    """
+    try:
+        files = quote_kind_files(root, 'stock',
+                                 min_files=quote_symbol_floor(root, 'stock'),
+                                 context='limit_board 个股行情')
+    except QuoteGlobError as exc:
+        base = root / 'quotes' / 'stock'
+        legacy = (sorted(path for path in base.glob('*.parquet') if path.is_file())
+                  if base.is_dir() else [])
+        if not legacy:
+            raise RuntimeError(
+                f'{root}/quotes/stock 下没有个股行情，无法构建涨跌停标记') from exc
+        files = legacy
     return [str(path) for path in files]
+
+
+def _scan_quote_files(root: Path) -> pl.LazyFrame:
+    """按当前布局扫描个股行情。
+
+    新布局 ``history`` + ``current`` 分片会有同日两行，这里按 ``(ts_code, date)``
+    取后写者（``keep='last'``）；旧布局单文件不去重，执行计划与改造前一致。
+    """
+    frame = pl.scan_parquet(_quote_files(root), extra_columns='ignore')
+    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+        frame = frame.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
+    return frame
 
 
 def _sessions(root: Path) -> list[date]:
@@ -494,7 +529,7 @@ def _sessions(root: Path) -> list[date]:
                       ['trade_date'].to_list())
         if days:
             return days
-    days = (pl.scan_parquet(_quote_files(root), extra_columns='ignore')
+    days = (_scan_quote_files(root)
             .select(pl.col('date').unique().sort()).collect()['date'].to_list())
     return [day for day in days if day is not None]
 
@@ -615,7 +650,7 @@ def scan_prefixes(root: Path | str) -> dict[str, Any]:
 # ----------------------------------------------------------------------
 def _prepare(root: Path, start: date, end: date) -> tuple[pl.DataFrame, dict[str, Any]]:
     """读取并对齐行情 / 上市日 / ST 状态，返回带中间列的长表。"""
-    quotes = (pl.scan_parquet(_quote_files(root), extra_columns='ignore')
+    quotes = (_scan_quote_files(root)
               .filter(pl.col('date') >= pl.lit(start - timedelta(days=45),
                                                dtype=pl.Date))
               .select(_QUOTE_COLUMNS).collect())
@@ -1268,7 +1303,7 @@ def _compare(marks: pl.DataFrame, root: Path,
     intervals = intervals.filter(pl.col('flag').is_in(['st', '*st']))
     superseded = sorted(load_entity_index(root).superseded)
 
-    quotes = (pl.scan_parquet(_quote_files(root), extra_columns='ignore')
+    quotes = (_scan_quote_files(root)
               .select(['date', 'ts_code', 'close', 'pre_close', 'volume'])
               .collect().sort(['ts_code', 'date']))
     quotes = quotes.with_columns(

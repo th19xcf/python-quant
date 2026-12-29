@@ -43,6 +43,14 @@ from typing import Any, Iterable, Sequence
 
 import polars as pl
 
+from src.data.local_store.paths import (
+    QUOTE_CURRENT_SHARD_RE,
+    QUOTE_HISTORY_NAME,
+    QuoteGlobError,
+    quote_kind_files,
+)
+from src.data.quote_schema import quote_symbol_floor
+
 #: 命中阈值：|close_t/close_{t-1}-1| > 0.5
 JUMP_THRESHOLD = 0.5
 #: 相邻日线自然日差超过该值即视为停牌缺口（春节最长约 9 天）
@@ -194,24 +202,36 @@ def _event_contexts(root: Path) -> dict[str, JumpContext]:
     return contexts
 
 
+def _code_of(path: Path) -> str:
+    """标的代码：旧的单文件取 stem；新布局分片（history / current_*）取所在目录名。"""
+    if path.name == QUOTE_HISTORY_NAME or QUOTE_CURRENT_SHARD_RE.match(path.name):
+        return path.parent.name
+    return path.stem
+
+
 def _quote_files(root: Path) -> list[Path]:
+    """按当前布局列个股行情文件（深度由布局开关决定，含标的数下限）。"""
     base = root / 'quotes' / 'stock'
     if not base.is_dir():
         return []
-    return sorted(base.glob('*/*.parquet'))
+    return quote_kind_files(root, 'stock',
+                            min_files=quote_symbol_floor(root, 'stock'),
+                            context='price_jumps 个股行情')
 
 
 def _scan_chunk(paths: Sequence[Path]) -> tuple[pl.DataFrame, int]:
     """读一批个股文件，返回 (相邻日线跳空候选, 读取的行情行数)。"""
     frames: list[pl.DataFrame] = []
     read_rows = 0
+    sharded = False
     for path in paths:
         frame = pl.read_parquet(path, columns=['date', 'close'])
         read_rows += frame.height
         if frame.is_empty():
             continue
-        frames.append(frame.with_columns(
-            pl.lit(path.stem).alias('ts_code')))
+        code = _code_of(path)
+        sharded = sharded or code != path.stem
+        frames.append(frame.with_columns(pl.lit(code).alias('ts_code')))
     if not frames:
         empty = pl.DataFrame(schema={
             'ts_code': pl.Utf8, 'trade_date': pl.Date, 'prev_date': pl.Date,
@@ -220,6 +240,10 @@ def _scan_chunk(paths: Sequence[Path]) -> tuple[pl.DataFrame, int]:
         })
         return empty, read_rows
     merged = pl.concat(frames, how='vertical_relaxed').sort(['ts_code', 'date'])
+    if sharded:
+        # 新布局 history + current 同日两行：取更晚写的一片，避免重复计数
+        merged = merged.unique(subset=['ts_code', 'date'], keep='last').sort(
+            ['ts_code', 'date'])
     merged = merged.with_columns([
         pl.col('date').shift(1).over('ts_code').alias('prev_date'),
         pl.col('close').shift(1).over('ts_code').alias('prev_close'),
@@ -245,7 +269,11 @@ def scan_price_jumps(root: Path | str) -> JumpScanReport:
     """全市场扫描单日 >50% 跳空并逐条归因。"""
     started = time.perf_counter()
     base = Path(root)
-    files = _quote_files(base)
+    try:
+        files = _quote_files(base)
+    except QuoteGlobError as exc:
+        # 空目录沿用既有 FileNotFoundError 文案；数量塌陷的原因挂在异常链上
+        raise FileNotFoundError(f'{base}/quotes/stock 下没有行情文件') from exc
     if not files:
         raise FileNotFoundError(f'{base}/quotes/stock 下没有行情文件')
 

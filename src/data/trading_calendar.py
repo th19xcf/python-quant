@@ -68,7 +68,7 @@ import polars as pl
 from loguru import logger
 from polars.exceptions import PolarsError
 
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import default_store_root, quote_symbol_paths
 
 #: 权威日历成员指数（取**并集**，不再「第一个非空就停」）。
 #: 单取 000001.SH 会漏掉深市 1991 年的周六 session 与 1992 年上游漏输出日。
@@ -127,22 +127,25 @@ def _weekday_dates(start: date, end: date,
     return tuple(out)
 
 
-def _index_path(root: Path, ts_code: str) -> Path:
+def _index_paths(root: Path, ts_code: str) -> tuple[Path, ...]:
+    """基准指数行情的读路径（深度随布局开关：旧布局单件，新布局 history + current）。"""
     market = ts_code.rsplit('.', 1)[-1].lower() if '.' in ts_code else 'sh'
-    return root / 'quotes' / 'index' / market / f'{ts_code}.parquet'
+    return quote_symbol_paths(root, 'index', market, ts_code)
 
 
 def _read_index_dates(root: Path, ts_code: str) -> tuple[date, ...]:
     """读取基准指数实际交易日；文件缺失/损坏返回空元组。"""
-    path = _index_path(root, ts_code)
-    if not path.is_file():
+    paths = [path for path in _index_paths(root, ts_code) if path.is_file()]
+    if not paths:
         return ()
+    values: list[date | None] = []
     try:
-        frame = pl.read_parquet(path, columns=['date'])
-        values = [_as_date(v) for v in frame['date'].to_list()]
+        for path in paths:
+            frame = pl.read_parquet(path, columns=['date'])
+            values.extend(_as_date(v) for v in frame['date'].to_list())
         parsed = sorted({v for v in values if v is not None})
     except (OSError, ValueError, TypeError, PolarsError) as exc:
-        logger.warning(f'[calendar] 基准指数日历读取失败 {path}: {exc}')
+        logger.warning(f'[calendar] 基准指数日历读取失败 {paths}: {exc}')
         return ()
     return tuple(parsed)
 
@@ -388,8 +391,8 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
           else configured_holidays())
     stamps: list[int] = []
     for code in BENCHMARK_CODES:
-        path = _index_path(root_path, code)
-        stamps.append(path.stat().st_mtime_ns if path.is_file() else -1)
+        stamps.extend(path.stat().st_mtime_ns if path.is_file() else -1
+                      for path in _index_paths(root_path, code))
     ledger = root_path / SESSION_LEDGER_REL
     # 台账必须进 key：它与指数同目录、常常更晚写入，只取 max(stamps) 会漏失效。
     stamps.append(ledger.stat().st_mtime_ns if ledger.is_file() else -1)

@@ -35,7 +35,13 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_text_atomic
+from src.data.local_store.paths import (
+    QUOTE_CURRENT_SHARD_RE,
+    QUOTE_HISTORY_NAME,
+    quote_kind_files,
+)
 from src.data.quality.anomalies import ANOMALY_LIST_DIR
+from src.data.quote_schema import quote_symbol_floor
 
 #: 因子末端落后的“近期”窗口（天）：窗口内视为当次增量未覆盖，窗口外归入
 #: 源端停更/历史缺口，避免把历史性落后重复登记。
@@ -136,6 +142,28 @@ def _merge_constant_price_runs(
     return merged
 
 
+def _fund_paths_by_code(root: Path) -> dict[str, list[Path]]:
+    """基金标的 → 读路径（旧布局单文件；新布局 ``history`` + ``current`` 分片）。
+
+    标的维而非文件维：新布局分片名不是代码，且 ``history`` / ``current`` 必须
+    合并成一只标的一条序列，否则会被当成两只不同标的或重复计数。
+    """
+    base = root / 'quotes' / 'fund'
+    if not base.is_dir():
+        return {}
+    groups: dict[str, list[Path]] = {}
+    for path in quote_kind_files(root, 'fund',
+                                 min_files=quote_symbol_floor(root, 'fund'),
+                                 context='anomaly_lists 基金占位行情'):
+        shard = (path.name == QUOTE_HISTORY_NAME
+                 or QUOTE_CURRENT_SHARD_RE.match(path.name) is not None)
+        code = path.parent.name if shard else path.stem
+        groups.setdefault(code, []).append(path)
+    # ``history`` 在前、``current`` 按分片名（含日期）在后，同日取后写者
+    return {code: sorted(paths, key=lambda p: (p.name != QUOTE_HISTORY_NAME, p.name))
+            for code, paths in groups.items()}
+
+
 def _build_placeholder_quote(root: Path) -> pl.DataFrame | None:
     """扫描基金行情，识别源端「无行情」占位桩。
 
@@ -166,22 +194,23 @@ def _build_placeholder_quote(root: Path) -> pl.DataFrame | None:
     基金行情目录不存在或无任何 parquet 时返回 ``None``，调用方跳过该清单并
     保留旧文件，避免把故障态写成空清单。
     """
-    fund_dir = root / 'quotes' / 'fund'
-    if not fund_dir.is_dir():
-        return None
-    paths = sorted(fund_dir.rglob('*.parquet'))
-    if not paths:
+    groups = _fund_paths_by_code(root)
+    if not groups:
         return None
     rows: list[tuple[str, date, date, int, int, bool]] = []
-    for path in paths:
+    for code, paths in groups.items():
         # 严格判据需要 volume/amount；早期落盘的基金文件可能只有 date/close，
         # 此时退回「只看 close==1.0」的宽松判据，并标记为不可池级剔除，
         # 避免因单只文件缺列把整份台账刷成 failed。
-        schema = pl.read_parquet_schema(path)
+        schema = pl.read_parquet_schema(paths[0])
         strict = {'volume', 'amount'} <= set(schema)
         columns = (['date', 'close', 'volume', 'amount'] if strict
                    else ['date', 'close'])
-        frame = pl.read_parquet(path, columns=columns).sort('date')
+        frame = pl.read_parquet([str(path) for path in paths], columns=columns)
+        if len(paths) > 1:
+            # 新布局 history + current 同日两行：取后写者
+            frame = frame.unique(subset=['date'], keep='last')
+        frame = frame.sort('date')
         if frame.is_empty():
             continue
         if strict:
@@ -204,12 +233,12 @@ def _build_placeholder_quote(root: Path) -> pl.DataFrame | None:
                 start_idx = index
             elif not flag and start_idx is not None:
                 seg = index - start_idx
-                rows.append((path.stem, dates[start_idx], dates[index - 1],
+                rows.append((code, dates[start_idx], dates[index - 1],
                              seg, total, seg == total and strict))
                 start_idx = None
         if start_idx is not None:
             seg = total - start_idx
-            rows.append((path.stem, dates[start_idx], dates[-1],
+            rows.append((code, dates[start_idx], dates[-1],
                          seg, total, seg == total and strict))
     if not rows:
         return pl.DataFrame(

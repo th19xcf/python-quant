@@ -38,6 +38,9 @@ import polars as pl
 from loguru import logger
 from polars.exceptions import PolarsError
 
+from src.data.local_store.paths import quote_kind_files
+from src.data.quote_schema import quote_symbol_floor
+
 _UNIT_TRADING = 'trading_day'
 _UNIT_CALENDAR = 'calendar_day'
 _UNITS = {_UNIT_TRADING, _UNIT_CALENDAR}
@@ -640,7 +643,10 @@ def quotes_end(store_root: Path | str) -> date | None:
     root = Path(store_root) / 'quotes' / 'stock'
     if not root.is_dir():
         return None
-    files = tuple(sorted(root.glob('**/*.parquet')))
+    files = tuple(quote_kind_files(
+        Path(store_root), 'stock',
+        min_files=quote_symbol_floor(Path(store_root), 'stock'),
+        context='freshness quotes_end'))
     if not files:
         return None
     cache = _scan_cache()

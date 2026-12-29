@@ -1618,6 +1618,14 @@ def refresh_quotes_manifest(root: Path | str) -> dict[str, Any]:  # noqa: C901 -
 
     import pyarrow.parquet as pq  # noqa: PLC0415
 
+    from src.data.local_store.paths import (  # noqa: PLC0415
+        QUOTE_ROW_KEYS,
+        QUOTES_LAYOUT_SHARDED,
+        quote_kind_files,
+        quotes_kind_dir,
+        quotes_layout,
+    )
+
     quotes = Path(root) / 'quotes'
     manifest_path = quotes / 'manifest.json'
     if not manifest_path.is_file():
@@ -1652,26 +1660,61 @@ def refresh_quotes_manifest(root: Path | str) -> dict[str, Any]:  # noqa: C901 -
             return meta.num_rows, None, None
         return meta.num_rows, _norm(min(lows)), _norm(max(highs))
 
-    files = sorted(quotes.glob('*/*/*.parquet'))
+    sharded = quotes_layout(root) == QUOTES_LAYOUT_SHARDED
+
+    def _symbol_facts(paths: list[Path]) -> tuple[int, str | None, str | None]:
+        if not sharded or len(paths) == 1:
+            return _facts(paths[0])
+        # 新布局下一个标的有 history + current_* 多件：压实中断窗口内两段会有
+        # 同日两行，逐件相加会把同一行算两遍（universe.<kind>.rows 虚高），
+        # 故按行键去重后再计行；日期区间取各件的 min/max。
+        merged = pl.scan_parquet([str(p) for p in paths]).select(
+            list(QUOTE_ROW_KEYS)).unique()
+        facts = [_facts(p) for p in paths]
+        lows = [f[1] for f in facts if f[1]]
+        highs = [f[2] for f in facts if f[2]]
+        return (int(merged.collect().height),
+                min(lows) if lows else None, max(highs) if highs else None)
+
+    # 逐标的归组（旧布局一组一件，新布局一组为同一标的的全部段），
+    # 文件清单经统一助手按布局深度枚举：kind 目录存在却枚举不到分片即硬失败，
+    # 不静默返回 0 件把 manifest 统计冲成 0。下限取 1（只拦空 glob / 布局深度
+    # 写错）：本函数也被单标的临时根（申万指数写盘后即时回写）调用，kind 级
+    # 全表下限由 paths.quote_kind_files 的缺省在整表口径处负责。
+    groups: list[tuple[str, str, list[Path]]] = []
+    if quotes.is_dir():
+        for kind in sorted(p.name for p in quotes.iterdir() if p.is_dir()):
+            kind_dir = quotes_kind_dir(root, kind)
+            grouped: dict[tuple[str, str], list[Path]] = {}
+            for path in quote_kind_files(
+                    root, kind, min_files=1,
+                    context=f'quotes/manifest.json 回写 quotes/{kind}'):
+                parts = path.relative_to(kind_dir).parts
+                # 深度随布局：flat=(market, <ts_code>.parquet) / sharded=(market, <ts_code>, <shard>)
+                market = parts[0]
+                code = parts[1] if len(parts) == 3 else path.stem
+                grouped.setdefault((market, code), []).append(path)
+            groups.extend((kind, market, paths)
+                          for (market, _code), paths in grouped.items())
+
     with ThreadPoolExecutor(max_workers=8) as pool:
-        computed = list(pool.map(_facts, files))
+        computed = list(pool.map(lambda item: _symbol_facts(item[2]), groups))
 
     agg: dict[str, dict[str, Any]] = {}
-    for path, (rows, low, high) in zip(files, computed, strict=True):
-        kind, market = path.parts[-3], path.parts[-2]
-        size = path.stat().st_size
+    for (kind, market, paths), (rows, low, high) in zip(groups, computed, strict=True):
+        size = sum(path.stat().st_size for path in paths)
         block = agg.setdefault(kind, {
             'files': 0, 'rows': 0, 'bytes': 0, 'markets': {},
             'markets_detail': {}, 'dates': []})
-        block['files'] += 1
+        block['files'] += len(paths)
         block['rows'] += rows
         block['bytes'] += size
         detail = block['markets_detail'].setdefault(
             market, {'files': 0, 'rows': 0, 'bytes': 0})
-        detail['files'] += 1
+        detail['files'] += len(paths)
         detail['rows'] += rows
         detail['bytes'] += size
-        block['markets'][market] = block['markets'].get(market, 0) + 1
+        block['markets'][market] = block['markets'].get(market, 0) + len(paths)
         block['dates'] += [item for item in (low, high) if item]
 
     for block in agg.values():

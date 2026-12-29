@@ -222,7 +222,25 @@ def assert_formal_quote_glob_schema(
 # 放在模块末尾：``src.data.local_store`` 包初始化会导入 ``store``，而 ``store``
 # 反向导入本模块的 ``QUOTE_COLUMNS`` / 断言函数；路径解析器必须等到这些符号
 # 都绑定后才能导入，否则形成「部分初始化模块」循环导入。
-from src.data.local_store.paths import default_store_root  # noqa: E402
+from src.data.local_store.paths import (  # noqa: E402
+    QUOTE_MIN_SYMBOLS,
+    default_store_root,
+)
 
 #: 正式行情根目录（``<store_root>/quotes``），由中央解析器提供。
 FORMAL_QUOTES_ROOT = default_store_root() / 'quotes'
+
+
+def quote_symbol_floor(
+    store_root: Path | str, kind: str, share: float = 1.0,
+) -> int:
+    """行情文件/标的数量下限：正式库按 kind 档，临时夹具（测试）放行到 1。
+
+    正式库的量级塌陷（布局深度写错、目录写错、glob 落空）必须硬失败，不能
+    静默返回「今天没有数据」；单市场等子集用 ``share``（约 1/4）缩小下限，
+    不改全表口径。夹具放行沿用本模块 :func:`is_formal_quote_root` 的既有约定，
+    否则最小样本夹具（2~3 件）会被全表下限打爆。
+    """
+    if not is_formal_quote_root(store_root, kind):
+        return 1
+    return max(int(QUOTE_MIN_SYMBOLS.get(kind, 1) * share), 1)

@@ -29,7 +29,11 @@ from typing import Any
 import polars as pl
 
 from src.data.atomic_write import write_text_atomic
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    default_store_root,
+    quote_kind_files,
+    quote_symbols,
+)
 from src.data.manifest_refresh import recompute_totals
 
 MANIFEST_NAME = 'manifest.json'
@@ -166,12 +170,22 @@ def _text_entry(path: Path, relative: str, kind: str) -> dict[str, Any]:
 def _upstream(store_root: Path) -> dict[str, Any]:
     """上游输入的最新 mtime（只 stat，不读内容）。"""
     stock_dir = store_root / 'quotes' / 'stock'
-    shards = sorted(stock_dir.rglob('*.parquet')) if stock_dir.is_dir() else []
+    # 标的维与文件维分列：旧布局两者相等，新布局一件标的含 history + current 多件，
+    # 用标的维计件才不会把同一标的算两遍；深度由布局开关决定。
+    # 下限取 1（只拦空 glob / 布局深度写错）：临时根与单测夹具只有个位数标的，
+    # kind 级全表下限由 paths 的缺省在整表口径调用处负责；目录不存在按 0 计。
+    symbols = (quote_symbols(store_root, 'stock', min_symbols=1,
+                             context='factors manifest 上游 quotes/stock')
+               if stock_dir.is_dir() else [])
+    shards = (quote_kind_files(store_root, 'stock', min_files=1,
+                               context='factors manifest 上游 quotes/stock')
+              if stock_dir.is_dir() else [])
     latest = max((p.stat().st_mtime for p in shards), default=None)
     payload: dict[str, Any] = {
         'quotes_stock': {
             'path': 'quotes/stock',
             'files': len(shards),
+            'symbols': len(symbols),
             'latest_mtime': None if latest is None else
             datetime.fromtimestamp(latest).isoformat(timespec='seconds'),
         },

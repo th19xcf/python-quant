@@ -43,6 +43,8 @@ import polars as pl
 
 from src.core.market_rules import ExecutionRules
 from src.data.interval_semantics import is_open_end_value
+from src.data.local_store.paths import scan_quotes
+from src.data.quote_schema import quote_symbol_floor
 
 #: 涨跌停价允许偏差（元）；0.005 = 半分，见模块文档
 LIMIT_PRICE_TOLERANCE = 0.005
@@ -309,8 +311,9 @@ def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[  # noqa: C901 
     """扫描收盘价越界，并按白名单归因。"""
     from datetime import timedelta  # noqa: PLC0415
 
-    quotes = (pl.scan_parquet(str(base / 'quotes' / 'stock' / '*' / '*.parquet'),
-                              extra_columns='ignore')
+    quotes = (scan_quotes(base, 'stock',
+                          min_files=quote_symbol_floor(base, 'stock'),
+                          context='limit_bounds 收盘越界扫描')
               .select(['date', 'ts_code', 'close', 'pre_close'])
               .sort(['ts_code', 'date'])
               .with_columns(pl.col('date').shift(1).over('ts_code')

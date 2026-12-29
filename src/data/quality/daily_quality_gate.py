@@ -25,8 +25,10 @@ from typing import Any
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import quote_kind_files, scan_quotes
 from src.data.quality.checker import coerce_date, prepare_frame
 from src.data.quality.rules import RULES, QualityRule, RuleContext
+from src.data.quote_schema import quote_symbol_floor
 
 #: 每只标的读取窗口（自然日）：只为补齐「上一根 bar」，不改变任何规则判据。
 LOOKBACK_DAYS = 45
@@ -105,18 +107,19 @@ def _scan_window(root: Path, trade_date: date,
     """
     from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
 
-    glob = (root / 'quotes' / 'stock' / '*' / '*.parquet').as_posix()
+    floor = quote_symbol_floor(root, 'stock')
     window_start = trade_date - timedelta(days=lookback_days)
-    files = tuple(sorted((root / 'quotes' / 'stock').glob('*/*.parquet')))
+    files = tuple(quote_kind_files(root, 'stock', min_files=floor,
+                                   context='quality-gate 个股行情窗口'))
     condition = (
         (pl.col('date').cast(pl.Date) >= pl.lit(window_start, dtype=pl.Date))
         & (pl.col('date').cast(pl.Date) <= pl.lit(trade_date, dtype=pl.Date))
     )
-    if not files:
-        return prepare_frame(pl.scan_parquet(glob).filter(condition).collect())
     columns = tuple(pl.read_parquet_schema(str(files[0])).keys())
     full = _scan_cache().frame(
-        'quotes_stock', files, columns, lambda: pl.scan_parquet(glob).collect())
+        'quotes_stock', files, columns,
+        lambda: scan_quotes(root, 'stock', min_files=floor,
+                            context='quality-gate 个股行情窗口').collect())
     return prepare_frame(full.filter(condition))
 
 

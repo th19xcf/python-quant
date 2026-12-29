@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from loguru import logger
 
+from src.data.local_store.paths import quote_symbols
 from src.data.local_store.store import resolve_store_root
 from src.data.quality.code_migration import load_entity_index
 from src.data.quality.stale_status import stale_codes
@@ -51,21 +52,23 @@ def list_local_stock_codes(config: Any, markets: Iterable[str] = ('sh', 'sz', 'b
     保留退市股时显式传 ``exclude_stale=False``。状态表缺失只告警、不过滤。
     """
     root = resolve_store_root(config)
-    base = root / 'quotes' / 'stock'
     entity_index = load_entity_index(root)
+    # 标的维经统一助手取（分片布局下 ``<ts_code>/`` 是目录，按文件 stem 会把
+    # 分片名当代码）；下限取 1 只拦「目录整体读不到 / 布局深度写错」，空池仍按
+    # 本函数的既有契约降级为空列表（调用侧给出空态提示）。
+    wanted_markets = {str(market).lower() for market in markets}
     codes: list[str] = []
-    for market in markets:
-        directory = base / market
-        if not directory.is_dir():
+    for name in quote_symbols(root, 'stock', min_symbols=1,
+                              context='advice.list_local_stock_codes'):
+        code = name.upper()
+        if code.rsplit('.', 1)[-1].lower() not in wanted_markets:
             continue
-        for path in sorted(directory.glob('*.parquet')):
-            code = path.stem.upper()
-            if is_index_code(code) or is_fund_code(code):
-                continue
-            if entity_index.is_superseded(code):
-                # 旧码已被同一实体的新码完整覆盖，读侧只保留新码
-                continue
-            codes.append(code)
+        if is_index_code(code) or is_fund_code(code):
+            continue
+        if entity_index.is_superseded(code):
+            # 旧码已被同一实体的新码完整覆盖，读侧只保留新码
+            continue
+        codes.append(code)
     if exclude_stale:
         excluded = stale_codes(root)
         if excluded:

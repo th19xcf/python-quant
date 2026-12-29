@@ -48,6 +48,8 @@ from src.data.local_store.paths import (
     QUOTE_HISTORY_NAME,
     QUOTE_INDEX_NAME,
     QUOTES_LAYOUT_SHARDED,
+    quote_kind_files,
+    quotes_kind_dir,
 )
 from src.data.local_store.paths import current_shard_date as _current_shard_date
 from src.data.local_store.paths import current_shard_name as _current_shard_name
@@ -618,7 +620,15 @@ class LocalQuoteStore:
         """汇总列存规模（供 CLI 与可观测性使用）。"""
         meta = self._load_meta()
         quote_dir = self.root / 'quotes'
-        files = list(quote_dir.rglob('*.parquet')) if quote_dir.exists() else []
+        # 逐 kind 走布局助手：深度随 meta/layout.json 变化，不再整树 rglob
+        # （新布局下同一标的目录内 history 与 current 两个文件，整树递归会把
+        # 「两段」误当「两只」，且与标的数口径混在一起）。空库按 0 计。
+        files: list[Path] = []
+        if quote_dir.is_dir():
+            for kind_dir in sorted(p for p in quote_dir.iterdir() if p.is_dir()):
+                files.extend(quote_kind_files(
+                    self.root, kind_dir.name, min_files=0,
+                    context=f'stats quotes/{kind_dir.name}'))
         by_type: Dict[str, int] = {}
         for (data_type, _code) in meta:
             by_type[data_type] = by_type.get(data_type, 0) + 1
@@ -1551,12 +1561,17 @@ def verify_quote_factor_consistency(
     from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
 
     factor_columns = ['ts_code', 'date', 'qfq_factor', 'hfq_factor']
+    sharded = quote_store.quotes_layout() == QUOTES_LAYOUT_SHARDED
     for kind in kinds:
-        files = sorted((quote_store.root / 'quotes' / kind).rglob('*.parquet'))
-        if not files:
+        # 布局感知：旧布局单文件、新布局 history + current 分片；目录整体缺失
+        # （该库不含这类行情）按 0 计，目录存在却枚举为空则硬失败，不静默放行。
+        if not quotes_kind_dir(quote_store.root, kind).is_dir():
             result[kind] = {'files': 0, 'rows': 0, 'mismatch_codes': 0,
                             'mismatch_rows': 0}
             continue
+        files = quote_kind_files(
+            quote_store.root, kind, min_files=1,
+            context=f'因子副本核对 quotes/{kind}')
         # 正式库先断言 schema 与契约一致，再投影到校验所需列
         if kind in QUOTE_COLUMNS:
             assert_formal_quote_glob_schema(
@@ -1564,8 +1579,10 @@ def verify_quote_factor_consistency(
         columns = factor_columns
         quotes = _scan_cache().frame(
             f'quote_factor_{kind}', files, columns,
-            lambda paths=files, cols=factor_columns: pl.scan_parquet(
-                [str(p) for p in paths]).select(cols).collect(),
+            lambda paths=files, cols=factor_columns, dedup=sharded: (
+                pl.scan_parquet([str(p) for p in paths]).select(cols)
+                .unique(subset=['ts_code', 'date'], keep='last') if dedup else
+                pl.scan_parquet([str(p) for p in paths]).select(cols)).collect(),
         ).sort(['ts_code', 'date'])
         joined = quotes.join_asof(
             snapshot, left_on='date', right_on='trade_date',

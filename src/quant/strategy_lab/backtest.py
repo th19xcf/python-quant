@@ -21,7 +21,8 @@ from loguru import logger
 from src.backtest.performance.benchmark_eval import information_ratio
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
 from src.backtest.runner import compute, pipeline
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import default_store_root, quote_symbol_paths
+from src.data.local_store.store import market_of
 from src.data.services.panel_inputs import load_st_status
 
 from .coverage import dividend_coverage
@@ -225,14 +226,25 @@ def load_benchmark_close(code: str) -> Dict[str, float]:
     基金基准用于「同标的买入持有」对照（如择时规则以 510880.SH 自身为基准），
     前复权后含分红，避免拿不含分红的价格指数做基准而高估超额。
     """
-    paths = sorted(INDEX_QUOTES.glob(f'**/{code}.parquet'))
+    paths = [path for path in
+             quote_symbol_paths(default_store_root(), 'index', market_of(code), code)
+             if path.is_file()]
     if paths:
-        df = pl.read_parquet(paths[0], columns=['date', 'close']).sort('date')
+        # 单标的读路径按布局取值：旧布局单文件；分片布局 history + current 两段
+        df = (pl.read_parquet(paths[0], columns=['date', 'close'])
+              if len(paths) == 1
+              else pl.concat([pl.read_parquet(path, columns=['date', 'close'])
+                              for path in paths]).unique(subset=['date'], keep='last'))
+        df = df.sort('date')
     else:
-        fund = sorted((INDEX_QUOTES.parent / 'fund').glob(f'**/{code}.parquet'))
+        fund = [path for path in
+                quote_symbol_paths(default_store_root(), 'fund', market_of(code), code)
+                if path.is_file()]
         if not fund:
             raise RuntimeError(f'基准行情缺失：{code}（{INDEX_QUOTES} 与 fund 目录均无）')
-        raw = pl.read_parquet(fund[0]).sort('date')
+        raw = (pl.read_parquet(fund[0]) if len(fund) == 1
+               else pl.concat([pl.read_parquet(path) for path in fund])
+               .unique(subset=['date'], keep='last')).sort('date')
         factor = (pl.col('qfq_factor').cast(pl.Float64).fill_null(1.0)
                   if 'qfq_factor' in raw.columns else pl.lit(1.0))
         df = raw.select([pl.col('date'), (pl.col('close') * factor).alias('close')])

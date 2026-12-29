@@ -51,7 +51,12 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dividend_effective import ensure_effective_columns
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    default_store_root,
+    quote_symbol_paths,
+    quote_symbols,
+)
+from src.data.quote_schema import quote_symbol_floor
 from src.utils.code_converter import to_ts_code
 from src.utils.dates import as_date
 
@@ -206,9 +211,23 @@ def _as_date(value: Any) -> date | None:
     return as_date(value)
 
 
-def _quote_path(store_root: Path, asset_class: str, ts_code: str) -> Path:
+def _symbol_paths(store_root: Path, asset_class: str, ts_code: str) -> list[Path]:
+    """单标的读路径（旧布局单文件；新布局 ``history`` + ``current`` 分片）。"""
     market = ts_code[-2:].lower()
-    return store_root / 'quotes' / asset_class / market / f'{ts_code}.parquet'
+    return [path for path in quote_symbol_paths(store_root, asset_class, market, ts_code)
+            if path.is_file()]
+
+
+def _read_symbol(store_root: Path, asset_class: str, ts_code: str,
+                 columns: list[str]) -> pl.DataFrame | None:
+    """读单标的行情（新布局多分片按 ``date`` 合并取后写者）；无文件返回 ``None``。"""
+    paths = _symbol_paths(store_root, asset_class, ts_code)
+    if not paths:
+        return None
+    frame = pl.read_parquet([str(path) for path in paths], columns=columns)
+    if len(paths) > 1:
+        frame = frame.unique(subset=['date'], keep='last')
+    return frame.sort('date')
 
 
 def _epoch_days(values: np.ndarray) -> np.ndarray:
@@ -245,10 +264,9 @@ def _read_tdx_days(path: Path) -> np.ndarray:
 
 
 def _read_local_days(store_root: Path, asset_class: str, ts_code: str) -> np.ndarray:
-    path = _quote_path(store_root, asset_class, ts_code)
-    if not path.is_file():
+    frame = _read_symbol(store_root, asset_class, ts_code, ['date'])
+    if frame is None:
         return np.array([], dtype=np.int64)
-    frame = pl.read_parquet(path, columns=['date']).sort('date')
     return _epoch_days(frame['date'].to_numpy())
 
 
@@ -264,10 +282,11 @@ def _placeholder_rows(store_root: Path, as_of: date) -> list[dict[str, Any]]:
     fund_dir = store_root / 'quotes' / 'fund'
     if not fund_dir.is_dir():
         return rows
-    for path in sorted(fund_dir.rglob('*.parquet')):
-        ts_code = path.stem
-        frame = pl.read_parquet(path, columns=['date', 'close']).sort('date')
-        if frame.is_empty():
+    for ts_code in quote_symbols(store_root, 'fund',
+                                 min_symbols=quote_symbol_floor(store_root, 'fund'),
+                                 context='tradable_universe 基金占位价格'):
+        frame = _read_symbol(store_root, 'fund', ts_code, ['date', 'close'])
+        if frame is None or frame.is_empty():
             continue
         closes = frame['close'].to_numpy()
         real = np.flatnonzero(closes != 1.0)
@@ -409,8 +428,9 @@ def _continuous_gap_rows(
     index_dir = store_root / 'quotes' / 'index'
     if not index_dir.is_dir():
         return rows, covered
-    for path in sorted(index_dir.rglob('*.parquet')):
-        ts_code = path.stem
+    for ts_code in quote_symbols(store_root, 'index',
+                                 min_symbols=quote_symbol_floor(store_root, 'index'),
+                                 context='tradable_universe 指数连续缺口'):
         local = _read_local_days(store_root, 'index', ts_code)
         if local.size < 2:
             continue
@@ -544,18 +564,20 @@ def _scan_jump_records(
         folder = store_root / 'quotes' / asset_class
         if not folder.is_dir():
             continue
-        for path in sorted(folder.rglob('*.parquet')):
-            frame = pl.read_parquet(
-                path, columns=['date', 'close', 'pre_close', 'qfq_factor', 'hfq_factor']
-            ).sort('date')
-            if frame.height < 2:
+        for code in quote_symbols(
+                store_root, asset_class,
+                min_symbols=quote_symbol_floor(store_root, asset_class),
+                context=f'tradable_universe 跳变扫描 {asset_class}'):
+            frame = _read_symbol(
+                store_root, asset_class, code,
+                ['date', 'close', 'pre_close', 'qfq_factor', 'hfq_factor'])
+            if frame is None or frame.height < 2:
                 continue
             dates = frame['date'].to_list()
             close = frame['close'].to_numpy()
             pre_close = frame['pre_close'].to_numpy()
             qfq = frame['qfq_factor'].to_numpy()
             hfq = frame['hfq_factor'].to_numpy()
-            code = path.stem
             valid = np.isfinite(pre_close) & (pre_close > 0)
             zero_pre_close[asset_class] += int(
                 np.count_nonzero(np.isfinite(pre_close) & (pre_close <= 0)))
@@ -679,11 +701,14 @@ def _bad_ohlc_rows(
         folder = store_root / 'quotes' / asset_class
         if not folder.is_dir():
             continue
-        for path in sorted(folder.rglob('*.parquet')):
-            ts_code = path.stem
-            frame = pl.read_parquet(
-                path, columns=['date', 'open', 'high', 'low', 'close']).sort('date')
-            if frame.is_empty():
+        for ts_code in quote_symbols(
+                store_root, asset_class,
+                min_symbols=quote_symbol_floor(store_root, asset_class),
+                context=f'tradable_universe 非法 OHLC 扫描 {asset_class}'):
+            frame = _read_symbol(
+                store_root, asset_class, ts_code,
+                ['date', 'open', 'high', 'low', 'close'])
+            if frame is None or frame.is_empty():
                 continue
             opens = frame['open'].to_numpy()
             highs = frame['high'].to_numpy()

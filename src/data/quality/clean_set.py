@@ -69,7 +69,14 @@ from loguru import logger
 
 from src.data.adj_factor_calculator import calc_dividend_event_factor
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    QUOTE_ROW_KEYS,
+    QUOTES_LAYOUT_SHARDED,
+    default_store_root,
+    quote_kind_files,
+    quote_symbol_paths,
+    quotes_layout,
+)
 from src.data.quality.anomalies import iter_anomalies
 from src.data.quality.code_migration import load_entity_index
 from src.data.quality.fund_price_basis import (
@@ -78,7 +85,11 @@ from src.data.quality.fund_price_basis import (
 )
 from src.data.quality.offline import remote_quality_db_enabled
 from src.data.quality.suspension_union import SuspensionUnion, load_suspension_union
-from src.data.quote_schema import QUOTE_COLUMNS, assert_formal_quote_glob_schema
+from src.data.quote_schema import (
+    QUOTE_COLUMNS,
+    assert_formal_quote_glob_schema,
+    quote_symbol_floor,
+)
 from src.data.staging import staging_dir_for_store
 from src.utils.code_converter import is_fund_code, is_index_code
 from src.utils.env_settings import (
@@ -959,15 +970,21 @@ class EligibilityEngine(EligibilitySummaryMixin):
         # 只扫洁净集覆盖的三类资产：quotes/futures 用交易所原生列名
         # （trade_date / vol），混进通配会在 schema 合并阶段直接报错。
         # 正式库先断言各资产 schema 与契约一致，再投影；临时夹具放行。
-        globs = []
+        globs: list[str] = []
         for data_type in DATA_TYPES:
-            one = str(self.root / 'quotes' / data_type / '**' / '*.parquet')
+            files = quote_kind_files(
+                self.root, data_type,
+                min_files=quote_symbol_floor(self.root, data_type),
+                context=f'clean_set 行情统计 {data_type}')
             if data_type in QUOTE_COLUMNS:
-                assert_formal_quote_glob_schema(self.root, data_type, one)
-            globs.append(one)
+                assert_formal_quote_glob_schema(self.root, data_type, files)
+            globs.extend(str(path) for path in files)
         scan = pl.scan_parquet(globs).select(
             ['ts_code', 'date', 'open', 'high', 'low', 'close', 'volume']
         )
+        if quotes_layout(self.root) == QUOTES_LAYOUT_SHARDED:
+            # 新布局 history + current 同日两行：先按行键取后写者，避免重复计数
+            scan = scan.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
         null_any = (
             pl.col('open').is_null() | pl.col('high').is_null()
             | pl.col('low').is_null() | pl.col('close').is_null()
@@ -1145,10 +1162,14 @@ class EligibilityEngine(EligibilitySummaryMixin):
         """剔除理论除权因子恰为 1 的事件（这类事件本就不产生因子台阶）。"""
         if ev_frame is None or ev_frame.is_empty():
             return missing
-        path = self.root / 'quotes' / info.data_type / info.market / f'{info.ts_code}.parquet'
-        if not path.is_file():
+        paths = [p for p in quote_symbol_paths(
+            self.root, info.data_type, info.market, info.ts_code) if p.is_file()]
+        if not paths:
             return missing
-        quote = pl.read_parquet(path, columns=['date', 'close'])
+        quote = pl.read_parquet([str(p) for p in paths], columns=['date', 'close'])
+        if len(paths) > 1:
+            # 新布局 history + current 同日两行：取更晚写的一片
+            quote = quote.unique(subset=['date'], keep='last')
         quote = quote.with_columns(pl.col('date').cast(pl.Date)).sort('date')
         close_map = {
             d.toordinal(): float(c)

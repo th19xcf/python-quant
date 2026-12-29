@@ -48,7 +48,11 @@ from src.data.atomic_write import (
     write_parquet_atomic,
     write_text_atomic,
 )
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    default_store_root,
+    quotes_glob,
+    require_quote_count,
+)
 from src.data.quote_schema import QUOTE_COLUMNS, QUOTE_DTYPES
 from src.utils.env_settings import (
     run_token_file_override,
@@ -486,6 +490,24 @@ class DatasetContract:
     freshness_rule: str = 'lag_days'
 
 
+#: 行情契约键 -> 行情 kind（只有这几张的 pattern 深度随布局开关变化）。
+QUOTE_CONTRACT_KINDS: dict[str, str] = {
+    f'quotes_{kind}': kind for kind in ('stock', 'index', 'fund', 'futures')}
+
+
+def quote_contract_pattern(kind: str, root: Path | str | None = None) -> str:
+    """行情分片的路径模式（相对列存根的 POSIX glob，深度随 ``root`` 的布局开关）。
+
+    旧布局 ``quotes/<kind>/<market>/<ts_code>.parquet``（3 段），新布局
+    ``quotes/<kind>/<market>/<ts_code>/<shard>.parquet``（4 段）。这里不写死深度：
+    切换布局后写死 3 段的 glob 会静默返回空集，下游把「目录读不到」当成
+    「今天没有数据」（见 ``src/data/local_store/paths.py`` 的 ``quotes_glob``）。
+    ``root`` 缺省取默认列存根，仅用于组装展示值；读取侧总按传入的 ``root`` 重算。
+    """
+    base = Path(root) if root is not None else default_store_root()
+    return Path(quotes_glob(base, kind)).relative_to(base).as_posix()
+
+
 def _quote_contract(kind: str, label: str) -> DatasetContract:
     columns = QUOTE_COLUMNS[kind]
     date_column = 'trade_date' if kind == 'futures' else 'date'
@@ -493,7 +515,7 @@ def _quote_contract(kind: str, label: str) -> DatasetContract:
         key=f'quotes_{kind}',
         label=label,
         category='行情',
-        pattern=f'quotes/{kind}/*/*.parquet',
+        pattern=quote_contract_pattern(kind),
         date_column=date_column,
         columns=columns,
         dtypes=dict(QUOTE_DTYPES[kind]),
@@ -1361,7 +1383,7 @@ def _semantic_rules() -> tuple[SemanticRule, ...]:
     quote_rules = tuple(
         SemanticRule(
             key=f'quotes_{kind}', label=f'{label}（语义）',
-            pattern=f'quotes/{kind}/*/*.parquet',
+            pattern=quote_contract_pattern(kind),
             date_column=('trade_date' if kind == 'futures' else 'date'),
             units=(futures_units if kind == 'futures' else equity_units),
             max_null_ratio=(futures_null if kind == 'futures' else equity_null),
@@ -1794,10 +1816,19 @@ def semantic_inventory() -> dict[str, Any]:
 
 def _incremental_files(rule: SemanticRule, root: Path) -> list[Path]:
     """只取增量分区：分片表取最新 mtime 的一份，分区/单文件表取最新一期。"""
-    files = sorted(root.glob(rule.pattern))
+    kind = QUOTE_CONTRACT_KINDS.get(rule.key)
+    pattern = rule.pattern if kind is None else quote_contract_pattern(kind, root)
+    files = sorted(root.glob(pattern))
+    if kind is not None:
+        # 行情分片的 glob 落空 / 数量塌陷即硬失败（不返回空清单）：增量校验是
+        # 入库准入的读点，深度写错时上层原本会拿到「无文件」把「读不到」当
+        # 「没有数据」。下限取 kind 级文件数（QUOTE_MIN_SYMBOLS：stock 3500 /
+        # index 800 / fund 1500 / futures 600）——单件分片是一只标的的完整日线
+        # （日均 2000+ 行），文件数下限同时就是行数下限的代理。
+        files = require_quote_count(files, kind, f'{rule.key} 增量分区 {pattern}')
     if not files:
         return []
-    if '*/*.parquet' in rule.pattern:
+    if '*/*.parquet' in pattern:
         return [max(files, key=lambda p: p.stat().st_mtime)]
     return [max(files, key=lambda p: p.name)]
 
@@ -1963,8 +1994,11 @@ def write_dataset_at(
 
 
 def resolve_files(contract: DatasetContract, root: Path | str | None = None) -> list[Path]:
+    """按契约枚举磁盘文件；行情分片的 glob 深度按 ``root`` 的布局开关重算。"""
     base = Path(root) if root is not None else default_store_root()
-    return sorted(base.glob(contract.pattern))
+    kind = QUOTE_CONTRACT_KINDS.get(contract.key)
+    pattern = contract.pattern if kind is None else quote_contract_pattern(kind, base)
+    return sorted(base.glob(pattern))
 
 
 def _schema_map(frame_or_schema: Any) -> dict[str, str]:

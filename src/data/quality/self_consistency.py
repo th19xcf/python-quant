@@ -32,6 +32,7 @@ from typing import Any
 import polars as pl
 
 from src.data.dividend_effective import validate_share_div_fields
+from src.data.local_store.paths import quote_symbol_paths
 from src.data.quality.dividend_superseded import (
     CANCEL_KEYWORDS,
     IMPLEMENTED_PROGRESS,
@@ -222,11 +223,13 @@ def _quote_bounds(root: Path, codes: list[str]) -> pl.DataFrame:
     rows: list[dict[str, Any]] = []
     for code in codes:
         market = code.rsplit('.', 1)[-1].lower() if '.' in code else ''
-        path = root / 'quotes' / 'stock' / market / f'{code}.parquet'
-        if not path.is_file():
+        paths = [path for path in quote_symbol_paths(root, 'stock', market, code)
+                 if path.is_file()]
+        if not paths:
             continue
-        dates = pl.read_parquet(path, columns=['date'])['date']
-        dates = dates.drop_nulls()
+        dates = pl.read_parquet([str(path) for path in paths], columns=['date'])
+        # 新布局 history + current 分片可能同日两行，min/max 不受重复影响
+        dates = dates['date'].drop_nulls()
         if dates.is_empty():
             continue
         rows.append({'ts_code': code, 'quote_min': dates.min(),

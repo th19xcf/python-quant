@@ -228,13 +228,20 @@ def _first_bar(base: Path, code: str, start: date) -> dict[str, Any] | None:
     文件不存在、缺列或上市日后 ``FIRST_BAR_SPAN_DAYS`` 天内无行情都返回
     ``None``（页面显示 —），不用次日或占位数据顶替。
     """
+    from src.data.local_store.paths import quote_symbol_paths
     from src.data.local_store.store import market_of
 
-    path = base / 'quotes' / 'stock' / market_of(code) / f'{code}.parquet'
+    # 单标的读路径按布局取值：旧布局单文件；分片布局 history + current 分片。
+    # 首根日线落在 history（分片布局的历史段），文件都不存在时保持页面显示 —。
+    paths = [path for path in
+             quote_symbol_paths(base, 'stock', market_of(code), code)
+             if path.is_file()]
+    if not paths:
+        return None
     end = start + timedelta(days=FIRST_BAR_SPAN_DAYS)
     try:
         frame = (
-            pl.scan_parquet(path)
+            pl.scan_parquet([str(path) for path in paths])
             .select([pl.col(name) for name in FIRST_BAR_COLUMNS])
             .filter((pl.col('date') >= pl.lit(start)) & (pl.col('date') <= pl.lit(end)))
             .sort('date')

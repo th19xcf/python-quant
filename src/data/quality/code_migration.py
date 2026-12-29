@@ -45,6 +45,7 @@ import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.local_store.paths import quote_symbol_paths
 from src.data.quality.offline import remote_quality_db_enabled
 from src.utils.env_settings import skip_mysql_enabled
 
@@ -219,10 +220,15 @@ def _daily_index_coverage(root: Path) -> dict[str, tuple[date | None, date | Non
 
 def _quote_close(root: Path, code: str) -> pl.DataFrame | None:
     market = code.rsplit('.', 1)[-1].lower()
-    path = root / 'quotes' / 'stock' / market / f'{code}.parquet'
-    if not path.is_file():
+    paths = [path for path in quote_symbol_paths(root, 'stock', market, code)
+             if path.is_file()]
+    if not paths:
         return None
-    return pl.read_parquet(path, columns=['date', 'close'])
+    frame = pl.read_parquet([str(path) for path in paths], columns=['date', 'close'])
+    if len(paths) > 1:
+        # 新布局 history + current 同日两行：取后写者
+        frame = frame.unique(subset=['date'], keep='last')
+    return frame
 
 
 def _price_guard(root: Path, old: str, new: str) -> tuple[bool, str]:

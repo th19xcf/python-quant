@@ -41,7 +41,7 @@ from src.alpha.cross_section.preprocess import (
     neutralize_industry_mv,
     standardize,
 )
-from src.data.local_store.paths import store_root
+from src.data.local_store.paths import scan_quotes, store_root
 from src.utils.dates import as_date
 from src.utils.parquet_io import read_parquet_with_retry
 
@@ -71,7 +71,6 @@ FACTOR_PANEL_PATH: Final = 'factors/factor_panel.parquet'
 TURNOVER_PATH: Final = 'factors/stock_turnover.parquet'
 INCOME_PATH: Final = 'meta/financials/income.parquet'
 BALANCE_PATH: Final = 'meta/financials/balance.parquet'
-QUOTES_GLOB: Final = 'quotes/stock/**/*.parquet'
 
 REQUIRED_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     'date', 'ts_code', 'industry_l1', 'total_mv')
@@ -398,23 +397,27 @@ def _financial_asof(base: pl.DataFrame, path: Path, columns: Sequence[str],
 def _load_quotes(base_dir: Path, start: date, end: date,
                  codes: Sequence[str] | None) -> pl.DataFrame:
     def _scan() -> pl.DataFrame:
-        quotes = (pl.scan_parquet(str(base_dir / QUOTES_GLOB))
-                  .select(['date', 'ts_code', 'close', 'hfq_factor'])
+        # 文件数下限取 1（而非 stock 的 3,500）：本函数有既有降级契约——读竞态
+        # 回退空帧、标的不足时相关风格整列 unavailable；下限只为拦住「目录整体
+        # 读不到 / 布局深度写错被伪装成空态」，不把窗口内正常无数据判成硬失败。
+        quotes = (scan_quotes(base_dir, 'stock',
+                              columns=['date', 'ts_code', 'close', 'hfq_factor'],
+                              min_files=1, context='style_exposure 行情快照')
                   .with_columns(pl.col('date').cast(pl.Date))
                   .filter(pl.col('date').is_between(start, end)))
         if codes is not None:
             quotes = quotes.filter(pl.col('ts_code').is_in(list(codes)))
         return quotes.collect().sort(['ts_code', 'date'])
 
-    # quotes/stock/**/*.parquet 按股票/分区切分为大量小文件，若与并发运行
-    # 的每日数据更新任务撞上写入竞态，scan_parquet().collect() 可能触发瞬时
-    # 读取异常。此处与 build.py::_load_snapshot_columns 的保护模式对齐：
-    # 重试后仍失败则降级为空 DataFrame，而不是让异常裸抛出来。
+    # 行情按标的/市场切分为大量小文件，若与并发运行的每日数据更新任务撞上
+    # 写入竞态，scan_parquet().collect() 可能触发瞬时读取异常。此处与
+    # build.py::_load_snapshot_columns 的保护模式对齐：重试后仍失败则降级为
+    # 空 DataFrame，而不是让异常裸抛出来。
     frame = read_parquet_with_retry(
         _scan,
         fallback=pl.DataFrame(
             schema={'ts_code': pl.Utf8, 'date': pl.Date, 'ret': pl.Float64}),
-        description=f'行情快照（{QUOTES_GLOB}）')
+        description='行情快照（quotes/stock）')
     if frame.is_empty():
         return frame.select(['ts_code', 'date', 'ret'])
     price = (pl.col('close').cast(pl.Float64)

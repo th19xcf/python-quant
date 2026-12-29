@@ -31,6 +31,7 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic
 from src.data.local_store.expectation import MissingLocalDataError
+from src.data.local_store.paths import quote_kind_files, quotes_kind_dir
 from src.data.local_store.session_guard import (
     DEFAULT_SETTLE_TIME,
     resolve_settle_time,
@@ -83,15 +84,31 @@ SCAN_KINDS = ('stock', 'index', 'fund')
 
 
 def scan_quote_files(root: Path | str, workers: int = 8) -> dict[tuple[str, str], QuoteCoverage]:
-    """扫描 ``quotes/{type}/{market}/*.parquet``，返回按 (类型, 代码) 索引的覆盖度。"""
-    base = Path(root) / 'quotes'
+    """扫描 ``quotes/{type}/{market}/...``，返回按 (类型, 代码) 索引的覆盖度。
+
+    文件清单经 :func:`src.data.local_store.paths.quote_kind_files` 按布局深度枚举
+    （旧布局一标的一件，新布局 ``history`` + ``current_*`` 多件），同一标的的多件
+    合并为一条：行数相加、区间取并、字节数相加——不把同一标的算两条，也不因
+    深度写错静默扫到 0 件。
+    """
     # 只扫股票/指数/基金：期货分片用 trade_date 列（不是 date）、也不归本补数链路，
     # 旧实现每次日更对 998 个期货文件各报一条「读取失败」告警（日志被刷满）
-    files = sorted(
-        path for kind in SCAN_KINDS for path in (base / kind).glob('*/*.parquet')
-    ) if base.is_dir() else []
+    # 下限取 1（只拦空 glob / 布局深度写错）：本函数在临时根与单测夹具上同样被调用，
+    # kind 级全表下限由 paths.quote_kind_files 的缺省在整表口径处负责；该 kind 目录
+    # 整体不存在（未落地 / 未生成）按 0 件跳过，交给调用方原有判据。
+    files: list[tuple[str, str, Path]] = []
+    for kind in SCAN_KINDS:
+        kind_dir = quotes_kind_dir(root, kind)
+        if not kind_dir.is_dir():
+            continue
+        for path in quote_kind_files(root, kind, min_files=1,
+                                     context=f'tencent fill 扫描 quotes/{kind}'):
+            parts = path.relative_to(kind_dir).parts
+            # 深度随布局：flat=(market, <ts_code>.parquet) / sharded=(market, <ts_code>, <shard>)
+            files.append((kind, parts[1] if len(parts) == 3 else path.stem, path))
 
-    def read_one(path: Path) -> tuple[tuple[str, str], QuoteCoverage] | None:
+    def read_one(item: tuple[str, str, Path]) -> tuple[tuple[str, str], QuoteCoverage] | None:
+        kind, ts_code, path = item
         try:
             frame = pl.read_parquet(path, columns=['date'])
         except (OSError, pl.exceptions.PolarsError):
@@ -108,12 +125,10 @@ def scan_quote_files(root: Path | str, workers: int = 8) -> dict[tuple[str, str]
             frame = frame.select(pl.col('date').str.to_date().alias('date'))
         elif dtype != pl.Date:
             frame = frame.select(pl.col('date').cast(pl.Date).alias('date'))
-        data_type = path.parents[1].name
-        ts_code = path.stem
         first = frame['date'].min()
         last = frame['date'].max()
-        return (data_type, ts_code), QuoteCoverage(
-            ts_code=ts_code, data_type=data_type, rows=frame.height,
+        return (kind, ts_code), QuoteCoverage(
+            ts_code=ts_code, data_type=kind, rows=frame.height,
             start=cast(date, first), end=cast(date, last),
             file_size=path.stat().st_size,
         )
@@ -123,8 +138,19 @@ def scan_quote_files(root: Path | str, workers: int = 8) -> dict[tuple[str, str]
         return result
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for item in pool.map(read_one, files):
-            if item is not None:
-                result[item[0]] = item[1]
+            if item is None:
+                continue
+            key, coverage = item
+            previous = result.get(key)
+            if previous is None:
+                result[key] = coverage
+                continue
+            result[key] = QuoteCoverage(
+                ts_code=previous.ts_code, data_type=previous.data_type,
+                rows=previous.rows + coverage.rows,
+                start=min(previous.start, coverage.start),
+                end=max(previous.end, coverage.end),
+                file_size=previous.file_size + coverage.file_size)
     return result
 
 

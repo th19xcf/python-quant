@@ -21,7 +21,9 @@ import os
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
+
+import polars as pl
 
 #: 列存根目录的环境变量覆盖键（与 ``DataSettings`` 的嵌套前缀一致）。
 ENV_STORE_PATH = 'DATA__LOCAL_STORE_PATH'
@@ -165,6 +167,177 @@ def resolve_store_root(config: Any) -> Path:
     settings = getattr(config, 'data', config)
     raw = getattr(settings, 'local_store_path', '') or DEFAULT_STORE_PATH
     return _absolutize(raw)
+
+
+# ---------------------------------------------------------------------------
+# 行情扫描面：布局感知的 glob / 单标的读路径 / 下限断言
+# ---------------------------------------------------------------------------
+# 背景：旧布局 ``quotes/<kind>/<market>/<ts_code>.parquet`` 是深度 3，新布局
+# ``quotes/<kind>/<market>/<ts_code>/{history,current_*.parquet}`` 是深度 4。
+# 全仓曾散落 ``glob('*/*.parquet')`` 与 ``rglob('*.parquet')`` 两种写法，切换
+# 布局后前者会**静默落空返回 0 行**（质检、合约、体检跟着空转），后者会把
+# ``history`` 与 ``current`` 同时计一遍（重复计数）。因此行情扫描面统一走本
+# 节函数：深度由 :func:`quotes_layout` 决定，调用方不得再写字面量深度。
+
+#: 行情表的行键（去重与合并口径，与 ``LocalQuoteStore._read_shards`` 一致）。
+QUOTE_ROW_KEYS: tuple[str, ...] = ('ts_code', 'date')
+
+#: 各 kind 的标的数下限（glob 兜底断言；低于即抛 :class:`QuoteGlobError`）。
+#: 取值依据：2026-12-30 对 ``data/local_store/quotes/`` 只读实测件数
+#: stock 5,928 / index 1,367 / fund 2,672 / futures 1,012，阈值取约 55%~60%
+#: 的保守下界——只拦「glob 落空 / 目录写错 / 布局深度改错」这类量级塌陷，
+#: 不拦正常退市、停牌、增删标的导致的小幅波动。未登记的 kind 退回 1（只拦空）。
+QUOTE_MIN_SYMBOLS: dict[str, int] = {
+    'stock': 3500,
+    'index': 800,
+    'fund': 1500,
+    'futures': 600,
+}
+#: 未登记 kind 的下限：只要求「至少一件」，保证空 glob 仍然硬失败。
+QUOTE_MIN_SYMBOLS_DEFAULT = 1
+
+
+class QuoteGlobError(RuntimeError):
+    """行情 glob 落空或数量低于下限。
+
+    这是布局改造里最大的一类风险：深度写错后 ``glob`` 不报错、只返回空集合，
+    下游把「目录读不到」误当成「今天没有数据」。故一律硬失败并带上定位信息。
+    """
+
+
+def quotes_kind_dir(root: Path | str, kind: str) -> Path:
+    """``quotes/<kind>`` 目录（不含 market，唯一拼接处）。"""
+    return Path(root) / 'quotes' / kind
+
+
+def quotes_glob(root: Path | str, kind: str, market: str = '*') -> str:
+    """布局感知的行情文件 glob 串（POSIX），可直接给 ``glob.glob`` /
+    ``pl.scan_parquet``。旧布局深度 3，新布局深度 4。"""
+    base = quotes_kind_dir(root, kind) / market
+    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+        return f'{base.as_posix()}/*/*.parquet'
+    return f'{base.as_posix()}/*.parquet'
+
+
+def require_quote_count(
+    items: Sequence[Any], kind: str, context: str, min_count: int | None = None,
+) -> list[Any]:
+    """数量下限断言：低于阈值直接抛 :class:`QuoteGlobError`。
+
+    ``min_count`` 缺省取 :data:`QUOTE_MIN_SYMBOLS`；调用方对子集（单市场、
+    单日期）需要更松的阈值时显式传入并在注释里写清依据。
+    """
+    floor = QUOTE_MIN_SYMBOLS.get(kind, QUOTE_MIN_SYMBOLS_DEFAULT) \
+        if min_count is None else int(min_count)
+    items = list(items)
+    if len(items) < floor:
+        raise QuoteGlobError(
+            f'{context}: 行情数量 {len(items)} 低于下限 {floor}（kind={kind}）；'
+            'glob 落空或布局深度写错，拒绝静默返回 0 行')
+    return items
+
+
+def quote_kind_files(
+    root: Path | str, kind: str, market: str = '*', *,
+    min_files: int | None = None, context: str = '',
+) -> list[Path]:
+    """列出该 kind 的全部行情 parquet 文件（布局感知 + 下限断言）。
+
+    新布局下 ``history`` 与 ``current`` 分片都会列出：本函数服务「文件数 /
+    字节数 / 存在性」类口径；需要按行聚合时用 :func:`scan_quotes`（已去重）。
+    """
+    base = quotes_kind_dir(root, kind)
+    inner = ('*/*.parquet' if quotes_layout(root) == QUOTES_LAYOUT_SHARDED
+             else '*.parquet')
+    files = sorted(p for p in base.glob(f'{market}/{inner}') if p.is_file()) \
+        if base.is_dir() else []
+    return require_quote_count(
+        files, kind, context or f'quotes/{kind}/{market}', min_files)
+
+
+def quote_symbols(
+    root: Path | str, kind: str, *, min_symbols: int | None = None,
+    context: str = '',
+) -> list[str]:
+    """该 kind 下的标的代码列表（升序，布局感知 + 下限断言）。
+
+    旧布局取 ``<ts_code>.parquet`` 的 stem，新布局取 ``<ts_code>/`` 目录名——
+    这里必须用标的维而不是文件维，否则新布局会把 ``history`` / ``current``
+    当代码名，或对同一标的一次算出两行（重复计数）。
+    """
+    base = quotes_kind_dir(root, kind)
+    labels = f'quotes/{kind} symbols'
+    if not base.is_dir():
+        return require_quote_count([], kind, context or labels, min_symbols)
+    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+        names = sorted(p.name for p in base.glob('*/*') if p.is_dir())
+    else:
+        names = sorted(p.stem for p in base.glob('*/*.parquet') if p.is_file())
+    return require_quote_count(
+        names, kind, context or labels, min_symbols)
+
+
+def quote_symbol_paths(
+    root: Path | str, kind: str, market: str, code: str,
+) -> tuple[Path, ...]:
+    """单标的读路径（布局感知）：旧布局单文件；新布局 ``history`` + 各 ``current``。
+
+    ``history`` 固定排第一、``current`` 按**解析出的日期**升序在后（与
+    ``LocalQuoteStore.read_paths`` 同口径）。路径不存在也照常返回，交由调用方
+    按原有判据报错，避免「返回空元组」把缺失伪装成「未上市」。
+    """
+    base = quotes_kind_dir(root, kind) / market
+    if quotes_layout(root) != QUOTES_LAYOUT_SHARDED:
+        return (base / f'{code}.parquet',)
+    directory = base / code
+    paths = [directory / QUOTE_HISTORY_NAME]
+    if directory.is_dir():
+        found = [(current_shard_date(p.name), p)
+                 for p in directory.glob(f'{QUOTE_CURRENT_PREFIX}*.parquet')]
+        paths.extend(p for _, p in sorted(found, key=lambda item: item[0]))
+    return tuple(paths)
+
+
+def scan_quotes(
+    root: Path | str, kind: str, market: str = '*', columns: Sequence[str] | None = None,
+    *, min_files: int | None = None, context: str = '',
+) -> pl.LazyFrame:
+    """扫描一个 kind 的全部行情分片，新布局下按 ``(ts_code, date)`` 去重。
+
+    去重只在 ``sharded_v1`` 生效（``history`` 与 ``current`` 在压实中断窗口会
+    有同日两行，``keep='last'`` 取源端最新值）；旧布局单文件无重复，保持零额外
+    开销，默认布局下的执行计划与改造前一致。
+    """
+    files = quote_kind_files(
+        root, kind, market, min_files=min_files,
+        context=context or f'scan quotes/{kind}/{market}')
+    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+        # 同一标的按 history → current(日期升序) 排：keep='last' 才能稳定取到
+        # 后写段；文件名的纯字典序会把 current_* 排到 history 前，导致旧值胜出。
+        files = sorted(files, key=lambda p: (
+            p.parent.as_posix(), p.name != QUOTE_HISTORY_NAME, p.name))
+    frames = [pl.scan_parquet(str(p)) for p in files]
+    # 分片顺序即文件顺序（history 在前、current 按日期升序）：逐件纵向拼接才稳定，
+    # 直接 scan_parquet(list) 不保证文件间行序，keep='last' 会随机取到旧段。
+    frame = frames[0] if len(frames) == 1 else pl.concat(frames)
+    if columns:
+        # polars>=2 已移除 ``scan_parquet(columns=...)``，列裁剪改走投影。
+        frame = frame.select(list(columns))
+    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+        frame = frame.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
+    return frame
+
+
+def require_quote_rows(
+    rows: Any, kind: str, context: str, min_rows: int = 1,
+) -> int:
+    """行数下限断言（``rows`` 可以是 int 或带 ``height`` 的帧）。"""
+    height = rows if isinstance(rows, int) else int(getattr(rows, 'height', 0))
+    if height < int(min_rows):
+        raise QuoteGlobError(
+            f'{context}: 行情行数 {height} 低于下限 {min_rows}（kind={kind}）；'
+            'glob 落空或布局深度写错，拒绝静默返回 0 行')
+    return height
 
 
 def store_root(config: Any = None) -> Path:

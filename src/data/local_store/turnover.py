@@ -62,7 +62,11 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.factors_manifest import write_factors_manifest
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import (
+    default_store_root,
+    quotes_glob,
+    scan_quotes,
+)
 from src.data.quote_schema import assert_formal_quote_glob_schema
 from src.data.sources import baostock_schema as schema
 from src.data.staging import staging_dir_for_store
@@ -1061,10 +1065,14 @@ def derive_turnover_local(root: Path | str | None = None, *,
               .filter(pl.col('float_share').is_not_null() & (pl.col('float_share') > 0))
               .sort(['ts_code', 'effective_date']))
 
-    quote_glob = str(resolved / 'quotes' / 'stock' / '*' / '*.parquet')
+    quote_glob = quotes_glob(resolved, 'stock')
     # 正式库先断言 schema 与契约一致，再投影到换手率所需列
     assert_formal_quote_glob_schema(resolved, 'stock', quote_glob)
-    quote_lf = (pl.scan_parquet(quote_glob)
+    # 下限取 1（只拦空 glob / 布局深度写错）：本函数允许子集与临时根
+    # （单市场、单 codes、单测夹具只有个位数分片），全表口径的量级下限
+    # 由 paths.quote_kind_files 的 kind 缺省在整表扫描处负责。
+    quote_lf = (scan_quotes(resolved, 'stock', columns=['ts_code', 'date', 'volume'],
+                            min_files=1, context='turnover 本地派生 quotes/stock')
                 .select(['ts_code', pl.col('date').alias('trade_date'), 'volume'])
                 .filter(pl.col('volume').is_not_null() & (pl.col('volume') > 0)))
     if start is not None:

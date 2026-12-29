@@ -22,6 +22,9 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from src.data.local_store.paths import quote_symbol_paths
+from src.data.local_store.store import market_of
+
 #: 仓库根目录（本文件位于 ``src/quant/analysis/`` 下三层）
 ROOT = Path(__file__).resolve().parents[3]
 #: 缓存根目录：只落在 ``logs/`` 下，不污染 ``data/``
@@ -114,13 +117,18 @@ def panel_end(root: Path | str | None = None) -> str:
             logger.warning(f'分析缓存指纹：读取 {ledger} 末日失败，改用指数行情兜底 '
                            f'({type(exc).__name__}: {exc})')
     for code in ('000985.SH', '000300.SH'):
-        files = sorted((base / 'quotes' / 'index').glob(f'**/{code}.parquet'))
+        files = [path for path in quote_symbol_paths(base, 'index', market_of(code), code)
+                 if path.is_file()]
         if not files:
             continue
         try:
             import polars as pl
 
-            frame = pl.read_parquet(files[0], columns=['date'])
+            # 分片布局下 history + current 两段都读，末日取全局最大
+            frame = (pl.read_parquet(files[0], columns=['date'])
+                     if len(files) == 1
+                     else pl.concat([pl.read_parquet(path, columns=['date'])
+                                     for path in files]))
             value = frame['date'].max()
             if value is not None:
                 return str(value)[:10]

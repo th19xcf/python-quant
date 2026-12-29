@@ -26,6 +26,7 @@ from src.data.financials.pre2018_backfill import (
     load_pre2018_patch,
     merge_patch,
 )
+from src.data.local_store.paths import scan_quotes
 from src.data.local_store.store import resolve_store_root
 from src.quant.analysis.industry_heat_state import (
     evaluate_industry_heat,
@@ -87,8 +88,10 @@ def _attach_industry(frame: pl.DataFrame, pit: pl.DataFrame) -> pl.DataFrame:
 def _load_quotes(base: Path) -> pl.DataFrame:
     """个股日线 → 后复权价、日收益、MA60 与 250 日新高/新低。"""
     quotes = (
-        pl.scan_parquet(str(base / 'quotes' / 'stock' / '**' / '*.parquet'))
-        .select(['date', 'ts_code', 'close', 'volume', 'amount', 'pct_chg', 'hfq_factor'])
+        scan_quotes(base, 'stock',
+                    columns=['date', 'ts_code', 'close', 'volume',
+                             'amount', 'pct_chg', 'hfq_factor'],
+                    context='industry_heat 个股日线')
         .filter(pl.col('date') >= pl.lit(LOOKBACK_BUFFER).str.to_date())
         .collect()
         .sort(['ts_code', 'date'])

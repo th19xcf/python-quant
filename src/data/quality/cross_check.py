@@ -24,7 +24,9 @@ from typing import Any, Callable, Protocol, Sequence
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import quote_symbols
 from src.data.quality.checker import prepare_frame
+from src.data.quote_schema import quote_symbol_floor
 from src.data.rate_limit import RateLimiter
 from src.utils.code_converter import is_index_code
 
@@ -349,10 +351,11 @@ def _stock_codes(store: Any) -> list[str]:
     """股票代码列表；覆盖度索引残缺时按 quotes 目录补齐。"""
     codes = set(store.codes('stock'))
     root = getattr(store, 'root', None)
-    if root is not None:
-        quotes = Path(root) / 'quotes' / 'stock'
-        if quotes.is_dir():
-            codes.update(path.stem for path in quotes.glob('*/*.parquet'))
+    if root is not None and (Path(root) / 'quotes' / 'stock').is_dir():
+        # 标的维（新布局取 <ts_code>/ 目录名），避免 history/current 被当代码
+        codes.update(quote_symbols(
+            root, 'stock', min_symbols=quote_symbol_floor(root, 'stock'),
+            context='cross_check 标的列表'))
     return sorted(codes)
 
 

@@ -32,6 +32,15 @@ from loguru import logger
 
 from src.data.adj_factor_calculator import AdjFactorCalculator
 from src.data.dividend_effective import ensure_effective_columns
+from src.data.local_store.paths import (
+    QUOTE_ROW_KEYS,
+    QUOTES_LAYOUT_SHARDED,
+    quote_kind_files,
+    quote_symbol_paths,
+    quote_symbols,
+    quotes_layout,
+)
+from src.data.quote_schema import quote_symbol_floor
 from src.utils.code_converter import is_fund_code, is_index_code
 
 #: 判定「逐行一致」的容差：重算走同一实现，Float32 化后允许 1e-6 相对误差
@@ -84,11 +93,35 @@ class _ScanStats:
 
 
 def _quote_files(root: Path, data_type: str) -> list[Path]:
-    """按目录枚举行情文件（不依赖可能残缺的覆盖度索引）。"""
+    """按目录枚举行情文件（不依赖可能残缺的覆盖度索引；深度随布局）。
+
+    目录缺失仍返回空（调用方按「该类别没有行情」处理）；目录存在但数量塌陷
+    由下限断言硬失败。
+    """
     base = root / 'quotes' / data_type
     if not base.is_dir():
         return []
-    return sorted(base.glob('*/*.parquet'))
+    return quote_kind_files(root, data_type,
+                            min_files=quote_symbol_floor(root, data_type),
+                            context=f'factors 行情枚举 {data_type}')
+
+
+def _quote_symbol_set(root: Path, data_type: str) -> set[str]:
+    """该 kind 的标的集合（标的维，避免新布局把 history/current 当代码）。"""
+    if not (root / 'quotes' / data_type).is_dir():
+        return set()
+    return set(quote_symbols(root, data_type,
+                             min_symbols=quote_symbol_floor(root, data_type),
+                             context=f'factors 标的枚举 {data_type}'))
+
+
+def _read_quote_pair(paths: Sequence[Path]) -> pl.DataFrame:
+    """读单标的 ``date`` / ``close``（新布局 history + current 分片合并去重）。"""
+    quote = pl.read_parquet([str(path) for path in paths],
+                            columns=['date', 'close'])
+    if len(paths) > 1:
+        quote = quote.unique(subset=['date'], keep='last')
+    return quote
 
 
 def _market_dir(ts_code: str) -> str:
@@ -217,10 +250,11 @@ def _select_sample(stock_codes: Sequence[str], dividends: pl.DataFrame,
     # 上市年代兜底：最早/最新上市的若干只直接纳入，保证跨年代覆盖
     spans: list[tuple[date, str]] = []
     for code in all_codes:
-        path = root / 'quotes' / 'stock' / _market_dir(code) / f'{code}.parquet'
-        if not path.exists():
+        paths = [path for path in quote_symbol_paths(
+            root, 'stock', _market_dir(code), code) if path.is_file()]
+        if not paths:
             continue
-        span = pl.scan_parquet(str(path)).select(
+        span = pl.scan_parquet([str(path) for path in paths]).select(
             pl.col('date').min().alias('start')).collect()
         if not span.is_empty() and span['start'][0] is not None:
             spans.append((span['start'][0], code))
@@ -449,12 +483,11 @@ def _scan_all(factor_path: Path, root: Path,
         for group in frame.partition_by('ts_code', maintain_order=True):
             ts_code = str(group['ts_code'][0])
             snap = group.select(['trade_date', 'qfq_factor', 'hfq_factor'])
-            quote_path = (
-                root / 'quotes' / 'stock' / _market_dir(ts_code)
-                / f'{ts_code}.parquet')
-            if not quote_path.exists():
+            quote_paths = [path for path in quote_symbol_paths(
+                root, 'stock', _market_dir(ts_code), ts_code) if path.is_file()]
+            if not quote_paths:
                 continue
-            quote = pl.read_parquet(quote_path, columns=['date', 'close'])
+            quote = _read_quote_pair(quote_paths)
             _scan_symbol(ts_code, snap, quote, div_by_code.get(ts_code), stats)
     return stats
 
@@ -471,13 +504,11 @@ def _sample_section(factor_path: Path, root: Path,
     reverse_max_rel = 0.0
     ratio_violations = 0
     for ts_code in codes:
-        quote_path = (
-            root / 'quotes' / 'stock' / _market_dir(ts_code)
-            / f'{ts_code}.parquet')
-        if not quote_path.exists():
+        quote_paths = [path for path in quote_symbol_paths(
+            root, 'stock', _market_dir(ts_code), ts_code) if path.is_file()]
+        if not quote_paths:
             continue
-        quote = pl.read_parquet(
-            quote_path, columns=['date', 'close']).sort('date')
+        quote = _read_quote_pair(quote_paths).sort('date')
         raw_snap = (
             pl.scan_parquet(str(factor_path))
             .filter(pl.col('ts_code') == ts_code)
@@ -563,19 +594,20 @@ def _year_buckets(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     return buckets
 
 
-def _boundary_section(factor_codes: set[str],
-                      fund_files: Sequence[Path]) -> dict[str, Any]:
+def _boundary_section(root: Path, factor_codes: set[str]) -> dict[str, Any]:
     index_in_factor = sorted(
         code for code in factor_codes if is_index_code(code))
     fund_in_factor = sorted(
         code for code in factor_codes
         if is_fund_code(code.split('.')[0], _market_dir(code)))
-    fund_frame = (
-        pl.scan_parquet([str(path) for path in fund_files])
-        .select(['qfq_factor', 'hfq_factor'])
-        .collect()
-        if fund_files else pl.DataFrame()
-    )
+    fund_files = _quote_files(root, 'fund')
+    fund_frame = pl.DataFrame()
+    if fund_files:
+        scan = pl.scan_parquet([str(path) for path in fund_files])
+        if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
+            # 新布局 history + current 同日两行：取后写者，避免行数重复计数
+            scan = scan.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
+        fund_frame = scan.select(['qfq_factor', 'hfq_factor']).collect()
     fund_non_unit = 0
     fund_nulls = 0
     if not fund_frame.is_empty():
@@ -669,10 +701,9 @@ def audit_factors(store: Any, factor_store: Any, output_dir: Path | str = 'logs'
     if not factor_path.exists():
         raise FileNotFoundError(f'因子快照不存在: {factor_path}')
 
-    stock_codes = {path.stem for path in _quote_files(root, 'stock')}
-    index_codes = {path.stem for path in _quote_files(root, 'index')}
-    fund_codes = {path.stem for path in _quote_files(root, 'fund')}
-    fund_files = _quote_files(root, 'fund')
+    stock_codes = _quote_symbol_set(root, 'stock')
+    index_codes = _quote_symbol_set(root, 'index')
+    fund_codes = _quote_symbol_set(root, 'fund')
     if not (stock_codes or index_codes or fund_codes):
         # 因子表在、行情一张都没有：只可能是根目录指错（搬迁漏改 / 配置拼错），
         # 否则审计会给出「0 只标的、零差异」的假通过。
@@ -751,7 +782,7 @@ def audit_factors(store: Any, factor_store: Any, output_dir: Path | str = 'logs'
         'null_ex_date_affects_factor': False,
         'null_ex_date_reason': 'calculate_factors 先过滤 ex_date 为空的行，不参与任何事件',
     }
-    boundary = _boundary_section(factor_codes, fund_files)
+    boundary = _boundary_section(root, factor_codes)
     conclusions = _conclusions(
         coverage=coverage, recompute=recompute, jumps=jumps,
         boundary=boundary, dividends=dividend_info, qfq_chain=qfq_chain)

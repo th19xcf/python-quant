@@ -25,7 +25,12 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
-from src.data.local_store.store import resolve_store_root
+from src.data.local_store.paths import (
+    quote_symbol_paths,
+    require_quote_rows,
+    scan_quotes,
+)
+from src.data.local_store.store import market_of, resolve_store_root
 from src.quant.analysis.attribution_state import (
     BENCHMARK_LABELS,
     AttributionState,
@@ -159,10 +164,17 @@ def _nav_interval_returns(
 
 
 def _bench_closes(base: Path, start: str | None, end: str | None) -> list[float]:
-    files = list((base / 'quotes' / 'index').glob(f'**/{BENCHMARK_CODE}.parquet'))
+    files = [path for path in
+             quote_symbol_paths(base, 'index', market_of(BENCHMARK_CODE), BENCHMARK_CODE)
+             if path.is_file()]
     if not files:
         return []
-    frame = pl.read_parquet(files[0], columns=['date', 'close']).drop_nulls('close').sort('date')
+    # 单标的读路径按布局取值：旧布局单文件；分片布局 history + current 两段
+    frame = (pl.read_parquet(files[0], columns=['date', 'close'])
+             if len(files) == 1
+             else pl.concat([pl.read_parquet(path, columns=['date', 'close'])
+                             for path in files]).unique(subset=['date'], keep='last'))
+    frame = frame.drop_nulls('close').sort('date')
     if start:
         frame = frame.filter(pl.col('date') >= pl.lit(start).str.to_date())
     if end:
@@ -251,10 +263,15 @@ def _period_returns(
     wanted = sorted({day for pair in pairs for day in pair})
     wanted_days = [datetime.strptime(item, '%Y-%m-%d').date() for item in wanted]
     frame = (
-        pl.scan_parquet(str(base / 'quotes' / 'stock' / '**' / '*.parquet'))
-        .select(['date', 'ts_code', 'close', 'hfq_factor'])
+        scan_quotes(base, 'stock',
+                    columns=['date', 'ts_code', 'close', 'hfq_factor'],
+                    min_files=1, context='attribution 区间收益')
         .filter(pl.col('date').is_in(wanted_days))
         .collect()
+    )
+    require_quote_rows(frame, 'stock', 'attribution 区间收益', min_rows=1)
+    frame = (
+        frame
         .with_columns((pl.col('close') * pl.col('hfq_factor')).alias('adj'))
         .filter(pl.col('adj').is_not_null() & (pl.col('adj') > 0))
     )
@@ -327,10 +344,15 @@ def _bench_weights(
 def _index_return(base: Path, start: str, end: str,
                   code: str = BENCHMARK_CODE) -> float:
     """基准指数在 [start, end] 区间的收益（无成分权重时用）。"""
-    files = list((base / 'quotes' / 'index').glob(f'**/{code}.parquet'))
+    files = [path for path in quote_symbol_paths(base, 'index', market_of(code), code)
+             if path.is_file()]
     if not files:
         return 0.0
-    frame = pl.read_parquet(files[0], columns=['date', 'close']).drop_nulls('close').sort('date')
+    frame = (pl.read_parquet(files[0], columns=['date', 'close'])
+             if len(files) == 1
+             else pl.concat([pl.read_parquet(path, columns=['date', 'close'])
+                             for path in files]).unique(subset=['date'], keep='last'))
+    frame = frame.drop_nulls('close').sort('date')
     start_day = datetime.strptime(start, '%Y-%m-%d').date()
     end_day = datetime.strptime(end, '%Y-%m-%d').date()
     before = frame.filter(pl.col('date') <= start_day)

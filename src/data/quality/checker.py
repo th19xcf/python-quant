@@ -22,6 +22,7 @@ from typing import Any, Protocol, Sequence
 import polars as pl
 from loguru import logger
 
+from src.data.local_store.paths import quote_symbols
 from src.data.quality.anomalies import find_anomalies
 from src.data.quality.exemptions import is_exempt
 from src.data.quality.rules import (
@@ -31,6 +32,7 @@ from src.data.quality.rules import (
     empty_violations,
 )
 from src.data.quality.semantics import is_statistic_series
+from src.data.quote_schema import quote_symbol_floor
 from src.utils.code_converter import is_index_code, to_ts_code
 
 
@@ -123,7 +125,11 @@ class LocalStoreFrameSource:
         if root is not None:
             quotes = Path(root) / 'quotes' / data_type
             if quotes.is_dir():
-                codes.update(path.stem for path in quotes.glob('*/*.parquet'))
+                # 标的维而非文件维：新布局下不会把 history/current 当代码、不重复
+                codes.update(quote_symbols(
+                    root, data_type,
+                    min_symbols=quote_symbol_floor(root, data_type),
+                    context=f'checker 标的枚举 {data_type}'))
         return sorted(codes)
 
     def load(self, data_type: str, ts_code: str) -> pl.DataFrame | None:

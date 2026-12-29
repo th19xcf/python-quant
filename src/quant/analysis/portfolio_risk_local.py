@@ -22,7 +22,8 @@ from typing import TypedDict
 import polars as pl
 from loguru import logger
 
-from src.data.local_store.store import resolve_store_root
+from src.data.local_store.paths import quote_symbol_paths
+from src.data.local_store.store import market_of, resolve_store_root
 from src.quant.analysis.market_trend_local import load_local_panel as load_trend_panel
 from src.quant.analysis.market_trend_state import evaluate_market_trend
 from src.quant.analysis.portfolio_risk_state import (
@@ -53,12 +54,18 @@ def _holdings_dir() -> Path:
 
 def _load_index_closes(base: Path, code: str = BENCHMARK_CODE) -> tuple[list[float], str | None]:
     """读取基准指数收盘序列，返回 (收盘序列, 最新交易日)。"""
-    files = list((base / 'quotes' / 'index').glob(f'**/{code}.parquet'))
+    files = [path for path in quote_symbol_paths(base, 'index', market_of(code), code)
+             if path.is_file()]
     if not files:
         logger.warning('基准指数行情缺失：{}', code)
         return [], None
+    # 单标的读路径按布局取值：旧布局单文件；分片布局 history + current 两段
+    frame = (pl.read_parquet(files[0], columns=['date', 'close'])
+             if len(files) == 1
+             else pl.concat([pl.read_parquet(path, columns=['date', 'close'])
+                             for path in files]).unique(subset=['date'], keep='last'))
     frame = (
-        pl.read_parquet(files[0], columns=['date', 'close'])
+        frame
         .drop_nulls('close')
         .sort('date')
     )

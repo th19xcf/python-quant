@@ -78,7 +78,17 @@ from typing import cast
 
 import polars as pl
 
+from src.data.local_store.paths import (
+    QUOTE_CURRENT_SHARD_RE,
+    QUOTE_HISTORY_NAME,
+    QUOTE_INDEX_NAME,
+    QUOTES_LAYOUT_SHARDED,
+    quote_kind_files,
+    quote_symbols,
+    quotes_layout,
+)
 from src.data.quality.freshness import count_lag, quotes_end
+from src.data.quote_schema import quote_symbol_floor
 
 KIND_DAILY = 'daily'
 KIND_EVENT = 'event'
@@ -358,10 +368,37 @@ def _checked_date(path: Path) -> date | None:
     return _file_date(path)
 
 
-def _write_date(path: Path) -> date | None:
-    """行情文件末根日期；只用于估值缺失标的的二次确认。"""
+def _quote_paths_by_code(store_root: Path, kind: str) -> dict[str, list[Path]]:
+    """行情标的 → 读路径（旧布局单文件；新布局 ``history`` + ``current`` 分片）。
+
+    标的维而非文件维：新布局分片名不是代码，``history`` / ``current`` 必须按
+    ``<ts_code>/`` 目录名归并成一只标的一条序列（否则重复计数或把分片当标的）。
+    """
+    base = store_root / 'quotes' / kind
+    if not base.is_dir():
+        return {}
+    groups: dict[str, list[Path]] = {}
+    for path in quote_kind_files(store_root, kind,
+                                 min_files=quote_symbol_floor(store_root, kind),
+                                 context=f'freshness 行情文件 {kind}'):
+        shard = (path.name == QUOTE_HISTORY_NAME
+                 or QUOTE_CURRENT_SHARD_RE.match(path.name) is not None)
+        code = path.parent.name if shard else path.stem
+        groups.setdefault(code, []).append(path)
+    return {code: sorted(paths, key=lambda p: (p.name != QUOTE_HISTORY_NAME, p.name))
+            for code, paths in groups.items()}
+
+
+def _write_date(paths: list[Path]) -> date | None:
+    """单标的行情末根日期（新布局合并 ``history`` + ``current`` 分片）。
+
+    只用于估值缺失标的的二次确认。
+    """
+    if not paths:
+        return None
     try:
-        value = pl.scan_parquet(path).select(pl.col('date').max()).collect().item()
+        value = (pl.scan_parquet([str(path) for path in paths])
+                 .select(pl.col('date').max()).collect().item())
     except (OSError, pl.exceptions.ColumnNotFoundError):
         return None
     if isinstance(value, datetime):
@@ -377,7 +414,11 @@ def _base_info_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
         return FreshnessRow(spec.label, spec.rel_path, spec.kind, None, quotes_end_date,
                             None, 'error', f'正式表不存在: {path}')
     quotes_dir = store_root / (spec.quotes_dir or '')
-    quoted = {item.stem for item in quotes_dir.rglob('*.parquet')} if quotes_dir.is_dir() else set()
+    kind = Path(spec.quotes_dir or '').name
+    quoted = (set(quote_symbols(
+        store_root, kind, min_symbols=quote_symbol_floor(store_root, kind),
+        context=f'freshness 名录覆盖 {spec.label}'))
+        if quotes_dir.is_dir() else set())
     registered = set(pl.read_parquet(path, columns=['ts_code'])['ts_code'].to_list())
     missing = sorted(quoted - registered)
     known = [code for code in missing if code in KNOWN_BASE_INFO_EXCEPTIONS]
@@ -434,11 +475,12 @@ def _valuation_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
             pl.scan_parquet(path)
             .filter(pl.col(cast(str, spec.date_column)) == quotes_end_date)
             .select('ts_code').collect()['ts_code'].to_list())
-        candidates = [item for item in quotes_dir.rglob('*.parquet')
-                      if item.stem not in registered]
+        kind = Path(spec.coverage_dir or '').name
+        groups = _quote_paths_by_code(store_root, kind)
         # 只把「行情末日仍在交易」的标的算缺口，停牌/退市不算
-        missing = sorted(item.stem for item in candidates
-                         if _write_date(item) == quotes_end_date)
+        missing = sorted(
+            code for code, paths in groups.items()
+            if code not in registered and _write_date(paths) == quotes_end_date)
         gap = len(missing)
         if missing:
             detail += f'；行情末日有行情但估值缺失 {gap} 只: ' + ', '.join(missing[:5])
@@ -527,7 +569,10 @@ def universe_files(store_root: Path) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {}
     for kind in UNIVERSE_KINDS:
         root = store_root / 'quotes' / kind
-        out[kind] = {item.stem for item in root.rglob('*.parquet')} if root.is_dir() else set()
+        out[kind] = (set(quote_symbols(
+            store_root, kind, min_symbols=quote_symbol_floor(store_root, kind),
+            context=f'freshness 行情全集 {kind}'))
+            if root.is_dir() else set())
     return out
 
 
@@ -541,7 +586,14 @@ def _declared_source_lag(store_root: Path, kind: str, code: str, end: date,
     """
     if kind != 'index':
         return False
-    sidecars = list((store_root / 'quotes' / kind).glob(f'*/{code}.manifest.json'))
+    kind_dir = store_root / 'quotes' / kind
+    if quotes_layout(store_root) == QUOTES_LAYOUT_SHARDED:
+        # 新布局侧车为 ``<ts_code>/index.json``（替代旧 ``<ts_code>.manifest.json``）。
+        # 注意：现行 index.json 不携带 tail_gap（见 store._write_shard_index），
+        # 因此切到新布局后这里恒判「无声明」→ 保守按断裂处理，不猜字段语义。
+        sidecars = list(kind_dir.glob(f'*/{code}/{QUOTE_INDEX_NAME}'))
+    else:
+        sidecars = list(kind_dir.glob(f'*/{code}.manifest.json'))
     if not sidecars:
         return False
     try:
@@ -654,7 +706,9 @@ def _pool_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
 
     in_pool = set(frame['ts_code'].to_list())
     quotes_dir = store_root / 'quotes' / 'fund'
-    quoted = {item.stem for item in quotes_dir.rglob('*.parquet')} if quotes_dir.is_dir() else set()
+    quoted = (set(quote_symbols(
+        store_root, 'fund', min_symbols=quote_symbol_floor(store_root, 'fund'),
+        context='freshness 候选池覆盖率')) if quotes_dir.is_dir() else set())
     missing = sorted(in_pool - quoted)
     gap = len(missing)
     if missing:

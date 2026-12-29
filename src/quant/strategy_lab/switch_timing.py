@@ -24,11 +24,13 @@ from typing import Any, Dict, Iterable, List, Tuple
 import polars as pl
 from loguru import logger
 
-from src.data.local_store.paths import default_store_root
+from src.data.local_store.paths import default_store_root, quote_symbol_paths
+from src.data.local_store.store import market_of
 
 from .markers import sides_from_weights
 
-QUOTE_ROOT = default_store_root() / 'quotes'
+STORE_ROOT = default_store_root()
+QUOTE_ROOT = STORE_ROOT / 'quotes'
 VALUATION_PATH = default_store_root() / 'meta/index_valuation/index_valuation.parquet'
 QUOTE_DOMAINS = ('fund', 'index')
 #: 预热：覆盖最长 250 日窗口 + 节假日冗余
@@ -58,11 +60,15 @@ class Plan:
 # 行情加载
 # ---------------------------------------------------------------------------
 
-def _quote_path(code: str) -> Path:
+def _quote_paths(code: str) -> tuple[Path, ...]:
+    """单标的行情分片路径（旧布局单文件；分片布局 history + current）。"""
+    market = market_of(code)
     for domain in QUOTE_DOMAINS:
-        hits = sorted((QUOTE_ROOT / domain).glob(f'**/{code}.parquet'))
+        hits = tuple(path for path in
+                     quote_symbol_paths(STORE_ROOT, domain, market, code)
+                     if path.is_file())
         if hits:
-            return hits[0]
+            return hits
     raise PlanError(
         f'标的 {code} 在本地行情中不存在（已查 {"/".join(QUOTE_DOMAINS)}，'
         f'根目录 {QUOTE_ROOT}）')
@@ -115,11 +121,13 @@ def _normalize(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 def load_leg(code: str, start: date, end: date) -> pl.DataFrame:
-    path = _quote_path(code)
-    raw = pl.read_parquet(path)
+    paths = _quote_paths(code)
+    # 分片布局下两段都要读；同日重复行由 _normalize 的 unique('date', keep='last') 收敛
+    raw = (pl.read_parquet(paths[0]) if len(paths) == 1
+           else pl.concat([pl.read_parquet(path) for path in paths], how='vertical_relaxed'))
     missing = sorted({'date', 'open', 'high', 'low', 'close', 'volume'} - set(raw.columns))
     if missing:
-        raise PlanError(f'标的 {code} 行情缺必需列 {missing}（{path}）')
+        raise PlanError(f'标的 {code} 行情缺必需列 {missing}（{paths[0]}）')
     frame = _normalize(raw).filter(
         (pl.col('date') >= start) & (pl.col('date') <= end))
     if frame.height < 2:

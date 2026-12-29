@@ -31,6 +31,13 @@ import polars as pl
 from loguru import logger
 
 from src.data.interval_semantics import OPEN_END_SENTINEL_WHITELIST
+from src.data.local_store.paths import (
+    quote_kind_files,
+    quote_symbol_paths,
+    quotes_kind_dir,
+    scan_quotes,
+)
+from src.data.quote_schema import quote_symbol_floor
 
 #: 收盘价与涨跌停价的容差（元），与 limit_bounds 的半分口径一致
 _PRICE_TOL = 0.005
@@ -87,10 +94,6 @@ def _write_csv(path: Path, frame: pl.DataFrame) -> str:
     return _rel(path)
 
 
-def _stock_quote_glob(root: Path) -> str:
-    return str(root / 'quotes' / 'stock' / '*' / '*.parquet')
-
-
 def _load_stock_quotes(root: Path) -> pl.DataFrame:
     """一次性读入个股行情公共列（date/ts_code/OHLC）。
 
@@ -102,14 +105,14 @@ def _load_stock_quotes(root: Path) -> pl.DataFrame:
     from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
 
     columns = ('date', 'ts_code', 'open', 'high', 'low', 'close')
+    floor = quote_symbol_floor(root, 'stock')
 
     def load() -> pl.DataFrame:
-        return (pl.scan_parquet(_stock_quote_glob(root))
-                .select(*columns).collect())
+        return scan_quotes(root, 'stock', columns=columns, min_files=floor,
+                           context='l0_health 个股行情整帧').collect()
 
-    files = tuple(sorted((Path(root) / 'quotes' / 'stock').glob('*/*.parquet')))
-    if not files:
-        return load()
+    files = tuple(quote_kind_files(root, 'stock', min_files=floor,
+                                   context='l0_health 个股行情整帧'))
     return _scan_cache().frame('quotes_stock', files, columns, load)
 
 
@@ -117,8 +120,9 @@ def _load_stock_dates(root: Path, quotes: pl.DataFrame | None = None
                       ) -> tuple[list[date], pl.DataFrame, set[str]]:
     """行情实际交易日（自建日历）、逐日股票数与行情内标的集合。"""
     if quotes is None:
-        quotes = (pl.scan_parquet(_stock_quote_glob(root))
-                  .select('date', 'ts_code').collect())
+        quotes = scan_quotes(root, 'stock', columns=('date', 'ts_code'),
+                             min_files=quote_symbol_floor(root, 'stock'),
+                             context='l0_health 个股行情日历').collect()
     dates = quotes['date'].drop_nulls().unique().sort().to_list()
     counts = quotes.group_by('date').agg(pl.len().alias('actual')).sort('date')
     codes = set(quotes['ts_code'].unique().to_list())
@@ -221,12 +225,14 @@ def _check_a2(root: Path, cal: list[date], out: Path) -> Item:
     explained = 0
     notes: list[str] = []
     for code in _INDEX_CODES:
-        path = root / 'quotes' / 'index'
-        matches = list(path.glob(f'*/{code}.parquet'))
-        if not matches:
+        paths = [p for p in quote_symbol_paths(
+            root, 'index', code.rsplit('.', 1)[-1].lower(), code) if p.is_file()]
+        if not paths:
             notes.append(f'{code} 无本地行情，跳过')
             continue
-        idx_dates = set(pl.read_parquet(matches[0])['date'].drop_nulls().to_list())
+        idx_dates = set(
+            pl.read_parquet([str(p) for p in paths], columns=['date'])
+            ['date'].drop_nulls().to_list())
         lo, hi = min(idx_dates), max(idx_dates)
         window = [d for d in cal if lo <= d <= hi]
         stock_only = sorted(set(window) - idx_dates)
@@ -280,7 +286,9 @@ def _check_a2(root: Path, cal: list[date], out: Path) -> Item:
 def _check_a3(root: Path, out: Path,
               quotes: pl.DataFrame | None = None) -> Item:
     """A3 价格合法：high/low 包络与价格为正。"""
-    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+    base = (scan_quotes(root, 'stock',
+                        min_files=quote_symbol_floor(root, 'stock'),
+                        context='l0_health A3 个股行情') if quotes is None
             else quotes.lazy())
     bad = base.select('date', 'ts_code', 'open', 'high', 'low', 'close').filter(
         pl.col('high').is_null() | pl.col('low').is_null()
@@ -356,7 +364,9 @@ def _check_a4(root: Path, out: Path, skip: bool = False) -> Item:
 def _check_a5(root: Path, out: Path,
               quotes: pl.DataFrame | None = None) -> Item:
     """A5 涨跌停：收盘价不得越过当日涨跌停价。"""
-    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+    base = (scan_quotes(root, 'stock',
+                        min_files=quote_symbol_floor(root, 'stock'),
+                        context='l0_health A5 个股行情') if quotes is None
             else quotes.lazy())
     quotes = base.select('date', 'ts_code', 'close').collect()
     files = sorted((root / 'meta' / 'limit' / 'daily').glob('limit_daily_*.parquet'))
@@ -459,7 +469,9 @@ def _check_a7(root: Path, out: Path,
     """A7 退市股：退市名单必须能在行情中匹配到。"""
     basic = pl.read_parquet(root / 'meta' / 'stock_basic.parquet')
     delisted = basic.filter(pl.col('status') == 'D')
-    base = (pl.scan_parquet(_stock_quote_glob(root)) if quotes is None
+    base = (scan_quotes(root, 'stock',
+                        min_files=quote_symbol_floor(root, 'stock'),
+                        context='l0_health A7 个股行情') if quotes is None
             else quotes.lazy())
     last = (base.group_by('ts_code').agg(pl.col('date').max().alias('last_quote'))
             .collect())
@@ -778,9 +790,17 @@ def _a11_predicted_error(root: Path, cache: dict[str, Any], code: str,
     """按事件顺序复算除权价，返回与交易所 pre_close 的相对误差。"""
     if code not in cache:
         market = code.split('.')[-1].lower() if '.' in code else ''
-        p = root / 'quotes' / 'stock' / market / f'{code}.parquet'
-        cache[code] = (pl.read_parquet(p, columns=['date', 'close', 'pre_close'])
-                       if p.is_file() else None)
+        paths = [p for p in quote_symbol_paths(root, 'stock', market, code)
+                 if p.is_file()]
+        if not paths:
+            cache[code] = None
+        else:
+            frame = pl.read_parquet([str(p) for p in paths],
+                                    columns=['date', 'close', 'pre_close'])
+            if len(paths) > 1:
+                # 新布局 history + current 分片：同日取更晚写的一片
+                frame = frame.unique(subset=['date'], keep='last').sort('date')
+            cache[code] = frame
     q = cache[code]
     if q is None:
         return None
@@ -901,19 +921,22 @@ def _check_a11(root: Path, out: Path) -> Item:
         evidence=[path])
 
 
-#: 应逐交易日完整的日频表（事件式/低频表不在内）
-_DAILY_FULL_TABLES: dict[str, tuple[str, str]] = {
-    'quotes_stock': ('quotes/stock/*/*.parquet', 'date'),
-    'quotes_fund': ('quotes/fund/*/*.parquet', 'date'),
-    'quotes_index': ('quotes/index/*/*.parquet', 'date'),
-    'quotes_futures': ('quotes/futures/*/*.parquet', 'trade_date'),
-    'st_daily': ('meta/st/daily/st_daily_[0-9]*.parquet', 'trade_date'),
+#: 应逐交易日完整的日频表（事件式/低频表不在内）。
+#: 第三项 ``True`` 表示第一项是行情 kind（parquet 深度由布局助手给出，不再写
+#: 字面量 ``*/*.parquet``），``False`` 表示第一项是相对列存根的 glob 模式。
+_DAILY_FULL_TABLES: dict[str, tuple[str, str, bool]] = {
+    'quotes_stock': ('stock', 'date', True),
+    'quotes_fund': ('fund', 'date', True),
+    'quotes_index': ('index', 'date', True),
+    'quotes_futures': ('futures', 'trade_date', True),
+    'st_daily': ('meta/st/daily/st_daily_[0-9]*.parquet', 'trade_date', False),
     'margin_detail': ('meta/margin_detail/margin_detail_[0-9]*.parquet',
-                      'trade_date'),
-    'valuation_daily': ('meta/financials/valuation_daily.parquet', 'trade_date'),
-    'state_vector_daily': ('meta/state/state_vector_daily.parquet', 'date'),
+                      'trade_date', False),
+    'valuation_daily': ('meta/financials/valuation_daily.parquet',
+                        'trade_date', False),
+    'state_vector_daily': ('meta/state/state_vector_daily.parquet', 'date', False),
     'trading_calendar': ('meta/trading_calendar/official_future.parquet',
-                         'trade_date'),
+                         'trade_date', False),
 }
 
 
@@ -940,8 +963,16 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
     rows: list[dict[str, Any]] = []
     total_missing = 0
     unexplained_total = 0
-    for name, (pattern, dcol) in _DAILY_FULL_TABLES.items():
-        files = sorted(root.glob(pattern))
+    for name, (target, dcol, layout_aware) in _DAILY_FULL_TABLES.items():
+        if layout_aware:
+            # 该 kind 目录整体不存在 = 本库不含这类行情，按缺表记（原判据）；
+            # 目录在却枚举不足下限才硬失败，避免「深度写错」被当成「缺表」。
+            files = [] if not quotes_kind_dir(root, target).is_dir() else (
+                quote_kind_files(
+                    root, target, min_files=quote_symbol_floor(root, target),
+                    context=f'A12 日频表 {name}'))
+        else:
+            files = sorted(root.glob(target))
         if not files:
             rows.append({'table': name, 'status': 'missing', 'missing': 0,
                          'unexplained': 0, 'sample': ''})
@@ -954,7 +985,9 @@ def _check_a12(root: Path, cal: list[date], out: Path) -> Item:
                 expr = pl.coalesce(
                     pl.col(dcol).str.to_date('%Y%m%d', strict=False),
                     pl.col(dcol).str.to_date('%Y-%m-%d', strict=False))
-            dates = set(pl.scan_parquet(str(root / pattern))
+            source = (pl.scan_parquet([str(p) for p in files]) if layout_aware
+                      else pl.scan_parquet(str(root / target)))
+            dates = set(source
                         .select(expr.alias('date'))
                         .unique().collect()['date'].drop_nulls().to_list())
         except Exception as exc:  # noqa: BLE001  # pragma: no cover - 单个表不可读不影响其余

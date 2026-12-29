@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import glob
 import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -28,6 +27,7 @@ from src.data.financials.pre2018_backfill import (
     merge_patch,
 )
 from src.data.local_store import read_parquet_frame
+from src.data.local_store.paths import quote_symbols
 from src.data.managers.data_fetcher import DataFetcher
 from src.utils.config import Config
 from src.utils.dates import as_date
@@ -35,7 +35,6 @@ from src.utils.dates import as_date
 from .errors import SpecError
 
 ROOT = Path(__file__).resolve().parents[3]
-STOCK_QUOTES_GLOB = 'data/local_store/quotes/stock/**/*.parquet'
 VALUATION = ROOT / 'data/local_store/meta/financials/valuation_daily.parquet'
 STOCK_BASIC = ROOT / 'data/local_store/meta/stock_basic.parquet'
 INDUSTRY_PIT = ROOT / 'data/local_store/meta/industry_pit/industry_pit_sw.parquet'
@@ -52,9 +51,17 @@ FREQUENCY_MONTHS: Dict[str, Tuple[int, ...]] = {
 # ---------------------------------------------------------------------------
 
 def local_stock_codes() -> List[str]:
-    """本地列存里的全部 A 股代码（按文件名去重排序）。"""
-    files = glob.glob(str(ROOT / STOCK_QUOTES_GLOB), recursive=True)
-    return sorted({Path(p).stem for p in files})
+    """本地列存里的全部 A 股代码（按标的维去重排序）。
+
+    取标的维而不是文件名：分片布局下 ``<ts_code>/`` 是目录、分片名是
+    ``history`` / ``current_*``，按 stem 会把分片名当成代码。
+
+    下限取 1（而非 stock 的 3,500）：本函数是「目录即股票池」的发现式入口，
+    空池由 :func:`load_universe` 的 ``SpecError`` 兜底，这里只拦空 glob /
+    布局深度写错导致的静默空池。
+    """
+    return quote_symbols(ROOT / 'data' / 'local_store', 'stock',
+                         min_symbols=1, context='compute.local_stock_codes')
 
 
 def load_universe(period: Dict[str, str], universe: Dict[str, Any],
