@@ -198,9 +198,9 @@ def load_style_exposure_panel(path: Any) -> tuple[
     """
     import polars as pl
 
-    from src.backtest.runner.errors import SpecError
     from src.risk.style_exposure import STYLE_PREFIX
     from src.utils.dates import as_date
+    from src.utils.exceptions import SpecError
 
     if path is None:
         raise SpecError(
@@ -607,7 +607,7 @@ class PortfolioRiskLimits:
             rules.append(MaxStyleExposure(
                 self.max_style_exposure, exposures, styles))
         if self.max_covariance_volatility is not None:
-            from src.backtest.runner.errors import SpecError
+            from src.utils.exceptions import SpecError
 
             if asset_returns is None or not asset_codes:
                 raise SpecError(
