@@ -10,11 +10,13 @@
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOL = REPO_ROOT / 'tools' / 'build_dep_graph.py'
+BASELINE = REPO_ROOT / 'config' / 'dep_graph_cycle_baseline.json'
 
 
 def _load_tool():
@@ -92,3 +94,37 @@ def test_detect_cycles_both_ways():
 
     dag = [('a', 'b'), ('b', 'c'), ('a', 'c'), ('d', 'a')]
     assert dep_graph.detect_cycles(['a', 'b', 'c', 'd'], dag) == []
+
+
+def _load_baseline() -> set[tuple[str, str]]:
+    payload = json.loads(BASELINE.read_text(encoding='utf-8'))
+    return {tuple(edge) for edge in payload['edges']}
+
+
+def test_no_new_package_cycle_edges():
+    """包级环内边只许减少：新增即失败，并指出源包 → 目标包。"""
+    current = set(dep_graph.cycle_edges(dep_graph.collect(REPO_ROOT)))
+    added, removed = dep_graph.baseline_drift(current, _load_baseline())
+    assert not added, (
+        '出现新的包级环内边（禁止新增循环依赖）：\n'
+        + '\n'.join(f'  {src} -> {dst}' for src, dst in added))
+    assert not removed, (
+        '基线仍登记已不存在的环内边，请运行 '
+        'python tools/build_dep_graph.py --write-baseline 下调基线：\n'
+        + '\n'.join(f'  {src} -> {dst}' for src, dst in removed))
+
+
+def test_baseline_guard_rejects_new_edge():
+    """人为去掉基线中的一条边，守卫必须报出「哪条边、哪个包到哪个包」。"""
+    current = set(dep_graph.cycle_edges(dep_graph.collect(REPO_ROOT)))
+    assert current, '当前源码没有环内边，基线与守卫都失去意义'
+    edge = sorted(current)[0]
+    added, removed = dep_graph.baseline_drift(current, current - {edge})
+    assert added == [edge] and removed == []
+
+
+def test_cycle_edges_excludes_acyclic_edges():
+    """只有两端同处一个强连通分量的边才算环内边。"""
+    graph = dep_graph.Graph(nodes={'a': 1, 'b': 1, 'c': 1})
+    graph.edges.update({('a', 'b'): 2, ('b', 'a'): 1, ('b', 'c'): 5})
+    assert dep_graph.cycle_edges(graph) == {('a', 'b'): 2, ('b', 'a'): 1}

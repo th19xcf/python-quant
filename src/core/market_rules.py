@@ -40,7 +40,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
-from src.core.fund_limit_universe import CHINEXT_CODES, KECHUANG_CODES
+from src.core.fund_limit_codes import CHINEXT_CODES, KECHUANG_CODES
 
 #: A 股最小价格变动单位（1 分），交易所涨跌停价的取整单位
 PRICE_TICK = Decimal('0.01')

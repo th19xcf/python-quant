@@ -9,8 +9,9 @@
 仅凭代码无法区分跟踪创业板/双创指数的 ETF 与其它 ETF。跟踪指数是交易所
 判定 20% 幅度的真实依据（深交所《创业板交易特别规定》2.9、上交所《交易
 规则》3.3.14：成份股仅为创业板、科创板等 20% 股票的指数型基金为 20%），
-本地唯一可用的代理字段是 ``fund_basic.name``。本文件把它固化为代码索引，
-使 ``market_rules`` 保持「不读文件」，同时不再手写白名单。
+本地唯一可用的代理字段是 ``fund_basic.name``。本文件把它固化为
+``fund_limit_codes`` 里的代码索引，使 ``market_rules`` 保持「不读文件」，
+同时不再手写白名单；代码索引单独成模块，避免两者文件级双向 import。
 
 规则来源
 --------
@@ -42,146 +43,16 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from src.core.fund_limit_codes import (
+    CHINEXT_CODES,
+    EXCLUDED_CODES,
+    KECHUANG_CODES,
+    RULE_SIGNATURE,
+    SOURCE_PATH,
+    SOURCE_ROWS,
+    SOURCE_SHA256,
+)
 from src.utils.hashing import sha256_file
-
-# === BEGIN GENERATED DATA ===
-SOURCE_PATH = 'meta/fund_basic.parquet'
-SOURCE_SHA256 = '074bacda8a314fbe3316484ebae6333fc90546c87a4cb4ca2c2342ef85807d67'
-SOURCE_ROWS = 2671
-RULE_SIGNATURE = 'fund-limit-name-rule-v1'
-GENERATED_AT = '2026-12-28T18:47:03'
-
-#: 创业板指数型 ETF：2020-08-24 起 20%，此前 10%
-CHINEXT_CODES: frozenset[str] = frozenset({
-    '158011.SZ',
-    '158022.SZ',
-    '158025.SZ',
-    '158031.SZ',
-    '158041.SZ',
-    '158049.SZ',
-    '158050.SZ',
-    '158052.SZ',
-    '158053.SZ',
-    '158055.SZ',
-    '158056.SZ',
-    '158057.SZ',
-    '158058.SZ',
-    '158059.SZ',
-    '158060.SZ',
-    '158061.SZ',
-    '158062.SZ',
-    '158063.SZ',
-    '158067.SZ',
-    '158072.SZ',
-    '158078.SZ',
-    '158079.SZ',
-    '158081.SZ',
-    '158082.SZ',
-    '158088.SZ',
-    '158091.SZ',
-    '158109.SZ',
-    '159009.SZ',
-    '159069.SZ',
-    '159076.SZ',
-    '159107.SZ',
-    '159122.SZ',
-    '159149.SZ',
-    '159187.SZ',
-    '159190.SZ',
-    '159205.SZ',
-    '159242.SZ',
-    '159243.SZ',
-    '159246.SZ',
-    '159247.SZ',
-    '159256.SZ',
-    '159261.SZ',
-    '159270.SZ',
-    '159279.SZ',
-    '159287.SZ',
-    '159288.SZ',
-    '159289.SZ',
-    '159290.SZ',
-    '159291.SZ',
-    '159292.SZ',
-    '159293.SZ',
-    '159298.SZ',
-    '159363.SZ',
-    '159367.SZ',
-    '159368.SZ',
-    '159369.SZ',
-    '159371.SZ',
-    '159372.SZ',
-    '159373.SZ',
-    '159375.SZ',
-    '159377.SZ',
-    '159381.SZ',
-    '159382.SZ',
-    '159383.SZ',
-    '159387.SZ',
-    '159388.SZ',
-    '159541.SZ',
-    '159563.SZ',
-    '159571.SZ',
-    '159572.SZ',
-    '159573.SZ',
-    '159575.SZ',
-    '159597.SZ',
-    '159675.SZ',
-    '159676.SZ',
-    '159681.SZ',
-    '159682.SZ',
-    '159773.SZ',
-    '159810.SZ',
-    '159821.SZ',
-    '159836.SZ',
-    '159908.SZ',
-    '159915.SZ',
-    '159948.SZ',
-    '159949.SZ',
-    '159952.SZ',
-    '159955.SZ',
-    '159956.SZ',
-    '159957.SZ',
-    '159958.SZ',
-    '159964.SZ',
-    '159966.SZ',
-    '159967.SZ',
-    '159971.SZ',
-    '159977.SZ',
-    '159991.SZ',
-})
-#: 双创 / 科创创业指数 ETF：上市即 20%
-KECHUANG_CODES: frozenset[str] = frozenset({
-    '158040.SZ',
-    '159012.SZ',
-    '159022.SZ',
-    '159139.SZ',
-    '159140.SZ',
-    '159141.SZ',
-    '159142.SZ',
-    '159603.SZ',
-    '159780.SZ',
-    '159781.SZ',
-    '159782.SZ',
-    '159783.SZ',
-})
-#: 名称含「科创」但按 10% 的显式记录（代码 → 原因），仅留证不参与判定
-EXCLUDED_CODES: dict[str, str] = {
-    '159110.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159111.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159112.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159113.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159115.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159116.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159200.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159335.SZ': '名称含科创但不属创业板/双创指数，按常规 10% 兜底',
-    '159400.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159600.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '159700.SZ': '债券 ETF（跟踪科创债指数），常规 10%',
-    '511120.SH': '债券 ETF（跟踪科创债指数），常规 10%',
-    '511150.SH': '债券 ETF（跟踪科创债指数），常规 10%',
-}
-# === END GENERATED DATA ===
 
 _BEGIN = '# === ' + 'BEGIN GENERATED DATA ==='
 _END = '# === ' + 'END GENERATED DATA ==='
@@ -384,12 +255,12 @@ def _render_block(payload: dict[str, Any]) -> str:
 
 
 def apply(root: Path | str | None = None) -> Path:
-    """重写本文件的数据块（只改标记区间，其余代码原样保留）。"""
+    """重写 ``fund_limit_codes.py`` 的数据块（只改标记区间，其余代码原样保留）。"""
     from datetime import datetime  # noqa: PLC0415
 
     payload = scan(root)
     payload['generated_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
-    path = Path(__file__).resolve()
+    path = Path(__file__).resolve().with_name('fund_limit_codes.py')
     text = path.read_text(encoding='utf-8')
     start = text.find(_BEGIN)
     end = text.find(_END, start + len(_BEGIN))

@@ -29,6 +29,7 @@ r"""包级 import 依赖图生成器（``docs/代码依赖图.md``）。
     python tools/build_dep_graph.py             # 只打印摘要，不落盘
     python tools/build_dep_graph.py --apply     # 生成 docs/代码依赖图.md
     python tools/build_dep_graph.py --check     # 比对依赖图与当前源码，漂移即非零退出
+    python tools/build_dep_graph.py --write-baseline  # 按实测环内边重写基线
 """
 
 from __future__ import annotations
@@ -36,14 +37,18 @@ from __future__ import annotations
 import argparse
 import ast
 import difflib
+import json
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEP_MAP_MD = ROOT / 'docs' / '代码依赖图.md'
+#: 环内边基线：只准减少，新增包级环内边即判回归（由 ``--write-baseline`` 生成）。
+BASELINE_PATH = ROOT / 'config' / 'dep_graph_cycle_baseline.json'
 
 #: 人工段标记：整文件重写时，两行标记之间的内容从既有文件原样带回。
 MANUAL_BEGIN = '<!-- MANUAL:BEGIN -->'
@@ -227,6 +232,39 @@ def detect_cycles(nodes: list[str],
     return sorted(groups)
 
 
+def cycle_edges(graph: Graph) -> dict[tuple[str, str], int]:
+    """环内边：两端同属一个包级强连通分量的 import 边（边 → 引用次数）。"""
+    groups = detect_cycles(sorted(graph.nodes), sorted(graph.edges))
+    group_of = {node: pos for pos, group in enumerate(groups) for node in group}
+    return {(src, dst): count for (src, dst), count in graph.edges.items()
+            if src in group_of and group_of[src] == group_of.get(dst)}
+
+
+def baseline_drift(current: Iterable[tuple[str, str]],
+                   baseline: Iterable[tuple[str, str]]
+                   ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """对比实测环内边与基线，返回（新增边, 基线残留边），均按名字排序。"""
+    current_set = {tuple(edge) for edge in current}
+    baseline_set = {tuple(edge) for edge in baseline}
+    return sorted(current_set - baseline_set), sorted(baseline_set - current_set)
+
+
+def write_baseline(root: Path = ROOT, path: Path | None = None) -> Path:
+    """按当前实测值重写环内边基线；拆环后用同一命令向下更新。"""
+    target = path or BASELINE_PATH
+    edges = cycle_edges(collect(root))
+    payload = {
+        'generated_by': 'python tools/build_dep_graph.py --write-baseline',
+        'rule': ('环内边 = 两端同属一个包级强连通分量的 import 边；'
+                 '只许减少，新增即判失败'),
+        'edges': [list(edge) for edge in sorted(edges)],
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
+                      encoding='utf-8', newline='\n')
+    return target
+
+
 # ---------------------------------------------------------------- 渲染
 
 def _mermaid_id(name: str) -> str:
@@ -388,9 +426,16 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument('--apply', action='store_true', help='写入 docs/代码依赖图.md')
     group.add_argument('--check', action='store_true',
                        help='比对依赖图与当前源码，漂移非零退出')
+    group.add_argument('--write-baseline', action='store_true',
+                       help='按当前实测环内边重写 config/依赖基线 JSON')
     args = parser.parse_args(argv)
     if args.check:
         return check(ROOT)
+    if args.write_baseline:
+        target = write_baseline(ROOT)
+        count = len(cycle_edges(collect(ROOT)))
+        print(f'写入 {target.name}：{count} 条环内边')
+        return 0
     if args.apply:
         written, edge_count, cycle_count = refresh(ROOT)
         print(f'写入 {DEP_MAP_MD.name}：{edge_count} 条边、{cycle_count} 组循环依赖'
