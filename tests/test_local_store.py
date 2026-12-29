@@ -207,6 +207,164 @@ def test_layout_invalid_value_raises(tmp_path):
         store.read_paths('stock', '600000.SH')
 
 
+def _write_layout(root, layout: str = 'sharded_v1') -> None:
+    """写布局开关 ``meta/layout.json``（合成测试专用）。"""
+    path = Path(root) / 'meta' / 'layout.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'quotes_layout': layout}), encoding='utf-8')
+
+
+def _sharded_dir(root, code: str = '600000.SH') -> Path:
+    """合成两段式目录：``quotes/stock/<market>/<ts_code>/``。"""
+    return Path(root) / 'quotes' / 'stock' / 'sh' / code
+
+
+def _shard_frame(pairs: list[tuple[str, float]]) -> pl.DataFrame:
+    """按 ``(ISO 日期, close)`` 构造合成行情帧（两段共用同一 schema）。"""
+    dates = [date.fromisoformat(day) for day, _ in pairs]
+    return pl.DataFrame({
+        'ts_code': ['600000.SH'] * len(dates),
+        'date': dates,
+        'close': [float(value) for _, value in pairs],
+        'amount': [float(value) * 10 for _, value in pairs],
+    })
+
+
+def _write_daily_index(root, rows: int, start: date, end: date,
+                       code: str = '600000.SH') -> None:
+    """写 ``meta/daily_index.parquet`` 覆盖度声明，供 ``read_daily`` 走公开路径。"""
+    path = Path(root) / 'meta' / 'daily_index.parquet'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        'data_type': ['stock'],
+        'ts_code': [code],
+        'rows': [rows],
+        'start': [start],
+        'end': [end],
+        'full': [True],
+    }).write_parquet(path)
+
+
+def test_sharded_read_only_history(tmp_path):
+    """只有 history：合并读取与旧单文件读取逐值、列序、dtype、行序一致。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    history = _shard_frame([('2024-01-02', 10.0), ('2024-01-03', 10.5)])
+    history.write_parquet(base / 'history.parquet')
+    _write_daily_index(tmp_path, rows=2, start=date(2024, 1, 2), end=date(2024, 1, 3))
+    store = LocalQuoteStore(tmp_path)
+
+    merged = store._read_shards('stock', '600000.SH')
+    assert merged.equals(history)
+    assert merged.columns == history.columns
+    assert merged.dtypes == history.dtypes
+    # 公开读路径（read_file / read_daily）与单文件读取逐值一致
+    assert store.read_file('stock', '600000.SH').equals(history)
+    daily = store.read_daily('stock', '600000.SH', '2024-01-02', '2024-01-03')
+    assert daily.equals(history)
+
+
+def test_sharded_read_history_plus_two_current_shards(tmp_path):
+    """history + 2 个 current 日分片：按文件名顺序合并，行按 date 升序。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    history = _shard_frame([('2024-01-02', 10.0)])
+    history.write_parquet(base / 'history.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    _shard_frame([('2024-01-04', 10.8)]).write_parquet(
+        base / 'current.20240104.parquet')
+    store = LocalQuoteStore(tmp_path)
+
+    assert len(store.read_paths('stock', '600000.SH')) == 3
+    merged = store.read_file('stock', '600000.SH')
+    assert merged['date'].to_list() == [
+        date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    assert merged['close'].to_list() == [10.0, 10.5, 10.8]
+    assert merged.columns == history.columns
+    assert merged.dtypes == history.dtypes
+
+
+def test_sharded_read_overlap_takes_current(tmp_path):
+    """重叠日期取 current（后写者）：与压实完成态逐值一致。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    history = _shard_frame([('2024-01-02', 10.0), ('2024-01-03', 10.5)])
+    history.write_parquet(base / 'history.parquet')
+    # 压实中断现场：history 已并入 01-03，current 仍有 01-03 且值为源端最新
+    _shard_frame([('2024-01-03', 11.5), ('2024-01-04', 12.0)]).write_parquet(
+        base / 'current.parquet')
+    store = LocalQuoteStore(tmp_path)
+
+    merged = store.read_file('stock', '600000.SH')
+    assert merged['date'].to_list() == [
+        date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+    assert merged['close'].to_list() == [10.0, 11.5, 12.0]
+    assert merged.columns == history.columns
+    assert merged.dtypes == history.dtypes
+
+    metrics = store.shard_metrics('stock', '600000.SH')
+    assert metrics['history_rows'] == 2
+    assert metrics['current_rows'] == 2
+    assert metrics['compact_lag_days'] == 1
+    assert metrics['pending_compact_rows'] == 1  # 仅 01-04 晚于 history 末日
+
+
+def test_sharded_read_empty_shard_is_skipped(tmp_path):
+    """空分片按 0 行参与合并（跳过），不报错；指标同步反映。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    pl.DataFrame(schema={
+        'ts_code': pl.Utf8, 'date': pl.Date,
+        'close': pl.Float64, 'amount': pl.Float64,
+    }).write_parquet(base / 'history.parquet')
+    _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'current.parquet')
+    store = LocalQuoteStore(tmp_path)
+
+    merged = store.read_file('stock', '600000.SH')
+    assert merged['date'].to_list() == [date(2024, 1, 2)]
+    assert merged['close'].to_list() == [10.0]
+    metrics = store.shard_metrics('stock', '600000.SH')
+    assert metrics['history_rows'] == 0
+    assert metrics['compact_lag_days'] is None
+    assert metrics['pending_compact_rows'] == 1
+
+
+def test_sharded_read_missing_index_json_is_not_required(tmp_path):
+    """缺 index.json 不影响读取与指标（侧车只是写侧台账）。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'history.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    store = LocalQuoteStore(tmp_path)
+
+    assert not (base / 'index.json').exists()
+    merged = store.read_file('stock', '600000.SH')
+    assert merged['close'].to_list() == [10.0, 10.5]
+    metrics = store.shard_metrics('stock', '600000.SH')
+    assert metrics['compact_lag_days'] == 1
+    assert metrics['pending_compact_rows'] == 1
+
+
+def test_sharded_read_corrupt_shard_raises(tmp_path):
+    """分片损坏原样抛 PolarsError（与旧单文件读取同口径），不吞成空数据。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    (base / 'history.parquet').write_bytes(b'not a parquet file')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    store = LocalQuoteStore(tmp_path)
+
+    with pytest.raises(pl.exceptions.PolarsError):
+        store.read_file('stock', '600000.SH')
+    with pytest.raises(pl.exceptions.PolarsError):
+        store.shard_metrics('stock', '600000.SH')
+
+
 def test_is_stale_uses_source_mtime(tmp_path):
     store = LocalQuoteStore(tmp_path)
     store.write_daily('stock', '600000.SH', make_frame(), full=True, source_mtime_ns=1)
@@ -348,10 +506,13 @@ def test_incremental_only_rebuilds_stale_symbols(tmp_path):
 
 
 def test_incremental_keeps_existing_rows_on_same_date_content_change(tmp_path):
-    """同日内容变化仍触发重建，但既有有效行不被源端覆盖，只追加新日期。
+    """同日内容变化触发重建，且源端已重新同步时同日行取源端（覆盖既有行）。
 
-    P0 修复（2026-12-18）：旧实现 ``unique(keep='last')`` 会用源端同日值覆盖
-    本地已修复行；现行口径为「既有行优先、源端只补缺失」。
+    源 ``.day`` 的 ``mtime`` 与侧车 ``source_mtime_ns`` 不一致，即源确实被
+    重新同步过（``_merge_incremental(source_updated=True)``）：此时重叠日期
+    一律以源端整行为准。取源而不是保留旧行，是因为通达信重同步会改 raw
+    整数（此例 amount 120→9999 即源文件真实内容变化），保留旧行等于用过期
+    值覆盖正确值（2026-12-29 23:44 核查确认「取源」为正确行为）。
     """
     tdx = tmp_path / 'tdx'
     _write_day_file(tdx, 'sh', '600000', _RECS)
@@ -369,11 +530,12 @@ def test_incremental_keeps_existing_rows_on_same_date_content_change(tmp_path):
 
     assert stats['symbols'] == 1
     frame = store.read_file('stock', '600000.SH').sort('date')
+    assert frame.height == 3
     last = frame.tail(1).to_dicts()[0]
     assert last['date'] == date(2024, 1, 4)
-    assert last['amount'] == pytest.approx(1404.0)
-    kept = frame.filter(pl.col('date') == date(2024, 1, 3)).to_dicts()[0]
-    assert kept['amount'] == pytest.approx(1260.0)  # 源端同日旧值不覆盖既有行
+    assert last['amount'] == 1404.0
+    taken = frame.filter(pl.col('date') == date(2024, 1, 3)).to_dicts()[0]
+    assert taken['amount'] == 9999.0  # 源端重同步后同日取源，不再保留旧值
 
 
 def test_build_max_date_truncates_intraday_row(tmp_path):

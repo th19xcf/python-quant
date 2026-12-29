@@ -177,17 +177,22 @@ def market_of(ts_code: str) -> str:
     return suffix if suffix in {'sh', 'sz', 'bj'} else 'sz'
 
 
-def _concat_shards(paths: tuple[Path, ...]) -> pl.DataFrame:
-    """按读侧路径拼接行情帧；旧布局只有一个路径，等价于原单文件读取。
+def _parquet_date_stats(path: Path) -> tuple[int, date | None]:
+    """统计单个分片的行数与 ``date`` 列最大值；文件缺失返回 ``(0, None)``。
 
-    P1 只做拼接，两段的 ``unique(subset=['ts_code','date'], keep='last')``
-    去重属 P2（压实中断时两段会有重叠行），在此之前切 ``sharded_v1`` 不保正确。
+    损坏的 parquet 原样抛 ``PolarsError``（与单文件读取同口径），由调用方
+    决定告警或中断，不在这里吞成「没有数据」。
     """
-    frames = [pl.read_parquet(path) for path in paths if path.is_file()]
-    if not frames:
-        # 与分流前逐字一致：缺文件仍由原读取抛出，不在这里改判缺失语义。
-        return pl.read_parquet(paths[0])
-    return frames[0] if len(frames) == 1 else pl.concat(frames)
+    if not path.is_file():
+        return 0, None
+    agg = pl.scan_parquet(str(path)).select([
+        pl.len().alias('rows'),
+        pl.col('date').max().alias('end'),
+    ]).collect()
+    rows = int(agg['rows'][0])
+    if rows == 0:
+        return 0, None
+    return rows, _as_date(agg['end'][0])
 
 
 @dataclass(frozen=True)
@@ -282,15 +287,99 @@ class LocalQuoteStore:
         return self.quote_dir(data_type, ts_code) / QUOTE_INDEX_NAME
 
     def read_paths(self, data_type: str, ts_code: str) -> tuple[Path, ...]:
-        """读侧路径分流：旧布局单个文件，新布局 ``(history, current)`` 两段。
+        """读侧路径分流：旧布局单个文件，新布局 ``history`` + 若干 ``current`` 分片。
 
-        P1 只做路径拼接：两段的合并读取与 ``unique(keep='last')`` 去重属 P2，
-        在此之前把开关切到 ``sharded_v1`` 不保证读侧结果正确。
+        ``history`` 固定排第一；当前增量按文件名升序追加（``current.parquet``
+        之后若出现 ``current.<日期>.parquet`` 之类的日分片，靠文件名顺序决定
+        「后写者」）。目录里一个分片都没有时仍返回声明的两段路径，保持路径
+        契约稳定（调用方按 ``is_file`` 判缺失）。
         """
         if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
-            return (self.history_path(data_type, ts_code),
-                    self.current_path(data_type, ts_code))
+            directory = self.quote_dir(data_type, ts_code)
+            shards = sorted(directory.glob(f'{QUOTE_CURRENT_NAME[:-len(".parquet")]}*.parquet')) \
+                if directory.is_dir() else []
+            if not shards:
+                shards = [self.current_path(data_type, ts_code)]
+            return (self.history_path(data_type, ts_code), *shards)
         return (self.quote_path(data_type, ts_code),)
+
+    def _read_shards(
+        self, data_type: str, ts_code: str, start: Any = None, end: Any = None,
+    ) -> pl.DataFrame:
+        """合并读取 :meth:`read_paths` 的全部分片并按区间裁剪。
+
+        合并口径：``history`` 在前、``current`` 分片按路径顺序在后，
+        ``unique(subset=['ts_code','date'], keep='last')`` 让同日取后写者
+        （``current`` 即源端最新值）。压实中断（``history`` 已并入某月、
+        ``current`` 尚未清理）时两段会有重叠行，去重后结果与压实完成态逐值
+        一致，因此读侧不依赖压实是否成功。
+
+        输出与旧单文件读取一致：列顺序取首个分片（各分片列名/顺序不一致直接
+        报错，不做静默对齐），行按 ``date`` 升序。缺失文件仍由首个路径的
+        ``read_parquet`` 抛错，不在这里改判缺失语义；损坏分片原样抛
+        ``PolarsError``；空分片按 0 行参与合并。
+        """
+        paths = self.read_paths(data_type, ts_code)
+        frames = [pl.read_parquet(path) for path in paths if path.is_file()]
+        if not frames:
+            return pl.read_parquet(paths[0])
+        frame = frames[0]
+        if len(frames) > 1:
+            for other in frames[1:]:
+                if other.columns != frame.columns:
+                    raise ValueError(
+                        f'行情分片列不一致: {paths[0]} 列={frame.columns}，'
+                        f'另一分片列={other.columns}；不做静默对齐')
+            frame = pl.concat(frames, how='vertical').unique(
+                subset=['ts_code', 'date'], keep='last', maintain_order=True)
+            frame = frame.sort('date')
+        start_dt = _as_date(start)
+        end_dt = _as_date(end)
+        if start_dt is not None:
+            frame = frame.filter(pl.col('date') >= start_dt)
+        if end_dt is not None:
+            frame = frame.filter(pl.col('date') <= end_dt)
+        return frame
+
+    def shard_metrics(self, data_type: str, ts_code: str) -> dict[str, Any] | None:
+        """两段式布局的两个可观测指标；旧布局返回 ``None``。
+
+        - ``compact_lag_days``：``current`` 最新日与 ``history`` 最新日之差
+          （天）。正数 = 尚有未压实的天数；任一段为空/缺失为 ``None``。
+        - ``pending_compact_rows``：``current`` 中晚于 ``history`` 末日的行数
+          （= 相对上次压实新增、待并入 ``history`` 的行）；无 ``history`` 时
+          等于 ``current`` 行数。
+
+        另回带 ``history_rows`` / ``current_rows`` / ``history_end`` /
+        ``current_end`` 供排障。指标直接扫 parquet 统计，不依赖 ``index.json``
+        （侧车只是写侧台账，缺失不影响读与判定）。
+        """
+        if self.quotes_layout() != QUOTES_LAYOUT_SHARDED:
+            return None
+        history = self.history_path(data_type, ts_code)
+        current = self.current_path(data_type, ts_code)
+        history_rows, history_end = _parquet_date_stats(history)
+        current_rows, current_end = _parquet_date_stats(current)
+        compact_lag_days = None
+        if history_end is not None and current_end is not None:
+            compact_lag_days = (current_end - history_end).days
+        if current_rows == 0:
+            pending = 0
+        elif history_end is None:
+            pending = current_rows
+        else:
+            pending = int(pl.scan_parquet(str(current)).filter(
+                pl.col('date') > history_end).select(pl.len()).collect()[0, 0])
+        return {
+            'data_type': data_type,
+            'ts_code': ts_code,
+            'history_rows': history_rows,
+            'current_rows': current_rows,
+            'history_end': history_end,
+            'current_end': current_end,
+            'compact_lag_days': compact_lag_days,
+            'pending_compact_rows': pending,
+        }
 
     def exists(self) -> bool:
         return self.root.is_dir()
@@ -508,13 +597,7 @@ class LocalQuoteStore:
         if not self.covers(data_type, ts_code, start, end):
             return None
 
-        start_dt = _as_date(start)
-        end_dt = _as_date(end)
-        frame = _concat_shards(paths)
-        if start_dt is not None:
-            frame = frame.filter(pl.col('date') >= start_dt)
-        if end_dt is not None:
-            frame = frame.filter(pl.col('date') <= end_dt)
+        frame = self._read_shards(data_type, ts_code, start, end)
         if frame.is_empty():
             # 文件在、覆盖度也说得通，但区间内一行没有：只可能是停牌或数据缺口。
             # 停牌不在文件级缺失判定里（停牌期间文件仍在），故此处只告警不抛错。
@@ -546,7 +629,7 @@ class LocalQuoteStore:
                 primary, store_root=self.root, data_type=data_type,
                 ts_code=ts_code, quiet=True, require_root=False)
             return None
-        frame = _concat_shards(paths)
+        frame = self._read_shards(data_type, ts_code)
         if not with_factors:
             return frame
         return _overlay_factor_snapshot(frame, ts_code, self.factor_snapshot_store())
