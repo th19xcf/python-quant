@@ -390,7 +390,13 @@ def _load_style_labels() -> Dict[str, str] | None:
 
 
 def _load_benchmark_returns() -> Dict[date, float] | None:
-    """可选基准日收益（``date/trade_date, close``）；缺失即无基准。"""
+    """可选基准日收益（``date/trade_date, close``）。
+
+    返回值语义（TODO-0093）：文件不存在 → ``None``（未配置基准，由
+    ``_require_benchmark_returns`` 按开关决定是否失败）；文件存在但读取失败、
+    或含价格缺失/非正的交易日 → 抛 ``SpecError``。TE 限额按这份样本计算，
+    静默丢弃日期等于静默改变样本，超额收益与跟踪误差都会在无记录的情况下失真。
+    """
     from src.data.local_store import read_parquet_frame
 
     if not BENCHMARK_DAILY_FILE.is_file():
@@ -400,16 +406,29 @@ def _load_benchmark_returns() -> Dict[date, float] | None:
         date_col = 'trade_date' if 'trade_date' in columns else 'date'
         frame = read_parquet_frame(BENCHMARK_DAILY_FILE,
                                    columns=[date_col, 'close']).sort(date_col)
-    except (OSError, ValueError, KeyError, pl.exceptions.PolarsError):
-        return None
+    except (OSError, ValueError, KeyError, pl.exceptions.PolarsError) as exc:
+        raise SpecError(
+            f'基准日行情不可读：{BENCHMARK_DAILY_FILE}'
+            f'（{type(exc).__name__}: {exc}）；不得按「无基准」静默继续，'
+            '请修复该文件后重跑，或将 constraints.te_limit 设为 null') from exc
     days = [as_date(d) for d in frame[date_col].to_list()]
     close = frame['close'].to_numpy().astype('float64')
     out: Dict[date, float] = {}
+    dropped: list = []
     for i in range(1, close.size):
         day = days[i]
-        if day is None or close[i - 1] <= 0 or close[i] <= 0:
+        if day is None or not np.isfinite(close[i - 1]) or not np.isfinite(close[i]) \
+                or close[i - 1] <= 0 or close[i] <= 0:
+            dropped.append(f'{day.isoformat() if day else "None"}'
+                           f'(prev={close[i - 1]!r}, cur={close[i]!r})')
             continue
         out[day] = float(close[i] / close[i - 1] - 1.0)
+    if dropped:
+        raise SpecError(
+            f'基准日行情存在 {len(dropped)} 个不可用交易日（日期缺失或收盘价非正），'
+            f'这些日期会被静默裁掉、改变 TE 样本：'
+            f'{", ".join(dropped[:3])}{" 等" if len(dropped) > 3 else ""}；'
+            f'请修复 {BENCHMARK_DAILY_FILE} 后重跑')
     return out
 
 
