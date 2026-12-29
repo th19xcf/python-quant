@@ -33,6 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from src.utils.hashing import sha256_bytes
+
 #: 委托等价键字段（顺序固定，改动即改变去重口径）
 ORDER_KEY_FIELDS: tuple[str, ...] = ('signal_date', 'ts_code', 'side', 'shares')
 
@@ -76,10 +78,6 @@ def dedupe_orders(rows: Iterable[Mapping[str, Any]]
                   ) -> tuple[list[dict[str, Any]], int]:
     """订单行按委托等价键去重。"""
     return dedupe_rows(rows, order_key)
-
-
-def sha256_bytes(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
 
 
 def sha256_file(path: str | Path) -> str | None:
