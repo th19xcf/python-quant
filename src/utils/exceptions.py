@@ -11,6 +11,14 @@ import traceback
 from typing import Any, Dict, List
 
 
+class SpecError(ValueError):
+    """规格非法（字段缺失、名字未实现、参数无人消费、取值越界）。
+
+    共享层定义：``src/backtest/runner/errors.py`` 原样重导出保持既有导入路径，
+    ``src/risk`` 等下游直接用本模块，避免为一条异常反向依赖 ``src.backtest``。
+    """
+
+
 class QuantException(Exception):
     """基础业务异常
 

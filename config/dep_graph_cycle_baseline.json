@@ -11,14 +11,6 @@
       "src/tech_analysis"
     ],
     [
-      "src/alpha",
-      "src/utils"
-    ],
-    [
-      "src/backtest",
-      "src/core"
-    ],
-    [
       "src/backtest",
       "src/data"
     ],
@@ -29,46 +21,18 @@
     [
       "src/backtest",
       "src/tech_analysis"
-    ],
-    [
-      "src/backtest",
-      "src/utils"
-    ],
-    [
-      "src/core",
-      "src/utils"
-    ],
-    [
-      "src/data",
-      "src/backtest"
-    ],
-    [
-      "src/data",
-      "src/core"
     ],
     [
       "src/data",
       "src/quant"
     ],
     [
-      "src/data",
-      "src/tech_analysis"
-    ],
-    [
-      "src/data",
-      "src/utils"
-    ],
-    [
       "src/quant",
       "src/alpha"
     ],
     [
       "src/quant",
       "src/backtest"
-    ],
-    [
-      "src/quant",
-      "src/core"
     ],
     [
       "src/quant",
@@ -83,40 +47,16 @@
       "src/tech_analysis"
     ],
     [
-      "src/quant",
-      "src/utils"
-    ],
-    [
       "src/risk",
       "src/alpha"
     ],
     [
       "src/risk",
-      "src/backtest"
-    ],
-    [
-      "src/risk",
-      "src/core"
-    ],
-    [
-      "src/risk",
-      "src/data"
-    ],
-    [
-      "src/risk",
-      "src/utils"
-    ],
-    [
-      "src/tech_analysis",
       "src/data"
     ],
     [
       "src/tech_analysis",
-      "src/utils"
-    ],
-    [
-      "src/utils",
-      "src/risk"
+      "src/data"
     ]
   ]
 }
