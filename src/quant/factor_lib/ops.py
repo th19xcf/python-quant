@@ -257,13 +257,18 @@ def scale(expr: pl.Expr, a: float = 1.0) -> pl.Expr:
     return safe_div(expr * a, expr.abs().sum().over(CROSS))
 
 
-def ind_neutral(expr: pl.Expr) -> pl.Expr:
-    """行业中性化的近似实现：横截面去均值。
+def ind_neutral(expr: pl.Expr, by: str | None = None) -> pl.Expr:
+    """行业中性化：给定行业列时按 ``date × 行业`` 分组去均值。
 
-    项目当前没有行业分类维表，真正的行业中性（行业哑变量回归取残差）
-    无法落地；本函数只做全市场 demean，登记表中标为近似。
+    ``by`` 为空保留旧行为（全市场 demean，历史近似实现，仅为兼容旧结果）；
+    给定行业列（``ind_code``，SW2021 PIT）时输出「行业内去均值」残差，
+    即 Alpha101 ``indneutralize`` 在本项目的最小口径。行业标签为空的行
+    返回空，**不**退化为全市场去均值，避免把缺行业样本混进对照。
     """
-    return expr - expr.mean().over(CROSS)
+    if by is None:
+        return expr - expr.mean().over(CROSS)
+    grouped_mean = expr.mean().over([CROSS, by])
+    return pl.when(pl.col(by).is_not_null()).then(expr - grouped_mean).otherwise(None)
 
 
 def safe_div(numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:

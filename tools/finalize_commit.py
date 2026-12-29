@@ -26,15 +26,19 @@
    :func:`decide_sync`）：目标缺失 → 拷贝；两侧一致 → 跳过；源较新 → 拷贝；
    目标较新或双方都变了 → 跳过并告警、输出清单交人工/后续对账。禁止整目录覆盖，
    绝不删除目标侧独有文件；源端已删文件对位删除前先确认目标侧无未提交修改。
-   入库范围 = 本次提交清单 ∪ 备份仓自身 ``git status`` 里且在源仓存在的文件；
+   入库范围 = 本次提交清单 ∪ 备份仓自身 ``git status`` 里且在源仓存在的文件
+   （``git status`` 报出的脏项一律纳入，不再按内容一致跳过：并发备份流程可能已按
+   ``mtime+size`` 把内容写进备份工作区而未提交，2026-12-29 三文件漏带即此）；
 5. 自证：``git diff-tree --no-commit-id --name-status -r HEAD`` 与预期清单逐条比对，
    多出或少掉即非零退出；
 6. 对账：同步结束后在**同一把收尾锁内**跑一次「镜像补齐 + 逐文件对账」
    （``backup_consistency_check.collect_scope`` / ``collect_mirror_scope`` +
    ``verify(write=True)``，与 ``--sync`` 同一代码路径，不再取第二把 backup.lock）：
    ``data/local_store`` / ``reports`` / ``_backup/snapshots`` 落后当场 ``copy2`` 补齐，
-   git 跟踪文件差异与补后仍不一致才告警。结果与同步决策一起写入
-   ``work/logs/backup_sync_<时间戳>.json``（同一份日志），不一致只告警；
+   git 跟踪文件差异与补后仍不一致才告警。另加判 git 层三项（工作区无「已提交未入库」
+   漏项、本次提交路径已在备份仓 HEAD、HEAD 与上游一致），任一项不过即收尾失败
+   （退出码 4），不再只给内容级三数；主仓同样未提交的在途脏项只告警。结果与同步决策
+   一起写入 ``work/logs/backup_sync_<时间戳>.json``（同一份日志）；
 7. 记账：向 ``logs/task_ledger.csv`` 追加一行 done（时间 / 任务标识 / 调用数 /
    耗时 / 提交短哈希），同一提交重复收口不重复写；任务标识统一 ``commit_<短哈希>``。
    调用数与耗时先取 ``--tool-calls`` / ``--duration-min`` / ``QUANT_TOOL_CALLS``，
@@ -742,7 +746,8 @@ def sync_backup(
 
 def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
                           *, full: bool = False,
-                          require_clean_git: bool = True) -> dict | str:
+                          require_clean_git: bool = True,
+                          source_paths: list[str] | None = None) -> dict | str:
     """镜像补齐 + 两仓一致性对账，结果整理成字典；失败返回说明字符串（不阻断收口）。
 
     2026-12-20：原来只做只读对账，``data/local_store`` / ``reports`` /
@@ -760,6 +765,11 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
     备份仓工作区无未提交文件、``HEAD`` 与上游一致。只比内容时，「镜像跑完但没走收尾」
     留下的 ``M`` 完全静默（内容已一致、提交与远端版本却没落），这是本轮修复的漏洞；
     收尾自己就是提交方，所以在这里开、日更只读两步不开。
+
+    2026-12-29：``source_paths`` 给出本次提交路径时再加判「主仓已提交、备份仓 HEAD
+    未镜像」（``head_gap``）。内容三数可以全绿而提交没落——并发备份流程会先把字节按
+    ``mtime+size`` 写进备份工作区，逐文件哈希看不出差异；这一类必须由 git 层证伪。
+    主仓同样未提交的在途脏项单列 ``inflight``，只告警不拦（属别的会话在途成果）。
     """
     from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 按需导入，避免循环
 
@@ -775,7 +785,7 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
         return f'运行失败：{exc}'
     if require_clean_git:
         report.git_strict = True
-        report.git = bcc.git_state(backup_root)
+        report.git = bcc.git_state(backup_root, source_root=src_root, paths=source_paths)
     payload = report.as_dict()
     payload['exit_code'] = 1 if report.blocking else 0
     return payload
@@ -814,27 +824,40 @@ def describe_decisions(decisions: list[SyncDecision]) -> tuple[str, list[SyncDec
 
 
 def backup_dirty_changes(backup_root: Path, *, source_root: Path = ROOT) -> list[Change]:
-    """备份仓自身工作区里、且在源仓有更新内容的路径，用于追平「只复制未入库」的漏带。
+    """备份仓自身工作区里、且在源仓有同名文件的路径，用于追平「只复制未入库」的漏带。
 
-    判定只认「源仓存在同名文件」且「备份侧缺失 / 内容与源不同 / 备份仓尚未跟踪」：
-    内容一致但备份仓没入过索引的路径也要报出来（否则永远只躺在磁盘上）；备份仓
-    独有的历史文件、源仓已删文件一律不纳入，删除仍只由本次提交清单里的 ``D`` 驱动。
+    判定只认「源仓存在同名文件」且「备份侧缺失 / 内容与源不同 / 备份仓尚未跟踪」。
+    ``git status`` 报出来的脏项一律纳入，**不再按内容一致跳过**：并发备份流程可能已按
+    ``mtime+size`` 把源仓新内容写进备份工作区而未提交，这时内容比对看不出差异，
+    跳过就等于让文件落在盘上却没进任何备份提交（2026-12-29 事故：主仓 ``2ddd6c4c``
+    三文件落盘未入库，后补 ``ef388947``）。内容一致但备份仓没入过索引的路径也要报出来
+    （否则永远只躺在磁盘上）；备份仓独有的历史文件、源仓已删文件一律不纳入，删除仍
+    只由本次提交清单里的 ``D`` 驱动。
 
     ``git status`` 默认不报被 .gitignore 命中的未跟踪文件，因此额外并入源仓
     「已跟踪且被忽略」的路径（源仓靠 ``git add -f`` 入库的那批），否则它们被复制
-    过去后永远不进备份仓历史（2026-12-19 漏带事故）。
+    过去后永远不进备份仓历史（2026-12-19 漏带事故）；这一批内容已一致且备份仓已
+    跟踪时无需重复提交，仍按内容跳过。
     """
     items = _nul_items(
         _git(['status', '--porcelain=v1', '-z', '--no-renames'], cwd=backup_root).stdout
     )
-    paths = [item[3:] for item in items]
+    status_paths = [item[3:] for item in items]
     tracked_ignored = _nul_items(
         _git(['ls-files', '-ci', '--exclude-standard', '-z'], cwd=source_root).stdout
     )
-    paths.extend(rel for rel in tracked_ignored if rel not in paths)
-    tracked_in_backup = _tracked_paths(backup_root, paths)
+    tracked_in_backup = _tracked_paths(
+        backup_root, sorted(set(status_paths) | set(tracked_ignored))
+    )
     changes: list[Change] = []
-    for path in paths:
+    for path in status_paths:
+        if not (source_root / path).is_file():
+            continue
+        changes.append(Change('M', path))
+    seen = set(status_paths)
+    for path in tracked_ignored:
+        if path in seen:
+            continue
         source = source_root / path
         target = backup_root / path
         if not source.is_file():
@@ -847,6 +870,43 @@ def backup_dirty_changes(backup_root: Path, *, source_root: Path = ROOT) -> list
             continue
         changes.append(Change('M', path))
     return sorted(changes, key=lambda change: change.path)
+
+
+def mirrored_pending_paths(backup_root: Path, paths: list[str], *,
+                           source_root: Path = ROOT) -> list[str]:
+    """盘上内容已等于主仓 ``HEAD``、但备份仓 ``HEAD`` 仍是旧版的路径（写盘未入库）。
+
+    这是「并发同步抢跑」的判定：只有主仓该路径已提交且工作区干净、备份盘上 blob 与
+    主仓 ``HEAD`` 完全一致、备份仓 ``HEAD`` 又不一致时才算。主仓在途（工作区 ≠ HEAD）
+    的路径一律不算，避免替别的会话提交未完成内容。
+    """
+    out: list[str] = []
+    for rel in paths:
+        target = backup_root / rel
+        if not target.is_file():
+            continue
+        src_head = _head_blob(source_root, rel)
+        if src_head is None or _blob_id(source_root, rel) != src_head:
+            continue
+        if _blob_id(backup_root, rel) != src_head:
+            continue
+        if _head_blob(backup_root, rel) == src_head:
+            continue
+        out.append(rel)
+    return sorted(out)
+
+
+def backup_written_paths(backup_root: Path, decisions: list[SyncDecision],
+                         sweep: list[Change], *,
+                         source_root: Path = ROOT) -> list[str]:
+    """本次备份仓应提交的路径集合：实际写入/删除 ∪ 并发同步已写盘未入库 ∪ 索引缺口。"""
+    written = {
+        item.path for item in decisions if item.action in {'copy', 'delete'}
+    }
+    sweep_paths = [change.path for change in sweep]
+    written |= set(mirrored_pending_paths(backup_root, sweep_paths, source_root=source_root))
+    written |= _index_gap_paths(backup_root, sweep_paths)
+    return sorted(written)
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -946,6 +1006,33 @@ def classify_backup_paths(
     )
 
 
+def _empty_paths_state(backup_root: Path, *, source_root: Path = ROOT) -> str:
+    """待提交路径为空时的结论：真无变更 / 并发同步已写盘未入库 / 主仓在途。
+
+    静默返回旧 HEAD 正是 2026-12-29 漏带的直接原因（备份盘有内容、备份仓无提交），
+    所以这里必须逐类点名：``dirty``（主仓已提交、备份仓未入库）算漏项、状态写「未收口」；
+    主仓同样未提交的在途项只告警，不替别的会话收口。
+    """
+    from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 延迟导入避免循环
+
+    state = bcc.git_state(backup_root, source_root=source_root)
+    if not state.dirty and not state.inflight:
+        return '备份仓无实际写入，未提交'
+    if state.dirty:
+        sample = '、'.join(item[3:] for item in state.dirty[:5])
+        more = f' 等 {len(state.dirty)} 项' if len(state.dirty) > 5 else ''
+        print(f'备份仓有 {len(state.dirty)} 项未提交改动（并发同步已写盘、内容与主仓 HEAD '
+              f'一致但未入库）：{sample}{more}；本次未给路径，未提交', file=sys.stderr)
+    if state.inflight:
+        sample = '、'.join(item[3:] for item in state.inflight[:5])
+        more = f' 等 {len(state.inflight)} 项' if len(state.inflight) > 5 else ''
+        print(f'备份仓有 {len(state.inflight)} 项未提交改动（主仓同样未提交，属在途，'
+              f'不替其收口）：{sample}{more}；本次未给路径，未提交', file=sys.stderr)
+    total = len(state.dirty) + len(state.inflight)
+    kind = '并发同步未入库' if state.dirty else '主仓在途未提交'
+    return f'备份仓 {total} 项未提交（{kind}），未收口'
+
+
 def commit_backup(
     backup_root: Path,
     paths: list[str],
@@ -965,7 +1052,7 @@ def commit_backup(
     paths = sorted(set(paths))
     short = _git(['rev-parse', '--short', 'HEAD'], cwd=backup_root).stdout.strip()
     if not paths:
-        return short, '备份仓无实际写入，未提交'
+        return short, _empty_paths_state(backup_root, source_root=source_root)
     normal, forced, untracked, skipped = classify_backup_paths(
         backup_root, paths, source_root=source_root,
     )
@@ -1934,17 +2021,12 @@ def finalize_apply(
     if sweep:
         paths = _format_paths([change.path for change in sweep])
         emit(f'备份仓追平历史漏带 {len(sweep)} 项：{paths}')
-    written = {
-        item.path for item in decisions if item.action in {'copy', 'delete'}
-    }
-    # 内容一致但备份仓尚未跟踪的追平项（多为 .gitignore 命中的 add -f 路径）：
-    # 判定是 same 不写盘，但必须补进备份仓索引，否则永远漏带。
-    written |= _index_gap_paths(backup_root, [change.path for change in sweep])
-    written = sorted(written)
+    written = backup_written_paths(backup_root, decisions, sweep)
     backup_short, push_state = commit_backup(backup_root, written, head, push=push)
     emit(f'备份仓 {backup_short}｜{push_state}')
     consistency = run_consistency_check(backup_root, full=getattr(args, 'full', False),
-                                       require_clean_git=True)
+                                       require_clean_git=True,
+                                       source_paths=[change.path for change in actual])
     log_path = write_sync_log(head, decisions, consistency)
     log_rel = log_path.relative_to(ROOT).as_posix()
     if isinstance(consistency, dict):
@@ -1986,8 +2068,18 @@ def finalize_apply(
         if isinstance(consistency, dict) and consistency.get('git_clean') is False:
             suffix += (f'｜备份仓git脏{consistency.get("git_dirty_count")}'
                        f'/未推送{consistency.get("git_ahead")}')
+            if consistency.get('git_head_gap_count'):
+                suffix += f'/缺镜像{consistency.get("git_head_gap_count")}'
         print(f'收口 {short}｜备份 {backup_short}（{push_state}）｜对账 {check}'
               f'{suffix}｜流水 {token_result["state"]}')
+    unclosed = isinstance(consistency, dict) and (
+        consistency.get('blocking') or consistency.get('git_clean') is False
+    )
+    if unclosed:
+        # 内容级三数全绿也可能「提交没落」：git 层未收口必须让收尾失败，不能只告警。
+        print('收尾未完成：备份仓 git 层未收口（缺镜像 / 未推送 / 已提交未入库），'
+              f'详见 {log_rel}', file=sys.stderr)
+        return 4
     return 0
 
 

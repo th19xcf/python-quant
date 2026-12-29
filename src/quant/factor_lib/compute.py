@@ -10,7 +10,19 @@ import polars as pl
 from loguru import logger
 
 from src.quant.factor_lib import factors as _factors
+from src.quant.factor_lib.industry import IndustryTableError, attach_industry
 from src.quant.factor_lib.registry import FactorSpec, computable_specs
+
+
+def _attach_industry(panel: pl.DataFrame) -> pl.DataFrame:
+    """补 ``ind_code``（行业中性因子输入）；维表不可用时只告警，由该因子自己失败。"""
+    if 'ind_code' in panel.columns:
+        return panel
+    try:
+        return attach_industry(panel)
+    except IndustryTableError as exc:
+        logger.warning(f'行业 PIT 不可用，行业中性因子将计算失败：{exc}')
+        return panel
 
 
 @dataclass
@@ -40,6 +52,7 @@ def compute_all(
     """
     _factors.load_all()
     specs = computable_specs(categories)
+    panel = _attach_industry(panel)
     base = panel.select(['date', 'ts_code', 'close', 'volume', 'next_tradable'])
     failures: dict[str, str] = {}
     names: list[str] = []

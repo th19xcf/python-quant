@@ -65,15 +65,23 @@ HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 `
   复算不等）才算失败，并按文件清单逐条打印；不带 ``--sync`` 时只读报错，不做任何写入；
 - ``extra`` 一律不删除（只增不删红线），只在 git 范围时判红灯，镜像范围只登记。
 
-**git 侧两项闸门**（``--require-clean-git``，2026-12-26，默认关闭）：本工具原先只比
+**git 侧三项闸门**（``--require-clean-git``，2026-12-26 起，默认关闭）：本工具原先只比
 文件内容，而镜像（``mirror_backup``）只写盘、提交责任在收尾
 （``finalize_commit.commit_backup``）。某单跑完镜像却没走收尾时，备份仓留下 ``M``，
 内容却与主仓一致——逐文件哈希看不出任何差异，于是「文件到位、提交没落、远端缺版本」
-完全静默（2026-12-25 夜间连续漏掉两批）。开关打开后额外判两项：备份仓工作区无
-``M`` / ``??``（``_locks/``、``_archive/`` 等规则排除项与预期独有区除外）；备份仓
-``HEAD`` 与上游（缺省 ``origin/main``）一致、无未推送/未拉取提交。不满足即判 blocking。
-日更两步**不传**该开关（日更可能与别的会话并发提交，会误红）；收尾链
-（``finalize_commit.run_consistency_check``）传 ``require_clean_git=True``。
+完全静默（2026-12-25 夜间连续漏掉两批）。开关打开后额外判三项：
+
+1. 备份仓工作区无「已提交但未入库」的脏项（``M`` / ``??`` 等；``_locks/``、
+   ``_archive/`` 等规则排除项与预期独有区除外）。主仓同样未提交的**在途**改动单列
+   ``inflight`` 并只告警——那是别的会话的在途成果，收尾不得替它提交（2026-12-29）。
+2. 备份仓 ``HEAD`` 与上游（缺省 ``origin/main``）一致，无未推送 / 未拉取提交。
+3. 主仓 ``HEAD`` 有、备份仓 ``HEAD`` 缺或 blob 不同的路径（``head_gap``）：内容三数
+   可以全绿（并发同步已把字节写进备份工作区）而提交没落，这一类必须由 git 层证伪
+   （2026-12-29 事故：主仓 ``2ddd6c4c`` 三文件落盘未入库，后补 ``ef388947``）。
+
+不满足即判 blocking。日更两步**不传**该开关（日更可能与别的会话并发提交，会误红）；
+收尾链（``finalize_commit.run_consistency_check``）传 ``require_clean_git=True``
+并给出本次提交路径，且 blocking 时收尾以退出码 4 失败。
 
 不一致清单写 ``work/logs/backup_consistency_<时间戳>.json``，由日更与收尾的非致命
 巡检步骤按 ``ledger_gate`` 同一 warning 通道告警。
@@ -612,15 +620,25 @@ def _untracked(root: Path) -> list[str]:
 
 @dataclass
 class BackupGitState:
-    """备份仓 git 侧状态：工作区是否干净、``HEAD`` 是否与上游一致（只读）。
+    """备份仓 git 侧状态：工作区是否干净、``HEAD`` 是否与上游及主仓一致（只读）。
 
     ``--require-clean-git`` 专用判据。镜像只写盘、提交责任在收尾
     （``finalize_commit.commit_backup``），所以「文件到位、提交没落」在逐文件哈希
-    上完全不可见；这两项把「备份仓已收口」单独证一遍。``ahead`` 是本地未推送的
-    提交数，``behind`` 是上游有、本地没有的提交数，两者任一非零都算未收口。
+    上完全不可见；这三项把「备份仓已收口」单独证一遍。
+
+    - ``dirty``：已提交但未入库的脏项（主仓该路径已提交、备份仓 HEAD 仍是旧版），
+      属漏项，必须拦；
+    - ``inflight``：主仓同样未提交的在途改动（别的会话正在写），只告警不拦——
+      替它提交等于替别人收口，按「不得处置他单在途成果」只登记；
+    - ``head_gap``：主仓 ``HEAD`` 有、备份仓 ``HEAD`` 缺或 blob 不同的路径，用来抓
+      「并发同步已写盘但提交没落」；
+    - ``ahead`` 是本地未推送的提交数，``behind`` 是上游有、本地没有的提交数，
+      两者任一非零都算未收口。
     """
 
     dirty: list[str] = field(default_factory=list)
+    inflight: list[str] = field(default_factory=list)
+    head_gap: list[str] = field(default_factory=list)
     ahead: int = 0
     behind: int = 0
     upstream: str = ''
@@ -630,11 +648,12 @@ class BackupGitState:
 
     @property
     def clean(self) -> bool:
-        """工作区无未提交项（例外已过滤），且与上游比对成功且一致。"""
-        return not self.error and not self.dirty and not self.ahead and not self.behind
+        """无未提交漏项、无未镜像提交，且与上游比对成功且一致。"""
+        return (not self.error and not self.dirty and not self.head_gap
+                and not self.ahead and not self.behind)
 
     def summary(self) -> str:
-        """人读一行：不干净时点名是哪一类（工作区 / 未推送），干净时写明基准。"""
+        """人读一行：不干净时点名是哪一类（工作区 / 未镜像 / 未推送），干净时写明基准。"""
         parts: list[str] = []
         if self.error:
             parts.append(f'无法判定（{self.error}）')
@@ -642,10 +661,16 @@ class BackupGitState:
             sample = '、'.join(self.dirty[:5])
             more = f' 等 {len(self.dirty)} 项' if len(self.dirty) > 5 else ''
             parts.append(f'工作区不干净（{sample}{more}）')
+        if self.head_gap:
+            sample = '、'.join(self.head_gap[:5])
+            more = f' 等 {len(self.head_gap)} 项' if len(self.head_gap) > 5 else ''
+            parts.append(f'未镜像进备份仓提交（{sample}{more}）')
         if self.ahead or self.behind:
             parts.append(
                 f'未推送/未同步（{self.upstream or "上游"}：领先 {self.ahead}、落后 {self.behind}）'
             )
+        if self.inflight:
+            parts.append(f'另有 {len(self.inflight)} 项主仓在途未提交（不拦收口）')
         if self.note:
             parts.append(self.note)
         if not parts:
@@ -659,6 +684,10 @@ class BackupGitState:
             'git_upstream': self.upstream,
             'git_dirty_count': len(self.dirty),
             'git_dirty': self.dirty,
+            'git_head_gap_count': len(self.head_gap),
+            'git_head_gap': self.head_gap,
+            'git_inflight_count': len(self.inflight),
+            'git_inflight': self.inflight,
             'git_ahead': self.ahead,
             'git_behind': self.behind,
             'git_note': self.note,
@@ -701,11 +730,75 @@ def _upstream_ref(root: Path) -> str:
     return ''
 
 
-def git_state(root: Path) -> BackupGitState:
-    """备份仓 git 侧状态：未提交清单 + 与上游的领先/落后条数（只读，绝不改工作区）。"""
+def _head_blob(root: Path, rel: str) -> str | None:
+    """``HEAD:<rel>`` 的 blob 哈希；该路径不在 HEAD 中（或非仓库）返回 ``None``。"""
+    proc = _git(root, ['rev-parse', '--verify', f'HEAD:{rel}'])
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and out else None
+
+
+def _worktree_blob(root: Path, rel: str) -> str | None:
+    """工作区文件的 blob 哈希；文件不存在返回 ``None``（用来判「主仓是否在途」）。"""
+    if not (root / rel).is_file():
+        return None
+    proc = _git(root, ['hash-object', '--', rel])
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and out else None
+
+
+def split_inflight(entries: list[str], source_root: Path | None) -> tuple[list[str], list[str]]:
+    """把备份仓脏项分成「已提交未入库」与「主仓在途」两类。
+
+    判定只看主仓：该路径主仓工作区 blob 与 ``主仓 HEAD`` 不同（或主仓根本没有该文件
+    的提交）即视为在途，别的会话还没提交完，收尾不得替它提交；其余一律算漏项。
+    ``source_root`` 缺失（非仓库 / 未给）时无法区分，全部按漏项处理，宁可拦下。
+    """
+    if source_root is None:
+        return list(entries), []
+    uncommitted: list[str] = []
+    inflight: list[str] = []
+    for item in entries:
+        rel = item[3:]
+        src_head = _head_blob(source_root, rel)
+        src_blob = _worktree_blob(source_root, rel)
+        if src_blob is not None and src_blob != src_head:
+            inflight.append(item)
+        else:
+            uncommitted.append(item)
+    return uncommitted, inflight
+
+
+def source_head_paths(source_root: Path) -> list[str]:
+    """主仓 ``HEAD`` 最近一次提交里的路径（手工跑本工具时用来判「未镜像」）。"""
+    proc = _git(source_root, ['diff-tree', '--root', '--no-commit-id', '--name-only',
+                             '-r', '-z', 'HEAD'])
+    if proc.returncode != 0:
+        return []
+    return sorted(rel for rel in proc.stdout.split('\0') if rel and not is_excluded(rel))
+
+
+def head_gap_paths(root: Path, source_root: Path, paths: list[str]) -> list[str]:
+    """主仓 ``HEAD`` 有、备份仓 ``HEAD`` 缺或 blob 不同的路径（未镜像进备份提交）。"""
+    gap: list[str] = []
+    for rel in paths:
+        if _head_blob(source_root, rel) != _head_blob(root, rel):
+            gap.append(rel)
+    return sorted(gap)
+
+
+def git_state(root: Path, *, source_root: Path | None = None,
+              paths: list[str] | None = None) -> BackupGitState:
+    """备份仓 git 侧状态：未提交漏项 / 未镜像提交 / 与上游的领先落后（只读）。
+
+    ``source_root`` + ``paths`` 给出时加判「主仓已提交、备份仓未提交」的路径
+    （``head_gap``）；工作区脏项按 :func:`split_inflight` 分出在途项，只告警不拦。
+    """
     state = BackupGitState()
     try:
-        state.dirty = collect_git_dirty(root)
+        entries = collect_git_dirty(root)
+        state.dirty, state.inflight = split_inflight(entries, source_root)
+        if source_root is not None and paths:
+            state.head_gap = head_gap_paths(root, source_root, paths)
         state.upstream = _upstream_ref(root)
         if not state.upstream:
             state.note = '无上游分支引用，仅判工作区是否干净'
@@ -878,9 +971,10 @@ def main(argv: list[str] | None = None) -> int:
                         full=args.full, git_scope=git_rels, stat_cache=stat_cache,
                         expected_only=expected_only)
     if args.require_clean_git:
-        # 只读 git 状态：加判「备份仓已收口」（工作区干净、HEAD 与上游一致）。
+        # 只读 git 状态：加判「备份仓已收口」（工作区干净、提交已镜像、HEAD 与上游一致）。
         report.git_strict = True
-        report.git = git_state(dst_root)
+        report.git = git_state(dst_root, source_root=args.src,
+                               paths=source_head_paths(args.src))
     path = write_report(report, args.out_dir)
 
     if args.json:
@@ -904,7 +998,11 @@ def main(argv: list[str] | None = None) -> int:
         if report.git is not None:
             print(f'备份仓 git：{report.git.summary()}')
             for item in report.git.dirty[:20]:
-                print(f'  DIRTY   {item}（备份仓未提交）')
+                print(f'  DIRTY   {item}（备份仓未提交，属漏项）')
+            for rel in report.git.head_gap[:20]:
+                print(f'  GAP     {rel}（主仓已提交，备份仓 HEAD 未镜像）')
+            for item in report.git.inflight[:20]:
+                print(f'  INFLIGHT {item}（主仓同样未提交，不拦收口）')
         for rel in report.missing:
             print(f'  MISSING {rel}')
         for rel in report.behind:
