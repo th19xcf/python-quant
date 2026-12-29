@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,8 +49,12 @@ QUOTES_LAYOUT_VALUES = (QUOTES_LAYOUT_FLAT, QUOTES_LAYOUT_SHARDED, QUOTES_LAYOUT
 
 #: 分片文件名约定（新布局）。
 QUOTE_HISTORY_NAME = 'history.parquet'
-QUOTE_CURRENT_NAME = 'current.parquet'
+#: 增量段分片名前缀；合法分片名形如 ``current_YYYYMMDD.parquet``。
+QUOTE_CURRENT_PREFIX = 'current'
+#: 侧车名（替代旧布局的 ``<ts_code>.manifest.json``）。
 QUOTE_INDEX_NAME = 'index.json'
+#: ``current`` 分片名的严格格式：``current_`` + 8 位日期 + ``.parquet``。
+QUOTE_CURRENT_SHARD_RE = re.compile(r'^current_(\d{8})\.parquet$')
 
 
 class LayoutConfigError(ValueError):
@@ -56,6 +62,33 @@ class LayoutConfigError(ValueError):
 
     静默降级成旧布局会让「以为切了」的读侧跑到错误路径上（DG-27），故直接抛。
     """
+
+
+class ShardNameError(ValueError):
+    """``current`` 分片名解析不出日期（缺日期 / 日期非法 / 命名变形）。
+
+    名字一旦解析不出日期，合并顺序就只能退回字符串序；字符串序在命名变形时
+    会静默算错值（``current.parquet`` 恒排最前，压住后写的日分片），故直接抛错。
+    """
+
+
+def current_shard_name(shard_day: date) -> str:
+    """按日期生成 ``current`` 分片名（日期 = 该分片数据的末日）。"""
+    return f'{QUOTE_CURRENT_PREFIX}_{shard_day:%Y%m%d}.parquet'
+
+
+def current_shard_date(name: str) -> date:
+    """把 ``current`` 分片名解析成日期；解析不出直接抛 :class:`ShardNameError`。"""
+    match = QUOTE_CURRENT_SHARD_RE.match(str(name))
+    if match is None:
+        raise ShardNameError(
+            f'current 分片名解析不出日期: {name!r}；'
+            f'期望 {QUOTE_CURRENT_PREFIX}_YYYYMMDD.parquet')
+    try:
+        return datetime.strptime(match.group(1), '%Y%m%d').date()
+    except ValueError as exc:
+        raise ShardNameError(
+            f'current 分片名日期非法: {name!r}（{match.group(1)}）: {exc}') from exc
 
 
 def quotes_layout(root: Path | str) -> str:

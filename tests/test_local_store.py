@@ -42,7 +42,12 @@ from src.data.local_store.factor_rebuild import (
     rebuild_factors_from_local,
     reconcile_covered_sidecar,
 )
-from src.data.local_store.paths import LayoutConfigError
+from src.data.local_store.paths import (
+    LayoutConfigError,
+    ShardNameError,
+    current_shard_date,
+    current_shard_name,
+)
 from src.data.local_store.session_guard import filter_intraday_rows
 from src.data.local_store.store import (
     LocalFactorStore,
@@ -177,7 +182,7 @@ def test_layout_switch_absent_keeps_flat_paths(tmp_path):
 
 
 def test_layout_sharded_paths_follow_contract(tmp_path):
-    """开关为 sharded_v1：三段路径符合两段式约定，旧布局路径解析仍可用。"""
+    """开关为 sharded_v1：两段路径符合约定，旧布局路径解析仍可用。"""
     layout = tmp_path / 'meta' / 'layout.json'
     layout.parent.mkdir(parents=True, exist_ok=True)
     layout.write_text(json.dumps({'quotes_layout': 'sharded_v1'}), encoding='utf-8')
@@ -187,12 +192,29 @@ def test_layout_sharded_paths_follow_contract(tmp_path):
     assert store.quotes_layout() == 'sharded_v1'
     assert store.quote_dir('stock', '600000.SH') == base
     assert store.history_path('stock', '600000.SH') == base / 'history.parquet'
-    assert store.current_path('stock', '600000.SH') == base / 'current.parquet'
+    assert store.current_shard_path(
+        'stock', '600000.SH', date(2024, 1, 5)) == base / 'current_20240105.parquet'
     assert store.index_path('stock', '600000.SH') == base / 'index.json'
-    assert store.read_paths('stock', '600000.SH') == (
-        base / 'history.parquet', base / 'current.parquet')
+    # 无 current 分片时只返回 history 一段，不伪造带日期的空路径
+    assert store.read_paths('stock', '600000.SH') == (base / 'history.parquet',)
     # 旧布局解析分支保留：单文件路径不因开关变化
     assert store.quote_path('stock', '600000.SH').name == '600000.SH.parquet'
+
+
+def test_current_shard_name_parses_date_or_raises():
+    """分片名必须能解析成日期：合法名往返一致，任何变形直接报错。"""
+    assert current_shard_name(date(2024, 1, 5)) == 'current_20240105.parquet'
+    assert current_shard_date('current_20240105.parquet') == date(2024, 1, 5)
+    for bad in (
+        'current.parquet',
+        'current_2024015.parquet',
+        'current_20240105.parq',
+        'current_20241340.parquet',
+        'current_latest.parquet',
+        'history.parquet',
+    ):
+        with pytest.raises(ShardNameError):
+            current_shard_date(bad)
 
 
 def test_layout_invalid_value_raises(tmp_path):
@@ -266,24 +288,46 @@ def test_sharded_read_only_history(tmp_path):
 
 
 def test_sharded_read_history_plus_two_current_shards(tmp_path):
-    """history + 2 个 current 日分片：按文件名顺序合并，行按 date 升序。"""
+    """history + 2 个 current 日分片：按解析出的日期升序合并，行按 date 升序。"""
     _write_layout(tmp_path)
     base = _sharded_dir(tmp_path)
     base.mkdir(parents=True)
     history = _shard_frame([('2024-01-02', 10.0)])
     history.write_parquet(base / 'history.parquet')
-    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    # 故意乱序落盘：后写的日期更早，验证合并不依赖文件创建/枚举顺序
     _shard_frame([('2024-01-04', 10.8)]).write_parquet(
-        base / 'current.20240104.parquet')
+        base / 'current_20240104.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(
+        base / 'current_20240103.parquet')
     store = LocalQuoteStore(tmp_path)
 
-    assert len(store.read_paths('stock', '600000.SH')) == 3
+    assert [path.name for path in store.read_paths('stock', '600000.SH')] == [
+        'history.parquet', 'current_20240103.parquet', 'current_20240104.parquet']
     merged = store.read_file('stock', '600000.SH')
     assert merged['date'].to_list() == [
         date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
     assert merged['close'].to_list() == [10.0, 10.5, 10.8]
     assert merged.columns == history.columns
     assert merged.dtypes == history.dtypes
+
+
+def test_sharded_read_non_date_shard_name_raises(tmp_path):
+    """分片名解析不出日期直接报错：不再退回字符串序静默给出错误取值。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'history.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(
+        base / 'current_20240103.parquet')
+    # 命名变形（缺日期 / 非八位）：必须报错而不是混进合并
+    for bad in ('current.parquet', 'current_latest.parquet'):
+        (base / bad).write_bytes((base / 'current_20240103.parquet').read_bytes())
+        store = LocalQuoteStore(tmp_path)
+        with pytest.raises(ShardNameError):
+            store.read_paths('stock', '600000.SH')
+        with pytest.raises(ShardNameError):
+            store.read_file('stock', '600000.SH')
+        (base / bad).unlink()
 
 
 def test_sharded_read_overlap_takes_current(tmp_path):
@@ -295,7 +339,7 @@ def test_sharded_read_overlap_takes_current(tmp_path):
     history.write_parquet(base / 'history.parquet')
     # 压实中断现场：history 已并入 01-03，current 仍有 01-03 且值为源端最新
     _shard_frame([('2024-01-03', 11.5), ('2024-01-04', 12.0)]).write_parquet(
-        base / 'current.parquet')
+        base / 'current_20240104.parquet')
     store = LocalQuoteStore(tmp_path)
 
     merged = store.read_file('stock', '600000.SH')
@@ -321,7 +365,7 @@ def test_sharded_read_empty_shard_is_skipped(tmp_path):
         'ts_code': pl.Utf8, 'date': pl.Date,
         'close': pl.Float64, 'amount': pl.Float64,
     }).write_parquet(base / 'history.parquet')
-    _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'current.parquet')
+    _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'current_20240102.parquet')
     store = LocalQuoteStore(tmp_path)
 
     merged = store.read_file('stock', '600000.SH')
@@ -339,7 +383,7 @@ def test_sharded_read_missing_index_json_is_not_required(tmp_path):
     base = _sharded_dir(tmp_path)
     base.mkdir(parents=True)
     _shard_frame([('2024-01-02', 10.0)]).write_parquet(base / 'history.parquet')
-    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current_20240103.parquet')
     store = LocalQuoteStore(tmp_path)
 
     assert not (base / 'index.json').exists()
@@ -356,13 +400,122 @@ def test_sharded_read_corrupt_shard_raises(tmp_path):
     base = _sharded_dir(tmp_path)
     base.mkdir(parents=True)
     (base / 'history.parquet').write_bytes(b'not a parquet file')
-    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current.parquet')
+    _shard_frame([('2024-01-03', 10.5)]).write_parquet(base / 'current_20240103.parquet')
     store = LocalQuoteStore(tmp_path)
 
     with pytest.raises(pl.exceptions.PolarsError):
         store.read_file('stock', '600000.SH')
     with pytest.raises(pl.exceptions.PolarsError):
         store.shard_metrics('stock', '600000.SH')
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_sharded_write_only_appends_new_rows_to_current(tmp_path):
+    """增量写入：history 一字不动，只写新增行到当日分片，index.json 与分片对齐。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    frame = make_frame(rows=5)  # 2024-01-02 ~ 2024-01-06
+    frame.head(3).write_parquet(base / 'history.parquet')
+    history_before = _sha256_file(base / 'history.parquet')
+
+    store = LocalQuoteStore(tmp_path)
+    assert store.write_daily('stock', '600000.SH', frame, full=True,
+                             source_mtime_ns=7) == 2
+    assert _sha256_file(base / 'history.parquet') == history_before
+    assert [p.name for p in store.current_shards('stock', '600000.SH')] == [
+        'current_20240106.parquet']
+    shard = base / 'current_20240106.parquet'
+    assert pl.read_parquet(shard).equals(frame.tail(2))
+    assert store.read_file('stock', '600000.SH').equals(frame)
+
+    store.flush_meta()
+    cov = LocalQuoteStore(tmp_path).coverage('stock', '600000.SH')
+    assert (cov.rows, cov.start, cov.end) == (
+        5, date(2024, 1, 2), date(2024, 1, 6))
+
+    index = json.loads((base / 'index.json').read_text(encoding='utf-8'))
+    assert set(index['shards']) == {'history.parquet', 'current_20240106.parquet'}
+    assert index['compacted_through'] == '2024-01-04'
+    assert index['date_range'] == ['2024-01-02', '2024-01-06']
+    assert index['rows'] == 5
+    for name, entry in index['shards'].items():
+        path = base / name
+        assert entry['path'] == name
+        assert entry['bytes'] == path.stat().st_size
+        assert entry['sha256'] == _sha256_file(path)
+        assert entry['rows'] == pl.read_parquet(path).height
+        assert entry['columns'] == frame.columns
+        assert entry['dtypes']['date'] == 'Date'
+    assert index['shards']['history.parquet']['date_range'] == [
+        '2024-01-02', '2024-01-04']
+    assert index['shards']['history.parquet']['role'] == 'history'
+    assert index['shards']['current_20240106.parquet']['role'] == 'current'
+
+
+def test_sharded_write_idempotent_and_source_wins(tmp_path):
+    """同日重复构建不产生分片/重复行；同日期变更按源为准覆盖旧值。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    frame = make_frame(rows=5)
+    frame.head(3).write_parquet(base / 'history.parquet')
+    store = LocalQuoteStore(tmp_path)
+    assert store.write_daily('stock', '600000.SH', frame, full=True) == 2
+    shard = base / 'current_20240106.parquet'
+    before = _sha256_file(shard)
+
+    # 同一天重复构建同一标的：不新增分片、不写重复行、文件不动
+    assert store.write_daily('stock', '600000.SH', frame, full=True) == 0
+    assert [p.name for p in store.current_shards('stock', '600000.SH')] == [
+        'current_20240106.parquet']
+    assert _sha256_file(shard) == before
+    assert pl.read_parquet(shard).height == 2
+
+    # 同日期内容变更：源为准覆盖，仍只有一个分片、仍两行
+    changed = frame.with_columns(
+        pl.when(pl.col('date') == date(2024, 1, 6))
+        .then(pl.col('close') + 0.25).otherwise(pl.col('close')).alias('close'))
+    assert store.write_daily('stock', '600000.SH', changed, full=True) == 1
+    assert [p.name for p in store.current_shards('stock', '600000.SH')] == [
+        'current_20240106.parquet']
+    updated = pl.read_parquet(shard)
+    assert updated.height == 2
+    assert updated['close'].to_list() == [13.0, 14.25]
+    assert updated.equals(changed.tail(2))
+
+    # 落在 history 区间的同日修正不写 current（改写压实段须整只重压实）
+    history_before = _sha256_file(base / 'history.parquet')
+    older = changed.with_columns(
+        pl.when(pl.col('date') == date(2024, 1, 3))
+        .then(pl.col('close') + 1.0).otherwise(pl.col('close')).alias('close'))
+    assert store.write_daily('stock', '600000.SH', older, full=True) == 0
+    assert _sha256_file(base / 'history.parquet') == history_before
+    assert store.read_file('stock', '600000.SH')['close'].to_list() == [
+        10.0, 11.0, 12.0, 13.0, 14.25]
+
+
+def test_sharded_write_next_day_adds_second_shard(tmp_path):
+    """次日构建新增第二片：两片按日期排序合并，旧片不被重写。"""
+    _write_layout(tmp_path)
+    base = _sharded_dir(tmp_path)
+    base.mkdir(parents=True)
+    frame = make_frame(rows=5)
+    frame.head(3).write_parquet(base / 'history.parquet')
+    store = LocalQuoteStore(tmp_path)
+    assert store.write_daily('stock', '600000.SH', frame.head(4), full=True) == 1
+    first = base / 'current_20240105.parquet'
+    first_sha = _sha256_file(first)
+
+    assert store.write_daily('stock', '600000.SH', frame, full=True) == 1
+    assert [p.name for p in store.current_shards('stock', '600000.SH')] == [
+        'current_20240105.parquet', 'current_20240106.parquet']
+    assert _sha256_file(first) == first_sha
+    assert store.read_file('stock', '600000.SH').equals(frame)
+    assert store.shard_metrics('stock', '600000.SH')['pending_compact_rows'] == 2
 
 
 def test_is_stale_uses_source_mtime(tmp_path):
