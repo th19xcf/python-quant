@@ -145,7 +145,7 @@ def test_te_requires_benchmark_and_calendar_alignment():
     assert no_bench['status'] == 'requires_data'
 
     returns = {'A': _series([0.01] * 60)}
-    partial_bench = {day: 0.0 for day in DATES[-30:]}
+    partial_bench = dict.fromkeys(DATES[-30:], 0.0)
     _, broken = constraints.apply_te(weights, 0.05, returns, partial_bench,
                                      DATES[-1], 60)
     assert broken['status'] == 'requires_data'
@@ -156,7 +156,7 @@ def test_te_binary_search_scale_and_relaxed_flag():
     weights = {'A': 1.0}
     values = [0.02 if i % 2 else -0.02 for i in range(60)]
     returns = {'A': _series(values)}
-    flat_bench = {day: 0.0001 for day in DATES[-60:]}
+    flat_bench = dict.fromkeys(DATES[-60:], 0.0001)
 
     scaled, report = constraints.apply_te(weights, 0.01, returns, flat_bench,
                                           DATES[-1], 60)
