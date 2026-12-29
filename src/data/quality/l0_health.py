@@ -96,10 +96,21 @@ def _load_stock_quotes(root: Path) -> pl.DataFrame:
 
     只合并扫描次数：A3 价格合法、A5 涨跌停、A7 退市匹配与自建交易日历共用
     同一份帧，不改变任何检查的判据、阈值与扫描范围（仍为全历史、全标的）。
+    整帧按文件签名进共享扫描缓存：同进程内 ``quality_gate`` 已加载的整帧可直接
+    投影复用，不再重读同一批 parquet。
     """
-    return (pl.scan_parquet(_stock_quote_glob(root))
-            .select('date', 'ts_code', 'open', 'high', 'low', 'close')
-            .collect())
+    from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
+
+    columns = ('date', 'ts_code', 'open', 'high', 'low', 'close')
+
+    def load() -> pl.DataFrame:
+        return (pl.scan_parquet(_stock_quote_glob(root))
+                .select(*columns).collect())
+
+    files = tuple(sorted((Path(root) / 'quotes' / 'stock').glob('*/*.parquet')))
+    if not files:
+        return load()
+    return _scan_cache().frame('quotes_stock', files, columns, load)
 
 
 def _load_stock_dates(root: Path, quotes: pl.DataFrame | None = None

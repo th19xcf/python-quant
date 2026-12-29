@@ -645,6 +645,12 @@ def quotes_end(store_root: Path | str) -> date | None:
         return None
     cache = _scan_cache()
 
+    # 同进程内 ``quality_gate`` 已加载整帧时直接投影取 max：口径是同一批文件、
+    # 同一列，只是不再重读一遍 9,967 个 parquet（缓存未命中时回退原扫描路径）。
+    peek = cache.frame_peek(files, ['date'])
+    if peek is not None:
+        return _coerce_date(peek['date'].max())
+
     def factory() -> date | None:
         found = pl.scan_parquet(
             [str(p) for p in files], extra_columns='ignore',

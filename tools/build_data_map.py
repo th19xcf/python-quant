@@ -324,10 +324,13 @@ def _stat_text(value: Any) -> str:
     return str(value)
 
 
-def _stat_range(path: Path, column: str) -> tuple[str, str]:
-    """用页脚列统计取 min/max；统计缺失时返回空串。"""
+def _stat_range(meta: Any, column: str) -> tuple[str, str]:
+    """用页脚列统计取 min/max；统计缺失时返回空串。
+
+    页脚元数据由调用方打开一次后传入：同一文件的 ``num_rows`` 与列统计共用同一次
+    ``ParquetFile`` 解析，不再逐文件重复读页脚（判据与取值不变）。
+    """
     try:
-        meta = pq.ParquetFile(path).metadata
         index = list(meta.schema.names).index(column)
     except (OSError, ValueError):
         return '', ''
@@ -353,12 +356,13 @@ def _measure(unit: TableUnit) -> None:
     high = ''
     for path in unit.files:
         try:
-            rows += pq.ParquetFile(path).metadata.num_rows
+            meta = pq.ParquetFile(path).metadata
         except (OSError, ValueError):
             rows = -1
             break
+        rows += meta.num_rows
         if unit.date_col:
-            col_low, col_high = _stat_range(path, unit.date_col)
+            col_low, col_high = _stat_range(meta, unit.date_col)
             if not col_low:
                 continue
             low = col_low if not low or col_low < low else low

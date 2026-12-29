@@ -251,8 +251,6 @@ WORK_LOG_DIR = ROOT / 'work' / 'logs'
 #: 日更质量闸门违规清单落点：``reports/`` 已被 ``.gitignore`` 忽略（不入库），
 #: 只留当日一个目录 ``quality_gate_<交易日>/``（违规 CSV + 一页摘要）。
 QUALITY_GATE_REPORTS = ROOT / 'reports'
-#: L0 体检（A1–A14，全市场）单次上限：与日更其它全市场步骤同量级，超时只记告警。
-L0_HEALTH_TIMEOUT_S = 3 * 3600
 #: 日线收盘判定口径（与 ``src.data.tencent.daily_fill`` 一致）：15:05 前当日 K
 #: 线未完成，最近「已完成」交易日取前一交易日。
 CLOSE_CUTOFF = dtime(15, 5)
@@ -2489,25 +2487,36 @@ def _limit_fallback_warning(root: Path) -> str | None:
 def _run_freshness(root: Path) -> tuple[bool, str]:
     """日更收尾跑一次保鲜体检，返回（是否无 error/warning，单行状态）。
 
+    同进程调用 ``_freshness_tables.main``（``--summary`` 口径逐字保留），使
+    ``quotes_end`` 能复用 ``quality_gate`` 已加载的行情整帧，不再重读 9,967 个
+    parquet；输出行与退出码仍取 CLI 原样，判据与报告字段不变。
+
     同时回放近 30 个交易日的涨跌停表回退量（``_limit_fallback_warning``）：
     表大面积缺行时执行层会静默回退按板块/ST 估算，这里并入同一告警通道，
     只记 warning、不改退出码。
     """
-    cmd = [sys.executable, '-m', 'src.data.quality.freshness', '--summary',
-           '--store-root', str(root)]
-    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
-                          encoding='utf-8', errors='replace')
-    if proc.returncode not in (0, 1):
-        return False, f'体检异常（rc={proc.returncode}）：{(proc.stderr or "").strip()[:200]}'
-    line = (proc.stdout or '').strip().splitlines()
+    import contextlib  # noqa: PLC0415 - 仅本步需要重定向输出
+    import io  # noqa: PLC0415
+
+    from src.data.quality import _freshness_tables as tables  # noqa: PLC0415
+
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            code = tables.main(['--summary', '--store-root', str(root)])
+    except FileNotFoundError as exc:
+        return False, f'体检异常（{exc}）'
+    if code not in (0, 1):
+        return False, f'体检异常（rc={code}）'
+    line = buffer.getvalue().strip().splitlines()
     summary = line[-1] if line else '无输出'
     detail = f'{summary} | {_run_source_recovery(root)}'
     warn = _limit_fallback_warning(root)
     if warn:
         detail += f' | {warn}'
-        if proc.returncode == 0:
+        if code == 0:
             return True, f'{WARNING_TAG}{detail}'
-    return proc.returncode == 0, detail
+    return code == 0, detail
 
 
 def _run_dataset_admission(root: Path) -> tuple[bool, str]:
@@ -5315,28 +5324,23 @@ def _rel_path(path: Path) -> str:
 
 
 def _l0_gate_items(plan: _Plan, out_dir: Path) -> tuple[list[dict[str, Any]], str]:
-    """跑一次 L0 体检（A1–A14，子进程），返回 (违规项清单, 错误说明)。
+    """跑一次 L0 体检（A1–A14），返回 (违规项清单, 错误说明)。
 
-    体检的 ``summary.json`` 与 docs 报告都落在 ``out_dir``（``reports/`` 不入库），
-    不写 ``docs/evidence``。体检未跑通时返回错误说明，由调用方按非致命告警处理，
-    不抛异常、不阻断后续步骤。
+    同进程调用使 L0 与 ``run_daily_quote_gate`` 共用同一份已加载行情整帧（共享
+    扫描缓存按「相对路径 + 大小 + mtime」签名失效），A1–A14 的扫描范围、判据与
+    容差一律不变；产物仍落 ``out_dir``（``reports/`` 不入库）。
     """
-    cmd = [sys.executable, '-m', 'src.data.quality', 'l0-health',
-           '--root', str(plan.root), '--output-dir', str(out_dir),
-           '--docs-dir', str(out_dir)]
+    from src.data.quality import l0_health as module  # noqa: PLC0415
+
     try:
-        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
-                              encoding='utf-8', errors='replace',
-                              timeout=L0_HEALTH_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return [], f'L0 体检超时（>{L0_HEALTH_TIMEOUT_S}s）'
+        module.run_l0_health(plan.root, output_dir=out_dir, docs_dir=out_dir)
+    except Exception as exc:  # noqa: BLE001 - 体检失败按非致命告警
+        return [], f'L0 体检未跑通：{type(exc).__name__}: {exc}'
     summary_path = out_dir / 'summary.json'
     try:
         summary = json.loads(summary_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
-        tail = (proc.stderr or proc.stdout or '').strip().splitlines()
-        return [], (f'L0 体检未跑通（rc={proc.returncode}）：{exc}'
-                    f'；{tail[-1][:200] if tail else "无输出"}')
+        return [], f'L0 体检未跑通：{exc}'
     items: list[dict[str, Any]] = []
     for key, item in sorted((summary.get('items') or {}).items()):
         if str(item.get('status')) != 'violations':
