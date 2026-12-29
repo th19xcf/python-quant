@@ -16,6 +16,7 @@ artifacts 目录。**不导入** ``store.py`` 或任何业务模块，避免循�
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,52 @@ DEFAULT_BACKUP_DIR = 'backups/critical_assets'
 #: 回测运行记录根（结果资产，随 ``data/local_store`` 一并镜像备份且被 .gitignore 覆盖）。
 #: 写侧 runner、读侧工作台与清单页都从这里取，不再各写一份字符串。
 DEFAULT_BACKTEST_RUNS = 'data/local_store/backtest_runs'
+
+#: 布局开关文件（相对列存根）：``{"quotes_layout": "flat_v1" | "switching" | "sharded_v1"}``。
+LAYOUT_META_RELPATH = 'meta/layout.json'
+#: 旧布局：``quotes/<kind>/<market>/<ts_code>.parquet`` 单文件。
+QUOTES_LAYOUT_FLAT = 'flat_v1'
+#: 新布局：``quotes/<kind>/<market>/<ts_code>/{history,current}.parquet`` 两段 + ``index.json``。
+QUOTES_LAYOUT_SHARDED = 'sharded_v1'
+#: 切换中（S3 两次目录改名之间）；按旧布局解析，改名窗口毫秒级。
+QUOTES_LAYOUT_SWITCHING = 'switching'
+#: 合法取值集合（缺字段按 ``flat_v1``，其余取值一律报错）。
+QUOTES_LAYOUT_VALUES = (QUOTES_LAYOUT_FLAT, QUOTES_LAYOUT_SHARDED, QUOTES_LAYOUT_SWITCHING)
+
+#: 分片文件名约定（新布局）。
+QUOTE_HISTORY_NAME = 'history.parquet'
+QUOTE_CURRENT_NAME = 'current.parquet'
+QUOTE_INDEX_NAME = 'index.json'
+
+
+class LayoutConfigError(ValueError):
+    """``meta/layout.json`` 存在但取值非法（拼错 / 未知布局 / 非法 JSON）。
+
+    静默降级成旧布局会让「以为切了」的读侧跑到错误路径上（DG-27），故直接抛。
+    """
+
+
+def quotes_layout(root: Path | str) -> str:
+    """读取布局开关；文件或字段缺失一律等价于旧布局 ``flat_v1``。
+
+    非法取值抛 :class:`LayoutConfigError`，不降级——降级会把路径写错伪装成
+    「该标的没数据」。
+    """
+    path = Path(root) / LAYOUT_META_RELPATH
+    if not path.is_file():
+        return QUOTES_LAYOUT_FLAT
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise LayoutConfigError(f'布局开关不可读: {path}: {exc}') from exc
+    if not isinstance(raw, dict):
+        raise LayoutConfigError(f'布局开关应为 JSON 对象: {path}')
+    value = raw.get('quotes_layout', QUOTES_LAYOUT_FLAT)
+    if value not in QUOTES_LAYOUT_VALUES:
+        raise LayoutConfigError(
+            f'布局开关取值非法: {path} quotes_layout={value!r}；'
+            f'允许的取值为 {list(QUOTES_LAYOUT_VALUES)}')
+    return str(value)
 
 
 def project_root() -> Path:

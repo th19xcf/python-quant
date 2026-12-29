@@ -42,6 +42,7 @@ from src.data.local_store.factor_rebuild import (
     rebuild_factors_from_local,
     reconcile_covered_sidecar,
 )
+from src.data.local_store.paths import LayoutConfigError
 from src.data.local_store.session_guard import filter_intraday_rows
 from src.data.local_store.store import (
     LocalFactorStore,
@@ -155,6 +156,55 @@ def test_covers_full_and_incremental(tmp_path):
     # 增量片段：请求早于存量起点时必须回退，不得当成完整前缀
     assert not reloaded.covers('stock', '000001.SZ', '2024-01-01', '2024-03-10')
     assert reloaded.covers('stock', '000001.SZ', '2024-03-01', '2024-03-10')
+
+
+def test_layout_switch_absent_keeps_flat_paths(tmp_path):
+    """布局开关缺失：路径与读取结果与分流前逐值一致。"""
+    frame = make_frame()
+    store = LocalQuoteStore(tmp_path)
+    store.write_daily('stock', '600000.SH', frame, full=True, source_mtime_ns=1)
+    store.flush_meta()
+
+    reloaded = LocalQuoteStore(tmp_path)
+    assert reloaded.quotes_layout() == 'flat_v1'
+    assert not (tmp_path / 'meta' / 'layout.json').exists()
+    flat = tmp_path / 'quotes' / 'stock' / 'sh' / '600000.SH.parquet'
+    assert reloaded.quote_path('stock', '600000.SH') == flat
+    assert reloaded.read_paths('stock', '600000.SH') == (flat,)
+    out = reloaded.read_daily('stock', '600000.SH', '2024-01-01', '2024-01-10')
+    assert out.height == frame.height
+    assert out['close'].to_list() == frame['close'].to_list()
+
+
+def test_layout_sharded_paths_follow_contract(tmp_path):
+    """开关为 sharded_v1：三段路径符合两段式约定，旧布局路径解析仍可用。"""
+    layout = tmp_path / 'meta' / 'layout.json'
+    layout.parent.mkdir(parents=True, exist_ok=True)
+    layout.write_text(json.dumps({'quotes_layout': 'sharded_v1'}), encoding='utf-8')
+    store = LocalQuoteStore(tmp_path)
+    base = tmp_path / 'quotes' / 'stock' / 'sh' / '600000.SH'
+
+    assert store.quotes_layout() == 'sharded_v1'
+    assert store.quote_dir('stock', '600000.SH') == base
+    assert store.history_path('stock', '600000.SH') == base / 'history.parquet'
+    assert store.current_path('stock', '600000.SH') == base / 'current.parquet'
+    assert store.index_path('stock', '600000.SH') == base / 'index.json'
+    assert store.read_paths('stock', '600000.SH') == (
+        base / 'history.parquet', base / 'current.parquet')
+    # 旧布局解析分支保留：单文件路径不因开关变化
+    assert store.quote_path('stock', '600000.SH').name == '600000.SH.parquet'
+
+
+def test_layout_invalid_value_raises(tmp_path):
+    """非法开关值直接报错，不降级成旧布局。"""
+    layout = tmp_path / 'meta' / 'layout.json'
+    layout.parent.mkdir(parents=True, exist_ok=True)
+    layout.write_text(json.dumps({'quotes_layout': 'sharded_v2'}), encoding='utf-8')
+    store = LocalQuoteStore(tmp_path)
+    with pytest.raises(LayoutConfigError):
+        store.quotes_layout()
+    with pytest.raises(LayoutConfigError):
+        store.read_paths('stock', '600000.SH')
 
 
 def test_is_stale_uses_source_mtime(tmp_path):

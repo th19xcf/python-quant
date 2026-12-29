@@ -43,6 +43,14 @@ from loguru import logger
 
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.expectation import check_quote_file
+from src.data.local_store.paths import (
+    LAYOUT_META_RELPATH,
+    QUOTE_CURRENT_NAME,
+    QUOTE_HISTORY_NAME,
+    QUOTE_INDEX_NAME,
+    QUOTES_LAYOUT_SHARDED,
+)
+from src.data.local_store.paths import quotes_layout as _quotes_layout
 from src.data.local_store.paths import resolve_store_root as _resolve_store_root
 from src.data.quote_schema import (
     QUOTE_COLUMNS,
@@ -169,6 +177,19 @@ def market_of(ts_code: str) -> str:
     return suffix if suffix in {'sh', 'sz', 'bj'} else 'sz'
 
 
+def _concat_shards(paths: tuple[Path, ...]) -> pl.DataFrame:
+    """按读侧路径拼接行情帧；旧布局只有一个路径，等价于原单文件读取。
+
+    P1 只做拼接，两段的 ``unique(subset=['ts_code','date'], keep='last')``
+    去重属 P2（压实中断时两段会有重叠行），在此之前切 ``sharded_v1`` 不保正确。
+    """
+    frames = [pl.read_parquet(path) for path in paths if path.is_file()]
+    if not frames:
+        # 与分流前逐字一致：缺文件仍由原读取抛出，不在这里改判缺失语义。
+        return pl.read_parquet(paths[0])
+    return frames[0] if len(frames) == 1 else pl.concat(frames)
+
+
 @dataclass(frozen=True)
 class Coverage:
     """单标的的本地覆盖度。"""
@@ -201,6 +222,7 @@ class LocalQuoteStore:
         self._meta: Dict[tuple[str, str], dict[str, Any]] = {}
         self._meta_mtime: int | None = None
         self._meta_missing_warned = False
+        self._layout_cache: tuple[int | None, str] | None = None
         self._lock = threading.RLock()
 
     def factor_snapshot_store(self) -> LocalFactorStore:
@@ -221,7 +243,54 @@ class LocalQuoteStore:
         return self.root / 'meta' / 'state.json'
 
     def quote_path(self, data_type: str, ts_code: str) -> Path:
+        """旧布局（``flat_v1``）单文件路径；新布局读取见 :meth:`read_paths`。"""
         return self.root / 'quotes' / data_type / market_of(ts_code) / f'{ts_code}.parquet'
+
+    @property
+    def layout_meta_path(self) -> Path:
+        """布局开关文件 ``meta/layout.json``（缺失即旧布局）。"""
+        return self.root / LAYOUT_META_RELPATH
+
+    def quotes_layout(self) -> str:
+        """当前行情布局（按开关文件 mtime 缓存；非法取值抛 ``LayoutConfigError``）。"""
+        try:
+            mtime = self.layout_meta_path.stat().st_mtime_ns
+        except OSError:
+            mtime = None
+        with self._lock:
+            if self._layout_cache is not None and self._layout_cache[0] == mtime:
+                return self._layout_cache[1]
+        layout = _quotes_layout(self.root)
+        with self._lock:
+            self._layout_cache = (mtime, layout)
+        return layout
+
+    def quote_dir(self, data_type: str, ts_code: str) -> Path:
+        """新布局（``sharded_v1``）单标的目录：``quotes/<kind>/<market>/<ts_code>/``。"""
+        return self.root / 'quotes' / data_type / market_of(ts_code) / ts_code
+
+    def history_path(self, data_type: str, ts_code: str) -> Path:
+        """新布局压实段 ``history.parquet``（[首行, compacted_through]）。"""
+        return self.quote_dir(data_type, ts_code) / QUOTE_HISTORY_NAME
+
+    def current_path(self, data_type: str, ts_code: str) -> Path:
+        """新布局增量段 ``current.parquet``（(compacted_through, 最新交易日]）。"""
+        return self.quote_dir(data_type, ts_code) / QUOTE_CURRENT_NAME
+
+    def index_path(self, data_type: str, ts_code: str) -> Path:
+        """新布局侧车 ``index.json``（两段 rows/bytes/sha256/date_range）。"""
+        return self.quote_dir(data_type, ts_code) / QUOTE_INDEX_NAME
+
+    def read_paths(self, data_type: str, ts_code: str) -> tuple[Path, ...]:
+        """读侧路径分流：旧布局单个文件，新布局 ``(history, current)`` 两段。
+
+        P1 只做路径拼接：两段的合并读取与 ``unique(keep='last')`` 去重属 P2，
+        在此之前把开关切到 ``sharded_v1`` 不保证读侧结果正确。
+        """
+        if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
+            return (self.history_path(data_type, ts_code),
+                    self.current_path(data_type, ts_code))
+        return (self.quote_path(data_type, ts_code),)
 
     def exists(self) -> bool:
         return self.root.is_dir()
@@ -428,18 +497,20 @@ class LocalQuoteStore:
         """
         if not self.enabled or frequency != '1d':
             return None
-        path = self.quote_path(data_type, ts_code)
+        paths = self.read_paths(data_type, ts_code)
         # 先查文件再查覆盖度：路径整体写错时 daily_index 也读不到，
         # 若先判 covers() 会直接返回 None，把故障伪装成「未构建」。
+        # 旧布局只有一个路径，取到的就是它，行为与分流前逐值一致。
         check_quote_file(
-            path, store_root=self.root, data_type=data_type,
+            next((p for p in paths if p.is_file()), paths[0]),
+            store_root=self.root, data_type=data_type,
             ts_code=ts_code, start=start, end=end)
         if not self.covers(data_type, ts_code, start, end):
             return None
 
         start_dt = _as_date(start)
         end_dt = _as_date(end)
-        frame = pl.read_parquet(path)
+        frame = _concat_shards(paths)
         if start_dt is not None:
             frame = frame.filter(pl.col('date') >= start_dt)
         if end_dt is not None:
@@ -448,7 +519,7 @@ class LocalQuoteStore:
             # 文件在、覆盖度也说得通，但区间内一行没有：只可能是停牌或数据缺口。
             # 停牌不在文件级缺失判定里（停牌期间文件仍在），故此处只告警不抛错。
             logger.warning(
-                f"[local-store] 区间内无行情行（停牌或缺口）: {path} "
+                f"[local-store] 区间内无行情行（停牌或缺口）: {paths[0]} "
                 f'{start}~{end}；调用方按空数据处理')
             return None
         return _overlay_factor_snapshot(frame, ts_code, self.factor_snapshot_store())
@@ -466,15 +537,16 @@ class LocalQuoteStore:
         根目录不存在按「尚未构建」处理（首次构建本就如此），但会留一条 ``warn``，
         避免路径写错时整条采集链路无声跑空。
         """
-        path = self.quote_path(data_type, ts_code)
-        if not path.is_file():
+        paths = self.read_paths(data_type, ts_code)
+        primary = next((p for p in paths if p.is_file()), paths[0])
+        if not primary.is_file():
             # 批量扫描场景，预期为空的逐票告警会淹没日志，故降为 debug；
             # 「理应存在」仍然抛错。
             check_quote_file(
-                path, store_root=self.root, data_type=data_type,
+                primary, store_root=self.root, data_type=data_type,
                 ts_code=ts_code, quiet=True, require_root=False)
             return None
-        frame = pl.read_parquet(path)
+        frame = _concat_shards(paths)
         if not with_factors:
             return frame
         return _overlay_factor_snapshot(frame, ts_code, self.factor_snapshot_store())
