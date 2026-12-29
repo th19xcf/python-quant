@@ -817,6 +817,20 @@
         "tools/daily_update.py（double_run / reconcile 两步，critical）",
         "人工复跑门禁"
       ]
+    },
+    {
+      "path": "tools/market_session_probe.py",
+      "category": "日更与数据管线",
+      "purpose": "当日行情探针（只读）：从腾讯日线取上证指数当日 bar，与交易日历交叉判定「日历落后 / 源端滞后 / 正常」，覆盖 maintenance_entry 按日历分流后「实际开市却判休市」导致的行情静默缺口；探针自身异常（网络 / 解析 / 超时）只记一条 info、退出码 0，不改变日更退出码。",
+      "usage": [
+        "python tools/market_session_probe.py --help",
+        "python tools/market_session_probe.py --run --json",
+        "python tools/market_session_probe.py --run --timeout 10"
+      ],
+      "callers": [
+        "tools/daily_update.py（market_probe 步，非致命）",
+        "人工排查当日行情是否静默漏跑"
+      ]
     }
   ],
   "legacy_groups": [

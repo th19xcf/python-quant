@@ -75,7 +75,8 @@ def test_registry_covers_all_tracked_scripts():
     # 2026-12-22 合法新增 tools/daily_audit_gate.py（日更双跑 / 对账两道数值门禁）：57 个。
     # 2026-12-27 新增 tools/build_dep_graph.py：58 个；同日补登记 7 个已跟踪未登记的研究 /
     # 内部模块进 legacy（无稳定 CLI 契约、mypy 未清零，故不升正式入口）：legacy 206 个。
-    assert len(official) == 58
+    # 2026-12-29 补登记 tools/market_session_probe.py（当日行情探针，日更 market_probe 步）：59 个。
+    assert len(official) == 59
     assert len(legacy) == 206
 
 

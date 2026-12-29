@@ -790,9 +790,11 @@ def main():  # noqa: C901 启动分支多且各自早退，拆分收益低于回
             # 实盘启动护栏（外部审查 2026-12-26 工程侧第 13/14 条）：影子期未显式
             # 关闭、或远程 MySQL 明文时直接拒绝启动，不静默降级。当前仓库尚无下单
             # 适配层，该入口只做前置校验；后续任何实盘入口都必须先过这道闸。
+            from src.risk.portfolio_limits import DEFAULT_CONFIG_PATH
             from src.utils.live_guard import assert_live_startup
 
-            assert_live_startup()
+            # 默认限额配置文件路径由上层注入，live_guard 不反向依赖 risk 层
+            assert_live_startup(DEFAULT_CONFIG_PATH)
             logger.info("实盘启动护栏通过：shadow 已显式关闭、MySQL 连接无明文风险")
 
             # 人工审批闸（外部审查 2026-12-26 附录 D-5）：实盘启动属高风险动作，

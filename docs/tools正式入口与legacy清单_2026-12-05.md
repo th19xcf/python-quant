@@ -1,7 +1,7 @@
 # tools 正式入口与 legacy 清单（P2-1）
 
 > 状态：执行版（2026-12-05）。机读注册表：`config/tools_entrypoints.json`；本文由该注册表生成，两者必须一致。
-> 范围：`tools/*.py` 平铺脚本（264 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`；2026-12-27 新增依赖图生成器 `build_dep_graph`；2026-12-28 补登记 `backtest_manifest_check`、`benchmark_equal_weight`、`excess_alignment`、`extract_event_strength`、`l3_portfolio_returns`、`market_regime`、`risk_circuit_grid` 七个无稳定 CLI 契约的内部计算 / 研究模块为 legacy，正式入口 58 / legacy 206，总数 264）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
+> 范围：`tools/*.py` 平铺脚本（265 个；2026-12-06 新增 `todo_scan`、`token_cost_report`、`token_log_append`、`limit_residual_check`、`backup_lock` 与 13 个 L3 工具、`l3_pipeline`、`backup_consistency_check`、`l3_vs_backtest_equivalence`、`l3_scale_bench`、`exchange_holiday_probe`；2026-12-11 新增 `related_tests`；2026-12-12 新增 `source_probe`；2026-12-13 新增 `token_weekly_review`；2026-12-18 新增 `factor_report`、`performance_report`、`portfolio_optimize`、`refresh_fundflow_valuation_daily`；2026-12-19 新增 `data_closure_check`、`table_invariants`、`fetch_sector_members`、`build_area_map`；2026-12-20 将 `run_backtest_spec` 由 legacy 解冻为唯一正式回测入口，同月将 `backtest_trust_benchmark` 解冻为「真实数据端到端基线」正式入口，并新增回测任务队列 `backtest_queue`（补回测缺口清单的纯代码项）；2026-12-21 新增因子分层与 IC 链 `factor_ic`；2026-12-27 新增依赖图生成器 `build_dep_graph`；2026-12-28 补登记 `backtest_manifest_check`、`benchmark_equal_weight`、`excess_alignment`、`extract_event_strength`、`l3_portfolio_returns`、`market_regime`、`risk_circuit_grid` 七个无稳定 CLI 契约的内部计算 / 研究模块为 legacy；2026-12-29 登记当日行情探针 `market_session_probe`，正式入口 59 / legacy 206，总数 265）。`tools/research/` 等子目录已按目录分层，不在本次收口范围。
 
 ## 一、口径
 
@@ -10,7 +10,7 @@
 - **研究 / 展示 / 一次性工具**：无替代入口，冻结保留，只读运行。
 - 同一族只允许改正式入口；legacy 需要新能力时，先按第五节迁移为正式入口，不得在 legacy 上直接加功能。
 
-## 二、正式入口（58 个）
+## 二、正式入口（59 个）
 
 | # | 入口 | 类别 | 职责 | 调用方 |
 |---:|---|---|---|---|
@@ -72,6 +72,7 @@
 | 56 | `tools/factor_ic.py` | 回测与评估 | 因子分层与 IC 链（只读）：宽表/长表因子面板 + 收益面板 → 逐日 IC/RankIC、IC 均值与 ICIR、分位分层组合（默认 5 层、可配 10）的年化收益/超额/换手/多空净值；默认取下一交易日收益（`shift(-1)`）禁止前视，缺数据或缺列返回 `requires_data` 与退出码 3，不产假数值。 | `tests/test_factor_ic.py`；人工因子初筛与分层单调性复核 |
 | 57 | `tools/daily_audit_gate.py` | 日更与数据管线 | 日更两道数值门禁（只读 `data/`）：`--mode double-run` 对核心派生表在隔离临时目录重算并与正式产物做规范化行内容哈希比对（st_intervals 走 `build_store(output_dir=…)` 官方对拍入口，limit_daily 复刻 `_prepare+_apply_marks` 落盘前口径）；`--mode reconcile` 把核心表与写入期登记（manifest rows）及上游覆盖索引（`meta/daily_index.parquet`）逐项核对行数、标的数、日期覆盖首尾，并区分「我方少算」与「源端未发布」。任一表不一致即退出码 1，不设 warn-only；重算产物只落 `work/_scratch/` 并即时删除。配置与阈值来源见 `config/daily_audit_gates.json` 的 `basis`。 | `tools/daily_update.py` 的 `double_run` / `reconcile` 两步（critical）；`tests/test_daily_audit_gate.py`；人工复跑门禁 |
 | 58 | `tools/build_dep_graph.py` | 体检与校验 | 包级 import 依赖图生成（只读源码）：ast 扫描 src 与 tools 的 import，按包聚合产出 `docs/代码依赖图.md`（Mermaid + 边表 + 入出度排名 + 循环依赖），内置 `--check` 漂移校验。 | `docs/架构与数据流.md` 模块依赖段校准；人工巡检 |
+| 59 | `tools/market_session_probe.py` | 日更与数据管线 | 当日行情探针（只读）：从腾讯日线取上证指数当日 bar，与交易日历交叉判定「日历判休市但源端有当日 bar（日历落后）/ 日历判开市但过收盘宽限仍无当日 bar（源端滞后）/ 正常（静默）」。探针自身异常（网络 / 解析 / 超时）只记一条 info、退出码 0，不改变日更退出码；时区固定东八区，不读本机时区。 | `tools/daily_update.py` 的 `market_probe` 步（非致命，见 `WARNING_STEP_KEYS`）；人工排查当日行情静默漏跑 |
 
 常用命令：
 

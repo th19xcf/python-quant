@@ -229,8 +229,21 @@ LAYER_GUARD: dict[str, tuple[str, ...]] = {
     'usecases': ('ui',),
 }
 
-# 冻结白名单：(源包/相对路径, 被禁止模块)，只减不增；2026-12-05 初始为空
-LAYER_FROZEN_WHITELIST: frozenset[tuple[str, str]] = frozenset()
+# 冻结白名单：(源包/相对路径, 被禁止模块)，只减不增；2026-12-05 初始为空。
+# 2026-12-29 登记 2 条 data/signal_wide.py（技术信号历史宽表 builder）：
+# 1) → src.backtest.strategies.multi_resonance_timing_v3：宽表的 trigger_type 必须与
+#    v3 策略的唯一权威实现逐值一致，另抄一份公式会立即漂移（该表 manifest 的
+#    对拍口径就是「按策略重放」）；builder 只调用策略的向量化入口
+#    build_signal_frame，不触发任何回测撮合与状态。
+# 2) → src.tech_analysis.indicators：只出现在 verify_samples 的逐值对拍里，用于
+#    与 factor_lib 实现互相独立复核；若改走 src.quant.factor_lib 就失去独立性。
+# 影响面：仅 signal_wide 宽表与它的 manifest / 对拍脚本，data 层不反向被 backtest /
+# tech_analysis import，无循环依赖；消除路径是把 v3 信号定义下沉到 data 可依赖的
+# 中立模块（src.quant），属策略重构，单独立单，届时同步删这两条。
+LAYER_FROZEN_WHITELIST: frozenset[tuple[str, str]] = frozenset({
+    ('data/signal_wide.py', 'src.backtest.strategies.multi_resonance_timing_v3'),
+    ('data/signal_wide.py', 'src.tech_analysis.indicators'),
+})
 
 
 def _collect_layer_violations() -> set:

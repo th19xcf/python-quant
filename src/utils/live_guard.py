@@ -15,6 +15,9 @@
 2. ``enabled`` 必须为 ``true``；组合限额关闭等于没有限额。
 3. 数据库 host 属本机（``localhost`` / ``127.0.0.1`` / ``::1``）时允许明文；
    非本机必须配置 ``DATABASE__SSL_CA``，否则拒绝。
+
+配置路径由调用方注入（``src.main`` 传 ``src.risk.portfolio_limits.DEFAULT_CONFIG_PATH``），
+本模块不 import ``src.risk``：utils 是底层公共层，反向依赖风控层会形成分层倒置。
 """
 
 from __future__ import annotations
@@ -31,12 +34,8 @@ class LiveStartupError(RuntimeError):
     """实盘启动护栏未通过；``src.main`` 按启动失败处理（退出码 1）。"""
 
 
-def _resolve_config_path(risk_limits_path: str | Path | None) -> Path:
-    if risk_limits_path is not None:
-        return Path(risk_limits_path)
-    from src.risk.portfolio_limits import DEFAULT_CONFIG_PATH
-
-    return DEFAULT_CONFIG_PATH
+def _resolve_config_path(risk_limits_path: str | Path) -> Path:
+    return Path(risk_limits_path)
 
 
 def _read_payload(path: Path) -> dict[str, Any]:
@@ -49,7 +48,7 @@ def _read_payload(path: Path) -> dict[str, Any]:
     return payload
 
 
-def check_live_startup(risk_limits_path: str | Path | None = None,
+def check_live_startup(risk_limits_path: str | Path,
                        database: Any = None) -> list[str]:
     """返回实盘启动阻塞项清单；空列表表示可以进入实盘。"""
     path = _resolve_config_path(risk_limits_path)
@@ -78,7 +77,7 @@ def check_live_startup(risk_limits_path: str | Path | None = None,
     return problems
 
 
-def assert_live_startup(risk_limits_path: str | Path | None = None,
+def assert_live_startup(risk_limits_path: str | Path,
                         database: Any = None) -> None:
     """实盘启动前置断言：任一阻塞项命中即抛 :class:`LiveStartupError`。"""
     problems = check_live_startup(risk_limits_path, database)
