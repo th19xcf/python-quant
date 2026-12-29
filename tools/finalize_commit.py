@@ -612,6 +612,13 @@ class SyncDecision:
         }
 
 
+def _object_in_repo(root: Path, sha: str | None) -> bool:
+    """该 blob 是否存在于指定仓的对象库里（用于判「备份盘内容是否来自主仓」）。"""
+    if not sha:
+        return False
+    return _git(['cat-file', '-e', sha], cwd=root, check=False).returncode == 0
+
+
 def decide_sync(
     source: Path,
     target: Path,
@@ -626,8 +633,11 @@ def decide_sync(
     1. 内容 SHA256 相同 → ``same``（跳过）；
     2. 源文件在源仓已跟踪但工作区 ≠ ``HEAD:<path>`` → ``conflict``
        （在途修改不得外溢到备份仓）；
-    3. 目标文件在备份仓已跟踪但工作区 ≠ ``HEAD:<path>`` → ``conflict``
-       （保护目标侧未提交的新内容）；
+    3. 目标文件在备份仓已跟踪但工作区 ≠ ``HEAD:<path>`` → 通常是 ``conflict``
+       （保护目标侧未提交的新内容）；唯一例外：该工作区 blob 存在于主仓对象库，
+       说明它是并发流程图懒复制的主仓历史版本，不是备份仓本地撰写的在途内容
+       （2026-12-29 实测：并发镜像先写入旧版，收尾判定与写盘之间又被改写，
+       不认这个例外就会永久留脏、每次收尾都红）；此时继续按第 4 / 5 条定序；
     4. 两侧都在各仓 HEAD 内且工作区干净 → 用「该路径在各仓最后一次提交时间」
        作版本序：源更晚 → ``copy``；目标更晚 → ``conflict``（目标较新）；
        时间相同 → ``conflict``（双方都变了，无法定序）；
@@ -649,7 +659,8 @@ def decide_sync(
             )
         dst_head = _head_blob(backup_root, rel)
         if dst_head is not None:
-            if _blob_id(backup_root, rel) != dst_head:
+            dst_disk = _blob_id(backup_root, rel)
+            if dst_disk != dst_head and not _object_in_repo(source_root, dst_disk):
                 return SyncDecision(
                     rel, 'conflict', '目标侧有未提交修改，保留目标内容',
                     src_sha, dst_sha,

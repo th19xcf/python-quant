@@ -245,6 +245,148 @@ def test_untracked_in_source_ignored_path_skipped_not_fatal(
     assert (dst / 'docs/pdf/x.pdf').read_text(encoding='utf-8') == '%PDF-1.4 x\n'
 
 
+# ----------------------------------------------------------------------
+# 2026-12-29 回归：并发备份流程已把内容写进备份工作区（2ddd6c4c → ef388947）
+# 事故：主仓 2ddd6c4c 提交了 3 个文件，另一条备份流程按 mtime+size 先把新内容同步
+# 进备份仓工作区（未提交）；收尾见「内容一致」判为跳过、路径集合为空，直接返回旧
+# HEAD，三文件落在备份盘上却没进任何备份提交，当日补为 ef388947。
+# ----------------------------------------------------------------------
+_LEAKED_FILES = (
+    'docs/ops/todo_ledger.csv',
+    'src/quant/factor_lib/factors/alpha101.py',
+    'tests/test_factor_registry_no_ghost.py',
+)
+
+
+def _git_out(repo: Path, *args: str) -> str:
+    proc = subprocess.run(['git', '-C', str(repo), *args], check=True,
+                          capture_output=True, text=True, encoding='utf-8',
+                          errors='replace')
+    return proc.stdout
+
+
+def _rev(repo: Path, ref: str) -> str:
+    return _git_out(repo, 'rev-parse', ref).strip()
+
+
+def _leaked_pair(tmp_path: Path) -> tuple[Path, Path]:
+    """主仓与备份仓都有三文件旧版；主仓新版已提交，备份仓内容已同步未提交。"""
+    src, dst = _pair(tmp_path)
+    for rel in _LEAKED_FILES:
+        _write(src, rel, 'old\n')
+        _write(dst, rel, 'old\n')
+    _commit(src, '2026-12-29T09:00:00+0800')
+    _commit(dst, '2026-12-29T09:00:00+0800')
+    for rel in _LEAKED_FILES:
+        _write(src, rel, 'new\n')
+    _commit(src, '2026-12-29T10:00:00+0800')
+    for rel in _LEAKED_FILES:
+        _write(dst, rel, 'new\n')
+    return src, dst
+
+
+def test_concurrent_mirror_written_files_are_committed(tmp_path: Path) -> None:
+    """并发流程已写盘（内容一致）时仍必须入备份提交，不得返回旧 HEAD。"""
+    src, dst = _leaked_pair(tmp_path)
+    old_head = _rev(dst, 'HEAD')
+
+    sweep = fc.backup_dirty_changes(dst, source_root=src)
+    assert [change.path for change in sweep] == sorted(_LEAKED_FILES)
+    decisions = fc.sync_backup(dst, sweep, source_root=src)
+    written = fc.backup_written_paths(dst, decisions, sweep, source_root=src)
+    _short, state = fc.commit_backup(dst, written, 'a' * 40, push=False, source_root=src)
+
+    assert state == '已提交未推送（--no-push）'
+    assert _rev(dst, 'HEAD') != old_head
+    for rel in _LEAKED_FILES:
+        assert _git_out(dst, 'show', f'HEAD:{rel}') == 'new\n'
+    assert _git_out(dst, 'status', '--porcelain') == ''
+
+
+def test_written_includes_conflict_path_already_mirrored(tmp_path: Path) -> None:
+    """判定与写盘之间被并发流程插入：sweep 为空、决策为冲突时也要补进备份提交。"""
+    src, dst = _leaked_pair(tmp_path)
+    decisions = [
+        fc.SyncDecision(rel, 'conflict', '目标侧有未提交修改，保留目标内容')
+        for rel in _LEAKED_FILES
+    ]
+
+    written = fc.backup_written_paths(dst, decisions, [], source_root=src)
+
+    assert written == sorted(_LEAKED_FILES)
+
+
+def test_commit_backup_empty_paths_warns_instead_of_silent_old_head(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """路径集合为空但盘上有并发同步写好的内容：告警点名原因，不静默返回旧 HEAD。"""
+    src, dst = _leaked_pair(tmp_path)
+    old_head = _rev(dst, 'HEAD')
+
+    short, state = fc.commit_backup(dst, [], 'a' * 40, push=False, source_root=src)
+
+    err = capsys.readouterr().err
+    assert short == old_head[:7]
+    assert '并发同步' in err
+    assert '未提交改动' in err
+    assert '未提交' in state and '未收口' in state
+
+
+def test_commit_backup_empty_paths_reports_genuine_inflight(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """备份仓在途修改（主仓同样未提交）：告警说明属在途，不冒充「无变更」。"""
+    src, dst = _pair(tmp_path)
+    _write(src, 'a.txt', 'v1\n')
+    _write(dst, 'a.txt', 'v1\n')
+    _commit(src, '2026-12-29T09:00:00+0800')
+    _commit(dst, '2026-12-29T09:00:00+0800')
+    _write(src, 'a.txt', 'wip\n')
+    _write(dst, 'a.txt', 'wip\n')
+
+    _short, state = fc.commit_backup(dst, [], 'a' * 40, push=False, source_root=src)
+
+    err = capsys.readouterr().err
+    assert '在途' in err
+    assert '无实际写入' not in state
+
+
+def test_dirty_target_mirrored_from_main_history_is_overwritten(tmp_path: Path) -> None:
+    """备份盘脏内容来自主仓历史版本（并发镜像旧版）：按提交时间定序后覆盖。"""
+    src, dst = _pair(tmp_path)
+    for repo in (src, dst):
+        _write(repo, 'a.txt', 'v0\n')
+    _commit(src, '2026-12-29T09:00:00+0800')
+    _commit(dst, '2026-12-29T09:00:00+0800')
+    _write(src, 'a.txt', 'v1\n')
+    _commit(src, '2026-12-29T09:30:00+0800')   # 旧版 v1 已进主仓历史
+    _write(src, 'a.txt', 'v2\n')
+    _commit(src, '2026-12-29T10:00:00+0800')   # 本次提交 v2
+    _write(dst, 'a.txt', 'v1\n')               # 并发镜像把 v1 写进备份工作区（未提交）
+
+    decisions = fc.sync_backup(dst, [fc.Change('M', 'a.txt')], source_root=src)
+
+    assert [item.action for item in decisions] == ['copy']
+    assert (dst / 'a.txt').read_text(encoding='utf-8') == 'v2\n'
+
+
+def test_dirty_target_local_edits_still_conflict(tmp_path: Path) -> None:
+    """备份盘脏内容主仓从未有过（备份仓本地撰写）：仍按冲突跳过，不覆盖。"""
+    src, dst = _pair(tmp_path)
+    for repo in (src, dst):
+        _write(repo, 'a.txt', 'v0\n')
+    _commit(src, '2026-12-29T09:00:00+0800')
+    _commit(dst, '2026-12-29T09:00:00+0800')
+    _write(src, 'a.txt', 'v2\n')
+    _commit(src, '2026-12-29T10:00:00+0800')
+    _write(dst, 'a.txt', 'handwritten\n')
+
+    decisions = fc.sync_backup(dst, [fc.Change('M', 'a.txt')], source_root=src)
+
+    assert [item.action for item in decisions] == ['conflict']
+    assert (dst / 'a.txt').read_text(encoding='utf-8') == 'handwritten\n'
+
+
 def test_ignored_path_with_changed_content_still_committed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
