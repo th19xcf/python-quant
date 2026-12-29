@@ -6,10 +6,12 @@
 
 | 分区 | 放什么 | 入库 |
 |---|---|---|
-| `work/records/` | 需要长期留存、会被文档或会话引用的**结论与台账**（`.md` / `.csv`，如核查结论、对拍台账、口径说明） | 是（白名单放行） |
+| `work/records/` | **会话产出的一次性记录**（某次判决、盘点、体检的结论文档；`.md` / `.csv`）。**全项目共用的治理数据留在 `docs/`**，不搬进 `work/` | 是（白名单放行） |
 | `work/logs/` | 运行日志、分步记录、断点 `progress.csv` / `state.json`、`*.jsonl`、stdout/stderr 抓取 | 否 |
 | `work/_scratch/` | 一次性脚本、调试中间件、临时导出与草稿 | 否 |
 | `D:\quant-cache\` | 大文件（原始包、`parquet`、>50MB 的中间产物），**不放 `work/`，也不放 `data/`**（`data/` 只放正式数据） | 否（仓外） |
+
+**判据一句话**：被 `tools/` 或测试按固定路径读取的，一律不进 `work/`。全项目共用的治理数据（如 `docs/ops/todo_ledger.csv`、`.trae/rules/`、`config/` 下的契约与豁免表）留在 `docs/` / 原有位置。
 
 既有强制入库例外沿用不变：`work/*handoff*.md`（交接）、`work/*预注册*.md`（预注册）、`work/oos_forward/`（RD-10 前向记录）。
 
@@ -18,7 +20,7 @@
 `work/` 下已有大量历史文件（一次性脚本、日志、日期目录、临时索引等），其路径被文档与在途会话大量引用，**搬迁会断链**。因此：
 
 - 历史文件**保持原位**，不移动、不改名、不删除；
-- 本规则只约束**新产物**：新写的结论/台账落 `work/records/`，新日志落 `work/logs/`，新一次性脚本落 `work/_scratch/`，大文件落 `D:\quant-cache\`；
+- 本规则只约束**新产物**：新写的一次性结论记录落 `work/records/`，新日志落 `work/logs/`，新一次性脚本落 `work/_scratch/`，大文件落 `D:\quant-cache\`；
 - 旧文件若日后被长期引用，按「就地在文中标注」处理，不做批量搬家。
 
 ## 三、`.gitignore` 对齐说明（最小改动）
@@ -38,3 +40,5 @@
 | `work/records/test.md` | `.gitignore:243:!/work/records/**` | 放行（不忽略）✔ |
 
 `git status --short` 在改规则前后：`work/` 下新增入库/出库条目 **0 条**，仅 `.gitignore` 自身为 `M`；`work/records/` 目录当前尚不存在，故放行规则不引入任何未跟踪文件。
+
+另：`docs/ops/todo_ledger.csv` 路径被 `tools/todo_ledger.py` 与 `tests/test_todo_ledger.py` 直接引用，**不得移动**（符合本节判据：固定路径被代码读取即不进 `work/`）。
