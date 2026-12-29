@@ -620,6 +620,17 @@ def _write_coverage(store_root: Path | str, frame: pl.DataFrame,
     return {**info, 'source_previous': previous_source}
 
 
+def write_coverage(store_root: Path | str, frame: pl.DataFrame, *,
+                   complete: bool = True, coverage_start: Any = None,
+                   coverage_end: Any = None) -> dict[str, Any]:
+    """重写覆盖声明（保留既有附加字段），供日更在入库确认后前移 ``end``。
+
+    调用方负责判定「哪些日期已稳定化收敛」；本函数只落声明，不改事件表。
+    """
+    return _write_coverage(store_root, frame, complete,
+                           coverage_start, coverage_end)
+
+
 def _read_source(path: Path) -> pl.DataFrame:
     if path.suffix.lower() == '.csv':
         return pl.read_csv(path, try_parse_dates=True, infer_schema_length=10000)

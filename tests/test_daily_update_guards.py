@@ -2518,6 +2518,38 @@ def test_basic_step_reports_fund_limit_drift(monkeypatch):
     assert 'fund_limit 漂移' in detail and '--apply' in detail
 
 
+def test_basic_step_auto_converges_registration_only_drift(monkeypatch):
+    """仅来源登记过期（代码集/规则未变）时自动 --apply 收敛，不再每天留告警。"""
+    import src.core.fund_limit_universe as universe
+
+    applied: list[object] = []
+
+    monkeypatch.setattr(universe, 'check_fund_universe', lambda root=None: {
+        'drift': True,
+        'missing_chinext': [],
+        'stale_chinext': [],
+        'missing_kechuang': [],
+        'stale_kechuang': [],
+        'missing_excluded': [],
+        'stale_excluded': [],
+        'source_sha256_match': False,
+        'rule_signature_match': True,
+    })
+
+    def fake_apply(root=None):
+        applied.append(root)
+        return Path('fund_limit_codes.py')
+
+    monkeypatch.setattr(universe, 'apply', fake_apply)
+    monkeypatch.setattr(du, '_basic_due', lambda *_args, **_kwargs: {})
+    plan = types.SimpleNamespace(root=Path('data'))
+    args = types.SimpleNamespace(skip_basic_refresh=False, basic_refresh_days=1)
+    ok, detail = du._step_basic(plan, args)
+    assert ok is True
+    assert applied == [Path('data')]
+    assert '自动收敛' in detail
+
+
 def test_basic_step_refreshes_before_universe_check(monkeypatch):
     """必须先刷新 fund/index 名录，再校验派生索引：当日新增 ETF 当轮即可报漂移。"""
     import src.core.fund_limit_universe as universe

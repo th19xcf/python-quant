@@ -11,10 +11,10 @@ from __future__ import annotations
 
 # === BEGIN GENERATED DATA ===
 SOURCE_PATH = 'meta/fund_basic.parquet'
-SOURCE_SHA256 = '074bacda8a314fbe3316484ebae6333fc90546c87a4cb4ca2c2342ef85807d67'
-SOURCE_ROWS = 2671
+SOURCE_SHA256 = '7938ba4b6b24d13b8ec158dd55e88663db40e4b99d7913cfa74ac92c9f680eed'
+SOURCE_ROWS = 2672
 RULE_SIGNATURE = 'fund-limit-name-rule-v1'
-GENERATED_AT = '2026-12-28T18:47:03'
+GENERATED_AT = '2026-12-29T18:12:42'
 
 #: 创业板指数型 ETF：2020-08-24 起 20%，此前 10%
 CHINEXT_CODES: frozenset[str] = frozenset({

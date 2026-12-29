@@ -2383,20 +2383,38 @@ def _step_limit_daily(plan: _Plan, args: argparse.Namespace,
 
 
 def _check_fund_limit_universe(root: Path) -> tuple[bool, str]:
-    """基金 20% 幅度派生索引与 fund_basic 一致性（非致命，漂移只告警）。"""
+    """基金 20% 幅度派生索引与 fund_basic 一致性（非致命，漂移只告警）。
+
+    源端每日新增非 20% 基金时，代码集不变但 ``source_sha256`` / ``SOURCE_ROWS``
+    必然变化：这类「登记过期」自动 ``--apply`` 收敛并记 warning，避免每天留
+    一条待处置；代码集或名称规则真变了仍按漂移报错（该报错还报错）。
+    """
     try:
+        from src.core.fund_limit_universe import apply as apply_universe
         from src.core.fund_limit_universe import check_fund_universe
         result = check_fund_universe(root)
     except Exception as exc:  # noqa: BLE001 - 索引校验异常不能反噬日更
         return False, f'fund_limit 校验异常（{type(exc).__name__}）'
     if not result['drift']:
         return True, 'fund_limit=一致'
-    drift: dict[str, object] = {key: len(result[key]) for key in (
+    drift: dict[str, object] = {key: len(result.get(key) or []) for key in (
         'missing_chinext', 'stale_chinext', 'missing_kechuang',
-        'stale_kechuang', 'missing_excluded', 'stale_excluded') if result[key]}
-    if not result.get('source_sha256_match', True):
+        'stale_kechuang', 'missing_excluded', 'stale_excluded')
+        if result.get(key)}
+    source_stale = not result.get('source_sha256_match', True)
+    rule_stale = not result.get('rule_signature_match', True)
+    if not drift and not rule_stale and source_stale:
+        try:
+            path = apply_universe(root)
+        except Exception as exc:  # noqa: BLE001 - 自动收敛失败退回告警文本
+            return False, (f'fund_limit 登记过期且自动收敛失败'
+                           f'（{type(exc).__name__}: {exc}）')
+        logger.warning('[daily] fund_limit 登记随源端新增自动收敛（代码集未变），'
+                       '已重写 {}，请随下次提交入库', path.name)
+        return True, f'fund_limit 登记已自动收敛（代码集未变，{path.name} 待提交）'
+    if source_stale:
         drift['source_sha256'] = 'mismatch'
-    if not result.get('rule_signature_match', True):
+    if rule_stale:
         drift['rule_signature'] = 'mismatch'
     return False, (f'fund_limit 漂移 {drift}（重跑 '
                    'python -m src.core.fund_limit_universe --apply）')
@@ -4687,7 +4705,8 @@ def _step_events(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     ``--allow-empty`` 是硬要求：单日窗口下稀疏关键词（如「重大合同」）常态返回
     结构正常的 ``totalRecordNum=0``，不加该开关会在第一个空关键词处判失败并停止，
     整轮补采无法推进（2026-11-24 实测）；结构异常（非 dict / 缺键 / 类型错）仍按
-    失败处理。覆盖声明 ``coverage.end`` 不由本步推进（口径：需人工隔日推进）。
+    失败处理。覆盖声明 ``coverage.end`` 由 ``update_events`` 在逐日分片齐全且
+    无失败日时随数据自动前移，不再依赖人工隔日推进。
     """
     if not args.allow_remote:
         return _skip('未允许联网，跳过（只告警）')

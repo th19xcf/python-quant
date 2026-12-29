@@ -3,7 +3,7 @@
 # 正式入口：tools/daily_update.py（本脚本仍由正式入口内部调用，禁止删除）
 # 清单见 docs/tools正式入口与legacy清单_2026-12-05.md
 
-r"""公告事件日更入口：按自然日抓取 → 稳定化收敛 → 追加入库（不改覆盖声明）。
+r"""公告事件日更入口：按自然日抓取 → 稳定化收敛 → 追加入库 → 同步覆盖声明。
 
 背景
 ----
@@ -18,8 +18,9 @@ HTTP 200 + 空 ``announcements``，``totalRecordNum`` 还计重复行）。本�
   DG-5/DG-7），重跑自动跳过已有分片（``--force`` 可重抓）；
 - 入库走 ``src.data.events.import_file(mode='append')``：既有行一条不改，
   30 日去重按既定口径；
-- **覆盖声明 ``coverage.json`` 的 start/end 一律原样传递**，绝不由数据
-  min/max 反推；跑完只打印「是否需要人工推进 coverage.end」及其依据。
+- **覆盖声明 ``coverage.json`` 的 start 原样保留，end 只在「无失败日 + 区间内
+  每个工作日都有日分片」时随表内数据自动前移**；分片是逐日稳定化收敛的凭证，
+  缺任一天就不动声明并打印依据，交给保鲜巡检继续报错（该报错仍报错）。
 
 典型用法::
 
@@ -47,6 +48,7 @@ from typing import Any
 
 import polars as pl
 from loguru import logger
+
 from src.data.dataset_contracts import write_dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -306,8 +308,9 @@ def _compare_existing(before: pl.DataFrame, after: pl.DataFrame) -> dict[str, in
 
 def _coverage_advice(store_root: Path, table: pl.DataFrame,
                      coverage: dict[str, Any], days: list[date],
-                     incomplete: list[str]) -> dict[str, Any]:
-    """只给判断与依据，不改声明。"""
+                     incomplete: list[str],
+                     missing_shards: list[str] | None = None) -> dict[str, Any]:
+    """给出声明与数据是否对齐的判断与依据。"""
     declared_end = coverage.get('end')
     data_end = table['publish_time'].max()
     data_end_date = data_end.date().isoformat() if data_end else None
@@ -324,6 +327,9 @@ def _coverage_advice(store_root: Path, table: pl.DataFrame,
     reasons = []
     if incomplete:
         reasons.append(f'有 {len(incomplete)} 天抓取失败或未覆盖：{incomplete}')
+    if missing_shards:
+        reasons.append(f'有 {len(missing_shards)} 个工作日缺日分片：'
+                       f'{missing_shards[:10]}')
     if beyond:
         reasons.append(f'表内已有 {len(beyond)} 个自然日 / {rows_beyond} 行落在声明终点 '
                        f'{declared_end} 之后（{beyond[0]}~{beyond[-1]}）')
@@ -336,17 +342,99 @@ def _coverage_advice(store_root: Path, table: pl.DataFrame,
         'data_end': data_end_date,
         'beyond_end_days': beyond,
         'rows_beyond_end': rows_beyond,
+        'missing_shards': list(missing_shards or []),
         'needs_manual_advance': need,
         'reasons': reasons,
-        'note': ('覆盖声明必须人工推进：前移等于宣称该区间已完整收口，需先逐日稳定化'
-                 '收敛且无失败日；本脚本只追加行，绝不改 start/end'),
+        'note': ('声明由本脚本在逐日分片齐全且无失败日时自动前移；缺分片或抓取'
+                 '失败时保持原值，由保鲜巡检继续报错（不得用手工改声明掩盖）'),
         'table_rows': table.height,
         'coverage_rows': coverage.get('rows'),
     }
 
 
+def _advance_target(coverage: dict[str, Any], table: pl.DataFrame,
+                    shard_dir: Path, days: list[date],
+                    incomplete: list[str]) -> tuple[date | None, list[str]]:
+    """算出可自动前移到的 ``coverage.end``；缺分片时返回缺日清单。
+
+    前移三条件：表内数据已越过声明终点、无失败日、区间内每个工作日都有日分片。
+    分片是逐日稳定化收敛的凭证，缺任一天就保持原声明，让保鲜巡检继续报错。
+    """
+    from src.data.trading_calendar import configured_holidays  # noqa: PLC0415
+
+    declared_end = coverage.get('end')
+    if not declared_end or incomplete:
+        return None, []
+    data_end = table['publish_time'].max()
+    candidates = [d for d in (data_end.date() if data_end else None, days[-1])
+                  if d is not None]
+    if not candidates:
+        return None, []
+    candidate = max(candidates)
+    declared = date.fromisoformat(declared_end)
+    if candidate <= declared:
+        return None, []
+    holidays = configured_holidays()
+    missing = [day.isoformat()
+               for day in _days(declared + timedelta(days=1), candidate)
+               if day.weekday() < 5 and day not in holidays
+               and not (shard_dir / f'{day:%Y%m%d}.parquet').is_file()]
+    if missing:
+        return None, missing
+    return candidate, []
+
+
+def _sync_coverage_end(store_root: Path, table: pl.DataFrame, shard_dir: Path,
+                       days: list[date],
+                       incomplete: list[str]) -> dict[str, Any]:
+    """入库确认后同步覆盖声明：数据已收口则前移 ``end``，否则原样保留。"""
+    coverage = _read_coverage(store_root)
+    target, missing = _advance_target(
+        coverage, table, shard_dir, days, incomplete)
+    if target is None:
+        return {'advanced': False, 'missing_shards': missing}
+    events = _events_api()
+    info = events.write_coverage(
+        store_root, table, complete=True,
+        coverage_start=coverage.get('start'), coverage_end=target)
+    logger.warning(f'覆盖声明 end 自动前移 {coverage.get("end")} → '
+                   f'{target.isoformat()}（逐日分片齐全、无失败日）')
+    return {'advanced': True, 'previous_end': coverage.get('end'),
+            'end': target.isoformat(), 'rows': info.get('rows'),
+            'missing_shards': []}
+
+
+def _print_result(result: dict[str, Any], before: pl.DataFrame,
+                  after: pl.DataFrame, before_sha: str, after_sha: str,
+                  guard: dict[str, int], coverage: dict[str, Any],
+                  sync: dict[str, Any], advice: dict[str, Any],
+                  backup_dir: Path) -> None:
+    print('=' * 60)
+    print(f'本次新增行数: {result["added"]}（源行 {result["source_rows"]}，'
+          f'规范化 {result["batch_rows"]}，与既有近重复丢弃 '
+          f'{result["dropped_near_existing"]}）')
+    print(f'表行数: {before.height} → {after.height}；SHA256 {before_sha[:16]} → '
+          f'{after_sha[:16]}')
+    print(f'既有行对拍: 改动 {guard["changed"]} 格、非空→null {guard["null_gain"]} 行、'
+          f'丢失 {guard["lost"]} 条')
+    print(f'当前覆盖边界: start={coverage.get("start")} '
+          f'end={coverage.get("end")}（声明行数 {coverage.get("rows")}）')
+    if sync.get('advanced'):
+        print(f'覆盖声明已自动前移: {sync["previous_end"]} → {sync["end"]}'
+              '（逐日分片齐全、无失败日）')
+    elif sync.get('missing_shards'):
+        print(f'覆盖声明未前移: 缺 {len(sync["missing_shards"])} 个工作日分片 '
+              f'{sync["missing_shards"][:10]}')
+    print(f'是否需要人工推进 coverage.end: '
+          f'{"是" if advice["needs_manual_advance"] else "否"}')
+    for reason in advice['reasons']:
+        print(f'  依据: {reason}')
+    print(f'回滚快照: {backup_dir}')
+    print('=' * 60)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description='公告事件日更（不改覆盖声明）')
+    parser = argparse.ArgumentParser(description='公告事件日更')
     parser.add_argument('--date', help='单个自然日 YYYY-MM-DD，默认今天')
     parser.add_argument('--start', help='区间起点 YYYY-MM-DD')
     parser.add_argument('--end', help='区间终点 YYYY-MM-DD')
@@ -448,35 +536,26 @@ def main() -> int:
     after_sha = _sha256(formal)
     guard = _compare_existing(before, after)
 
+    sync: dict[str, Any] = {'advanced': False}
+    if not (guard['changed'] or guard['null_gain'] or guard['lost']):
+        sync = _sync_coverage_end(store_root, after, shard_dir, days, incomplete)
     new_coverage = _read_coverage(store_root)
-    advice = _coverage_advice(store_root, after, new_coverage, days, incomplete)
+    advice = _coverage_advice(store_root, after, new_coverage, days, incomplete,
+                              missing_shards=sync.get('missing_shards'))
     (backup_dir / 'meta.json').write_text(json.dumps({
         'days': [d.isoformat() for d in days],
         'requested_shards': len(paths),
         'incomplete_days': incomplete,
         'import': result,
         'guard': guard,
+        'coverage_sync': sync,
         'coverage_advice': advice,
         'sha256_before': before_sha,
         'sha256_after': after_sha,
     }, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    print('=' * 60)
-    print(f'本次新增行数: {result["added"]}（源行 {result["source_rows"]}，'
-          f'规范化 {result["batch_rows"]}，与既有近重复丢弃 '
-          f'{result["dropped_near_existing"]}）')
-    print(f'表行数: {before.height} → {after.height}；SHA256 {before_sha[:16]} → '
-          f'{after_sha[:16]}')
-    print(f'既有行对拍: 改动 {guard["changed"]} 格、非空→null {guard["null_gain"]} 行、'
-          f'丢失 {guard["lost"]} 条')
-    print(f'当前覆盖边界: start={new_coverage.get("start")} '
-          f'end={new_coverage.get("end")}（声明行数 {new_coverage.get("rows")}）')
-    print(f'是否需要人工推进 coverage.end: '
-          f'{"是" if advice["needs_manual_advance"] else "否"}')
-    for reason in advice['reasons']:
-        print(f'  依据: {reason}')
-    print(f'回滚快照: {backup_dir}')
-    print('=' * 60)
+    _print_result(result, before, after, before_sha, after_sha, guard,
+                  new_coverage, sync, advice, backup_dir)
 
     if guard['changed'] or guard['null_gain'] or guard['lost']:
         logger.error(f'既有行被改动，请按回滚快照 {backup_dir} 恢复')

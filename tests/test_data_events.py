@@ -512,3 +512,64 @@ class TestReplaceConservation:
             _assert_replace_conservation(existing, incoming,
                                         pl.concat([incoming, incoming]))
 
+
+def _seed_events_for_coverage(root: Path, coverage_end: str) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    csv = _normalized_csv(root / '_seed.csv', [{
+        'ts_code': '600000.SH', 'event_type': '并购重组',
+        'publish_time': '2025-01-06 16:00:00',
+        'title': '重组', 'event_id': 'e1',
+    }])
+    import_file(csv, root, source='test', coverage_start='2025-01-02',
+                coverage_end=coverage_end)
+
+
+class TestCoverageFollowsData:
+    """日更覆盖声明必须随数据前移；缺分片时保持原值让巡检继续报错。"""
+
+    def test_end_advances_when_workday_shards_complete(self, tmp_path):
+        from tools import update_events as ue
+
+        root = tmp_path / 'store'
+        _seed_events_for_coverage(root, coverage_end='2025-01-02')
+        shard_dir = tmp_path / 'shards'
+        shard_dir.mkdir()
+        # 2025-01-04/05 是周末，不要求分片；01-03 与 01-06 必须有
+        for day in ('20250103', '20250106'):
+            (shard_dir / f'{day}.parquet').write_bytes(b'')
+
+        sync = ue._sync_coverage_end(
+            root, load_events(root), shard_dir, [date(2025, 1, 6)], [])
+
+        assert sync['advanced'] is True
+        assert sync['end'] == '2025-01-06'
+        assert load_coverage(root)['end'] == '2025-01-06'
+
+    def test_end_stays_when_workday_shard_missing(self, tmp_path):
+        from tools import update_events as ue
+
+        root = tmp_path / 'store'
+        _seed_events_for_coverage(root, coverage_end='2025-01-02')
+        shard_dir = tmp_path / 'shards'
+        shard_dir.mkdir()
+        (shard_dir / '20250106.parquet').write_bytes(b'')
+
+        sync = ue._sync_coverage_end(
+            root, load_events(root), shard_dir, [date(2025, 1, 6)], [])
+
+        assert sync['advanced'] is False
+        assert sync['missing_shards'] == ['2025-01-03']
+        assert load_coverage(root)['end'] == '2025-01-02'
+
+    def test_declaration_lag_still_reported_by_freshness(self, tmp_path):
+        """自动前移只消除「声明没跟上」；声明真的滞后时巡检仍判 critical。"""
+        from src.data.quality.freshness import _declaration_issues
+
+        root = tmp_path / 'store'
+        _seed_events_for_coverage(root, coverage_end='2025-01-02')
+        issues = _declaration_issues(root, {
+            'path': 'meta/events/coverage.json', 'end_field': 'end',
+            'complete_field': 'complete', 'max_lag_days': 30,
+        }, date(2025, 2, 15))
+        assert any('滞后 44 天' in item for item in issues)
+
