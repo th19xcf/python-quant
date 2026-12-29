@@ -394,6 +394,10 @@ def main(argv=None) -> int:
     ap.add_argument('--stage-dir', default=None,
                     help='候选与报告目录（缺省 <store>/_staging/sw_index_<日期>；'
                          '日更入口改放仓库 _staging/，避免被 manifest 增量清点计入）')
+    ap.add_argument('--defer-quotes-manifest', action='store_true',
+                    help='只推迟 quotes/manifest.json 回写（日更入口用）：本步只追加 '
+                         '801 段分片，交由其后的 manifest 步按变更集统一回写一次，'
+                         '避免同一批 9,967 个分片的总账在同一轮被重算两遍')
     ap.add_argument('--summary-json', default=None,
                     help='apply 汇总落盘路径（供日更入口解析新增行数与 tail_gap）')
     args = ap.parse_args(argv)
@@ -489,7 +493,8 @@ def main(argv=None) -> int:
         local_last = max(local_last or final['date'][-1], final['date'][-1])
     if any(added_rows.values()):
         store.flush_meta()
-        _sync_quotes_manifest(STORE)
+        if not args.defer_quotes_manifest:
+            _sync_quotes_manifest(STORE)
     if not args.re_pull:
         ib = update_index_basic(frames, stage)
         print(f"index_basic {ib['rows_before']}->{ib['rows_after']}")

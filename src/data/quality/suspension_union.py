@@ -104,8 +104,13 @@ def load_suspension_union(store_root: str | Path | None = None) -> SuspensionUni
                                'source': pd.Series(dtype=str)})
         return SuspensionUnion(merged)
     all_rows = pd.concat(parts, ignore_index=True)
-    merged = (all_rows.groupby(['ts_code', 'trade_date'], as_index=False)['source']
-              .agg(lambda s: s.iloc[0] if s.nunique() == 1 else 'both'))
+    # 逐键只保留一条来源：单来源原样、两来源并存记 ``both``。
+    # 用 groupby 的 min/max 取代逐组 lambda（旧实现 100 万组各调一次
+    # ``s.iloc[0]``/``s.nunique()``，解析占本步近半耗时）；min==max 等价于 nunique==1。
+    agg = all_rows.groupby(['ts_code', 'trade_date'], sort=False)['source'].agg(
+        ['min', 'max']).reset_index()
+    agg['source'] = agg['min'].where(agg['min'] == agg['max'], 'both')
+    merged = agg[['ts_code', 'trade_date', 'source']]
     merged = merged.sort_values(['ts_code', 'trade_date']).reset_index(drop=True)
     return SuspensionUnion(merged)
 

@@ -4875,7 +4875,8 @@ def _step_sw_index(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
         pass
     code = _run_module(
         [sys.executable, str(ROOT / 'tools' / 'build_sw_industry_index.py'),
-         '--re-pull', '--store-root', str(plan.root), '--stage-dir', str(stage),
+         '--re-pull', '--defer-quotes-manifest',
+         '--store-root', str(plan.root), '--stage-dir', str(stage),
          '--summary-json', str(summary_path)], '申万行业指数增量', timeout=600)
     if code != 0:
         return False, f'rc={code}（非致命：只记录，不阻断后续步骤）'
