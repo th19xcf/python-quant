@@ -978,6 +978,23 @@ class LocalQuoteStore:
         shards = payload.get('shards')
         return shards if isinstance(shards, dict) else {}
 
+    def rewrite_shard_index(self, data_type: str, ts_code: str) -> None:
+        """按磁盘现有分片重写 ``index.json`` 侧车（压实器收尾用）。"""
+        self._write_shard_index(data_type, ts_code)
+
+    def refresh_coverage_sharded(self, data_type: str, ts_code: str) -> None:
+        """按磁盘实况刷新两段合并覆盖度（只改内存，随 ``flush_meta`` 落盘）。
+
+        压实只回收读放大，不改变 ``rows`` / ``start`` / ``end``；需要刷新的是
+        ``file_size``（两段之和随分片删除而变小）与 ``built_at``。
+        """
+        cov = self.coverage(data_type, ts_code)
+        self._update_meta_sharded(
+            data_type, ts_code,
+            full=True if cov is None else cov.full,
+            source_mtime_ns=None if cov is None else cov.source_mtime_ns,
+            source_start=None if cov is None else cov.source_start)
+
     def flush_meta(self) -> None:
         """把内存中的覆盖度元数据落盘。"""
         # 只在磁盘已有元数据时合并：文件不存在时 _load_meta 会把内存清空，

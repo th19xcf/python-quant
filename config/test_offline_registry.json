@@ -318,6 +318,7 @@
     "tests/test_local_first_consumers.py",
     "tests/test_local_store.py",
     "tests/test_local_store_build_unit.py",
+    "tests/test_local_store_compact.py",
     "tests/test_local_store_daily_sync.py",
     "tests/test_local_store_expectation.py",
     "tests/test_local_store_fund_factors_unit.py",
