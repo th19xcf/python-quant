@@ -45,14 +45,27 @@ def calc_dividend_event_factor(prev_close, cash_div, share_div,
 
     Returns:
         float: 事件因子；输入非法（价格缺失/分母为0/因子越界）时返回 None
+
+    Raises:
+        ValueError: 分红/送转/配股字段缺失（``None``）时抛出。缺失与「确实无
+            该项」必须区分：后者由调用方显式传 ``0.0``。
     """
     if prev_close is None or prev_close <= 0:
         return None
 
-    cash_div = cash_div or 0.0
-    share_div = share_div or 0.0
-    rights_ratio = rights_ratio or 0.0
-    rights_price = rights_price or 0.0
+    # 0.0 是合法真实值（该次事件确实没有现金/送转），None 表示上游没给到数据。
+    # 把缺失当 0 会让这次除权整段跳过，复权因子少乘一次、价格链整体偏移（TODO-0095）。
+    if cash_div is None or share_div is None:
+        raise ValueError(
+            '现金分红 / 送转比例缺失（None），不得按 0 处理；'
+            '「该事件确实无该项」须由调用方显式传 0.0')
+    if rights_ratio is not None and float(rights_ratio) > 0 and rights_price is None:
+        raise ValueError('配股比例 > 0 但配股价缺失（None），不得按 0 计算复权因子')
+
+    cash_div = float(cash_div)
+    share_div = float(share_div)
+    rights_ratio = 0.0 if rights_ratio is None else float(rights_ratio)
+    rights_price = 0.0 if rights_price is None else float(rights_price)
 
     # 无任何权益变更
     if cash_div == 0 and share_div == 0 and rights_ratio == 0:
@@ -70,6 +83,24 @@ def calc_dividend_event_factor(prev_close, cash_div, share_div,
     return factor
 
 
+def _normalize_event_column(divs: pl.DataFrame, name: str) -> pl.Expr:
+    """把单个权益列归一为 Float64，并让空值/缺列都不再静默。
+
+    两种情形必须区分（TODO-0095）：
+    - 列整体缺失：只有配股两个可选列允许（该品种无配股），现金/送转列由调用方
+      先报错，不得在这里补 0 把整列事件当成无分红；
+    - 列内空值：表示「该次事件无该项」，按 0.0 计入，但先记 warning 留痕。
+    """
+    if name not in divs.columns:
+        return pl.lit(0.0).alias(name)
+    nulls = divs[name].null_count()
+    if nulls:
+        logger.warning(
+            f'除权事件帧 {name} 有 {nulls}/{divs.height} 个空值，'
+            '按「该事件无该项」计 0.0；若来源本应有值，请补数后重算复权因子')
+    return pl.col(name).cast(pl.Float64, strict=False).fill_null(0.0).alias(name)
+
+
 def merge_same_day_events(divs: pl.DataFrame) -> pl.DataFrame:
     """把同一除权日的多条事件合并成一条。
 
@@ -82,17 +113,19 @@ def merge_same_day_events(divs: pl.DataFrame) -> pl.DataFrame:
     缺失的行原样保留（后续会被过滤）。
 
     Args:
-        divs: 事件帧，至少含 ``ex_date`` 与四个权益字段（缺失列按 0 处理）。
+        divs: 事件帧，至少含 ``ex_date`` 与必填权益列 ``cash_div`` / ``share_div``
+            （缺列即报错）；两个配股列缺失视为该品种无配股，按 0 处理。
 
     Returns:
         按 ``ex_date`` 升序排列的事件帧，每日期至多一行。
     """
     cols = ('cash_div', 'share_div', 'rights_issue_ratio', 'rights_issue_price')
-    prepared = divs.with_columns([
-        (pl.col(c).cast(pl.Float64, strict=False).fill_null(0.0)
-         if c in divs.columns else pl.lit(0.0)).alias(c)
-        for c in cols
-    ])
+    missing = [c for c in ('cash_div', 'share_div') if c not in divs.columns]
+    if missing:
+        raise ValueError(
+            f'除权事件帧缺少权益列 {missing}（实际列：{divs.columns}）：不能按 0 补齐，'
+            '否则该列全部事件会被当成「无分红」，复权因子整体偏差；请补列后重算')
+    prepared = divs.with_columns([_normalize_event_column(divs, c) for c in cols])
     if prepared.height < 2 or prepared['ex_date'].n_unique() == prepared.height:
         return prepared
     merged = (

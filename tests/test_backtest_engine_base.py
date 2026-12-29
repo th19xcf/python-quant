@@ -276,10 +276,24 @@ class TestObjectiveValue:
         result = {'performance': {'max_drawdown': -0.2}}
         assert BaseBacktestEngine._objective_value(result, 'max_drawdown') == -0.2
 
-    def test_none_values_coerced_to_zero(self):
-        """指标为 None 时返回 0.0，不得让 None 参与后面的大小比较"""
-        assert BaseBacktestEngine._objective_value({}, 'sharpe_ratio') == 0.0
-        assert BaseBacktestEngine._objective_value({'total_return': None}, 'total_return') == 0.0
+    def test_missing_metric_raises_instead_of_zero(self):
+        """指标缺失＝没算出来，不得用 0 冒充（0 也可能是真实值）。"""
+        with pytest.raises(RuntimeError, match='sharpe_ratio'):
+            BaseBacktestEngine._objective_value({}, 'sharpe_ratio')
+        with pytest.raises(RuntimeError, match='total_return'):
+            BaseBacktestEngine._objective_value({'total_return': None}, 'total_return')
+
+    def test_zero_metric_is_kept(self):
+        """真实 0 值必须原样保留，不能被当成缺失。"""
+        assert BaseBacktestEngine._objective_value(
+            {'total_return': 0.0}, 'total_return') == 0.0
+
+    def test_metric_snapshot_missing_key_raises(self):
+        with pytest.raises(RuntimeError, match='winning_rate'):
+            BaseBacktestEngine._metric_snapshot({
+                'total_return': 1.0, 'final_equity': 1.0,
+                'performance': {'sharpe_ratio': 1.0, 'max_drawdown': -1.0},
+            })
 
 
 class TestBuildStabilityReport:

@@ -391,26 +391,61 @@ class BaseBacktestEngine:
     # 样本外（OOS）/ walk-forward 参数验证
     # ------------------------------------------------------------------
 
+    # 指标中文名：错误消息用它说明「哪个指标没算出来」
+    _METRIC_LABELS = {
+        'total_return': '总收益率',
+        'sharpe_ratio': '夏普比率',
+        'max_drawdown': '最大回撤',
+        'winning_rate': '胜率',
+        'final_equity': '期末权益',
+    }
+
+    @staticmethod
+    def _require_metric(container: Dict[str, Any], key: str) -> float:
+        """取真实指标值；缺失 / None / 非有限值一律显式失败（TODO-0094）。
+
+        0.0 是合法真实值（空仓期收益为 0 等），因此不能再用 ``or 0.0`` 兜底：
+        那会把「指标没算出来」伪装成「指标等于 0」，让假 0 进入选参、样本外
+        衰减与对外展示。
+        """
+        label = BaseBacktestEngine._METRIC_LABELS.get(key, key)
+        if key not in container:
+            raise RuntimeError(
+                f'回测指标缺失：{key}（{label}）不在结果中，不得用 0 兜底；'
+                '请检查该次回测是否正常产出 performance 字段')
+        raw = container[key]
+        if raw is None:
+            raise RuntimeError(
+                f'回测指标缺失：{key}（{label}）为 None，不得用 0 兜底；'
+                '请检查该次回测的指标计算是否失败')
+        value = float(raw)
+        if value != value or value in (float('inf'), -float('inf')):
+            raise RuntimeError(
+                f'回测指标非有限值：{key}（{label}）={value!r}，不得当作结果继续计算')
+        return value
+
     @staticmethod
     def _objective_value(result: Dict[str, Any], objective: str) -> float:
         """从单次回测结果中取目标函数值（与 _select_best_params 口径一致）。"""
+        performance = result.get('performance', {}) or {}
         if objective == 'sharpe_ratio':
-            return float(result.get('performance', {}).get('sharpe_ratio', 0.0) or 0.0)
+            return BaseBacktestEngine._require_metric(performance, 'sharpe_ratio')
         if objective == 'max_drawdown':
-            return float(result.get('performance', {}).get('max_drawdown', 0.0) or 0.0)
-        return float(result.get('total_return', 0.0) or 0.0)
+            return BaseBacktestEngine._require_metric(performance, 'max_drawdown')
+        return BaseBacktestEngine._require_metric(result, 'total_return')
 
     @staticmethod
     def _metric_snapshot(result: Dict[str, Any]) -> Dict[str, float]:
-        """抽取对外展示的核心指标快照。"""
+        """抽取对外展示的核心指标快照；任一核心指标缺失即显式失败。"""
         performance = result.get('performance', {}) or {}
+        require = BaseBacktestEngine._require_metric
         return {
-            'total_return': float(result.get('total_return', 0.0) or 0.0),
-            'sharpe_ratio': float(performance.get('sharpe_ratio', 0.0) or 0.0),
-            'max_drawdown': float(performance.get('max_drawdown', 0.0) or 0.0),
-            'winning_rate': float(performance.get('winning_rate', 0.0) or 0.0),
+            'total_return': require(result, 'total_return'),
+            'sharpe_ratio': require(performance, 'sharpe_ratio'),
+            'max_drawdown': require(performance, 'max_drawdown'),
+            'winning_rate': require(performance, 'winning_rate'),
             'trade_count': len(result.get('trades', []) or []) // 2,
-            'final_equity': float(result.get('final_equity', 0.0) or 0.0),
+            'final_equity': require(result, 'final_equity'),
         }
 
     @staticmethod

@@ -1777,12 +1777,21 @@ class DataFetcher(SourceResolutionMixin):
         """
         from src.data.adj_factor_calculator import calc_dividend_event_factor
 
+        def _orm_number(field: str) -> float:
+            """ORM 列可空：NULL 表示「该次事件无该项」，属合法口径，显式补 0.0。
+
+            与「数据没给到」的区分收口在 ``calc_dividend_event_factor``：那里
+            收到 None 直接报错，收到 0.0 视为确实无该项。
+            """
+            raw = getattr(dividend, field, None)
+            return 0.0 if raw is None else float(raw)
+
         return calc_dividend_event_factor(
             prev_close=getattr(dividend, 'prev_close', None),
-            cash_div=getattr(dividend, 'cash_div', None),
-            share_div=getattr(dividend, 'share_div', None),
-            rights_ratio=getattr(dividend, 'rights_issue_ratio', None),
-            rights_price=getattr(dividend, 'rights_issue_price', None),
+            cash_div=_orm_number('cash_div'),
+            share_div=_orm_number('share_div'),
+            rights_ratio=_orm_number('rights_issue_ratio'),
+            rights_price=_orm_number('rights_issue_price'),
         )
 
     def _remote_sources_allowed(self) -> bool:

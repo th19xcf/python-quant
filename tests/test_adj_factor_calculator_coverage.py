@@ -103,7 +103,42 @@ def test_event_factor_rejects_invalid_prev_close(prev_close):
 
 
 def test_event_factor_none_when_no_corporate_action():
-    assert calc_dividend_event_factor(10.0, None, None, None, None) is None
+    """0.0 是「该事件确实无该项」的合法取值 → 无权益变更，返回 None。"""
+    assert calc_dividend_event_factor(10.0, 0.0, 0.0, 0.0, 0.0) is None
+
+
+@pytest.mark.parametrize('cash,share', [(None, 0.0), (0.0, None), (None, None)])
+def test_event_factor_missing_dividend_field_raises(cash, share):
+    """分红字段缺失（None）是「数据没给到」，不得按 0 兜底掩盖成无事件。"""
+    with pytest.raises(ValueError, match='缺失'):
+        calc_dividend_event_factor(10.0, cash, share)
+
+
+def test_merge_same_day_events_missing_required_column_raises():
+    """缺现金分红列时不得按 0 补齐（整列事件会退化成无分红）。"""
+    from src.data.adj_factor_calculator import merge_same_day_events
+
+    divs = pl.DataFrame({'ex_date': ['2024-01-02'], 'share_div': [0.3]})
+    with pytest.raises(ValueError, match='cash_div'):
+        merge_same_day_events(divs)
+
+
+def test_merge_same_day_events_null_cell_is_recorded():
+    """列内空值＝该事件无该项：按 0 处理但必须留 warning，不得静默。"""
+    from loguru import logger
+
+    from src.data.adj_factor_calculator import merge_same_day_events
+
+    messages = []
+    handler_id = logger.add(lambda m: messages.append(str(m)), level='WARNING')
+    try:
+        merged = merge_same_day_events(pl.DataFrame({
+            'ex_date': ['2024-01-02'], 'cash_div': [None], 'share_div': [0.3],
+        }))
+    finally:
+        logger.remove(handler_id)
+    assert merged['cash_div'].to_list() == [0.0]
+    assert any('cash_div' in text for text in messages)
 
 
 def test_event_factor_rejects_zero_denominator():
