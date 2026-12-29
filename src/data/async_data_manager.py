@@ -10,12 +10,14 @@
 ``DataManager`` 门面调用）。本模块仅用于并发探测与性能测试；业务代码不得
 直接引用，否则会绕过 ``DataFetcher`` 的缺数据语义。批量取数默认
 ``allow_partial=False``：任一只失败即抛 :class:`DataSourceException`，
-不再静默返回空表；只有显式声明可容忍缺失的探测调用才允许 ``allow_partial=True``。
+不静默返回空表；只有显式声明可容忍缺失的探测调用才允许 ``allow_partial=True``，
+此时返回 :class:`BatchFetchResult`，失败标的只出现在 ``failures`` 里。
 """
 
 import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Dict, List
 
 import polars as pl
@@ -23,6 +25,28 @@ from loguru import logger
 
 from src.data.data_cache import global_data_cache
 from src.utils.exceptions import DataSourceException
+
+
+@dataclass(frozen=True)
+class BatchFetchResult:
+    """批量取数结果：成功数据与失败原因分离，由调用方显式决定如何降级。
+
+    失败/超时标的一律记在 ``failures``（值为原因），不会以空表混入 ``frames``；
+    ``frames`` 里的空表只可能来自数据源真实返回空数据。
+    """
+
+    frames: Dict[str, pl.DataFrame]
+    failures: Dict[str, str]
+    requested: int
+
+    @property
+    def status(self) -> str:
+        """ok=全部成功；partial=部分失败；failed=全部失败。"""
+        if not self.failures:
+            return 'ok'
+        if len(self.failures) >= self.requested:
+            return 'failed'
+        return 'partial'
 
 
 class AsyncDataManager:
@@ -225,7 +249,7 @@ class AsyncDataManager:
 
         return result
 
-    async def get_multiple_stocks_data_async(self, stock_codes: List[str], start_date: str, end_date: str, frequency: str = '1d', adjustment_type: str = 'hfq', batch_size: int = 10, timeout: int = 30, allow_partial: bool = False) -> Dict[str, pl.DataFrame]:
+    async def get_multiple_stocks_data_async(self, stock_codes: List[str], start_date: str, end_date: str, frequency: str = '1d', adjustment_type: str = 'hfq', batch_size: int = 10, timeout: int = 30, allow_partial: bool = False) -> 'BatchFetchResult':
         """
         异步并行获取多只股票数据
 
@@ -241,7 +265,7 @@ class AsyncDataManager:
                 会汇总成 :class:`DataSourceException`，避免缺数据静默跑完。
 
         Returns:
-            Dict[str, pl.DataFrame]: 股票代码到数据的映射
+            BatchFetchResult: 成功帧与失败原因分离；失败标的不会以空表出现。
 
         Raises:
             DataSourceException: ``allow_partial=False`` 且存在失败/超时标的。
@@ -264,7 +288,7 @@ class AsyncDataManager:
             # 创建批量任务
             tasks = {}
             for stock_code in batch_codes:
-                # 创建带超时的任务
+                # 创建带超时的任务：失败/超时只记录原因并返回 None，不伪造空表
                 async def fetch_with_timeout(code):
                     try:
                         return await asyncio.wait_for(
@@ -274,12 +298,12 @@ class AsyncDataManager:
                     except TimeoutError:
                         logger.error(f"获取{code}数据超时")
                         failures[code] = 'timeout'
-                        return pl.DataFrame()
+                        return None
                     # 兜底理由：单只失败先记录，循环结束后按 allow_partial 决定抛出或返回
                     except Exception as e:  # noqa: BLE001
                         logger.error(f"获取{code}数据失败: {e}")
-                        failures[code] = str(e)
-                        return pl.DataFrame()
+                        failures[code] = str(e) or type(e).__name__
+                        return None
 
                 task = fetch_with_timeout(stock_code)
                 tasks[stock_code] = task
@@ -287,11 +311,12 @@ class AsyncDataManager:
             # 并行执行当前批次的任务
             results = await asyncio.gather(*tasks.values())
 
-            # 处理结果
+            # 处理结果：None 表示该标的失败，只在 failures 里留痕
             for j, stock_code in enumerate(tasks.keys()):
-                result = results[j]
-                stock_data[stock_code] = result
                 processed_stocks += 1
+                result = results[j]
+                if result is not None:
+                    stock_data[stock_code] = result
 
                 # 打印进度
                 if processed_stocks % 5 == 0 or processed_stocks == total_stocks:
@@ -301,17 +326,17 @@ class AsyncDataManager:
                     logger.info(f"进度: {processed_stocks}/{total_stocks} ({progress:.1f}%)，耗时: {elapsed_time:.2f}秒，预计剩余: {remaining_time:.2f}秒")
 
         total_time = time.time() - start_time
-        logger.info(f"并行获取{total_stocks}只股票数据完成，总耗时: {total_time:.2f}秒")
+        logger.info(f"并行获取{total_stocks}只股票数据完成，总耗时: {total_time:.2f}秒，失败{len(failures)}只")
 
         if failures and not allow_partial:
             raise DataSourceException(
                 source='AsyncDataManager',
                 message=(
                     f"{len(failures)}/{total_stocks} 只标的批量取数失败或超时；"
-                    "拒绝静默返回空表（如属探测场景请显式传 allow_partial=True）"),
+                    "拒绝返回空表（如属探测场景请显式传 allow_partial=True）"),
                 details={'failed': failures, 'total': total_stocks},
             )
-        return stock_data
+        return BatchFetchResult(frames=stock_data, failures=failures, requested=total_stocks)
 
     def close(self) -> None:
         """

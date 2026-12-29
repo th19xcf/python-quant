@@ -13,6 +13,7 @@ DataManager 现在继承 DataService，异步方法只是转发到 AsyncDataMana
 
 import asyncio
 import sys
+import time
 from datetime import date
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ from src.data.services import data_service as data_service_module
 from src.database.models.fund import ClosedFundBasic, FundBasic
 from src.database.models.index import IndexBasic
 from src.database.models.stock import StockBasic, StockDividend
+from src.utils.exceptions import DataSourceException
 
 # ----------------------------------------------------------------------
 # 替身
@@ -233,7 +235,7 @@ def test_async_methods_delegate_to_async_manager(manager):
     assert set(multiple) == {'600000.SH'}
     assert fake.calls[0][1] == ('600000.SH', '2030-01-01', '2030-01-31', '1d', 'hfq')
     assert fake.calls[1][1][-1] == '1w'
-    assert fake.calls[2][1][-2:] == (1, 30)
+    assert fake.calls[2][1][-3:] == (1, 30, False)
 
 
 def test_async_stock_and_index_fall_back_to_sync():
@@ -283,8 +285,9 @@ def test_multiple_stocks_fallback_runs_serially_with_progress():
         )
     )
 
-    assert list(result) == codes
-    assert all(frame.height == _daily_frame().height for frame in result.values())
+    assert result.status == 'ok'
+    assert list(result.frames) == codes
+    assert all(frame.height == _daily_frame().height for frame in result.frames.values())
 
 
 def test_init_async_manager_degrades_on_import_error(monkeypatch):
@@ -362,8 +365,8 @@ def test_async_index_data_uses_executor_and_cache(manager):
     assert len(fetcher.calls) == calls == 1
 
 
-def test_async_batches_and_handles_single_failure(manager):
-    """批量分片执行；显式 allow_partial=True 时单只失败返回空表，不影响其余结果。"""
+def test_async_batches_and_reports_partial_failure(manager):
+    """批量分片执行；显式 allow_partial=True 时失败只进 failures，不伪造空表。"""
     manager.async_data_manager.close()
     async_manager = _async_manager(manager)
     codes = ['600200.SH', '600201.SH', '600202.SH', 'BAD.SH', '600204.SH']
@@ -384,15 +387,14 @@ def test_async_batches_and_handles_single_failure(manager):
         del manager.get_stock_data
         async_manager.close()
 
-    assert list(result) == codes
-    assert result['BAD.SH'].is_empty()
-    assert result['600200.SH'].height == _daily_frame().height
+    assert result.status == 'partial'
+    assert list(result.frames) == [code for code in codes if code != 'BAD.SH']
+    assert result.failures == {'BAD.SH': '取数失败'}
+    assert all(not frame.is_empty() for frame in result.frames.values())
 
 
 def test_async_batch_failure_is_fatal_by_default(manager):
     """默认 allow_partial=False：单只失败必须抛错，不得静默返回空表。"""
-    from src.utils.exceptions import DataSourceException
-
     manager.async_data_manager.close()
     async_manager = _async_manager(manager)
 
@@ -414,6 +416,86 @@ def test_async_batch_failure_is_fatal_by_default(manager):
         async_manager.close()
 
     assert 'BAD.SH' in excinfo.value.details['failed']
+
+
+def _slow_stock(manager, slow_code='SLOW.SH', delay=0.2):
+    """把同步取数换成长耗时版本，用于触发 asyncio.wait_for 超时。"""
+    def _stock(code, *_args, **_kwargs):
+        if code == slow_code:
+            time.sleep(delay)
+        return _daily_frame()
+    manager.get_stock_data = _stock
+    return slow_code
+
+
+def test_async_batch_timeout_never_returns_empty_frame(manager):
+    """超时不得静默返回空表：默认 allow_partial=False 时必须抛 DataSourceException。"""
+    manager.async_data_manager.close()
+    async_manager = _async_manager(manager)
+    slow_code = _slow_stock(manager)
+    try:
+        with pytest.raises(DataSourceException) as excinfo:
+            asyncio.run(
+                async_manager.get_multiple_stocks_data_async(
+                    ['600400.SH', slow_code], '2031-05-01', '2031-05-31',
+                    batch_size=2, timeout=0.05)
+            )
+    finally:
+        del manager.get_stock_data
+        async_manager.close()
+
+    assert excinfo.value.details['failed'] == {slow_code: 'timeout'}
+
+
+def test_async_batch_timeout_partial_reports_timeout_reason(manager):
+    """allow_partial=True 且超时：只记 failures=timeout，frames 不得出现该空表。"""
+    manager.async_data_manager.close()
+    async_manager = _async_manager(manager)
+    slow_code = _slow_stock(manager)
+    try:
+        result = asyncio.run(
+            async_manager.get_multiple_stocks_data_async(
+                ['600600.SH', slow_code], '2031-07-01', '2031-07-31',
+                batch_size=2, timeout=0.05, allow_partial=True)
+        )
+    finally:
+        del manager.get_stock_data
+        async_manager.close()
+
+    assert result.status == 'partial'
+    assert slow_code not in result.frames
+    assert result.failures == {slow_code: 'timeout'}
+    assert result.frames['600600.SH'].height == _daily_frame().height
+
+@pytest.mark.parametrize('exc, reason', [
+    (TimeoutError, 'timeout'),
+    (RuntimeError, '取数失败'),
+])
+def test_async_batch_partial_status_reports_reason(manager, exc, reason):
+    """allow_partial=True 时失败路径进 failures 带原因，frames 里无失败标的。"""
+    manager.async_data_manager.close()
+    async_manager = _async_manager(manager)
+
+    def _stock(code, *_args, **_kwargs):
+        if code == 'BAD.SH':
+            raise exc('取数失败')
+        return _daily_frame()
+
+    manager.get_stock_data = _stock
+    try:
+        result = asyncio.run(
+            async_manager.get_multiple_stocks_data_async(
+                ['600500.SH', 'BAD.SH'], '2031-06-01', '2031-06-30',
+                batch_size=2, allow_partial=True)
+        )
+    finally:
+        del manager.get_stock_data
+        async_manager.close()
+
+    assert result.status == 'partial'
+    assert 'BAD.SH' not in result.frames
+    assert result.failures['BAD.SH'] == reason
+    assert result.frames['600500.SH'].height == _daily_frame().height
 
 
 def test_async_weekly_and_monthly_resample(manager):

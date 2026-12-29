@@ -28,6 +28,9 @@ from src.data.services.data_service import DataService
 from src.utils.code_converter import is_index_code
 from src.utils.memory_optimizer import MemoryOptimizer
 
+if TYPE_CHECKING:
+    from src.data.async_data_manager import BatchFetchResult
+
 
 class DataManager(DataService):
     """
@@ -228,7 +231,7 @@ class DataManager(DataService):
             # 回退到同步方法
             return self.get_index_data(index_code, start_date, end_date, frequency)
 
-    async def get_multiple_stocks_data_async(self, stock_codes: List[str], start_date: str, end_date: str, frequency: str = '1d', adjustment_type: str = 'hfq', batch_size: int = 10, timeout: int = 30) -> Dict[str, pl.DataFrame]:
+    async def get_multiple_stocks_data_async(self, stock_codes: List[str], start_date: str, end_date: str, frequency: str = '1d', adjustment_type: str = 'hfq', batch_size: int = 10, timeout: int = 30, allow_partial: bool = False) -> 'BatchFetchResult':
         """
         异步并行获取多只股票数据
 
@@ -240,14 +243,21 @@ class DataManager(DataService):
             adjustment_type: 复权类型，qfq=前复权, hfq=后复权, none=不复权
             batch_size: 批量处理大小，默认10
             timeout: 每个任务的超时时间（秒），默认30
+            allow_partial: 是否允许个别标的失败后继续，默认 False 直接抛错
 
         Returns:
-            Dict[str, pl.DataFrame]: 股票代码到数据的映射
+            BatchFetchResult: 成功帧（frames）与失败原因（failures）分离，失败标的
+            不以空表出现；默认模式下存在失败会抛 ``DataSourceException``。
+
+        Raises:
+            DataSourceException: ``allow_partial=False`` 且存在失败/超时标的。
         """
         if self.async_data_manager:
-            return await self.async_data_manager.get_multiple_stocks_data_async(stock_codes, start_date, end_date, frequency, adjustment_type, batch_size, timeout)
+            return await self.async_data_manager.get_multiple_stocks_data_async(stock_codes, start_date, end_date, frequency, adjustment_type, batch_size, timeout, allow_partial)
         else:
             # 回退到同步方法（串行获取）
+            from src.data.async_data_manager import BatchFetchResult
+
             result = {}
             total_stocks = len(stock_codes)
             processed_stocks = 0
@@ -269,7 +279,7 @@ class DataManager(DataService):
             total_time = time.time() - start_time
             logger.info(f"串行获取{total_stocks}只股票数据完成，总耗时: {total_time:.2f}秒")
 
-            return result
+            return BatchFetchResult(frames=result, failures={}, requested=total_stocks)
 
     def _get_basic_data(self, model_class, model_name, exchange: str | None = None, defaults: List[dict] | None = None, supports_bj: bool = False) -> pl.DataFrame:
         """
