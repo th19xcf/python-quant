@@ -504,9 +504,10 @@ def test_main_no_mirror_does_not_stamp_periodic_full(tmp_path: Path, monkeypatch
 
 
 def _main_argv(src: Path, dst: Path, tmp_path: Path) -> list[str]:
-    """``main`` 的最小参数组合；锁文件隔离到 tmp，避免撞真实 ``_locks/backup.lock``。"""
+    """``main`` 的最小参数组合；锁文件与压实水位戳隔离到 tmp，避免撞真实运行戳。"""
     return ['--src', str(src), '--dst', str(dst),
             '--manifest', str(tmp_path / 'manifest.json'),
+            '--watermark', str(tmp_path / 'watermark.json'),
             '--out-dir', str(tmp_path / 'logs'), '--sync']
 
 
@@ -790,4 +791,150 @@ def test_finalize_consistency_flags_commit_not_mirrored(tmp_path: Path, monkeypa
     assert isinstance(payload, dict), payload
     assert payload['exit_code'] == 1
     assert payload['git_head_gap'] == ['tools/a.py']
+
+
+# ----------------------------------------------------------------------
+# D 方案：原始件每日全镜像 / 可重建派生物按 7 天压实
+# ----------------------------------------------------------------------
+RAW_REL = 'data/local_store/meta/financials/income.parquet'
+DERIVED_REL = 'data/local_store/quotes/stock/000001.parquet'
+
+
+def _fresh_watermark(tmp_path: Path, *, days_ago: int = 0) -> Path:
+    """写一份水位戳（缺省当天、同一周），返回路径。"""
+    path = tmp_path / 'watermark.json'
+    payload = {'version': bcc.WATERMARK_VERSION,
+               'compacted_at': (datetime.now() - timedelta(days=days_ago)).isoformat(
+                   timespec='seconds'),
+               'reason': 'interval', 'derived_files': 1, 'derived_bytes': 1}
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    return path
+
+
+def test_tiers_single_source_feeds_both_consumers() -> None:
+    """前置①：tier 只有一份清单，CRITICAL_FILES 与 MIRROR_SUBDIRS 都从它派生。"""
+    from tools import backup_critical_assets as bca
+    from tools import backup_tiers, mirror_backup
+
+    assert tuple(bca.CRITICAL_FILES) == backup_tiers.RAW_FILES
+    assert tuple(bca.CRITICAL_DIRS) == backup_tiers.RAW_DIRS
+    assert bcc.MIRROR_SUBDIRS == backup_tiers.MIRROR_ROOTS
+    assert set(backup_tiers.MIRROR_ROOTS) <= set(mirror_backup.DEFAULT_SUBDIRS)
+    assert bcc.FULL_INTERVAL_DAYS == backup_tiers.COMPACTION_INTERVAL_DAYS == 7
+    assert backup_tiers.tier_of(RAW_REL) == backup_tiers.RAW
+    assert backup_tiers.tier_of(DERIVED_REL) == backup_tiers.DERIVED
+    assert backup_tiers.tier_of('tools/a.py') == backup_tiers.OUT_OF_SCOPE
+
+
+def test_compaction_due_rules(monkeypatch) -> None:
+    """前置②：压实判定只看水位戳与周期，不再按源侧 mtime。"""
+    now = datetime(2026, 12, 29, 12, 0, 0)
+    assert bcc.compaction_due({}, now=now) == (True, 'no_watermark')
+    fresh = {'compacted_at': now.isoformat(timespec='seconds')}
+    assert bcc.compaction_due(fresh, now=now) == (False, 'not_due')
+    stale = {'compacted_at': (now - timedelta(days=8)).isoformat(timespec='seconds')}
+    assert bcc.compaction_due(stale, now=now) == (True, 'interval')
+    assert bcc.compaction_due(fresh, now=now, force=True) == (True, 'manual')
+    # 本周最后一个交易日兜底：校准到「今天即本周最后交易日」，跨周水位戳强制压实。
+    monkeypatch.setattr(bcc, 'last_trading_day_of_week',
+                        lambda *_a, **_k: datetime(2026, 12, 29))
+    last_week = {'compacted_at': (now - timedelta(days=6)).isoformat(timespec='seconds')}
+    assert bcc.compaction_due(last_week, now=now) == (True, 'week_last_trading_day')
+    assert bcc.compaction_due(fresh, now=now) == (False, 'not_due')
+
+
+def test_compaction_day_syncs_derived_and_stamps_watermark(tmp_path: Path, monkeypatch,
+                                                           capsys) -> None:
+    """场景① 压实日：派生物落后当场补齐、退出 0、水位戳推进。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / RAW_REL, 'raw-v1\n')
+    _mirror(src, dst, RAW_REL)
+    _write(src / DERIVED_REL, 'derived-v2\n')
+    _write(dst / DERIVED_REL, 'derived-v1\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json'])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0 and payload['blocking'] is False
+    assert payload['compaction_due'] is True
+    assert payload['compaction_reason'] == 'no_watermark'
+    assert payload['derived_missing_count'] == 0 and payload['derived_behind_count'] == 0
+    assert (dst / DERIVED_REL).read_text(encoding='utf-8') == 'derived-v2\n'
+    assert payload['watermark_written'] is True
+    stamp = json.loads((tmp_path / 'watermark.json').read_text(encoding='utf-8'))
+    assert stamp['reason'] == 'no_watermark' and stamp['compacted_at']
+
+
+def test_non_compaction_day_defers_derived(tmp_path: Path, monkeypatch, capsys) -> None:
+    """场景② 非压实日：派生物整档跳过记 deferred，不拷贝、不判落后、不告警。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / RAW_REL, 'raw-v1\n')
+    _mirror(src, dst, RAW_REL)
+    _write(src / DERIVED_REL, 'derived-v2\n')
+    _write(dst / DERIVED_REL, 'derived-v1\n')
+    _write(src / 'data/local_store/meta/limit/000001.parquet', 'limit-v2\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    watermark = _fresh_watermark(tmp_path)
+    before = watermark.read_text(encoding='utf-8')
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json',
+                   '--watermark', str(watermark)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0 and payload['blocking'] is False
+    assert payload['compaction_due'] is False
+    assert payload['deferred'] == 2            # 两件派生物轮流：落后一件 + 只在源侧一件
+    assert payload['derived_missing_count'] == 0 and payload['derived_behind_count'] == 0
+    assert (dst / DERIVED_REL).read_text(encoding='utf-8') == 'derived-v1\n'
+    assert not (dst / 'data/local_store/meta/limit/000001.parquet').exists()
+    assert watermark.read_text(encoding='utf-8') == before   # 未压实不推进
+
+
+def test_compaction_failure_is_not_masked(tmp_path: Path, monkeypatch, capsys) -> None:
+    """场景③ 压实失败：退出码 1 且水位戳不推进（不得被「未到压实日」掩盖）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / DERIVED_REL, 'derived-v2\n')
+    _write(dst / DERIVED_REL, 'derived-v1\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    real = bcc.sha256
+    monkeypatch.setattr(bcc, 'sha256',
+                        lambda path: 'deadbeef' if Path(path) == dst / DERIVED_REL
+                        else real(path))
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json'])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1 and payload['blocking'] is True
+    assert payload['compaction_due'] is True
+    assert payload['derived_behind_count'] == 1
+    assert payload['watermark_written'] is False
+    assert not (tmp_path / 'watermark.json').exists()
+
+
+def test_raw_behind_is_red_even_off_compaction(tmp_path: Path, monkeypatch, capsys) -> None:
+    """场景④ 原始件真落后：非压实日只读对账照样判红，降档不触及原始件（红线①）。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / RAW_REL, 'raw-v2\n')
+    _write(dst / RAW_REL, 'raw-v1\n')
+    _write(src / DERIVED_REL, 'derived-v2\n')
+    _write(dst / DERIVED_REL, 'derived-v1\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    watermark = _fresh_watermark(tmp_path)
+    argv = ['--src', str(src), '--dst', str(dst), '--json',
+            '--manifest', str(tmp_path / 'manifest.json'),
+            '--watermark', str(watermark), '--out-dir', str(tmp_path / 'logs')]
+
+    rc = bcc.main(argv)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['compaction_due'] is False
+    assert payload['behind'] == [RAW_REL]      # 派生物整档不判，原始件照样上报
+    assert payload['raw_behind_count'] == 1 and payload['raw_missing_count'] == 0
+    assert payload['deferred'] == 1
+    assert rc == 1
 

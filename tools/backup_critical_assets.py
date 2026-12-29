@@ -50,131 +50,20 @@ from typing import Any
 from loguru import logger
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from tools.backup_tiers import RAW_DIRS, RAW_FILES  # noqa: E402
+
 DEFAULT_DEST = PROJECT_ROOT / 'backups' / 'critical_assets'
 
-#: 单个文件（相对项目根）
-#:
-#: 2026-11-07 扩充：此前只备份了 stock_dividend 一个因子快照，其余 5 个
-#: 权威快照丢失后只能靠 _backup/ 里的零散时间戳副本救回。这里把全部
-#: 「代码无法重建 / 重建代价高」的资产显式列全。
-#: 刻意排除：factors/_bench_last.parquet（基准临时产物）、
-#: meta/financials/batch_*.parquet（采集中间分片，可由 collect_financials 重建）。
-#: 2026-12-12 起收录 quotes/limit/trading_calendar（见 L2 备份审计结论）。
-CRITICAL_FILES: tuple[str, ...] = (
-    # 权威因子与事件快照（读侧 overlay 的唯一依据）
-    'data/local_store/factors/stock_adj_factor.parquet',
-    'data/local_store/factors/stock_dividend.parquet',
-    'data/local_store/factors/fund_adj_factor.parquet',
-    'data/local_store/factors/fund_dividend.parquet',
-    'data/local_store/factors/fund_share_change.parquet',
-    'data/local_store/factors/stock_turnover.parquet',
-    'data/local_store/factors/meta.json',
-    'data/local_store/factors/fund_meta.json',
-    'data/local_store/factors/covered_codes.txt',
-    'data/local_store/factors/fund_covered_codes.txt',
-    # 元数据与码表
-    'data/local_store/meta/names.json',
-    # 名称历史（PIT 唯一权威表）+ 覆盖度声明；tushare 重建后需再跑
-    # tools/fix_name_history_end_dates.py 与 tools/infer_post_g_segments.py
-    'data/local_store/meta/name_history.parquet',
-    'data/local_store/meta/name_history_coverage.json',
-    'data/local_store/meta/daily_index.parquet',
-    'data/local_store/meta/state.json',
-    # 股票基础表：2026-11-10 前只有读取方、没有写入方（内容由一次性脚本拼出），
-    # 丢失无法重建；现由 tools/build_stock_basic.py 从本地行情重建，仍需备份
-    'data/local_store/meta/stock_basic.parquet',
-    # 基金/ETF 基础表：含逐只取证后的名称、上市日、退市状态（commit ccd96ea 8f5f1a5），
-    # 库值只会被合并式 **补齐空值**，取证值不可由 MySQL 反向重建
-    'data/local_store/meta/fund_basic.parquet',
-    'data/local_store/meta/fund_basic.manifest.json',
-    # 指数基础表：2026-11-10 由 1,333 扩到 1,335 行（新增 000985.SH / 000922.SH），
-    # 表内 base_point 全空、无重建脚本可还原，丢失只能靠本备份
-    'data/local_store/meta/index_basic.parquet',
-    'data/local_store/meta/factors/stock_shares.parquet',
-    'data/local_store/meta/factors/stock_shares.meta.json',
-    'data/local_store/meta/anomalies/quality_exemptions.csv',
-    'data/local_store/meta/events/coverage.json',
-    # 财务三表与日频估值（最终表，不含采集分片）
-    'data/local_store/meta/financials/income.parquet',
-    'data/local_store/meta/financials/balance.parquet',
-    'data/local_store/meta/financials/cashflow.parquet',
-    'data/local_store/meta/financials/valuation_daily.parquet',
-    # 宏观/资金输入：仓库内无驻留采集脚本，只能由外部接口（中债/交易所/东财）
-    # 一次性抓取得到，丢失不可本地重建；`source` 列分段口径见同目录 manifest.json
-    'data/local_store/meta/macro/cn_treasury_yield_10y.parquet',
-    'data/local_store/meta/macro/cn_market_margin_daily.parquet',
-    'data/local_store/meta/macro/manifest.json',
-    # 推荐状态
-    'reports/advice/state/long.json',
-    'reports/advice/state/mid.json',
-    'reports/advice/state/short.json',
-    # 通达信码表缓存（2026-11-12 补）：`meta/names.json` 的唯一重建来源
-    # （tools/build_names_json.py:3-12）。`.tnf` 无法从网络重下，项目内
-    # `external/` 保留 2026-11-07 的静态副本；`EXTERNAL_ASSET_KEYS` 另按本机
-    # 通达信安装目录收录当日码表，两者同键时以安装目录为准。
-    'external/tdx_hq_cache/shs.tnf',
-    'external/tdx_hq_cache/szs.tnf',
-    'external/tdx_hq_cache/bjs.tnf',
-    # 公告原始采集件（2026-11-12 补，DG-32 入层三问 ③ 尾句）：`research/events/data/`
-    # 整体不是正式数据路径，但这两份是外部源（巨潮/东财）的一次性原始抓取，
-    # 重抓的字节不可复现；真实消费者在 tools 侧（backfill_events.py:205/210 读
-    # backfill/ 分片、update_events.py:188/231 读日更分片，两者最终写
-    # data/local_store/meta/events/events.parquet）。零 src/ 消费者、不进正式层，
-    # 第二份留存由 G:\git\python-quant 镜像承担。
-    'research/events/data/announcements_raw.parquet',
-    'research/events/data/yjyg_raw.parquet',
-    # 2026-12-12 L2 备份审计补齐：全市场复权因子面板、分红历史备份与
-    # factors 侧车 manifest。factor_panel 由多表合成，重建需完整行情与财务输入。
-    'data/local_store/factors/factor_panel.parquet',
-    'data/local_store/factors/factor_panel.manifest.json',
-    'data/local_store/factors/manifest.json',
-    'data/local_store/factors/factors/manifest.json',
-    'data/local_store/factors/stock_dividend_backup_20261130.parquet',
-    'data/local_store/factors/_backup/stock_dividend_20261211_pre_TD-B-23.parquet',
-    # 财务最终表侧车：公告日映射与 2018 前估值补丁（非采集分片，不可由 batch 重建）
-    'data/local_store/meta/financials/ann_date_map.parquet',
-    'data/local_store/meta/financials/valuation_pre2018_patch.parquet',
-    'data/local_store/meta/financials/manifest.json',
-)
+#: 不可重建资产清单唯一来源 = :mod:`tools.backup_tiers` 的原始件 tier
+#: （2026-12-29 D 方案前置①：``CRITICAL_FILES`` 与 ``MIRROR_SUBDIRS`` 不再各写一套）。
+#: 本模块只消费、不再维护第二份清单；新增/调整原始件一律改 ``backup_tiers``。
+CRITICAL_FILES: tuple[str, ...] = RAW_FILES
 
-#: 整目录（相对项目根），保留目录内相对结构
-CRITICAL_DIRS: tuple[str, ...] = (
-    'data/local_store/meta/st_status',
-    'data/local_store/meta/industry',
-    'data/local_store/meta/clean',
-    'data/local_store/meta/universe',
-    'data/local_store/meta/anomalies',
-    'data/local_store/meta/events',
-    'data/local_store/meta/suspension',
-    # 指数成分权威表（index_weight_monthly + 派生的 membership_intervals）
-    'data/local_store/meta/index_members',
-    'data/local_store/meta/industry_pit',
-    'data/local_store/meta/st',
-    # 分红台账（no_dividend_ledger + 中文 README + 逐只取证 JSON）与日频增量
-    # 状态台账：取证 JSON 来自外部逐只探测，重跑需 90 分钟且源端会变，不可重建。
-    'data/local_store/meta/dividend_status',
-    'data/local_store/factors/rebuild',
-    # 2026-11-07 数据审计资产：手写对拍脚本、历史契约巡检快照、基线、
-    # 交付清单与核验报告、导入前事件表回滚副本。重跑只能得到当前状态，
-    # 历史证据不可重建；此前误放 tmp/，现归位到 reports/ 并纳入备份契约。
-    'reports/data_audit_2026-11-07',
-    # 数据新鲜度与归档审计留痕（2026-11-12 补）：内容可由脚本重算，
-    # 但重算要跑全链路脚本且历史值会变，留一份成本仅 0.6 MB。
-    'artifacts',
-    # 公告原始采集分片（2026-11-12 补）：83 个月度分片 + 日更分片 + 36 个补数分片，
-    # 合计 122 文件 / 8,978,792 B，外部源不可重放（源端会变、翻页截断、响应为空）；
-    # 补数分片的生成脚本已不在仓库，尤其不可重建。目录条目按整目录收录，会连带
-    # 3 个可重算的 `_merged_for_import.parquet` 与 1 个 `_audit.json`（合计约 1.09 MB），
-    # 属收录范围的包含关系，不单列。该树零 src/ 消费者，不是正式路径，见
-    # docs/数据权威路径清单.md「research/events/data/ 整体不是正式数据路径」条。
-    'research/events/data/backfill',
-    'research/events/data/backfill_supplement',
-    # 2026-12-12 L2 备份审计补齐：行情、涨跌停与交易日历此前完全未收录
-    # （审计 docs/evidence/备份完整性审计_2026-12-12.md §3.2）。
-    'data/local_store/quotes',
-    'data/local_store/meta/limit',
-    'data/local_store/meta/trading_calendar',
-)
+#: 整目录（相对项目根），保留目录内相对结构；同样来自 tier 唯一清单。
+CRITICAL_DIRS: tuple[str, ...] = RAW_DIRS
 
 #: 项目外的不可重建源数据：(相对通达信安装目录, 备份目录内相对键)。
 #: ``names.json`` 只能由这三份 .tnf 码表（tools/build_names_json.py）重建。

@@ -830,6 +830,11 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
     未镜像」（``head_gap``）。内容三数可以全绿而提交没落——并发备份流程会先把字节按
     ``mtime+size`` 写进备份工作区，逐文件哈希看不出差异；这一类必须由 git 层证伪。
     主仓同样未提交的在途脏项单列 ``inflight``，只告警不拦（属别的会话在途成果）。
+
+    2026-12-29（D 方案）：逐文件断言按 tier 分档，**不取消**——git 跟踪范围与原始件
+    （不可再生）仍要求当日一致；可重建派生物只在压实日（水位戳到期 / 本周最后交易日 /
+    ``--force-compaction``）要求一致，非压实日记 ``deferred`` 并跳过。收尾不推进水位戳，
+    压实结账仍由日更 ``mirror_sync`` 步完成。
     """
     from tools import backup_consistency_check as bcc  # noqa: PLC0415 - 按需导入，避免循环
 
@@ -838,9 +843,13 @@ def run_consistency_check(backup_root: Path, src_root: Path = ROOT,
         stat_cache: dict = {}
         rels = sorted(git_rels | set(bcc.collect_mirror_scope(
             src_root, backup_root, bcc.SYNC_SUBDIRS, stat_cache)))
+        due, reason = bcc.compaction_due(bcc.load_watermark(bcc.DEFAULT_WATERMARK))
         report = bcc.verify(src_root, backup_root, rels, write=True,
                             manifest=bcc.VerifyManifest(bcc.DEFAULT_MANIFEST),
-                            full=full, git_scope=git_rels, stat_cache=stat_cache)
+                            full=full, git_scope=git_rels, stat_cache=stat_cache,
+                            defer_derived=not due)
+        report.compaction_due = due
+        report.compaction_reason = reason
     except Exception as exc:  # noqa: BLE001 - 对账失败不影响已完成同步
         return f'运行失败：{exc}'
     if require_clean_git:

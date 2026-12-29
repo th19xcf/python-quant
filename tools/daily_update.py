@@ -3424,6 +3424,8 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
 # ----------------------------------------------------------------------
 #: 非致命步骤里「命中即待人工查看」的告警步：状态记 warning 而非 failed。
 #: ``todo_scan`` 命中疑似 A 类是可读的待办增量，不是流程故障（2026-12-13 归位）。
+#: ``mirror_sync`` 的去噪由工具侧分档完成：非压实日的派生物跳过记 ``deferred`` 并返回
+#: ok，只有原始件/git 差异与压实日失败才进 warning 通道（2026-12-29 D 方案）。
 WARNING_STEP_KEYS = frozenset({'ledger_gate', 'backup_consistency', 'mirror_sync',
                                'exchange_holiday_probe', 'todo_scan',
                                'live_reconcile', 'backup_gate_artifacts',
@@ -5212,7 +5214,9 @@ def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
     与补齐后仍不一致的镜像文件才判失败，清单由对账工具写 ``work/logs/``。
 
     非致命（在 ``WARNING_STEP_KEYS`` 内）：命中差异记 warning 并进入收尾摘要的
-    失败列表，不改日更退出码。
+    失败列表，不改日更退出码。2026-12-29 起镜像分两档：原始件每日判定，可重建派生物
+    只在压实日同步（非压实日派生物记 ``deferred`` 并返回 ok），压实失败与原始件差异
+    仍走 warning 通道。
     """
     proc = subprocess.run(
         [sys.executable, str(ROOT / 'tools' / 'backup_consistency_check.py'),
@@ -5231,13 +5235,28 @@ def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
         return False, f'对账输出不可解析：{tail[-1][:200] if tail else "无输出"}'
     copied = payload.get('copied', 0)
     if proc.returncode == 0:
+        if payload.get('compaction_due'):
+            return True, (f'镜像补齐 {copied} 个文件；派生物压实完成'
+                          f'（{payload.get("compaction_reason", "?")}，水位戳已回写）')
+        deferred = payload.get('deferred', 0)
+        if deferred:
+            return True, (f'镜像补齐 {copied} 个文件；派生物 {deferred} 件未到压实期'
+                          f'（周期 {payload.get("compaction_interval_days", 0)} 天，'
+                          '跳过、不判落后）')
         return True, f'镜像补齐 {copied} 个文件，两仓一致'
     residual = list(payload.get('mirror_residual') or [])[:5]
     git_extra = list(payload.get('git_extra') or [])[:5]
-    detail = (f"git 缺失 {payload.get('git_missing_count', 0)} / "
+    detail = (f"原始件缺失 {payload.get('raw_missing_count', 0)} / "
+              f"落后 {payload.get('raw_behind_count', 0)}；"
+              f"派生物缺失 {payload.get('derived_missing_count', 0)} / "
+              f"落后 {payload.get('derived_behind_count', 0)}；"
+              f"git 缺失 {payload.get('git_missing_count', 0)} / "
               f"落后 {payload.get('git_behind_count', 0)} / "
               f"只在备份侧 {payload.get('git_extra_count', 0)}；"
               f"镜像补齐 {copied} / 补后仍不一致 {payload.get('mirror_residual_count', 0)}")
+    if payload.get('compaction_due'):
+        # 压实失败必须显式点名，不得与「未到压实日」混为一谈（红线②）。
+        detail = f"派生物压实失败（{payload.get('compaction_reason', '?')}）：" + detail
     samples = f"；样例 {', '.join([*git_extra, *residual])}" if (git_extra or residual) else ''
     detail += f"{samples}；清单 {payload.get('report_path', '?')}"
     logger.warning('[daily] 数据镜像同步告警：{}', detail)

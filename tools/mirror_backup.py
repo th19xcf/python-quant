@@ -63,12 +63,14 @@ from tools.backup_lock import (  # noqa: E402
     release,
 )
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
+from tools.backup_tiers import MIRROR_ROOTS  # noqa: E402
 
 #: 默认范围：代码与文档（src/tests/tools/docs）+ 数据资产 + 报告。
 #: 源码目录纳入默认范围，避免每次提交后还要手工补拷；只增不删与 SHA256 校验不变。
+#: 数据侧的三个根来自 :mod:`tools.backup_tiers`（tier 唯一清单），不再各写一份。
 DEFAULT_SUBDIRS = (
     'src', 'tests', 'tools', 'docs',
-    'data/local_store', 'reports', '_backup/snapshots',
+    *MIRROR_ROOTS,
 )
 EXCLUDED_DIR = '__pycache__'
 EXCLUDED_SUFFIXES = ('.pyc', '.pyo')

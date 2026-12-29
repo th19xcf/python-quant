@@ -53,6 +53,17 @@
 镜像范围运行距上次全量满 ``FULL_INTERVAL_DAYS``；基线缺失 / 不可解析 / 版本不符；
 两仓根与基线记录不一致（换机、换备份盘，整份作废）。
 
+**派生物降档（2026-12-29，D 方案）**：镜像范围按 :mod:`tools.backup_tiers` 的唯一清单
+分两档——原始件（不可再生）每日判定、缺一件即红；可重建派生物（行情分片、因子面板等）
+只在「压实日」判定并同步。压实日由 ``work/cache/.mirror_derived_watermark`` 的水位戳
+决定：距上次压实满 ``FULL_INTERVAL_DAYS`` 天，或「本周最后一个交易日」强制压实，
+``--force-compaction`` 可人工触发。非压实日派生物整档跳过并记 ``deferred=N``（不判落后、
+不哈希、不 ``copy2``），因此基线不再依赖「源侧 mtime 每日变」的命中条件。压实周期与
+``FULL_INTERVAL_DAYS`` 同值（``backup_tiers.COMPACTION_INTERVAL_DAYS``），两者同一天到期；
+压实日仍走基线增量（未变件复用、只哈希变化件），需要逐件复核时加 ``--full``。水位戳只在
+``--sync`` 真写过盘、派生物零残留时推进——压实失败仍以退出码 1 报错，不会被「未到压实日」
+掩盖。
+
 **差异件并行**（2026-12-29）：基线命中的文件仍逐条跳过；未命中的「差异件」（尺寸或
 mtime 变化、新增、缺失）按 ``--jobs``（缺省 4）并发做「源侧哈希 → 与备份侧比对 →
 ``copy2`` → 复算目标侧」，结果按输入顺序回填，报告与退出码不受线程数影响。2026-12-29
@@ -134,6 +145,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools import backup_tiers  # noqa: E402
 from tools.backup_lock import EXIT_LOCK_BUSY, acquire, release  # noqa: E402
 from tools.backup_root import BackupRootError, resolve_backup_root  # noqa: E402
 from tools.mirror_backup import DEFAULT_SUBDIRS as SYNC_SUBDIRS  # noqa: E402
@@ -151,7 +163,7 @@ EXCLUDED_SUFFIXES = ('.pyc', '.pyo')
 #: 磁盘镜像范围：备份仓里被 .gitignore 忽略、只按 copy2 镜像的数据资产与报告。
 #: 与 :data:`tools.mirror_backup.DEFAULT_SUBDIRS` 中的非 git 部分保持一致
 #: （``src``/``tests``/``tools``/``docs`` 已由 git 范围覆盖，不重复枚举）。
-MIRROR_SUBDIRS = ('data/local_store', 'reports', '_backup/snapshots')
+MIRROR_SUBDIRS = backup_tiers.MIRROR_ROOTS
 
 #: 预期独有区：按设计只落备份仓磁盘、不入库的原件目录（两仓 ``.gitignore`` 均含
 #: ``/_archive/``）。只枚举备份侧并计入 ``expected_extra``，不进 ``extra``、不判红灯，
@@ -167,11 +179,18 @@ REPORT_DIR = ROOT / 'work' / 'logs'
 #: 增量对账基线：落 ``work/cache/``（运行侧车数据，不是交付物，也不进两仓对账范围）。
 DEFAULT_MANIFEST = ROOT / 'work' / 'cache' / '.backup_verify_manifest.json'
 MANIFEST_VERSION = 2
+#: 派生物压实水位戳（2026-12-29 D 方案前置②）：记录上次「派生物全量镜像成功」的时刻。
+#: 镜像基线对派生物的判定绑定这个戳——未到压实期不判落后、不哈希、不 ``copy2``，
+#: 因此不再依赖「源侧 mtime 每日变」的命中条件（那种条件下非压实日恒判落后）。
+DEFAULT_WATERMARK = ROOT / 'work' / 'cache' / '.mirror_derived_watermark'
+WATERMARK_VERSION = 1
 #: ``mtime`` 整秒精度（``% 1e9 == 0``）的文件不参与缓存命中：粗粒度时间戳无法区分
 #: 「同一秒内同尺寸改写」，只有这一类会退化为单文件重算。
 COARSE_MTIME_NS = 1_000_000_000
 #: 周期全量闸门：镜像范围运行距上次全量满该天数即自动提升为全量（``0`` 关闭）。
-FULL_INTERVAL_DAYS = 7
+#: 与派生物压实周期同源（``backup_tiers.COMPACTION_INTERVAL_DAYS``）：一周一次
+#: 「全量拷贝 + 全量哈希」，避免两个周期错开导致哈希成本被摊到每天。
+FULL_INTERVAL_DAYS = backup_tiers.COMPACTION_INTERVAL_DAYS
 #: 差异件并发数缺省值（纯 I/O + 哈希，线程足够，不起进程）。
 DEFAULT_JOBS = 4
 #: ``cache_state`` → 人读说明；未登记的状态按原样输出。
@@ -184,6 +203,7 @@ CACHE_STATE_NOTES = {
     'loaded': '基线命中生效',
     'full': '--full 强制全量哈希',
     'periodic_full': '距上次镜像范围全量已满周期，本轮自动全量哈希',
+    'periodic_compaction': '派生物压实日：全量哈希 + 全量镜像（与全量闸门同周期）',
 }
 
 
@@ -390,6 +410,22 @@ class ConsistencyReport:
     git: BackupGitState | None = None
     #: 是否把 git 侧差异计入 :attr:`blocking`（只有 ``--require-clean-git`` 置真）。
     git_strict: bool = False
+    #: 按 tier 统计的本轮判定范围（``raw`` 原始件 / ``derived`` 派生物 / ``other`` 范围外）。
+    tier_counts: dict[str, int] = field(default_factory=dict)
+    #: 按 tier 统计的源侧字节数（水位戳记录压实体积用）。
+    tier_bytes: dict[str, int] = field(default_factory=dict)
+    #: 本轮因「未到压实期」跳过的派生物件数与字节（不判落后、不哈希、不拷贝）。
+    deferred: int = 0
+    deferred_bytes: int = 0
+    #: 本轮是否压实日；``compaction_reason`` 写明依据（``interval`` / ``week_last_trading_day``
+    #: / ``no_watermark`` / ``manual`` / ``not_due``）。
+    compaction_due: bool = False
+    compaction_reason: str = ''
+    compaction_interval_days: int = FULL_INTERVAL_DAYS
+    #: 水位戳里上一次压实时刻（ISO 秒）；无戳为空串。
+    derived_compacted_at: str = ''
+    #: 本轮是否回写了水位戳（只有压实日 + ``--sync`` 且派生物零残留才写）。
+    watermark_written: bool = False
 
     @property
     def reused(self) -> int:
@@ -424,6 +460,28 @@ class ConsistencyReport:
         return [rel for rel in (*self.missing, *self.behind) if not self._in_git(rel)]
 
     @property
+    def raw_missing(self) -> list[str]:
+        """原始件缺失：硬口径，任何一天都必须为 0（红线①，降档不得涉及）。"""
+        return [rel for rel in self.missing if backup_tiers.tier_of(rel) == backup_tiers.RAW]
+
+    @property
+    def raw_behind(self) -> list[str]:
+        """原始件落后：每日判定，非 0 即告警/失败（未被「未到压实日」豁免）。"""
+        return [rel for rel in self.behind if backup_tiers.tier_of(rel) == backup_tiers.RAW]
+
+    @property
+    def derived_missing(self) -> list[str]:
+        """派生物缺失：只在压实日判定为红灯，非压实日整档跳过（计入 ``deferred``）。"""
+        return [rel for rel in self.missing
+                if backup_tiers.tier_of(rel) == backup_tiers.DERIVED]
+
+    @property
+    def derived_behind(self) -> list[str]:
+        """派生物落后：只在压实日判定为红灯，非压实日整档跳过（计入 ``deferred``）。"""
+        return [rel for rel in self.behind
+                if backup_tiers.tier_of(rel) == backup_tiers.DERIVED]
+
+    @property
     def git_blocking(self) -> bool:
         """git 侧判据：开关打开且备份仓未收口（工作区脏 / 提交不同步）才算红。"""
         return bool(self.git_strict and self.git is not None and not self.git.clean)
@@ -453,6 +511,19 @@ class ConsistencyReport:
             'git_extra': self.extra_git,
             'mirror_residual_count': len(self.mirror_residual),
             'mirror_residual': self.mirror_residual,
+            'raw_missing_count': len(self.raw_missing),
+            'raw_behind_count': len(self.raw_behind),
+            'derived_missing_count': len(self.derived_missing),
+            'derived_behind_count': len(self.derived_behind),
+            'tier_counts': dict(self.tier_counts),
+            'tier_bytes': dict(self.tier_bytes),
+            'deferred': self.deferred,
+            'deferred_bytes': self.deferred_bytes,
+            'compaction_due': self.compaction_due,
+            'compaction_reason': self.compaction_reason,
+            'compaction_interval_days': self.compaction_interval_days,
+            'derived_compacted_at': self.derived_compacted_at,
+            'watermark_written': self.watermark_written,
             'hashed': self.hashed,
             'skipped': self.skipped,
             'reused': self.reused,
@@ -563,7 +634,8 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
                  write: bool, dry_run: bool = False,
                  stat_cache: dict | None = None,
                  expected_only: set[str] | None = None,
-                 workers: int = DEFAULT_JOBS) -> ConsistencyReport:
+                 workers: int = DEFAULT_JOBS,
+                 defer_derived: bool = False) -> ConsistencyReport:
     """一趟遍历：基线命中跳过哈希，差异件（尺寸/mtime 变化、新增、缺失）按 ``workers`` 并发处理。
 
     ``write=False`` 为只读对账（缺失与落后只报错），``write=True`` 为 ``--sync``
@@ -595,6 +667,15 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
             continue
         report.checked += 1
         report.bytes_total += src_stat.st_size
+        tier = backup_tiers.tier_of(rel)
+        report.tier_counts[tier] = report.tier_counts.get(tier, 0) + 1
+        report.tier_bytes[tier] = report.tier_bytes.get(tier, 0) + src_stat.st_size
+        if defer_derived and tier == backup_tiers.DERIVED:
+            # 未到压实期：派生物整档跳过——不判落后、不哈希、不 copy2，只记 deferred。
+            # 原始件与 git 范围不受影响（红线①）。
+            report.deferred += 1
+            report.deferred_bytes += src_stat.st_size
+            continue
         if not force_hash and _manifest_hit(manifest, rel, src_stat, target_stat):
             report.skipped += 1
             report.bytes_reused += src_stat.st_size
@@ -627,7 +708,8 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
            git_scope: set[str] | None = None,
            stat_cache: dict | None = None,
            expected_only: set[str] | None = None,
-           workers: int = DEFAULT_JOBS) -> ConsistencyReport:
+           workers: int = DEFAULT_JOBS,
+           defer_derived: bool = False) -> ConsistencyReport:
     """增量比对（默认）+ ``full`` 全量复核，返回带复用 / 重算统计的对账结果。
 
     - 增量：基线命中（两侧 size/mtime 与记录一致、mtime 有亚秒精度）跳过哈希；
@@ -645,7 +727,7 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
     report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
                           force_hash=full, write=write, dry_run=dry_run,
                           stat_cache=stat_cache, expected_only=expected_only,
-                          workers=workers)
+                          workers=workers, defer_derived=defer_derived)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
     if manifest is not None:
@@ -666,7 +748,8 @@ def compare(src_root: Path, dst_root: Path, rels: list[str], *,
 def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
                     dry_run: bool = False, manifest: VerifyManifest | None = None,
                     force_hash: bool = False,
-                    workers: int = DEFAULT_JOBS) -> ConsistencyReport:
+                    workers: int = DEFAULT_JOBS,
+                    defer_derived: bool = False) -> ConsistencyReport:
     """一次遍历完成「补齐 + 校验」：镜像范围内缺失/落后即 ``copy2`` 并复算。
 
     判定口径与 :func:`compare` 完全一致（``missing`` / ``behind`` / ``extra`` 同类，
@@ -676,7 +759,7 @@ def sync_and_verify(src_root: Path, dst_root: Path, rels: list[str], *,
     """
     return _verify_pass(src_root, dst_root, rels, manifest=manifest,
                         force_hash=force_hash, write=True, dry_run=dry_run,
-                        workers=workers)
+                        workers=workers, defer_derived=defer_derived)
 
 
 def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess:
@@ -1002,6 +1085,104 @@ def _full_mode(args: argparse.Namespace,
     return due, due
 
 
+def last_trading_day_of_week(day: datetime | None = None) -> datetime:
+    """``day`` 所在 ISO 周的最后交易日（用于「本周最后交易日强制压实」兜底）。
+
+    优先读交易日历（含法定节假日与台账例外）；日历不可用时退回「本周周五」，
+    并允许提前到 ``day`` 当天（越界时不把压实推到下周）。
+    """
+    today = (day or datetime.now()).date()
+    week_end = today + timedelta(days=6 - today.weekday())
+    try:
+        from src.data.trading_calendar import trading_dates  # noqa: PLC0415
+
+        days = trading_dates(today, week_end)
+    except (RuntimeError, OSError, ValueError, TypeError, ImportError):
+        days = ()
+    if days:
+        return datetime.combine(days[-1], datetime.min.time())
+    friday = today + timedelta(days=4 - today.weekday())
+    return datetime.combine(max(friday, today), datetime.min.time())
+
+
+def load_watermark(path: Path | str | None = DEFAULT_WATERMARK) -> dict:
+    """读派生物压实水位戳；缺失 / 不可解析一律返回空表（按「从未压实」处理）。"""
+    if path is None:
+        return {}
+    file = Path(path)
+    if not file.is_file():
+        return {}
+    try:
+        payload = json.loads(file.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get('version') != WATERMARK_VERSION:
+        return {}
+    return payload
+
+
+def save_watermark(path: Path | str | None, *, reason: str, derived_files: int,
+                   derived_bytes: int, now: datetime | None = None) -> None:
+    """压实成功后回写水位戳（原子替换）；失败路径调用方不得调用本函数。"""
+    if path is None:
+        return
+    file = Path(path)
+    stamp = (now or datetime.now()).isoformat(timespec='seconds')
+    payload = {
+        'version': WATERMARK_VERSION,
+        'compacted_at': stamp,
+        'reason': reason,
+        'derived_files': derived_files,
+        'derived_bytes': derived_bytes,
+    }
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_name(file.name + '.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+    os.replace(tmp, file)
+
+
+def compaction_due(watermark: dict, *, now: datetime | None = None,
+                   interval_days: int = FULL_INTERVAL_DAYS,
+                   force: bool = False) -> tuple[bool, str]:
+    """派生物是否到压实期，返回 ``(是否压实, 依据)``。
+
+    依据优先级：``manual``（``--force-compaction``）→ ``no_watermark``（从未压实）→
+    ``week_last_trading_day``（本周最后一个交易日强制压实）→ ``interval``（距上次
+    压实满 ``interval_days`` 天）→ ``not_due``。
+
+    ``interval_days <= 0`` 表示关闭周期判定（只剩人工与周末兜底），不用于生产。
+    """
+    if force:
+        return True, 'manual'
+    stamp = watermark.get('compacted_at') if watermark else None
+    if not stamp:
+        return True, 'no_watermark'
+    moment = now or datetime.now()
+    try:
+        last = datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return True, 'no_watermark'
+    if (moment.date() >= last_trading_day_of_week(moment).date()
+            and last.isocalendar()[:2] != moment.isocalendar()[:2]):
+        # 本周最后一个交易日强制压实（保证周一前备份可用）；同一周已压实过则不再重复。
+        return True, 'week_last_trading_day'
+    if interval_days <= 0:
+        return False, 'not_due'
+    if moment - last >= timedelta(days=interval_days):
+        return True, 'interval'
+    return False, 'not_due'
+
+
+def _compaction_state(args: argparse.Namespace) -> tuple[bool, str, dict]:
+    """本轮压实判定：``--no-mirror`` 一律不压实（也不回写戳记）。"""
+    if args.no_mirror:
+        return False, 'no_mirror', {}
+    watermark = load_watermark(args.watermark)
+    due, reason = compaction_due(watermark, interval_days=args.full_interval_days,
+                                force=args.force_compaction)
+    return due, reason, watermark
+
+
 def _apply_full_flags(report: ConsistencyReport, manifest: VerifyManifest, *,
                       periodic_full: bool, full: bool, include_mirror: bool) -> None:
     """把「周期提升」写进报告状态，并在镜像范围真的全量过一次后回写戳记。"""
@@ -1013,6 +1194,30 @@ def _apply_full_flags(report: ConsistencyReport, manifest: VerifyManifest, *,
         manifest.save()
 
 
+def _apply_compaction(report: ConsistencyReport, manifest: VerifyManifest,
+                      args: argparse.Namespace, *, compact_due: bool,
+                      compact_reason: str, watermark: dict,
+                      periodic_full: bool, full: bool) -> None:
+    """压实结账：报告状态、全量戳记、水位戳推进（失败不推进，红线②）。"""
+    report.compaction_due = compact_due
+    report.compaction_reason = compact_reason
+    report.compaction_interval_days = args.full_interval_days
+    report.derived_compacted_at = str(watermark.get('compacted_at') or '')
+    _apply_full_flags(report, manifest, periodic_full=periodic_full, full=full,
+                      include_mirror=not args.no_mirror)
+    if compact_due and not periodic_full:
+        report.cache_state = 'periodic_compaction'
+        report.cache_note = CACHE_STATE_NOTES['periodic_compaction']
+    # 只有「压实日 + 真写过盘 + 派生物零残留」才推进：否则失败会被「未到压实日」
+    # 掩盖到下一个周期（红线②）。
+    if (compact_due and args.sync and not report.derived_missing
+            and not report.derived_behind):
+        save_watermark(args.watermark, reason=compact_reason,
+                       derived_files=report.tier_counts.get(backup_tiers.DERIVED, 0),
+                       derived_bytes=report.tier_bytes.get(backup_tiers.DERIVED, 0))
+        report.watermark_written = True
+
+
 def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
     """把不一致清单写 ``out_dir/backup_consistency_<时间戳>.json``，返回路径。"""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1020,6 +1225,44 @@ def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
     payload = {'generated_at': datetime.now().isoformat(timespec='seconds'), **report.as_dict()}
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
     return path
+
+
+def _print_human(report: ConsistencyReport, args: argparse.Namespace, path: Path) -> None:
+    """人读输出：总量、tier 分档、增量对账与逐条清单（只读展示）。"""
+    print(f'对账 {report.checked} 个文件：缺失 {len(report.missing)} / '
+          f'落后 {len(report.behind)} / 只在备份侧 {len(report.extra)}')
+    raw_n = report.tier_counts.get(backup_tiers.RAW, 0)
+    derived_n = report.tier_counts.get(backup_tiers.DERIVED, 0)
+    deferred = '' if report.compaction_due else f'，未到压实期跳过 {report.deferred} 件'
+    stamp = f'，已回写水位戳 {report.derived_compacted_at or "—"}' if report.watermark_written else ''
+    print(f'分档：原始件 {raw_n} 件（缺失 {len(report.raw_missing)} / '
+          f'落后 {len(report.raw_behind)}）；派生物 {derived_n} 件'
+          f'（压实 {report.compaction_reason}{stamp}{deferred}）')
+    print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
+          f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
+          f'补齐后仍不一致 {len(report.mirror_residual)} 个')
+    print(f'_archive 预期独有 {len(report.expected_extra)} 件（只落备份仓不入库，'
+          f'不计入 extra）')
+    coarse = f' / 整秒 mtime 单条重算 {report.coarse}' if report.coarse else ''
+    print(f'增量对账：复用 {report.skipped} 个（{_size_text(report.bytes_reused)}，'
+          f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'
+          f'{coarse} / 基线 {report.cache_state}（{report.cache_note}）/ '
+          f'耗时 {report.elapsed_sec:.1f}s')
+    if report.git is not None:
+        print(f'备份仓 git：{report.git.summary()}')
+        for item in report.git.dirty[:20]:
+            print(f'  DIRTY   {item}（备份仓未提交，属漏项）')
+        for rel in report.git.head_gap[:20]:
+            print(f'  GAP     {rel}（主仓已提交，备份仓 HEAD 未镜像）')
+        for item in report.git.inflight[:20]:
+            print(f'  INFLIGHT {item}（主仓同样未提交，不拦收口）')
+    for rel in report.missing:
+        print(f'  MISSING {rel}')
+    for rel in report.behind:
+        print(f'  BEHIND  {rel}')
+    for rel in report.extra[:20]:
+        print(f'  EXTRA   {rel}（未删除，需人工裁定）')
+    print(f'清单：{path}（增量基线：{args.manifest}）')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1038,8 +1281,13 @@ def main(argv: list[str] | None = None) -> int:
                         help='强制全量哈希（不读基线结论；换机 / 恢复备份仓 / 怀疑基线后'
                              '必须跑一次复核。--full-hash 为旧名同义别名）')
     parser.add_argument('--full-interval-days', type=int, default=FULL_INTERVAL_DAYS,
-                        help=f'周期全量闸门：镜像范围运行距上次全量满该天数即自动全量'
-                             f'（缺省 {FULL_INTERVAL_DAYS}，0 关闭）。--no-mirror 不参与')
+                        help=f'周期全量闸门与派生物压实周期（同源，缺省 {FULL_INTERVAL_DAYS} 天，'
+                             '0 关闭周期判定）。--no-mirror 不参与')
+    parser.add_argument('--watermark', type=Path, default=DEFAULT_WATERMARK,
+                        help='派生物压实水位戳（缺省 work/cache/.mirror_derived_watermark）')
+    parser.add_argument('--force-compaction', '--full-derived', dest='force_compaction',
+                        action='store_true',
+                        help='强制本轮压实派生物（人工触发，等价「本周最后交易日」兜底）')
     parser.add_argument('--jobs', type=int, default=DEFAULT_JOBS,
                         help=f'差异件并发数（缺省 {DEFAULT_JOBS}，1 为串行；只影响耗时，'
                              '不影响判断与退出码）')
@@ -1073,6 +1321,8 @@ def main(argv: list[str] | None = None) -> int:
                       | expected_only)
     manifest = VerifyManifest(args.manifest)
     periodic_full, full = _full_mode(args, manifest)
+    compact_due, compact_reason, watermark = _compaction_state(args)
+    defer_derived = not compact_due
     if args.sync:
         lock = acquire('backup_consistency_sync')
         if lock is None:
@@ -1082,15 +1332,18 @@ def main(argv: list[str] | None = None) -> int:
         try:
             report = verify(args.src, dst_root, rels, write=True, manifest=manifest,
                             full=full, git_scope=git_rels, stat_cache=stat_cache,
-                            expected_only=expected_only, workers=args.jobs)
+                            expected_only=expected_only, workers=args.jobs,
+                            defer_derived=defer_derived)
         finally:
             release(lock)
     else:
         report = verify(args.src, dst_root, rels, manifest=manifest,
                         full=full, git_scope=git_rels, stat_cache=stat_cache,
-                        expected_only=expected_only, workers=args.jobs)
-    _apply_full_flags(report, manifest, periodic_full=periodic_full, full=full,
-                      include_mirror=not args.no_mirror)
+                        expected_only=expected_only, workers=args.jobs,
+                        defer_derived=defer_derived)
+    _apply_compaction(report, manifest, args, compact_due=compact_due,
+                      compact_reason=compact_reason, watermark=watermark,
+                      periodic_full=periodic_full, full=full)
     if args.require_clean_git:
         # 只读 git 状态：加判「备份仓已收口」（工作区干净、提交已镜像、HEAD 与上游一致）。
         report.git_strict = True
@@ -1102,35 +1355,10 @@ def main(argv: list[str] | None = None) -> int:
         payload = report.as_dict()
         payload['report_path'] = str(path)
         payload['manifest_path'] = str(args.manifest)
+        payload['watermark_path'] = str(args.watermark)
         print(json.dumps(payload, ensure_ascii=False))
     else:
-        print(f'对账 {report.checked} 个文件：缺失 {len(report.missing)} / '
-              f'落后 {len(report.behind)} / 只在备份侧 {len(report.extra)}')
-        print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
-              f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
-              f'补齐后仍不一致 {len(report.mirror_residual)} 个')
-        print(f'_archive 预期独有 {len(report.expected_extra)} 件（只落备份仓不入库，'
-              f'不计入 extra）')
-        coarse = f' / 整秒 mtime 单条重算 {report.coarse}' if report.coarse else ''
-        print(f'增量对账：复用 {report.skipped} 个（{_size_text(report.bytes_reused)}，'
-              f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'
-              f'{coarse} / 基线 {report.cache_state}（{report.cache_note}）/ '
-              f'耗时 {report.elapsed_sec:.1f}s')
-        if report.git is not None:
-            print(f'备份仓 git：{report.git.summary()}')
-            for item in report.git.dirty[:20]:
-                print(f'  DIRTY   {item}（备份仓未提交，属漏项）')
-            for rel in report.git.head_gap[:20]:
-                print(f'  GAP     {rel}（主仓已提交，备份仓 HEAD 未镜像）')
-            for item in report.git.inflight[:20]:
-                print(f'  INFLIGHT {item}（主仓同样未提交，不拦收口）')
-        for rel in report.missing:
-            print(f'  MISSING {rel}')
-        for rel in report.behind:
-            print(f'  BEHIND  {rel}')
-        for rel in report.extra[:20]:
-            print(f'  EXTRA   {rel}（未删除，需人工裁定）')
-        print(f'清单：{path}（增量基线：{args.manifest}）')
+        _print_human(report, args, path)
     return 1 if report.blocking else 0
 
 
