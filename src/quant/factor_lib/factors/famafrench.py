@@ -33,6 +33,7 @@ from src.quant.factor_lib import ops as o
 from src.quant.factor_lib.registry import factor
 
 SOURCE_FF93 = 'Fama & French (1993), JFE 49(3): 核心三因子定义'
+SOURCE_FF2015 = 'Fama & French (2015), JFE 116(1): 五因子模型 RMW/CMA 定义'
 SOURCE_MOM = 'Jegadeesh & Titman (1993), Journal of Finance 48(1): 动量 12-1'
 SOURCE_AMIHUD = 'Amihud (2002), Journal of Financial Markets 5(1): 非流动性指标'
 C = pl.col
@@ -106,7 +107,8 @@ def ff_turnover_20(_panel: pl.DataFrame) -> pl.Expr:
 def _official_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
     """只读本地正式估值表与股本表（同一进程只读一次）。
 
-    - ``factors/factor_panel.parquet``：月末截面 ``signal_date`` + ``bp`` / ``ep``；
+    - ``factors/factor_panel.parquet``：逐日信号截面 ``signal_date`` +
+      ``bp`` / ``ep`` / ``roe_ttm`` / ``dy``；
     - ``meta/factors/stock_shares.parquet``：``effective_date`` + ``total_share``。
     """
     from src.quant.factor_lib import data as _data
@@ -114,7 +116,7 @@ def _official_frames() -> tuple[pl.DataFrame, pl.DataFrame]:
     root = Path(_data._store().root)
     valuation = pl.read_parquet(
         root / 'factors' / 'factor_panel.parquet',
-        columns=['ts_code', 'signal_date', 'bp', 'ep'],
+        columns=['ts_code', 'signal_date', 'bp', 'ep', 'roe_ttm', 'dy'],
     ).sort(['ts_code', 'signal_date'])
     shares = pl.read_parquet(
         root / 'meta' / 'factors' / 'stock_shares.parquet',
@@ -175,6 +177,28 @@ def ff_value_ep(panel: pl.DataFrame) -> pl.Series:
     """价值因子：盈利收益率，取自正式估值表的现成列。"""
     valuation = _official_frames()[0]
     return _asof_align(panel, valuation, 'signal_date', C('ep'))
+
+
+@factor('ff_profitability_roe', 'famafrench',
+         'RMW = ROE(TTM) = 净利润 TTM / 净资产',
+         'factors/factor_panel.parquet 的 roe_ttm 列', '+', SOURCE_FF2015, status='approx',
+         note='直接取本地正式表 roe_ttm（逐日 signal_date 截面），按 signal_date as-of '
+              '对齐到日频；不重算、不插值、不外推，前值沿用到下一期信号日')
+def ff_profitability_roe(panel: pl.DataFrame) -> pl.Series:
+    """盈利因子（RMW 的本地口径）：净资产收益率 TTM，取自正式估值表现成列。"""
+    valuation = _official_frames()[0]
+    return _asof_align(panel, valuation, 'signal_date', C('roe_ttm'))
+
+
+@factor('ff_value_dy', 'famafrench',
+         'DY = 近 12 个月现金股利 / 总市值（股息率）',
+         'factors/factor_panel.parquet 的 dy 列', '+', SOURCE_FF93, status='approx',
+         note='直接取本地正式表 dy（逐日 signal_date 截面），按 signal_date as-of '
+              '对齐到日频；不重算、不插值、不外推，前值沿用到下一期信号日')
+def ff_value_dy(panel: pl.DataFrame) -> pl.Series:
+    """价值因子（股息率口径）：股息率越高越便宜，取自正式估值表现成列。"""
+    valuation = _official_frames()[0]
+    return _asof_align(panel, valuation, 'signal_date', C('dy'))
 
 
 _UNAVAILABLE = {

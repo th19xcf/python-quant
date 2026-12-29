@@ -44,19 +44,21 @@ def test_ghost_registrations_are_gone():
 
 def test_registry_counts_after_cleanup():
     specs = _loaded()
-    # 178 = 183（含 v2 的 7 条）− 7 + 2（2026-12-29 新增 a101_052/a101_088）；
-    # 可计算 175 = 178 − 3 条 unavailable
+    # 183 = 183（含 v2 的 7 条）− 7 + 2（2026-12-29 新增 a101_052/a101_088）
+    #       + 5（2026-12-29 第二批：a101_029/a101_056/a101_092、ff_profitability_roe、
+    #       ff_value_dy）；
+    # 可计算 180 = 183 − 3 条 unavailable
     # （2026-12-23 清账：ff_size/ff_value_bp/ff_value_ep 补 builder 改判可算；
     #  剩余 unavailable 为 gtja_005（a101_026 别名）、gtja_030、ff_investment）
-    assert len(specs) == 178
-    assert len([spec for spec in specs if spec.computable]) == 175
+    assert len(specs) == 183
+    assert len([spec for spec in specs if spec.computable]) == 180
     unavailable = sorted(spec.name for spec in specs if not spec.computable)
     assert unavailable == ['ff_investment', 'gtja_005', 'gtja_030']
     by_category = {}
     for spec in specs:
         by_category[spec.category] = by_category.get(spec.category, 0) + 1
-    assert by_category == {'alpha101': 69, 'alpha158': 52, 'gtja191': 36,
-                           'technical': 11, 'famafrench': 10}
+    assert by_category == {'alpha101': 72, 'alpha158': 52, 'gtja191': 36,
+                           'technical': 11, 'famafrench': 12}
 
 
 def test_category_label_covers_technical_v2():

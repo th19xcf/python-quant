@@ -897,4 +897,85 @@ def a101_096(panel: pl.DataFrame) -> pl.Series:
     return o.out(frame, pl.max_horizontal(C('ta1'), C('tb1')))
 
 
+@factor('a101_029', 'alpha101',
+         'min(product(rank(rank(scale(log(sum(ts_min(rank(rank(-1 * rank(delta((close - 1), 5)))), 2), 1))))), 1), 5) '
+         '+ ts_rank(delay((-1 * returns), 6), 5)',
+         'close', '+', SOURCE.format(tag='Alpha#29'), lookback=12)
+def a101_029(panel: pl.DataFrame) -> pl.Series:
+    """Alpha#29：五层嵌套 rank 后取 5 日最低，叠加反向收益的 5 日时序分位。
+
+    ``sum(x, 1)`` 与 ``product(x, 1)`` 均为 1 日窗口，恒等映射，直接略去，
+    其余逐项落列以绕开 polars 的窗口嵌套限制。
+    """
+    frame = o.stage(panel, d5=o.delta(C('close') - 1.0, 5))
+    frame = o.stage(frame, r1=o.rank_cs(C('d5')))
+    frame = o.stage(frame, r2=o.rank_cs(-1.0 * C('r1')))
+    frame = o.stage(frame, m=o.ts_min(C('r2'), 2))
+    frame = o.stage(frame, sc=o.scale(o.log(C('m'))))
+    frame = o.stage(frame, r3=o.rank_cs(C('sc')))
+    frame = o.stage(frame, r4=o.rank_cs(C('r3')))
+    frame = o.stage(frame, mn=o.ts_min(C('r4'), 5),
+                    tr=o.ts_rank(o.delay(-1.0 * RET, 6), 5))
+    return o.out(frame, C('mn') + C('tr'))
+
+
+def _attach_total_mv(panel: pl.DataFrame) -> pl.Series:
+    """把正式估值表 ``total_mv`` 按 ``(ts_code, date)`` 等值对齐到面板行序。
+
+    只用当日行、不做 as-of 前向填充：估值表缺失的交易日返回 null，
+    由调用方的 ``rank`` 自然剔除，避免用前一日市值充当当日市值。
+    """
+    from src.data.financials.store import read_table
+
+    valuation = read_table(
+        'valuation', codes=panel['ts_code'].unique().to_list(),
+        start=panel['date'].min(), end=panel['date'].max(),
+        columns=['ts_code', 'trade_date', 'total_mv'],
+    ).drop_nulls('total_mv')
+    left = panel.select(['ts_code', 'date']).with_row_index('_row')
+    joined = left.join(
+        valuation, left_on=['ts_code', 'date'], right_on=['ts_code', 'trade_date'],
+        how='left',
+    ).sort('_row')
+    return joined['total_mv']
+
+
+@factor('a101_056', 'alpha101',
+         '0 - (1 * (rank((sum(returns, 10) / sum(sum(returns, 2), 3))) * rank((returns * cap))))',
+         'returns, 总市值（meta/financials/valuation_daily.parquet 的 total_mv）', '-',
+         SOURCE.format(tag='Alpha#56'), lookback=10,
+         note='cap 取本地正式估值表 total_mv 逐日精确列，按 (ts_code, date) 等值对齐；'
+              '不用「股本 × 收盘价」近似，缺当日估值的行置空')
+def a101_056(panel: pl.DataFrame) -> pl.Series:
+    """Alpha#56：短期收益结构与「收益 × 市值」交互的乘积（反向）。"""
+    frame = o.stage(panel, cap=_attach_total_mv(panel),
+                    s10=o.ts_sum(RET, 10), s23=o.ts_sum(o.ts_sum(RET, 2), 3))
+    frame = o.stage(frame, q=o.rank_cs(o.safe_div(C('s10'), C('s23'))),
+                    rc=o.rank_cs(RET * C('cap')))
+    return o.out(frame, -1.0 * (C('q') * C('rc')))
+
+
+@factor('a101_092', 'alpha101',
+         'min(ts_rank(decay_linear(((((high + low) / 2) + close) < (low + open)), 14.7221), 18.8683), '
+         'ts_rank(decay_linear(correlation(rank(low), rank(adv30), 7.58555), 6.94024), 6.80584))',
+         'open, high, low, amount', '?', SOURCE.format(tag='Alpha#92'), lookback=55,
+         status='approx',
+         note='小数窗口按公开参考实现取整（14.7221→15、18.8683→19、7.58555→8、'
+              '6.94024→7、6.80584→7）；adv30 用成交额均值（与全库 advN 口径一致）')
+def a101_092(panel: pl.DataFrame) -> pl.Series:
+    """Alpha#92：布尔结构（均价+收盘 < 最低+开盘）与量价相关两条衰减线的较小者。"""
+    frame = o.stage(
+        panel,
+        adv30=adv(30),
+        cond=(((C('high') + C('low')) / 2.0 + C('close')) < (C('low') + C('open')))
+        .cast(pl.Float64),
+    )
+    frame = o.stage(frame, rl=o.rank_cs(C('low')), ra=o.rank_cs(C('adv30')))
+    frame = o.stage(frame, d1=o.decay_linear(C('cond'), 15),
+                    c=o.corr(C('rl'), C('ra'), 8))
+    frame = o.stage(frame, t1=o.ts_rank(C('d1'), 19), d2=o.decay_linear(C('c'), 7))
+    frame = o.stage(frame, t2=o.ts_rank(C('d2'), 7))
+    return o.out(frame, pl.min_horizontal(C('t1'), C('t2')))
+
+
 __all__ = ['adv', 'rank_of']
