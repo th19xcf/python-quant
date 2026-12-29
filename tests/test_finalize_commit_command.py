@@ -224,6 +224,28 @@ def test_commit_paths_rejects_undeclared_staged_file(tmp_path: Path) -> None:
     assert _run(['rev-parse', 'HEAD'], repo) == before
 
 
+def test_rename_in_same_commit_matches_old_and_new_path(tmp_path: Path) -> None:
+    """同一提交内改名：按原路径声明不再误报「尚未暂存」，按新路径同样命中两端。"""
+    repo = _init_repo(tmp_path)
+    (repo / 'records').mkdir()
+    (repo / 'old.md').write_text('payload\n', encoding='utf-8')
+    _run(['add', 'old.md'], repo)
+    _run(['commit', '-q', '-m', 'old'], repo)
+    _run(['mv', 'old.md', 'records/new.md'], repo)
+
+    changes = [fc.Change('D', 'old.md'), fc.Change('A', 'records/new.md')]
+    for declared in ('old.md', 'records/new.md'):
+        chosen = fc.select_changes(changes, [declared], repo)
+        assert sorted(change.path for change in chosen) == ['old.md', 'records/new.md']
+    assert fc.expand_rename_paths(['old.md'], repo) == ['old.md', 'records/new.md']
+
+    head = fc.commit_paths(['old.md'], 'chore(x): 改名', root=repo)
+
+    assert _run(['show', f'{head}:records/new.md'], repo) == 'payload'
+    assert _run(['ls-tree', '-r', '--name-only', 'HEAD'], repo) == 'base.txt\nrecords/new.md'
+    assert _run(['status', '--porcelain'], repo) == ''
+
+
 def test_commit_paths_requires_declared_paths_staged(tmp_path: Path) -> None:
     """声明路径没 git add 时中止，不再自动整文件暂存。"""
     repo = _init_repo(tmp_path)

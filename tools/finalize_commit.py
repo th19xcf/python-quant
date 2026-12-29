@@ -229,6 +229,39 @@ def _nul_items(text: str) -> list[str]:
     return [item for item in text.split('\0') if item]
 
 
+def rename_counterparts(root: Path = ROOT) -> dict[str, set[str]]:
+    """暂存区改名/复制对的无向映射 ``{路径: {对端路径}}``。
+
+    用 ``-M -C`` 显式打开检测（命令行优先于 ``diff.renames`` 配置），
+    供声明路径补全：改名不能只提交一端，否则留下悬空删除或新增。
+    """
+    items = _nul_items(
+        _git(['diff', '--cached', '--name-status', '-z', '-M', '-C'], cwd=root).stdout
+    )
+    pairs: dict[str, set[str]] = {}
+    index = 0
+    while index < len(items):
+        status = items[index]
+        index += 1
+        if status[:1] in ('R', 'C') and index + 1 < len(items):
+            old, new = items[index], items[index + 1]
+            index += 2
+            pairs.setdefault(old, set()).add(new)
+            pairs.setdefault(new, set()).add(old)
+        else:
+            index += 1
+    return pairs
+
+
+def expand_rename_paths(paths: list[str] | set[str], root: Path = ROOT) -> list[str]:
+    """声明路径命中改名/复制任一端时，把另一端一并纳入（结果排序去重）。"""
+    pairs = rename_counterparts(root)
+    expanded = set(paths)
+    for path in list(expanded):
+        expanded |= pairs.get(path, set())
+    return sorted(expanded)
+
+
 def _status_letter(code: str) -> str:
     """把 porcelain 的两位状态码归一成 A/M/D/?（? 表示未跟踪，与已 add 的 A 区分）。"""
     if code == '??':
@@ -279,16 +312,25 @@ def normalize_selectors(raw_paths: list[str]) -> list[str]:
     return selectors
 
 
-def select_changes(changes: list[Change], selectors: list[str]) -> list[Change]:
-    """按前缀选中改动：路径相等，或位于给出的目录之下。"""
-    return [
-        change
+def select_changes(
+    changes: list[Change], selectors: list[str], root: Path = ROOT
+) -> list[Change]:
+    """按前缀选中改动：路径相等，或位于给出的目录之下。
+
+    命中暂存区改名/复制的一端时把另一端一并选中（与 :func:`commit_paths` 同口径）。
+    """
+    wanted = {
+        change.path
         for change in changes
         if any(
             change.path == selector or change.path.startswith(selector + '/')
             for selector in selectors
         )
-    ]
+    }
+    counterparts = rename_counterparts(root)
+    for path in list(wanted):
+        wanted |= counterparts.get(path, set())
+    return [change for change in changes if change.path in wanted]
 
 
 def check_selected_verdicts(chosen: list[Change]) -> None:
@@ -421,7 +463,9 @@ def _format_paths(paths: list[str]) -> str:
 
 def foreign_staged(expected: set[str]) -> list[str]:
     """返回共享暂存区里本次范围外的已暂存路径；回填 read-tree HEAD 会清掉它们的暂存。"""
-    staged = set(_nul_items(_git(['diff', '--cached', '--name-only', '-z']).stdout))
+    staged = set(_nul_items(
+        _git(['diff', '--cached', '--name-only', '-z', '--no-renames']).stdout
+    ))
     return sorted(staged - expected)
 
 
@@ -445,9 +489,11 @@ def _index_path(root: Path = ROOT) -> Path:
 
 
 def _staged_paths(root: Path = ROOT) -> list[str]:
-    """共享暂存区相对 HEAD 的已暂存路径（排序）。"""
+    """共享暂存区相对 HEAD 的已暂存路径（排序，路径级不折叠改名）。"""
     return sorted(
-        _nul_items(_git(['diff', '--cached', '--name-only', '-z'], cwd=root).stdout)
+        _nul_items(
+            _git(['diff', '--cached', '--name-only', '-z', '--no-renames'], cwd=root).stdout
+        )
     )
 
 
@@ -474,9 +520,11 @@ def commit_paths(
     整文件 ``update-index --add`` 在多会话并行编辑同一文件时会把别单在途 hunk
     一起带走（2026-12-07 ``37a07bc`` 事故）。改为以共享暂存区副本作临时索引：
     声明路径须全部已暂存、暂存区不得有声明外的文件、声明路径如有暂存后再改动
-    默认中止（``allow_unstaged`` 放行后只提交已暂存部分）。
+    默认中止（``allow_unstaged`` 放行后只提交已暂存部分）。声明路径命中暂存区
+    改名/复制的一端时，另一端自动补进 ``expected``：按原路径或新路径匹配都算已暂存。
     """
     before = _git(['rev-parse', 'HEAD'], cwd=root).stdout.strip()
+    expected = expand_rename_paths(expected, root)
     staged = _staged_paths(root)
     extra = sorted(set(staged) - set(expected))
     if extra:
@@ -513,7 +561,8 @@ def commit_paths(
         # post-commit 据此跳过 token 兜底（本进程稍后会落实测行）。
         env['QUANT_FINALIZE_COMMIT'] = '1'
         staged_in_tmp = sorted(_nul_items(
-            _git(['diff', '--cached', '--name-only', '-z', before], cwd=root, env=env).stdout
+            _git(['diff', '--cached', '--name-only', '-z', '--no-renames', before],
+                 cwd=root, env=env).stdout
         ))
         if staged_in_tmp != sorted(expected):
             extra = sorted(set(staged_in_tmp) - set(expected))
