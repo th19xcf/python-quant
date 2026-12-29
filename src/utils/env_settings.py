@@ -109,10 +109,10 @@ ENV_SPECS: dict[str, EnvSpec] = {
         name='QUANT_MANIFEST_PARALLEL_WORKERS', kind='int', default=1,
         description=('日更 manifest 侧车回写与逐件对账的并行线程数；1=串行，'
                      f'上限 {MANIFEST_PARALLEL_WORKERS_MAX}（超出按上限截断）。'
-                     '默认 8：该步是 10k+ 件小 JSON 的解析/序列化（json 模块持 GIL，'
-                     '属 CPU 限制），实测 2026-12-11 本机 10,863 件侧车 workers=8 '
-                     '约 32s、workers=16 约 49s，再往上只会加剧线程争用，'
-                     '故默认留在 8、只保留人工调高的口子'),
+                     '默认 1：2026-12-29 冷缓存（清 work/cache/manifest_facts.json）'
+                     '各跑 2 次取较小值，串行 199.9s / 并发 8 174.0s，只省 25.9s，'
+                     '且并发两次 234.9s~174.0s 波动大于收益，未达「稳定省 30s」门槛，'
+                     '故维持串行、只保留人工调高的口子'),
     ),
     'QUANT_DAILY_FILL_WORKERS': EnvSpec(
         name='QUANT_DAILY_FILL_WORKERS', kind='int', default=4,
@@ -366,7 +366,8 @@ def manifest_parallel_workers() -> int:
     """日更 manifest 侧车回写 / 逐件对账的并行线程数（1~上限；1 表示串行）。
 
     上限 :data:`MANIFEST_PARALLEL_WORKERS_MAX` 防手滑写成几百路把句柄打满；
-    默认 1（2026-12-14 生产实测并行收益不足 5 分钟，回退串行；需要并行时显式设 >1）。
+    默认 1（2026-12-29 冷缓存实测并发 8 只省 25.9s 且抖动大，未达门槛；
+    需要并行时显式设 >1）。
     """
     return max(1, min(MANIFEST_PARALLEL_WORKERS_MAX,
                       int(get_env('QUANT_MANIFEST_PARALLEL_WORKERS'))))
