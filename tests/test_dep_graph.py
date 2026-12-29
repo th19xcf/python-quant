@@ -87,6 +87,53 @@ def test_manual_block_survives_repeated_writes(tmp_path):
     assert dep_graph.check(REPO_ROOT, target) == 0
 
 
+def _arch_doc(tmp_path: Path, text_of_block: str) -> Path:
+    arch = tmp_path / '架构与数据流.md'
+    arch.write_text(f'# 架构\n\n人工段落不动\n\n{text_of_block}\n\n人工段二\n',
+                    encoding='utf-8')
+    return arch
+
+
+def test_check_fails_when_arch_doc_counts_drift(tmp_path):
+    """架构文档计数被改坏时 --check 失败，改回即通过（先红后绿）。"""
+    graph = dep_graph.collect(REPO_ROOT)
+    block = dep_graph.render_stats_block(graph)
+    arch = _arch_doc(tmp_path, block)
+    assert dep_graph.check(REPO_ROOT, dep_graph.DEP_MAP_MD, arch) == 0
+
+    ref_total = graph.counts()[2]
+    broken = block.replace(f'{ref_total} 次跨包引用', f'{ref_total + 1} 次跨包引用')
+    assert broken != block
+    arch.write_text(f'# 架构\n\n人工段落不动\n\n{broken}\n\n人工段二\n',
+                    encoding='utf-8')
+    assert dep_graph.check(REPO_ROOT, dep_graph.DEP_MAP_MD, arch) != 0
+
+    arch.write_text(f'# 架构\n\n人工段落不动\n\n{block}\n\n人工段二\n',
+                    encoding='utf-8')
+    assert dep_graph.check(REPO_ROOT, dep_graph.DEP_MAP_MD, arch) == 0
+
+
+def test_check_fails_when_arch_doc_markers_missing(tmp_path):
+    """人工段落里没有计数标记段时判失败，不允许「没这一段就算通过」。"""
+    arch = _arch_doc(tmp_path, '**实际 16 个顶层包** = 18 个节点、80 条边、640 次跨包引用。')
+    assert dep_graph.check(REPO_ROOT, dep_graph.DEP_MAP_MD, arch) != 0
+
+
+def test_refresh_arch_backfills_counts_and_keeps_manual_text(tmp_path):
+    """refresh 回写计数段：数字按实测更新，段外人工文字与职责列原样保留。"""
+    graph = dep_graph.collect(REPO_ROOT)
+    stale = dep_graph.render_stats_block(
+        graph).replace('次跨包引用', '次跨包引用（过期）')
+    arch = _arch_doc(tmp_path, stale)
+    assert dep_graph.check(REPO_ROOT, dep_graph.DEP_MAP_MD, arch) != 0
+
+    dep_md = tmp_path / '代码依赖图.md'
+    assert dep_graph.refresh(REPO_ROOT, dep_md, arch)[0] is True
+    text = arch.read_text(encoding='utf-8')
+    assert '人工段落不动' in text and '人工段二' in text
+    assert dep_graph.check(REPO_ROOT, dep_md, arch) == 0
+
+
 def test_detect_cycles_both_ways():
     """有环要报出来，无环（含长链、菱形）必须报 0 组。"""
     assert dep_graph.detect_cycles(['a', 'b'], [('a', 'b'), ('b', 'a')]) == [['a', 'b']]

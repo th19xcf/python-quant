@@ -19,9 +19,12 @@ r"""包级 import 依赖图生成器（``docs/代码依赖图.md``）。
   循环，逐个列出（只报告，不改代码）；
 - **人工段**：``MANUAL:BEGIN`` 与 ``MANUAL:END`` 两行标记之间是人工维护内容（如拆环
   约定），重写时从既有文件原样带回；既有文件没有该段就不写，不留空段；
+- **架构文档计数段**：``docs/架构与数据流.md`` 里 ``DEP-STATS:BEGIN`` 与 ``DEP-STATS:END``
+  之间的「包 / 文件数 / 主要依赖 / Mermaid」由本脚本回写（``--apply``），人工写的
+  「一句话职责」列按包名原样带回，段外文字一律不动；``--check`` 同时校验该段；
 - **幂等**：输出不含生成时刻与文件系统时间，连跑两次逐字节一致。
 
-只读约束：本脚本只读 ``src/**/*.py`` 与 ``tools/*.py``，只写 ``docs/`` 下一份 md
+只读约束：本脚本只读 ``src/**/*.py`` 与 ``tools/*.py``，只写 ``docs/`` 下两份 md
 （``--apply`` 时，且仅在内容变化时落盘）。
 
 用法::
@@ -47,12 +50,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEP_MAP_MD = ROOT / 'docs' / '代码依赖图.md'
+#: 架构文档：其中的模块计数表由本脚本回写（标记块内），人工叙述段不动。
+ARCH_DOC = ROOT / 'docs' / '架构与数据流.md'
 #: 环内边基线：只准减少，新增包级环内边即判回归（由 ``--write-baseline`` 生成）。
 BASELINE_PATH = ROOT / 'config' / 'dep_graph_cycle_baseline.json'
 
 #: 人工段标记：整文件重写时，两行标记之间的内容从既有文件原样带回。
 MANUAL_BEGIN = '<!-- MANUAL:BEGIN -->'
 MANUAL_END = '<!-- MANUAL:END -->'
+
+#: 架构文档计数段的标记：两行之间由脚本整段回写，段外人工叙述一律不动。
+STATS_BEGIN = '<!-- DEP-STATS:BEGIN -->'
+STATS_END = '<!-- DEP-STATS:END -->'
 
 #: 顶层模块节点（``src/main.py`` 这类直接放在 ``src/`` 下的文件）。
 SRC_ROOT_NODE = 'src'
@@ -282,6 +291,99 @@ def extract_manual(text: str) -> str | None:
     return text[start:end + len(MANUAL_END)].strip('\n')
 
 
+def extract_stats_block(text: str) -> str | None:
+    """从 ``docs/架构与数据流.md`` 取计数段（含两行标记）；无标记或未闭合返回 ``None``。"""
+    start = text.find(STATS_BEGIN)
+    if start < 0:
+        return None
+    end = text.find(STATS_END, start)
+    if end < 0:
+        return None
+    return text[start:end + len(STATS_END)]
+
+
+def extract_responsibilities(text: str) -> dict[str, str]:
+    """从既有计数段解析「包 → 一句话职责」，重写计数时原样带回人工写的职责列。"""
+    block = extract_stats_block(text) or ''
+    mapping: dict[str, str] = {}
+    for line in block.splitlines():
+        cells = [cell.strip() for cell in line.split('|')]
+        if len(cells) < 6 or not cells[1].startswith('`'):
+            continue
+        name = cells[1].strip('` ').strip()
+        duty = cells[3]
+        if name and duty and duty != '—':
+            mapping[name] = duty
+    return mapping
+
+
+def _short_name(name: str) -> str:
+    """``src/data`` → ``data``（依赖列只写短名，与人工叙述习惯一致）。"""
+    return name.rsplit('/', 1)[-1]
+
+
+def render_stats_block(graph: Graph,
+                       responsibilities: dict[str, str] | None = None) -> str:
+    """渲染架构文档的模块计数段（含标记；幂等，无时间戳）。
+
+    ``responsibilities`` 是既有文档里人工写的「一句话职责」，按包名原样带回；
+    缺失的包写 ``—``，绝不改写人工文字。
+    """
+    node_count, edge_count, ref_total = graph.counts()
+    cycles = detect_cycles(sorted(graph.nodes), sorted(graph.edges))
+    package_count = sum(1 for name in graph.nodes if name.startswith('src/'))
+    duties = responsibilities or {}
+    out_edges: dict[str, list[tuple[str, int]]] = {name: [] for name in graph.nodes}
+    in_totals: dict[str, list[int]] = {name: [] for name in graph.nodes}
+    for (src, dst), count in graph.edges.items():
+        out_edges[src].append((dst, count))
+        in_totals[dst].append(count)
+
+    lines = [
+        STATS_BEGIN,
+        f'**实际 {package_count} 个顶层包**（`src/` 下一级目录）+ `src/main.py` /'
+        f' `src/__init__.py` 归 `src` 节点',
+        f'+ `tools/*.py` 聚合为 `tools` 节点 = {node_count} 个节点、{edge_count} 条边、'
+        f'{ref_total} 次跨包引用、循环依赖 {len(cycles)} 组。',
+        '本段计数由 `python tools/build_dep_graph.py --apply` 自动回写、`--check` 校验；'
+        '职责列与段外文字为人工维护，勿手改计数。',
+        '',
+        '| 包 | 文件数 | 一句话职责 | 主要依赖（引用次数） |',
+        '|---|---|---|---|',
+    ]
+    for name in sorted(graph.nodes, key=lambda item: (-graph.nodes[item], item)):
+        deps = sorted(out_edges[name], key=lambda item: (-item[1], item[0]))[:4]
+        dep_text = ' / '.join(f'{_short_name(dst)}({count})' for dst, count in deps)
+        if not dep_text:
+            refs = in_totals[name]
+            dep_text = f'—（被 {len(refs)} 个节点引用 {sum(refs)} 次）'
+        lines.append(f'| `{name}` | {graph.nodes[name]} | {duties.get(name, "—")} |'
+                     f' {dep_text} |')
+    lines += [
+        '',
+        '依赖图（全量跨包边，数字 = import 语句数；入度/出度排名与全量边表见'
+        ' `docs/代码依赖图.md`）：',
+        '',
+        '```mermaid',
+        'graph LR',
+    ]
+    for name in sorted(graph.nodes):
+        lines.append(f'    {_mermaid_id(name).upper()}["{name}（{graph.nodes[name]} 文件）"]')
+    for (src, dst), count in sorted(graph.edges.items()):
+        lines.append(f'    {_mermaid_id(src).upper()} -->|{count}|'
+                     f' {_mermaid_id(dst).upper()}')
+    lines += ['```', STATS_END]
+    return '\n'.join(lines)
+
+
+def replace_stats_block(text: str, block: str) -> str:
+    """用 ``block`` 替换架构文档里的计数段；原文件没有标记段即抛错（避免整篇重写）。"""
+    current = extract_stats_block(text)
+    if current is None:
+        raise ValueError(f'缺少 {STATS_BEGIN} / {STATS_END} 标记段')
+    return text.replace(current, block, 1)
+
+
 def _degrees(graph: Graph) -> tuple[dict[str, int], dict[str, int]]:
     out_degree: dict[str, int] = dict.fromkeys(graph.nodes, 0)
     in_degree: dict[str, int] = dict.fromkeys(graph.nodes, 0)
@@ -383,17 +485,48 @@ def _render_for(graph: Graph, target: Path) -> str:
     return render(graph, manual)
 
 
-def refresh(root: Path = ROOT, md_path: Path | None = None) -> tuple[bool, int, int]:
-    """重算并落盘（内容未变不重写），返回（是否写入, 边数, 循环组数）。"""
+def refresh_arch(graph: Graph, arch_path: Path | None = None) -> bool:
+    """把计数段回写进 ``docs/架构与数据流.md``（段外文字不动），返回是否写入。"""
+    target = arch_path or ARCH_DOC
+    if not target.is_file():
+        return False
+    text = target.read_text(encoding='utf-8')
+    block = render_stats_block(graph, extract_responsibilities(text))
+    return _write_if_changed(target, replace_stats_block(text, block))
+
+
+def refresh(root: Path = ROOT, md_path: Path | None = None,
+            arch_path: Path | None = None) -> tuple[bool, int, int]:
+    """重算并落盘（内容未变不重写），返回（是否有写入, 边数, 循环组数）。"""
     graph = collect(root)
     target = md_path or DEP_MAP_MD
     text = _render_for(graph, target)
     cycles = detect_cycles(sorted(graph.nodes), sorted(graph.edges))
-    return _write_if_changed(target, text), len(graph.edges), len(cycles)
+    written = _write_if_changed(target, text)
+    written = refresh_arch(graph, arch_path) or written
+    return written, len(graph.edges), len(cycles)
 
 
-def check(root: Path = ROOT, md_path: Path | None = None) -> int:
-    """比对已落盘依赖图与当前源码；不一致非零退出并列出差异。"""
+def _arch_problems(graph: Graph, arch_path: Path | None = None) -> list[str]:
+    """架构文档计数段与当前源码不一致的问题清单（空表示一致）。"""
+    target = arch_path or ARCH_DOC
+    if not target.is_file():
+        return [f'{target} 缺失，请跑 --apply']
+    text = target.read_text(encoding='utf-8')
+    if extract_stats_block(text) is None:
+        return [f'{target.name} 缺少 {STATS_BEGIN} / {STATS_END} 计数标记段']
+    expected = render_stats_block(graph, extract_responsibilities(text))
+    if expected in text:
+        return []
+    return [f'{target.name} 的模块计数段与当前源码不一致（重跑 --apply 回写）', *(
+        '  ' + line for line in list(difflib.unified_diff(
+            extract_stats_block(text).splitlines(), expected.splitlines(),
+            fromfile='已落盘计数段', tofile='当前源码计数', lineterm='', n=0))[:20])]
+
+
+def check(root: Path = ROOT, md_path: Path | None = None,
+          arch_path: Path | None = None) -> int:
+    """比对已落盘依赖图与架构文档计数段同当前源码；不一致非零退出并列出差异。"""
     started = time.perf_counter()
     target = md_path or DEP_MAP_MD
     graph = collect(root)
@@ -409,12 +542,13 @@ def check(root: Path = ROOT, md_path: Path | None = None) -> int:
             problems.extend('  ' + line for line in list(difflib.unified_diff(
                 current.splitlines(), text.splitlines(),
                 fromfile='已落盘', tofile='当前源码', lineterm='', n=0))[:30])
+    problems.extend(_arch_problems(graph, arch_path))
     elapsed = (time.perf_counter() - started) * 1000
     if problems:
         print('\n'.join(problems[:40]))
         print(f'--check 失败：{len(problems)} 项漂移，耗时 {elapsed:.0f} ms')
         return 1
-    print(f'依赖图与当前源码一致（{node_count} 节点 / {edge_count} 边 /'
+    print(f'依赖图与架构文档计数均与当前源码一致（{node_count} 节点 / {edge_count} 边 /'
           f' {ref_total} 次引用，耗时 {elapsed:.0f} ms）')
     return 0
 
@@ -438,7 +572,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.apply:
         written, edge_count, cycle_count = refresh(ROOT)
-        print(f'写入 {DEP_MAP_MD.name}：{edge_count} 条边、{cycle_count} 组循环依赖'
+        print(f'写入 {DEP_MAP_MD.name} 与 {ARCH_DOC.name} 计数段：{edge_count} 条边、'
+              f'{cycle_count} 组循环依赖'
               f'（{"已更新" if written else "内容未变，未重写"}）')
         return 0
     graph = collect(ROOT)
