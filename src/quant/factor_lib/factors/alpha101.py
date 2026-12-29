@@ -549,15 +549,16 @@ def a101_047(panel: pl.DataFrame) -> pl.Series:
 @factor('a101_048', 'alpha101',
          'indneutralize(correlation(delta(close, 1), delta(delay(close, 1), 1), 250) * '
          'delta(close, 1) / close) / sum((delta(close, 1) / delay(close, 1))^2, 250)',
-         'close', '?', SOURCE.format(tag='Alpha#48'), lookback=250, status='approx',
-         note='indneutralize 无行业维表，退化为横截面去均值')
+         'close', '?', SOURCE.format(tag='Alpha#48'), lookback=250, status='verified',
+         note='indneutralize 取 meta/industry_pit/industry_pit_sw.parquet 的 industry_l1'
+              '（SW2021 PIT，区间 as-of）；行业缺失行置空，不退化')
 def a101_048(panel: pl.DataFrame) -> pl.Series:
     delta_close = o.delta(C('close'), 1)
     frame = o.stage(panel, d1=delta_close,
                     c=o.corr(delta_close, o.delta(o.delay(C('close'), 1), 1), 250),
                     den=o.ts_sum(o.safe_div(delta_close, o.delay(C('close'), 1)).pow(2), 250))
     frame = o.stage(frame, x=C('c') * o.safe_div(C('d1'), C('close')))
-    frame = o.stage(frame, neutral=o.ind_neutral(C('x')))
+    frame = o.stage(frame, neutral=o.ind_neutral(C('x'), by='ind_code'))
     return o.out(frame, o.safe_div(C('neutral'), C('den')))
 
 
@@ -582,6 +583,20 @@ def a101_050(panel: pl.DataFrame) -> pl.Series:
     frame = o.stage(frame, c=o.corr(C('rv'), C('rw'), 5))
     frame = o.stage(frame, rc=o.rank_cs(C('c')))
     return o.out(frame, -1.0 * o.ts_max(C('rc'), 5))
+
+
+@factor('a101_052', 'alpha101',
+         '((-1 * ts_min(low, 5) + delay(ts_min(low, 5), 5)) * rank(((sum(returns, 26) - '
+         'sum(returns, 5)) / sum(returns, 5))))',
+         'low, returns(由 close 派生)', '?', SOURCE.format(tag='Alpha#52'), lookback=26,
+         note='首项为价格水平、与横截面 rank 项量纲不可比，按原式逐字实现')
+def a101_052(panel: pl.DataFrame) -> pl.Series:
+    frame = o.stage(panel, lo5=o.ts_min(C('low'), 5))
+    frame = o.stage(frame, spread=-1.0 * C('lo5') + o.delay(C('lo5'), 5),
+                    mom=o.safe_div(o.ts_sum(RET, 26) - o.ts_sum(RET, 5),
+                                   o.ts_sum(RET, 5)))
+    frame = o.stage(frame, rm=o.rank_cs(C('mom')))
+    return o.out(frame, C('spread') * C('rm'))
 
 
 # ----------------------------------------------------------------------
@@ -740,6 +755,21 @@ def a101_084(panel: pl.DataFrame) -> pl.Series:
     frame = o.stage(panel, base=o.ts_rank(C('vwap') - o.ts_max(C('vwap'), 15), 21),
                     exponent=o.delta(C('close'), 5))
     return o.out(frame, o.signed_power(C('base'), C('exponent')))
+
+
+@factor('a101_088', 'alpha101',
+         'min(rank(decay_linear(((rank(open) + rank(low)) - (rank(high) + rank(close))), 8)), '
+         'ts_rank(decay_linear(correlation(ts_rank(close, 8), ts_rank(adv15, 8), 8), 7), 3))',
+         'open, high, low, close, amount', '?', SOURCE.format(tag='Alpha#88'), lookback=37)
+def a101_088(panel: pl.DataFrame) -> pl.Series:
+    frame = o.stage(panel, adv15=adv(15),
+                    ro=o.rank_cs(C('open')), rh=o.rank_cs(C('high')),
+                    rl=o.rank_cs(C('low')), rc=o.rank_cs(C('close')))
+    frame = o.stage(frame, gap=(C('ro') + C('rl')) - (C('rh') + C('rc')))
+    frame = o.stage(frame, r1=o.rank_cs(o.decay_linear(C('gap'), 8)))
+    frame = o.stage(frame, tc=o.ts_rank(C('close'), 8), ta=o.ts_rank(C('adv15'), 8))
+    frame = o.stage(frame, d2=o.ts_rank(o.decay_linear(o.corr(C('tc'), C('ta'), 8), 7), 3))
+    return o.out(frame, pl.min_horizontal(C('r1'), C('d2')))
 
 
 # ----------------------------------------------------------------------
