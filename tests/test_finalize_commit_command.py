@@ -85,7 +85,8 @@ def _args(**kwargs) -> argparse.Namespace:
 
 
 def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -> None:
-    """--oneline 成功只输出一行摘要；冲突跳过与备份仓 git 未收口仍走 stderr 告警。"""
+    """--oneline 成功只输出一行摘要；冲突跳过与备份仓 git 未收口仍走 stderr 告警，
+    且 git 未收口必须让收尾非零退出（不能只告警后返回 0）。"""
     changes = [fc.Change('M', 'a.txt')]
     decisions = [
         fc.SyncDecision('a.txt', 'copy', '目标缺失，补齐'),
@@ -118,7 +119,7 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
                              changes, changes)
 
     captured = capsys.readouterr()
-    assert code == 0
+    assert code == 4
     assert len(captured.out.strip().splitlines()) == 1
     assert '备份' in captured.out and '对账' in captured.out
     assert '冲突跳过1' in captured.out
@@ -126,6 +127,32 @@ def test_oneline_prints_single_summary_and_warns_conflict(monkeypatch, capsys) -
     assert '目标侧较新' in captured.err
     assert '备份仓 git 未收口' in captured.err
     assert check_kwargs.get('require_clean_git') is True
+    assert check_kwargs.get('source_paths') == ['a.txt']
+
+
+def test_finalize_apply_passes_when_git_clean(monkeypatch, capsys) -> None:
+    """备份仓 git 已收口：收尾返回 0，一行摘要不出现未收口标记。"""
+    changes = [fc.Change('M', 'a.txt')]
+    monkeypatch.setattr(fc, 'commit_paths', lambda *a, **k: 'f' * 40)
+    monkeypatch.setattr(fc, 'verify_commit', lambda *a, **k: changes)
+    monkeypatch.setattr(fc, 'backup_dirty_changes', lambda *a, **k: [])
+    monkeypatch.setattr(fc, 'sync_backup', lambda *a, **k: [])
+    monkeypatch.setattr(fc, 'commit_backup', lambda *a, **k: ('b' * 7, '已推送 origin/main'))
+    monkeypatch.setattr(fc, 'run_consistency_check', lambda *_a, **_k: {
+        'checked': 2, 'missing_count': 0, 'behind_count': 0, 'extra_count': 0,
+        'git_clean': True, 'blocking': False,
+    })
+    monkeypatch.setattr(fc, 'write_sync_log',
+                        lambda *a, **k: fc.ROOT / 'work' / 'logs' / 'fake.json')
+    monkeypatch.setattr(fc, 'record_ledger', lambda *a, **k: True)
+    monkeypatch.setattr(fc, 'record_token_log',
+                        lambda *a, **k: {'state': 'written', 'missing': []})
+
+    code = fc.finalize_apply(_args(), Path('backup'), ['a.txt'], 'chore(x): y',
+                             changes, changes)
+
+    assert code == 0
+    assert '备份仓git脏' not in capsys.readouterr().out
 
 
 def test_rerun_without_changes_exits_zero_without_commit(monkeypatch, capsys) -> None:

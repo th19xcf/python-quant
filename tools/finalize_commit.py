@@ -904,7 +904,10 @@ def backup_written_paths(backup_root: Path, decisions: list[SyncDecision],
         item.path for item in decisions if item.action in {'copy', 'delete'}
     }
     sweep_paths = [change.path for change in sweep]
-    written |= set(mirrored_pending_paths(backup_root, sweep_paths, source_root=source_root))
+    # 判定与写盘之间可能有并发流程插进来：``sweep`` 取的是更早一刻的脏项，冲突跳过
+    # 的路径本身也要再判一次「盘上内容已等于主仓 HEAD 但备份仓 HEAD 未入库」。
+    candidates = sorted({item.path for item in decisions} | set(sweep_paths))
+    written |= set(mirrored_pending_paths(backup_root, candidates, source_root=source_root))
     written |= _index_gap_paths(backup_root, sweep_paths)
     return sorted(written)
 

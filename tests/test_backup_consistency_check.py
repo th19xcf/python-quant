@@ -643,3 +643,66 @@ def test_require_clean_git_passes_when_clean_and_pushed(tmp_path: Path, monkeypa
     assert rc == 0
     assert '工作区干净' in out
 
+
+def _main_repo_ahead(tmp_path: Path) -> Path:
+    """主仓已提交 ``tools/a.py`` 新版本（对应备份仓 HEAD 仍是旧 blob）。"""
+    src = tmp_path / 'src'
+    src.mkdir()
+    _git_cmd(src, 'init', '-q', '-b', 'main')
+    _git_cmd(src, 'config', 'user.email', 'test@example.com')
+    _git_cmd(src, 'config', 'user.name', 'test')
+    _write(src / 'tools' / 'a.py', 'print(2)\n')
+    _git_cmd(src, 'add', 'tools/a.py')
+    _git_cmd(src, 'commit', '-q', '-m', 'main advance')
+    return src
+
+
+def test_require_clean_git_flags_commit_not_mirrored(tmp_path: Path, monkeypatch,
+                                                     capsys) -> None:
+    """⑥ 主仓已提交、备份仓 HEAD 仍是旧版本：内容三数可全绿，git 层必须报红。"""
+    repo = _synced_repo(tmp_path)
+    src = _main_repo_ahead(tmp_path)
+    _write(repo / 'tools' / 'a.py', 'print(2)\n')  # 并发同步已写盘，内容与主仓一致
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+
+    rc = bcc.main(_git_check_argv(src, repo, tmp_path, '--require-clean-git', '--json'))
+
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 1
+    assert payload['missing_count'] == 0 and payload['behind_count'] == 0
+    assert payload['git_clean'] is False
+    assert payload['git_head_gap'] == ['tools/a.py']
+    assert '未镜像进备份仓提交' in payload['git_summary']
+
+
+def test_git_state_separates_inflight_from_uncommitted(tmp_path: Path) -> None:
+    """主仓同样未提交的在途改动单列 ``inflight``，不再与「已提交未入库」混判。"""
+    repo = _synced_repo(tmp_path)
+    src = _main_repo_ahead(tmp_path)
+    _write(src / 'tools' / 'a.py', 'print(3)\n')  # 主仓在途
+    _write(repo / 'tools' / 'a.py', 'print(2)\n')
+
+    state = bcc.git_state(repo, source_root=src, paths=['tools/a.py'])
+
+    assert state.dirty == []
+    assert state.inflight == [' M tools/a.py']
+    assert state.head_gap == ['tools/a.py']
+    assert state.clean is False
+
+
+def test_finalize_consistency_flags_commit_not_mirrored(tmp_path: Path, monkeypatch) -> None:
+    """收尾链（``run_consistency_check``）把「已提交未镜像」纳入 blocking。"""
+    from tools import finalize_commit as fc
+
+    repo = _synced_repo(tmp_path)
+    src = _main_repo_ahead(tmp_path)
+    _write(repo / 'tools' / 'a.py', 'print(2)\n')
+    monkeypatch.setattr(bcc, 'DEFAULT_MANIFEST', tmp_path / 'manifest.json')
+
+    payload = fc.run_consistency_check(repo, src_root=src, source_paths=['tools/a.py'])
+
+    assert isinstance(payload, dict), payload
+    assert payload['exit_code'] == 1
+    assert payload['git_head_gap'] == ['tools/a.py']
+
