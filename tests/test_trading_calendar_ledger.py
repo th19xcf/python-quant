@@ -9,8 +9,10 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from src.data import trading_calendar
 from src.data.trading_calendar import (
     SESSION_LEDGER_REL,
+    filter_nontrading_bars,
     get_calendar,
     reset_calendar_cache,
 )
@@ -115,6 +117,56 @@ def test_weekday_fallback_needs_no_ledger(tmp_path: Path) -> None:
     cal = get_calendar(tmp_path, as_of=date(2026, 11, 6))
     assert cal.source == 'weekday_fallback'
     assert cal.authoritative_end is None
+
+
+def test_filter_falls_back_to_single_index_without_ledger(tmp_path: Path) -> None:
+    """台账缺失时派生层过滤改用单指数日历兜底（权威口径仍按 DG-2 报错）。"""
+    _write_index(tmp_path, '000001.SH', (date(2026, 1, 5), date(2026, 1, 7)))
+    frame = pl.DataFrame({
+        'ts_code': ['600000.SH', '600000.SH'],
+        'trade_date': [date(2026, 1, 5), date(2026, 1, 6)],
+    })
+    out = filter_nontrading_bars(frame, tmp_path)
+    assert out['trade_date'].to_list() == [date(2026, 1, 5)]
+    with pytest.raises(RuntimeError):
+        get_calendar(tmp_path, as_of=date(2026, 1, 7))
+
+
+def test_filter_fallback_keeps_dates_outside_index_span(tmp_path: Path) -> None:
+    """兜底日历只覆盖指数首末日之间：区间外无证据，一律保留。"""
+    _write_index(tmp_path, '000001.SH', (date(2026, 1, 5), date(2026, 1, 7)))
+    frame = pl.DataFrame({
+        'ts_code': ['600000.SH', '600000.SH'],
+        'trade_date': [date(2025, 12, 31), date(2026, 1, 6)],
+    })
+    out = filter_nontrading_bars(frame, tmp_path)
+    # 2025-12-31 在指数首日之前（区间外）保留；2026-01-06 在区间内且非交易日剔除
+    assert out['trade_date'].to_list() == [date(2025, 12, 31)]
+
+
+def test_filter_reads_index_only_once(tmp_path: Path, monkeypatch) -> None:
+    """历法按 root 缓存：逐 code 过滤不再重复读基准指数文件。"""
+    _write_index(tmp_path, '000001.SH', (date(2026, 1, 5), date(2026, 1, 6)))
+    calls: list[str] = []
+    original = trading_calendar._read_index_dates
+
+    def _counted(root: Path, code: str):
+        calls.append(code)
+        return original(root, code)
+
+    monkeypatch.setattr(trading_calendar, '_read_index_dates', _counted)
+
+    def _filter_once() -> None:
+        filter_nontrading_bars(pl.DataFrame({
+            'ts_code': ['600000.SH'],
+            'trade_date': [date(2026, 1, 5)],
+        }), tmp_path)
+
+    _filter_once()
+    first_round = len(calls)
+    _filter_once()
+    _filter_once()
+    assert len(calls) == first_round
 
 
 def test_registry_has_no_runtime_consumer() -> None:

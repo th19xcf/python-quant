@@ -64,6 +64,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+import numpy as np
 import polars as pl
 from loguru import logger
 from polars.exceptions import PolarsError
@@ -381,14 +382,10 @@ def _build(root: Path, as_of: date,
     )
 
 
-def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
-                 holidays: Iterable[date] | None = None,
-                 refresh: bool = False) -> TradingCalendar:
-    """取得交易日历（进程内按文件 mtime / 观察日 / 节假日缓存）。"""
-    root_path = Path(root) if root is not None else default_store_root()
-    today = as_of or date.today()
-    hs = (frozenset(holidays) if holidays is not None
-          else configured_holidays())
+def _cache_key(root_path: Path, as_of: date,
+               hs: frozenset[date] | None = None) -> tuple[str, tuple[int, ...], int, str]:
+    """日历缓存 key：root + 全部来源文件 mtime + 观察日 + 节假日集合。"""
+    hs = configured_holidays() if hs is None else hs
     stamps: list[int] = []
     for code in BENCHMARK_CODES:
         stamps.extend(path.stat().st_mtime_ns if path.is_file() else -1
@@ -402,8 +399,19 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
     provisional = root_path / PROVISIONAL_FUTURE_REL
     # provisional 可能先于官方更新，也必须进 key。
     stamps.append(provisional.stat().st_mtime_ns if provisional.is_file() else -1)
-    key = (str(root_path), tuple(stamps), today.toordinal(),
-           ','.join(sorted(d.isoformat() for d in hs)))
+    return (str(root_path), tuple(stamps), as_of.toordinal(),
+            ','.join(sorted(d.isoformat() for d in hs)))
+
+
+def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
+                 holidays: Iterable[date] | None = None,
+                 refresh: bool = False) -> TradingCalendar:
+    """取得交易日历（进程内按文件 mtime / 观察日 / 节假日缓存）。"""
+    root_path = Path(root) if root is not None else default_store_root()
+    today = as_of or date.today()
+    hs = (frozenset(holidays) if holidays is not None
+          else configured_holidays())
+    key = _cache_key(root_path, today, hs)
     if not refresh and key in _CACHE:
         return _CACHE[key]
     calendar = _build(root_path, today, hs)
@@ -414,6 +422,7 @@ def get_calendar(root: Path | str | None = None, *, as_of: date | None = None,
 def reset_calendar_cache() -> None:
     """清空缓存（测试或基准文件被替换后调用）。"""
     _CACHE.clear()
+    _FILTER_CACHE.clear()
 
 
 def coverage_status(root: Path | str | None = None, *,
@@ -554,27 +563,117 @@ def nontrading_bar_keep() -> frozenset[tuple[str, date]] | None:
     return _VERDICT_KEEP
 
 
+#: 台账缺失时派生层过滤的兜底指数：单条指数日线即给出全市场交易日。
+FALLBACK_INDEX_CODE = '000001.SH'
+#: 派生层过滤日历缓存（root + 基准文件 mtime + 观察日）。
+_FILTER_CACHE: dict[tuple[str, tuple[int, ...], int, str], _FilterCalendar | None] = {}
+_EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
+
+
+@dataclass(frozen=True)
+class _FilterCalendar:
+    """派生层过滤用日历：交易日序数数组（自 1970-01-01 起的天数，升序）。
+
+    ``bounded`` 为真表示这是「单指数兜底」日历：它只覆盖该指数日线首末日之间
+    的区间，区间之外没有证据，过滤时一律保留，避免把真实成交误删。
+    """
+
+    source: str
+    days: tuple[date, ...]
+    ordinals: np.ndarray
+    bounded: bool = False
+
+
+def _ordinals(days: Iterable[date]) -> np.ndarray:
+    return np.array([d.toordinal() - _EPOCH_ORDINAL for d in days], dtype=np.int64)
+
+
+def _single_index_dates(root: Path) -> tuple[str, tuple[date, ...]] | None:
+    """只读一条基准指数（优先 000001.SH）的日线日期，供台账缺失时兜底。"""
+    order = (FALLBACK_INDEX_CODE,) + tuple(
+        code for code in BENCHMARK_CODES if code != FALLBACK_INDEX_CODE)
+    for code in order:
+        dates = _read_index_dates(root, code)
+        if dates:
+            return code, dates
+    return None
+
+
+def _filter_calendar(root: Path, as_of: date) -> _FilterCalendar | None:
+    """派生层过滤日历（进程内按 root + 基准文件 mtime 缓存，全程只读一次）。
+
+    台账缺失时 ``get_calendar`` 按 DG-2 直接报错，逐 code 调用会每次都重读全部
+    基准指数文件。派生层过滤不需要权威例外，改由单条指数序列推日历并缓存；
+    ``get_calendar`` 的权威口径（台账缺失即报错）不受影响。
+    """
+    key = _cache_key(root, as_of)
+    if key in _FILTER_CACHE:
+        return _FILTER_CACHE[key]
+    calendar: _FilterCalendar | None = None
+    try:
+        cal = get_calendar(root, as_of=as_of)
+    except RuntimeError as exc:
+        picked = _single_index_dates(root)
+        if picked is None:
+            logger.warning(f'[calendar] 台账缺失且基准指数不可用，跳过派生层过滤: {exc}')
+        else:
+            code, dates = picked
+            calendar = _FilterCalendar(
+                f'local_index_single({code})', dates, _ordinals(dates), bounded=True)
+            logger.warning(
+                f'[calendar] 交易日台账缺失（{exc}），派生层过滤改用单指数日历兜底：'
+                f'{code} 共 {len(dates)} 个交易日；台账恢复后自动回到权威口径')
+    else:
+        calendar = _FilterCalendar(cal.source, cal.dates, _ordinals(cal.dates))
+    _FILTER_CACHE[key] = calendar
+    return calendar
+
+
+def _keep_mask(dates: pl.Series, table: _FilterCalendar) -> np.ndarray | None:
+    """``date 落在日历内`` 的布尔掩码；日期列不可直接转物理值时返回 ``None``。"""
+    if dates.dtype not in (pl.Date, pl.Datetime):
+        return None
+    physical = dates.cast(pl.Date).to_physical()
+    if physical.null_count():
+        return None
+    values = physical.to_numpy().astype(np.int64, copy=False)
+    if not table.ordinals.size:
+        return np.ones(values.shape, dtype=bool)
+    index = np.searchsorted(table.ordinals, values)
+    np.clip(index, 0, table.ordinals.size - 1, out=index)
+    inside = table.ordinals[index] == values
+    if table.bounded:
+        return inside | (values < table.ordinals[0]) | (values > table.ordinals[-1])
+    return inside
+
+
 def filter_nontrading_bars(frame: pl.DataFrame, root: Path | str | None = None, *,
                            code_col: str = 'ts_code',
                            date_col: str = 'trade_date') -> pl.DataFrame:
     """派生层落盘前按日历剔除非交易日 bar（G-112：原始层不动，派生层清洗）。
 
     保留「``date`` 在日历内」或「``(code, date)`` 在裁定表 ``keep`` 集合内」的行；
-    日历或裁定表不可用时原样返回（fail-open，不误删真实成交）。
+    日历或裁定表不可用时原样返回（fail-open，不误删真实成交）。日历按 root 缓存，
+    逐 code 调用只做一次向量化比对，不再重复读基准指数/台账。
     """
     if frame.is_empty() or date_col not in frame.columns:
         return frame
     keep = nontrading_bar_keep()
     if keep is None:
         return frame
-    try:
-        calendar_dates = list(get_calendar(root).dates)
-    except (RuntimeError, OSError, ValueError, PolarsError) as exc:
-        logger.warning(f'[calendar] 日历不可用，跳过派生层非交易日过滤: {exc}')
+    root_path = Path(root) if root is not None else default_store_root()
+    table = _filter_calendar(root_path, date.today())
+    if table is None:
         return frame
     marked = frame.with_row_index('__cal_row')
-    inside = marked.filter(pl.col(date_col).is_in(calendar_dates))
-    outside = marked.filter(~pl.col(date_col).is_in(calendar_dates))
+    mask = _keep_mask(marked[date_col], table)
+    if mask is None:
+        inside = marked.filter(pl.col(date_col).is_in(list(table.days)))
+        outside = marked.filter(~pl.col(date_col).is_in(list(table.days)))
+    else:
+        flags = pl.Series('__cal_keep', mask)
+        inside = marked.filter(flags)
+        outside = marked.filter(~flags)
     if outside.is_empty() or code_col not in frame.columns:
         return frame
     keep_df = pl.DataFrame({code_col: [c for c, _ in keep],
