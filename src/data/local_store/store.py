@@ -35,7 +35,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable
+from typing import Any, Dict, Iterable, Mapping
 
 import polars as pl
 import psutil
@@ -53,6 +53,7 @@ from src.data.local_store.paths import (
 )
 from src.data.local_store.paths import current_shard_date as _current_shard_date
 from src.data.local_store.paths import current_shard_name as _current_shard_name
+from src.data.local_store.paths import kind_ledger_path as _kind_ledger_path
 from src.data.local_store.paths import quotes_layout as _quotes_layout
 from src.data.local_store.paths import resolve_store_root as _resolve_store_root
 from src.data.quote_schema import (
@@ -272,6 +273,10 @@ class LocalQuoteStore:
     def quote_path(self, data_type: str, ts_code: str) -> Path:
         """旧布局（``flat_v1``）单文件路径；新布局读取见 :meth:`read_paths`。"""
         return self.root / 'quotes' / data_type / market_of(ts_code) / f'{ts_code}.parquet'
+
+    def kind_ledger_path(self, data_type: str) -> Path:
+        """kind 级台账 ``quotes/<kind>/ledger.json``。"""
+        return _kind_ledger_path(self.root, data_type)
 
     @property
     def layout_meta_path(self) -> Path:
@@ -783,6 +788,105 @@ class LocalQuoteStore:
                 'source_start': source_start,
             }
         return rows
+
+    # ------------------------------------------------------------------
+    # kind 级台账（每 kind 一份，替代逐件 <ts_code>.manifest.json 的记账）
+    # ------------------------------------------------------------------
+    def build_kind_ledger(
+        self, data_type: str,
+        updates: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """构建 kind 级台账载荷（只读，不落盘）：各标的最新日期/行数/sha256/mtime。
+
+        ``updates`` 是调用方已知的写盘事实（``{ts_code: {last_date, rows, bytes,
+        sha256, mtime_ns}}``，缺项按磁盘补）；上一版台账条目 ``(bytes, mtime_ns)``
+        与磁盘一致时整条复用（与 ``_shard_entry`` 同口径），避免每天全库重哈希。
+        台账是派生记账，读侧不依赖它；两段式布局另行接线，这里直接跳过。
+        """
+        if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
+            return {'schema': 'quote_kind_ledger_v1', 'data_type': data_type,
+                    'reason': 'sharded_layout_unsupported', 'symbols': {}}
+        updates = updates or {}
+        previous = self._read_kind_ledger(self.kind_ledger_path(data_type))
+        prev_symbols = previous.get('symbols')
+        prev_symbols = prev_symbols if isinstance(prev_symbols, dict) else {}
+        base = quotes_kind_dir(self.root, data_type)
+        codes = sorted(p.stem for p in base.glob('*/*.parquet')) if base.is_dir() else []
+        symbols: dict[str, dict[str, Any]] = {}
+        for code in codes:
+            entry = self._ledger_symbol_entry(
+                data_type, code, prev_symbols.get(code), updates.get(code))
+            if entry is not None:
+                symbols[code] = entry
+        return {'schema': 'quote_kind_ledger_v1', 'data_type': data_type,
+                'symbols': symbols}
+
+    def write_kind_ledger(
+        self, data_type: str,
+        updates: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """写 kind 级台账 ``quotes/<kind>/ledger.json``；内容未变时不重写（幂等）。"""
+        payload = self.build_kind_ledger(data_type, updates)
+        if payload.get('reason'):
+            return {'changed': False, 'reason': payload['reason'], 'symbols': 0}
+        path = self.kind_ledger_path(data_type)
+        symbols = payload.get('symbols') or {}
+        body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+        previous = self._read_kind_ledger(path)
+        if previous:
+            prev_body = json.dumps(
+                {k: v for k, v in previous.items() if k != 'generated_at'},
+                ensure_ascii=False, indent=2, sort_keys=True)
+            if prev_body == body:
+                return {'changed': False, 'symbols': len(symbols),
+                        'path': path.name}
+        payload['generated_at'] = datetime.now().isoformat(timespec='seconds')
+        write_text_atomic(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+            path)
+        logger.info(
+            f'[local-store] kind 台账已写：{path.relative_to(self.root).as_posix()}'
+            f'（{len(symbols)} 只）')
+        return {'changed': True, 'symbols': len(symbols), 'path': path.name}
+
+    @staticmethod
+    def _read_kind_ledger(path: Path) -> dict[str, Any]:
+        """读上一版 kind 台账；缺失/损坏按空处理（台账是派生记账，不是数据源）。"""
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def _ledger_symbol_entry(
+        self, data_type: str, code: str,
+        previous: Any, update: Any,
+    ) -> dict[str, Any] | None:
+        """单标的台账条目：``(bytes, mtime_ns)`` 命中上一版即整条复用。"""
+        path = self.quote_path(data_type, code)
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        base = {'path': path.relative_to(self.root).as_posix(),
+                'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+        if (isinstance(previous, dict) and previous.get('sha256')
+                and previous.get('bytes') == stat.st_size
+                and previous.get('mtime_ns') == stat.st_mtime_ns):
+            return {**previous, **base}
+        facts: dict[str, Any] = {}
+        if (isinstance(update, dict) and update.get('sha256')
+                and int(update.get('bytes') or -1) == stat.st_size):
+            facts = {key: update[key] for key in ('rows', 'last_date', 'sha256')
+                     if update.get(key) is not None}
+        if 'sha256' not in facts:
+            rows, _start, end = _parquet_date_stats(path)
+            facts = {
+                'rows': rows,
+                'last_date': None if end is None else end.isoformat(),
+                'sha256': _sha256_file(path),
+            }
+        return {**base, **facts}
 
     def _write_daily_sharded(
         self, data_type: str, ts_code: str, frame: pl.DataFrame, *,

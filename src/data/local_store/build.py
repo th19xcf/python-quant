@@ -47,7 +47,11 @@ from loguru import logger
 from polars.exceptions import PolarsError
 
 from src.data.adj_factor_calculator import AdjFactorCalculator
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.atomic_write import (
+    recent_write_facts,
+    write_parquet_atomic,
+    write_text_atomic,
+)
 from src.data.changelog import batched_changelog
 from src.data.factors_manifest import write_factors_manifest
 from src.data.local_store.session_guard import (
@@ -1084,6 +1088,36 @@ def _build_impl(
         nontrading=nontrading, align_by_kind=align_by_kind)
 
 
+def _write_quote_kind_ledgers(
+    quote_store: LocalQuoteStore, written_by_kind: dict[str, list[str]],
+) -> dict[str, Any]:
+    """写 kind 级台账（每 kind 一份）：各标的最新日期 / 行数 / sha256 / mtime。
+
+    事实全部来自构建期内存：``recent_write_facts`` 的 sha/bytes/mtime/rows 与
+    ``coverage`` 的覆盖末日，不再逐件重读、也不扫全库。台账是逐件
+    ``<code>.manifest.json`` 的替代记账；缺省模式下侧车照旧写，是否停写由日更
+    开关 ``QUANT_QUOTES_SIDECAR_MODE=ledger`` 决定。
+    """
+    if not written_by_kind:
+        logger.info('[local-store] kind 台账：本轮无写入标的，跳过')
+        return {'written': 0, 'skipped': 'no_written_symbols'}
+    result: dict[str, Any] = {}
+    for kind, codes in sorted(written_by_kind.items()):
+        updates: dict[str, dict[str, Any]] = {}
+        for code in codes:
+            facts = recent_write_facts(quote_store.quote_path(kind, code)) or {}
+            cov = quote_store.coverage(kind, code)
+            updates[code] = {
+                'last_date': None if cov is None else cov.end.isoformat(),
+                'rows': facts.get('rows'),
+                'bytes': facts.get('bytes'),
+                'mtime_ns': facts.get('mtime_ns'),
+                'sha256': facts.get('sha256'),
+            }
+        result[kind] = quote_store.write_kind_ledger(kind, updates=updates)
+    return result
+
+
 def _finalize_build(
     config: Any,
     quote_store: LocalQuoteStore,
@@ -1135,6 +1169,9 @@ def _finalize_build(
         quote_store, factor_store, written_by_kind, align_by_kind=align_by_kind)
     # 对齐可能重写部分文件：事实缓存必须在它之后按最终字节登记。
     _persist_build_facts(quote_store, written_by_kind)
+    # kind 级台账：用构建期内存事实（覆盖度末日期/行数 + 写盘 sha/bytes/mtime），
+    # 不重读源、不扫全库；它是逐件侧车的替代记账，缺省侧车照旧写（开关在日更侧）。
+    kind_ledgers = _write_quote_kind_ledgers(quote_store, written_by_kind)
 
     elapsed = time.perf_counter() - started
     stats = quote_store.stats()
@@ -1175,6 +1212,7 @@ def _finalize_build(
         'skipped_uptodate': skipped_uptodate,
         'nontrading_blocked': nontrading,
         'factor_alignment': factor_alignment,
+        'kind_ledgers': kind_ledgers,
         'meta_error': meta_error,
         'state_error': state_error,
         'stats': stats,

@@ -114,6 +114,13 @@ ENV_SPECS: dict[str, EnvSpec] = {
                      '且并发两次 234.9s~174.0s 波动大于收益，未达「稳定省 30s」门槛，'
                      '故维持串行、只保留人工调高的口子'),
     ),
+    'QUANT_QUOTES_SIDECAR_MODE': EnvSpec(
+        name='QUANT_QUOTES_SIDECAR_MODE', kind='choice', default='sidecar',
+        choices=('sidecar', 'ledger'),
+        description=('行情逐件侧车写入模式：sidecar=继续写逐件 '
+                     '<code>.manifest.json（缺省，读侧仍读侧车）；ledger=停写逐件'
+                     '侧车、只写 kind 级台账（须读侧接线完成后才可切换）'),
+    ),
     'QUANT_DAILY_FILL_WORKERS': EnvSpec(
         name='QUANT_DAILY_FILL_WORKERS', kind='int', default=4,
         description=('日更行情采集的并发线程数；1=串行。默认 4：并发只消除 RTT '
@@ -360,6 +367,15 @@ def manifest_full_hash() -> bool:
 def manifest_hash_cache_override() -> str:
     """manifest 事实缓存文件覆盖路径；空表示用默认位置。"""
     return str(get_env('QUANT_MANIFEST_HASH_CACHE')).strip()
+
+
+def quotes_sidecar_mode() -> str:
+    """行情逐件侧车写入模式：``sidecar``（缺省）或 ``ledger``。
+
+    ``ledger`` 停写逐件 ``<code>.manifest.json``、由 kind 级台账承接记账；读侧
+    尚未接线，故缺省必须是 ``sidecar``，切到 ``ledger`` 须在读侧完成后另行开启。
+    """
+    return str(get_env('QUANT_QUOTES_SIDECAR_MODE'))
 
 
 def manifest_parallel_workers() -> int:

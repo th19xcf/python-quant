@@ -325,6 +325,7 @@
     "tests/test_local_store_paths_guard.py",
     "tests/test_local_store_share_capital_unit.py",
     "tests/test_local_store_turnover_unit.py",
+    "tests/test_quotes_kind_ledger.py",
     "tests/test_main_smoke.py",
     "tests/test_maintenance_entry.py",
     "tests/test_manifest_coverage_gaps.py",

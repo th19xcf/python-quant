@@ -55,6 +55,11 @@ QUOTE_HISTORY_NAME = 'history.parquet'
 QUOTE_CURRENT_PREFIX = 'current'
 #: 侧车名（替代旧布局的 ``<ts_code>.manifest.json``）。
 QUOTE_INDEX_NAME = 'index.json'
+
+#: kind 级台账文件名（每 kind 一份，登记各标的最新日期/行数/sha256/mtime）；
+#: 落 ``quotes/<kind>/ledger.json``。刻意不叫 ``manifest.json``：
+#: ``quotes/**/*.manifest.json`` 的既有扫描面会把目录台账当逐件侧车再回写一遍。
+QUOTE_KIND_LEDGER_NAME = 'ledger.json'
 #: ``current`` 分片名的严格格式：``current_`` + 8 位日期 + ``.parquet``。
 QUOTE_CURRENT_SHARD_RE = re.compile(r'^current_(\d{8})\.parquet$')
 
@@ -208,6 +213,11 @@ class QuoteGlobError(RuntimeError):
 def quotes_kind_dir(root: Path | str, kind: str) -> Path:
     """``quotes/<kind>`` 目录（不含 market，唯一拼接处）。"""
     return Path(root) / 'quotes' / kind
+
+
+def kind_ledger_path(root: Path | str, kind: str) -> Path:
+    """kind 级台账路径 ``quotes/<kind>/ledger.json``（每 kind 一份）。"""
+    return quotes_kind_dir(root, kind) / QUOTE_KIND_LEDGER_NAME
 
 
 def quotes_glob(root: Path | str, kind: str, market: str = '*') -> str:

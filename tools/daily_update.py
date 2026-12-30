@@ -3232,8 +3232,12 @@ def _refresh(root: Path, changed: dict[str, int],
     对象，后继对账直接读到更新后的内容。
     """
     grouped: dict[str, list[str]] = {}
+    ledger_only = _quote_sidecar_ledger_only()
     for rel in sorted(changed):
         if not rel.startswith('quotes/') or not rel.endswith('.parquet'):
+            continue
+        # ``ledger`` 模式下行情逐件侧车整体停写（记账改由 kind 台账承接）。
+        if ledger_only and _is_quote_side_rel(rel):
             continue
         # 侧车存在性不在这里逐件 stat：10k+ 件串行 is_file 实测约 5s（2026-12-11），
         # 改由 ``_refresh_one`` 在并行池里判，缺失的侧车照旧返回 0，语义不变。
@@ -3379,8 +3383,11 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
     未命中仍回退旧 resolve 逻辑。
     """
     known = facts or {}
+    ledger_only = _quote_sidecar_ledger_only()
     data_rels = [rel for rel in sorted(changed)
-                 if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')]
+                 if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')
+                 # ledger 模式下行情逐件件改由 kind 台账登记，缺侧车不算未登记。
+                 and not (ledger_only and _is_quote_side_rel(rel))]
 
     def _verify_one(rel: str) -> tuple[str, bool, list[str]]:
         node = _find_entry(root, rel, index)
@@ -3406,7 +3413,10 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         mismatches.extend(found)
     unexpected = sorted(
         rel for rel in changed
-        if rel not in expected and not rel.startswith(SIDE_PREFIXES))
+        if rel not in expected and not rel.startswith(SIDE_PREFIXES)
+        # kind 台账是派生记账（每 kind 一份 JSON），由 build / manifest 步写，
+        # 不进逐件对账；不排除会被判「预期外改动」。
+        and not _is_quote_kind_ledger(rel))
     added = deleted = 0
     for pair in set(before) | set(after):
         old = int((before.get(pair) or {}).get('rows') or 0)
@@ -5020,6 +5030,55 @@ def _write_manifest_summary(summary: dict[str, Any]) -> Path | None:
     return path
 
 
+def _quote_sidecar_ledger_only() -> bool:
+    """行情逐件侧车是否停写。
+
+    开关 ``QUANT_QUOTES_SIDECAR_MODE`` 缺省 ``sidecar``＝照旧写逐件侧车（读侧
+    仍读它，今天不写会让新日期缺侧车）；``ledger``＝停写逐件侧车、只写 kind
+    级台账，须读侧接线完成后另行开启。
+    """
+    from src.utils.env_settings import quotes_sidecar_mode  # noqa: PLC0415
+
+    return quotes_sidecar_mode() == 'ledger'
+
+
+def _is_quote_side_rel(rel: str) -> bool:
+    """是否为行情逐件文件（``quotes/<kind>/<market>/<code>.parquet``）。"""
+    return rel.startswith('quotes/') and rel.endswith('.parquet')
+
+
+def _is_quote_kind_ledger(rel: str) -> bool:
+    """是否为 kind 级台账（``quotes/<kind>/ledger.json``，派生记账，非数据表）。"""
+    parts = rel.split('/')
+    return (len(parts) == 3 and parts[0] == 'quotes'
+            and parts[2] == 'ledger.json')
+
+
+def _write_quote_ledgers(root: Path, facts: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """ledger 模式：把本轮改动的行情逐件件写进 kind 级台账（停写侧车的承接方）。
+
+    事实复用 manifest 步已算好的 ``rows`` / ``bytes`` / ``sha256``，不再逐件
+    重哈希；台账条目 ``(bytes, mtime_ns)`` 命中上一版时整条复用。
+    """
+    from src.data.local_store.store import LocalQuoteStore  # noqa: PLC0415
+
+    store = LocalQuoteStore(root)
+    by_kind: dict[str, dict[str, dict[str, Any]]] = {}
+    for rel, fact in facts.items():
+        if not _is_quote_side_rel(rel):
+            continue
+        parts = rel.split('/')
+        if len(parts) < 3:
+            continue
+        by_kind.setdefault(parts[1], {})[Path(rel).stem] = {
+            'rows': fact.get('rows'), 'bytes': fact.get('bytes'),
+            'sha256': fact.get('sha256'),
+        }
+    out: dict[str, Any] = {}
+    for kind, updates in sorted(by_kind.items()):
+        out[kind] = store.write_kind_ledger(kind, updates=updates)
+    return out
+
 def _resweep_quote_sidecars(root: Path, cache: FactsCache | None, workers: int) -> int:
     """修正 quotes 侧车 ``stats`` 块里与磁盘不符的 ``rows`` / ``start`` / ``end``。
 
@@ -5082,6 +5141,11 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     # （2026-11-27 实测：差异 1 件 → 致命失败 exit=1）。
     plan.expected.add(QUOTES_MANIFEST_REL)
     data_facts = _changed_data_facts(root, changed, cache)
+    if _quote_sidecar_ledger_only():
+        # ledger 模式：停写逐件侧车，本轮改动件的记账改由 kind 级台账承接。
+        ledger = _write_quote_ledgers(root, data_facts)
+        if ledger:
+            logger.info('[daily] 行情 kind 台账已写：{}', ledger)
     t_facts = time.perf_counter()
     # 一次性解析本批改动件的 sidecar / 目录 manifest，回写与对账共用同一份结果：
     # 每件只解析一次、路径只做纯字符串归一，不再逐件 Path.resolve()（见 _ManifestIndex）。
