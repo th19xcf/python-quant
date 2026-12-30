@@ -186,6 +186,156 @@ def _compute_code_factors(code: str, quote_store: LocalQuoteStore,
     return result.select(list(_FACTOR_SCHEMA)).sort('trade_date')
 
 
+INCREMENTAL_TOLERANCE = 1e-12
+
+
+def load_snapshot_rows(factor_path: Path,
+                       codes: Iterable[str]) -> dict[str, pl.DataFrame]:
+    """读取快照中指定标的的因子行（键为 ts_code，值为按日期升序的三列帧）。
+
+    只按 ``ts_code`` 过滤读取，供增量重建逐 code 比对历史；文件缺失或读取
+    失败返回空字典，调用方据此退化为「整只替换」，不会静默漏行。
+    """
+    wanted = sorted({str(code).strip().upper() for code in codes if str(code).strip()})
+    if not wanted or not factor_path.is_file():
+        return {}
+    try:
+        frame = (pl.scan_parquet(str(factor_path))
+                 .filter(pl.col('ts_code').is_in(wanted))
+                 .select(['ts_code', 'trade_date', 'qfq_factor', 'hfq_factor'])
+                 .collect())
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        logger.warning(f'[factor-rebuild] 读取快照已有行失败，按整只替换处理: {exc}')
+        return {}
+    if frame.is_empty():
+        return {}
+    rows: dict[str, pl.DataFrame] = {}
+    for group in frame.partition_by('ts_code'):
+        rows[str(group['ts_code'][0])] = (
+            group.drop('ts_code').sort('trade_date'))
+    return rows
+
+
+def snapshot_rows_match(computed: pl.DataFrame, existing: pl.DataFrame, *,
+                        tolerance: float = INCREMENTAL_TOLERANCE) -> bool:
+    """全量重算结果与快照已有行是否逐日一致（浮点相对容差 ``tolerance``）。
+
+    快照日期不在重算结果里（行情回退）或任一 ``qfq/hfq`` 超出容差即判不一致，
+    调用方据此整只替换，保证增量结果与全量重建逐值一致。
+    """
+    if existing is None or existing.is_empty():
+        return True
+    snap = existing.select(['trade_date', 'qfq_factor', 'hfq_factor'])
+    calc = computed.select(['trade_date', 'qfq_factor', 'hfq_factor'])
+    if snap['trade_date'].n_unique() != snap.height:
+        return False
+    merged = snap.join(calc, on='trade_date', how='left', suffix='_calc')
+    for column in ('qfq_factor', 'hfq_factor'):
+        calc_col = pl.col(f'{column}_calc')
+        snap_col = pl.col(column)
+        mismatch = merged.filter(
+            calc_col.is_null() | snap_col.is_null()
+            | ((calc_col - snap_col).abs() > tolerance * calc_col.abs()))
+        if mismatch.height:
+            return False
+    return True
+
+
+def incremental_rows(computed: pl.DataFrame,
+                     existing: pl.DataFrame | None) -> tuple[pl.DataFrame, bool]:
+    """给出增量模式下该 code 需要写回的行，返回 ``(行, 是否整只替换)``。
+
+    历史逐日一致时只返回快照末日之后的尾部行（``False``）；历史有任何偏差
+    （新增除权事件、行情回退、修正历史分红）时返回整只重算结果（``True``），
+    由装配层剔除旧行后写回。
+    """
+    if existing is None or existing.is_empty():
+        return computed, True
+    if not snapshot_rows_match(computed, existing):
+        return computed, True
+    tail = computed.filter(pl.col('trade_date') > existing['trade_date'].max())
+    return tail, False
+
+
+def dividend_fingerprint(factor_store: LocalFactorStore) -> str:
+    """个股分红快照的 SHA256（增量快路径的输入指纹）。"""
+    path = factor_store.root / 'factors' / 'stock_dividend.parquet'
+    if not path.is_file():
+        return ''
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ''
+
+
+def load_snapshot_tail(factor_path: Path,
+                       codes: Iterable[str]) -> dict[str, tuple[Any, float, float]]:
+    """每只标的快照末行的 ``(末日, qfq, hfq)``，供增量只补尾部。"""
+    wanted = sorted({str(code).strip().upper() for code in codes if str(code).strip()})
+    if not wanted or not factor_path.is_file():
+        return {}
+    try:
+        frame = (pl.scan_parquet(str(factor_path))
+                 .filter(pl.col('ts_code').is_in(wanted))
+                 .select(['ts_code', 'trade_date', 'qfq_factor', 'hfq_factor'])
+                 .group_by('ts_code')
+                 .agg([
+                     pl.col('trade_date').max().alias('trade_date'),
+                     pl.col('qfq_factor').sort_by('trade_date').last().alias('qfq_factor'),
+                     pl.col('hfq_factor').sort_by('trade_date').last().alias('hfq_factor'),
+                 ])
+                 .collect())
+    except (OSError, pl.exceptions.PolarsError) as exc:
+        logger.warning(f'[factor-rebuild] 读取快照末行失败，退化为全量口径: {exc}')
+        return {}
+    return {
+        str(row['ts_code']): (row['trade_date'], float(row['qfq_factor']),
+                              float(row['hfq_factor']))
+        for row in frame.iter_rows(named=True)
+    }
+
+
+def has_events_after(factor_store: LocalFactorStore, code: str, last_date: Any) -> bool:
+    """该标的在快照末日之后是否还有除权事件（有则历史因子必须整只重算）。"""
+    dividends = factor_store.dividends(code)
+    if dividends is None or dividends.is_empty() or 'ex_date' not in dividends.columns:
+        return False
+    events = dividends.filter(
+        pl.col('ex_date').is_not_null()
+        & (pl.col('ex_date').cast(pl.Date) > last_date))
+    return events.height > 0
+
+
+def tail_factor_rows(code: str, last_date: Any, qfq: float, hfq: float,
+                     quote_store: LocalQuoteStore,
+                     factor_store: LocalFactorStore) -> pl.DataFrame | None:
+    """只取行情末日后的新行并沿用快照末值因子。
+
+    无窗口内除权事件时，全量重算在这些日期上的 ``qfq/hfq`` 就是快照末值
+    （``qfq(t)=prod{e>t}``、``hfq=qfq/prod{全部 e}`` 都只由已有事件决定），
+    因此只读尾部日期即可，结果与全量重建逐值相同。
+    """
+    path = quote_store.quote_path('stock', code)
+    if not path.is_file():
+        return None
+    frame = (pl.scan_parquet(str(path))
+             .select([pl.col('date').alias('trade_date'),
+                      pl.col('close').cast(pl.Float64)])
+             .filter(pl.col('trade_date') > last_date)
+             .collect())
+    if frame.is_empty():
+        return None
+    frame = frame.with_columns(pl.lit(code).alias('ts_code'))
+    frame = filter_nontrading_bars(frame, factor_store.root)
+    if frame.is_empty():
+        return None
+    return frame.select([
+        'ts_code', 'trade_date',
+        pl.lit(float(qfq)).alias('qfq_factor'),
+        pl.lit(float(hfq)).alias('hfq_factor'),
+    ]).sort('trade_date')
+
+
 def _load_manifest(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -303,12 +453,17 @@ def _write_part(part_path: Path, frame: pl.DataFrame) -> None:
 
 
 def _assemble(parts: list[Path], target: Path, replaced: set[str]) -> int | None:
-    """把分块合并进目标快照（流式，原子替换）；返回合并后的总行数。"""
+    """把分块合并进目标快照（流式，原子替换）；返回合并后的总行数。
+
+    ``replaced`` 为空表示分块里只有「尾部新增行」，旧快照整段保留；非空时
+    先剔除这些标的的旧行（它们含历史修正，整只以重算结果为准）。
+    """
     new_lazy = pl.concat([pl.scan_parquet(str(p)) for p in parts], how='vertical_relaxed')
     keep_lazy = None
-    if target.exists() and replaced:
-        keep_lazy = pl.scan_parquet(str(target)).filter(
-            ~pl.col('ts_code').is_in(sorted(replaced)))
+    if target.exists():
+        keep_lazy = pl.scan_parquet(str(target))
+        if replaced:
+            keep_lazy = keep_lazy.filter(~pl.col('ts_code').is_in(sorted(replaced)))
     source = (
         pl.concat([keep_lazy, new_lazy], how='vertical_relaxed')
         if keep_lazy is not None else new_lazy
@@ -331,27 +486,80 @@ def _process_chunk(
     quote_store: LocalQuoteStore,
     factor_store: LocalFactorStore,
     rebuild_dir: Path,
-) -> tuple[list[str], list[str], int]:
-    """计算单个分块并落盘，返回（已写入代码, 失败代码, 新增行数）。"""
+    *,
+    incremental: bool = False,
+    tail_only: bool = False,
+    tails: dict[str, tuple[Any, float, float]] | None = None,
+) -> tuple[list[str], list[str], int, set[str], set[str]]:
+    """计算单个分块并落盘，返回（写入, 失败, 写回行数, 整只替换, 免副本核对）。
+
+    ``incremental`` 时每个 code 只写回快照缺失的尾部日期；历史值有偏差（新增
+    除权事件、行情回退等）时整只重算并登记进替换集合，由装配层剔除旧行。
+    ``tail_only``（分红快照自上次重建未变）走快路径：无窗口内事件的标的只读
+    行情尾部日期、沿用快照末值因子，不再读全历史、也不再核对行情副本
+    （副本由紧随其后的 ``_factor_copy_detail`` 全量复核并定向重写）。
+    """
+    tails = tails or {}
+    existing_rows = (load_snapshot_rows(factor_store.factor_path, chunk)
+                     if incremental and not tail_only else {})
     frames: list[pl.DataFrame] = []
     failed: list[str] = []
+    replaced: set[str] = set()
+    tail_codes: set[str] = set()
+    rows_written = 0
+    written: list[str] = []
     for code in chunk:
+        last = tails.get(code) if tail_only else None
+        if last is not None:
+            try:
+                if not has_events_after(factor_store, code, last[0]):
+                    frame = tail_factor_rows(
+                        code, last[0], last[1], last[2], quote_store, factor_store)
+                    if frame is None or frame.is_empty():
+                        written.append(code)
+                        continue
+                    written.append(code)
+                    tail_codes.add(code)
+                    rows_written += frame.height
+                    frames.append(frame)
+                    continue
+            except (OSError, ValueError, RuntimeError, TypeError) as exc:
+                failed.append(code)
+                logger.warning(f'[factor-rebuild] {code} 尾部补齐失败: {exc}')
+                continue
         try:
             frame = _compute_code_factors(code, quote_store, factor_store)
         except (OSError, ValueError, RuntimeError, TypeError) as exc:
             failed.append(code)
             logger.warning(f'[factor-rebuild] {code} 计算失败: {exc}')
             continue
-        if frame is not None and not frame.is_empty():
-            frames.append(frame)
-    if not frames:
-        return [], failed, 0
-    part_frame = pl.concat(frames, how='vertical_relaxed')
-    _write_part(rebuild_dir / f'part_{index:05d}.parquet', part_frame)
-    return list(chunk), failed, part_frame.height
+        if frame is None or frame.is_empty():
+            continue
+        written.append(code)
+        if incremental:
+            if last is not None:
+                # 快照末日之后有新除权事件：历史的 qfq 必然变化，整只替换
+                replaced.add(code)
+            else:
+                frame, replace = incremental_rows(frame, existing_rows.get(code))
+                if replace:
+                    replaced.add(code)
+                if frame.is_empty():
+                    # 历史一致且无新增日期：快照无需改动
+                    continue
+        else:
+            replaced.add(code)
+        rows_written += frame.height
+        frames.append(frame)
+    if not incremental:
+        written = list(chunk)
+    if frames:
+        part_frame = pl.concat(frames, how='vertical_relaxed')
+        _write_part(rebuild_dir / f'part_{index:05d}.parquet', part_frame)
+    return written, failed, rows_written, replaced, tail_codes
 
 
-def rebuild_factors_from_local(
+def rebuild_factors_from_local(  # noqa: C901 - 重建编排分支多但顺序即契约
     quote_store: LocalQuoteStore,
     factor_store: LocalFactorStore,
     *,
@@ -360,6 +568,7 @@ def rebuild_factors_from_local(
     include_existing: bool = False,
     resume: bool = True,
     dry_run: bool = False,
+    incremental: bool = False,
 ) -> dict[str, Any]:
     """批量重算并落盘因子快照，返回统计信息。
 
@@ -369,6 +578,9 @@ def rebuild_factors_from_local(
         include_existing: 是否重算快照中已有的标的（默认 False，只补缺）。
         resume: 是否复用同一批标的的已完成分块。
         dry_run: 只统计候选与行数，不落盘。
+        incremental: 逐 code 增量：只写回快照缺失的尾部日期，历史值有偏差
+            （新增除权事件、行情回退等）的标的整只替换。计算仍走全量口径，
+            因此结果与 ``incremental=False`` 逐值一致。
     """
     chunk_size = max(1, int(chunk_size))
     candidates = quote_store.codes('stock')
@@ -404,10 +616,22 @@ def rebuild_factors_from_local(
     codes_hash = hashlib.sha1('\n'.join(candidates).encode('utf-8')).hexdigest()
     chunks = [candidates[i:i + chunk_size] for i in range(0, len(candidates), chunk_size)]
 
+    previous_meta = factor_store.meta()
+    dividend_sha = dividend_fingerprint(factor_store)
+    # 分红快照自上次重建未变 ⇒ 历史因子输入完全相同，可走「只读尾部日期」快路径；
+    # 变了（如月度/日频分红入库）则退回逐 code 全量对拍，保证与全量重建一致。
+    tail_only = bool(dividend_sha) and previous_meta.get('dividend_sha256') == dividend_sha
+
     state = _load_manifest(manifest_path)
     completed, action = _inspect_resume_state(
         rebuild_dir, state, codes_hash=codes_hash, chunk_size=chunk_size,
         total_parts=len(chunks), resume=resume)
+    if action == 'resume' and (bool(state.get('incremental')) != incremental
+                               or bool(state.get('tail_only')) != tail_only):
+        # 分块内容随模式不同（全历史 / 仅尾部 / 快路径），混用续跑会漏行或
+        # 重复写回，宁可重采。
+        logger.info('[factor-rebuild] 重建模式与上次分块不一致，旧分块作废重采')
+        completed, action = set(), 'restart'
     if action != 'resume':
         # 旧分块不属于本次这批量（换批 / 换分块粒度 / 上一轮已合并），先作废
         _clear_parts(rebuild_dir)
@@ -420,6 +644,11 @@ def rebuild_factors_from_local(
         'total_codes': len(candidates),
         'total_parts': len(chunks),
         'completed_parts': sorted(completed),
+        'incremental': incremental,
+        'tail_only': tail_only,
+        'replaced_codes': sorted(
+            set(state.get('replaced_codes') or []) & set(candidates))
+        if action == 'resume' else [],
         'started_at': state.get('started_at') if action == 'resume' else
         datetime.now().isoformat(timespec='seconds'),
     })
@@ -428,16 +657,26 @@ def rebuild_factors_from_local(
     written_codes: list[str] = []
     failed_codes: list[str] = []
     rows_added = 0
+    tail_codes: set[str] = set()
+    # 快照末行整批只读一次：逐分块重复扫描 18.5M 行快照会带来数十秒纯 IO
+    tails = (load_snapshot_tail(factor_store.factor_path, candidates)
+             if incremental and tail_only else {})
+    replaced_codes: set[str] = (
+        set(state.get('replaced_codes') or []) & set(candidates)
+        if action == 'resume' else set())
 
     for index, chunk in enumerate(chunks):
         if index in completed:
             written_codes.extend(chunk)
             continue
-        written, failed, chunk_rows = _process_chunk(
-            index, chunk, quote_store, factor_store, rebuild_dir)
+        written, failed, chunk_rows, chunk_replaced, chunk_tail = _process_chunk(
+            index, chunk, quote_store, factor_store, rebuild_dir,
+            incremental=incremental, tail_only=tail_only, tails=tails)
         written_codes.extend(written)
         failed_codes.extend(failed)
         rows_added += chunk_rows
+        replaced_codes |= chunk_replaced
+        tail_codes |= chunk_tail
         completed.add(index)
         _write_manifest(manifest_path, {
             'version': STORE_VERSION,
@@ -447,6 +686,9 @@ def rebuild_factors_from_local(
             'total_codes': len(candidates),
             'total_parts': len(chunks),
             'completed_parts': sorted(completed),
+            'incremental': incremental,
+            'tail_only': tail_only,
+            'replaced_codes': sorted(replaced_codes),
             'started_at': state.get('started_at') if action == 'resume' else
             datetime.now().isoformat(timespec='seconds'),
         })
@@ -466,30 +708,43 @@ def rebuild_factors_from_local(
         if (rebuild_dir / f'part_{idx:05d}.parquet').exists()
     ]
     if not parts:
+        if incremental and not failed_codes:
+            _write_manifest(manifest_path, {
+                'version': STORE_VERSION, 'status': 'completed',
+                'codes_hash': codes_hash, 'chunk_size': chunk_size,
+                'completed_parts': [], 'total_parts': len(chunks),
+            })
+            _clear_parts(rebuild_dir)
+            logger.info(
+                f'[factor-rebuild] 增量：{len(written_codes)} 只均已对齐，无需写回')
+            return {'codes_added': 0, 'rows_added': 0,
+                    'codes_skipped': len(existing),
+                    'failed_codes': 0, 'factor_codes': len(existing),
+                    'elapsed_s': round(time.perf_counter() - started, 3)}
         _write_manifest(manifest_path, {'version': STORE_VERSION, 'status': 'failed',
                                         'codes_hash': codes_hash, 'error': '无可用分块'})
         raise RuntimeError('因子重建失败：没有生成任何分块')
 
-    replaced = set(written_codes)
+    replaced = set(written_codes) if not incremental else set(replaced_codes)
     total_rows = _assemble(parts, factor_store.factor_path, replaced)
     # 快照已原子替换：立即丢弃同进程内的旧 LRU / LazyFrame / mtime 结论，
     # 否则后续对齐核对会在 TTL 窗口内读到重建前的因子。
     factor_store.invalidate()
-    final_codes = (existing - replaced) | replaced
+    final_codes = (existing - replaced) | set(written_codes)
     _write_sidecar(factor_store, final_codes)
 
     # 因子快照是唯一可信来源：重建完成后立刻把行情 parquet 里内嵌的
     # qfq/hfq 副本对齐，避免「副本还是旧口径、因子快照已是新口径」。
     quote_refresh: dict[str, Any] | None = None
+    refresh_codes = sorted(set(written_codes) - tail_codes)
     try:
         quote_refresh = refresh_quote_factor_columns(
-            quote_store, factor_store, codes=sorted(replaced))
+            quote_store, factor_store, codes=refresh_codes)
     except (OSError, ValueError, RuntimeError) as exc:
         logger.warning(f'[factor-rebuild] 行情因子副本同步失败，需手工重跑: {exc}')
 
     elapsed = time.perf_counter() - started
     file_bytes = factor_store.factor_path.stat().st_size if factor_store.factor_path.exists() else 0
-    previous_meta = factor_store.meta()
     meta = {
         'source': 'local_dividend',
         'factor_rows': total_rows,
@@ -501,6 +756,9 @@ def rebuild_factors_from_local(
         'dividend_rows': previous_meta.get('dividend_rows'),
         'chunk_size': chunk_size,
         'include_existing': include_existing,
+        'incremental': incremental,
+        'tail_only': tail_only,
+        'dividend_sha256': dividend_sha or None,
         'elapsed_s': round(elapsed, 3),
         'updated_at': datetime.now().isoformat(timespec='seconds'),
         'version': STORE_VERSION,

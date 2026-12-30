@@ -4562,7 +4562,8 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
                 )
 
                 stats = rebuild_factors_from_local(
-                    plan.store, plan.factor_store, codes=stock_codes, include_existing=True)
+                    plan.store, plan.factor_store, codes=stock_codes,
+                    include_existing=True, incremental=True)
                 notes.append(f'个股 {len(stock_codes)} 只 → 新 {int(stats.get("codes_added") or 0)} 只'
                              f' / {int(stats.get("rows_added") or 0):,} 行')
             if fund_codes:
@@ -4572,8 +4573,9 @@ def _step_factors(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
 
                 dividends = _read_optional_frame(plan.root / 'factors' / 'fund_dividend.parquet')
                 splits = _read_optional_frame(plan.root / 'factors' / 'fund_share_change.parquet')
-                stats = rebuild_fund_factors(plan.root, dividends, splits, codes=fund_codes)
-                notes.append(f'基金 {len(fund_codes)} 只 / {int(stats.get("factor_rows") or 0):,} 行')
+                stats = rebuild_fund_factors(plan.root, dividends, splits,
+                                             codes=fund_codes, incremental=True)
+                notes.append(f'基金 {len(fund_codes)} 只 / {int(stats.get("rows_added") or 0):,} 行')
             remaining_stock = _stale_factor_codes(plan.root, 'stock')
             remaining_fund = _stale_factor_codes(plan.root, 'fund')
             if remaining_stock or remaining_fund:

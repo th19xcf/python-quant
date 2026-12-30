@@ -509,6 +509,57 @@ def test_rebuild_fund_factors_subset_without_snapshot_is_rejected(tmp_path):
                              codes=['510880.SH'])
 
 
+def test_rebuild_fund_factors_incremental_matches_full(tmp_path):
+    """基金增量（只补尾部）与全量重建逐值一致，覆盖除息事件进入新增窗口。"""
+    inc_root, full_root = tmp_path / 'inc', tmp_path / 'full'
+    codes = ['510880.SH', '159915.SZ']
+    _write_quotes(inc_root, codes)
+    _write_quotes(full_root, codes)
+    rebuild_fund_factors(inc_root, pl.DataFrame(), pl.DataFrame(), dry_run=False)
+
+    long_dates = [date(2024, 1, 2) + timedelta(days=i) for i in range(7)]
+
+    def _long_frame(code: str) -> pl.DataFrame:
+        closes = [10.0 + i for i in range(len(long_dates))]
+        return pl.DataFrame({
+            'date': long_dates,
+            'ts_code': [code] * len(long_dates),
+            'open': closes,
+            'high': [c + 0.1 for c in closes],
+            'low': [c - 0.1 for c in closes],
+            'close': closes,
+            'pre_close': [closes[0], *closes[:-1]],
+            'volume': [1000.0] * len(long_dates),
+            'amount': [1e4] * len(long_dates),
+            'pct_chg': [0.0] * len(long_dates),
+            'change': [0.0] * len(long_dates),
+            'qfq_factor': [1.0] * len(long_dates),
+            'hfq_factor': [1.0] * len(long_dates),
+        })
+
+    for root in (inc_root, full_root):
+        store = LocalQuoteStore(root, enabled=True)
+        for code in codes:
+            store.write_daily('fund', code, _long_frame(code))
+        store.flush_meta()
+
+    dividends = _dividend_frame([('510880.SH', date(2024, 1, 7), 0.5)])
+    inc = rebuild_fund_factors(inc_root, dividends, pl.DataFrame(),
+                               codes=codes, incremental=True)
+    rebuild_fund_factors(full_root, dividends, pl.DataFrame())
+
+    inc_snap = pl.read_parquet(inc_root / 'factors' / FUND_FACTOR_FILENAME)
+    full_snap = pl.read_parquet(full_root / 'factors' / FUND_FACTOR_FILENAME)
+    assert inc_snap.height == full_snap.height
+    joined = inc_snap.join(
+        full_snap, on=['ts_code', 'trade_date'], how='inner', suffix='_full')
+    assert joined.height == full_snap.height
+    for column in ('qfq_factor', 'hfq_factor'):
+        tol = 1e-12 * joined[f'{column}_full'].abs()
+        assert ((joined[column] - joined[f'{column}_full']).abs() <= tol).all()
+    assert 0 < inc['rows_added'] < len(codes) * len(long_dates)
+
+
 def test_backup_to_csv(tmp_path):
     log_dir = tmp_path / 'logs'
     missing = tmp_path / 'nope.parquet'

@@ -433,19 +433,28 @@ def _compute_code_factors(
     return result.select(FACTOR_COLUMNS).sort('trade_date')
 
 
-def rebuild_fund_factors(
+def rebuild_fund_factors(  # noqa: C901 - 重建编排分支多但顺序即契约
     store_root: Path | str,
     dividends: pl.DataFrame,
     share_changes: pl.DataFrame,
     *,
     codes: Sequence[str] | None = None,
     dry_run: bool = False,
+    incremental: bool = False,
 ) -> dict[str, Any]:
     """按事件重算基金复权因子并原子替换快照文件。
 
     传入 ``codes`` 时为增量语义：只重算并替换这些标的的行，快照里其余标的的
     历史行原样保留（只读旧快照 + 纵向拼接，不再整表覆盖）。
+
+    ``incremental=True``（日更首轮）只在每只标的已有行与重算结果逐日一致时
+    写回缺失的尾部日期；历史有偏差（新增分红/折算事件）的标的整只替换。
     """
+    from src.data.local_store.factor_rebuild import (  # noqa: PLC0415
+        incremental_rows,
+        load_snapshot_rows,
+    )
+
     root = Path(store_root)
     quote_store = LocalQuoteStore(root, enabled=True)
     fund_codes = quote_store.codes('fund')
@@ -476,7 +485,11 @@ def rebuild_fund_factors(
         }
 
     started = time.perf_counter()
+    target = root / 'factors' / FUND_FACTOR_FILENAME
+    old_rows: dict[str, pl.DataFrame] = (
+        load_snapshot_rows(target, fund_codes) if incremental else {})
     frames: list[pl.DataFrame] = []
+    frame_codes: list[str] = []
     failed: list[str] = []
     for index, code in enumerate(fund_codes, 1):
         try:
@@ -488,6 +501,7 @@ def rebuild_fund_factors(
             continue
         if frame is not None and not frame.is_empty():
             frames.append(frame)
+            frame_codes.append(code)
         if index % 500 == 0:
             logger.info(
                 f'[fund] 因子进度 {index}/{len(fund_codes)}，'
@@ -496,29 +510,47 @@ def rebuild_fund_factors(
     if not frames:
         raise RuntimeError('基金因子重建失败：没有可写入的标的')
 
-    recomputed = pl.concat(frames, how='vertical_relaxed')
-    recomputed_codes = sorted(
-        {str(code) for code in recomputed['ts_code'].unique().to_list()})
-    target = root / 'factors' / FUND_FACTOR_FILENAME
+    payload: list[pl.DataFrame] = []
+    replaced_codes: set[str] = set()
+    rows_written = 0
+    for code, frame in zip(frame_codes, frames, strict=True):
+        if incremental:
+            frame, replace = incremental_rows(frame, old_rows.get(code))
+            if replace:
+                replaced_codes.add(code)
+            if frame.is_empty():
+                continue
+        else:
+            replaced_codes.add(code)
+        payload.append(frame)
+        rows_written += frame.height
+    recomputed_codes = sorted(set(frame_codes))
     # 增量语义：只替换本次传入标的的行，未传入标的的历史行原样保留。
     # 旧实现把本次结果整表覆盖快照，日更按「行情末日 > 因子末日」传 2,616 只
     # 子集调用时，把 7 只 5010xx.SH 的历史因子行一起删了（2026-11-17 门禁报
     # fund 1 只 / 1,691 行不一致，只能全量 2,623 只重算才恢复）。
     existing = pl.DataFrame()
     if target.exists():
-        existing = pl.read_parquet(target).filter(
-            ~pl.col('ts_code').is_in(recomputed_codes))
+        existing = pl.read_parquet(target)
+        if replaced_codes:
+            existing = existing.filter(
+                ~pl.col('ts_code').is_in(sorted(replaced_codes)))
     elif codes is not None:
         # 子集调用又没有可保留的旧快照：写下去等于静默缩表，入口处直接拒绝。
         raise RuntimeError(
             f'基金因子快照不存在（{target}），拒绝按子集 {len(recomputed_codes)} 只写入；'
             '请先执行一次全量重建')
-    merged = (pl.concat([existing, recomputed], how='vertical_relaxed')
-              if not existing.is_empty() else recomputed)
-    merged = merged.select(FACTOR_COLUMNS).sort(['ts_code', 'trade_date'])
-    write_parquet_atomic(
-        merged, target, compression='zstd', compression_level=3,
-        statistics=True, row_group_size=100_000)
+    if payload:
+        merged = (pl.concat([existing, *payload], how='vertical_relaxed')
+                  if not existing.is_empty() else pl.concat(payload, how='vertical_relaxed'))
+        merged = merged.select(FACTOR_COLUMNS).sort(['ts_code', 'trade_date'])
+        write_parquet_atomic(
+            merged, target, compression='zstd', compression_level=3,
+            statistics=True, row_group_size=100_000)
+    else:
+        merged = existing.select(FACTOR_COLUMNS)
+        logger.info(
+            f'[fund] 因子增量：{len(recomputed_codes)} 只均已对齐，未写回快照')
 
     covered = sorted({str(code) for code in merged['ts_code'].unique().to_list()})
     sidecar = root / 'factors' / FUND_COVERED_SIDECAR
@@ -544,6 +576,8 @@ def rebuild_fund_factors(
         'share_change_codes': (
             share_changes['ts_code'].n_unique() if not share_changes.is_empty() else 0),
         'failed_codes': len(failed),
+        'rows_added': rows_written,
+        'incremental': incremental,
         'quote_factor_refresh': quote_refresh,
         'elapsed_s': round(time.perf_counter() - started, 3),
         'updated_at': datetime.now().isoformat(timespec='seconds'),

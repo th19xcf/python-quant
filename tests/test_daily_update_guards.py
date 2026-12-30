@@ -1135,10 +1135,12 @@ def test_fund_lag_flow_reaches_factor_step(tmp_path, monkeypatch):
             ])
         return 0
 
-    def fake_rebuild(root, dividends, splits, codes=None, dry_run=False):
+    def fake_rebuild(root, dividends, splits, codes=None, dry_run=False,
+                     incremental=False):
         order.append('基金因子重算')
         _write_factor(root, 'fund_adj_factor.parquet', list(codes or []), date(2026, 11, 16))
-        return {'factor_rows': len(codes or []), 'factor_codes': len(codes or [])}
+        return {'factor_rows': len(codes or []), 'factor_codes': len(codes or []),
+                'rows_added': len(codes or [])}
 
     monkeypatch.setattr(du, '_run_module', fake_run_module)
     monkeypatch.setattr(du, '_run_build', lambda **kwargs: 0)

@@ -550,6 +550,61 @@ def test_rebuild_factors_matches_dividend_path(tmp_path):
         (factor_dir / 'stock_adj_factor.parquet').read_bytes()).hexdigest()
 
 
+def test_incremental_rebuild_matches_full(tmp_path):
+    """逐 code 增量（只补尾部）与全量重建逐值一致，含除权事件落在新增窗口的场景。"""
+    codes = ('600000.SH', '000001.SZ')
+    roots = {'inc': tmp_path / 'inc', 'full': tmp_path / 'full'}
+    for root in roots.values():
+        quote_store = LocalQuoteStore(root)
+        for code in codes:
+            quote_store.write_daily(
+                'stock', code, make_frame(rows=6, start=date(2024, 1, 2)),
+                full=True, source_mtime_ns=1)
+        quote_store.flush_meta()
+        factor_dir = root / 'factors'
+        factor_dir.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({
+            'ts_code': ['600000.SH'],
+            'ex_date': [date(2024, 1, 8)],
+            'cash_div': [0.5],
+            'share_div': [0.0],
+            'rights_issue_ratio': [0.0],
+            'rights_issue_price': [0.0],
+        }).write_parquet(factor_dir / 'stock_dividend.parquet')
+
+    # 增量侧先建快照（末日 2024-01-07，除权日 01-08 在末日之后被截断）
+    inc_quote = LocalQuoteStore(roots['inc'])
+    inc_factor = LocalFactorStore(roots['inc'])
+    rebuild_factors_from_local(inc_quote, inc_factor)
+
+    # 两边行情都推进到 8 行：快照落后 2 天，且 600000.SH 的除权事件进入窗口
+    for root in roots.values():
+        quote_store = LocalQuoteStore(root)
+        for code in codes:
+            quote_store.write_daily(
+                'stock', code, make_frame(rows=8, start=date(2024, 1, 2)),
+                full=True, source_mtime_ns=1)
+        quote_store.flush_meta()
+
+    inc_stats = rebuild_factors_from_local(
+        inc_quote, inc_factor, codes=codes, include_existing=True, incremental=True)
+    full_quote = LocalQuoteStore(roots['full'])
+    full_factor = LocalFactorStore(roots['full'])
+    rebuild_factors_from_local(full_quote, full_factor)
+
+    inc_snap = pl.read_parquet(roots['inc'] / 'factors' / 'stock_adj_factor.parquet')
+    full_snap = pl.read_parquet(roots['full'] / 'factors' / 'stock_adj_factor.parquet')
+    assert inc_snap.height == full_snap.height
+    joined = inc_snap.join(
+        full_snap, on=['ts_code', 'trade_date'], how='inner', suffix='_full')
+    assert joined.height == full_snap.height
+    for column in ('qfq_factor', 'hfq_factor'):
+        tol = 1e-12 * joined[f'{column}_full'].abs()
+        assert ((joined[column] - joined[f'{column}_full']).abs() <= tol).all()
+    # 增量只补尾部（有事件标的会整只替换），不重写全部标的的全历史
+    assert 0 < inc_stats['rows_added'] < 2 * 8
+
+
 def test_derived_layer_strips_non_trading_bars(tmp_path):
     """G-112：派生层生成时按日历剔除非交易日 bar，原始行情一个字节不动。"""
     trading = [date(2024, 1, 2) + timedelta(days=i) for i in range(4)]
