@@ -156,14 +156,39 @@ def recent_write_facts(
     return dict(entry)
 
 
-def _sidecar_sha(target: Path, size: int, mtime_ns: int, store_root: Path) -> str:
-    """从同目录 ``<stem>.manifest.json`` 侧车取 sha256，命中才返回。
+def _ledger_sha(target: Path, size: int, mtime_ns: int, store_root: Path) -> str:
+    """从 kind 台账 ``quotes/<kind>/ledger.json`` 取 sha256，命中才返回。
 
-    quotes 的逐件记账在本侧车里（``quotes/manifest.json`` 的 ``files`` 只是整数
-    汇总，取不到单件 sha）。侧车没有 ``mtime`` 字段，因此用「侧车文件自己的
+    切到 ``ledger`` 模式后新日期不再写逐件侧车，写前取旧 sha256 只能靠台账；
+    条目 ``bytes`` 与 ``mtime_ns`` 与磁盘同时一致才采信，否则回退侧车/流式重算。
+    """
+    try:
+        rel = target.relative_to(store_root).as_posix()
+    except ValueError:
+        return ''
+    if not rel.startswith('quotes/'):
+        return ''
+    from src.data.local_store.store import quote_ledger_facts  # noqa: PLC0415
+
+    entry = quote_ledger_facts(store_root, rel)
+    if not entry or entry.get('bytes') != size or entry.get('mtime_ns') != mtime_ns:
+        return ''
+    sha = entry.get('sha256')
+    return str(sha).lower() if sha else ''
+
+
+def _sidecar_sha(target: Path, size: int, mtime_ns: int, store_root: Path) -> str:
+    """从 kind 台账或同目录 ``<stem>.manifest.json`` 侧车取 sha256，命中才返回。
+
+    quotes 的逐件记账在侧车里（``quotes/manifest.json`` 的 ``files`` 只是整数
+    汇总，取不到单件 sha）；``ledger`` 模式下侧车停写，改由 kind 台账承接，
+    因此先查台账、再查侧车。侧车没有 ``mtime`` 字段，因此用「侧车文件自己的
     mtime 严格晚于数据文件」证明它是在本次写盘之后生成的：数据文件若在侧车
     之后被再次改写，其 mtime 会更新，本判定自动失效并回退流式重算。
     """
+    cached = _ledger_sha(target, size, mtime_ns, store_root)
+    if cached:
+        return cached
     sidecar = target.with_name(f'{target.stem}.manifest.json')
     try:
         side_stat = sidecar.stat()

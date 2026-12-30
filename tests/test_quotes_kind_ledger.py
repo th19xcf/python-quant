@@ -19,6 +19,7 @@ import polars as pl
 
 from src.data.local_store import paths
 from src.data.local_store.store import LocalQuoteStore
+from src.data.manifest_refresh import file_facts
 from src.data.quote_schema import QUOTE_COLUMNS
 
 STOCK_COLUMNS = QUOTE_COLUMNS['stock']
@@ -101,3 +102,96 @@ def test_sidecar_mode_switch_two_states(monkeypatch, tmp_path):
     ledger_path = paths.kind_ledger_path(root, 'stock')
     assert stats['stock']['changed'] is True and ledger_path.is_file()
     assert '000001.SZ' in json.loads(ledger_path.read_text(encoding='utf-8'))['symbols']
+
+
+# ----------------------------------------------------------------------
+# 读侧接线：台账优先、侧车回退、两者缺失显式报错
+# ----------------------------------------------------------------------
+_CODE = '000001.SZ'
+_REL = 'quotes/stock/sz/000001.SZ.parquet'
+
+
+def _prepare(tmp_path: Path, *, ledger: bool, sidecar: bool,
+             sidecar_rows: int | None = None) -> tuple[Path, Path, dict]:
+    """造一只标的的行情件；按需写 kind 台账与逐件侧车，返回 (root, parquet, 磁盘事实)。"""
+    root = _store_root(tmp_path)
+    parquet = root / 'quotes' / 'stock' / 'sz' / f'{_CODE}.parquet'
+    _frame(_CODE, [date(2026, 12, 29)]).write_parquet(parquet)
+    if ledger:
+        LocalQuoteStore(root).write_kind_ledger('stock')
+    facts = file_facts(parquet)
+    if sidecar:
+        payload = {'path': _REL, 'rows': facts['rows'] if sidecar_rows is None else sidecar_rows,
+                   'bytes': facts['bytes'], 'sha256': facts['sha256']}
+        parquet.with_suffix('.manifest.json').write_text(
+            json.dumps(payload), encoding='utf-8')
+    return root, parquet, facts
+
+
+def _verify(root: Path) -> dict:
+    daily_update = importlib.import_module('tools.daily_update')
+    return daily_update._verify(root, {_REL: 1}, {_REL}, {}, {})
+
+
+def test_read_ledger_when_sidecar_missing_after_switch(monkeypatch, tmp_path):
+    """① 台账存在 + 侧车缺失（切换后新日期）：仍能逐项判定，来源标 ledger。"""
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'ledger')
+    root, parquet, _facts = _prepare(tmp_path, ledger=True, sidecar=False)
+    assert not parquet.with_suffix('.manifest.json').exists()
+    report = _verify(root)
+    assert report['checked'] == 1 and report['unregistered'] == []
+    assert report['problems'] == [] and report['failed'] == 0
+    assert report['fact_sources'] == {'ledger': 1}
+
+
+def test_ledger_wins_over_stale_sidecar_with_warning(monkeypatch, tmp_path):
+    """② 台账与侧车值不一致：以台账为准判定通过，并留下可见告警。"""
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'ledger')
+    root, _parquet, _facts = _prepare(tmp_path, ledger=True, sidecar=True,
+                                      sidecar_rows=999)
+    daily_update = importlib.import_module('tools.daily_update')
+    warned: list[str] = []
+
+    class _Logger:
+        def warning(self, message, *args):
+            warned.append(str(message).format(*args))
+
+        def __getattr__(self, _name):  # pragma: no cover - 其余级别透传为空操作
+            return lambda *_args, **_kwargs: None
+
+    monkeypatch.setattr(daily_update, 'logger', _Logger())
+    report = daily_update._verify(root, {_REL: 1}, {_REL}, {}, {})
+    assert report['checked'] == 1 and report['failed'] == 0
+    assert report['fact_sources'] == {'ledger': 1}
+    assert report['ledger_sidecar_conflicts'] == 1
+    assert any('以台账为准' in item for item in warned)
+
+
+def test_fallback_to_sidecar_when_ledger_missing(tmp_path):
+    """③ 台账缺失 + 侧车存在：回退逐件侧车，判定与有台账时等价。"""
+    root, _parquet, _facts = _prepare(tmp_path, ledger=False, sidecar=True)
+    report = _verify(root)
+    assert report['checked'] == 1 and report['problems'] == []
+    assert report['fact_sources'] == {'sidecar': 1}
+
+
+def test_missing_both_is_explicit_error(monkeypatch, tmp_path):
+    """④ 台账与侧车都缺失：ledger 模式下显式报错，不静默、不降级。"""
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'ledger')
+    root, _parquet, _facts = _prepare(tmp_path, ledger=False, sidecar=False)
+    report = _verify(root)
+    assert report['orphan_quotes'] == [_REL]
+    assert any('双双缺失' in item for item in report['problems'])
+    assert report['checked'] == 0
+
+
+def test_prev_sha256_from_ledger_without_hashing(tmp_path, monkeypatch):
+    """写前取旧 sha256：无逐件侧车时改读 kind 台账，不触发流式重算。"""
+    root, parquet, facts = _prepare(tmp_path, ledger=True, sidecar=False)
+    from src.data import atomic_write
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError('命中台账时不应回退流式哈希')
+
+    monkeypatch.setattr(atomic_write, '_hash_file', _boom)
+    assert atomic_write._prev_sha256(parquet, root) == facts['sha256']

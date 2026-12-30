@@ -1313,6 +1313,34 @@ def verify_quote_factor_consistency(
     return result
 
 
+def read_quote_kind_ledger(root: Path | str, data_type: str) -> dict[str, dict[str, Any]]:
+    """读 ``quotes/<kind>/ledger.json`` 的 ``symbols`` 段；缺失/损坏返回空（不抛）。"""
+    payload = LocalQuoteStore._read_kind_ledger(_kind_ledger_path(root, data_type))
+    symbols = payload.get('symbols')
+    return symbols if isinstance(symbols, dict) else {}
+
+
+def quote_ledger_facts(root: Path | str, rel: str) -> dict[str, Any] | None:
+    """按行情相对路径取 kind 台账条目，结构对齐逐件侧车的 ``STAT_KEYS``。
+
+    切到 ``ledger`` 模式后新日期不再有逐件侧车，读侧用本函数取
+    ``rows`` / ``bytes`` / ``sha256`` / ``last_date`` / ``mtime_ns``，
+    未登记或非行情路径返回 ``None``（调用方回退逐件侧车）。
+    """
+    parts = rel.replace('\\', '/').split('/')
+    if len(parts) != 4 or parts[0] != 'quotes' or not parts[3].endswith('.parquet'):
+        return None
+    code = parts[3][: -len('.parquet')]
+    entry = read_quote_kind_ledger(root, parts[1]).get(code)
+    if not isinstance(entry, dict):
+        return None
+    node = {key: entry[key] for key in
+            ('rows', 'bytes', 'sha256', 'last_date', 'mtime_ns')
+            if entry.get(key) is not None}
+    node.setdefault('path', rel)
+    return node
+
+
 def get_local_quote_store(config: Any) -> LocalQuoteStore:
     """进程内单例：按根目录与开关缓存。"""
     root = resolve_store_root(config)

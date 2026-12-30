@@ -1238,7 +1238,8 @@ def _register_quote_paths(plan: _Plan, kind: str, codes: Iterable[str]) -> None:
     for code in codes:
         rel = plan.store.quote_path(kind, code).relative_to(plan.root).as_posix()
         plan.expected.add(rel)
-        plan.expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
+        if not _quote_sidecar_ledger_only():
+            plan.expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
         plan.plan_quote.add(rel)
 
 
@@ -2834,7 +2835,8 @@ def _registered_rels(plan: _Plan, scans: dict[str, Any]) -> set[str]:
         rel = plan.store.quote_path(scan.kind, scan.ts_code).relative_to(
             plan.root).as_posix()
         rels.add(rel)
-        rels.add(Path(rel).with_suffix('.manifest.json').as_posix())
+        if not _quote_sidecar_ledger_only():
+            rels.add(Path(rel).with_suffix('.manifest.json').as_posix())
     return rels
 
 
@@ -3385,14 +3387,35 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
     known = facts or {}
     ledger_only = _quote_sidecar_ledger_only()
     data_rels = [rel for rel in sorted(changed)
-                 if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')
-                 # ledger 模式下行情逐件件改由 kind 台账登记，缺侧车不算未登记。
-                 and not (ledger_only and _is_quote_side_rel(rel))]
+                 if rel.endswith(DATA_SUFFIXES) and not rel.endswith('.manifest.json')]
 
-    def _verify_one(rel: str) -> tuple[str, bool, list[str]]:
-        node = _find_entry(root, rel, index)
+    def _verify_one(rel: str) -> tuple[str, bool, list[str], str, str]:
+        """返回 ``(rel, 已登记, 不符项, 事实来源, 台账与侧车冲突)``。
+
+        行情件优先读 kind 台账（切换 ``ledger`` 后新日期没有逐件侧车）；
+        台账未登记才回退逐件侧车/目录 manifest，来源一并返回供汇总。
+        """
+        source = 'sidecar'
+        node = None
+        conflict = ''
+        if _is_quote_side_rel(rel):
+            node = _quote_ledger_node(root, rel)
+            if node is not None:
+                source = 'ledger'
+                side = _find_entry(root, rel, index)
+                if side is not None:
+                    stale = [key for key in STAT_KEYS
+                             if key in side and key in node and side[key] != node[key]]
+                    if stale:
+                        conflict = (f'{rel}:'
+                                    + ','.join(f'{key}(ledger={node[key]} sidecar={side[key]})'
+                                               for key in stale))
         if node is None:
-            return rel, False, []
+            node = _find_entry(root, rel, index)
+            if node is not None and not _is_quote_side_rel(rel):
+                source = 'manifest'
+        if node is None:
+            return rel, False, [], source, conflict
         if rel in known:
             data_facts = known[rel]
         else:
@@ -3400,17 +3423,31 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         found = [f'{rel}:{key}(manifest={node[key]} disk={data_facts[key]})'
                  for key in STAT_KEYS
                  if key in node and node[key] != data_facts[key]]
-        return rel, True, found
+        return rel, True, found, source, conflict
 
     mismatches: list[str] = []
     unregistered: list[str] = []
+    conflicts: list[str] = []
+    sources: dict[str, int] = {}
     checked = 0
-    for rel, registered, found in _parallel_map(_verify_one, data_rels, workers):
+    for rel, registered, found, source, conflict in _parallel_map(
+            _verify_one, data_rels, workers):
+        if conflict:
+            conflicts.append(conflict)
         if not registered:
             unregistered.append(rel)
             continue
         checked += 1
+        sources[source] = sources.get(source, 0) + 1
         mismatches.extend(found)
+    if conflicts:
+        logger.warning(
+            '[daily] kind 台账与逐件侧车不一致 {} 件，以台账为准：{}',
+            len(conflicts), conflicts[0])
+    # ledger 模式下行情件既无台账又无侧车＝读侧无事实来源，属真故障，必须显式报错；
+    # sidecar 模式保持既有「未登记」告警语义，不加严门禁。
+    orphans = [rel for rel in unregistered
+               if ledger_only and _is_quote_side_rel(rel)]
     unexpected = sorted(
         rel for rel in changed
         if rel not in expected and not rel.startswith(SIDE_PREFIXES)
@@ -3426,7 +3463,9 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
     summary_problems = _summary_problems(root)
     missing_expected = sorted(set(missing))
     problems = (mismatches + [f'预期外改动 {rel}' for rel in unexpected]
-                + [f'期望写入缺失 {rel}' for rel in missing_expected] + summary_problems)
+                + [f'期望写入缺失 {rel}' for rel in missing_expected]
+                + [f'台账与逐件侧车双双缺失 {rel}' for rel in orphans]
+                + summary_problems)
     return {
         'added': added, 'deleted': deleted, 'problems': problems,
         'unregistered': unregistered, 'unexpected': unexpected,
@@ -3435,6 +3474,11 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
         'failed': len({item.split(':')[0] for item in mismatches}),
         'mismatches': mismatches,
         'summary_problems': summary_problems,
+        # 事实来源分布（ledger / sidecar / manifest）与台账-侧车冲突计数，
+        # 供切换 ledger 前后核对「读侧已不再依赖逐件侧车」。
+        'fact_sources': sources,
+        'ledger_sidecar_conflicts': len(conflicts),
+        'orphan_quotes': orphans,
     }
 
 
@@ -4063,7 +4107,8 @@ def _build_plan(args: argparse.Namespace) -> _Plan:
                 for item in gaps}
     plan_quote = set(expected)
     for rel in list(expected):
-        expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
+        if not _quote_sidecar_ledger_only():
+            expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
     expected.update(SIDE_OUTPUTS)
     expected.update(AUX_VALUATION_OUTPUTS)
     expected.update(AUX_DIVIDEND_OUTPUTS)
@@ -4079,7 +4124,8 @@ def _build_plan(args: argparse.Namespace) -> _Plan:
             for kind in sorted(known.get(code) or {'stock'}):
                 rel = store.quote_path(kind, code).relative_to(root).as_posix()
                 expected.add(rel)
-                expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
+                if not _quote_sidecar_ledger_only():
+                    expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
                 plan_quote.add(rel)
 
     return _Plan(root=root, config=config, store=store, factor_store=factor_store,
@@ -5052,6 +5098,13 @@ def _is_quote_kind_ledger(rel: str) -> bool:
     parts = rel.split('/')
     return (len(parts) == 3 and parts[0] == 'quotes'
             and parts[2] == 'ledger.json')
+
+
+def _quote_ledger_node(root: Path, rel: str) -> dict[str, Any] | None:
+    """行情件的 kind 台账条目（``rows/bytes/sha256/last_date``）；未登记返回 None。"""
+    from src.data.local_store.store import quote_ledger_facts  # noqa: PLC0415
+
+    return quote_ledger_facts(root, rel)
 
 
 def _write_quote_ledgers(root: Path, facts: dict[str, dict[str, Any]]) -> dict[str, Any]:
