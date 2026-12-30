@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -199,9 +200,10 @@ def test_prev_sha256_from_ledger_without_hashing(tmp_path, monkeypatch):
 
 
 # ----------------------------------------------------------------------
-# bootstrap 入口：从逐件侧车 + 磁盘实测生成台账
+# bootstrap 入口：以磁盘为真值，逐件侧车只做交叉校验（告警、不跳过）
 # ----------------------------------------------------------------------
-def _write_sidecar(parquet: Path, root: Path, *, rows: int | None = None) -> dict:
+def _write_sidecar(parquet: Path, root: Path, *,
+                   rows: int | None = None) -> dict:
     facts = file_facts(parquet)
     payload = {'path': parquet.relative_to(root).as_posix(),
                'rows': facts['rows'] if rows is None else rows,
@@ -209,6 +211,13 @@ def _write_sidecar(parquet: Path, root: Path, *, rows: int | None = None) -> dic
     parquet.with_suffix('.manifest.json').write_text(
         json.dumps(payload), encoding='utf-8')
     return payload
+
+
+def _age_sidecar(parquet: Path, seconds: int) -> None:
+    """把侧车 mtime 拨回 ``seconds`` 秒前（复现「侧车早于行情」）。"""
+    sidecar = parquet.with_suffix('.manifest.json')
+    stat = sidecar.stat()
+    os.utime(sidecar, ns=(stat.st_atime_ns, stat.st_mtime_ns - seconds * 10**9))
 
 
 def _snapshot(root: Path) -> dict[str, tuple[bytes, int]]:
@@ -230,38 +239,79 @@ def test_bootstrap_generates_ledger_from_sidecars(tmp_path):
 
     code, report = bootstrap_kind_ledgers(store, report_dir=report_dir)
 
-    assert code == 0 and report['skipped_total'] == 0
+    assert code == 0 and report['unreadable_total'] == 0
     ledger = json.loads(store.kind_ledger_path('stock').read_text(encoding='utf-8'))
     assert sorted(ledger['symbols']) == ['000001.SZ', '000002.SZ']
     entry = ledger['symbols']['000001.SZ']
     assert entry['last_date'] == '2026-12-29' and entry['rows'] == 1
     assert len(entry['sha256']) == 64 and entry['mtime_ns'] > 0
     assert report['kinds']['stock']['symbols'] == 2
+    assert report['kinds']['stock']['cross_check']['rows_match'] == 2
     assert Path(report['report_path']).is_file()
     assert Path(report['report_path']).parent == report_dir
+    assert {item['class'] for item in report['details']} == {'rows_match'}
 
 
-def test_bootstrap_skips_mismatched_sidecar(tmp_path):
+def test_bootstrap_stale_sidecar_warns_but_still_writes(tmp_path):
+    """侧车内容或 mtime 与磁盘不符：只告警计入清单，仍按磁盘实测写入台账。"""
     from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
 
     root = _store_root(tmp_path)
     day = date(2026, 12, 29)
-    good = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
-    bad = root / 'quotes' / 'stock' / 'sz' / '000002.SZ.parquet'
-    _frame('000001.SZ', [day]).write_parquet(good)
-    _frame('000002.SZ', [day]).write_parquet(bad)
-    _write_sidecar(good, root)
-    _write_sidecar(bad, root, rows=999)
+    rows_bad = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    old = root / 'quotes' / 'stock' / 'sz' / '000002.SZ.parquet'
+    _frame('000001.SZ', [day]).write_parquet(rows_bad)
+    _frame('000002.SZ', [day]).write_parquet(old)
+    _write_sidecar(rows_bad, root, rows=999)
+    _write_sidecar(old, root)
+    _age_sidecar(old, 3600)
 
     code, report = bootstrap_kind_ledgers(
         LocalQuoteStore(root), report_dir=tmp_path / 'reports')
 
-    assert code == 1 and report['skipped_total'] == 1
-    assert report['skipped'][0]['ts_code'] == '000002.SZ'
-    assert report['skipped'][0]['reason'] == 'rows_mismatch'
+    assert code == 0 and report['unreadable_total'] == 0
     ledger = json.loads(
         LocalQuoteStore(root).kind_ledger_path('stock').read_text(encoding='utf-8'))
-    assert sorted(ledger['symbols']) == ['000001.SZ']
+    assert sorted(ledger['symbols']) == ['000001.SZ', '000002.SZ']
+    # 台账取磁盘实测行数，不采信过期侧车。
+    assert all(entry['rows'] == 1 for entry in ledger['symbols'].values())
+    kinds = report['kinds']['stock']['cross_check']
+    assert kinds == {'rows_match': 0, 'sidecar_stale': 2,
+                     'sidecar_missing_fields': 0}
+    reasons = {item['ts_code']: item['reason'] for item in report['details']}
+    assert reasons['000001.SZ'] == 'rows_mismatch'
+    assert reasons['000002.SZ'] == 'sidecar_older_than_parquet'
+
+
+def test_bootstrap_missing_sidecar_counts_as_missing_fields(tmp_path):
+    """侧车缺失/缺字段：计入「侧车缺字段」类，标的照旧入台账。"""
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    day = date(2026, 12, 29)
+    no_sidecar = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    no_field = root / 'quotes' / 'stock' / 'sz' / '000002.SZ.parquet'
+    _frame('000001.SZ', [day]).write_parquet(no_sidecar)
+    _frame('000002.SZ', [day]).write_parquet(no_field)
+    _write_sidecar(no_field, root)
+    payload = json.loads(no_field.with_suffix('.manifest.json').read_text(encoding='utf-8'))
+    payload.pop('sha256')
+    no_field.with_suffix('.manifest.json').write_text(
+        json.dumps(payload), encoding='utf-8')
+
+    code, report = bootstrap_kind_ledgers(
+        LocalQuoteStore(root), report_dir=tmp_path / 'reports')
+
+    assert code == 0
+    kinds = report['kinds']['stock']['cross_check']
+    assert kinds == {'rows_match': 0, 'sidecar_stale': 0,
+                     'sidecar_missing_fields': 2}
+    reasons = {item['ts_code']: item['reason'] for item in report['details']}
+    assert reasons['000001.SZ'] == 'sidecar_missing'
+    assert reasons['000002.SZ'] == 'field_missing:sha256'
+    ledger = json.loads(
+        LocalQuoteStore(root).kind_ledger_path('stock').read_text(encoding='utf-8'))
+    assert sorted(ledger['symbols']) == ['000001.SZ', '000002.SZ']
 
 
 def test_bootstrap_refuses_existing_ledger_and_writes_nothing(tmp_path):
@@ -298,12 +348,37 @@ def test_bootstrap_dry_run_writes_no_ledger(tmp_path):
 
     assert code == 0 and report['dry_run'] is True
     assert report['kinds']['stock'] == {
-        'symbols': 1, 'rows': 1, 'skipped': 0,
+        'symbols': 1, 'rows': 1,
+        'cross_check': {'rows_match': 1, 'sidecar_stale': 0,
+                        'sidecar_missing_fields': 0},
+        'unreadable': 0,
         'write': False, 'reason': 'dry_run'}
     assert not store.kind_ledger_path('stock').exists()
     after = {k: v for k, v in _snapshot(tmp_path).items()
              if not k.startswith('reports/')}
     assert after == before
+
+
+def test_bootstrap_unreadable_parquet_is_listed_and_skipped(tmp_path):
+    """只有 parquet 本身读不出元数据才跳过，且单列原因、退出码 1。"""
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    good = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    _frame('000001.SZ', [date(2026, 12, 29)]).write_parquet(good)
+    _write_sidecar(good, root)
+    broken = root / 'quotes' / 'stock' / 'sz' / '000002.SZ.parquet'
+    broken.write_bytes(b'not a parquet')
+
+    code, report = bootstrap_kind_ledgers(
+        LocalQuoteStore(root), report_dir=tmp_path / 'reports')
+
+    assert code == 1 and report['unreadable_total'] == 1
+    assert report['unreadable'][0]['ts_code'] == '000002.SZ'
+    assert report['unreadable'][0]['reason']
+    ledger = json.loads(
+        LocalQuoteStore(root).kind_ledger_path('stock').read_text(encoding='utf-8'))
+    assert sorted(ledger['symbols']) == ['000001.SZ']
 
 
 def test_bootstrap_futures_uses_trade_date(tmp_path):

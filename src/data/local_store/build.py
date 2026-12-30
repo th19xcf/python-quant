@@ -2318,7 +2318,8 @@ def _run_bootstrap_kind_ledger(args: argparse.Namespace, quote_store: LocalQuote
         return 2
     logger.info(
         f'[local-store] bootstrap-kind-ledger：dry_run={args.dry_run}，'
-        f'跳过 {report.get("skipped_total", 0)} 只，'
+        f'侧车交叉校验 {report.get("cross_check_total", {})}，'
+        f'不可读 {report.get("unreadable_total", 0)} 只，'
         f'清单 {report.get("report_path")}')
     return code
 

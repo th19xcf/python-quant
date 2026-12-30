@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 
-"""kind 级台账 bootstrap：从现有逐件侧车 + 磁盘实测生成 ``quotes/<kind>/ledger.json``。
+"""kind 级台账 bootstrap：以磁盘实测为真值生成 ``quotes/<kind>/ledger.json``。
 
 一次性入口（``python -m src.data.local_store bootstrap-kind-ledger``）：
 
 - 台账载荷完全复用 :meth:`LocalQuoteStore.build_kind_ledger` / ``write_kind_ledger``，
-  本模块只负责「发现 kind → 核对逐件侧车与磁盘 → 落盘 → 出变更清单」。
+  本模块只负责「发现 kind → 磁盘实测 → 侧车交叉校验 → 落盘 → 出清单」。
+- **行数 / 末日取 parquet 列统计，sha256 直接算文件 bytes**：台账是磁盘快照，
+  不依赖任何旁路记账文件。
+- 逐件侧车（``<ts_code>.manifest.json``）降级为**交叉校验**：``rows`` / ``bytes`` /
+  ``sha256`` / ``path`` / mtime 对不上只告警并计入清单，**不跳过、不阻断写入**
+  （2026-12-30：侧车 mtime 会因「内容未变不重写」落后于行情件，不能作为准入判据）。
+- 三类计数逐只落清单：``rows_match``（条数一致）/ ``sidecar_stale``（侧车陈旧）/
+  ``sidecar_missing_fields``（侧车缺字段）。只有 parquet 本身读不出元数据的件才
+  跳过，且单列在 ``unreadable`` 中给出原因。
 - 只在台账不存在时生成；已存在即报错退出（``--overwrite`` 才覆盖）。
-- 逐件核对 ``rows`` / ``bytes`` / ``sha256`` / ``path`` 与磁盘实测一致、且侧车
-  mtime 晚于 parquet（证明侧车写于本次写盘之后）；不一致的标的不入台账，
-  单独列出并以非零退出码结束。
-- 变更清单（写了哪些 kind、各多少标的、跳过哪些及原因）落 ``work/_scratch``
-  或 ``--report-dir`` 指定目录，越界写由 :func:`assert_scratch_output` 拦截。
+- 清单落 ``work/_scratch`` 或 ``--report-dir`` 指定目录，越界写由
+  :func:`assert_scratch_output` 拦截。
 """
 
 from __future__ import annotations
@@ -45,6 +50,14 @@ DEFAULT_REPORT_DIR = Path('work') / '_scratch'
 #: 台账条目的五项事实（与 ``build_kind_ledger`` 的字段同源）。
 FACT_KEYS: tuple[str, ...] = ('rows', 'last_date', 'bytes', 'sha256', 'mtime_ns')
 
+#: 侧车交叉校验的三类结论（互斥，逐只归一类）。
+CLASS_ROWS_MATCH = 'rows_match'
+CLASS_SIDECAR_STALE = 'sidecar_stale'
+CLASS_SIDECAR_MISSING_FIELDS = 'sidecar_missing_fields'
+
+#: 侧车必须自带的字段；缺任一即归「侧车缺字段」类。
+REQUIRED_SIDECAR_KEYS: tuple[str, ...] = ('path', 'rows', 'bytes', 'sha256')
+
 
 def _kind_names(root: Path) -> list[str]:
     """``quotes/<kind>`` 下至少有一件 parquet 的 kind 列表（升序）。"""
@@ -57,7 +70,7 @@ def _kind_names(root: Path) -> list[str]:
 
 
 def _disk_facts(parquet: Path) -> dict[str, Any]:
-    """磁盘实测事实：行数 / 末日 / 字节 / sha256 / mtime（与台账字段同口径）。"""
+    """磁盘实测事实：行数 / 末日 / 字节 / sha256 / mtime（台账真值来源）。"""
     stat = parquet.stat()
     try:
         rows, _start, end = _parquet_date_stats(parquet)
@@ -73,38 +86,41 @@ def _disk_facts(parquet: Path) -> dict[str, Any]:
     }
 
 
-def _sidecar_conflict(
+def _sidecar_crosscheck(
     parquet: Path, root: Path, facts: Mapping[str, Any],
-) -> str | None:
-    """逐件侧车与磁盘实测不一致的原因码；一致返回 ``None``。"""
+) -> tuple[str, str]:
+    """侧车与磁盘实测交叉校验，返回 ``(类别, 原因码)``；只用于告警与清单。
+
+    类别三选一：``rows_match``（条数一致且各字段自洽）/ ``sidecar_stale``
+    （内容或 mtime 落后于行情件）/ ``sidecar_missing_fields``（缺失、不可读或
+    缺必需字段）。**任何结论都不影响台账写入**。
+    """
     sidecar = parquet.with_name(parquet.stem + SIDECAR_SUFFIX)
     try:
         side_stat = sidecar.stat()
     except OSError:
-        return 'sidecar_missing'
+        return CLASS_SIDECAR_MISSING_FIELDS, 'sidecar_missing'
     try:
         payload = json.loads(sidecar.read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError):
-        return 'sidecar_unreadable'
+        return CLASS_SIDECAR_MISSING_FIELDS, 'sidecar_unreadable'
     if not isinstance(payload, dict):
-        return 'sidecar_unreadable'
-    declared = str(payload.get('path') or '').replace('\\', '/')
-    if not declared:
-        return 'path_missing'
-    if declared != parquet.relative_to(root).as_posix():
-        return 'path_mismatch'
-    if payload.get('bytes') != facts['bytes']:
-        return 'bytes_mismatch'
-    if payload.get('rows') != facts['rows']:
-        return 'rows_mismatch'
-    sha = str(payload.get('sha256') or '').lower()
-    if not sha:
-        return 'sha256_missing'
-    if sha != str(facts['sha256']).lower():
-        return 'sha256_mismatch'
+        return CLASS_SIDECAR_MISSING_FIELDS, 'sidecar_unreadable'
+    missing = [key for key in REQUIRED_SIDECAR_KEYS if payload.get(key) in (None, '')]
+    if missing:
+        return CLASS_SIDECAR_MISSING_FIELDS, f'field_missing:{"+".join(missing)}'
+    if str(payload['path']).replace('\\', '/') != parquet.relative_to(root).as_posix():
+        return CLASS_SIDECAR_STALE, 'path_mismatch'
+    if payload['bytes'] != facts['bytes']:
+        return CLASS_SIDECAR_STALE, 'bytes_mismatch'
+    if payload['rows'] != facts['rows']:
+        return CLASS_SIDECAR_STALE, 'rows_mismatch'
+    if str(payload['sha256']).lower() != str(facts['sha256']).lower():
+        return CLASS_SIDECAR_STALE, 'sha256_mismatch'
     if side_stat.st_mtime_ns <= facts['mtime_ns']:
-        return 'sidecar_older_than_parquet'
-    return None
+        # 内容一致但侧车写于行情件之前（内容未变时侧车按幂等跳过重写）。
+        return CLASS_SIDECAR_STALE, 'sidecar_older_than_parquet'
+    return CLASS_ROWS_MATCH, 'match'
 
 
 def _report_path(report_dir: Path | str | None) -> tuple[Path, Path]:
@@ -129,10 +145,10 @@ def bootstrap_kind_ledgers(
     dry_run: bool = False,
     report_dir: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """生成各 kind 的 ``ledger.json``；返回 ``(退出码, 变更清单)``。
+    """按磁盘实测生成各 kind 的 ``ledger.json``；返回 ``(退出码, 变更清单)``。
 
-    退出码：``0`` 全部核对通过；``1`` 有标的不一致被跳过；``2`` 台账已存在
-    且未加 ``--overwrite``（不写任何文件）。
+    退出码：``0`` 全部写入（侧车不一致只告警）；``1`` 有 parquet 读不出元数据被
+    跳过；``2`` 台账已存在且未加 ``--overwrite``（不写任何文件）。
     """
     root = store.root
     available = _kind_names(root)
@@ -159,43 +175,47 @@ def bootstrap_kind_ledgers(
         raise
 
     report: dict[str, Any] = {
-        'schema': 'kind_ledger_bootstrap_report_v1',
+        'schema': 'kind_ledger_bootstrap_report_v2',
         'generated_at': datetime.now().isoformat(timespec='seconds'),
         'dry_run': dry_run,
         'overwrite': overwrite,
         'store_root': str(root),
         'kinds': {},
-        'skipped': [],
+        'cross_check_total': {CLASS_ROWS_MATCH: 0, CLASS_SIDECAR_STALE: 0,
+                              CLASS_SIDECAR_MISSING_FIELDS: 0},
+        'details': [],
+        'unreadable': [],
     }
-    skipped_total = 0
     for kind in names:
         codes = sorted(
             p.stem for p in quotes_kind_dir(root, kind).glob('*/*.parquet'))
         updates: dict[str, dict[str, Any]] = {}
-        skipped: list[dict[str, str]] = []
+        counts = {CLASS_ROWS_MATCH: 0, CLASS_SIDECAR_STALE: 0,
+                  CLASS_SIDECAR_MISSING_FIELDS: 0}
         for code in codes:
             parquet = store.quote_path(kind, code)
             try:
                 facts = _disk_facts(parquet)
             except (OSError, ValueError, RuntimeError, PolarsError) as exc:
-                skipped.append({'kind': kind, 'ts_code': code,
-                                'reason': f'parquet_unreadable: {exc}'})
-                continue
-            reason = _sidecar_conflict(parquet, root, facts)
-            if reason is not None:
-                skipped.append({'kind': kind, 'ts_code': code, 'reason': reason})
+                report['unreadable'].append(
+                    {'kind': kind, 'ts_code': code, 'reason': str(exc)})
                 continue
             updates[code] = {key: facts[key] for key in FACT_KEYS}
-        skipped_total += len(skipped)
-        report['skipped'].extend(skipped)
+            cls, reason = _sidecar_crosscheck(parquet, root, facts)
+            counts[cls] += 1
+            report['details'].append(
+                {'kind': kind, 'ts_code': code, 'class': cls, 'reason': reason})
+        for cls, value in counts.items():
+            report['cross_check_total'][cls] += value
 
         entry: dict[str, Any] = {
             'symbols': len(updates),
             'rows': sum(int(item['rows'] or 0) for item in updates.values()),
-            'skipped': len(skipped),
+            'cross_check': dict(counts),
+            'unreadable': len(codes) - len(updates),
         }
         if not updates:
-            entry.update({'write': False, 'reason': 'no_verified_symbols'})
+            entry.update({'write': False, 'reason': 'no_readable_symbols'})
         elif dry_run:
             payload = store.build_kind_ledger(
                 kind, updates, codes=sorted(updates))
@@ -207,17 +227,26 @@ def bootstrap_kind_ledgers(
             entry.update({'write': bool(result.get('changed')),
                           'changed': bool(result.get('changed'))})
         report['kinds'][kind] = entry
-        if skipped:
+        if counts[CLASS_SIDECAR_STALE] or counts[CLASS_SIDECAR_MISSING_FIELDS]:
             logger.warning(
-                f'[local-store] {kind} 有 {len(skipped)} 只标的不一致，未写入台账')
+                f'[local-store] {kind} 侧车交叉校验不一致：'
+                f'陈旧 {counts[CLASS_SIDECAR_STALE]} / '
+                f'缺字段 {counts[CLASS_SIDECAR_MISSING_FIELDS]}；'
+                '仅告警，不影响台账写入')
 
-    report['skipped_total'] = skipped_total
+    unreadable_total = len(report['unreadable'])
+    report['unreadable_total'] = unreadable_total
     report['report_path'] = str(report_path)
     write_text_atomic(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
         report_path)
+    totals = report['cross_check_total']
     logger.info(
         f'[local-store] kind 台账 bootstrap'
         f'{"（dry-run）" if dry_run else ""}完成：'
-        f'{len(names)} 个 kind / 跳过 {skipped_total} 只；清单 {report_path}')
-    return (1 if skipped_total else 0), report
+        f'{len(names)} 个 kind / 写入 {sum(e["symbols"] for e in report["kinds"].values())} 只；'
+        f'侧车交叉校验 条数一致 {totals[CLASS_ROWS_MATCH]} / '
+        f'陈旧 {totals[CLASS_SIDECAR_STALE]} / '
+        f'缺字段 {totals[CLASS_SIDECAR_MISSING_FIELDS]}；'
+        f'不可读 {unreadable_total}；清单 {report_path}')
+    return (1 if unreadable_total else 0), report
