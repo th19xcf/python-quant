@@ -91,11 +91,8 @@ from src.core.market_rules import ExecutionRules
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.dataset_contracts import write_dataset
 from src.data.local_store.paths import (
-    QUOTE_ROW_KEYS,
-    QUOTES_LAYOUT_SHARDED,
     QuoteGlobError,
     quote_kind_files,
-    quotes_layout,
 )
 from src.data.quality.limit_residual import PRICE_MISSING_LISTING_DAY_KEYS
 from src.data.quote_schema import quote_symbol_floor
@@ -512,13 +509,9 @@ def _quote_files(root: Path) -> list[str]:
 def _scan_quote_files(root: Path) -> pl.LazyFrame:
     """按当前布局扫描个股行情。
 
-    新布局 ``history`` + ``current`` 分片会有同日两行，这里按 ``(ts_code, date)``
-    取后写者（``keep='last'``）；旧布局单文件不去重，执行计划与改造前一致。
+    单文件布局下 ``(ts_code, date)`` 天然唯一：不做去重，执行计划与改造前一致。
     """
-    frame = pl.scan_parquet(_quote_files(root), extra_columns='ignore')
-    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-        frame = frame.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
-    return frame
+    return pl.scan_parquet(_quote_files(root), extra_columns='ignore')
 
 
 def _sessions(root: Path) -> list[date]:

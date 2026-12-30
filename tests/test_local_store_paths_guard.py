@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from src.data.local_store import paths
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,3 +92,19 @@ def test_no_new_hardcoded_store_root():
     grew = {rel: (baseline[rel], count) for rel, count in current.items()
             if count > baseline.get(rel, 0)}
     assert not grew, f'硬编码数量增加（基线→当前）：{grew}'
+
+
+def test_assert_scratch_output_rejects_data_and_accepts_scratch(tmp_path):
+    """验证脚本产物只准落 work/_scratch：data/ 与任意越界路径都要被拒绝。"""
+    ok = paths.assert_scratch_output(
+        paths.project_root() / 'work' / '_scratch' / 'verify' / 'x.json')
+    assert ok.name == 'x.json'
+    assert paths.assert_scratch_output(tmp_path / 'a.json', root=tmp_path) == tmp_path / 'a.json'
+    with pytest.raises(PermissionError, match='正式数据目录'):
+        paths.assert_scratch_output(paths.project_root() / 'data' / 'local_store' / 'x.json')
+    with pytest.raises(PermissionError, match='正式数据目录'):
+        paths.assert_scratch_output(paths.project_root() / 'data' / 'local_store')
+    with pytest.raises(PermissionError, match='越界'):
+        paths.assert_scratch_output(paths.project_root() / 'outputs' / 'x.json')
+    with pytest.raises(PermissionError, match='越界'):
+        paths.assert_scratch_output(paths.project_root() / 'work' / 'records' / 'x.json')

@@ -57,8 +57,6 @@ from polars.exceptions import PolarsError
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.interval_semantics import finalize_open_ends
 from src.data.local_store.paths import (
-    QUOTE_CURRENT_SHARD_RE,
-    QUOTE_HISTORY_NAME,
     default_store_root,
     quote_symbol_paths,
 )
@@ -146,16 +144,11 @@ def _quote_dates(path: Path) -> list[date]:
 
 
 def _quote_key_of(path: str) -> tuple[str, str, str]:
-    """行情分片路径 → ``(data_type, market, ts_code)``。
+    """行情文件路径 → ``(data_type, market, ts_code)``。
 
-    旧布局 ``quotes/<kind>/<market>/<code>.parquet``（深度 3）；新布局
-    ``quotes/<kind>/<market>/<code>/<shard>.parquet``（深度 4）。
+    ``quotes/<kind>/<market>/<code>.parquet``（深度 3）。
     """
     parsed = Path(path)
-    if (parsed.name == QUOTE_HISTORY_NAME
-            or QUOTE_CURRENT_SHARD_RE.match(parsed.name) is not None):
-        return (parsed.parent.parent.parent.name, parsed.parent.parent.name,
-                parsed.parent.name)
     return parsed.parent.parent.name, parsed.parent.name, parsed.stem
 
 

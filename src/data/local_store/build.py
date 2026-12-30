@@ -1657,11 +1657,8 @@ def refresh_quotes_manifest(root: Path | str) -> dict[str, Any]:  # noqa: C901 -
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     from src.data.local_store.paths import (  # noqa: PLC0415
-        QUOTE_ROW_KEYS,
-        QUOTES_LAYOUT_SHARDED,
         quote_kind_files,
         quotes_kind_dir,
-        quotes_layout,
     )
 
     quotes = Path(root) / 'quotes'
@@ -1698,23 +1695,11 @@ def refresh_quotes_manifest(root: Path | str) -> dict[str, Any]:  # noqa: C901 -
             return meta.num_rows, None, None
         return meta.num_rows, _norm(min(lows)), _norm(max(highs))
 
-    sharded = quotes_layout(root) == QUOTES_LAYOUT_SHARDED
-
     def _symbol_facts(paths: list[Path]) -> tuple[int, str | None, str | None]:
-        if not sharded or len(paths) == 1:
-            return _facts(paths[0])
-        # 新布局下一个标的有 history + current_* 多件：压实中断窗口内两段会有
-        # 同日两行，逐件相加会把同一行算两遍（universe.<kind>.rows 虚高），
-        # 故按行键去重后再计行；日期区间取各件的 min/max。
-        merged = pl.scan_parquet([str(p) for p in paths]).select(
-            list(QUOTE_ROW_KEYS)).unique()
-        facts = [_facts(p) for p in paths]
-        lows = [f[1] for f in facts if f[1]]
-        highs = [f[2] for f in facts if f[2]]
-        return (int(merged.collect().height),
-                min(lows) if lows else None, max(highs) if highs else None)
+        # 单标的对应单件（深度 3），归组见下方 ``grouped``。
+        return _facts(paths[0])
 
-    # 逐标的归组（旧布局一组一件，新布局一组为同一标的的全部段），
+    # 逐标的归组（一组一件），
     # 文件清单经统一助手按布局深度枚举：kind 目录存在却枚举不到分片即硬失败，
     # 不静默返回 0 件把 manifest 统计冲成 0。下限取 1（只拦空 glob / 布局深度
     # 写错）：本函数也被单标的临时根（申万指数写盘后即时回写）调用，kind 级
@@ -1728,9 +1713,9 @@ def refresh_quotes_manifest(root: Path | str) -> dict[str, Any]:  # noqa: C901 -
                     root, kind, min_files=1,
                     context=f'quotes/manifest.json 回写 quotes/{kind}'):
                 parts = path.relative_to(kind_dir).parts
-                # 深度随布局：flat=(market, <ts_code>.parquet) / sharded=(market, <ts_code>, <shard>)
+                # 深度 3：``<market>/<ts_code>.parquet``
                 market = parts[0]
-                code = parts[1] if len(parts) == 3 else path.stem
+                code = path.stem
                 grouped.setdefault((market, code), []).append(path)
             groups.extend((kind, market, paths)
                           for (market, _code), paths in grouped.items())

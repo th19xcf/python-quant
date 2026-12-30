@@ -33,12 +33,9 @@ from loguru import logger
 from src.data.adj_factor_calculator import AdjFactorCalculator
 from src.data.dividend_effective import ensure_effective_columns
 from src.data.local_store.paths import (
-    QUOTE_ROW_KEYS,
-    QUOTES_LAYOUT_SHARDED,
     quote_kind_files,
     quote_symbol_paths,
     quote_symbols,
-    quotes_layout,
 )
 from src.data.quote_schema import quote_symbol_floor
 from src.utils.code_converter import is_fund_code, is_index_code
@@ -604,9 +601,6 @@ def _boundary_section(root: Path, factor_codes: set[str]) -> dict[str, Any]:
     fund_frame = pl.DataFrame()
     if fund_files:
         scan = pl.scan_parquet([str(path) for path in fund_files])
-        if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-            # 新布局 history + current 同日两行：取后写者，避免行数重复计数
-            scan = scan.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
         fund_frame = scan.select(['qfq_factor', 'hfq_factor']).collect()
     fund_non_unit = 0
     fund_nulls = 0

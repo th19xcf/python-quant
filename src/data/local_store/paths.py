@@ -16,10 +16,7 @@ artifacts 目录。**不导入** ``store.py`` 或任何业务模块，避免循�
 
 from __future__ import annotations
 
-import json
 import os
-import re
-from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -38,92 +35,41 @@ DEFAULT_BACKUP_DIR = 'backups/critical_assets'
 #: 写侧 runner、读侧工作台与清单页都从这里取，不再各写一份字符串。
 DEFAULT_BACKTEST_RUNS = 'data/local_store/backtest_runs'
 
-#: 布局开关文件（相对列存根）：``{"quotes_layout": "flat_v1" | "switching" | "sharded_v1"}``。
-LAYOUT_META_RELPATH = 'meta/layout.json'
-#: 旧布局：``quotes/<kind>/<market>/<ts_code>.parquet`` 单文件。
-QUOTES_LAYOUT_FLAT = 'flat_v1'
-#: 新布局：``quotes/<kind>/<market>/<ts_code>/{history,current}.parquet`` 两段 + ``index.json``。
-QUOTES_LAYOUT_SHARDED = 'sharded_v1'
-#: 切换中（S3 两次目录改名之间）；按旧布局解析，改名窗口毫秒级。
-QUOTES_LAYOUT_SWITCHING = 'switching'
-#: 合法取值集合（缺字段按 ``flat_v1``，其余取值一律报错）。
-QUOTES_LAYOUT_VALUES = (QUOTES_LAYOUT_FLAT, QUOTES_LAYOUT_SHARDED, QUOTES_LAYOUT_SWITCHING)
-
-#: 分片文件名约定（新布局）。
-QUOTE_HISTORY_NAME = 'history.parquet'
-#: 增量段分片名前缀；合法分片名形如 ``current_YYYYMMDD.parquet``。
-QUOTE_CURRENT_PREFIX = 'current'
-#: 侧车名（替代旧布局的 ``<ts_code>.manifest.json``）。
-QUOTE_INDEX_NAME = 'index.json'
-
 #: kind 级台账文件名（每 kind 一份，登记各标的最新日期/行数/sha256/mtime）；
 #: 落 ``quotes/<kind>/ledger.json``。刻意不叫 ``manifest.json``：
 #: ``quotes/**/*.manifest.json`` 的既有扫描面会把目录台账当逐件侧车再回写一遍。
 QUOTE_KIND_LEDGER_NAME = 'ledger.json'
-#: ``current`` 分片名的严格格式：``current_`` + 8 位日期 + ``.parquet``。
-QUOTE_CURRENT_SHARD_RE = re.compile(r'^current_(\d{8})\.parquet$')
-
-
-class LayoutConfigError(ValueError):
-    """``meta/layout.json`` 存在但取值非法（拼错 / 未知布局 / 非法 JSON）。
-
-    静默降级成旧布局会让「以为切了」的读侧跑到错误路径上（DG-27），故直接抛。
-    """
-
-
-class ShardNameError(ValueError):
-    """``current`` 分片名解析不出日期（缺日期 / 日期非法 / 命名变形）。
-
-    名字一旦解析不出日期，合并顺序就只能退回字符串序；字符串序在命名变形时
-    会静默算错值（``current.parquet`` 恒排最前，压住后写的日分片），故直接抛错。
-    """
-
-
-def current_shard_name(shard_day: date) -> str:
-    """按日期生成 ``current`` 分片名（日期 = 该分片数据的末日）。"""
-    return f'{QUOTE_CURRENT_PREFIX}_{shard_day:%Y%m%d}.parquet'
-
-
-def current_shard_date(name: str) -> date:
-    """把 ``current`` 分片名解析成日期；解析不出直接抛 :class:`ShardNameError`。"""
-    match = QUOTE_CURRENT_SHARD_RE.match(str(name))
-    if match is None:
-        raise ShardNameError(
-            f'current 分片名解析不出日期: {name!r}；'
-            f'期望 {QUOTE_CURRENT_PREFIX}_YYYYMMDD.parquet')
-    try:
-        return datetime.strptime(match.group(1), '%Y%m%d').date()
-    except ValueError as exc:
-        raise ShardNameError(
-            f'current 分片名日期非法: {name!r}（{match.group(1)}）: {exc}') from exc
-
-
-def quotes_layout(root: Path | str) -> str:
-    """读取布局开关；文件或字段缺失一律等价于旧布局 ``flat_v1``。
-
-    非法取值抛 :class:`LayoutConfigError`，不降级——降级会把路径写错伪装成
-    「该标的没数据」。
-    """
-    path = Path(root) / LAYOUT_META_RELPATH
-    if not path.is_file():
-        return QUOTES_LAYOUT_FLAT
-    try:
-        raw = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as exc:
-        raise LayoutConfigError(f'布局开关不可读: {path}: {exc}') from exc
-    if not isinstance(raw, dict):
-        raise LayoutConfigError(f'布局开关应为 JSON 对象: {path}')
-    value = raw.get('quotes_layout', QUOTES_LAYOUT_FLAT)
-    if value not in QUOTES_LAYOUT_VALUES:
-        raise LayoutConfigError(
-            f'布局开关取值非法: {path} quotes_layout={value!r}；'
-            f'允许的取值为 {list(QUOTES_LAYOUT_VALUES)}')
-    return str(value)
-
-
 def project_root() -> Path:
     """返回项目根目录（本文件位于 ``src/data/local_store/`` 下三层）。"""
     return Path(__file__).resolve().parents[3]
+
+
+#: 验证 / 测试脚本允许写的目录（相对项目根）：脚本产物一律落 ``work/_scratch``。
+SCRATCH_WRITE_ROOTS = ('work/_scratch',)
+
+
+def assert_scratch_output(path: Path | str, root: Path | str | None = None) -> Path:
+    """断言验证 / 测试脚本的输出路径不在正式数据区内。
+
+    2026-12-29 有验证脚本误写生产 ``data/local_store`` 的教训：脚本产物只准落
+    ``work/_scratch``（或调用方显式给的临时根），其余路径一律抛
+    :class:`PermissionError`，让越界写盘在开跑前失败，而不是写坏正式数据。
+    """
+    target = Path(path)
+    resolved = target.resolve()
+    data_root = project_root() / 'data'
+    if resolved == data_root or data_root in resolved.parents:
+        raise PermissionError(
+            f'脚本禁止写入正式数据目录: {resolved}（data/ 只读消费）')
+    allowed = [project_root() / rel for rel in SCRATCH_WRITE_ROOTS]
+    if root is not None:
+        allowed.append(Path(root))
+    for base in allowed:
+        base_resolved = base.resolve()
+        if resolved == base_resolved or base_resolved in resolved.parents:
+            return target
+    raise PermissionError(
+        f'脚本输出路径越界: {resolved}；允许的根为 {[str(b) for b in allowed]}')
 
 
 def default_store_root() -> Path:
@@ -175,16 +121,14 @@ def resolve_store_root(config: Any) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 行情扫描面：布局感知的 glob / 单标的读路径 / 下限断言
+# 行情扫描面：统一 glob / 单标的读路径 / 下限断言
 # ---------------------------------------------------------------------------
-# 背景：旧布局 ``quotes/<kind>/<market>/<ts_code>.parquet`` 是深度 3，新布局
-# ``quotes/<kind>/<market>/<ts_code>/{history,current_*.parquet}`` 是深度 4。
-# 全仓曾散落 ``glob('*/*.parquet')`` 与 ``rglob('*.parquet')`` 两种写法，切换
-# 布局后前者会**静默落空返回 0 行**（质检、合约、体检跟着空转），后者会把
-# ``history`` 与 ``current`` 同时计一遍（重复计数）。因此行情扫描面统一走本
-# 节函数：深度由 :func:`quotes_layout` 决定，调用方不得再写字面量深度。
+# 行情目录固定为 ``quotes/<kind>/<market>/<ts_code>.parquet``（深度 3）。全仓
+# 曾散落 ``glob('*/*.parquet')`` 与 ``rglob('*.parquet')`` 两种写法，后者会把
+# 相邻侧车一起计进来（重复计数）。因此行情扫描面统一走本节函数，调用方不得
+# 再写字面量深度。
 
-#: 行情表的行键（去重与合并口径，与 ``LocalQuoteStore._read_shards`` 一致）。
+#: 行情表的行键（去重与合并口径）。
 QUOTE_ROW_KEYS: tuple[str, ...] = ('ts_code', 'date')
 
 #: 各 kind 的标的数下限（glob 兜底断言；低于即抛 :class:`QuoteGlobError`）。
@@ -221,11 +165,9 @@ def kind_ledger_path(root: Path | str, kind: str) -> Path:
 
 
 def quotes_glob(root: Path | str, kind: str, market: str = '*') -> str:
-    """布局感知的行情文件 glob 串（POSIX），可直接给 ``glob.glob`` /
-    ``pl.scan_parquet``。旧布局深度 3，新布局深度 4。"""
+    """行情文件 glob 串（POSIX，深度 3），可直接给 ``glob.glob`` /
+    ``pl.scan_parquet``。"""
     base = quotes_kind_dir(root, kind) / market
-    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-        return f'{base.as_posix()}/*/*.parquet'
     return f'{base.as_posix()}/*.parquet'
 
 
@@ -253,13 +195,11 @@ def quote_kind_files(
 ) -> list[Path]:
     """列出该 kind 的全部行情 parquet 文件（布局感知 + 下限断言）。
 
-    新布局下 ``history`` 与 ``current`` 分片都会列出：本函数服务「文件数 /
-    字节数 / 存在性」类口径；需要按行聚合时用 :func:`scan_quotes`（已去重）。
+    逐件列出 parquet（深度 3）：本函数服务「文件数 / 字节数 / 存在性」类
+    口径；需要按行聚合时用 :func:`scan_quotes`。
     """
     base = quotes_kind_dir(root, kind)
-    inner = ('*/*.parquet' if quotes_layout(root) == QUOTES_LAYOUT_SHARDED
-             else '*.parquet')
-    files = sorted(p for p in base.glob(f'{market}/{inner}') if p.is_file()) \
+    files = sorted(p for p in base.glob(f'{market}/*.parquet') if p.is_file()) \
         if base.is_dir() else []
     return require_quote_count(
         files, kind, context or f'quotes/{kind}/{market}', min_files)
@@ -271,18 +211,14 @@ def quote_symbols(
 ) -> list[str]:
     """该 kind 下的标的代码列表（升序，布局感知 + 下限断言）。
 
-    旧布局取 ``<ts_code>.parquet`` 的 stem，新布局取 ``<ts_code>/`` 目录名——
-    这里必须用标的维而不是文件维，否则新布局会把 ``history`` / ``current``
-    当代码名，或对同一标的一次算出两行（重复计数）。
+    取 ``<ts_code>.parquet`` 的 stem：用标的维而不是文件维，避免对同一标的
+    重复计数。
     """
     base = quotes_kind_dir(root, kind)
     labels = f'quotes/{kind} symbols'
     if not base.is_dir():
         return require_quote_count([], kind, context or labels, min_symbols)
-    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-        names = sorted(p.name for p in base.glob('*/*') if p.is_dir())
-    else:
-        names = sorted(p.stem for p in base.glob('*/*.parquet') if p.is_file())
+    names = sorted(p.stem for p in base.glob('*/*.parquet') if p.is_file())
     return require_quote_count(
         names, kind, context or labels, min_symbols)
 
@@ -290,51 +226,26 @@ def quote_symbols(
 def quote_symbol_paths(
     root: Path | str, kind: str, market: str, code: str,
 ) -> tuple[Path, ...]:
-    """单标的读路径（布局感知）：旧布局单文件；新布局 ``history`` + 各 ``current``。
+    """单标的读路径：``quotes/<kind>/<market>/<ts_code>.parquet``。
 
-    ``history`` 固定排第一、``current`` 按**解析出的日期**升序在后（与
-    ``LocalQuoteStore.read_paths`` 同口径）。路径不存在也照常返回，交由调用方
-    按原有判据报错，避免「返回空元组」把缺失伪装成「未上市」。
+    路径不存在也照常返回，交由调用方按原有判据报错，避免「返回空元组」把缺失
+    伪装成「未上市」。
     """
-    base = quotes_kind_dir(root, kind) / market
-    if quotes_layout(root) != QUOTES_LAYOUT_SHARDED:
-        return (base / f'{code}.parquet',)
-    directory = base / code
-    paths = [directory / QUOTE_HISTORY_NAME]
-    if directory.is_dir():
-        found = [(current_shard_date(p.name), p)
-                 for p in directory.glob(f'{QUOTE_CURRENT_PREFIX}*.parquet')]
-        paths.extend(p for _, p in sorted(found, key=lambda item: item[0]))
-    return tuple(paths)
+    return (quotes_kind_dir(root, kind) / market / f'{code}.parquet',)
 
 
 def scan_quotes(
     root: Path | str, kind: str, market: str = '*', columns: Sequence[str] | None = None,
     *, min_files: int | None = None, context: str = '',
 ) -> pl.LazyFrame:
-    """扫描一个 kind 的全部行情分片，新布局下按 ``(ts_code, date)`` 去重。
-
-    去重只在 ``sharded_v1`` 生效（``history`` 与 ``current`` 在压实中断窗口会
-    有同日两行，``keep='last'`` 取源端最新值）；旧布局单文件无重复，保持零额外
-    开销，默认布局下的执行计划与改造前一致。
-    """
+    """扫描一个 kind 的全部行情文件（单文件布局，无重复行，不做去重）。"""
     files = quote_kind_files(
         root, kind, market, min_files=min_files,
         context=context or f'scan quotes/{kind}/{market}')
-    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-        # 同一标的按 history → current(日期升序) 排：keep='last' 才能稳定取到
-        # 后写段；文件名的纯字典序会把 current_* 排到 history 前，导致旧值胜出。
-        files = sorted(files, key=lambda p: (
-            p.parent.as_posix(), p.name != QUOTE_HISTORY_NAME, p.name))
-    frames = [pl.scan_parquet(str(p)) for p in files]
-    # 分片顺序即文件顺序（history 在前、current 按日期升序）：逐件纵向拼接才稳定，
-    # 直接 scan_parquet(list) 不保证文件间行序，keep='last' 会随机取到旧段。
-    frame = frames[0] if len(frames) == 1 else pl.concat(frames)
+    frame = pl.scan_parquet([str(p) for p in files])
     if columns:
         # polars>=2 已移除 ``scan_parquet(columns=...)``，列裁剪改走投影。
         frame = frame.select(list(columns))
-    if quotes_layout(root) == QUOTES_LAYOUT_SHARDED:
-        frame = frame.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
     return frame
 
 

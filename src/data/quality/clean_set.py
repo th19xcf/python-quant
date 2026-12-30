@@ -70,12 +70,9 @@ from loguru import logger
 from src.data.adj_factor_calculator import calc_dividend_event_factor
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.paths import (
-    QUOTE_ROW_KEYS,
-    QUOTES_LAYOUT_SHARDED,
     default_store_root,
     quote_kind_files,
     quote_symbol_paths,
-    quotes_layout,
 )
 from src.data.quality.anomalies import iter_anomalies
 from src.data.quality.code_migration import load_entity_index
@@ -982,9 +979,6 @@ class EligibilityEngine(EligibilitySummaryMixin):
         scan = pl.scan_parquet(globs).select(
             ['ts_code', 'date', 'open', 'high', 'low', 'close', 'volume']
         )
-        if quotes_layout(self.root) == QUOTES_LAYOUT_SHARDED:
-            # 新布局 history + current 同日两行：先按行键取后写者，避免重复计数
-            scan = scan.unique(subset=list(QUOTE_ROW_KEYS), keep='last')
         null_any = (
             pl.col('open').is_null() | pl.col('high').is_null()
             | pl.col('low').is_null() | pl.col('close').is_null()

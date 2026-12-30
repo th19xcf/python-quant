@@ -79,13 +79,8 @@ from typing import cast
 import polars as pl
 
 from src.data.local_store.paths import (
-    QUOTE_CURRENT_SHARD_RE,
-    QUOTE_HISTORY_NAME,
-    QUOTE_INDEX_NAME,
-    QUOTES_LAYOUT_SHARDED,
     quote_kind_files,
     quote_symbols,
-    quotes_layout,
 )
 from src.data.quality.freshness import count_lag, quotes_end
 from src.data.quote_schema import quote_symbol_floor
@@ -369,11 +364,7 @@ def _checked_date(path: Path) -> date | None:
 
 
 def _quote_paths_by_code(store_root: Path, kind: str) -> dict[str, list[Path]]:
-    """行情标的 → 读路径（旧布局单文件；新布局 ``history`` + ``current`` 分片）。
-
-    标的维而非文件维：新布局分片名不是代码，``history`` / ``current`` 必须按
-    ``<ts_code>/`` 目录名归并成一只标的一条序列（否则重复计数或把分片当标的）。
-    """
+    """行情标的 → 读路径（单文件布局：一只标的一件）。"""
     base = store_root / 'quotes' / kind
     if not base.is_dir():
         return {}
@@ -381,16 +372,12 @@ def _quote_paths_by_code(store_root: Path, kind: str) -> dict[str, list[Path]]:
     for path in quote_kind_files(store_root, kind,
                                  min_files=quote_symbol_floor(store_root, kind),
                                  context=f'freshness 行情文件 {kind}'):
-        shard = (path.name == QUOTE_HISTORY_NAME
-                 or QUOTE_CURRENT_SHARD_RE.match(path.name) is not None)
-        code = path.parent.name if shard else path.stem
-        groups.setdefault(code, []).append(path)
-    return {code: sorted(paths, key=lambda p: (p.name != QUOTE_HISTORY_NAME, p.name))
-            for code, paths in groups.items()}
+        groups.setdefault(path.stem, []).append(path)
+    return {code: sorted(paths) for code, paths in groups.items()}
 
 
 def _write_date(paths: list[Path]) -> date | None:
-    """单标的行情末根日期（新布局合并 ``history`` + ``current`` 分片）。
+    """单标的行情末根日期。
 
     只用于估值缺失标的的二次确认。
     """
@@ -587,13 +574,7 @@ def _declared_source_lag(store_root: Path, kind: str, code: str, end: date,
     if kind != 'index':
         return False
     kind_dir = store_root / 'quotes' / kind
-    if quotes_layout(store_root) == QUOTES_LAYOUT_SHARDED:
-        # 新布局侧车为 ``<ts_code>/index.json``（替代旧 ``<ts_code>.manifest.json``）。
-        # 注意：现行 index.json 不携带 tail_gap（见 store._write_shard_index），
-        # 因此切到新布局后这里恒判「无声明」→ 保守按断裂处理，不猜字段语义。
-        sidecars = list(kind_dir.glob(f'*/{code}/{QUOTE_INDEX_NAME}'))
-    else:
-        sidecars = list(kind_dir.glob(f'*/{code}.manifest.json'))
+    sidecars = list(kind_dir.glob(f'*/{code}.manifest.json'))
     if not sidecars:
         return False
     try:

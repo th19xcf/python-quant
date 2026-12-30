@@ -44,17 +44,12 @@ from loguru import logger
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic
 from src.data.local_store.expectation import check_quote_file
 from src.data.local_store.paths import (
-    LAYOUT_META_RELPATH,
-    QUOTE_HISTORY_NAME,
-    QUOTE_INDEX_NAME,
-    QUOTES_LAYOUT_SHARDED,
+    kind_ledger_path as _kind_ledger_path,
+)
+from src.data.local_store.paths import (
     quote_kind_files,
     quotes_kind_dir,
 )
-from src.data.local_store.paths import current_shard_date as _current_shard_date
-from src.data.local_store.paths import current_shard_name as _current_shard_name
-from src.data.local_store.paths import kind_ledger_path as _kind_ledger_path
-from src.data.local_store.paths import quotes_layout as _quotes_layout
 from src.data.local_store.paths import resolve_store_root as _resolve_store_root
 from src.data.quote_schema import (
     QUOTE_COLUMNS,
@@ -218,6 +213,20 @@ def _parquet_date_stats(path: Path) -> tuple[int, date | None, date | None]:
     return rows, _as_date(agg['start'][0]), _as_date(agg['end'][0])
 
 
+def _read_quote_range(
+    path: Path, start: Any = None, end: Any = None,
+) -> pl.DataFrame:
+    """读单文件行情并按 ``date`` 区间裁剪（闭区间，缺省侧不裁剪）。"""
+    frame = pl.read_parquet(path)
+    start_dt = _as_date(start)
+    end_dt = _as_date(end)
+    if start_dt is not None:
+        frame = frame.filter(pl.col('date') >= start_dt)
+    if end_dt is not None:
+        frame = frame.filter(pl.col('date') <= end_dt)
+    return frame
+
+
 @dataclass(frozen=True)
 class Coverage:
     """单标的的本地覆盖度。"""
@@ -250,7 +259,6 @@ class LocalQuoteStore:
         self._meta: Dict[tuple[str, str], dict[str, Any]] = {}
         self._meta_mtime: int | None = None
         self._meta_missing_warned = False
-        self._layout_cache: tuple[int | None, str] | None = None
         self._lock = threading.RLock()
 
     def factor_snapshot_store(self) -> LocalFactorStore:
@@ -271,182 +279,12 @@ class LocalQuoteStore:
         return self.root / 'meta' / 'state.json'
 
     def quote_path(self, data_type: str, ts_code: str) -> Path:
-        """旧布局（``flat_v1``）单文件路径；新布局读取见 :meth:`read_paths`。"""
+        """单标的行情文件 ``quotes/<kind>/<market>/<ts_code>.parquet``。"""
         return self.root / 'quotes' / data_type / market_of(ts_code) / f'{ts_code}.parquet'
 
     def kind_ledger_path(self, data_type: str) -> Path:
         """kind 级台账 ``quotes/<kind>/ledger.json``。"""
         return _kind_ledger_path(self.root, data_type)
-
-    @property
-    def layout_meta_path(self) -> Path:
-        """布局开关文件 ``meta/layout.json``（缺失即旧布局）。"""
-        return self.root / LAYOUT_META_RELPATH
-
-    def quotes_layout(self) -> str:
-        """当前行情布局（按开关文件 mtime 缓存；非法取值抛 ``LayoutConfigError``）。"""
-        try:
-            mtime = self.layout_meta_path.stat().st_mtime_ns
-        except OSError:
-            mtime = None
-        with self._lock:
-            if self._layout_cache is not None and self._layout_cache[0] == mtime:
-                return self._layout_cache[1]
-        layout = _quotes_layout(self.root)
-        with self._lock:
-            self._layout_cache = (mtime, layout)
-        return layout
-
-    def quote_dir(self, data_type: str, ts_code: str) -> Path:
-        """新布局（``sharded_v1``）单标的目录：``quotes/<kind>/<market>/<ts_code>/``。"""
-        return self.root / 'quotes' / data_type / market_of(ts_code) / ts_code
-
-    def history_path(self, data_type: str, ts_code: str) -> Path:
-        """新布局压实段 ``history.parquet``（[首行, compacted_through]）。"""
-        return self.quote_dir(data_type, ts_code) / QUOTE_HISTORY_NAME
-
-    def current_shard_path(
-        self, data_type: str, ts_code: str, shard_day: date,
-    ) -> Path:
-        """新布局增量段分片路径 ``current_YYYYMMDD.parquet``（日期 = 分片数据末日）。"""
-        return self.quote_dir(data_type, ts_code) / _current_shard_name(shard_day)
-
-    def current_shards(self, data_type: str, ts_code: str) -> tuple[Path, ...]:
-        """列出该标的全部 ``current`` 分片，按**解析出的日期**升序。
-
-        命名解析不出日期直接抛 ``ShardNameError``：退回字符串序会在命名变形时
-        静默算错同日取值（谁压住谁），比缺数据更难发现。目录里任何
-        ``current*.parquet`` 都按分片看待，非 ``current_YYYYMMDD`` 一律报错，
-        不会被当成「不存在」而漏读。目录不存在返回空元组。
-        """
-        directory = self.quote_dir(data_type, ts_code)
-        if not directory.is_dir():
-            return ()
-        found = [
-            (_current_shard_date(path.name), path)
-            for path in directory.glob('current*.parquet')
-        ]
-        return tuple(path for _, path in sorted(found, key=lambda item: item[0]))
-
-    def index_path(self, data_type: str, ts_code: str) -> Path:
-        """新布局侧车 ``index.json``（两段 rows/bytes/sha256/date_range）。"""
-        return self.quote_dir(data_type, ts_code) / QUOTE_INDEX_NAME
-
-    def read_paths(self, data_type: str, ts_code: str) -> tuple[Path, ...]:
-        """读侧路径分流：旧布局单个文件，新布局 ``history`` + 若干 ``current`` 分片。
-
-        ``history`` 固定排第一；``current`` 分片按**解析出的日期**升序追加，
-        合并时同名日期取排在后面的分片（即更晚写的那一片）。没有分片时只返回
-        ``history`` 一段，不伪造带日期的空路径。
-        """
-        if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
-            return (self.history_path(data_type, ts_code),
-                    *self.current_shards(data_type, ts_code))
-        return (self.quote_path(data_type, ts_code),)
-
-    def _read_current_shards(
-        self, data_type: str, ts_code: str,
-    ) -> pl.DataFrame:
-        """只读 ``current`` 分片并按日期升序合并（同日 ``keep='last'``）。"""
-        paths = self.current_shards(data_type, ts_code)
-        frames = [pl.read_parquet(path) for path in paths]
-        if not frames:
-            return pl.DataFrame()
-        frame = frames[0]
-        if len(frames) > 1:
-            for other in frames[1:]:
-                if other.columns != frame.columns:
-                    raise ValueError(
-                        f'行情分片列不一致: {paths[0]} 列={frame.columns}，'
-                        f'另一分片列={other.columns}；不做静默对齐')
-            frame = pl.concat(frames, how='vertical').unique(
-                subset=_row_keys(frame), keep='last', maintain_order=True)
-            frame = frame.sort('date')
-        return frame
-
-    def _read_shards(
-        self, data_type: str, ts_code: str, start: Any = None, end: Any = None,
-    ) -> pl.DataFrame:
-        """合并读取 :meth:`read_paths` 的全部分片并按区间裁剪。
-
-        合并口径：``history`` 在前、``current`` 分片按解析出的日期升序在后，
-        ``unique(subset=['ts_code','date'], keep='last')`` 让同日取后写者
-        （``current`` 即源端最新值）。压实中断（``history`` 已并入某月、
-        ``current`` 尚未清理）时两段会有重叠行，去重后结果与压实完成态逐值
-        一致，因此读侧不依赖压实是否成功。
-
-        输出与旧单文件读取一致：列顺序取首个分片（各分片列名/顺序不一致直接
-        报错，不做静默对齐），行按 ``date`` 升序。缺失文件仍由首个路径的
-        ``read_parquet`` 抛错，不在这里改判缺失语义；损坏分片原样抛
-        ``PolarsError``；空分片按 0 行参与合并。
-        """
-        paths = self.read_paths(data_type, ts_code)
-        frames = [pl.read_parquet(path) for path in paths if path.is_file()]
-        if not frames:
-            return pl.read_parquet(paths[0])
-        frame = frames[0]
-        if len(frames) > 1:
-            for other in frames[1:]:
-                if other.columns != frame.columns:
-                    raise ValueError(
-                        f'行情分片列不一致: {paths[0]} 列={frame.columns}，'
-                        f'另一分片列={other.columns}；不做静默对齐')
-            frame = pl.concat(frames, how='vertical').unique(
-                subset=_row_keys(frame), keep='last', maintain_order=True)
-            frame = frame.sort('date')
-        start_dt = _as_date(start)
-        end_dt = _as_date(end)
-        if start_dt is not None:
-            frame = frame.filter(pl.col('date') >= start_dt)
-        if end_dt is not None:
-            frame = frame.filter(pl.col('date') <= end_dt)
-        return frame
-
-    def shard_metrics(self, data_type: str, ts_code: str) -> dict[str, Any] | None:
-        """两段式布局的两个可观测指标；旧布局返回 ``None``。
-
-        - ``compact_lag_days``：``current`` 最新日与 ``history`` 最新日之差
-          （天）。正数 = 尚有未压实的天数；任一段为空/缺失为 ``None``。
-        - ``pending_compact_rows``：``current`` 中晚于 ``history`` 末日的行数
-          （= 相对上次压实新增、待并入 ``history`` 的行）；无 ``history`` 时
-          等于 ``current`` 行数。
-
-        另回带 ``history_rows`` / ``current_rows`` / ``history_end`` /
-        ``current_end`` 供排障。指标直接扫 parquet 统计，不依赖 ``index.json``
-        （侧车只是写侧台账，缺失不影响读与判定）。
-        """
-        if self.quotes_layout() != QUOTES_LAYOUT_SHARDED:
-            return None
-        history = self.history_path(data_type, ts_code)
-        history_rows, _history_start, history_end = _parquet_date_stats(history)
-        current_shards = self.current_shards(data_type, ts_code)
-        current_rows = 0
-        current_end = None
-        for shard in current_shards:
-            rows, _start, end = _parquet_date_stats(shard)
-            current_rows += rows
-            if end is not None and (current_end is None or end > current_end):
-                current_end = end
-        compact_lag_days = None
-        if history_end is not None and current_end is not None:
-            compact_lag_days = (current_end - history_end).days
-        pending = 0
-        if history_end is not None:
-            for shard in current_shards:
-                pending += int(pl.scan_parquet(str(shard)).filter(
-                    pl.col('date') > history_end).select(pl.len()).collect()[0, 0])
-        else:
-            pending = current_rows
-        return {
-            'data_type': data_type,
-            'ts_code': ts_code,
-            'history_rows': history_rows,
-            'current_rows': current_rows,
-            'history_end': history_end,
-            'current_end': current_end,
-            'compact_lag_days': compact_lag_days,
-            'pending_compact_rows': pending,
-        }
 
     def exists(self) -> bool:
         return self.root.is_dir()
@@ -625,9 +463,8 @@ class LocalQuoteStore:
         """汇总列存规模（供 CLI 与可观测性使用）。"""
         meta = self._load_meta()
         quote_dir = self.root / 'quotes'
-        # 逐 kind 走布局助手：深度随 meta/layout.json 变化，不再整树 rglob
-        # （新布局下同一标的目录内 history 与 current 两个文件，整树递归会把
-        # 「两段」误当「两只」，且与标的数口径混在一起）。空库按 0 计。
+        # 逐 kind 走统一助手取件（深度 3），不再整树 rglob——递归会把相邻
+        # 侧车一起计成标的。空库按 0 计。
         files: list[Path] = []
         if quote_dir.is_dir():
             for kind_dir in sorted(p for p in quote_dir.iterdir() if p.is_dir()):
@@ -661,23 +498,21 @@ class LocalQuoteStore:
         """
         if not self.enabled or frequency != '1d':
             return None
-        paths = self.read_paths(data_type, ts_code)
+        path = self.quote_path(data_type, ts_code)
         # 先查文件再查覆盖度：路径整体写错时 daily_index 也读不到，
         # 若先判 covers() 会直接返回 None，把故障伪装成「未构建」。
-        # 旧布局只有一个路径，取到的就是它，行为与分流前逐值一致。
         check_quote_file(
-            next((p for p in paths if p.is_file()), paths[0]),
-            store_root=self.root, data_type=data_type,
+            path, store_root=self.root, data_type=data_type,
             ts_code=ts_code, start=start, end=end)
         if not self.covers(data_type, ts_code, start, end):
             return None
 
-        frame = self._read_shards(data_type, ts_code, start, end)
+        frame = _read_quote_range(path, start, end)
         if frame.is_empty():
             # 文件在、覆盖度也说得通，但区间内一行没有：只可能是停牌或数据缺口。
             # 停牌不在文件级缺失判定里（停牌期间文件仍在），故此处只告警不抛错。
             logger.warning(
-                f"[local-store] 区间内无行情行（停牌或缺口）: {paths[0]} "
+                f"[local-store] 区间内无行情行（停牌或缺口）: {path} "
                 f'{start}~{end}；调用方按空数据处理')
             return None
         return _overlay_factor_snapshot(frame, ts_code, self.factor_snapshot_store())
@@ -695,8 +530,7 @@ class LocalQuoteStore:
         根目录不存在按「尚未构建」处理（首次构建本就如此），但会留一条 ``warn``，
         避免路径写错时整条采集链路无声跑空。
         """
-        paths = self.read_paths(data_type, ts_code)
-        primary = next((p for p in paths if p.is_file()), paths[0])
+        primary = self.quote_path(data_type, ts_code)
         if not primary.is_file():
             # 批量扫描场景，预期为空的逐票告警会淹没日志，故降为 debug；
             # 「理应存在」仍然抛错。
@@ -704,7 +538,7 @@ class LocalQuoteStore:
                 primary, store_root=self.root, data_type=data_type,
                 ts_code=ts_code, quiet=True, require_root=False)
             return None
-        frame = self._read_shards(data_type, ts_code)
+        frame = _read_quote_range(primary)
         if not with_factors:
             return frame
         return _overlay_factor_snapshot(frame, ts_code, self.factor_snapshot_store())
@@ -748,17 +582,10 @@ class LocalQuoteStore:
         正式库写入前校验行情 schema（列集合 / 顺序 / dtype）；确需额外列的
         调用点显式传 ``allow_extra_columns=True`` 并在调用处写明理由。
 
-        布局开关为 ``sharded_v1`` 时走 :meth:`_write_daily_sharded`（只写当日
-        增量到 ``current`` 分片）；开关缺失（``flat_v1``）时行为与本函数原有实现
-        逐值一致：整份重写单文件。
+        整份重写单文件 ``quotes/<kind>/<market>/<ts_code>.parquet``。
         """
         if frame.is_empty():
             return 0
-        if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
-            return self._write_daily_sharded(
-                data_type, ts_code, frame, full=full,
-                source_mtime_ns=source_mtime_ns, source_start=source_start,
-                allow_extra_columns=allow_extra_columns)
         path = self.quote_path(data_type, ts_code)
         assert_formal_quote_schema(
             path, frame, allow_extra_columns=allow_extra_columns)
@@ -800,12 +627,9 @@ class LocalQuoteStore:
 
         ``updates`` 是调用方已知的写盘事实（``{ts_code: {last_date, rows, bytes,
         sha256, mtime_ns}}``，缺项按磁盘补）；上一版台账条目 ``(bytes, mtime_ns)``
-        与磁盘一致时整条复用（与 ``_shard_entry`` 同口径），避免每天全库重哈希。
-        台账是派生记账，读侧不依赖它；两段式布局另行接线，这里直接跳过。
+        与磁盘一致时整条复用，避免每天全库重哈希。
+        台账是派生记账，读侧不依赖它。
         """
-        if self.quotes_layout() == QUOTES_LAYOUT_SHARDED:
-            return {'schema': 'quote_kind_ledger_v1', 'data_type': data_type,
-                    'reason': 'sharded_layout_unsupported', 'symbols': {}}
         updates = updates or {}
         previous = self._read_kind_ledger(self.kind_ledger_path(data_type))
         prev_symbols = previous.get('symbols')
@@ -887,227 +711,6 @@ class LocalQuoteStore:
                 'sha256': _sha256_file(path),
             }
         return {**base, **facts}
-
-    def _write_daily_sharded(
-        self, data_type: str, ts_code: str, frame: pl.DataFrame, *,
-        full: bool, source_mtime_ns: int | None, source_start: date | None,
-        allow_extra_columns: bool,
-    ) -> int:
-        """两段式布局的当日增量写入：只把新增/变更行写进 ``current`` 分片。
-
-        - ``history`` 只读、永不重写；传入帧里早于 ``history`` 末日的行不写入
-          ``current``（改写压实段必须整只重压实，属压实器职责）。
-        - 新增行 = 晚于「现有末行」的行；变更行 = 与 ``current`` 同日但逐值不同
-          的行，按源为准覆盖（``(ts_code, date)`` 唯一，不产生重复行）。
-        - 分片名日期取「本次覆盖末日」与「现有分片名最大日期」中的较大者：
-          保证这一片在合并时排在最后，历史区间内的同日修正也能压住旧值。
-        - 无新增/变更时一行不写、一个文件不动（幂等）。
-        """
-        history = self.history_path(data_type, ts_code)
-        _history_rows, _history_start, history_end = _parquet_date_stats(history)
-        existing_paths = self.current_shards(data_type, ts_code)
-        existing = self._read_current_shards(data_type, ts_code)
-        if not existing.is_empty():
-            existing = existing.select(frame.columns)
-        delta = self._delta_rows(frame, existing, history_end)
-        if delta.is_empty():
-            return 0
-        shard_day = _as_date(delta['date'].max())
-        name_days = [_current_shard_date(path.name) for path in existing_paths]
-        if name_days:
-            shard_day = max(shard_day, *name_days)
-        target = self.current_shard_path(data_type, ts_code, shard_day)
-        parts = [delta]
-        if target.is_file():
-            # 同名分片只增不丢：已有内容并进来，同日仍取本次（源）的值。
-            parts.insert(0, pl.read_parquet(target).select(frame.columns))
-        written = pl.concat(parts, how='vertical').unique(
-            subset=_row_keys(frame), keep='last', maintain_order=True).sort('date')
-        write_parquet_atomic(
-            written, target, compression='zstd', compression_level=3,
-            statistics=True, allow_extra_columns=allow_extra_columns)
-        self._write_shard_index(data_type, ts_code)
-        self._update_meta_sharded(
-            data_type, ts_code, full=full, source_mtime_ns=source_mtime_ns,
-            source_start=source_start)
-        return delta.height
-
-    def _delta_rows(
-        self, frame: pl.DataFrame, existing: pl.DataFrame,
-        history_end: date | None,
-    ) -> pl.DataFrame:
-        """本次真正要写入 ``current`` 的行：新增行 + 同日变更行（源为准）。
-
-        逐列用 ``!=`` 比较（IEEE 精确，无任何容差），null 与有值互判为变更；
-        两行都缺该列时不算变更。
-        """
-        cutoff = history_end
-        if not existing.is_empty():
-            current_end = _as_date(existing['date'].max())
-            if current_end is not None and (cutoff is None or current_end > cutoff):
-                cutoff = current_end
-        keys = _row_keys(frame)
-        parts: list[pl.DataFrame] = []
-        compare = [c for c in frame.columns if c not in keys]
-        if not existing.is_empty() and compare:
-            joined = frame.join(
-                existing, on=keys, how='inner', suffix='__prev')
-            differs = pl.any_horizontal([
-                (pl.col(c) != pl.col(f'{c}__prev')).fill_null(False)
-                | (pl.col(c).is_null() != pl.col(f'{c}__prev').is_null())
-                for c in compare])
-            parts.append(joined.filter(differs).select(frame.columns))
-        parts.append(
-            frame if cutoff is None else frame.filter(pl.col('date') > cutoff))
-        return pl.concat(parts, how='vertical').unique(
-            subset=keys, keep='last', maintain_order=True).sort('date')
-
-    def _update_meta_sharded(
-        self, data_type: str, ts_code: str, *, full: bool,
-        source_mtime_ns: int | None, source_start: date | None,
-    ) -> None:
-        """按两段合并结果刷新覆盖度：``rows`` 去重、``file_size`` 为两段之和。
-
-        ``history`` 是连续压实段 ``[首行, history_end]``，因此 ``current`` 中
-        落在该区间的行数即重叠行数，减去它得到的去重行数是精确值。
-        """
-        history = self.history_path(data_type, ts_code)
-        history_rows, history_start, history_end = _parquet_date_stats(history)
-        shards = self.current_shards(data_type, ts_code)
-        current = self._read_current_shards(data_type, ts_code)
-        overlap = 0
-        if history_end is not None and not current.is_empty():
-            overlap = int(current.filter(pl.col('date') <= history_end).height)
-        rows = history_rows + current.height - overlap
-        starts = [history_start]
-        ends = [history_end]
-        if not current.is_empty():
-            starts.append(_as_date(current['date'].min()))
-            ends.append(_as_date(current['date'].max()))
-        starts = [d for d in starts if d is not None]
-        ends = [d for d in ends if d is not None]
-        if not starts or not ends:
-            return
-        file_size = sum(
-            path.stat().st_size for path in (history, *shards) if path.is_file())
-        # 必须先加载既有元数据再更新，否则只写本次涉及的标的会把其他条目清空。
-        self._load_meta()
-        with self._lock:
-            self._meta[(data_type, ts_code)] = {
-                'ts_code': ts_code,
-                'data_type': data_type,
-                'market': market_of(ts_code),
-                'rows': rows,
-                'start': min(starts),
-                'end': max(ends),
-                'built_at': datetime.now(),
-                'file_size': file_size,
-                'version': STORE_VERSION,
-                'full': full,
-                'source_mtime_ns': source_mtime_ns,
-                'source_start': source_start,
-            }
-
-    def _write_shard_index(self, data_type: str, ts_code: str) -> None:
-        """写 ``index.json`` 侧车：与 ``history`` / ``current`` 分片一一对应。
-
-        逐分片登记行数 / 字节 / sha256 / 日期范围 / dtype；文件
-        ``(size, mtime_ns)`` 与上一版一致时整条复用，避免压实日把整段
-        ``history`` 再哈希一遍。读侧不依赖本文件（缺失不影响读取）。
-        """
-        index_path = self.index_path(data_type, ts_code)
-        previous = self._read_index_sidecar(index_path)
-        history = self.history_path(data_type, ts_code)
-        shards: dict[str, dict[str, Any]] = {}
-        for shard in (history, *self.current_shards(data_type, ts_code)):
-            if shard.is_file():
-                shards[shard.name] = self._shard_entry(
-                    shard, previous.get(shard.name))
-        history_entry = shards.get(QUOTE_HISTORY_NAME)
-        first = history_entry or next(iter(shards.values()), None)
-        ranges = [entry['date_range'] for entry in shards.values()
-                  if entry['date_range'][0] is not None]
-        payload = {
-            'schema': 'quote_shard_index_v1',
-            'data_type': data_type,
-            'ts_code': ts_code,
-            'market': market_of(ts_code),
-            'layout': QUOTES_LAYOUT_SHARDED,
-            'generated_at': datetime.now().isoformat(timespec='seconds'),
-            'compacted_through': (
-                history_entry['date_range'][1] if history_entry else None),
-            'rows': sum(int(entry['rows']) for entry in shards.values()),
-            'date_range': [
-                min(r[0] for r in ranges) if ranges else None,
-                max(r[1] for r in ranges) if ranges else None,
-            ],
-            'columns': first['columns'] if first else [],
-            'dtypes': first['dtypes'] if first else {},
-            'shards': shards,
-        }
-        write_text_atomic(
-            json.dumps(payload, ensure_ascii=False, indent=2), index_path)
-
-    @staticmethod
-    def _shard_entry(
-        path: Path, previous: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        """单分片登记项；``(size, mtime_ns)`` 与上一版一致时整条复用。"""
-        stat = path.stat()
-        if (isinstance(previous, dict)
-                and previous.get('bytes') == stat.st_size
-                and previous.get('mtime_ns') == stat.st_mtime_ns
-                and previous.get('sha256')
-                and 'date_range' in previous):
-            entry = dict(previous)
-        else:
-            rows, start, end = _parquet_date_stats(path)
-            schema = pl.scan_parquet(str(path)).collect_schema()
-            entry = {
-                'rows': rows,
-                'bytes': stat.st_size,
-                'mtime_ns': stat.st_mtime_ns,
-                'sha256': _sha256_file(path),
-                'date_range': [
-                    None if start is None else start.isoformat(),
-                    None if end is None else end.isoformat(),
-                ],
-                'columns': list(schema.names()),
-                'dtypes': {name: str(dtype) for name, dtype in schema.items()},
-            }
-        entry['role'] = (
-            'history' if path.name == QUOTE_HISTORY_NAME else 'current')
-        entry['path'] = path.name
-        return entry
-
-    @staticmethod
-    def _read_index_sidecar(path: Path) -> dict[str, dict[str, Any]]:
-        """读上一版 ``index.json`` 的分片登记；缺失/损坏按空处理。"""
-        try:
-            payload = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(payload, dict):
-            return {}
-        shards = payload.get('shards')
-        return shards if isinstance(shards, dict) else {}
-
-    def rewrite_shard_index(self, data_type: str, ts_code: str) -> None:
-        """按磁盘现有分片重写 ``index.json`` 侧车（压实器收尾用）。"""
-        self._write_shard_index(data_type, ts_code)
-
-    def refresh_coverage_sharded(self, data_type: str, ts_code: str) -> None:
-        """按磁盘实况刷新两段合并覆盖度（只改内存，随 ``flush_meta`` 落盘）。
-
-        压实只回收读放大，不改变 ``rows`` / ``start`` / ``end``；需要刷新的是
-        ``file_size``（两段之和随分片删除而变小）与 ``built_at``。
-        """
-        cov = self.coverage(data_type, ts_code)
-        self._update_meta_sharded(
-            data_type, ts_code,
-            full=True if cov is None else cov.full,
-            source_mtime_ns=None if cov is None else cov.source_mtime_ns,
-            source_start=None if cov is None else cov.source_start)
 
     def flush_meta(self) -> None:
         """把内存中的覆盖度元数据落盘。"""
@@ -1665,10 +1268,9 @@ def verify_quote_factor_consistency(
     from src.data.quality.scan_cache import current as _scan_cache  # noqa: PLC0415
 
     factor_columns = ['ts_code', 'date', 'qfq_factor', 'hfq_factor']
-    sharded = quote_store.quotes_layout() == QUOTES_LAYOUT_SHARDED
     for kind in kinds:
-        # 布局感知：旧布局单文件、新布局 history + current 分片；目录整体缺失
-        # （该库不含这类行情）按 0 计，目录存在却枚举为空则硬失败，不静默放行。
+        # 目录整体缺失（该库不含这类行情）按 0 计，目录存在却枚举为空则硬失败，
+        # 不静默放行。
         if not quotes_kind_dir(quote_store.root, kind).is_dir():
             result[kind] = {'files': 0, 'rows': 0, 'mismatch_codes': 0,
                             'mismatch_rows': 0}
@@ -1683,9 +1285,7 @@ def verify_quote_factor_consistency(
         columns = factor_columns
         quotes = _scan_cache().frame(
             f'quote_factor_{kind}', files, columns,
-            lambda paths=files, cols=factor_columns, dedup=sharded: (
-                pl.scan_parquet([str(p) for p in paths]).select(cols)
-                .unique(subset=['ts_code', 'date'], keep='last') if dedup else
+            lambda paths=files, cols=factor_columns: (
                 pl.scan_parquet([str(p) for p in paths]).select(cols)).collect(),
         ).sort(['ts_code', 'date'])
         joined = quotes.join_asof(

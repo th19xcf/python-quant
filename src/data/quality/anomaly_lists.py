@@ -36,8 +36,6 @@ from loguru import logger
 
 from src.data.atomic_write import write_text_atomic
 from src.data.local_store.paths import (
-    QUOTE_CURRENT_SHARD_RE,
-    QUOTE_HISTORY_NAME,
     quote_kind_files,
 )
 from src.data.quality.anomalies import ANOMALY_LIST_DIR
@@ -143,11 +141,7 @@ def _merge_constant_price_runs(
 
 
 def _fund_paths_by_code(root: Path) -> dict[str, list[Path]]:
-    """基金标的 → 读路径（旧布局单文件；新布局 ``history`` + ``current`` 分片）。
-
-    标的维而非文件维：新布局分片名不是代码，且 ``history`` / ``current`` 必须
-    合并成一只标的一条序列，否则会被当成两只不同标的或重复计数。
-    """
+    """基金标的 → 读路径（单文件布局：一只标的一件）。"""
     base = root / 'quotes' / 'fund'
     if not base.is_dir():
         return {}
@@ -155,13 +149,8 @@ def _fund_paths_by_code(root: Path) -> dict[str, list[Path]]:
     for path in quote_kind_files(root, 'fund',
                                  min_files=quote_symbol_floor(root, 'fund'),
                                  context='anomaly_lists 基金占位行情'):
-        shard = (path.name == QUOTE_HISTORY_NAME
-                 or QUOTE_CURRENT_SHARD_RE.match(path.name) is not None)
-        code = path.parent.name if shard else path.stem
-        groups.setdefault(code, []).append(path)
-    # ``history`` 在前、``current`` 按分片名（含日期）在后，同日取后写者
-    return {code: sorted(paths, key=lambda p: (p.name != QUOTE_HISTORY_NAME, p.name))
-            for code, paths in groups.items()}
+        groups.setdefault(path.stem, []).append(path)
+    return {code: sorted(paths) for code, paths in groups.items()}
 
 
 def _build_placeholder_quote(root: Path) -> pl.DataFrame | None:

@@ -44,8 +44,6 @@ from typing import Any, Iterable, Sequence
 import polars as pl
 
 from src.data.local_store.paths import (
-    QUOTE_CURRENT_SHARD_RE,
-    QUOTE_HISTORY_NAME,
     QuoteGlobError,
     quote_kind_files,
 )
@@ -203,9 +201,7 @@ def _event_contexts(root: Path) -> dict[str, JumpContext]:
 
 
 def _code_of(path: Path) -> str:
-    """标的代码：旧的单文件取 stem；新布局分片（history / current_*）取所在目录名。"""
-    if path.name == QUOTE_HISTORY_NAME or QUOTE_CURRENT_SHARD_RE.match(path.name):
-        return path.parent.name
+    """标的代码：``<ts_code>.parquet`` 取 stem。"""
     return path.stem
 
 
