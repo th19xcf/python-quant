@@ -405,3 +405,64 @@ def test_verify_with_index_matches_legacy(tmp_path):
     facts_o = du._changed_data_facts(other, changed_o)
     du._refresh(other, changed_o, None, facts_o, workers=4)
     assert _manifest_bytes(root) == _manifest_bytes(other)
+
+
+def _write_quote(root: Path, rel: str, frame: pl.DataFrame) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.write_parquet(path)
+    return path
+
+
+def test_resweep_skips_ledger_mode(tmp_path, monkeypatch):
+    """ledger 模式下侧车不再按日同步 stats：不写盘、mtime 不动、内容保持原样。"""
+    root = tmp_path / 'store'
+    path = _write_quote(root, 'quotes/stock/sh/600000.SH.parquet', pl.DataFrame({
+        'date': [date(2026, 12, 4)], 'ts_code': ['600000.SH'], 'close': [10.0]}))
+    sidecar = path.with_suffix('.manifest.json')
+    sidecar.write_text(json.dumps({
+        'path': 'quotes/stock/sh/600000.SH.parquet', 'rows': 0,
+        'stats': {'rows': 0, 'start': '2026-01-01', 'end': '2026-01-01'}},
+        ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    before_text = sidecar.read_text(encoding='utf-8')
+    before_mtime = sidecar.stat().st_mtime_ns
+
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'ledger')
+    assert du._resweep_quote_sidecars(root, None, 1) == 0
+    assert sidecar.stat().st_mtime_ns == before_mtime
+    assert sidecar.read_text(encoding='utf-8') == before_text
+
+    # sidecar 模式仍按实测收口（行为不变），二次运行即零写盘（幂等）。
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'sidecar')
+    assert du._resweep_quote_sidecars(root, None, 1) == 1
+    assert json.loads(sidecar.read_text(encoding='utf-8'))['stats']['rows'] == 1
+    settled = sidecar.stat().st_mtime_ns
+    assert du._resweep_quote_sidecars(root, None, 1) == 0
+    assert sidecar.stat().st_mtime_ns == settled
+
+
+def test_create_missing_quote_sidecars_only_for_new_files(tmp_path):
+    """新增行情件在同一步内补建侧车；既有侧车一字不动，二次调用零写盘。"""
+    from src.data.manifest_refresh import file_facts
+
+    root = tmp_path / 'store'
+    new_path = _write_quote(root, 'quotes/fund/sh/563100.SH.parquet', pl.DataFrame({
+        'date': [date(2026, 12, 4), date(2026, 12, 5)],
+        'ts_code': ['563100.SH'] * 2, 'close': [1.0, 1.1]}))
+    old_path = _write_quote(root, 'quotes/fund/sh/589670.SH.parquet', pl.DataFrame({
+        'date': [date(2026, 12, 4)], 'ts_code': ['589670.SH'], 'close': [2.0]}))
+    old_sidecar = old_path.with_suffix('.manifest.json')
+    sentinel = '{"path": "quotes/fund/sh/589670.SH.parquet", "rows": 42}\n'
+    old_sidecar.write_text(sentinel, encoding='utf-8')
+
+    rels = ['quotes/fund/sh/563100.SH.parquet', 'quotes/fund/sh/589670.SH.parquet']
+    facts = {rel: file_facts(root / rel) for rel in rels}
+    assert du._create_missing_quote_sidecars(root, facts) == 1
+
+    payload = json.loads(new_path.with_suffix('.manifest.json').read_text(encoding='utf-8'))
+    assert payload['path'] == 'quotes/fund/sh/563100.SH.parquet'
+    assert payload['rows'] == 2
+    assert payload['sha256'] == facts['quotes/fund/sh/563100.SH.parquet']['sha256']
+    assert payload['stats'] == {'rows': 2, 'start': '2026-12-04', 'end': '2026-12-05'}
+    assert old_sidecar.read_text(encoding='utf-8') == sentinel
+    assert du._create_missing_quote_sidecars(root, facts) == 0

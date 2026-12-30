@@ -3403,7 +3403,7 @@ def _verify(root: Path, changed: dict[str, int], expected: set[str],
             if node is not None:
                 source = 'ledger'
                 side = _find_entry(root, rel, index)
-                if side is not None:
+                if side is not None and _quote_sidecar_fresh(root, rel):
                     stale = [key for key in STAT_KEYS
                              if key in side and key in node and side[key] != node[key]]
                     if stale:
@@ -5093,6 +5093,19 @@ def _is_quote_side_rel(rel: str) -> bool:
     return rel.startswith('quotes/') and rel.endswith('.parquet')
 
 
+def _quote_sidecar_fresh(root: Path, rel: str) -> bool:
+    """逐件侧车是否写在该行情件之后（``ledger`` 模式下侧车只在新建时写一次）。
+
+    侧车早于行情件＝建件时快照、不参与日更记账，不能拿来跟 kind 台账逐字段比：
+    行情每天全库追加一行，按旧快照比会把 9k+ 件都算成「台账与侧车冲突」。
+    """
+    try:
+        sidecar = (root / rel).with_suffix('.manifest.json')
+        return sidecar.stat().st_mtime_ns >= (root / rel).stat().st_mtime_ns
+    except OSError:
+        return False
+
+
 def _is_quote_kind_ledger(rel: str) -> bool:
     """是否为 kind 级台账（``quotes/<kind>/ledger.json``，派生记账，非数据表）。"""
     parts = rel.split('/')
@@ -5132,6 +5145,64 @@ def _write_quote_ledgers(root: Path, facts: dict[str, dict[str, Any]]) -> dict[s
         out[kind] = store.write_kind_ledger(kind, updates=updates)
     return out
 
+def _quote_date_span(path: Path, column: str) -> tuple[str, str] | None:
+    """行情件日期列的首末交易日；读不出返回 None（不猜）。"""
+    try:
+        series = pl.read_parquet(path, columns=[column])[column]
+        low, high = series.min(), series.max()
+    except (OSError, pl.exceptions.PolarsError):
+        return None
+    if low is None or high is None:
+        return None
+    return str(low)[:10], str(high)[:10]
+
+
+def _new_quote_sidecar(root: Path, rel: str, fact: dict[str, Any]) -> dict[str, Any]:
+    """为新增行情件按磁盘实测生成逐件侧车载荷（只写事实字段，语义留给产者）。"""
+    path = root / rel
+    columns = list(fact.get('columns') or [])
+    payload: dict[str, Any] = {
+        'path': rel,
+        'ts_code': path.stem,
+        'rows': fact.get('rows'),
+        'bytes': fact.get('bytes'),
+        'sha256': fact.get('sha256'),
+    }
+    if columns:
+        payload['columns'] = columns
+    date_column = next((name for name in ('date', 'trade_date') if name in columns), None)
+    span = _quote_date_span(path, date_column) if date_column else None
+    if span is not None:
+        payload['stats'] = {
+            'rows': fact.get('rows'), 'start': span[0], 'end': span[1]}
+    payload['generated_at'] = datetime.now().isoformat(timespec='seconds')
+    payload['note'] = ('自动补建：manifest 步按磁盘实测为新增行情件写逐件侧车；'
+                       '只记 rows/bytes/sha256/columns 与 stats 的 rows/start/end，'
+                       'dataset/authority/semantics 等语义字段留给产者补')
+    return payload
+
+
+def _create_missing_quote_sidecars(root: Path, facts: dict[str, dict[str, Any]]) -> int:
+    """给本轮新增的行情件补建逐件侧车（已存在的一律不动），返回补建件数。
+
+    ``ledger`` 模式下逐件侧车不再按日回写，但新增件仍必须有侧车：读侧回退、
+    ``atomic_write._sidecar_sha`` 的 sha 复用、kind 台账 bootstrap 的交叉校验都
+    以逐件侧车为旁路事实。故只补「缺失」，不改既有件；幂等，二次调用不再写盘。
+    """
+    created = 0
+    for rel in sorted(facts):
+        if not _is_quote_side_rel(rel):
+            continue
+        sidecar = (root / rel).with_suffix('.manifest.json')
+        if sidecar.exists():
+            continue
+        payload = _new_quote_sidecar(root, rel, facts[rel])
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
+        write_text_atomic(text, sidecar)
+        created += 1
+    return created
+
+
 def _resweep_quote_sidecars(root: Path, cache: FactsCache | None, workers: int) -> int:
     """修正 quotes 侧车 ``stats`` 块里与磁盘不符的 ``rows`` / ``start`` / ``end``。
 
@@ -5141,7 +5212,15 @@ def _resweep_quote_sidecars(root: Path, cache: FactsCache | None, workers: int) 
     比实际最新交易日落后 6 周。本函数按盘面实测收口：``rows`` 与事实一致即跳过
     （不读日期列、不写盘），不一致才交给 :func:`refresh_manifest_files` 重算。
     幂等，一致时零写盘。
+
+    ``ledger`` 模式下逐件侧车已由 kind 台账（``quotes/<kind>/ledger.json``）承接，
+    侧车只在新建时按实测写一次、此后不再按日同步：行情每天全库追加一行，同步
+    ``stats`` 会把 9k+ 件侧车的 mtime 逐日刷新，镜像每次都要重拷整批
+    （2026-12-30 实测 9,145 件修正 → 9,236 件 mtime 刷新 → 镜像 18,608 件未降）。
+    故该模式下本函数直接跳过，统计口径以台账为准。
     """
+    if _quote_sidecar_ledger_only():
+        return 0
     sides = sorted((root / 'quotes').rglob('*.manifest.json'))
 
     def _one(manifest: Path) -> int:
@@ -5194,6 +5273,12 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     # （2026-11-27 实测：差异 1 件 → 致命失败 exit=1）。
     plan.expected.add(QUOTES_MANIFEST_REL)
     data_facts = _changed_data_facts(root, changed, cache)
+    # 新增行情件在本步内补建逐件侧车（只补缺失，不动既有件）：ledger 模式下侧车
+    # 已不按日回写，若不在此补建，新标的会一直缺侧车（2026-12-30 两只基金实测）。
+    with suspend_changelog_recording():
+        created_sidecars = _create_missing_quote_sidecars(root, data_facts)
+    if created_sidecars:
+        logger.info('[daily] 新增行情件补建逐件侧车 {} 件', created_sidecars)
     if _quote_sidecar_ledger_only():
         # ledger 模式：停写逐件侧车，本轮改动件的记账改由 kind 级台账承接。
         ledger = _write_quote_ledgers(root, data_facts)
@@ -5253,6 +5338,7 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     cache.save()
     t_end = time.perf_counter()
     detail = (f'变更 {len(changed)} 件 | manifest 回写 {refreshed} 条 | '
+              f'新建侧车 {created_sidecars} 件 | '
               f'侧车 stats 修正 {stats_fixed} 件 | '
               f'补登 {registered} 条 | '
               f"+{report['added']:,}/-{report['deleted']:,} 行 | 差异 {len(report['problems'])} | "
