@@ -5,7 +5,8 @@
 2. ``build_kind_ledger`` / ``write_kind_ledger``：各标的最新日期 / 行数 / sha256 /
    mtime 与内容未变时的幂等（不重写文件）；
 3. 开关 ``QUANT_QUOTES_SIDECAR_MODE`` 两态：缺省 ``sidecar`` 照旧回写逐件侧车
-   （现有链路完全不变），``ledger`` 停写逐件侧车并改由 kind 台账承接。
+   （现有链路完全不变），``ledger`` 停写逐件侧车并改由 kind 台账承接；
+   ``ledger`` 下「新增件补建侧车」也一并停写（否则下一轮会把侧车补回来）。
 """
 
 from __future__ import annotations
@@ -77,10 +78,22 @@ def test_write_kind_ledger_records_symbol_facts(tmp_path):
     assert payload['symbols']['000001.SZ']['last_date'] == '2026-12-31'
 
 
+def _isolate_env_file(monkeypatch, tmp_path: Path) -> None:
+    """把 ``env_settings`` 的配置文件指向测试自建件，隔离根 `.env`。
+
+    根 `.env` 已设 ``QUANT_QUOTES_SIDECAR_MODE=ledger``，只 ``delenv`` 清进程变量
+    会回落到该文件，缺省态断言必然变红；这里不改真 `.env`，只换配置路径与缓存。
+    """
+    env_settings = importlib.import_module('src.utils.env_settings')
+    monkeypatch.setattr(env_settings, 'ENV_FILE', tmp_path / '.env.isolated')
+    monkeypatch.setattr(env_settings, '_env_file_cache', {'mtime': None, 'values': {}})
+
+
 def test_sidecar_mode_switch_two_states(monkeypatch, tmp_path):
     """缺省继续回写逐件侧车（现有链路不变）；``ledger`` 停写并改由 kind 台账承接。"""
     daily_update = importlib.import_module('tools.daily_update')
     rel = 'quotes/stock/sz/000001.SZ.parquet'
+    _isolate_env_file(monkeypatch, tmp_path)
     monkeypatch.delenv('QUANT_QUOTES_SIDECAR_MODE', raising=False)
     assert daily_update._quote_sidecar_ledger_only() is False
     calls: list[Path] = []
@@ -104,6 +117,25 @@ def test_sidecar_mode_switch_two_states(monkeypatch, tmp_path):
     ledger_path = paths.kind_ledger_path(root, 'stock')
     assert stats['stock']['changed'] is True and ledger_path.is_file()
     assert '000001.SZ' in json.loads(ledger_path.read_text(encoding='utf-8'))['symbols']
+
+
+def test_create_missing_sidecars_gated_by_ledger_mode(monkeypatch, tmp_path):
+    """ledger 模式停写：本轮 changed 的行情件缺侧车也不补建；sidecar 模式照旧补建。"""
+    daily_update = importlib.import_module('tools.daily_update')
+    root = _store_root(tmp_path)
+    rel = 'quotes/stock/sz/000001.SZ.parquet'
+    parquet = root / rel
+    _frame('000001.SZ', [date(2026, 12, 29)]).write_parquet(parquet)
+    facts = {rel: file_facts(parquet)}
+    sidecar = parquet.with_suffix('.manifest.json')
+
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'ledger')
+    assert daily_update._create_missing_quote_sidecars(root, facts) == 0
+    assert not sidecar.exists(), 'ledger 模式不得把已停写的侧车补建回来'
+
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'sidecar')
+    assert daily_update._create_missing_quote_sidecars(root, facts) == 1
+    assert sidecar.is_file()
 
 
 # ----------------------------------------------------------------------

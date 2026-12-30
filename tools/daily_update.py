@@ -5187,10 +5187,15 @@ def _new_quote_sidecar(root: Path, rel: str, fact: dict[str, Any]) -> dict[str, 
 def _create_missing_quote_sidecars(root: Path, facts: dict[str, dict[str, Any]]) -> int:
     """给本轮新增的行情件补建逐件侧车（已存在的一律不动），返回补建件数。
 
-    ``ledger`` 模式下逐件侧车不再按日回写，但新增件仍必须有侧车：读侧回退、
-    ``atomic_write._sidecar_sha`` 的 sha 复用、kind 台账 bootstrap 的交叉校验都
-    以逐件侧车为旁路事实。故只补「缺失」，不改既有件；幂等，二次调用不再写盘。
+    ``ledger`` 模式下逐件侧车已整体停写（记账由 ``quotes/<kind>/ledger.json``
+    承接），本函数同样停写：否则下一轮会把已停写/已删的侧车按本轮 changed 集
+    全部补建回来，与「停写侧车」的开关语义自相矛盾。故该模式下直接跳过、零写盘。
+    ``sidecar`` 模式下只补「缺失」、不改既有件；幂等，二次调用不再写盘。
     """
+    if _quote_sidecar_ledger_only():
+        logger.info('[daily] 行情逐件侧车停写（QUANT_QUOTES_SIDECAR_MODE=ledger）：'
+                    '跳过新增件补建，记账以 kind 台账为准')
+        return 0
     created = 0
     for rel in sorted(facts):
         if not _is_quote_side_rel(rel):
@@ -5275,8 +5280,8 @@ def _step_manifest(plan: _Plan, args: argparse.Namespace,
     # （2026-11-27 实测：差异 1 件 → 致命失败 exit=1）。
     plan.expected.add(QUOTES_MANIFEST_REL)
     data_facts = _changed_data_facts(root, changed, cache)
-    # 新增行情件在本步内补建逐件侧车（只补缺失，不动既有件）：ledger 模式下侧车
-    # 已不按日回写，若不在此补建，新标的会一直缺侧车（2026-12-30 两只基金实测）。
+    # 新增行情件在本步内补建逐件侧车（只补缺失，不动既有件）：ledger 模式下该
+    # 补建整体跳过（见 :func:`_create_missing_quote_sidecars`），记账改由 kind 台账承接。
     with suspend_changelog_recording():
         created_sidecars = _create_missing_quote_sidecars(root, data_facts)
     if created_sidecars:

@@ -19,6 +19,17 @@ import pytest
 from tools import daily_update as du
 
 
+@pytest.fixture(autouse=True)
+def _pin_sidecar_mode(monkeypatch):
+    """钉住逐件侧车写入模式：本文件测的是 sidecar 回写链路的并行化。
+
+    根 `.env` 若设 ``QUANT_QUOTES_SIDECAR_MODE=ledger``，``_refresh`` 会整批跳过
+    行情侧车回写，这里的用例会以「没回写」变红——那是环境差异而非逻辑失败。
+    需要 ledger 态的用例在自身用例体内 ``monkeypatch.setenv`` 覆盖即可。
+    """
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'sidecar')
+
+
 def _build_store(root: Path) -> dict[str, int]:
     """造一个含个股、基金 sidecar 与 meta 目录级 manifest 的最小 store。"""
     sh = root / 'quotes' / 'stock' / 'sh'
