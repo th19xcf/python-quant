@@ -306,11 +306,12 @@ def _close_whitelists(base: Path) -> dict[str, Any]:
             'delist': delist, 'g': g_intervals}
 
 
-def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[  # noqa: C901 - 边界扫描分支，拆分需单独成单
-        int, pl.DataFrame, pl.DataFrame, dict[str, int]]:
-    """扫描收盘价越界，并按白名单归因。"""
-    from datetime import timedelta  # noqa: PLC0415
+def _close_scan_quotes(base: Path, min_date: date | None) -> pl.DataFrame:
+    """收盘越界扫描用的行情帧。
 
+    ``prev_date`` 在**全量**行情上 shift 计算后再按 ``min_date`` 裁剪，因此范围
+    收敛不影响白名单归因，结论与全表口径逐项一致。
+    """
     quotes = (scan_quotes(base, 'stock',
                           min_files=quote_symbol_floor(base, 'stock'),
                           context='limit_bounds 收盘越界扫描')
@@ -319,6 +320,19 @@ def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[  # noqa: C901 
               .with_columns(pl.col('date').shift(1).over('ts_code')
                             .alias('prev_date'))
               .collect())
+    if min_date is not None:
+        quotes = quotes.filter(pl.col('date') >= min_date)
+    return quotes
+
+
+def _close_band_scan(  # noqa: C901 - 边界扫描分支，拆分需单独成单
+        base: Path, files: Sequence[Path],
+        min_date: date | None = None,
+) -> tuple[int, pl.DataFrame, pl.DataFrame, dict[str, int]]:
+    """扫描收盘价越界，并按白名单归因。"""
+    from datetime import timedelta  # noqa: PLC0415
+
+    quotes = _close_scan_quotes(base, min_date)
     ctx = _close_whitelists(base)
     checked = 0
     detail: list[dict[str, Any]] = []
@@ -384,8 +398,15 @@ def _close_band_scan(base: Path, files: Sequence[Path]) -> tuple[  # noqa: C901 
 def scan_limit_bounds(root: Path | str,
                       months: Iterable[str] | None = None,
                       pattern: str = DEFAULT_LIMIT_GLOB,
-                      check_close: bool = True) -> LimitBoundsReport:
-    """全量（默认全部月分区）扫描涨跌停表并校验契约。"""
+                      check_close: bool = True,
+                      min_date: date | None = None) -> LimitBoundsReport:
+    """扫描涨跌停表并校验契约。
+
+    ``months`` 缺省为全表（全部月分区）；给定 ``YYYYMM`` 序列时只校验这些分区
+    （范围收敛口径，见 ``src/data/quality/limit_contract_scope.py``）。
+    ``min_date`` 进一步把收盘价越界扫描的行情裁到该日之后（只影响成本，不影响
+    归因：``prev_date`` 仍在全量行情上算）。
+    """
     started = time.perf_counter()
     base = Path(root)
     files = _resolve_files(base, pattern, list(months) if months else None)
@@ -410,7 +431,7 @@ def scan_limit_bounds(root: Path | str,
     close_counts: dict[str, int] = {}
     if check_close and (base / 'quotes' / 'stock').is_dir():
         close_checked, close_violations, close_exempt_frame, close_counts = \
-            _close_band_scan(base, present)
+            _close_band_scan(base, present, min_date=min_date)
         close_exempt = close_exempt_frame.height
     return LimitBoundsReport(
         files=len(present),

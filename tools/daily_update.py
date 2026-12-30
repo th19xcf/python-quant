@@ -2368,10 +2368,14 @@ def _step_limit_daily(plan: _Plan, args: argparse.Namespace,
     # 违规即阻断本步（0 基线下任何一分钱错位都视为重建失败）。
     contract = ''
     if ok:
+        from src.data.quality.limit_contract_scope import (  # noqa: PLC0415
+            last_run_label,
+        )
         check_code = _run_module(
-            [sys.executable, '-m', 'src.data.quality', 'limit-check'],
+            [sys.executable, '-m', 'src.data.quality', 'limit-check',
+             '--scope', 'auto', '--since', since, '--rebuild-mode', mode],
             '涨跌停价契约校验')
-        contract = f' | 契约校验 rc={check_code}'
+        contract = f' | 契约校验{last_run_label()} rc={check_code}'
         if check_code != 0:
             ok = False
     if not ok:

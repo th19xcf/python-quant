@@ -157,6 +157,19 @@ def _build_parser() -> argparse.ArgumentParser:
                        help='列存根目录，缺省按配置解析')
     limit.add_argument('--month', default=None,
                        help='只查指定月分区 YYYYMM，缺省扫描全部月分区')
+    limit.add_argument('--scope', choices=('auto', 'partition', 'full'),
+                       default='full',
+                       help='校验范围：full=全表（默认，向后兼容）；'
+                            'auto=按 limit_contract_scope 判据决定；'
+                            'partition=只要解析到月份就只查这些月分区')
+    limit.add_argument('--since', default=None,
+                       help='本次重写窗口起点 YYYY-MM-DD（配 --scope auto，'
+                            '用于推导重写的月分区）')
+    limit.add_argument('--rebuild-mode', dest='rebuild_mode', default=None,
+                       help='上游重建模式 full/incremental（非 incremental 直接走全表）')
+    limit.add_argument('--data-version', dest='data_version', default=None,
+                       help='本次口径指纹，与上次全表不同即升级为全表')
+
     limit.add_argument('--output-dir', default='logs')
     limit.add_argument('--skip-close', action='store_true',
                        help='跳过收盘价落在涨跌停带内的第二类断言')
@@ -432,15 +445,63 @@ def _resolve_root(args: argparse.Namespace) -> Path:
     return Path(resolve_store_root(Config()))
 
 
+def _month_cursor(since: str | None, latest: date | None):
+    """``since..latest`` 覆盖的月（每月 1 日），供范围收敛判断分区缺失。"""
+    if not since or latest is None:
+        return
+    cursor = date(int(str(since)[:4]), int(str(since)[5:7]), 1)
+    while cursor <= latest:
+        yield cursor
+        cursor = (date(cursor.year + 1, 1, 1) if cursor.month == 12
+                  else date(cursor.year, cursor.month + 1, 1))
+
+
 def _run_limit_check(args: argparse.Namespace) -> int:
-    from src.data.quality.limit_bounds import scan_limit_bounds, write_report  # noqa: PLC0415
+    from src.data.quality.limit_bounds import (  # noqa: PLC0415
+        DEFAULT_LIMIT_GLOB,
+        scan_limit_bounds,
+        write_report,
+    )
+    from src.data.quality.limit_contract_scope import (  # noqa: PLC0415
+        decide_scope,
+        load_state,
+        months_from_since,
+        record,
+        state_path,
+    )
     from src.data.quality.limit_residual import scan_missing_exdate_from_store  # noqa: PLC0415
 
     root = _resolve_root(args)
     months = [args.month] if args.month else None
+    decision = None
+    min_date = None
+    if args.scope == 'auto' or (args.scope == 'partition' and not args.month):
+        present = {path.stem.rsplit('_', 1)[-1]
+                   for path in Path(root).glob(DEFAULT_LIMIT_GLOB)}
+        latest_month = max(present) if present else None
+        latest = (date(int(latest_month[:4]), int(latest_month[4:]), 1)
+                  if latest_month else None)
+        scoped = months_from_since(args.since, present, latest)
+        missing = tuple(
+            token for token in (
+                f'{cursor.year:04d}{cursor.month:02d}'
+                for cursor in _month_cursor(args.since, latest))
+            if token not in present)
+        state_file = state_path()
+        decision = decide_scope(
+            requested=args.scope, rebuild_mode=args.rebuild_mode,
+            months=scoped, missing_months=missing,
+            data_version=args.data_version, state=load_state(state_file))
+        record(state_file, decision, data_version=args.data_version)
+        months = list(decision.months) or None
+        if decision.months:
+            min_date = date(int(decision.months[0][:4]),
+                            int(decision.months[0][4:]), 1)
+    label = decision.label() if decision is not None else '全表(显式)'
     report = scan_limit_bounds(root, months=months,
-                               check_close=not args.skip_close)
-    logger.info(f'涨跌停价契约: {report.summary()}')
+                               check_close=not args.skip_close,
+                               min_date=min_date)
+    logger.info(f'涨跌停价契约[范围={label}]: {report.summary()}')
     if not args.dry_run and (report.total_violations
                              or report.close_violations.height):
         for name, path in write_report(report, args.output_dir).items():
@@ -453,7 +514,6 @@ def _run_limit_check(args: argparse.Namespace) -> int:
         logger.warning(f'涨跌停残差（只报告）: {report.residual_violations.height} 行 {by_reason}')
     # 已宣告但缺除权日且未登记（只报告）。
     try:
-        from datetime import date  # noqa: PLC0415
         missing_ex = scan_missing_exdate_from_store(root, date.today())
         if missing_ex.height:
             logger.warning(f'缺除权日未登记（只报告）: {missing_ex.height} 行')
