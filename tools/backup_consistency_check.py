@@ -191,8 +191,10 @@ COARSE_MTIME_NS = 1_000_000_000
 #: 与派生物压实周期同源（``backup_tiers.COMPACTION_INTERVAL_DAYS``）：一周一次
 #: 「全量拷贝 + 全量哈希」，避免两个周期错开导致哈希成本被摊到每天。
 FULL_INTERVAL_DAYS = backup_tiers.COMPACTION_INTERVAL_DAYS
-#: 差异件并发数缺省值（纯 I/O + 哈希，线程足够，不起进程）。
-DEFAULT_JOBS = 4
+#: 差异件并发数缺省值（纯 I/O + 哈希，线程足够，不起进程）。压实日实测 18k+ 件
+#: 逐个 ``copy2`` 属「多小文件、单件毫秒级」的延迟型负载，4 路时约 20MB/s，
+#: 2026-12-30 提到 8 路（``--jobs`` 仍可覆盖，只影响耗时不影响结论）。
+DEFAULT_JOBS = 8
 #: ``cache_state`` → 人读说明；未登记的状态按原样输出。
 CACHE_STATE_NOTES = {
     'off': '未传基线，不做复用',
