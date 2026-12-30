@@ -170,10 +170,20 @@ def _as_date(value: Any) -> date | None:
     return as_date(value)
 
 
+#: 期货 ts_code 后缀 → ``quotes/futures/<market>`` 目录名（与
+#: ``tools/build_futures_continuous.py`` 落盘的市场目录一致）。
+_FUTURES_MARKETS = {
+    'cfx': 'cffex', 'shf': 'shfe', 'dce': 'dce',
+    'zce': 'czce', 'ine': 'ine', 'gfe': 'gfex',
+}
+
+
 def market_of(ts_code: str) -> str:
-    """从标准 ts_code 取市场目录（sh/sz/bj）。"""
+    """从标准 ts_code 取市场目录（股票/指数/基金 sh/sz/bj，期货按交易所）。"""
     suffix = ts_code.rsplit('.', 1)[-1].lower() if '.' in ts_code else ''
-    return suffix if suffix in {'sh', 'sz', 'bj'} else 'sz'
+    if suffix in {'sh', 'sz', 'bj'}:
+        return suffix
+    return _FUTURES_MARKETS.get(suffix, 'sz')
 
 
 def _row_keys(frame: pl.DataFrame) -> list[str]:
@@ -194,9 +204,12 @@ def _sha256_file(path: Path, chunk: int = 1 << 20) -> str:
     return digest.hexdigest()
 
 
-def _parquet_date_stats(path: Path) -> tuple[int, date | None, date | None]:
-    """统计单个分片的行数与 ``date`` 列首末值；文件缺失返回 ``(0, None, None)``。
+def _parquet_date_stats(
+    path: Path, column: str = 'date',
+) -> tuple[int, date | None, date | None]:
+    """统计单个分片的行数与日期列首末值；文件缺失返回 ``(0, None, None)``。
 
+    ``column`` 是日期列名：行情股票/指数/基金为 ``date``，期货为 ``trade_date``。
     损坏的 parquet 原样抛 ``PolarsError``（与单文件读取同口径），由调用方
     决定告警或中断，不在这里吞成「没有数据」。
     """
@@ -204,8 +217,8 @@ def _parquet_date_stats(path: Path) -> tuple[int, date | None, date | None]:
         return 0, None, None
     agg = pl.scan_parquet(str(path)).select([
         pl.len().alias('rows'),
-        pl.col('date').min().alias('start'),
-        pl.col('date').max().alias('end'),
+        pl.col(column).min().alias('start'),
+        pl.col(column).max().alias('end'),
     ]).collect()
     rows = int(agg['rows'][0])
     if rows == 0:
@@ -622,20 +635,28 @@ class LocalQuoteStore:
     def build_kind_ledger(
         self, data_type: str,
         updates: Mapping[str, Mapping[str, Any]] | None = None,
+        *,
+        codes: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         """构建 kind 级台账载荷（只读，不落盘）：各标的最新日期/行数/sha256/mtime。
 
         ``updates`` 是调用方已知的写盘事实（``{ts_code: {last_date, rows, bytes,
         sha256, mtime_ns}}``，缺项按磁盘补）；上一版台账条目 ``(bytes, mtime_ns)``
         与磁盘一致时整条复用，避免每天全库重哈希。
+        ``codes`` 给定时只登记这些标的（bootstrap 用它排除核对不通过的件）；
+        缺省扫描磁盘全部 ``quotes/<kind>/*/*.parquet``。
         台账是派生记账，读侧不依赖它。
         """
         updates = updates or {}
         previous = self._read_kind_ledger(self.kind_ledger_path(data_type))
         prev_symbols = previous.get('symbols')
         prev_symbols = prev_symbols if isinstance(prev_symbols, dict) else {}
-        base = quotes_kind_dir(self.root, data_type)
-        codes = sorted(p.stem for p in base.glob('*/*.parquet')) if base.is_dir() else []
+        if codes is None:
+            base = quotes_kind_dir(self.root, data_type)
+            codes = sorted(p.stem for p in base.glob('*/*.parquet')) \
+                if base.is_dir() else []
+        else:
+            codes = sorted(codes)
         symbols: dict[str, dict[str, Any]] = {}
         for code in codes:
             entry = self._ledger_symbol_entry(
@@ -648,9 +669,11 @@ class LocalQuoteStore:
     def write_kind_ledger(
         self, data_type: str,
         updates: Mapping[str, Mapping[str, Any]] | None = None,
+        *,
+        codes: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         """写 kind 级台账 ``quotes/<kind>/ledger.json``；内容未变时不重写（幂等）。"""
-        payload = self.build_kind_ledger(data_type, updates)
+        payload = self.build_kind_ledger(data_type, updates, codes=codes)
         if payload.get('reason'):
             return {'changed': False, 'reason': payload['reason'], 'symbols': 0}
         path = self.kind_ledger_path(data_type)

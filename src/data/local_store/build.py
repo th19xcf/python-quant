@@ -2137,6 +2137,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     derive_cmd.add_argument('--end', default='', help='结束交易日 YYYY-MM-DD（含）')
     derive_cmd.add_argument('--codes', default='', help='逗号分隔的 ts_code 列表（默认全市场）')
     derive_cmd.add_argument('--commit', action='store_true', help='真正写入（默认 dry-run）')
+
+    boot_cmd = sub.add_parser(
+        'bootstrap-kind-ledger',
+        help='从现有逐件侧车 + 磁盘实测生成 quotes/<kind>/ledger.json（一次性）')
+    boot_cmd.add_argument('--kinds', default='', help='逗号分隔的 kind 列表（默认全部）')
+    boot_cmd.add_argument('--overwrite', action='store_true',
+                          help='台账已存在时覆盖（默认拒绝）')
+    boot_cmd.add_argument('--dry-run', action='store_true',
+                          help='只核对与统计，不写台账')
+    boot_cmd.add_argument('--report-dir', default='',
+                          help='变更清单输出目录（默认 work/_scratch）')
     return parser.parse_args(argv)
 
 
@@ -2288,6 +2299,30 @@ def _run_build_command(
     return 0
 
 
+def _run_bootstrap_kind_ledger(args: argparse.Namespace, quote_store: LocalQuoteStore) -> int:
+    """bootstrap-kind-ledger 子命令：核对侧车 → 生成台账 → 落变更清单。"""
+    from src.data.local_store.kind_ledger_bootstrap import (  # noqa: PLC0415
+        bootstrap_kind_ledgers,
+    )
+
+    kinds = [k.strip() for k in args.kinds.split(',') if k.strip()] or None
+    try:
+        code, report = bootstrap_kind_ledgers(
+            quote_store, kinds=kinds, overwrite=args.overwrite,
+            dry_run=args.dry_run, report_dir=args.report_dir or None)
+    except PermissionError as exc:
+        logger.error(f'[local-store] bootstrap-kind-ledger 输出越界：{exc}')
+        return 3
+    except ValueError as exc:
+        logger.error(f'[local-store] bootstrap-kind-ledger 失败：{exc}')
+        return 2
+    logger.info(
+        f'[local-store] bootstrap-kind-ledger：dry_run={args.dry_run}，'
+        f'跳过 {report.get("skipped_total", 0)} 只，'
+        f'清单 {report.get("report_path")}')
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI 入口。"""
     args = _parse_args(argv)
@@ -2393,6 +2428,9 @@ def main(argv: list[str] | None = None) -> int:
         result = quote_store.rescan_meta(tdx_path=tdx)
         logger.info(f'元数据重建结果: {result}')
         return 0
+
+    if args.command == 'bootstrap-kind-ledger':
+        return _run_bootstrap_kind_ledger(args, quote_store)
 
     return _run_build_command(args, config, quote_store, factor_store, root)
 

@@ -1795,3 +1795,11 @@ def test_build_cli_workers_default_and_override(monkeypatch):
     assert build_module._parse_args(['build']).workers is None
     assert build_module._parse_args(['build', '--workers', '8']).workers == 8
 
+
+def test_parse_args_bootstrap_kind_ledger():
+    args = build_module._parse_args(
+        ['bootstrap-kind-ledger', '--dry-run', '--kinds', 'stock'])
+    assert args.command == 'bootstrap-kind-ledger'
+    assert args.dry_run is True and args.overwrite is False
+    assert args.kinds == 'stock' and args.report_dir == ''
+

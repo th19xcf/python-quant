@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from src.data.local_store import paths
 from src.data.local_store.store import LocalQuoteStore
@@ -195,3 +196,150 @@ def test_prev_sha256_from_ledger_without_hashing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(atomic_write, '_hash_file', _boom)
     assert atomic_write._prev_sha256(parquet, root) == facts['sha256']
+
+
+# ----------------------------------------------------------------------
+# bootstrap 入口：从逐件侧车 + 磁盘实测生成台账
+# ----------------------------------------------------------------------
+def _write_sidecar(parquet: Path, root: Path, *, rows: int | None = None) -> dict:
+    facts = file_facts(parquet)
+    payload = {'path': parquet.relative_to(root).as_posix(),
+               'rows': facts['rows'] if rows is None else rows,
+               'bytes': facts['bytes'], 'sha256': facts['sha256']}
+    parquet.with_suffix('.manifest.json').write_text(
+        json.dumps(payload), encoding='utf-8')
+    return payload
+
+
+def _snapshot(root: Path) -> dict[str, tuple[bytes, int]]:
+    return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in sorted(root.rglob('*')) if p.is_file()}
+
+
+def test_bootstrap_generates_ledger_from_sidecars(tmp_path):
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    day = date(2026, 12, 29)
+    for code in ('000001.SZ', '000002.SZ'):
+        parquet = root / 'quotes' / 'stock' / 'sz' / f'{code}.parquet'
+        _frame(code, [day]).write_parquet(parquet)
+        _write_sidecar(parquet, root)
+    store = LocalQuoteStore(root)
+    report_dir = tmp_path / 'reports'
+
+    code, report = bootstrap_kind_ledgers(store, report_dir=report_dir)
+
+    assert code == 0 and report['skipped_total'] == 0
+    ledger = json.loads(store.kind_ledger_path('stock').read_text(encoding='utf-8'))
+    assert sorted(ledger['symbols']) == ['000001.SZ', '000002.SZ']
+    entry = ledger['symbols']['000001.SZ']
+    assert entry['last_date'] == '2026-12-29' and entry['rows'] == 1
+    assert len(entry['sha256']) == 64 and entry['mtime_ns'] > 0
+    assert report['kinds']['stock']['symbols'] == 2
+    assert Path(report['report_path']).is_file()
+    assert Path(report['report_path']).parent == report_dir
+
+
+def test_bootstrap_skips_mismatched_sidecar(tmp_path):
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    day = date(2026, 12, 29)
+    good = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    bad = root / 'quotes' / 'stock' / 'sz' / '000002.SZ.parquet'
+    _frame('000001.SZ', [day]).write_parquet(good)
+    _frame('000002.SZ', [day]).write_parquet(bad)
+    _write_sidecar(good, root)
+    _write_sidecar(bad, root, rows=999)
+
+    code, report = bootstrap_kind_ledgers(
+        LocalQuoteStore(root), report_dir=tmp_path / 'reports')
+
+    assert code == 1 and report['skipped_total'] == 1
+    assert report['skipped'][0]['ts_code'] == '000002.SZ'
+    assert report['skipped'][0]['reason'] == 'rows_mismatch'
+    ledger = json.loads(
+        LocalQuoteStore(root).kind_ledger_path('stock').read_text(encoding='utf-8'))
+    assert sorted(ledger['symbols']) == ['000001.SZ']
+
+
+def test_bootstrap_refuses_existing_ledger_and_writes_nothing(tmp_path):
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    parquet = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    _frame('000001.SZ', [date(2026, 12, 29)]).write_parquet(parquet)
+    _write_sidecar(parquet, root)
+    store = LocalQuoteStore(root)
+    store.write_kind_ledger('stock')
+    before = _snapshot(tmp_path)
+
+    code, report = bootstrap_kind_ledgers(
+        store, report_dir=tmp_path / 'reports')
+
+    assert code == 2 and report['status'] == 'refused'
+    assert _snapshot(tmp_path) == before
+    assert not (tmp_path / 'reports').exists()
+
+
+def test_bootstrap_dry_run_writes_no_ledger(tmp_path):
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    parquet = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    _frame('000001.SZ', [date(2026, 12, 29)]).write_parquet(parquet)
+    _write_sidecar(parquet, root)
+    store = LocalQuoteStore(root)
+    before = _snapshot(tmp_path)
+
+    code, report = bootstrap_kind_ledgers(
+        store, dry_run=True, report_dir=tmp_path / 'reports')
+
+    assert code == 0 and report['dry_run'] is True
+    assert report['kinds']['stock'] == {
+        'symbols': 1, 'rows': 1, 'skipped': 0,
+        'write': False, 'reason': 'dry_run'}
+    assert not store.kind_ledger_path('stock').exists()
+    after = {k: v for k, v in _snapshot(tmp_path).items()
+             if not k.startswith('reports/')}
+    assert after == before
+
+
+def test_bootstrap_futures_uses_trade_date(tmp_path):
+    """期货没有 ``date`` 列：末日按 ``trade_date`` 取，不能整类判成不可读。"""
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = tmp_path / 'store'
+    parquet = root / 'quotes' / 'futures' / 'cffex' / 'IC1505.CFX.parquet'
+    parquet.parent.mkdir(parents=True)
+    columns = QUOTE_COLUMNS['futures']
+    data: dict[str, list[object]] = {name: [1.0] for name in columns}
+    data['ts_code'] = ['IC1505.CFX']
+    data['trade_date'] = [date(2015, 5, 18)]
+    pl.DataFrame(data).select(columns).write_parquet(parquet)
+    _write_sidecar(parquet, root)
+
+    code, report = bootstrap_kind_ledgers(
+        LocalQuoteStore(root), report_dir=tmp_path / 'reports')
+
+    assert code == 0 and report['kinds']['futures']['symbols'] == 1, report['skipped']
+    ledger = json.loads(
+        LocalQuoteStore(root).kind_ledger_path('futures').read_text(encoding='utf-8'))
+    assert ledger['symbols']['IC1505.CFX']['last_date'] == '2015-05-18'
+
+
+def test_bootstrap_rejects_report_dir_inside_data(tmp_path):
+    """输出越界：清单落 ``data/`` 时在写台账前失败，不留半成品。"""
+    from src.data.local_store.kind_ledger_bootstrap import bootstrap_kind_ledgers
+
+    root = _store_root(tmp_path)
+    parquet = root / 'quotes' / 'stock' / 'sz' / '000001.SZ.parquet'
+    _frame('000001.SZ', [date(2026, 12, 29)]).write_parquet(parquet)
+    _write_sidecar(parquet, root)
+    store = LocalQuoteStore(root)
+
+    with pytest.raises(PermissionError):
+        bootstrap_kind_ledgers(
+            store, report_dir=paths.project_root() / 'data')
+    assert not store.kind_ledger_path('stock').exists()
