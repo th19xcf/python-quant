@@ -21,6 +21,7 @@ import csv
 import json
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -52,6 +53,8 @@ NAIVE_REL_TOL = 1e-9
 QFQ_CHAIN_REL_TOL = 1e-6
 #: 快照按代码分批读取，避免一次性载入 1,700 万行进内存
 BATCH_CODES = 400
+#: 逐票重算的并发度：读 parquet 与 polars 运算都释放 GIL，线程即可接近线性提速
+SCAN_WORKERS = 8
 
 
 @dataclass
@@ -67,7 +70,12 @@ class _ScanStats:
     """全市场逐票重算与跳变反查的累积结果。"""
 
     recompute_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: 缺口明细（受 400 行上限约束，按合并顺序截断）
     gap_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: ``True`` 表示本对象只承载单票结果：上限判定推迟到 :func:`_merge_stats`，
+    #: 使并行结果与串行的「边算边截断」逐字一致
+    defer_cap: bool = False
+    capped_rows: list[dict[str, Any]] = field(default_factory=list)
     max_rel_qfq: float = 0.0
     max_rel_hfq: float = 0.0
     codes_exact: int = 0
@@ -310,6 +318,17 @@ def _coverage_section(root: Path, factor_path: Path,
     return coverage, factor_codes
 
 
+def _note_gap(stats: _ScanStats, row: dict[str, Any]) -> None:
+    """记录受 400 行上限约束的缺口明细。
+
+    串行路径当场判上限；单票（``defer_cap``）路径先暂存，由合并段按原顺序判定。
+    """
+    if stats.defer_cap:
+        stats.capped_rows.append(row)
+    elif len(stats.gap_rows) < 400:
+        stats.gap_rows.append(row)
+
+
 def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
                     stats: _ScanStats) -> None:
     """qfq 价链自洽：价格列与因子列必须能互相推导。
@@ -343,8 +362,8 @@ def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
         stats.chain_rows_over_tol += over
         stats.chain_max_rel = max(stats.chain_max_rel, row_max)
         stats.chain_codes_over_tol += int(row_max > QFQ_CHAIN_REL_TOL)
-        if row_max > QFQ_CHAIN_REL_TOL and len(stats.gap_rows) < 400:
-            stats.gap_rows.append({
+        if row_max > QFQ_CHAIN_REL_TOL:
+            _note_gap(stats, {
                 'kind': 'qfq_chain_mismatch',
                 'ts_code': ts_code,
                 'trade_date': str(chain['trade_date'][-1]),
@@ -356,8 +375,7 @@ def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
     if last_qfq is not None and np.isfinite(last_qfq) \
             and abs(last_qfq - 1.0) > QFQ_CHAIN_REL_TOL:
         stats.chain_anchor_codes += 1
-        if len(stats.gap_rows) < 400:
-            stats.gap_rows.append({
+        _note_gap(stats, {
                 'kind': 'qfq_anchor_not_one',
                 'ts_code': ts_code,
                 'trade_date': str(snap['trade_date'][-1]),
@@ -374,8 +392,7 @@ def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
         spread = float(finite_ratio.max() / finite_ratio.min() - 1)
         if spread > NAIVE_REL_TOL:
             stats.chain_ratio_codes += 1
-            if len(stats.gap_rows) < 400:
-                stats.gap_rows.append({
+            _note_gap(stats, {
                     'kind': 'qfq_hfq_ratio_drift',
                     'ts_code': ts_code,
                     'trade_date': str(snap['trade_date'][-1]),
@@ -467,25 +484,75 @@ def _scan_symbol(ts_code: str, snap: pl.DataFrame, quote: pl.DataFrame,
         })
 
 
+def _scan_one(ts_code: str, snap: pl.DataFrame, root: Path,
+              div_by_code: dict[str, pl.DataFrame]) -> _ScanStats | None:
+    """单票核验（读该票行情后交给 :func:`_scan_symbol`），无行情返回 None。"""
+    quote_paths = [path for path in quote_symbol_paths(
+        root, 'stock', _market_dir(ts_code), ts_code) if path.is_file()]
+    if not quote_paths:
+        return None
+    local = _ScanStats(defer_cap=True)
+    _scan_symbol(ts_code, snap, _read_quote_pair(quote_paths),
+                 div_by_code.get(ts_code), local)
+    return local
+
+
+#: 需要累加的计数字段（合并时逐项相加，与串行累加口径一致）
+_SUM_FIELDS = (
+    'codes_exact', 'codes_diff', 'jump_rows', 'matched_jump_rows',
+    'factor_without_source', 'event_without_jump', 'events_before_first',
+    'events_after_last', 'invalid_events', 'jump_codes_checked',
+    'chain_rows', 'chain_rows_over_tol', 'chain_codes_over_tol',
+    'chain_anchor_codes', 'chain_ratio_codes',
+)
+
+
+def _merge_stats(total: _ScanStats, local: _ScanStats) -> None:
+    """按提交顺序把单票结果并入总账。
+
+    顺序敏感项只有缺口明细：受上限约束的行在合并时按原顺序判定 ``< 400``，
+    不受限的行整体追加——两者合起来与串行「边算边追加」的结果逐字一致。
+    """
+    total.recompute_rows.extend(local.recompute_rows)
+    for row in local.capped_rows:
+        if len(total.gap_rows) < 400:
+            total.gap_rows.append(row)
+    total.gap_rows.extend(local.gap_rows)
+    total.max_rel_qfq = max(total.max_rel_qfq, local.max_rel_qfq)
+    total.max_rel_hfq = max(total.max_rel_hfq, local.max_rel_hfq)
+    total.chain_max_rel = max(total.chain_max_rel, local.chain_max_rel)
+    for name in _SUM_FIELDS:
+        setattr(total, name, getattr(total, name) + getattr(local, name))
+
+
 def _scan_all(factor_path: Path, root: Path,
               div_by_code: dict[str, pl.DataFrame]) -> _ScanStats:
+    """逐票重算全市场因子。
+
+    原实现逐票串行；这里把批次内各票的「读行情 + 重算 + 跳变反查」并行，再按提交
+    顺序合并进总账。判据、累加值与缺口明细行序都不变（只改谁在什么时候算）。
+    """
     stats = _ScanStats()
-    for batch in _snapshot_batches(factor_path):
-        frame = (
-            pl.scan_parquet(str(factor_path))
-            .filter(pl.col('ts_code').is_in(batch))
-            .collect()
-            .sort(['ts_code', 'trade_date'])
-        )
-        for group in frame.partition_by('ts_code', maintain_order=True):
-            ts_code = str(group['ts_code'][0])
-            snap = group.select(['trade_date', 'qfq_factor', 'hfq_factor'])
-            quote_paths = [path for path in quote_symbol_paths(
-                root, 'stock', _market_dir(ts_code), ts_code) if path.is_file()]
-            if not quote_paths:
-                continue
-            quote = _read_quote_pair(quote_paths)
-            _scan_symbol(ts_code, snap, quote, div_by_code.get(ts_code), stats)
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        for batch in _snapshot_batches(factor_path):
+            frame = (
+                pl.scan_parquet(str(factor_path))
+                .filter(pl.col('ts_code').is_in(batch))
+                .collect()
+                .sort(['ts_code', 'trade_date'])
+            )
+            tasks = [
+                (str(group['ts_code'][0]),
+                 group.select(['trade_date', 'qfq_factor', 'hfq_factor']))
+                for group in frame.partition_by('ts_code', maintain_order=True)
+            ]
+            del frame
+            for local in pool.map(
+                    lambda item: _scan_one(item[0], item[1], root, div_by_code),
+                    tasks):
+                if local is not None:
+                    _merge_stats(stats, local)
+            del tasks
     return stats
 
 

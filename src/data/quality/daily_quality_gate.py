@@ -123,6 +123,32 @@ def _scan_window(root: Path, trade_date: date,
     return prepare_frame(full.filter(condition))
 
 
+def _tail_bars(frame: pl.DataFrame, trade: date
+               ) -> tuple[pl.DataFrame, list[str], int]:
+    """每只标的「目标交易日 + 前一根 bar」，返回（尾帧, 缺目标日的标的, 覆盖只数）。
+
+    等价于逐组 ``sort('date') → 末行判目标日 → tail(2)``，但只用两次全帧分组
+    （末行日期 + 尾部两行）代替逐票 Python 循环；尾帧再按 ``(ts_code, date)``
+    排序，使逐票规则在整帧上重跑时列顺序与逐组一致。
+    """
+    if 'ts_code' not in frame.columns:
+        group = frame.sort('date')
+        last = group['date'][-1] if group.height else None
+        if last != trade:
+            return group.head(0), [''], 0
+        return group.tail(2), [], 1
+    ordered = frame.sort(['ts_code', 'date'])
+    lasts = ordered.group_by('ts_code').agg(pl.col('date').last().alias('_last'))
+    is_trade = pl.lit(trade, dtype=pl.Date)
+    present = lasts.filter(pl.col('_last') == is_trade)['ts_code']
+    missing = [str(code) for code in
+               lasts.filter(pl.col('_last') != is_trade)['ts_code'].sort().to_list()]
+    tail = (ordered.filter(pl.col('ts_code').is_in(present.to_list()))
+            .group_by('ts_code').tail(2)
+            .sort(['ts_code', 'date']))
+    return tail, missing, int(present.len())
+
+
 def run_daily_quote_gate(root: Path | str, trade_date: Any, *,
                          output_dir: Path | str | None = None,
                          lookback_days: int = LOOKBACK_DAYS) -> DailyQuoteGateReport:
@@ -143,24 +169,24 @@ def run_daily_quote_gate(root: Path | str, trade_date: Any, *,
         return report
 
     context = RuleContext(data_type='stock', latest_trade_date=trade)
-    if 'ts_code' in frame.columns:
-        groups = list(frame.partition_by('ts_code', as_dict=True).items())
-    else:
-        groups = [(('',), frame)]
+    tail, report.missing_codes, report.codes_scanned = _tail_bars(frame, trade)
+    report.rows_scanned = tail.height
+    if tail.is_empty():
+        return report
 
-    for key, group in groups:
-        code = str(key[0]) if key else ''
-        group = group.sort('date')
-        last = group['date'][-1] if group.height else None
-        if last != trade:
-            # 目标交易日无 bar：停牌/退市/缺口，记入 missing 由调用方判断是否告警。
-            report.missing_codes.append(code)
+    groups: list[tuple[str, pl.DataFrame]] | None = None
+    for rule in stock_rules():
+        # 整帧预筛：逐票判据的比较对（同票相邻两根 bar）是整帧相邻行比较的子集，
+        # 故整帧无违规即「该规则在所有标的上都无违规」，可省掉逐票重跑；
+        # 整帧有命中才逐票原样重跑，逐条结论与输出字段与改前逐字一致。
+        if rule.func(tail, context).is_empty():
             continue
-        tail = group.tail(2)
-        report.codes_scanned += 1
-        report.rows_scanned += tail.height
-        for rule in stock_rules():
-            bad = rule.func(tail, context)
+        if groups is None:
+            groups = [(str(key[0]) if key else '', group.sort('date'))
+                      for key, group in
+                      tail.partition_by('ts_code', as_dict=True).items()]
+        for code, group in groups:
+            bad = rule.func(group, context)
             if bad.is_empty():
                 continue
             # 缺列类违规的 trade_date 为空：整只标的问题，归到目标交易日。

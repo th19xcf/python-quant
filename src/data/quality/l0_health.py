@@ -304,7 +304,7 @@ def _check_a3(root: Path, out: Path,
     try:
         from src.data.quality.price_jumps import scan_price_jumps  # noqa: PLC0415
 
-        jumps = scan_price_jumps(root)
+        jumps = scan_price_jumps(root, quotes=quotes)
         unexplained = jumps.unexplained.height if jumps.unexplained is not None else 0
         jump_note = f'；跳空扫描（复用 jump-scan）：{jumps.summary()}，未归因 {unexplained} 行'
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - 只影响补充证据
@@ -376,39 +376,42 @@ def _check_a5(root: Path, out: Path,
                     evidence=[])
     violations = 0
     whitelisted = 0
-    rows = 0
     by_year: dict[str, int] = {}
     by_code: dict[str, int] = {}
-    details: list[pl.DataFrame] = []
-    for path in files:
-        limit = pl.read_parquet(path, columns=[
+    # 单趟对拍：264 个 limit/daily 分片先拼成一帧，再与个股收盘 join 一次。
+    # 内连接对并集可分配（每行最多命中几条与分片无关），故行数、白名单行数、
+    # 违规行数与「逐分片各 join 一次再累加」完全等价，只是不再重复构建
+    # 1,700 万行哈希表 264 次。
+    limits = pl.concat(
+        [pl.read_parquet(path, columns=[
             'trade_date', 'ts_code', 'prev_close', 'limit_pct', 'limit_up_price',
             'limit_down_price', 'suspended', 'listing_phase'])
-        joined = limit.join(quotes, left_on=['trade_date', 'ts_code'],
-                            right_on=['date', 'ts_code'], how='inner')
-        if joined.is_empty():
-            continue
-        rows += joined.height
-        usable = joined.filter(
-            pl.col('limit_pct').is_not_null()
-            & (pl.col('suspended') != True)  # noqa: E712
-            & pl.col('limit_up_price').is_not_null()
-            & pl.col('limit_down_price').is_not_null()
-            & pl.col('close').is_not_null() & (pl.col('close') > 0))
-        whitelisted += joined.height - usable.height
-        bad = usable.filter(
-            (pl.col('close') > pl.col('limit_up_price') + _PRICE_TOL)
-            | (pl.col('close') < pl.col('limit_down_price') - _PRICE_TOL))
-        if not bad.is_empty():
-            violations += bad.height
-            year = str(bad['trade_date'][0])[:4]
-            by_year[year] = by_year.get(year, 0) + bad.height
-            for code, count in bad.group_by('ts_code').len().iter_rows():
-                by_code[code] = by_code.get(code, 0) + count
-            details.append(bad.select(
-                'trade_date', 'ts_code', 'close', 'limit_up_price',
-                'limit_down_price', 'limit_pct', 'listing_phase'))
-    frame = pl.concat(details) if details else pl.DataFrame()
+         for path in files], how='vertical_relaxed')
+    joined = limits.join(quotes, left_on=['trade_date', 'ts_code'],
+                        right_on=['date', 'ts_code'], how='inner')
+    rows = joined.height
+    usable = joined.filter(
+        pl.col('limit_pct').is_not_null()
+        & (pl.col('suspended') != True)  # noqa: E712
+        & pl.col('limit_up_price').is_not_null()
+        & pl.col('limit_down_price').is_not_null()
+        & pl.col('close').is_not_null() & (pl.col('close') > 0))
+    whitelisted = joined.height - usable.height
+    bad = usable.filter(
+        (pl.col('close') > pl.col('limit_up_price') + _PRICE_TOL)
+        | (pl.col('close') < pl.col('limit_down_price') - _PRICE_TOL))
+    violations = bad.height
+    frame = pl.DataFrame()
+    if violations:
+        for year, count in bad.group_by(
+                pl.col('trade_date').dt.year().cast(pl.Utf8).alias('year')
+        ).agg(pl.len()).iter_rows():
+            by_year[str(year)] = int(count)
+        for code, count in bad.group_by('ts_code').agg(pl.len()).iter_rows():
+            by_code[str(code)] = int(count)
+        frame = bad.select(
+            'trade_date', 'ts_code', 'close', 'limit_up_price',
+            'limit_down_price', 'limit_pct', 'listing_phase')
     path_out = _write_csv(out / 'a5_limit_violations.csv', frame)
     top = sorted(by_code.items(), key=lambda item: -item[1])[:5]
     return Item(

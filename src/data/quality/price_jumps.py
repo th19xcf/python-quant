@@ -215,6 +215,33 @@ def _quote_files(root: Path) -> list[Path]:
                             context='price_jumps 个股行情')
 
 
+def _jump_candidates(merged: pl.DataFrame, sharded: bool) -> pl.DataFrame:
+    """由「ts_code/date/close」合并帧产出跳空候选（判据与列口径与原分块一致）。"""
+    merged = merged.sort(['ts_code', 'date'])
+    if sharded:
+        # 新布局 history + current 同日两行：取更晚写的一片，避免重复计数
+        merged = merged.unique(subset=['ts_code', 'date'], keep='last').sort(
+            ['ts_code', 'date'])
+    merged = merged.with_columns([
+        pl.col('date').shift(1).over('ts_code').alias('prev_date'),
+        pl.col('close').shift(1).over('ts_code').alias('prev_close'),
+    ])
+    valid = (
+        pl.col('prev_close').is_not_null() & pl.col('close').is_not_null()
+        & pl.col('prev_close').is_finite() & pl.col('close').is_finite()
+        & (pl.col('prev_close') > 0) & (pl.col('close') > 0)
+    )
+    merged = merged.filter(valid).with_columns([
+        (pl.col('close') / pl.col('prev_close') - 1).alias('pct_chg'),
+        (pl.col('date') - pl.col('prev_date')).dt.total_days()
+        .cast(pl.Int32).alias('gap_days'),
+    ])
+    return merged.filter(pl.col('pct_chg').abs() > JUMP_THRESHOLD).select([
+        'ts_code', pl.col('date').alias('trade_date'), 'prev_date',
+        'prev_close', 'close', 'pct_chg', 'gap_days',
+    ])
+
+
 def _scan_chunk(paths: Sequence[Path]) -> tuple[pl.DataFrame, int]:
     """读一批个股文件，返回 (相邻日线跳空候选, 读取的行情行数)。"""
     frames: list[pl.DataFrame] = []
@@ -235,34 +262,18 @@ def _scan_chunk(paths: Sequence[Path]) -> tuple[pl.DataFrame, int]:
             'pct_chg': pl.Float64, 'gap_days': pl.Int32,
         })
         return empty, read_rows
-    merged = pl.concat(frames, how='vertical_relaxed').sort(['ts_code', 'date'])
-    if sharded:
-        # 新布局 history + current 同日两行：取更晚写的一片，避免重复计数
-        merged = merged.unique(subset=['ts_code', 'date'], keep='last').sort(
-            ['ts_code', 'date'])
-    merged = merged.with_columns([
-        pl.col('date').shift(1).over('ts_code').alias('prev_date'),
-        pl.col('close').shift(1).over('ts_code').alias('prev_close'),
-    ])
-    valid = (
-        pl.col('prev_close').is_not_null() & pl.col('close').is_not_null()
-        & pl.col('prev_close').is_finite() & pl.col('close').is_finite()
-        & (pl.col('prev_close') > 0) & (pl.col('close') > 0)
-    )
-    merged = merged.filter(valid).with_columns([
-        (pl.col('close') / pl.col('prev_close') - 1).alias('pct_chg'),
-        (pl.col('date') - pl.col('prev_date')).dt.total_days()
-        .cast(pl.Int32).alias('gap_days'),
-    ])
-    candidates = merged.filter(pl.col('pct_chg').abs() > JUMP_THRESHOLD).select([
-        'ts_code', pl.col('date').alias('trade_date'), 'prev_date',
-        'prev_close', 'close', 'pct_chg', 'gap_days',
-    ])
-    return candidates, read_rows
+    merged = pl.concat(frames, how='vertical_relaxed')
+    return _jump_candidates(merged, sharded), read_rows
 
 
-def scan_price_jumps(root: Path | str) -> JumpScanReport:
-    """全市场扫描单日 >50% 跳空并逐条归因。"""
+def scan_price_jumps(root: Path | str, quotes: pl.DataFrame | None = None
+                     ) -> JumpScanReport:
+    """全市场扫描单日 >50% 跳空并逐条归因。
+
+    ``quotes`` 可由调用方传入已加载的个股整帧（需含 ``ts_code/date/close``）；
+    其行集合与该 kind 全部行情的并集相同，故候选、归因与计数与自读一遍逐字一致，
+    只是不再重读 5,928 个 parquet 文件。
+    """
     started = time.perf_counter()
     base = Path(root)
     try:
@@ -274,21 +285,27 @@ def scan_price_jumps(root: Path | str) -> JumpScanReport:
         raise FileNotFoundError(f'{base}/quotes/stock 下没有行情文件')
 
     contexts = _event_contexts(base)
-    chunks: list[pl.DataFrame] = []
-    rows = 0
-    for offset in range(0, len(files), FILE_BATCH):
-        chunk, read_rows = _scan_chunk(files[offset:offset + FILE_BATCH])
-        rows += read_rows
-        if not chunk.is_empty():
-            chunks.append(chunk)
+    reuse = quotes is not None and {'ts_code', 'date', 'close'} <= set(quotes.columns)
+    if reuse:
+        candidates = _jump_candidates(
+            quotes.select(['ts_code', 'date', 'close']), sharded=False)
+        rows = quotes.height
+    else:
+        chunks: list[pl.DataFrame] = []
+        rows = 0
+        for offset in range(0, len(files), FILE_BATCH):
+            chunk, read_rows = _scan_chunk(files[offset:offset + FILE_BATCH])
+            rows += read_rows
+            if not chunk.is_empty():
+                chunks.append(chunk)
 
-    candidates = (
-        pl.concat(chunks, how='vertical_relaxed')
-        if chunks else pl.DataFrame(schema={
-            'ts_code': pl.Utf8, 'trade_date': pl.Date, 'prev_date': pl.Date,
-            'prev_close': pl.Float64, 'close': pl.Float64,
-            'pct_chg': pl.Float64, 'gap_days': pl.Int32})
-    )
+        candidates = (
+            pl.concat(chunks, how='vertical_relaxed')
+            if chunks else pl.DataFrame(schema={
+                'ts_code': pl.Utf8, 'trade_date': pl.Date, 'prev_date': pl.Date,
+                'prev_close': pl.Float64, 'close': pl.Float64,
+                'pct_chg': pl.Float64, 'gap_days': pl.Int32})
+        )
 
     labels: list[str] = []
     evidences: list[str] = []
