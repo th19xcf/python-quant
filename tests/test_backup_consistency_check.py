@@ -585,23 +585,51 @@ def test_main_git_scope_extra_is_red(tmp_path: Path, monkeypatch, capsys) -> Non
 
 
 def test_finalize_consistency_syncs_mirror_in_process(tmp_path: Path, monkeypatch) -> None:
-    """finalize 收尾对账在同一把锁内补齐镜像，不再另起子进程取第二把 backup.lock。"""
+    """finalize 收尾对账在同一把锁内补齐镜像，不再另起子进程取第二把 backup.lock。
+
+    ``data/local_store/**`` 属可重建派生物，只在压实日要求一致；非压实日记 ``deferred``
+    并跳过拷贝。两态都用水位戳显式构造输入（无戳记 → ``no_watermark`` 压实；刚压过 →
+    ``not_due`` 不压实），不依赖真实日历、系统时钟或跳过。
+    """
     from tools import finalize_commit as fc
 
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     rel = 'data/local_store/meta/b.json'
     _write(src / rel, '{"v": 2}\n')
-    _write(dst / rel, '{"v": 1}\n')
     monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
     monkeypatch.setattr(bcc, 'DEFAULT_MANIFEST', tmp_path / 'manifest.json')
 
-    payload = fc.run_consistency_check(dst, src_root=src, require_clean_git=False)
+    def _run(watermark: Path) -> dict:
+        monkeypatch.setattr(bcc, 'DEFAULT_WATERMARK', watermark)
+        return fc.run_consistency_check(dst, src_root=src, require_clean_git=False)
+
+    # ① 压实日（无水位戳）：派生物当场 copy2 并复算，计入 copied。
+    _write(dst / rel, '{"v": 1}\n')
+    payload = _run(tmp_path / 'watermark_absent.json')
 
     assert isinstance(payload, dict), payload
-    assert payload['copied'] == 1
+    assert payload['compaction_reason'] == 'no_watermark', payload
+    assert payload['copied'] == 1, payload
+    assert payload['deferred'] == 0, payload
     assert payload['exit_code'] == 0
     assert 'git_clean' not in payload
     assert (dst / rel).read_text(encoding='utf-8') == '{"v": 2}\n'
+
+    # ② 非压实日（水位戳写明刚压实）：派生物整档 deferred，不拷贝、不判落后、仍不拦收口。
+    _write(dst / rel, '{"v": 1}\n')
+    watermark = tmp_path / 'watermark_fresh.json'
+    watermark.write_text(json.dumps({
+        'version': bcc.WATERMARK_VERSION,
+        'compacted_at': datetime.now().isoformat(timespec='seconds'),
+        'reason': 'test', 'derived_files': 1, 'derived_bytes': 1,
+    }), encoding='utf-8')
+    payload = _run(watermark)
+
+    assert payload['compaction_reason'] == 'not_due', payload
+    assert payload['copied'] == 0, payload
+    assert payload['deferred'] == 1, payload
+    assert payload['exit_code'] == 0
+    assert (dst / rel).read_text(encoding='utf-8') == '{"v": 1}\n'
 
 
 # ----------------------------------------------------------------------
