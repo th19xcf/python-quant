@@ -253,8 +253,8 @@ def baseline_drift(current: Iterable[tuple[str, str]],
                    baseline: Iterable[tuple[str, str]]
                    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """对比实测环内边与基线，返回（新增边, 基线残留边），均按名字排序。"""
-    current_set = {tuple(edge) for edge in current}
-    baseline_set = {tuple(edge) for edge in baseline}
+    current_set = {(edge[0], edge[1]) for edge in current}
+    baseline_set = {(edge[0], edge[1]) for edge in baseline}
     return sorted(current_set - baseline_set), sorted(baseline_set - current_set)
 
 
@@ -513,14 +513,15 @@ def _arch_problems(graph: Graph, arch_path: Path | None = None) -> list[str]:
     if not target.is_file():
         return [f'{target} 缺失，请跑 --apply']
     text = target.read_text(encoding='utf-8')
-    if extract_stats_block(text) is None:
+    block = extract_stats_block(text)
+    if block is None:
         return [f'{target.name} 缺少 {STATS_BEGIN} / {STATS_END} 计数标记段']
     expected = render_stats_block(graph, extract_responsibilities(text))
     if expected in text:
         return []
     return [f'{target.name} 的模块计数段与当前源码不一致（重跑 --apply 回写）', *(
         '  ' + line for line in list(difflib.unified_diff(
-            extract_stats_block(text).splitlines(), expected.splitlines(),
+            block.splitlines(), expected.splitlines(),
             fromfile='已落盘计数段', tofile='当前源码计数', lineterm='', n=0))[:20])]
 
 

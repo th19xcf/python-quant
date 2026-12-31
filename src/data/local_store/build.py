@@ -469,8 +469,7 @@ def scan_targets(
 
     if max_workers <= 1:
         results = map(_one, targets)
-        scans = dict(item for item in results if item is not None)
-        return scans
+        return dict(item for item in results if item is not None)
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
     scans: dict[str, TargetScan] = {}

@@ -285,8 +285,7 @@ def scan_price_jumps(root: Path | str, quotes: pl.DataFrame | None = None
         raise FileNotFoundError(f'{base}/quotes/stock 下没有行情文件')
 
     contexts = _event_contexts(base)
-    reuse = quotes is not None and {'ts_code', 'date', 'close'} <= set(quotes.columns)
-    if reuse:
+    if quotes is not None and {'ts_code', 'date', 'close'} <= set(quotes.columns):
         candidates = _jump_candidates(
             quotes.select(['ts_code', 'date', 'close']), sharded=False)
         rows = quotes.height

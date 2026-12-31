@@ -1306,10 +1306,13 @@ def verify_quote_factor_consistency(
             assert_formal_quote_glob_schema(
                 quote_store.root, kind, [str(p) for p in files])
         columns = factor_columns
+        def _load_factor_frame(
+                paths: tuple[Path, ...] = tuple(files)) -> pl.DataFrame:
+            return pl.scan_parquet(
+                [str(p) for p in paths]).select(factor_columns).collect()
+
         quotes = _scan_cache().frame(
-            f'quote_factor_{kind}', files, columns,
-            lambda paths=files, cols=factor_columns: (
-                pl.scan_parquet([str(p) for p in paths]).select(cols)).collect(),
+            f'quote_factor_{kind}', files, columns, _load_factor_frame,
         ).sort(['ts_code', 'date'])
         joined = quotes.join_asof(
             snapshot, left_on='date', right_on='trade_date',

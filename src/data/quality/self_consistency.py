@@ -227,9 +227,9 @@ def _quote_bounds(root: Path, codes: list[str]) -> pl.DataFrame:
                  if path.is_file()]
         if not paths:
             continue
-        dates = pl.read_parquet([str(path) for path in paths], columns=['date'])
+        frame = pl.read_parquet([str(path) for path in paths], columns=['date'])
         # 新布局 history + current 分片可能同日两行，min/max 不受重复影响
-        dates = dates['date'].drop_nulls()
+        dates = frame['date'].drop_nulls()
         if dates.is_empty():
             continue
         rows.append({'ts_code': code, 'quote_min': dates.min(),

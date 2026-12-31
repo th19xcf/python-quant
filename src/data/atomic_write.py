@@ -412,8 +412,10 @@ def _try_os_lock(handle: Any) -> bool:
         return True
     import fcntl  # noqa: PLC0415 - 仅 POSIX
 
+    # 平台分支，运行时已按 os.name 守护：Windows 在上面的分支已取锁返回，本段不执行；
+    # mypy 在 Windows 解释器下解析不到 fcntl 的属性，只窄化忽略本行（非逻辑错误）。
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
     except OSError:
         return False
     return True
@@ -428,7 +430,8 @@ def _release_os_lock(handle: Any) -> None:
         return
     import fcntl  # noqa: PLC0415 - 仅 POSIX
 
-    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    # 平台分支，运行时已按 os.name 守护：Windows 走上面的 msvcrt 分支并 return。
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
 
 
 @contextmanager

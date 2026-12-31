@@ -698,8 +698,10 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
             _drop_manifest(manifest, diff.rel)
         elif diff.kind == 'copied':
             report.copied += 1
+            assert diff.dst_stat is not None, 'copied 分支目标侧必有 stat'
             _record_manifest(manifest, diff.rel, diff.src_stat, diff.dst_stat, diff.src_hash)
         else:  # equal：两侧哈希已相等，只登记基线、不拷贝
+            assert diff.dst_stat is not None, 'equal 分支目标侧必有 stat'
             _record_manifest(manifest, diff.rel, diff.src_stat, diff.dst_stat, diff.src_hash)
     return report
 

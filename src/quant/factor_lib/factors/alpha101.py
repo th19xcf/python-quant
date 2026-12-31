@@ -948,8 +948,10 @@ def _attach_total_mv(panel: pl.DataFrame) -> pl.Series:
               '不用「股本 × 收盘价」近似，缺当日估值的行置空')
 def a101_056(panel: pl.DataFrame) -> pl.Series:
     """Alpha#56：短期收益结构与「收益 × 市值」交互的乘积（反向）。"""
-    frame = o.stage(panel, cap=_attach_total_mv(panel),
-                    s10=o.ts_sum(RET, 10), s23=o.ts_sum(o.ts_sum(RET, 2), 3))
+    # total_mv 是按 (ts_code, date) 等值对齐后的 Series（join 产物），stage 只收 pl.Expr，
+    # 故先落成真实列再进 stage，后续表达式与 panel 同帧求值。
+    frame = panel.with_columns(pl.lit(_attach_total_mv(panel)).alias('cap'))
+    frame = o.stage(frame, s10=o.ts_sum(RET, 10), s23=o.ts_sum(o.ts_sum(RET, 2), 3))
     frame = o.stage(frame, q=o.rank_cs(o.safe_div(C('s10'), C('s23'))),
                     rc=o.rank_cs(RET * C('cap')))
     return o.out(frame, -1.0 * (C('q') * C('rc')))
