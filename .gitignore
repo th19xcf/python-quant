@@ -230,8 +230,9 @@ research/events/data/**/*.parquet
 # ② RD-10 前向记录 work/oos_forward/（records.csv、frozen_spec、spec_live_config、README）为
 #    强制跟踪例外（.trae/rules/research-discipline.md RD-10），整目录放行。
 # ③ 分区说明 work/README.md（四类分区与落位规则）。
-# ④ work/records/ 长期留存的结论与台账（md/csv）；work/logs/、work/_scratch/ 等其余仍在
-#    /work/* 之下默认忽略。历史文件保持原位不迁移，新产物按 work/README.md 规则落位。
+# ④ work/records/ 长期留存的结论与台账，只放行其中 *.md（csv/parquet 等明细仍忽略）；
+#    work/logs/、work/_scratch/ 等其余仍在 /work/* 之下默认忽略。历史文件保持原位不迁移，
+#    新产物按 work/README.md 规则落位。
 # 脚本入口在 tools/，历史产物归档在 _backup/work_archive_<日期>/
 /work/*
 !/work/*handoff*.md
@@ -240,7 +241,8 @@ research/events/data/**/*.parquet
 !/work/oos_forward/**
 !/work/README.md
 !/work/records/
-!/work/records/**
+/work/records/*
+!/work/records/*.md
 
 # 外部输入白名单镜像目录（只存在于备份仓库，存放 E:\www\tmp 被引用的子集，仅靠镜像保障）
 _external_inputs/
