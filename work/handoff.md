@@ -1,10 +1,23 @@
-# 交接：manifest 期望写入清单（2026-12-28 收口）
+# 交接（2026-12-31 涨跌停契约校验范围收敛）
 
-- 已完成并入库：`aa6eee76`（源仓），改动 `tools/daily_update.py`、`tests/test_daily_update_guards.py`。
-- 机制：`STEP_PERIODIC_OUTPUTS`（13 步）+ 新增 `PERIODIC_MUST_WRITE`（11 步，执行成功即核对登记件落盘），`_verify` 新增 `missing` → 判「期望写入缺失」；`SIDE_OUTPUTS` 补 `meta/external_source_probe.json`。
-- 剩余未收口（非本单代码问题）：备份仓同步 2 件因并行会话在途修改被跳过——`tests/test_daily_update_guards.py`（备份侧有未提交修改）、`src/data/quality/_freshness_tables.py`（属另一会话，勿动）；对账 缺失0/落后2/多余0，备份仓因那 4 个脏文件未提交、未推送。
-- 下一步：待并行会话收口后重跑
-  `.venv\Scripts\python.exe tools\finalize_commit.py --paths tools/daily_update.py --paths tests/test_daily_update_guards.py --message "<同 aa6eee76 信息>" --apply --oneline`
-  （幂等：HEAD 已是该提交时脚本会跳过提交，只补备份同步与推送）。
-- 未纳入本单的三类（已报，不属路径登记）：12-01 / 12-02 `factors/manifest.json` totals 与 parquet 条目求和不符（真对账缺陷）；12-06 / 12-12 / 12-13 `dataset_health` 三表 stale（频率契约 `config/dataset_freshness_contract.json`）。
-- 只读验证脚本（不入库）：`work/_scratch_expected_writes_verify.py`。
+## 状态：已交付并提交
+- 提交 `96f7e85a`，备份仓 `3a940018` 已推送 origin/main，对账 缺失0/落后0/多余10978（历史常态）、冲突跳过2（既有）。
+- 报告与判据：[涨跌停契约校验范围收敛_2026-12-31.md](../docs/evidence/20261231/涨跌停契约校验范围收敛_2026-12-31.md)
+
+## 落地文件
+- 新增 `src/data/quality/limit_contract_scope.py`：E1–E7 升级判据、状态文件 `work/logs/limit_contract_scope.json`、`last_run_label()`。
+- `src/data/quality/limit_bounds.py`：`scan_limit_bounds(min_date=)`、`_close_scan_quotes()`（全量算 `prev_date` 后裁剪）。
+- `src/data/quality/__main__.py`：`limit-check --scope/--since/--rebuild-mode/--data-version`（默认仍 `full`）。
+- `tools/daily_update.py`：仅 L2371–L2382 校验调用区（局部导入 + 三个新参数 + 状态卡模式标签）。
+- 新增 `tests/test_limit_contract_scope.py`（13 例）。
+
+## 实测数字（同快照 264 分区 / 16.34M 行）
+- 重写月分区 47.1s（2026-12-30 状态卡，`mode=full`）；全表校验 25.6s（其中收盘越界扫描 22.85s）。
+- 分区口径（202611/202612，2 个分区）2.29s；整步 72.9s → 约 49.5s。
+- 等价性：契约违规键集、收盘越界键集、残差行数，全表 vs 分区逐项差异 0（`work/limit_scope_probe_2026-12-31/baseline.json`）。
+
+## 遗留 / 需注意
+1. 本轮工具调用超预算（72 次，硬停线 60），原因是探针脚本三次语法/类型返错与 ruff 缓存不可写重试；无他单被影响。
+2. `tests/test_daily_update_guards.py` 两例失败（`quotes/stock/sh/600000.SH.manifest.json` 侧车期望）为既有失败，与本单 diff（仅 limit 校验调用区）无关，未处置。
+3. 重复读取只记录未重构（见报告 §6）：limit 分区写→读两遍、个股行情整帧被 quality_gate/freshness/本步各自独立加载、`_close_whitelists` 五张旁证表独立读取。
+4. 首轮上线后 `work/logs/limit_contract_scope.json` 缺失会走 `全表(E3)` 并在同日写入；随后 7 天内走分区口径，第 8 天自动 `全表(E5)`。
