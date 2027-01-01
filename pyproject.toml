@@ -291,6 +291,9 @@ max-complexity = 15
 "src/utils/**/*.py" = ["F401"]
 # logger.py 自身的 sink 用 print 转发，属于 loguru 框架要求
 "src/utils/logger.py" = ["T201"]
+# approval_gate.py 的 argparse CLI 分支把审批结果输出到 stdout 供人读，
+# 与 tools/ 正式入口同一口径；库函数本身不用 print
+"src/utils/approval_gate.py" = ["T201"]
 # 命令行入口的 __main__ 块：结果直接打到 stdout 供人读，与 tools/ 同口径
 "src/data/margin_quality.py" = ["T201"]
 "src/data/raw_write_scan.py" = ["T201"]

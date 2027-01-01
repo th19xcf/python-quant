@@ -23,17 +23,6 @@ from src.advice.config import RiskFilterConfig
 from src.advice.universe import StockMeta
 from src.backtest.runner.errors import SpecError
 from src.core.market_rules import ST_UNKNOWN_POLICY_DROP, ST_UNKNOWN_POLICY_KEEP
-from src.risk import (
-    DEFAULT_RISK_LIMITS,
-    MaxDrawdownCircuit,
-    MaxIndustryHHI,
-    MaxIndustryWeight,
-    MaxPositionWeight,
-    MinCashReserve,
-    Order,
-    Portfolio,
-    RiskEngine,
-)
 from src.data import st_history
 from src.data.events import STATUS_COOLING, STATUS_UNKNOWN, EventStore
 from src.data.industry import load_snapshot as load_industry_snapshot
@@ -45,6 +34,17 @@ from src.data.risk_flags import (
 )
 from src.data.risk_flags import (
     load_snapshot as load_st_snapshot,
+)
+from src.risk import (
+    DEFAULT_RISK_LIMITS,
+    MaxDrawdownCircuit,
+    MaxIndustryHHI,
+    MaxIndustryWeight,
+    MaxPositionWeight,
+    MinCashReserve,
+    Order,
+    Portfolio,
+    RiskEngine,
 )
 
 INDUSTRY_UNKNOWN = 'unknown'
