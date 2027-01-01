@@ -14,13 +14,13 @@ import unicodedata
 from bisect import bisect_left
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from src.backtest.engine.execution_constants import DEFAULT_POOLED_CASH
 
 from . import compute
 from .errors import SpecError
-from .registry import CONDITIONS, FACTORS
+from .registry import CONDITIONS
 from .spec import SPEC_VERSION, dump_spec, validate_spec
 
 RECIPE_SUFFIX = '.recipe.txt'

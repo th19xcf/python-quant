@@ -37,7 +37,6 @@ from scipy import stats
 from src.advice.extended_factors import (
     EXTRA_CANDIDATES,
     EXTRA_COLUMNS,
-    FACTOR_LIB_CANDIDATES,
 )
 from src.advice.fundamental_factors import FUNDAMENTAL_CANDIDATES
 from src.alpha.cross_section.preprocess import standardize, winsorize_mad

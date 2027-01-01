@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.backtest.reporting import grid_heatmap
-from src.backtest.repro import exits, fingerprint, spec_io
+from src.backtest.repro import exits, spec_io
 from src.backtest.repro import grid as grid_mod
 from src.backtest.runner.errors import SpecError
 from src.data.atomic_write import write_text_atomic

@@ -97,7 +97,6 @@ from datetime import date
 from typing import Any, Dict
 
 import polars as pl
-from loguru import logger
 
 from src.data.dividend_effective import (
     apply_effective_columns,

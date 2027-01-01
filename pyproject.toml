@@ -220,7 +220,6 @@ ignore = [
     "E402",       # import 不在文件顶部：项目里有模块中间动态 import 的合理用法
     "E701",       # multiple-statements-on-one-line-colon：历史 if/for 单行风格
     "E702",       # multiple-statements-on-one-line-semicolon：同上
-    "F401",       # unused-import：部分是类型 hint 延迟导入 / 插件注册导入，动态引用看不清
     "PLR0911",    # too-many-return-statements：老策略类早返回密集
     "PLR0912",    # 函数 too many branches：老策略类 if/elif 密集
     "PLR0913",    # too many arguments：策略/引擎构造函数历史包袱

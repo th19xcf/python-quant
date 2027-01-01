@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable, Mapping
+from typing import Iterable, Mapping
 
 WEIGHT_SUM_TOL = 1e-9
 RETURN_LOWER_BOUND = -1.0

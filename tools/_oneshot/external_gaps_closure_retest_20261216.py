@@ -87,7 +87,6 @@ def main() -> int:
                       'at': datetime.now().isoformat(timespec='seconds')}
     (OUT / 'evidence.json').write_text(json.dumps(ev, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    pre2010_hit_2005 = bool(ev['pre2010']['cninfo'][0]['matched_annual'])
     pre_avail_from = min(years_hit) if years_hit else None
     del_structured = ev['delisted']['bulk_income']
     del_matched = sum(v['matched'] for v in del_structured.values())

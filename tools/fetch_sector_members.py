@@ -85,7 +85,6 @@ from src.data.atomic_write import write_parquet_atomic  # noqa: E402
 from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.sector_schema import (  # noqa: E402
     SECTOR_KEYS,
-    SECTOR_MEMBER_COLUMNS,
     SECTOR_MEMBER_SCHEMA,
     market_of,
     sector_id,

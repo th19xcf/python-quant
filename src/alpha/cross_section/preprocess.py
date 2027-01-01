@@ -40,7 +40,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
-import numpy as np
 import polars as pl
 from scipy.special import ndtri
 

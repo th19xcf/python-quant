@@ -237,7 +237,6 @@ def main() -> None:
     vol = vol_panel(data, months_ok)
     turn = turnover_panel(data, months_ok)
     val = load_valuation()
-    cal = np.array(calendar, dtype='datetime64[D]')
 
     cov: Dict[str, List[float]] = {k: [] for k in (
         'cross_section', 'pe_ok', 'pe_missing', 'pe_nonpos', 'pb_ok',
@@ -252,7 +251,6 @@ def main() -> None:
     jac: Dict[str, List[float]] = {k: [] for k in (
         'ep_cheap_highvol', 'ep_low_highvol', 'bp_cheap_highvol',
         'bp_low_highvol', 'ep_cheap_highturn', 'bp_cheap_highturn')}
-    stale_bad = 0
 
     for m in months_ok:
         names = sorted(quoted[m])

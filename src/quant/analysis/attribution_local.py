@@ -46,7 +46,6 @@ from src.quant.analysis.attribution_state import (
 )
 from src.quant.analysis.portfolio_risk_local import (
     BENCHMARK_CODE,
-    collect_holdings,
     industry_map,
     latest_holdings_file,
     read_weights,

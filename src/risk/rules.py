@@ -22,7 +22,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
-from typing import AbstractSet, Any, Dict, List, Mapping, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Tuple
 
 from src.core.market_rules import ExecutionRules as MarketRules
 

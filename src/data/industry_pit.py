@@ -42,7 +42,6 @@ r"""申万官方行业分类历史 → 个股行业 PIT 区间表。
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import time
 from datetime import date, datetime, timedelta

@@ -34,8 +34,6 @@ import polars as pl
 from src.data.dividend_effective import validate_share_div_fields
 from src.data.local_store.paths import quote_symbol_paths
 from src.data.quality.dividend_superseded import (
-    CANCEL_KEYWORDS,
-    IMPLEMENTED_PROGRESS,
     RATIO_TOLERANCE,
     SUPERSEDED,
     scan_superseded,

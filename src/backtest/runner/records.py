@@ -17,7 +17,7 @@ import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from src.backtest.engine.price_tick import describe_tick_policy
 from src.data.atomic_write import write_parquet_atomic, write_text_atomic

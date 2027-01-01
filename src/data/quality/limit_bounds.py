@@ -41,7 +41,6 @@ from typing import Any, Iterable, Sequence
 
 import polars as pl
 
-from src.core.market_rules import ExecutionRules
 from src.data.interval_semantics import is_open_end_value
 from src.data.local_store.paths import scan_quotes
 from src.data.quote_schema import quote_symbol_floor
@@ -263,7 +262,6 @@ def evaluate_close_bounds(
 
 def _near_board_boundary(code: str, day: date) -> bool:
     """注册制/北交所分段边界前后 10 个交易日内，限幅口径切换期。"""
-    from datetime import timedelta  # noqa: PLC0415
 
     prefix = code[:3]
     if prefix in ('300', '301') and abs((day - date(2020, 8, 24)).days) <= 10:

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 from broad_beta_probe import (  # noqa: E402
-    BUY_COST, MAX_INVEST, OUT, RULES, SELL_COST, load_etf, month_ends,
+    BUY_COST, MAX_INVEST, OUT, SELL_COST, load_etf, month_ends,
     sim_single, stats, timing_targets,
 )
 

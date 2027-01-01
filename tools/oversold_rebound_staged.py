@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import sys
 
@@ -31,7 +30,6 @@ from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oversold_rebound as ob  # noqa: E402
 import oversold_rebound_portfolio as pb  # noqa: E402
-import oversold_rebound_exposure as ex  # noqa: E402
 
 OUT = os.path.join(ob.OUT, "分批建仓")
 os.makedirs(OUT, exist_ok=True)

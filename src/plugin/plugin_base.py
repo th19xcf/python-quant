@@ -5,13 +5,12 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Type
+from typing import Any, Dict, List
 
 import pandas as pd
 import polars as pl
 from loguru import logger
 from pydantic import ValidationError
-from pydantic_settings import BaseSettings
 
 from src.utils.plugin_config_manager import get_plugin_config_manager
 

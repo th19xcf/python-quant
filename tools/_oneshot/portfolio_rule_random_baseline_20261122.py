@@ -151,8 +151,7 @@ def fill_industry(L):
     df = pl.read_parquet(path, columns=['ts_code', 'industry_l1', 'in_date', 'out_date'])
     df = df.filter(pl.col('industry_l1').is_not_null())
     code_idx = {c: k for k, c in enumerate(L['codes'])}
-    ind_ids, ind_map = {}, {}
-    D = L['D']
+    ind_map = {}
     dates = L['dates']
     filled = 0
     for ts, ind, din, dout in zip(df['ts_code'].to_list(), df['industry_l1'].to_list(),
@@ -295,7 +294,6 @@ def simulate(L, *, score='rev', seed=0, buffer_n=BUFFER, use_caps=True,
         k = int(IND[ci, i])
         return k if k >= 0 else -100000 - ci
 
-    peak_nav = INIT_CAP
     pending = {}
 
     for i in range(start_i, D):

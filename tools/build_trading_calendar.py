@@ -61,7 +61,7 @@ from polars.exceptions import PolarsError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.atomic_write import write_text_atomic  # noqa: E402
 from src.data.trading_calendar import (  # noqa: E402
     BENCHMARK_CODES,
     configured_holidays,

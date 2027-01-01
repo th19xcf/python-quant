@@ -600,7 +600,6 @@ def write_manifest(
 
 def apply(daily: pl.DataFrame, store: Path, stage: Path, *, chunk_size: int, codes: int,
           skipped_codes: list[str]) -> None:
-    from src.data.atomic_write import write_parquet_atomic
 
     failed_rows: list[dict[str, str]] = []
     failed_path = stage / 'failed.csv'

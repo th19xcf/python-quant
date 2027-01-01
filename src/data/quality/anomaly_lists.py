@@ -25,7 +25,6 @@ mtime 懒加载：
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import date, datetime, timedelta
 from pathlib import Path

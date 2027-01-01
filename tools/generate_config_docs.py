@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.plugin.plugin_manager import PluginManager
 from src.utils.config import Config
-from src.utils.plugin_config_manager import get_plugin_config_manager
 
 
 def generate_all_plugin_config_docs(output_dir: str = "docs"):

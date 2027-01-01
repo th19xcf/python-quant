@@ -247,7 +247,7 @@ def main(workers=8):
                 mth["rejected"] = mth["sig"] - mth["ent"]
                 mth["rule"], mth["freq"] = spec["name"], freq
                 mon_all.append(mth)
-                n_cond, n_ok = agg[si]["n_cond"], agg[si]["n_ok"]
+                n_cond = agg[si]["n_cond"]
                 tot = reasons["sig"]
                 base = dict(rule=spec["name"], freq=freq, n_signal_cond=n_cond)
                 for k, lab in (("weekly", "非入场日(周频)"), ("held", "已持仓(重复信号)"),

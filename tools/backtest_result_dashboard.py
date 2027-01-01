@@ -44,7 +44,6 @@ import argparse
 import csv
 import hashlib
 import json
-import math
 import re
 import sys
 from datetime import date, datetime

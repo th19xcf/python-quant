@@ -49,7 +49,6 @@ from typing import Any
 import polars as pl
 from loguru import logger
 
-from src.data.atomic_write import write_parquet_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 

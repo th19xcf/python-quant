@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from datetime import date
+from typing import Any, Dict, List, Set, Tuple
 
 import numpy as np
 import polars as pl

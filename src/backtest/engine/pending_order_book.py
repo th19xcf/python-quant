@@ -5,9 +5,7 @@ from __future__ import annotations
 import bisect
 import heapq
 from datetime import date
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Tuple
-
-from loguru import logger
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 from src.backtest.engine.input_contract import OUT_DATE, OUT_SIDE, OUT_TS_CODE
 from src.backtest.engine.order_rejection_policy import OrderRejectionPolicy

@@ -7,7 +7,6 @@
 from typing import Any, Dict
 
 import pandas as pd
-import polars as pl
 from loguru import logger
 
 from src.utils.frame_adapter import to_output, to_polars

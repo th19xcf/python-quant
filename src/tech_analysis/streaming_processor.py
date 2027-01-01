@@ -12,7 +12,6 @@
 
 from typing import List, cast
 
-import numpy as np
 import polars as pl
 from loguru import logger
 

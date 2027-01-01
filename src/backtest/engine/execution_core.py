@@ -46,7 +46,6 @@ A 股交易语义只允许在本模块修改，禁止在具体引擎里再写一
 
 from __future__ import annotations
 
-import bisect
 import heapq
 import math
 from collections.abc import Mapping
@@ -102,7 +101,6 @@ from src.backtest.engine.input_contract import (
     OUT_TS_CODE,
     ROLE_ADV20,
     ROLE_ADV_VOLUME,
-    ROLE_AMOUNT,
     ROLE_CATEGORY,
     ROLE_CLOSE,
     ROLE_DATE,
@@ -112,13 +110,9 @@ from src.backtest.engine.input_contract import (
     ROLE_PRE_CLOSE,
     ROLE_RAW_CLOSE,
     ROLE_RAW_OPEN,
-    ROLE_TOTAL_MV,
     ROLE_TOTAL_MV_YI,
     ROLE_VOLUME,
-    BacktestInputContractError,
     FrameContract,
-    describe_contracts,
-    validate_universe,
 )
 from src.backtest.engine.limit_table_rules import LimitTableRules
 from src.backtest.engine.order_rejection_policy import OrderRejectionPolicy
@@ -134,8 +128,6 @@ from src.backtest.engine.st_status_resolver import StStatusResolver
 from src.backtest.engine.universe_preprocessor import UniversePreprocessor
 from src.backtest.performance.performance_analyzer import PerformanceAnalyzer
 from src.core.market_rules import (
-    ST_UNKNOWN_POLICY_DROP,
-    ST_UNKNOWN_POLICY_KEEP,
     NoConstraintExecutionRules,
 )
 from src.risk import RiskEngine

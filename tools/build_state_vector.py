@@ -1082,7 +1082,6 @@ def apply(panel: pl.DataFrame, store: Path, stage: Path, *,
     import sys
 
     sys.path.insert(0, str(ROOT))
-    from src.data.atomic_write import write_parquet_atomic
 
     target = target_path(store)
     old: pl.DataFrame | None = None

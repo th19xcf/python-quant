@@ -32,12 +32,11 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import math
 import sys
 import time
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import polars as pl

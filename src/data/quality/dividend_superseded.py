@@ -17,7 +17,6 @@ R3（``self_consistency.dividend_status_conflict``）的判定口径在这里只
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 from typing import Any
 
 import polars as pl

@@ -10,7 +10,7 @@ import math
 from collections import deque
 from collections.abc import Iterator, MutableMapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Dict, List, NamedTuple, Set, Tuple, TypedDict
 

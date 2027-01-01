@@ -31,7 +31,7 @@ import glob
 import json
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 

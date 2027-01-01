@@ -248,7 +248,6 @@ def _load_fake_bars() -> dict[str, int]:
 
 def build(as_of: date) -> tuple[pl.DataFrame, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     calendar = _calendar(as_of)
-    cal_set = set(calendar)
     basic = pl.read_parquet(STORE / 'meta' / 'fund_basic.parquet')
     factors = pl.read_parquet(
         STORE / 'factors' / 'fund_adj_factor.parquet',

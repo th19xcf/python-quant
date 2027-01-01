@@ -599,7 +599,7 @@ def apply_staging() -> None:
     """
     import shutil
 
-    from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+    from src.data.atomic_write import write_text_atomic
 
     TARGET.mkdir(parents=True, exist_ok=True)
     names = ['etf_fee.parquet', 'etf_fee.csv', 'etf_fee_gaps.csv',

@@ -41,7 +41,6 @@ import argparse
 import ast
 import difflib
 import json
-import sys
 import time
 from collections import Counter
 from collections.abc import Iterable

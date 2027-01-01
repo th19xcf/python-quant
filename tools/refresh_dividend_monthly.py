@@ -45,7 +45,6 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
-from loguru import logger
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:

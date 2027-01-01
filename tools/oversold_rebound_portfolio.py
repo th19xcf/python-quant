@@ -21,16 +21,13 @@
 from __future__ import annotations
 
 import argparse
-import glob
 import math
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from datetime import date
 
 import numpy as np
 import pandas as pd
-import polars as pl
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oversold_rebound as ob  # noqa: E402

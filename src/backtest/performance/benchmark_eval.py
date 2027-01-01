@@ -20,7 +20,6 @@ import math
 from typing import Iterable
 
 import numpy as np
-import polars as pl
 
 from src.backtest.performance.performance_analyzer import sample_std
 

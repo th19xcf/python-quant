@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import json
 import operator
-import sys
 from dataclasses import dataclass, field
 from datetime import date
 from functools import partial, reduce

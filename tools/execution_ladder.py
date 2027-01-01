@@ -527,7 +527,6 @@ def write_ladder_csv(payload: dict[str, Any], out: Path) -> None:
 
 def selfcheck() -> list[dict[str, Any]]:
     """口径自检：验证五档成本开关单调、时点按预期切换。"""
-    from pathlib import Path as _P
 
     dummy_cost = {'commission_rate': 0.0003, 'min_commission': 5.0,
                   'slippage_bps': 16.5, 'impact_coef': 0.5,

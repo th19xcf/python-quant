@@ -15,7 +15,7 @@
 """
 
 from collections import defaultdict, deque
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Dict, Iterable, List
 
 import numpy as np

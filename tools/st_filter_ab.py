@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -33,7 +32,6 @@ for _p in (ROOT, ROOT / 'tools'):
         sys.path.insert(0, str(_p))
 
 import alpha_authenticity_check as aac
-import baseline_pv_val_equal_weight as base
 import cross_section_score as css
 import factor_lowvol_quantile as f
 import factor_lowvol_variants as v
@@ -322,7 +320,6 @@ def ab() -> None:
                 if bars[m].get(c, 0) >= css.MIN_BARS and c not in st_local[m]]
             for m in months}
     signals = {m: css.month_scores(m, univ[m], panel, quality, mom) for m in months}
-    sig_ep = aac.ep_only_signals(months, univ, panel)
     fin = financial_features(months)
 
     def drop_sets(kind: str) -> Dict[date, Set[str]]:

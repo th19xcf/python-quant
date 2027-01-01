@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic  # noqa: E402
+from src.data.atomic_write import write_text_atomic  # noqa: E402
 from src.data.dataset_contracts import (  # noqa: E402
     write_dataset,
     write_dataset_at,

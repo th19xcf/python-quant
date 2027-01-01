@@ -35,7 +35,6 @@ import argparse
 import json
 import math
 import sys
-from bisect import bisect_left
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Tuple

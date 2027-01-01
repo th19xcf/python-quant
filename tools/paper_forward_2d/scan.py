@@ -95,11 +95,7 @@ def scan_day(day: str):
         if dd.size < MIN_LISTED + 1:
             continue
         fac = df['hfq_factor'].to_numpy().astype(float)[m]
-        o = df['open'].to_numpy().astype(float)[m] * fac
         c = df['close'].to_numpy().astype(float)[m] * fac
-        hi = df['high'].to_numpy().astype(float)[m] * fac
-        lo = df['low'].to_numpy().astype(float)[m] * fac
-        pct = df['pct_chg'].to_numpy().astype(float)[m]
         rawc = df['close'].to_numpy().astype(float)[m]
         di = dd.astype('int32')
         pos = np.searchsorted(cal_i32, di)

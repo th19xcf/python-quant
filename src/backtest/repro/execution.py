@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Sequence
 
 #: 逐值比对盲区：浮点按绝对误差比较，其余类型必须完全相等。
 DEFAULT_TOLERANCE = 1e-12

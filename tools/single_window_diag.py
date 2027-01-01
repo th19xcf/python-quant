@@ -251,7 +251,6 @@ def simulate_holdings(frame: pl.DataFrame, config: SimConfig  # noqa: C901
     - daily：date/equity/cash/positions/cost_buy/cost_sell；
     - holdings：date/ts_code/weight（权重以总权益为分母，含现金）。
     """
-    from src.backtest.costs.cost_model import CostModel
 
     rules = ExecutionRules()
     cost_model = config.make_cost_model()

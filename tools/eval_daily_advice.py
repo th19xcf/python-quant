@@ -38,7 +38,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import cast
 
-import numpy as np
 import polars as pl
 from loguru import logger
 
@@ -49,7 +48,6 @@ if str(ROOT) not in sys.path:
 from src.advice.config import TIER_PRESETS  # noqa: E402
 from src.advice.extended_factors import (  # noqa: E402
     EXTRA_COLUMNS,
-    FACTOR_LIB_CANDIDATES,
     compute_extended_candidates,
 )
 from src.advice.factor_eval import (  # noqa: E402

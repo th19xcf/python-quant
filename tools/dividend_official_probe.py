@@ -253,7 +253,6 @@ def main() -> int:
                                           pl.col('pb').is_not_null().mean().alias('pb_ok'),
                                           pl.col('pe_cov').min().alias('cov_min')]).sort('index_code'))
 
-    cal = pl.read_csv(OUT / 'official_000015_valuation_recent20.csv', try_parse_dates=True)
     for code, fn in (('000015.SH', 'official_000015_valuation_recent20.csv'),
                      ('000922.CSI', 'official_000922_valuation_recent20.csv')):
         off = pl.read_csv(OUT / fn, try_parse_dates=True)
@@ -272,8 +271,6 @@ def main() -> int:
     etf = load_etf('510880.SH')
     eval_months = month_ends(etf['date'].to_list(), FULL[0], FULL[1])
 
-    pct = {'pe': 'pe2_pct_exp', 'pe60': 'pe2_pct_60',
-           'pb': 'pb_pct_exp', 'pb60': 'pb_pct_60'}
     # 变体命名保持 metric 维度：pe/pb × exp/60
     maps = {'pe_exp': {'pe': 'pe2_pct_exp'}, 'pe_60': {'pe': 'pe2_pct_60'},
             'pb_exp': {'pb': 'pb_pct_exp'}, 'pb_60': {'pb': 'pb_pct_60'}}

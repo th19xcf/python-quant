@@ -654,7 +654,6 @@ def apply_netprofit() -> int:
     改造来源是新浪 ``NETPROFIT``（与 1990–2009 新补行同一口径），因此改完
     该列全区间 1990–2026 无断点。三方证据：新浪合并 / 新浪归母 / 改前东财值。
     """
-    from src.data.atomic_write import write_parquet_atomic
 
     src = store.table_path('income')
     old = pl.read_parquet(src)
@@ -769,7 +768,6 @@ def apply_pre2010(only: str | None = None,
     便于在已落盘后只补某一小段（如现金流量表 1996–1997 的 9 行）；
     此时证据文件另存 ``pre2010_evidence_{only}.md``，不覆盖全量证据。
     """
-    from src.data.atomic_write import write_parquet_atomic
 
     scope = STATEMENT_CN.get(only, '') if only else ''
     if end_before is not None:
@@ -807,7 +805,6 @@ def apply_pre2010(only: str | None = None,
         # 存量逐值零改动
         _assert_rows_unchanged(old, new, key, statement)
 
-        out_path = src
         if DRY_RUN:
             print(f'[DRY-RUN] {statement} 未写入正式文件')
         else:

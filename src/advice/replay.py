@@ -37,11 +37,10 @@ from src.advice.scoring import (
 from src.advice.turnover import (
     TradeIntent,
     apply_turnover_cap,
-    count_trading_days,
     entry_allowed,
     update_holding,
 )
-from src.advice.universe import build_meta, list_local_stock_codes, load_name_map
+from src.advice.universe import build_meta, list_local_stock_codes
 from src.risk.execution_rules import ExecutionRules
 from src.utils.config import get_config
 

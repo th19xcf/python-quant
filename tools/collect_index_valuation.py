@@ -34,7 +34,7 @@ import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import numpy as np
 import polars as pl
@@ -313,7 +313,6 @@ def _sha256(path: Path) -> str:
 
 
 def write_table(frame: pl.DataFrame) -> None:
-    from src.data.atomic_write import write_parquet_atomic  # noqa: PLC0415
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     # 正式表按 index_valuation 契约受控写入并登记。

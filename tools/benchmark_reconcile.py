@@ -19,9 +19,7 @@
 from __future__ import annotations
 
 import glob
-import json
 import sys
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -216,7 +214,6 @@ def main() -> int:
     if mp.exists():
         mk = pl.read_parquet(mp)
         print('market.parquet 列:', mk.columns, mk.shape, flush=True)
-        dcol = 'trade_date' if 'trade_date' in mk.columns else 'date'
         rcol = next((c for c in ('ew_ret', 'mkt_ret', 'ret') if c in mk.columns), None)
         if rcol:
             r_all = mk[rcol].to_numpy().astype('float64')

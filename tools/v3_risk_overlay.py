@@ -43,7 +43,6 @@ import factor_exclusion_list as e
 import factor_lowvol_checks as c
 import factor_lowvol_quantile as f
 import factor_lowvol_variants as v
-from loguru import logger
 
 from src.backtest.engine.input_contract import BAR_CONTRACT
 from src.backtest.engine.portfolio_backtest_engine import PortfolioBacktestEngine

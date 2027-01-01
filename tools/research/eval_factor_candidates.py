@@ -33,7 +33,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 from scipy.stats import rankdata, spearmanr
-from scipy.stats import t as t_dist
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))

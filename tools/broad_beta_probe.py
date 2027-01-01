@@ -40,7 +40,6 @@ from __future__ import annotations
 import bisect
 import json
 import math
-import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -212,7 +211,6 @@ def sim_single(df: pl.DataFrame, targets: Dict[date, float],
     traded = 0
     cost_sum = 0.0
     rf_daily = CASH_RATE / 252.0
-    exec_days = sorted(exec_queue)
 
     for d in dates[start_i:]:
         if d not in dset:
@@ -401,8 +399,6 @@ def sim_combo(etf: pl.DataFrame, alpha_dates: List[date], alpha_nav: np.ndarray,
             exec_map[cal[j]] = 1
 
     # 初始建仓：首个有行情的交易日按目标权重一次建好；零成交则顺延
-    w_b = max(0.0, min(1.0, MAX_INVEST * ratio))
-    w_a = MAX_INVEST - w_b
     beta_units = 0.0
     last_nav = a_nav.get(cal[0])
     if last_nav is None:

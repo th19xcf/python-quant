@@ -51,7 +51,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.adj_factor_calculator import AdjFactorCalculator  # noqa: E402
-from src.data.atomic_write import write_parquet_atomic  # noqa: E402
 from src.data.factors_manifest import write_factors_manifest  # noqa: E402
 from src.data.local_store.fund_factors import (  # noqa: E402
     FUND_FACTOR_MAX,

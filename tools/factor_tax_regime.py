@@ -31,7 +31,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List
 
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 for _p in (ROOT, ROOT / 'tools'):

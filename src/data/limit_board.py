@@ -78,7 +78,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -88,7 +87,7 @@ import polars as pl
 from loguru import logger
 
 from src.core.market_rules import ExecutionRules
-from src.data.atomic_write import write_parquet_atomic, write_text_atomic
+from src.data.atomic_write import write_text_atomic
 from src.data.dataset_contracts import write_dataset
 from src.data.local_store.paths import (
     QuoteGlobError,
