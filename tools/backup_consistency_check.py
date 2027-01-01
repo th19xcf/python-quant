@@ -82,6 +82,12 @@ HTML 等原件按设计只落备份仓磁盘、不入任何一仓 git（两仓 `
 「``_archive`` 预期独有 N 件」，既不进 ``extra`` 也不判红灯；主仓若真有 ``_archive``
 文件不参与比对（该目录只在备份仓存在，主仓同名盘上目录不在对账口径内）。
 
+**规则化豁免**（``EXPECTED_EXTRA_RULES``，2027-01-01 裁定）：``_archive/`` 之外的目录两仓
+都会枚举，主仓删掉某些一次性产物目录后，备份侧副本必然落进 ``extra``。人工裁定「保留备份
+侧副本、不删」的，按路径前缀登记为规则；命中三条件必须同时成立——① 主仓侧不存在；② 路径
+落在规则前缀下；③ 不属于 git 跟踪范围（git 范围的 extra 表示「提交没镜像」，是真差异，
+不豁免）。条目数按规则码汇总进 ``expected_extra_rules``，报告里逐规则列出，不落逐文件清单。
+
 返回码按「git 跟踪文件」与「磁盘镜像文件」两类分开判定（2026-12-20）：
 
 - git 跟踪文件（``collect_scope``：两仓 ``git ls-files`` 并集 + 主仓未跟踪应入库文件）
@@ -170,6 +176,16 @@ MIRROR_SUBDIRS = backup_tiers.MIRROR_ROOTS
 #: 报告里单列「_archive 预期独有 N 件」供审计。
 EXPECTED_ONLY_SUBDIRS = ('_archive',)
 
+#: 规则化豁免（2027-01-01 裁定，见 ``docs/三仓整理裁定_2027-01-01.md``）：备份侧独有、
+#: 经人工裁定「保留副本不删」的路径前缀 → ``(前缀, 规则码, 理由)``。
+#: 与 :data:`EXPECTED_ONLY_SUBDIRS` 的区别：``_archive/`` 主仓根本没有该目录；这里列的是
+#: 两仓都会枚举的镜像目录，主仓删除后备份侧副本必然落进 ``extra``，按裁定登记为预期项。
+#: 命中还必须满足「不在 git 跟踪范围」，否则仍按真差异报 ``extra``（不误吞）。
+EXPECTED_EXTRA_RULES = (
+    ('reports/', 'reports_deleted_in_main',
+     '主仓已删除的 reports 一次性目录（11 月批次）：保留备份侧副本，不删'),
+)
+
 #: ``--require-clean-git`` 的例外：只落备份仓磁盘、不进任何一仓 git 的原件目录。
 #: 规则排除项（``data/``、``work/``、``_locks/`` 等）由 :func:`is_excluded` 另行过滤。
 GIT_CLEAN_EXEMPT_PREFIXES = EXPECTED_ONLY_SUBDIRS
@@ -218,6 +234,20 @@ def is_excluded(rel: str) -> bool:
     if rel.lower().endswith(EXCLUDED_SUFFIXES):
         return True
     return any(rel.startswith(prefix) for prefix in EXCLUDED_PREFIXES)
+
+
+def expected_extra_rule(rel: str, git_scope: set[str] | None = None) -> str:
+    """规则化豁免：命中返回规则码，未命中返回空串（调用方保证主仓侧确无该文件）。
+
+    ``git_scope`` 为空或路径属于 git 跟踪范围时一律不豁免——那类「只在备份侧」意味着
+    提交没镜像到备份仓，属真差异，必须继续进 ``extra``。
+    """
+    if not git_scope or rel in git_scope:
+        return ''
+    for prefix, code, _reason in EXPECTED_EXTRA_RULES:
+        if rel.startswith(prefix):
+            return code
+    return ''
 
 
 def sha256(path: Path) -> str:
@@ -387,8 +417,10 @@ class ConsistencyReport:
     missing: list[str] = field(default_factory=list)
     behind: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
-    #: 预期独有区（``_archive/``）里只在备份侧存在的原件：只登记、单列计数、不判红灯。
+    #: 预期独有区（``_archive/``）与规则化豁免里只在备份侧存在的文件：只登记、不判红灯。
     expected_extra: list[str] = field(default_factory=list)
+    #: 预期独有件数按来源汇总：``_archive`` 与 :data:`EXPECTED_EXTRA_RULES` 的规则码。
+    expected_extra_rules: dict[str, int] = field(default_factory=dict)
     #: ``--sync`` 本次实际补齐（``copy2`` 且复算一致）的文件数。
     copied: int = 0
     #: 本次对账范围里属于 git 跟踪的路径集合；为空时按「全部视为 git 范围」判定，
@@ -507,6 +539,7 @@ class ConsistencyReport:
             'extra': self.extra,
             'expected_extra_count': len(self.expected_extra),
             'expected_extra': self.expected_extra,
+            'expected_extra_rules': dict(self.expected_extra_rules),
             'git_missing_count': len(self.missing_git),
             'git_behind_count': len(self.behind_git),
             'git_extra_count': len(self.extra_git),
@@ -636,6 +669,7 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
                  write: bool, dry_run: bool = False,
                  stat_cache: dict | None = None,
                  expected_only: set[str] | None = None,
+                 git_scope: set[str] | None = None,
                  workers: int = DEFAULT_JOBS,
                  defer_derived: bool = False) -> ConsistencyReport:
     """一趟遍历：基线命中跳过哈希，差异件（尺寸/mtime 变化、新增、缺失）按 ``workers`` 并发处理。
@@ -644,7 +678,8 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
     （镜像范围内缺失或落后当场 ``copy2`` 并复算，范围外仍只读报错）。凡是两侧哈希
     确认相等的路径都登记进基线；报缺失/落后的路径从基线里删除，下次必重算。
     ``stat_cache``（``collect_mirror_scope`` 回填）命中时直接用枚举期的 stat，
-    不再逐文件二次 stat。
+    不再逐文件二次 stat。``expected_only`` / ``git_scope`` 共同决定「只在备份侧」的分类：
+    ``_archive`` 与规则化豁免（且不在 git 范围）计入 ``expected_extra``，其余进 ``extra``。
     """
     report = ConsistencyReport()
     cache = stat_cache or {}
@@ -661,8 +696,15 @@ def _verify_pass(src_root: Path, dst_root: Path, rels: list[str], *,
         target_stat = cached['dst'] if 'dst' in cached else _file_stat(target)
         if src_stat is None:
             if target_stat is not None:
+                code = ''
                 if expected_only and rel in expected_only:
+                    code = '_archive'
+                else:
+                    code = expected_extra_rule(rel, git_scope)
+                if code:
                     report.expected_extra.append(rel)
+                    report.expected_extra_rules[code] = (
+                        report.expected_extra_rules.get(code, 0) + 1)
                 else:
                     report.extra.append(rel)
             _drop_manifest(manifest, rel)
@@ -731,6 +773,7 @@ def verify(src_root: Path, dst_root: Path, rels: list[str], *, write: bool = Fal
     report = _verify_pass(src_root, dst_root, rels, manifest=manifest,
                           force_hash=full, write=write, dry_run=dry_run,
                           stat_cache=stat_cache, expected_only=expected_only,
+                          git_scope=git_scope,
                           workers=workers, defer_derived=defer_derived)
     report.git_scope = set(git_scope or ())
     report.elapsed_sec = round(time.perf_counter() - started, 1)
@@ -1245,8 +1288,15 @@ def _print_human(report: ConsistencyReport, args: argparse.Namespace, path: Path
     print(f'分类：git 跟踪 缺失 {len(report.missing_git)} / 落后 {len(report.behind_git)} / '
           f'只在备份侧 {len(report.extra_git)}；镜像补齐 {report.copied} 个 / '
           f'补齐后仍不一致 {len(report.mirror_residual)} 个')
-    print(f'_archive 预期独有 {len(report.expected_extra)} 件（只落备份仓不入库，'
-          f'不计入 extra）')
+    if report.expected_extra:
+        detail = ' / '.join(f'{code} {count} 件'
+                            for code, count in sorted(report.expected_extra_rules.items()))
+        print(f'预期独有 {len(report.expected_extra)} 件（{detail}；只落备份侧或已裁定保留，'
+              f'不计入 extra）')
+        reasons = {code: reason for _prefix, code, reason in EXPECTED_EXTRA_RULES}
+        for code, count in sorted(report.expected_extra_rules.items()):
+            if code in reasons:
+                print(f'  EXPECTED {code} {count} 件（{reasons[code]}）')
     coarse = f' / 整秒 mtime 单条重算 {report.coarse}' if report.coarse else ''
     print(f'增量对账：复用 {report.skipped} 个（{_size_text(report.bytes_reused)}，'
           f'未算哈希）/ 重算 {report.hashed} 个（{_size_text(report.bytes_hashed)}）'

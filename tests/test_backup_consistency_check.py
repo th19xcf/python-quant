@@ -157,7 +157,29 @@ def test_main_reports_archive_expected_count(tmp_path: Path, monkeypatch,
     out = capsys.readouterr().out
     assert rc == 0
     assert '只在备份侧 0' in out
-    assert '_archive 预期独有 1 件' in out
+    assert '预期独有 1 件' in out
+    assert '_archive 1 件' in out
+
+
+def test_reports_backup_only_is_rule_exempt_and_does_not_swallow_others(
+        tmp_path: Path) -> None:
+    """主仓已删除的 reports 一次性目录按规则豁免；git 范围与非 reports 的 extra 仍照旧判红。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    exempt = 'reports/data_audit_2026-11-07/a.json'
+    git_only = 'reports/kept.md'
+    other = 'config/x.json'
+    for rel in (exempt, git_only, other):
+        _write(dst / rel, 'x\n')
+
+    report = bcc.verify(src, dst, [exempt, git_only, other],
+                        git_scope={git_only, other})
+
+    assert report.expected_extra == [exempt]
+    assert report.expected_extra_rules == {'reports_deleted_in_main': 1}
+    assert set(report.extra) == {git_only, other}
+    assert report.blocking is True
+    assert bcc.expected_extra_rule(exempt) == ''
 
 
 def test_write_report_contains_mismatch_lists(tmp_path: Path) -> None:
