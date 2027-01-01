@@ -377,15 +377,8 @@ def score_weights_sha256(document: dict) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def load_score_weights(path: str | Path | None = None
-                       ) -> dict[str, tuple[FactorSpec, ...]]:
-    """从版本化权重文件加载三档 ``(column, label, weight, direction)``。
-
-    严格模式：文件缺失、JSON 非法、字段缺失、哈希不符、列名不在清单或未被使用、
-    权重非有限正数、档内绝对权重和偏离 1.0，一律抛 ``SpecError`` 并点名字段，
-    不静默回退任何代码内常量。
-    """
-    resolved = Path(path) if path is not None else SCORE_WEIGHTS_PATH
+def _read_weights_document(resolved: Path) -> dict:
+    """读取并解析权重文件，保证顶层是 JSON 对象。"""
     try:
         raw = resolved.read_text(encoding='utf-8')
     except OSError as exc:
@@ -396,6 +389,11 @@ def load_score_weights(path: str | Path | None = None
         raise SpecError(f'打分权重文件不是合法 JSON: {resolved}（{exc}）') from exc
     if not isinstance(document, dict):
         raise SpecError(f'打分权重文件顶层必须是 JSON 对象: {resolved}')
+    return document
+
+
+def _validate_weights_header(document: dict, resolved: Path) -> set[str]:
+    """校验必备字段、字符串字段、columns 清单与 sha256，返回列名集合。"""
     for name in SCORE_WEIGHTS_REQUIRED_FIELDS:
         if name not in document:
             raise SpecError(f'打分权重文件缺少字段: {name}（{resolved}）')
@@ -414,6 +412,11 @@ def load_score_weights(path: str | Path | None = None
         raise SpecError(
             f'打分权重文件字段 sha256 校验失败: 记录 {document["sha256"]!r}，'
             f'实算 {expected_sha!r}（{resolved}）')
+    return set(declared)
+
+
+def _validate_tiers_shell(document: dict, resolved: Path) -> dict:
+    """校验 tiers 顶层结构：必须是 JSON 对象且档位键都在 ``TIER_KEYS`` 内。"""
     tiers = document['tiers']
     if not isinstance(tiers, dict):
         raise SpecError(f'打分权重文件字段 tiers 必须是 JSON 对象（{resolved}）')
@@ -421,58 +424,78 @@ def load_score_weights(path: str | Path | None = None
     if unknown:
         raise SpecError(
             f'打分权重文件 tiers 含未知档位: {unknown}（可用 {list(TIER_KEYS)}）')
-    declared_set = set(declared)
+    return tiers
+
+
+def _parse_tier(key: str, entries: object, declared_set: set[str],
+                resolved: Path) -> tuple[FactorSpec, ...]:
+    """校验并解析单档权重条目；档内绝对权重和必须为 1.0（±1e-9）。"""
+    if not isinstance(entries, list) or not entries:
+        raise SpecError(
+            f'打分权重文件字段 tiers.{key} 缺失或不是非空数组（{resolved}）')
+    specs: list[FactorSpec] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        prefix = f'tiers.{key}[{index}]'
+        if not isinstance(entry, dict):
+            raise SpecError(f'打分权重文件 {prefix} 必须是 JSON 对象（{resolved}）')
+        for name in ('column', 'label', 'weight', 'direction'):
+            if name not in entry:
+                raise SpecError(
+                    f'打分权重文件 {prefix} 缺少字段: {name}（{resolved}）')
+        column = entry['column']
+        if column not in declared_set:
+            raise SpecError(
+                f'打分权重文件列名不匹配: {prefix}.column={column!r} '
+                f'不在 columns 清单内（{resolved}）')
+        if column in seen:
+            raise SpecError(
+                f'打分权重文件 {prefix} 列名重复: {column!r}（{resolved}）')
+        label = entry['label']
+        if not isinstance(label, str) or not label.strip():
+            raise SpecError(
+                f'打分权重文件 {prefix}.label 必须是非空字符串（{resolved}）')
+        weight = entry['weight']
+        if (isinstance(weight, bool) or not isinstance(weight, (int, float))
+                or not math.isfinite(weight) or weight <= 0.0):
+            raise SpecError(
+                f'打分权重文件权重值异常: {prefix}.weight={weight!r}，'
+                f'须为有限正数（{resolved}）')
+        direction = entry['direction']
+        if direction not in (1, -1):
+            raise SpecError(
+                f'打分权重文件取值越界: {prefix}.direction={direction!r}，'
+                f'只能是 1 或 -1（{resolved}）')
+        seen.add(column)
+        specs.append(FactorSpec(column=column, label=label,
+                                weight=float(weight),
+                                direction=float(direction)))
+    total = sum(abs(spec.weight) for spec in specs)
+    if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
+        raise SpecError(
+            f'打分权重和异常: tiers.{key} 绝对权重和={total:.12f}，'
+            f'须为 1.0（±1e-9）（{resolved}）')
+    return tuple(specs)
+
+
+def load_score_weights(path: str | Path | None = None
+                       ) -> dict[str, tuple[FactorSpec, ...]]:
+    """从版本化权重文件加载三档 ``(column, label, weight, direction)``。
+
+    严格模式：文件缺失、JSON 非法、字段缺失、哈希不符、列名不在清单或未被使用、
+    权重非有限正数、档内绝对权重和偏离 1.0，一律抛 ``SpecError`` 并点名字段，
+    不静默回退任何代码内常量。
+    """
+    resolved = Path(path) if path is not None else SCORE_WEIGHTS_PATH
+    document = _read_weights_document(resolved)
+    declared_set = _validate_weights_header(document, resolved)
+    tiers = _validate_tiers_shell(document, resolved)
     used: set[str] = set()
     weights: dict[str, tuple[FactorSpec, ...]] = {}
     for key in TIER_KEYS:
-        entries = tiers.get(key)
-        if not isinstance(entries, list) or not entries:
-            raise SpecError(
-                f'打分权重文件字段 tiers.{key} 缺失或不是非空数组（{resolved}）')
-        specs: list[FactorSpec] = []
-        seen: set[str] = set()
-        for index, entry in enumerate(entries):
-            prefix = f'tiers.{key}[{index}]'
-            if not isinstance(entry, dict):
-                raise SpecError(f'打分权重文件 {prefix} 必须是 JSON 对象（{resolved}）')
-            for name in ('column', 'label', 'weight', 'direction'):
-                if name not in entry:
-                    raise SpecError(
-                        f'打分权重文件 {prefix} 缺少字段: {name}（{resolved}）')
-            column = entry['column']
-            if column not in declared_set:
-                raise SpecError(
-                    f'打分权重文件列名不匹配: {prefix}.column={column!r} '
-                    f'不在 columns 清单内（{resolved}）')
-            if column in seen:
-                raise SpecError(
-                    f'打分权重文件 {prefix} 列名重复: {column!r}（{resolved}）')
-            label = entry['label']
-            if not isinstance(label, str) or not label.strip():
-                raise SpecError(
-                    f'打分权重文件 {prefix}.label 必须是非空字符串（{resolved}）')
-            weight = entry['weight']
-            if (isinstance(weight, bool) or not isinstance(weight, (int, float))
-                    or not math.isfinite(weight) or weight <= 0.0):
-                raise SpecError(
-                    f'打分权重文件权重值异常: {prefix}.weight={weight!r}，'
-                    f'须为有限正数（{resolved}）')
-            direction = entry['direction']
-            if direction not in (1, -1):
-                raise SpecError(
-                    f'打分权重文件取值越界: {prefix}.direction={direction!r}，'
-                    f'只能是 1 或 -1（{resolved}）')
-            seen.add(column)
-            used.add(column)
-            specs.append(FactorSpec(column=column, label=label,
-                                    weight=float(weight),
-                                    direction=float(direction)))
-        total = sum(abs(spec.weight) for spec in specs)
-        if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
-            raise SpecError(
-                f'打分权重和异常: tiers.{key} 绝对权重和={total:.12f}，'
-                f'须为 1.0（±1e-9）（{resolved}）')
-        weights[key] = tuple(specs)
+        specs = _parse_tier(key, tiers.get(key), declared_set, resolved)
+        used.update(spec.column for spec in specs)
+        weights[key] = specs
     unused = sorted(declared_set - used)
     if unused:
         raise SpecError(

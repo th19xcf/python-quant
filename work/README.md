@@ -6,7 +6,7 @@
 
 | 分区 | 放什么 | 入库 |
 |---|---|---|
-| `work/records/` | **会话产出的一次性记录**（某次判决、盘点、体检的结论文档；`.md` / `.csv`）。**全项目共用的治理数据留在 `docs/`**，不搬进 `work/` | 是（白名单放行） |
+| `work/records/` | **会话产出的一次性记录**（某次判决、盘点、体检的结论文档，只入库 `*.md`；csv/parquet 等明细可落盘但不入库）。**全项目共用的治理数据留在 `docs/`**，不搬进 `work/` | 是（白名单放行，仅 md） |
 | `work/logs/` | 运行日志、分步记录、断点 `progress.csv` / `state.json`、`*.jsonl`、stdout/stderr 抓取 | 否 |
 | `work/_scratch/` | 一次性脚本、调试中间件、临时导出与草稿 | 否 |
 | `D:\quant-cache\` | 大文件（原始包、`parquet`、>50MB 的中间产物），**不放 `work/`，也不放 `data/`**（`data/` 只放正式数据） | 否（仓外） |
@@ -26,6 +26,7 @@
 ## 三、`.gitignore` 对齐说明（最小改动）
 
 - 原规则（第 236 行起）已是 `/work/*` 整体忽略 + 三条白名单；本次**只新增三行白名单**：`!/work/README.md`（本文件）、`!/work/records/`、`!/work/records/**`；无删改、无重排。
+- **2026-12-31 收窄**（ce1c0c88）：`records` 放行范围从 `**` 收窄为仅 `*.md`——现行 `.gitignore` 实际为 `!/work/records/` + `/work/records/*` + `!/work/records/*.md`，csv/parquet 明细不再入库；本节最初的 `**` 描述仅保留作历史记录，以现行 `.gitignore` 为准。
 - **2026-12-31 收窄（提交 `ce1c0c88`）**：`records/` 的放行范围由整目录 `!/work/records/**` 收窄为**仅 `*.md`**——现行写法为 `!/work/records/` + `/work/records/*` + `!/work/records/*.md`，即 `records/` 下只有 Markdown 记录入库，`csv` / `parquet` 等明细仍被忽略。
 - 与既有 handoff / 预注册 / `oos_forward/` 白名单**并存不冲突**（同属 `!` 放行，互不覆盖）。
 - `work/logs/`、`work/_scratch/` **无需新增条目**：`/work/*` 已覆盖；第 119 行 `logs/*` 对任意层级 `logs/` 目录同样生效，属重复冗余，为「最小改动」保留原样不动。
