@@ -243,6 +243,18 @@ research/events/data/**/*.parquet
 !/work/records/
 /work/records/*
 !/work/records/*.md
+# ⑤ RD-10 型前向记录 work/不买名单剔除_2026-11-26/forward/：与 work/oos_forward/ 同型同口径的
+#    强制跟踪例外（.trae/rules/research-discipline.md RD-10）。父目录被上面的 /work/* 排除时 git 不
+#    会递归（父目录被排除则子路径无法再被 ! 救回），故照 work/records/ 的既有写法：先解锁该父目录，
+#    再把同目录其它文件按原样重新排除，最后解锁 forward/ 目录与其文件。
+!/work/不买名单剔除_2026-11-26/
+/work/不买名单剔除_2026-11-26/*
+!/work/不买名单剔除_2026-11-26/forward/
+!/work/不买名单剔除_2026-11-26/forward/**
+# ⑥ 已入库的历史例外（grandfathered）：work/基准口径议案_2026-12-23.md 在 /work/* 规则生效前已被
+#    跟踪，按「历史只增不重写」保持原位与跟踪状态（不移文件、不 git rm）。此处仅为归档说明，不追加
+#    ! 白名单、不改 /work/* 的匹配行为，故它仍会在 git ls-files -ci 中作为被忽略的已跟踪文件出现，
+#    判定仍由上面的 /work/* 得出。
 
 # 外部输入白名单镜像目录（只存在于备份仓库，存放 E:\www\tmp 被引用的子集，仅靠镜像保障）
 _external_inputs/
