@@ -195,6 +195,32 @@ def test_main_exposes_oneline_and_no_push_flags() -> None:
     assert '--allow-unstaged' in text
 
 
+def test_work_layout_gate_warns_without_blocking(monkeypatch, capsys) -> None:
+    """work/ 顶层白名单内静默、白名单外只提示；开关置空/置值分别对应两态。"""
+    monkeypatch.delenv(fc.WORK_LAYOUT_GATE_ENV, raising=False)
+    allowed = [
+        fc.Change('M', 'work/README.md'),
+        fc.Change('?', 'work/handoff_2026-12-31.md'),
+        fc.Change('A', 'work/records/factor全量重建归因_2026-12-30.md'),
+        fc.Change('M', 'work/oos_forward/records.csv'),
+        fc.Change('M', 'tools/finalize_commit.py'),
+    ]
+    assert fc.warn_work_layout(allowed) == []
+    assert capsys.readouterr().err == ''
+
+    mixed = [*allowed, fc.Change('M', 'work/日更耗时分析_2026-12-30.md'),
+             fc.Change('D', 'work/旧件.csv')]
+    assert fc.warn_work_layout(mixed) == ['work/日更耗时分析_2026-12-30.md']
+    err = capsys.readouterr().err
+    assert 'work/ 顶层落位提示' in err and '不阻断' in err
+    assert 'work/日更耗时分析_2026-12-30.md' in err
+    assert '  work/README.md' not in err
+
+    monkeypatch.setenv(fc.WORK_LAYOUT_GATE_ENV, '1')
+    assert fc.warn_work_layout(mixed) == []
+    assert capsys.readouterr().err == ''
+
+
 def _init_repo(tmp_path: Path) -> Path:
     """建一个带初始提交的临时仓库，用于验证暂存护栏。"""
     repo = tmp_path / 'repo'

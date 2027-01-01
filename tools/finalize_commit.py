@@ -56,6 +56,11 @@
    （或 ``QUANT_TOKEN_GATE_OWNER``），责任人缺失即拒提交；跳过时写
    ``work/logs/token_gate_skip.log``（第 4 列为责任人，``unassigned`` 即未签收，
    次日复核自动升级待派）。
+10. work 顶层落位提示（提交前，默认开启，**只提示不阻断**）：本次提交清单里 ``work/``
+   顶层出现白名单外的条目（``*handoff*.md`` / ``*预注册*.md`` / ``README.md`` /
+   ``oos_forward/`` / ``records/``）时，向 stderr 打印归位提示（按 ``work/README.md``
+   迁 ``records/`` 或 ``_scratch/``）。历史件保持原位，故不阻断；开关
+   ``QUANT_SKIP_WORK_LAYOUT_GATE`` 非空即关闭。
 
 幂等：重复执行同一条命令时，若 ``--paths`` 已无改动且 HEAD 的提交信息与
 ``--message`` 一致，直接打印「无改动」并返回 0，不产生空提交、不重复推送。
@@ -90,7 +95,8 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
+from fnmatch import fnmatch
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,6 +168,12 @@ TOKEN_GATE_OWNER_PLACEHOLDERS = frozenset({'unassigned', 'unknown', 'none', '-'}
 MODEL_ENV = 'QUANT_SESSION_MODEL'
 #: 调用数 >40 时必须先存在的进度记录文件。
 PROGRESS_FILE = ROOT / 'work' / 'progress.md'
+#: work/ 顶层落位门禁（只提示不阻断）：本次提交清单里 work/ 顶层的条目须落在白名单内，
+#: 白名单与 ``work/README.md`` + ``.gitignore`` 的放行范围一致，改规则时两处同改。
+WORK_TOPLEVEL_GLOBS = ('*handoff*.md', '*预注册*.md')
+WORK_TOPLEVEL_NAMES = frozenset({'README.md', 'oos_forward', 'records'})
+#: 关掉落位提示的开关（环境变量非空即关闭；只提示不阻断，故不要求理由与责任人）。
+WORK_LAYOUT_GATE_ENV = 'QUANT_SKIP_WORK_LAYOUT_GATE'
 #: 逃生口留痕日志（跳过门禁时必须写一行）。
 TOKEN_GATE_SKIP_LOG = ROOT / 'work' / 'logs' / 'token_gate_skip.log'
 #: 会话事件缓存根的显式覆盖（测试与 ``--session-usage-root`` 用）；``None`` 时按
@@ -354,6 +366,50 @@ def check_selected_verdicts(chosen: list[Change]) -> None:
             failures.append(f'{change.path}：{detail}')
     if failures:
         raise FinalizeError('verdict 门禁不通过：' + '｜'.join(failures))
+
+
+def work_toplevel_allowed(name: str) -> bool:
+    """``work/`` 顶层条目是否落在白名单（与 ``work/README.md`` + ``.gitignore`` 放行范围一致）。"""
+    if name in WORK_TOPLEVEL_NAMES:
+        return True
+    return any(fnmatch(name, pattern) for pattern in WORK_TOPLEVEL_GLOBS)
+
+
+def work_layout_offenders(changes: list[Change]) -> list[str]:
+    """本次改动里落在 ``work/`` 顶层、且不在白名单的路径（删除项不算）。"""
+    offenders: set[str] = set()
+    for change in changes:
+        if change.status == 'D':
+            continue
+        parts = PurePosixPath(change.path).parts
+        if len(parts) < 2 or parts[0] != 'work':
+            continue
+        if work_toplevel_allowed(parts[1]):
+            continue
+        offenders.add(change.path)
+    return sorted(offenders)
+
+
+def warn_work_layout(changes: list[Change]) -> list[str]:
+    """``work/`` 顶层落位提示：只打印、不阻断提交（历史件原地不动，避免误伤）。
+
+    返回命中的路径供测试断言；``QUANT_SKIP_WORK_LAYOUT_GATE`` 非空时直接跳过。
+    """
+    if os.environ.get(WORK_LAYOUT_GATE_ENV):
+        return []
+    offenders = work_layout_offenders(changes)
+    if not offenders:
+        return []
+    tops = sorted({PurePosixPath(path).parts[1] for path in offenders})
+    allowed = '、'.join([*sorted(WORK_TOPLEVEL_NAMES), *WORK_TOPLEVEL_GLOBS])
+    print(f'work/ 顶层落位提示：{len(offenders)} 项不在白名单（{allowed}），'
+          '请按 work/README.md 归位到 records/ 或 _scratch/（只提示，不阻断本次提交）：',
+          file=sys.stderr)
+    for name in tops[:10]:
+        print(f'  work/{name}', file=sys.stderr)
+    if len(tops) > 10:
+        print(f'  …另 {len(tops) - 10} 项', file=sys.stderr)
+    return offenders
 
 
 def _family(path: str) -> str:
@@ -2069,6 +2125,7 @@ def finalize_apply(
     push = not bool(getattr(args, 'no_push', False))
     emit = (lambda *a, **k: None) if quiet else print
     check_selected_verdicts(chosen)
+    warn_work_layout(chosen)
     head = commit_paths(
         expected, message, allow_unstaged=bool(getattr(args, 'allow_unstaged', False))
     )
