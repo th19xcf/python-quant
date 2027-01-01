@@ -5487,6 +5487,71 @@ def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
     return False, detail
 
 
+#: gate_<日>.json ``version_audit.stale`` 的派生表 → 日更链内可重建它的步骤键。
+#: 依据 ``src.data.data_version.DERIVED_TABLES`` 注册表逐表核对各 producer 在
+#: ``STEP_PLAN`` 命令字典里的实际落点（2027-01-02）：换手率派生随本地行情构建、
+#: ETF 候选池随 pool 周更、分层表随 universe_layers 周更。不在映射内的表
+#: （如 research_inputs/analysis_monthly）不在日更链内，只能研究工具手工重建。
+GATE_STALE_TABLE_TO_STEP: dict[str, str] = {
+    'meta/multi_asset/etf_pool.parquet': 'pool',
+    'meta/breadth/breadth_daily.parquet': 'breadth',
+    'meta/breadth/breadth_ma_daily.parquet': 'breadth_ma',
+    'factors/stock_turnover.parquet': 'build',
+    'meta/st/st_intervals.parquet': 'st',
+    'meta/universe/layers/l5_pool.parquet': 'universe_layers',
+    'meta/state/state_vector_daily.parquet': 'state_vector',
+}
+
+
+def _gate_resume_hint_from_report(payload: dict) -> str:
+    """从已解析的 ``gate_<日>.json`` 生成精确续跑建议（纯函数，便于测试）。
+
+    12-29 实测教训：gate 判 ``stale_two_days`` 失败后人工尾段整体重跑多花 369s，
+    root cause 是「落后表未重建 → 人工整段重跑」。这里把 ``version_audit.stale``
+    映射到日更链内的重建步骤，按 ``STEP_PLAN`` 顺序取最早步骤给出
+    ``--resume-from`` 命令——resume-from 语义是从该步跑至尾段，天然覆盖
+    「重建落后表 + 复验 gate」，并自动跳过 backup/consistency 等与重建无关的前序。
+    """
+    audit = (payload.get('checks') or {}).get('version_audit') or {}
+    stale = [str(name) for name in (audit.get('stale') or [])]
+    if not stale:
+        return ''
+    order = [spec[0] for spec in STEP_PLAN]
+    mapped: dict[str, str] = {}
+    outside: list[str] = []
+    for table in stale:
+        step = GATE_STALE_TABLE_TO_STEP.get(table)
+        if step is None or step not in order:
+            outside.append(table)
+        else:
+            mapped.setdefault(step, table)
+    two_days = (audit.get('stale_two_days') or {}).get('tables') or []
+    suffix = '；其中连续两日落后：' + '，'.join(
+        sorted({str(name) for name in two_days})) if two_days else ''
+    if not mapped:
+        return (f'；stale 表均不在日更链内（{", ".join(outside)}），'
+                f'无自动续跑建议，请人工处理{suffix}')
+    steps = sorted(mapped, key=order.index)
+    pair = '，'.join(f'{table}→{step}' for step, table in
+                     sorted(mapped.items(), key=lambda kv: order.index(kv[0])))
+    outside_note = f'；链外表（人工处理）：{", ".join(outside)}' if outside else ''
+    return (f'；精确续跑：python tools/daily_update.py '
+            f'--resume-from {steps[0]}（重建 {pair}）{outside_note}{suffix}')
+
+
+def _gate_resume_hint(plan: _Plan) -> str:
+    """读取当日 ``gate_<日>.json`` 生成续跑建议；报告缺失或不可解析返回空串。"""
+    gate_path = ROOT / 'artifacts' / 'data_gate' / f'gate_{plan.latest:%Y%m%d}.json'
+    try:
+        payload = json.loads(gate_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return ''
+    try:
+        return _gate_resume_hint_from_report(payload)
+    except Exception:  # noqa: BLE001 - 建议生成失败不得影响 gate 判定本身
+        return ''
+
+
 def _step_gate(plan: _Plan) -> tuple[bool, str]:
     """每日数据门禁：同进程调用 ``tools/daily_data_gate.py``。
 
@@ -5509,7 +5574,12 @@ def _step_gate(plan: _Plan) -> tuple[bool, str]:
         return False, f'门禁未跑通：{type(exc).__name__}: {exc}'
     _step_metrics().note_call(label, time.perf_counter() - started)
     _append_console(label, 'stdout', buffer.getvalue())
-    return code == 0, f'rc={code}'
+    detail = f'rc={code}'
+    if code != 0:
+        # 失败时给出精确续跑建议（stale 表 → 重建步骤 → --resume-from），
+        # 替代 12-29 那种人工尾段整体重跑（实测多花 369s）。
+        detail += _gate_resume_hint(plan)
+    return code == 0, detail
 
 
 def _step_backup_gate_artifacts() -> tuple[bool, str]:
