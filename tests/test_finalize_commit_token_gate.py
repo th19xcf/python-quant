@@ -30,14 +30,15 @@ def _write_log(path: Path, rows: list[dict[str, str]]) -> None:
             writer.writerow({field: row.get(field, '') for field in token_log.FIELDS})
 
 
-def _row(topic: str, calls: str, *, day: str | None = None) -> dict[str, str]:
+def _row(topic: str, calls: str, *, day: str | None = None,
+         duration: str = '20') -> dict[str, str]:
     return {
         token_log.COLUMNS['date']: day or date.today().isoformat(),
         token_log.COLUMNS['task_id']: 'commit_tmp0001',
         token_log.COLUMNS['topic']: topic,
         token_log.COLUMNS['task_class']: 'engineering',
         token_log.COLUMNS['calls']: calls,
-        token_log.COLUMNS['duration']: '20',
+        token_log.COLUMNS['duration']: duration,
     }
 
 
@@ -132,6 +133,56 @@ def test_passes_when_row_tolerance_and_progress_all_satisfied(tmp_path):
 
     assert gate.skipped is False
     assert gate.note == ''
+
+
+# ---------------------------------------------------------------------------
+# 必填实测字段（2027-01-02）：调用数 / 耗时缺任一项即硬阻断，多行按最近可解析值聚合。
+# ---------------------------------------------------------------------------
+
+
+def test_required_fields_present_passes(tmp_path):
+    """两字段齐全 → 放行；同主题多行时按最近一个可解析数字聚合。"""
+    log = tmp_path / 'token_log.csv'
+    _write_log(log, [
+        _row(TOPIC, '11', duration='19'),
+        {**_row(TOPIC, 'unmeasured', duration=''),
+         token_log.COLUMNS['task_id']: 'commit_tmp0002'},
+        _row(TOPIC, '12', duration='20'),
+    ])
+
+    gate = fc.check_token_gate(_args(), MESSAGE, token_log_path=log,
+                               progress_path=tmp_path / 'progress.md')
+
+    assert gate.skipped is False
+
+
+def test_required_fields_missing_calls_rejected(tmp_path):
+    """调用数 unmeasured → 拒提交，报出缺项与待补行号。"""
+    log = tmp_path / 'token_log.csv'
+    _write_log(log, [_row(TOPIC, 'unmeasured')])
+
+    with pytest.raises(fc.FinalizeError) as excinfo:
+        fc.check_token_gate(_args(), MESSAGE, token_log_path=log,
+                            progress_path=tmp_path / 'progress.md')
+
+    text = str(excinfo.value)
+    assert '工具调用数' in text
+    assert '第 2 行' in text
+    assert '已拒绝提交' in text
+
+
+def test_required_fields_missing_duration_rejected(tmp_path):
+    """耗时为空 → 拒提交，报出缺项与待补行号。"""
+    log = tmp_path / 'token_log.csv'
+    _write_log(log, [_row(TOPIC, '12', duration='unknown')])
+
+    with pytest.raises(fc.FinalizeError) as excinfo:
+        fc.check_token_gate(_args(calls=12), MESSAGE, token_log_path=log,
+                            progress_path=tmp_path / 'progress.md')
+
+    text = str(excinfo.value)
+    assert '耗时' in text
+    assert '第 2 行' in text
 
 
 def test_token_row_json_supplies_declared_values(tmp_path):
