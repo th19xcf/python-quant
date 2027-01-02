@@ -20,6 +20,14 @@ DAILY_DIR = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'daily'
 
 #: 显式白名单：文件名 → 模块级名字 → 允许的理由（新增条目必须写清为什么不是字面量）。
 ALLOWED: dict[str, dict[str, str]] = {
+    'common.py': {
+        'logger': '主文件 logger 的延迟引用（__getattr__ 转发 du.logger），只读；不搬一份是'
+                  '为了让测试替身 du.logger 继续生效（M11）',
+        'DAILY_LOG': '主文件路径常量的延迟引用（read_text 经 __getattr__ 转发 du.DAILY_LOG），'
+                     '只读；该常量是测试打桩目标，写死一份会让替身失效',
+        'STEP_PERIODIC_OUTPUTS': '主文件周期输出登记表的延迟引用（.get 转发），只读查表，M11 原样搬迁',
+        'PERIODIC_MUST_WRITE': '主文件周期必写清单的延迟引用（__contains__ 转发），只读查表',
+    },
     'stepspec.py': {
         'STEP_PARALLEL_POOLS': '两个 frozenset 求并集，只读（M1 原样搬迁）',
         'STEP_SHARED_MANIFEST_LOCKS': '只读查表：步骤 → 共享 manifest，建完即不再写入',

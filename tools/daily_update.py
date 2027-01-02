@@ -192,7 +192,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import polars as pl  # noqa: E402
 from loguru import logger  # noqa: E402
 
 from src.data.atomic_write import (  # noqa: E402
@@ -218,6 +217,15 @@ from src.utils.env_settings import (  # noqa: E402
     daily_fill_workers,  # noqa: F401 - 测试经 ``du.`` 取用
     daily_lock_max_hours,
     manifest_hash_cache_override,
+)
+from tools.daily.common import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
+    _append_console,
+    _daily_index_end,
+    _quote_sidecar_ledger_only,
+    _read_log_tail,
+    _register_periodic_outputs,
+    _skip,
+    _tool,
 )
 from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑键
     _Plan,
@@ -250,7 +258,7 @@ from tools.daily.runtime import (  # noqa: E402 - 纯搬迁：执行体 / 池 / 
     DEPENDENCY_MISSING_PREFIX,  # noqa: F401 - 同上
     DETAIL_LINE_MAX_CHARS,  # noqa: F401 - 同上
     PRECHECK_SKIP_CATEGORY,  # noqa: F401 - 同上
-    SKIP_TAG,
+    SKIP_TAG,  # noqa: F401 - 同上
     SOURCE_LAG_RETRY_HINT,  # noqa: F401 - 同上
     WARNING_CATEGORY,  # noqa: F401 - 同上
     WARNING_TAG,  # noqa: F401 - 测试经 ``du.`` 取用
@@ -716,22 +724,6 @@ def _parse_date(text: str | None) -> date | None:
 
 
 
-def _daily_index_end(root: Path, kinds: Sequence[str] | None = None) -> date | None:
-    """``meta/daily_index.parquet`` 的末日（可按 data_type 过滤）；只读。"""
-    path = root / 'meta' / 'daily_index.parquet'
-    if not path.is_file():
-        return None
-    try:
-        frame = pl.read_parquet(path, columns=['data_type', 'end'])
-    except (OSError, pl.exceptions.PolarsError):
-        return None
-    if kinds is not None:
-        frame = frame.filter(pl.col('data_type').is_in(list(kinds)))
-    if frame.is_empty():
-        return None
-    return _to_date(frame['end'].max())
-
-
 def _recent_completed_trade_day(root: Path, now: datetime | None = None) -> date:
     """交易日历里最近一个「已完成」交易日（15:05 前当日 K 线未完成，取前一交易日）。"""
     from src.data.trading_calendar import get_calendar  # noqa: PLC0415
@@ -991,20 +983,6 @@ def _run_fill(config: Any, store: LocalQuoteStore, latest: date, *,
 def _console_log_path(day: date | None = None) -> Path:
     """当日控制台日志：父/子进程 stdout+stderr 追加落盘，硬杀后仍可回溯。"""
     return CONSOLE_LOG_DIR / f'daily_{(day or date.today()):%Y%m%d}_console.log'
-
-
-def _append_console(label: str, stream: str, text: str) -> None:
-    """把子进程输出追加到当日控制台日志（逐段 flush；写失败不影响主流程）。"""
-    if not (text or '').strip():
-        return
-    try:
-        path = _console_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8', errors='replace') as handle:
-            handle.write(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] [{label}] {stream}\n')
-            handle.write(text if text.endswith('\n') else text + '\n')
-    except OSError as exc:
-        logger.warning('[daily] 控制台日志写入失败（不影响执行）：{}', exc)
 
 
 class _ConsoleTee:
@@ -1440,11 +1418,6 @@ def _dependency_gaps(key: str, root: Path | None) -> list[str]:
     return gaps
 
 
-def _skip(detail: str) -> tuple[bool, str]:
-    """步骤本轮未执行（跳过/未允许联网/未到期/已对齐）但仍不算故障。"""
-    return True, f'{SKIP_TAG}{detail}'
-
-
 def _build_plan(args: argparse.Namespace) -> _Plan:
     root = Path(args.store_root) if args.store_root else Path(default_store_root())
     if not root.is_dir():
@@ -1568,16 +1541,6 @@ def _in_formal_store(root: Path) -> bool:
 
 
 
-def _quote_sidecar_ledger_only() -> bool:
-    """行情逐件侧车是否停写。
-
-    开关 ``QUANT_QUOTES_SIDECAR_MODE`` 缺省 ``sidecar``＝照旧写逐件侧车（读侧
-    仍读它，今天不写会让新日期缺侧车）；``ledger``＝停写逐件侧车、只写 kind
-    级台账，须读侧接线完成后另行开启。
-    """
-    from src.utils.env_settings import quotes_sidecar_mode  # noqa: PLC0415
-
-    return quotes_sidecar_mode() == 'ledger'
 
 
 
@@ -1634,30 +1597,6 @@ def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
-def _register_periodic_outputs(plan: _Plan, key: str, complete: bool = False) -> None:
-    """把周期步写出的件登记进 ``plan.expected``。
-
-    登记是白名单语义（多写不算异常）；``complete=True``（本步执行成功）且该步在
-    ``PERIODIC_MUST_WRITE`` 里时，额外核对登记件是否真的落盘：缺失的登记件记进
-    ``plan.missing_expected``，由 manifest 步判「期望写入缺失」失败。通配只在
-    **步骤执行后**按磁盘展开，零命中即判该通配缺失；literal 路径直接登记。
-    """
-    require = complete and key in PERIODIC_MUST_WRITE
-    missing = getattr(plan, 'missing_expected', None)
-    for pattern in STEP_PERIODIC_OUTPUTS.get(key, ()):
-        if not any(ch in pattern for ch in '*?['):
-            plan.expected.add(pattern)
-            if require and not (plan.root / pattern).is_file():
-                if missing is not None:
-                    missing.append(pattern)
-            continue
-        hits = [path for path in plan.root.glob(pattern) if path.is_file()]
-        for path in hits:
-            plan.expected.add(path.relative_to(plan.root).as_posix())
-        if require and not hits and missing is not None:
-            missing.append(pattern)
-
-
 def _period_gate(plan: _Plan, key: str, cadence: str) -> tuple[bool, str]:
     """周/月频门控：非交易日，或本周期已执行，则跳过。"""
     if plan.latest.weekday() >= 5:
@@ -1689,10 +1628,6 @@ def _step_stock_shares_weekly(plan: _Plan) -> tuple[bool, str]:
     if ok:
         _write_shares_heartbeat(plan, detail)
     return ok, detail
-
-
-def _tool(name: str) -> str:
-    return str(Path(__file__).resolve().parents[1] / 'tools' / name)
 
 
 def _help_probe(path: Path, token: str, timeout: float = 30) -> str | None:
@@ -2021,23 +1956,6 @@ def _log_event(payload: dict[str, Any]) -> None:
 def _pid_alive(pid: int) -> bool:
     """进程存活判定（不发信号，避免误杀）；判定口径统一在 ``src.utils.entry_lock``。"""
     return pid_alive(pid)
-
-
-def _read_log_tail(limit: int = 400) -> list[dict[str, Any]]:
-    """读统一日志末尾若干条事件（解析失败的行跳过）。"""
-    try:
-        lines = DAILY_LOG.read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        return []
-    events: list[dict[str, Any]] = []
-    for line in lines[-limit:]:
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            events.append(item)
-    return events
 
 
 def _unfinished_run(pid: int) -> tuple[bool, dict[str, Any] | None]:
