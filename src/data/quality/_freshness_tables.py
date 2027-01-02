@@ -77,6 +77,7 @@ from pathlib import Path
 from typing import cast
 
 import polars as pl
+from loguru import logger
 
 from src.data.local_store.paths import (
     quote_kind_files,
@@ -342,25 +343,51 @@ def _file_date(path: Path) -> date | None:
         return None
 
 
-def _checked_date(path: Path) -> date | None:
+@dataclass(frozen=True)
+class CheckedDate:
+    """名录「最后检查日期」的解析结果。
+
+    ``issue`` 为 ``None`` 表示正常（含 manifest 无该字段的**正常**回退）；
+    非空表示 manifest 读不出或日期串解析失败——此时 ``value`` 已回退文件 mtime，
+    调用方必须把 ``issue`` 计入判定，不能当正常日期用，否则新鲜度被误判成「正常」。
+    """
+
+    value: date | None
+    issue: str | None = None
+
+
+def _checked_date(path: Path) -> CheckedDate:
     """名录的「最后检查日期」：manifest 的 ``last_checked_at``。
 
     名录每日检查、有变更才落盘，无变更时 parquet 的 mtime 长期不动，因此新鲜度
-    必须按检查日期判，否则会天天误报陈旧；没有该字段时回退到文件 mtime。
+    必须按检查日期判，否则会天天误报陈旧，没有该字段时回退到文件 mtime。
+
+    两态判据：manifest 不存在或缺 ``last_checked_at`` 键 = 「确实没有该数据」，
+    回退 mtime 且 ``issue`` 为空；manifest 存在但读不出 / 日期串不是合法日期 =
+    「解析失败」，回退 mtime 并给出 ``issue``，由调用方计入判定与明细。
     """
     manifest = path.with_name(path.stem + '.manifest.json')
     if manifest.is_file():
         try:
             payload = json.loads(manifest.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            payload = {}
+        except (OSError, ValueError) as exc:
+            return CheckedDate(
+                _file_date(path),
+                f'manifest 读取失败（{type(exc).__name__}: {exc}），已回退文件 mtime')
         value = payload.get('last_checked_at')
         if isinstance(value, str):
             try:
-                return date.fromisoformat(value[:10])
+                return CheckedDate(date.fromisoformat(value[:10]))
             except ValueError:
-                pass
-    return _file_date(path)
+                return CheckedDate(
+                    _file_date(path),
+                    f'manifest last_checked_at 无法解析为日期（{value!r}），已回退文件 mtime')
+        if value is not None:
+            return CheckedDate(
+                _file_date(path),
+                'manifest last_checked_at 类型异常'
+                f'（{type(value).__name__}），已回退文件 mtime')
+    return CheckedDate(_file_date(path))
 
 
 def _quote_paths_by_code(store_root: Path, kind: str) -> dict[str, list[Path]]:
@@ -424,9 +451,14 @@ def _base_info_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
             missing_detail += f'；另有已知例外 {len(known)} 只: ' + ', '.join(known)
 
     built = _file_date(path)
-    data_end = _checked_date(path)
+    checked = _checked_date(path)
+    data_end = checked.value
     lag = count_lag(calendar, data_end, quotes_end_date)
     stale_verdict = classify_base_info_lag(lag if lag is not None else 0)
+    if checked.issue:
+        # 检查日期取不到 ≠ 名录没有数据：按 warning 暴露，不让 mtime 兜底冒充正常
+        stale_verdict = _worst(stale_verdict, 'warning')
+        logger.warning(f'[freshness] {spec.rel_path} 最后检查日期不可用: {checked.issue}')
     if data_end is None:
         stale_detail = '最后检查日期不可读'
     else:
@@ -434,6 +466,8 @@ def _base_info_row(store_root: Path, spec: TableSpec, quotes_end_date: date,
         if built is not None and built != data_end:
             stale_detail += f'（上次落盘 {_fmt(built)}）'
         stale_detail += f'，滞后 {lag} 个交易日'
+    if checked.issue:
+        stale_detail += f'；{checked.issue}'
     return FreshnessRow(
         spec.label, spec.rel_path, spec.kind, data_end, quotes_end_date, lag,
         _worst(missing_verdict, stale_verdict),

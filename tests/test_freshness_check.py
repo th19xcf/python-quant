@@ -288,6 +288,38 @@ def test_base_info_freshness_uses_last_checked_date_not_mtime(tmp_path):
     assert '上次落盘' in row.detail
 
 
+def test_base_info_unparsable_last_checked_date_reports_warning(tmp_path):
+    """manifest 日期串解析失败不得静默回退：判 warning 并在明细写明回退原因。"""
+    calendar = _biz_days(12)
+    store, calendar = _build_store(tmp_path, daily_end=calendar[-1],
+                                   coverage_end=calendar[-1], event_end=calendar[-1])
+    manifest = store / 'meta' / 'index_basic.manifest.json'
+    manifest.write_text(json.dumps({'last_checked_at': 'not-a-date'}), encoding='utf-8')
+
+    report = fc.run_check(store, calendar=calendar, doc_path=_write_doc(tmp_path))
+
+    row = _row(report, 'meta/index_basic.parquet')
+    assert row.data_end == calendar[-1]  # 回退文件 mtime
+    assert row.verdict == 'warning'
+    assert '无法解析' in row.detail
+
+
+def test_base_info_manifest_without_checked_field_is_not_warning(tmp_path):
+    """manifest 缺 last_checked_at 键属「确实没有该数据」：回退 mtime，不加告警。"""
+    calendar = _biz_days(12)
+    store, calendar = _build_store(tmp_path, daily_end=calendar[-1],
+                                   coverage_end=calendar[-1], event_end=calendar[-1])
+    manifest = store / 'meta' / 'index_basic.manifest.json'
+    manifest.write_text(json.dumps({'rows': 1}), encoding='utf-8')
+
+    report = fc.run_check(store, calendar=calendar, doc_path=_write_doc(tmp_path))
+
+    row = _row(report, 'meta/index_basic.parquet')
+    assert row.data_end == calendar[-1]
+    assert row.verdict == 'ok'
+    assert '回退' not in row.detail
+
+
 def test_valuation_missing_active_code_reports_warning(tmp_path):
     calendar = _biz_days(12)
     store, calendar = _build_store(tmp_path, daily_end=calendar[-1],

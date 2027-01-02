@@ -347,8 +347,14 @@ def test_query_turn_range_success_and_errors(monkeypatch):
         _query_turn_range('000001.SZ', date(2024, 1, 2), date(2024, 1, 5))
 
 
+def test_frame_to_records_none_frame_raises():
+    """取数失败（上游没返回 frame）必须报错，不能当空表入库。"""
+    with pytest.raises(DataSourceConnectionError, match='未返回 frame'):
+        _frame_to_records(None, 'A.SZ', datetime(2026, 11, 4))
+
+
 def test_frame_to_records_filters_bad_rows():
-    assert _frame_to_records(None, 'A.SZ', datetime(2026, 11, 4)).is_empty()
+    # 空表 / turn 全空 = 确实没有该数据（停牌或无交易日），返回空表而非报错
     assert _frame_to_records(
         pl.DataFrame(), 'A.SZ', datetime(2026, 11, 4)).is_empty()
     raw = pl.DataFrame({
@@ -399,15 +405,16 @@ def test_fetch_code_connection_failures(monkeypatch):
         raise DataSourceConnectionError(source='baostock', message='down')
 
     monkeypatch.setattr(turn_module, '_query_turn_range', denied)
-    out = _fetch_code('A.SZ', date(2024, 1, 2), date(2024, 1, 5))
-    assert out.is_empty()
+    with pytest.raises(DataSourceConnectionError, match='down'):
+        _fetch_code('A.SZ', date(2024, 1, 2), date(2024, 1, 5))
 
     def dropped(*_a, **_k):
         raise ConnectionError('reset')
 
     monkeypatch.setattr(turn_module, '_query_turn_range', dropped)
-    out = _fetch_code('A.SZ', date(2022, 6, 1), date(2024, 3, 1))
-    assert out.is_empty()
+    # 分段抓取全部失败同样是取数失败，不能返回空表冒充「确实没有该数据」
+    with pytest.raises(DataSourceConnectionError, match='分段抓取全部失败'):
+        _fetch_code('A.SZ', date(2022, 6, 1), date(2024, 3, 1))
 
 
 def test_worker_task_results(monkeypatch):

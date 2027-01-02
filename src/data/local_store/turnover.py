@@ -391,11 +391,18 @@ def _query_turn_range(ts_code: str, start: date, end: date) -> pl.DataFrame:
     return frame
 
 
-def _frame_to_records(frame: pl.DataFrame, ts_code: str,
+def _frame_to_records(frame: pl.DataFrame | None, ts_code: str,
                       fetched_at: datetime) -> pl.DataFrame:
-    """上游 frame -> 落库 frame；空 turn（停牌日）与坏值丢弃。"""
+    """上游 frame -> 落库 frame；空 turn（停牌日）与坏值丢弃。
+
+    两态判据：``frame is None`` 是取数失败（上游根本没返回结果），抛
+    ``DataSourceConnectionError``；``frame`` 为空表或 turn 全空是「确实没有该数据」
+    （停牌 / 区间内无交易日），返回空表。混为一谈会让失败写成「无数据」入库。
+    """
     if frame is None:
-        return pl.DataFrame(schema=TURN_SCHEMA)
+        raise DataSourceConnectionError(
+            source='baostock',
+            message=f'{ts_code} 上游未返回 frame（取数失败，不得当作无数据）')
     df = pl.from_pandas(frame) if not isinstance(frame, pl.DataFrame) else frame
     if df.is_empty():
         return pl.DataFrame(schema=TURN_SCHEMA)
@@ -426,14 +433,17 @@ def _fetch_code(ts_code: str, start: date, end: date) -> pl.DataFrame:
         if not records.is_empty():
             return records
     except DataSourceConnectionError as exc:
-        # 登录/网络层失败：重试已在装饰器内耗尽，按年分段只会放大失败次数
-        logger.warning(f'[turnover] {ts_code} 上游连接失败，本票放弃: {exc}')
-        return pl.DataFrame(schema=TURN_SCHEMA)
+        # 登录/网络层失败：重试已在装饰器内耗尽，按年分段只会放大失败次数。
+        # 取数失败必须冒泡（``_worker_task`` 会 record_data_notice 并回传错误文本），
+        # 不能返回空表冒充「确实没有该数据」。
+        logger.warning(f'[turnover] {ts_code} 上游连接失败，本票报错退出: {exc}')
+        raise
     except (ConnectionError, TimeoutError, OSError) as exc:
         logger.warning(f'[turnover] {ts_code} 整段抓取失败，改按年分段: {exc}')
 
     # 单次查询过长（或跨页中断）时按自然年分段，逐段累积
     parts: list[pl.DataFrame] = []
+    seg_failures: list[str] = []
     cursor = start
     while cursor <= end:
         seg_end = min(date(cursor.year, 12, 31), end)
@@ -443,13 +453,20 @@ def _fetch_code(ts_code: str, start: date, end: date) -> pl.DataFrame:
             if not seg.is_empty():
                 parts.append(seg)
         except DataSourceConnectionError as exc:
-            # 连接层错误不再逐段重试，避免 20+ 年 × 3 次重试的雪崩
+            # 连接层错误不再逐段重试，避免 20+ 年 × 3 次重试的雪崩；同样冒泡报错
             logger.warning(f'[turnover] {ts_code} {cursor}~{seg_end} 连接失败，终止本票: {exc}')
-            return pl.DataFrame(schema=TURN_SCHEMA)
+            raise
         except (ConnectionError, TimeoutError, OSError) as exc:
             logger.warning(f'[turnover] {ts_code} {cursor}~{seg_end} 抓取失败: {exc}')
+            seg_failures.append(f'{cursor}~{seg_end} {type(exc).__name__}: {exc}')
         cursor = seg_end + timedelta(days=1)
     if not parts:
+        if seg_failures:
+            # 全段失败属取数失败，与「区间内确实无交易日」区分：后者无失败记录
+            raise DataSourceConnectionError(
+                source='baostock',
+                message=(f'{ts_code} {start}~{end} 分段抓取全部失败'
+                         f'（{len(seg_failures)} 段）: ' + '; '.join(seg_failures[:3])))
         return pl.DataFrame(schema=TURN_SCHEMA)
     return pl.concat(parts, how='vertical_relaxed').unique(
         subset=['ts_code', 'trade_date'], keep='last').sort('trade_date')
