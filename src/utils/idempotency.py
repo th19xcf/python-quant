@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import os
@@ -33,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from src.utils.hashing import sha256_bytes
+from src.utils.hashing import sha256_bytes, sha256_file
 
 #: 委托等价键字段（顺序固定，改动即改变去重口径）
 ORDER_KEY_FIELDS: tuple[str, ...] = ('signal_date', 'ts_code', 'side', 'shares')
@@ -78,17 +77,6 @@ def dedupe_orders(rows: Iterable[Mapping[str, Any]]
                   ) -> tuple[list[dict[str, Any]], int]:
     """订单行按委托等价键去重。"""
     return dedupe_rows(rows, order_key)
-
-
-def sha256_file(path: str | Path) -> str | None:
-    target = Path(path)
-    if not target.is_file():
-        return None
-    digest = hashlib.sha256()
-    with target.open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def render_csv(rows: Iterable[Mapping[str, Any]], columns: Sequence[str]) -> bytes:
