@@ -181,7 +181,7 @@ import re
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor  # noqa: F401 - 池回退测试经 ``du.`` 打桩
 from contextlib import ExitStack
 from datetime import date, datetime
 from functools import cache
@@ -224,9 +224,20 @@ from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑
     _resume_step_keys,
 )
 from tools.daily.report import (  # noqa: E402 - 纯搬迁：报告与状态卡输出
+    TRACEBACK_MAX_CHARS,  # noqa: F401 - 测试经 ``du.`` 断言
+    TRACEBACK_MAX_FRAMES,  # noqa: F401 - 同上
+    _daily_index_facts,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
+    _due_not_automated,  # noqa: F401 - 同上
+    _entrypoint_issues,  # noqa: F401 - 同上
+    _entrypoint_scripts,  # noqa: F401 - 同上
     _print_run_summary,
+    _run_id,  # noqa: F401 - 同上
+    _slow_line,  # noqa: F401 - 同上
     _slowest_steps,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
     _step_entry,  # noqa: F401 - 同上
+    _step_history_path,  # noqa: F401 - 同上
+    _summary_line,  # noqa: F401 - 同上
+    _trim_traceback,  # noqa: F401 - 同上
     _write_step_card,  # noqa: F401 - 同上
     _write_step_history,  # noqa: F401 - 同上
 )
@@ -252,7 +263,7 @@ from tools.daily.runtime import (  # noqa: E402 - 纯搬迁：执行体 / 池 / 
     _step_exit_code,  # noqa: F401 - 同上
     _step_metrics,
     _StepMetrics,  # noqa: F401 - 同上
-    _StepOutcome,
+    _StepOutcome,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
 )
 from tools.daily.steps_derived import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
     AUX_BREADTH_OUTPUTS,
@@ -1683,12 +1694,6 @@ def _tool(name: str) -> str:
     return str(Path(__file__).resolve().parents[1] / 'tools' / name)
 
 
-def _entrypoint_scripts(entrypoint: str) -> list[str]:
-    """从入口命令串里取出全部 `.py` 脚本 token（保持出现顺序）。"""
-    return [tok for segment in entrypoint.split('&&') for tok in segment.split()
-            if tok.endswith('.py')]
-
-
 def _help_probe(path: Path, token: str, timeout: float = 30) -> str | None:
     """对单个脚本跑 `--help`，返回问题描述；None 表示可执行（不求值副作用）。"""
     try:
@@ -1714,73 +1719,6 @@ def _check_entrypoint(entrypoint: str) -> list[str]:
         if issue:
             issues.append(issue)
     return issues
-
-
-#: `--help` 探测并发数：单次探测要付解释器启动 + pandas/polars 全量导入
-#: （实测 2~10s），串行 25 次是历史耗时主因；去重后 15 个脚本按 4 路并发收敛轮次。
-#: 不再往上加：8/12 路并发时单次探测在慢机（30s 超时）下会误报退出失败。
-_HELP_PROBE_WORKERS = 4
-
-
-def _entrypoint_issues() -> list[str]:
-    """全部登记入口的可执行性自检：先去重脚本，再并发跑 `--help`。
-
-    同一脚本被多个数据集登记时只探测一次，但问题仍按各自 key 逐条报出。
-    """
-    from src.data.quality.dataset_cadence import CADENCE  # noqa: PLC0415
-
-    root = Path(__file__).resolve().parents[1]
-    tokens: dict[str, Path] = {}
-    for entry in CADENCE.values():
-        for token in _entrypoint_scripts(entry.entrypoint):
-            tokens.setdefault(token, (root / token).resolve())
-    missing = {tok for tok, path in tokens.items() if not path.is_file()}
-    runnable = {tok: path for tok, path in tokens.items() if path.is_file()}
-    probes: dict[str, str | None] = {}
-    if runnable:
-        with ThreadPoolExecutor(max_workers=min(_HELP_PROBE_WORKERS, len(runnable))) as pool:
-            futures = {tok: pool.submit(_help_probe, path, tok)
-                       for tok, path in runnable.items()}
-            probes = {tok: fut.result() for tok, fut in futures.items()}
-    lines: list[str] = []
-    for key, entry in CADENCE.items():
-        for token in _entrypoint_scripts(entry.entrypoint):
-            if token in missing:
-                lines.append(f'{key}: 脚本不存在 {token}')
-            elif probes.get(token):
-                lines.append(f'{key}: {probes[token]}')
-    return lines
-
-
-def _due_not_automated(plan: _Plan) -> list[str]:
-    """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
-    from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
-    path = plan.root / 'meta' / 'registry' / 'cadence_reminded.json'
-    try:
-        reminded = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        reminded = {}
-    iso = plan.latest.isocalendar()
-    lines: list[str] = []
-    for key, entry in CADENCE.items():
-        if entry.gate != 'manual':
-            continue
-        if entry.cadence == 'weekly':
-            period = f'{iso[0]}-W{iso[1]:02d}'
-        elif entry.cadence == 'monthly':
-            period = f'{plan.latest.year}-{plan.latest.month:02d}'
-        elif key in STALE:
-            period = f'{plan.latest.year}-{plan.latest.month:02d}'
-        else:
-            continue
-        if reminded.get(key) == period:
-            continue
-        reminded[key] = period
-        lines.append(f'[到期未自动] {key}（{entry.cadence}）→ {entry.entrypoint}')
-    if lines:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(reminded, ensure_ascii=False, indent=1), encoding='utf-8')
-    return lines
 
 
 def _step_list(plan: _Plan, args: argparse.Namespace,
@@ -1937,93 +1875,6 @@ def _with_shared_manifest_locks(
             return func()
 
     return runner
-
-
-def _slow_line(item: dict[str, Any]) -> str:
-    """Top N 一行：``名称 12.3s（45.0%，子进程 3 次 10.1s）``。"""
-    text = f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%'
-    if item.get('calls'):
-        text += f'，子进程 {item["calls"]} 次 {item["call_seconds"]:.1f}s'
-    return text + '）'
-
-
-def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
-                  state: dict[str, Any], seconds: float) -> str:
-    failed = [item for item in outcomes if item.status == 'failed']
-    warnings = [item for item in outcomes if item.status == 'warning']
-    skipped = [item for item in outcomes if item.status == 'skipped']
-    lagged = [item for item in outcomes if item.category == 'source_lag']
-    missing_deps = [item for item in outcomes
-                    if item.category == DEPENDENCY_MISSING_CATEGORY]
-    fatal = [item for item in failed if item.critical]
-    report = state.get('report') or {}
-    changed = len(state.get('changed') or ())
-    line = (f'[日更] {plan.range_label} | {len(outcomes)} 步 '
-            f'ok {len(outcomes) - len(failed) - len(warnings) - len(skipped)} / '
-            f'失败 {len(failed)}（致命 {len(fatal)}）')
-    if warnings:
-        line += f' / 告警 {len(warnings)}'
-    if skipped:
-        line += f' / 跳过 {len(skipped)}'
-    if missing_deps:
-        line += f' / 依赖缺失·未执行 {len(missing_deps)}'
-    if lagged:
-        line += (f' | 源端 T+1 滞后 {len(lagged)} 步（本次基于 T-1 行情计算，'
-                 f'{SOURCE_LAG_RETRY_HINT}）')
-    return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
-            f' | 总耗时 {seconds:.1f}s')
-
-
-def _run_id() -> str:
-    """本进程的 run_id：优先取调度令牌里的值（``main`` 注入的环境变量）。"""
-    from src.data.dataset_contracts import RUN_TOKEN_ENV  # noqa: PLC0415
-
-    raw = os.environ.get(RUN_TOKEN_ENV, '')
-    if raw:
-        try:
-            token = json.loads(raw)
-        except ValueError:
-            token = {}
-        if isinstance(token, dict):
-            value = str(token.get('run_id') or '').strip()
-            if value:
-                return value
-    return f'pid-{os.getpid()}'
-
-
-def _daily_index_facts(root: Path | None) -> dict[str, Any]:
-    """``meta/daily_index.parquet`` 的末日与行数（取不到记 ``None``，不阻断收尾）。"""
-    facts: dict[str, Any] = {'path': 'meta/daily_index.parquet', 'end': None, 'rows': None}
-    if root is None or not (root / 'meta' / 'daily_index.parquet').is_file():
-        return facts
-    path = root / 'meta' / 'daily_index.parquet'
-    try:
-        facts['rows'] = int(pl.scan_parquet(str(path)).select(pl.len()).collect().item())
-    except (OSError, pl.exceptions.PolarsError):
-        facts['rows'] = None
-    end = _daily_index_end(root)
-    facts['end'] = end.isoformat() if end is not None else None
-    return facts
-
-
-#: verbose 下写进状态卡 ``detail`` 的 traceback 上限：末 20 帧（每帧约 2 行）、总长 ≤4KB，
-#: 避免单步异常把状态卡撑爆；非 verbose 不落 traceback，输出逐字不变。
-TRACEBACK_MAX_FRAMES = 20
-TRACEBACK_MAX_CHARS = 4096
-
-
-def _trim_traceback(text: str) -> str:
-    """traceback 只留末 ``TRACEBACK_MAX_FRAMES`` 帧且总长不超 ``TRACEBACK_MAX_CHARS``。"""
-    lines = (text or '').strip().splitlines()
-    head = lines[:1] if lines and lines[0].startswith('Traceback') else []
-    body = lines[len(head):]
-    out = '\n'.join(head + body[-(TRACEBACK_MAX_FRAMES * 2):])
-    return out[-TRACEBACK_MAX_CHARS:]
-
-
-def _step_history_path(day: date | None = None) -> Path:
-    """分步历史文件：按运行日一切、逐轮追加（``work/logs``，不进 ``data/``）。"""
-    return WORK_LOG_DIR / f'daily_steps_{(day or date.today()):%Y%m%d}.jsonl'
 
 
 def _dividend_skip_note(args: argparse.Namespace) -> str:

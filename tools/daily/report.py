@@ -1,16 +1,20 @@
-"""日更报告与状态卡输出（M3 搬迁）。
+"""日更报告与状态卡输出（M3 搬迁 + M10 收壳第一轮）。
 
 M3 纯搬迁自 ``tools/daily_update.py``（2027-01-02）：``_slowest_steps`` /
 ``_print_run_summary`` / ``_step_entry`` / ``_write_step_card`` / ``_write_step_history``
 五个函数逐字搬来——控制台文案、状态卡字段、分步 JSONL 字段与退出码判定一字未改；
 ``STEP_PLAN`` 顺序、``runners`` 派发表与 CLI 未动。
 
-边界：判据仍留在 ``tools/daily_update.py``，本模块按名转发、不复制第二份——
-``WORK_LOG_DIR`` / ``_run_id`` / ``_daily_index_facts`` / ``_step_history_path`` /
-``_trim_traceback`` / ``_summary_line`` / ``_slow_line`` / ``_due_not_automated`` /
-``_entrypoint_issues`` / ``_log_event`` 都是主文件的单点定义（测试替身经 ``du.``
-替换即生效），本模块只在调用时取值；``_StepOutcome`` / ``_detail_line`` 与
-``DEPENDENCY_MISSING_CATEGORY`` / ``SOURCE_LAG_RETRY_HINT`` 来自
+M10（2027-01-02）把报告段自有实现搬进来：``_summary_line`` / ``_slow_line`` /
+``_trim_traceback`` / ``_run_id`` / ``_daily_index_facts`` / ``_step_history_path`` /
+``_due_not_automated`` / ``_entrypoint_issues`` / ``_entrypoint_scripts`` 与
+``TRACEBACK_MAX_*`` / ``_HELP_PROBE_WORKERS`` 逐字搬入，主文件改为再导出。
+
+边界：仍归主文件的少数判据按调用时转发、不复制第二份——``_log_event`` /
+``_help_probe`` / ``_daily_index_end`` / ``WORK_LOG_DIR`` 是主文件的单点定义
+（测试替身经 ``du.`` 替换即生效），``_entrypoint_issues`` 的仓库根同样按名取
+``ROOT``（``__file__`` 深度进子包后会少一级）。``_StepOutcome`` / ``_detail_line``
+与 ``DEPENDENCY_MISSING_CATEGORY`` / ``SOURCE_LAG_RETRY_HINT`` 来自
 :mod:`tools.daily.runtime`。本模块不持有跨步状态，``state`` 由调用方传入。
 """
 
@@ -19,15 +23,18 @@ from __future__ import annotations
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
+import polars as pl
 from loguru import logger
 
 from src.data.atomic_write import write_text_atomic
 from tools.daily.runtime import (
     DEPENDENCY_MISSING_CATEGORY,
+    SOURCE_LAG_RETRY_HINT,
     _detail_line,
     _StepOutcome,
 )
@@ -63,46 +70,174 @@ def _log_event(payload: dict[str, Any]) -> None:
     _main_module()._log_event(payload)
 
 
+def _daily_index_end(*args: Any, **kwargs: Any) -> Any:
+    """``meta/daily_index.parquet`` 末日：跨段共用，定义仍在主文件（按调用时转发）。"""
+    return _main_module()._daily_index_end(*args, **kwargs)
+
+
+def _help_probe(*args: Any, **kwargs: Any) -> Any:
+    """单个脚本 ``--help`` 探测：测试打桩目标（``du._help_probe``），定义留主文件。"""
+    return _main_module()._help_probe(*args, **kwargs)
+
+
 def _run_id() -> str:
-    """本轮 run_id：取自主文件调度令牌（口径留主文件）。"""
-    return _main_module()._run_id()
+    """本进程的 run_id：优先取调度令牌里的值（``main`` 注入的环境变量）。"""
+    from src.data.dataset_contracts import RUN_TOKEN_ENV  # noqa: PLC0415
+
+    raw = os.environ.get(RUN_TOKEN_ENV, '')
+    if raw:
+        try:
+            token = json.loads(raw)
+        except ValueError:
+            token = {}
+        if isinstance(token, dict):
+            value = str(token.get('run_id') or '').strip()
+            if value:
+                return value
+    return f'pid-{os.getpid()}'
 
 
 def _daily_index_facts(root: Path | None) -> dict[str, Any]:
-    """``meta/daily_index.parquet`` 的末日与行数（判据留主文件）。"""
-    return _main_module()._daily_index_facts(root)
+    """``meta/daily_index.parquet`` 的末日与行数（取不到记 ``None``，不阻断收尾）。"""
+    facts: dict[str, Any] = {'path': 'meta/daily_index.parquet', 'end': None, 'rows': None}
+    if root is None or not (root / 'meta' / 'daily_index.parquet').is_file():
+        return facts
+    path = root / 'meta' / 'daily_index.parquet'
+    try:
+        facts['rows'] = int(pl.scan_parquet(str(path)).select(pl.len()).collect().item())
+    except (OSError, pl.exceptions.PolarsError):
+        facts['rows'] = None
+    end = _daily_index_end(root)
+    facts['end'] = end.isoformat() if end is not None else None
+    return facts
 
 
 def _step_history_path(day: date | None = None) -> Path:
-    """分步历史文件路径（命名与落点留主文件）。"""
-    return _main_module()._step_history_path(day)
+    """分步历史文件：按运行日一切、逐轮追加（``work/logs``，不进 ``data/``）。"""
+    return WORK_LOG_DIR / f'daily_steps_{(day or date.today()):%Y%m%d}.jsonl'
+
+
+#: verbose 下写进状态卡 ``detail`` 的 traceback 上限：末 20 帧（每帧约 2 行）、总长 ≤4KB，
+#: 避免单步异常把状态卡撑爆；非 verbose 不落 traceback，输出逐字不变。
+TRACEBACK_MAX_FRAMES = 20
+TRACEBACK_MAX_CHARS = 4096
 
 
 def _trim_traceback(text: str) -> str:
-    """traceback 截断口径留主文件（``TRACEBACK_MAX_*`` 同源）。"""
-    return _main_module()._trim_traceback(text)
+    """traceback 只留末 ``TRACEBACK_MAX_FRAMES`` 帧且总长不超 ``TRACEBACK_MAX_CHARS``。"""
+    lines = (text or '').strip().splitlines()
+    head = lines[:1] if lines and lines[0].startswith('Traceback') else []
+    body = lines[len(head):]
+    out = '\n'.join(head + body[-(TRACEBACK_MAX_FRAMES * 2):])
+    return out[-TRACEBACK_MAX_CHARS:]
 
 
 def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                   state: dict[str, Any], seconds: float) -> str:
-    """一行收尾摘要（文案与判据留主文件）。"""
-    return _main_module()._summary_line(plan, outcomes, state, seconds)
+    failed = [item for item in outcomes if item.status == 'failed']
+    warnings = [item for item in outcomes if item.status == 'warning']
+    skipped = [item for item in outcomes if item.status == 'skipped']
+    lagged = [item for item in outcomes if item.category == 'source_lag']
+    missing_deps = [item for item in outcomes
+                    if item.category == DEPENDENCY_MISSING_CATEGORY]
+    fatal = [item for item in failed if item.critical]
+    report = state.get('report') or {}
+    changed = len(state.get('changed') or ())
+    line = (f'[日更] {plan.range_label} | {len(outcomes)} 步 '
+            f'ok {len(outcomes) - len(failed) - len(warnings) - len(skipped)} / '
+            f'失败 {len(failed)}（致命 {len(fatal)}）')
+    if warnings:
+        line += f' / 告警 {len(warnings)}'
+    if skipped:
+        line += f' / 跳过 {len(skipped)}'
+    if missing_deps:
+        line += f' / 依赖缺失·未执行 {len(missing_deps)}'
+    if lagged:
+        line += (f' | 源端 T+1 滞后 {len(lagged)} 步（本次基于 T-1 行情计算，'
+                 f'{SOURCE_LAG_RETRY_HINT}）')
+    return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
+            f' | 总耗时 {seconds:.1f}s')
 
 
 def _slow_line(item: dict[str, Any]) -> str:
-    """Top N 慢步一行（文案留主文件）。"""
-    return _main_module()._slow_line(item)
+    """Top N 一行：``名称 12.3s（45.0%，子进程 3 次 10.1s）``。"""
+    text = f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%'
+    if item.get('calls'):
+        text += f'，子进程 {item["calls"]} 次 {item["call_seconds"]:.1f}s'
+    return text + '）'
 
 
 def _due_not_automated(plan: _Plan) -> list[str]:
-    """到期但未自动化提示（周期判据留主文件）。"""
-    return _main_module()._due_not_automated(plan)
+    """日更收尾：列出本期到期但未接入自动流程的表（每个频率周期提示一次）。"""
+    from src.data.quality.dataset_cadence import CADENCE, STALE  # noqa: PLC0415
+    path = plan.root / 'meta' / 'registry' / 'cadence_reminded.json'
+    try:
+        reminded = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        reminded = {}
+    iso = plan.latest.isocalendar()
+    lines: list[str] = []
+    for key, entry in CADENCE.items():
+        if entry.gate != 'manual':
+            continue
+        if entry.cadence == 'weekly':
+            period = f'{iso[0]}-W{iso[1]:02d}'
+        elif entry.cadence == 'monthly':
+            period = f'{plan.latest.year}-{plan.latest.month:02d}'
+        elif key in STALE:
+            period = f'{plan.latest.year}-{plan.latest.month:02d}'
+        else:
+            continue
+        if reminded.get(key) == period:
+            continue
+        reminded[key] = period
+        lines.append(f'[到期未自动] {key}（{entry.cadence}）→ {entry.entrypoint}')
+    if lines:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(reminded, ensure_ascii=False, indent=1), encoding='utf-8')
+    return lines
+
+
+def _entrypoint_scripts(entrypoint: str) -> list[str]:
+    """从入口命令串里取出全部 `.py` 脚本 token（保持出现顺序）。"""
+    return [tok for segment in entrypoint.split('&&') for tok in segment.split()
+            if tok.endswith('.py')]
+
+
+#: `--help` 探测并发数：单次探测要付解释器启动 + pandas/polars 全量导入
+#: （实测 2~10s），串行 25 次是历史耗时主因；去重后 15 个脚本按 4 路并发收敛轮次。
+#: 不再往上加：8/12 路并发时单次探测在慢机（30s 超时）下会误报退出失败。
+_HELP_PROBE_WORKERS = 4
 
 
 def _entrypoint_issues() -> list[str]:
-    """正式入口不可执行清单（探测逻辑留主文件）。"""
-    return _main_module()._entrypoint_issues()
+    """全部登记入口的可执行性自检：先去重脚本，再并发跑 `--help`。
 
+    同一脚本被多个数据集登记时只探测一次，但问题仍按各自 key 逐条报出。
+    """
+    from src.data.quality.dataset_cadence import CADENCE  # noqa: PLC0415
+
+    root = _main_module().ROOT
+    tokens: dict[str, Path] = {}
+    for entry in CADENCE.values():
+        for token in _entrypoint_scripts(entry.entrypoint):
+            tokens.setdefault(token, (root / token).resolve())
+    missing = {tok for tok, path in tokens.items() if not path.is_file()}
+    runnable = {tok: path for tok, path in tokens.items() if path.is_file()}
+    probes: dict[str, str | None] = {}
+    if runnable:
+        with ThreadPoolExecutor(max_workers=min(_HELP_PROBE_WORKERS, len(runnable))) as pool:
+            futures = {tok: pool.submit(_help_probe, path, tok)
+                       for tok, path in runnable.items()}
+            probes = {tok: fut.result() for tok, fut in futures.items()}
+    lines: list[str] = []
+    for key, entry in CADENCE.items():
+        for token in _entrypoint_scripts(entry.entrypoint):
+            if token in missing:
+                lines.append(f'{key}: 脚本不存在 {token}')
+            elif probes.get(token):
+                lines.append(f'{key}: {probes[token]}')
+    return lines
 
 
 def _slowest_steps(outcomes: Sequence[_StepOutcome], seconds: float,
