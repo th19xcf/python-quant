@@ -33,6 +33,15 @@ class InvalidDateArgument(ValueError):
     """
 
 
+class TdxKlineFetchError(RuntimeError):
+    """通达信本地 K 线取数链路失败（定位 / 读取 / 解析任一步没走通）。
+
+    与「源端确实没有新数据」区分：文件存在且解析成功、只是区间内无 K 线时
+    仍按合法空结果返回空 LazyFrame；只有链路失败才抛本异常，
+    调用方据此区分「无新数据」与「抓取失败」，不得再混同为空表。
+    """
+
+
 def _parse_optional_date(value: str | None, field: str) -> date | None:
     """把 ``YYYY-MM-DD`` 解析成 ``date``；``None`` / 空串表示开放区间端点。
 
@@ -569,14 +578,13 @@ class TdxHandler(DataSourceBase):
             return None
 
     def _resolve_kline_path(self, stock_code: str):
-        """解析股票代码并定位 .day 文件；代码非法或文件缺失返回 None。"""
+        """解析股票代码并定位 .day 文件；代码非法或文件缺失抛 TdxKlineFetchError。"""
         # 统一代码解析（支持 600000.SH / sh.600000 / sh600000 / 600000）
         try:
             code, market_upper = parse_code(stock_code)
             market = market_upper.lower()
-        except ValueError:
-            logger.warning(f"无效的股票代码格式: {stock_code}")
-            return None
+        except ValueError as exc:
+            raise TdxKlineFetchError(f"无效的股票代码格式: {stock_code}") from exc
 
         logger.info(f"解析后的股票代码: {code}，市场: {market}")
 
@@ -591,19 +599,19 @@ class TdxHandler(DataSourceBase):
 
         # 检查文件是否存在
         if not file_path.exists():
-            logger.warning(f"股票 {stock_code} 的通达信数据文件不存在: {file_path}")
-            return None
+            raise TdxKlineFetchError(
+                f"股票 {stock_code} 的通达信数据文件不存在: {file_path}")
 
         return code, market, file_path
 
     def _read_kline_records(self, file_path):
-        """解析 .day 文件；文件读取失败返回 None。"""
+        """解析 .day 文件；读取失败抛 TdxKlineFetchError，空列表表示文件内确无记录。"""
         logger.info(f"开始解析文件 {file_path}")
         try:
             data = read_recent_records(file_path)
         except OSError as file_e:
-            logger.exception(f"文件操作失败: {file_e}")
-            return None
+            raise TdxKlineFetchError(
+                f"通达信数据文件读取失败: {file_path}: {file_e}") from file_e
 
         logger.info(f"成功解析{len(data)}条数据")
         return data
@@ -660,18 +668,24 @@ class TdxHandler(DataSourceBase):
             pl.LazyFrame: K线数据的LazyFrame，包含date, open, high, low, close, volume, amount字段
                            如果指定了adjust，还会包含复权因子（qfq_factor/hfq_factor），
                            复权价由调用方实时计算
+
+        Raises:
+            InvalidDateArgument: 日期参数非法
+            TdxKlineFetchError: 取数链路失败（代码非法 / 文件缺失 / 读取或解析异常）。
+                空 LazyFrame 只表示「文件解析成功但区间内无 K 线」（源端确实没有新数据，
+                如休市日、上市前区间），不得再用来代表链路失败。
         """
         try:
             logger.info(f"开始获取股票 {stock_code} 在 {start_date} 到 {end_date} 期间的K线数据")
 
-            resolved = self._resolve_kline_path(stock_code)
-            if resolved is None:
-                return pl.LazyFrame({})
-            code, market, file_path = resolved
+            code, market, file_path = self._resolve_kline_path(stock_code)
 
             # 复用统一的 .day 解析器（成交额元、成交量手）
             data = self._read_kline_records(file_path)
             if not data:
+                # 文件已定位且解析成功，只是源端暂无记录：属合法空结果，留痕但不抛错
+                logger.warning(
+                    f"{stock_code} 的通达信文件已解析成功但无任何记录（{file_path}），按源端无数据处理")
                 return pl.LazyFrame({})
 
             # 转换为polars DataFrame
@@ -702,9 +716,12 @@ class TdxHandler(DataSourceBase):
 
         except InvalidDateArgument:
             raise
+        except TdxKlineFetchError:
+            raise
         except (OSError, ValueError, RuntimeError) as e:
             logger.exception(f"获取股票 {stock_code} 的K线数据失败: {e}")
-            return pl.LazyFrame({})
+            raise TdxKlineFetchError(
+                f"获取股票 {stock_code} 的K线数据失败: {e}") from e
 
     # ------------------------------------------------------------------
     # 标准 DataSource 接口（统一列名/单位/复权口径，供 DataFetcher 调用）
@@ -728,7 +745,8 @@ class TdxHandler(DataSourceBase):
             fetch_start = (start_dt - timedelta(days=30)).strftime('%Y-%m-%d') if start_dt else ''
 
             # get_kline_data 返回 LazyFrame，含 date/open/high/low/close/volume/amount
-            # 以及 qfq_factor/hfq_factor 列
+            # 以及 qfq_factor/hfq_factor 列；链路失败已由 TdxKlineFetchError 抛出，
+            # 因此这里拿到的空表只可能是「合法空」（文件解析成功但区间内无 K 线）
             lazy_df = self.get_kline_data(ts_code, fetch_start, end_date, adjust='none')
             if lazy_df is None:
                 return pl.DataFrame()

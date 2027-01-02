@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from src.data.tdx_handler import TdxHandler
+from src.data.tdx_handler import TdxHandler, TdxKlineFetchError
 
 
 def _write_day_file(path, records):
@@ -126,6 +126,41 @@ def test_missing_file_returns_empty(tmp_path):
         handler.close()
 
     assert df.is_empty()
+
+
+def test_empty_day_file_is_legal_empty(tmp_path):
+    """文件存在且解析成功但无任何记录：属源端无数据，返回空表不抛错。"""
+    path = tmp_path / "sh" / "lday" / "sh600000.day"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+
+    handler = _handler(tmp_path)
+    try:
+        lf = handler.get_kline_data("600000.SH", "2024-01-02", "2024-01-04")
+        assert lf.collect().is_empty()
+        assert handler.get_stock_data("600000.SH", "2024-01-02", "2024-01-04").is_empty()
+    finally:
+        handler.close()
+
+
+def test_no_bars_in_range_is_legal_empty(tmp_path, day_file):
+    """区间内无交易日（休市/上市前）也属合法空：解析成功即返回空表，不抛错。"""
+    handler = _handler(tmp_path)
+    try:
+        lf = handler.get_kline_data("600000.SH", "2025-01-01", "2025-01-05")
+        assert lf.collect().is_empty()
+    finally:
+        handler.close()
+
+
+def test_missing_file_raises_fetch_error(tmp_path):
+    """链路失败必须显式抛出，不能与「无新数据」混同为一张空表。"""
+    handler = _handler(tmp_path)
+    try:
+        with pytest.raises(TdxKlineFetchError):
+            handler.get_kline_data("600001.SH", "2024-01-03", "2024-01-04")
+    finally:
+        handler.close()
 
 
 def _dividend(ex_date=None, share_div=0.0):
