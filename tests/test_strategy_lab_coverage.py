@@ -161,7 +161,8 @@ def _run_switch(tmp_path, monkeypatch, factors):
             'hfq_factor': [2.0] * len(days),
         }).write_parquet(path)
         paths[code] = path
-    monkeypatch.setattr(switch_timing, '_quote_path', lambda code: paths[code])
+    # 模块行情加载已改分片布局 _quote_paths（返回路径元组），桩按新签名给单元素元组
+    monkeypatch.setattr(switch_timing, '_quote_paths', lambda code: (paths[code],))
     # 11-22 分层整改后 backtest 改为模块级导入公开函数 panel_inputs.load_st_status
     # （原 core 私有 _load_st_status 已移除），桩打在 backtest 模块的引用上
     monkeypatch.setattr(backtest, 'load_st_status', lambda *a, **k: {})
