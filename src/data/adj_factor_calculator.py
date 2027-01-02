@@ -113,7 +113,9 @@ def _normalize_event_column(divs: pl.DataFrame, name: str) -> pl.Expr:
         logger.warning(
             f'除权事件帧 {name} 有 {nulls}/{divs.height} 个空值，'
             '按「该事件无该项」计 0.0；若来源本应有值，请补数后重算复权因子')
-    return casted.fill_null(0.0).alias(name)
+    # 校验用 Series 读真实数据，返回值须是 Expr 供 with_columns 消费：
+    # 对同一帧同一列重做 cast(strict=False)+fill_null，与校验口径逐值一致。
+    return pl.col(name).cast(pl.Float64, strict=False).fill_null(0.0).alias(name)
 
 
 def normalize_event_columns(divs: pl.DataFrame, *,
