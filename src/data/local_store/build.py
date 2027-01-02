@@ -65,6 +65,12 @@ from src.data.local_store.build_merge import (
     _merge_incremental,
     _overlap_content_diff_dates,  # noqa: F401 - 同上
 )
+from src.data.local_store.build_verify import (
+    _CLASSIFY_COUNTER_KEYS,
+    _factor_mismatch_totals,
+    _overwrite_validation_stats,
+    _summarize_classification,
+)
 from src.data.local_store.session_guard import (
     filter_intraday_rows,
     filter_nontrading_rows,
@@ -1173,43 +1179,20 @@ def verify_incremental_target(
     tdx_path_raw = getattr(getattr(config, 'data', None), 'tdx_data_path', '') or ''
     tdx_path = Path(str(tdx_path_raw))
     targets = discover_local_files(tdx_path, data_type)
-    counters = {
-        'at_target': 0, 'source_stale': 0, 'local_behind': 0,
-        'not_built': 0, 'source_missing': 0, 'unreadable': 0,
-        'local_ahead_of_source': 0, 'content_mismatch': 0,
-    }
-    behind: list[str] = []
-    stale_samples: list[dict[str, Any]] = []
-    ahead_samples: list[dict[str, Any]] = []
-    stale_content: list[str] = []
-    for kind, ts_code, path in targets:
-        status, info = _classify_target(
-            quote_store, kind, ts_code, path, target_date)
-        counters[status] += 1
-        if status == 'source_stale' and len(stale_samples) < 20:
-            stale_samples.append(info)
-        elif status == 'local_ahead_of_source' and len(ahead_samples) < 20:
-            ahead_samples.append(info)
-        elif status == 'content_mismatch' and len(stale_content) < 20:
-            stale_content.append(f'{ts_code}({kind})')
-        elif status == 'local_behind' and len(behind) < 20:
-            behind.append(f'{ts_code}(本地 {info["local_end"]} / 源 {info["source_last"]})')
-
+    result = _summarize_classification(
+        [(kind, ts_code, *_classify_target(quote_store, kind, ts_code, path,
+                                           target_date))
+         for kind, ts_code, path in targets],
+        target_date)
+    counters = {key: result[key] for key in _CLASSIFY_COUNTER_KEYS}
     if counters['local_behind'] or counters['not_built'] or counters['content_mismatch']:
         logger.warning(
             f'[local-store] 目标日 {target_date} 校验异常：本地落后 '
             f'{counters["local_behind"]} 个，未构建 {counters["not_built"]} 个，'
             f'同日末行内容不一致 {counters["content_mismatch"]} 个，'
-            f'样例 {behind[:10] or stale_content[:10]}')
+            f'样例 {result["local_behind_samples"][:10] or result["content_mismatch_samples"][:10]}')
     logger.info(f'[local-store] 目标日 {target_date} 校验结果: {counters}')
-    return {
-        **counters,
-        'target_date': target_date.isoformat(),
-        'local_behind_samples': behind,
-        'source_stale_samples': stale_samples,
-        'local_ahead_samples': ahead_samples,
-        'content_mismatch_samples': stale_content,
-    }
+    return result
 
 
 
@@ -1251,76 +1234,13 @@ def validate_remote_overwrite(
     snapshot_dividends = _load_snapshot_columns(
         factor_dir / 'stock_dividend.parquet', ['ts_code', 'ex_date'])
 
-    stats: dict[str, Any] = {
-        'snapshot_factor_rows': 0 if snapshot_factors is None else snapshot_factors.height,
-        'snapshot_dividend_rows': 0 if snapshot_dividends is None else snapshot_dividends.height,
-        'remote_factor_rows': factors.height,
-        'remote_dividend_rows': dividends.height,
-        'event_drop_rows': 0,
-        'event_drop_codes': 0,
-        'latest_date_regression_codes': 0,
-        'max_latest_date_regression_days': 0,
-        'factor_mismatch_codes': 0,
-        'violations': [],
-        'ok': True,
-    }
-
-    if snapshot_dividends is not None and not snapshot_dividends.is_empty():
-        snap = (snapshot_dividends.filter(pl.col('ex_date').is_not_null())
-                .group_by('ts_code')
-                .agg(pl.len().alias('snap_n'),
-                     pl.col('ex_date').max().alias('snap_max')))
-        remote = (dividends.filter(pl.col('ex_date').is_not_null())
-                  .group_by('ts_code')
-                  .agg(pl.len().alias('remote_n'),
-                       pl.col('ex_date').max().alias('remote_max')))
-        joined = snap.join(remote, on='ts_code', how='left').with_columns(
-            pl.col('remote_n').fill_null(0),
-            pl.col('remote_max').fill_null(pl.date(1900, 1, 1)))
-        dropped = joined.with_columns(
-            (pl.col('snap_n') - pl.col('remote_n')).clip(lower_bound=0).alias('lost'))
-        stats['event_drop_rows'] = int(dropped['lost'].sum())
-        stats['event_drop_codes'] = int(dropped.filter(pl.col('lost') > 0).height)
-
-        regressed = joined.with_columns(
-            (pl.col('snap_max') - pl.col('remote_max')).dt.total_days().alias('gap')
-        ).filter(pl.col('gap') > max_latest_date_regression_days)
-        stats['latest_date_regression_codes'] = regressed.height
-        if regressed.height:
-            stats['max_latest_date_regression_days'] = int(
-                cast(int, regressed['gap'].max()))
-
-        if stats['event_drop_rows'] > max_event_drop_rows:
-            stats['violations'].append(
-                f'分红事件将减少 {stats["event_drop_rows"]} 行（阈值 {max_event_drop_rows}）')
-        if stats['event_drop_codes'] > max_event_drop_codes:
-            stats['violations'].append(
-                f'{stats["event_drop_codes"]} 只票的分红事件减少（阈值 {max_event_drop_codes}）')
-        if regressed.height:
-            stats['violations'].append(
-                f'{regressed.height} 只票最新除权日倒退，最大 '
-                f'{stats["max_latest_date_regression_days"]} 天'
-                f'（阈值 {max_latest_date_regression_days} 天）')
-
-    if (snapshot_factors is not None and not snapshot_factors.is_empty()
-            and not factors.is_empty()):
-        snap_last = (snapshot_factors.sort('trade_date').group_by('ts_code')
-                     .agg(pl.col('qfq_factor').last().alias('snap_qfq'),
-                          pl.col('hfq_factor').last().alias('snap_hfq')))
-        remote_last = (factors.sort('trade_date').group_by('ts_code')
-                       .agg(pl.col('qfq_factor').last().alias('remote_qfq'),
-                            pl.col('hfq_factor').last().alias('remote_hfq')))
-        compared = snap_last.join(remote_last, on='ts_code', how='inner')
-        mismatch = compared.filter(
-            ((pl.col('snap_qfq') - pl.col('remote_qfq')).abs() > 1e-6)
-            | ((pl.col('snap_hfq') - pl.col('remote_hfq')).abs() > 1e-6))
-        stats['factor_mismatch_codes'] = mismatch.height
-        if mismatch.height > max_factor_mismatch_codes:
-            stats['violations'].append(
-                f'{mismatch.height} 只票因子末值不一致（阈值 {max_factor_mismatch_codes}）')
-
-    stats['ok'] = not stats['violations']
-    return stats
+    return _overwrite_validation_stats(
+        snapshot_factors, snapshot_dividends, factors, dividends,
+        max_event_drop_rows=max_event_drop_rows,
+        max_event_drop_codes=max_event_drop_codes,
+        max_latest_date_regression_days=max_latest_date_regression_days,
+        max_factor_mismatch_codes=max_factor_mismatch_codes,
+    )
 
 
 def refresh_factors(
@@ -1636,15 +1556,6 @@ def _freshness_check_step(root: Path, *, dry_run: bool = False) -> None:
     if not dry_run:
         today = datetime.now().date()
         freshness.write_outputs(freshness_artifacts_dir(), results, today)
-
-
-def _factor_mismatch_totals(result: dict[str, Any]) -> tuple[int, int]:
-    codes = rows = 0
-    for stats in result.values():
-        if isinstance(stats, dict):
-            codes += int(stats.get('mismatch_codes', 0) or 0)
-            rows += int(stats.get('mismatch_rows', 0) or 0)
-    return codes, rows
 
 
 def _factor_snapshot_gate(
