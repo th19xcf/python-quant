@@ -463,7 +463,7 @@ def _step_quality_gate(plan: _Plan, args: argparse.Namespace,
     out_dir = QUALITY_GATE_REPORTS / f'quality_gate_{trade.isoformat()}'
     out_dir.mkdir(parents=True, exist_ok=True)
     quote = run_daily_quote_gate(plan.root, trade, output_dir=out_dir)
-    l0_items, l0_error = _l0_gate_items(plan, out_dir / 'l0')
+    l0_items, l0_error = _main_module()._l0_gate_items(plan, out_dir / 'l0')
     l0_count = sum(int(item['violations']) for item in l0_items)
     total = quote.total + l0_count
     blocking = blocking_violations(quote)
