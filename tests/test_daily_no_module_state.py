@@ -40,6 +40,21 @@ ALLOWED: dict[str, dict[str, str]] = {
         'QUALITY_GATE_REPORTS': 'ROOT 派生的主文件路径常量，同样按名转发 du.QUALITY_GATE_REPORTS',
         'CALENDAR_COVERAGE_GAPS_REL': 'ROOT 派生的主文件路径常量，同样按名转发',
     },
+    'steps_quotes.py': {
+        'ROOT': '主文件 ROOT 的延迟引用（M5 同一 _PathRef），只读；测试替身 du.ROOT 继续生效',
+        'TAIL_GAP_REGISTRY_REL': '字符串常量的延迟引用（仍由主文件单点定义）：按名转发后'
+                                 '替身 du.TAIL_GAP_REGISTRY_REL 依旧命中',
+        'TDX_DOWNLOAD_STATUS_DIR': '`Path(__file__).parents[1]` 派生，搬进子包会落到 tools/，'
+                                   '故按名转发 du.TDX_DOWNLOAD_STATUS_DIR（亦是测试打桩目标）',
+        'CLOSE_CUTOFF': '收盘判定时刻 `dtime(15, 5)`，不可变的时间常量，M6 原样搬迁',
+        'DIVIDEND_MONTHLY_TIMEOUT_S': '`3 * 3600` 计算式常量（秒数），不可变，M6 原样搬迁',
+        'TDX_PREFLIGHT_PROBES': 'dict 只读查表：品类 → 预检样本，建完即不再写入（M6 原样搬迁）',
+        'TDX_KIND_LABELS': 'dict 只读查表：品类 → 中文标签，建完即不再写入（M6 原样搬迁）',
+        'AUX_BASIC_OUTPUTS': 'dict 只读查表：名录品类 → 产出文件对，建完即不再写入（M6 原样搬迁）',
+        'logger': 'loguru logger 的延迟引用：按名转发 du.logger，测试用替身对象接管 .info/.warning',
+        'LocalQuoteStore': '主文件 import 的行情存储类，按调用时转发 du.LocalQuoteStore（测试替身）',
+        'daily_fill_workers': 'worker 数解析函数，按调用时转发 du.daily_fill_workers（测试替身）',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
