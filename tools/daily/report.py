@@ -204,6 +204,21 @@ def _entrypoint_scripts(entrypoint: str) -> list[str]:
             if tok.endswith('.py')]
 
 
+def _check_entrypoint(entrypoint: str) -> list[str]:
+    """校验单个入口串里每个 .py 脚本存在且 `--help` 可跑。"""
+    root = _main_module().ROOT
+    issues: list[str] = []
+    for token in _entrypoint_scripts(entrypoint):
+        path = (root / token).resolve()
+        if not path.is_file():
+            issues.append(f'脚本不存在 {token}')
+            continue
+        issue = _help_probe(path, token)
+        if issue:
+            issues.append(issue)
+    return issues
+
+
 #: `--help` 探测并发数：单次探测要付解释器启动 + pandas/polars 全量导入
 #: （实测 2~10s），串行 25 次是历史耗时主因；去重后 15 个脚本按 4 路并发收敛轮次。
 #: 不再往上加：8/12 路并发时单次探测在慢机（30s 超时）下会误报退出失败。

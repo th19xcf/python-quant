@@ -226,6 +226,7 @@ from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑
 from tools.daily.report import (  # noqa: E402 - 纯搬迁：报告与状态卡输出
     TRACEBACK_MAX_CHARS,  # noqa: F401 - 测试经 ``du.`` 断言
     TRACEBACK_MAX_FRAMES,  # noqa: F401 - 同上
+    _check_entrypoint,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
     _daily_index_facts,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
     _due_not_automated,  # noqa: F401 - 同上
     _entrypoint_issues,  # noqa: F401 - 同上
@@ -1704,21 +1705,6 @@ def _help_probe(path: Path, token: str, timeout: float = 30) -> str | None:
     if proc.returncode != 0:
         return f'--help 退出码 {proc.returncode}（{token}）'
     return None
-
-
-def _check_entrypoint(entrypoint: str) -> list[str]:
-    """校验单个入口串里每个 .py 脚本存在且 `--help` 可跑。"""
-    root = Path(__file__).resolve().parents[1]
-    issues: list[str] = []
-    for token in _entrypoint_scripts(entrypoint):
-        path = (root / token).resolve()
-        if not path.is_file():
-            issues.append(f'脚本不存在 {token}')
-            continue
-        issue = _help_probe(path, token)
-        if issue:
-            issues.append(issue)
-    return issues
 
 
 def _step_list(plan: _Plan, args: argparse.Namespace,
