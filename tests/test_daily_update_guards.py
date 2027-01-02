@@ -32,6 +32,20 @@ from tools import daily_update as du
 from tools.daily_update import LocalFactorStore, LocalQuoteStore
 
 
+@pytest.fixture(autouse=True)
+def _pin_sidecar_mode(monkeypatch):
+    """钉住逐件侧车写入模式：本文件的 build/manifest 用例按 sidecar 语义断言。
+
+    根 `.env` 若设 ``QUANT_QUOTES_SIDECAR_MODE=ledger``，``_build_targets``
+    不再登记 ``*.manifest.json`` 侧车、``_step_manifest`` 也不回写侧车，
+    相关用例会以「断言集合不匹配」「台账与逐件侧车双双缺失」变红——
+    那是环境差异而非逻辑失败（12-30 0c93269e 已给
+    test_daily_manifest_parallel 钉模式，本文件当时漏钉）。
+    需要 ledger 态的用例在自身用例体内 ``monkeypatch.setenv`` 覆盖即可。
+    """
+    monkeypatch.setenv('QUANT_QUOTES_SIDECAR_MODE', 'sidecar')
+
+
 def test_step_basic_rc_nonzero_after_check_is_not_failure(monkeypatch):
     """名录检查已落今日检查记录时，随后的新鲜度收口守卫 rc=1 不得判本步失败。
 
@@ -3245,3 +3259,4 @@ def test_gate_resume_hint_reads_daily_gate_report(tmp_path, monkeypatch):
     assert '--resume-from breadth' in hint
     assert du._gate_resume_hint(
         types.SimpleNamespace(latest=date(2026, 12, 30))) == ''
+
