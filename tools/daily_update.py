@@ -235,6 +235,13 @@ from src.utils.env_settings import (  # noqa: E402
     manifest_hash_cache_override,
     manifest_parallel_workers,
 )
+from tools.daily.report import (  # noqa: E402 - 纯搬迁：报告与状态卡输出
+    _print_run_summary,
+    _slowest_steps,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
+    _step_entry,  # noqa: F401 - 同上
+    _write_step_card,  # noqa: F401 - 同上
+    _write_step_history,  # noqa: F401 - 同上
+)
 from tools.daily.runtime import (  # noqa: E402 - 纯搬迁：执行体 / 池 / 锁 / 指标口径
     _DETAIL_COUNT_PATTERNS,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
     _LOG_LOCK,
@@ -248,7 +255,7 @@ from tools.daily.runtime import (  # noqa: E402 - 纯搬迁：执行体 / 池 / 
     WARNING_CATEGORY,  # noqa: F401 - 同上
     WARNING_TAG,
     _detail_counts,  # noqa: F401 - 测试经 ``du.`` 断言
-    _detail_line,
+    _detail_line,  # noqa: F401 - 同上
     _execute_step,  # noqa: F401 - 同上
     _parallel_segments,  # noqa: F401 - 测试经 ``du.`` 断言
     _run_pool_steps,  # noqa: F401 - 同上
@@ -4260,7 +4267,6 @@ def _track_tail_gap(root: Path, source: str, *, target: date, dataset: str,
     return detail
 
 
-
 def _step_sw_index(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
     """申万一级行业指数增量（非致命）：只追加源端已有的新日期。
 
@@ -6275,27 +6281,6 @@ def _with_shared_manifest_locks(
     return runner
 
 
-def _slowest_steps(outcomes: Sequence[_StepOutcome], seconds: float,
-                   limit: int = 5) -> list[dict[str, Any]]:
-    """按耗时降序取前 ``limit`` 步（步骤名 / 秒数 / 占整链百分比）。
-
-    百分比基数为整链实际耗时 ``seconds``；总耗时为 0（测试或异常）时记 0.0。
-    结果同时供收尾打印与 ``run_end`` 结构化字段使用，保证统计脚本可读。
-    """
-    ranked = sorted(outcomes, key=lambda item: item.seconds, reverse=True)[:limit]
-    total = seconds if seconds > 0 else 0.0
-    return [{
-        'step': item.key,
-        'name': item.name,
-        'seconds': round(item.seconds, 2),
-        'pct': round(100.0 * item.seconds / total, 1) if total else 0.0,
-        # 子进程次数/耗时：把「本地算得久」与「卡在外部请求」分开，归因不必再翻日志。
-        'calls': item.calls,
-        'call_seconds': round(item.call_seconds, 2),
-        'rc': item.rc,
-    } for item in ranked]
-
-
 def _slow_line(item: dict[str, Any]) -> str:
     """Top N 一行：``名称 12.3s（45.0%，子进程 3 次 10.1s）``。"""
     text = f'{item["name"]} {item["seconds"]:.1f}s（{item["pct"]:.1f}%'
@@ -6329,61 +6314,6 @@ def _summary_line(plan: _Plan, outcomes: Sequence[_StepOutcome],
                  f'{SOURCE_LAG_RETRY_HINT}）')
     return (line + f' | 变更 {changed} 件 +{report.get("added", 0):,}/-{report.get("deleted", 0):,} 行'
             f' | 总耗时 {seconds:.1f}s')
-
-
-def _print_run_summary(plan: _Plan, outcomes: Sequence[_StepOutcome],
-                       state: dict[str, Any], seconds: float,
-                       slowest: Sequence[dict[str, Any]] | None = None) -> int:
-    print(_summary_line(plan, outcomes, state, seconds))
-    top = _slowest_steps(outcomes, seconds) if slowest is None else list(slowest)
-    if top:
-        print('[日更] 耗时 Top 5 | ' + ' | '.join(_slow_line(item) for item in top))
-    for item in outcomes:
-        if item.category == 'source_lag' and item.status != 'failed':
-            print(f'[告警] {item.name}（源端当日数据滞后，本次基于 T-1 行情计算）| {item.detail}')
-        elif item.category == 'source_lag' and item.status == 'failed':
-            # critical 步源端滞后按真故障处理：打印致命失败并反映到退出码。
-            print(f'[失败] {item.name}（致命，源端当日数据滞后）| {item.detail}')
-        elif item.status == 'warning':
-            print(f'[告警] {item.name}（非致命）| {item.detail}')
-        elif item.status == 'failed':
-            mark = '致命' if item.critical else '只记录'
-            print(f'[失败] {item.name}（{mark}）| {item.detail}')
-        elif item.status == 'skipped':
-            why = f'，原因 {item.category}' if item.category else ''
-            print(f'[跳过] {item.name}（本轮未执行{why}，不计成功）| {item.detail}')
-    missing_deps = [item for item in outcomes
-                    if item.category == DEPENDENCY_MISSING_CATEGORY]
-    if missing_deps:
-        # 依赖缺失单独成行：与「跳过」区分，避免被看成「本轮按计划没排上」。
-        print(f'[日更] 依赖缺失·该步未执行 {len(missing_deps)} 步 | ' + ' | '.join(
-            f'{item.name}：{item.detail}' for item in missing_deps))
-    gate = state.get('quality_gate')
-    if gate:
-        print(f"[日更] 质量闸门 | 违规 {gate.get('violations', 0)} 条"
-              f"（critical {gate.get('critical_violations', 0)} / warning 级 "
-              f"{gate.get('warning_violations', 0)}"
-              f"；行情规则 {gate.get('rule_violations', 0)}"
-              f" / L0 体检 {gate.get('l0_violations', 0)}）"
-              f" | 清单 {gate.get('report') or '—'}")
-        released = gate.get('released') or {}
-        if released:
-            print(f"[日更] 质量闸门放行 | critical 违规 {released.get('violations', 0)} 条"
-                  '已放行（--allow-quality-gate-violations：'
-                  + '、'.join(f'{rule_id}={count}'
-                             for rule_id, count in (released.get('rules') or {}).items())
-                  + f"）| 清单 {released.get('report') or gate.get('report') or '—'}")
-    l8 = state.get('live_reconcile')
-    if l8:
-        print(f"[日更] L8 对账 | 状态 {l8.get('state') or 'unknown'}"
-              f" | exit={l8.get('exit_code')}")
-    for line in _due_not_automated(plan):
-        print(line)
-    for line in _entrypoint_issues():
-        print(f'[入口不可执行] {line}')
-    # 退出码只按真故障（failed）决定：critical 步的 source_lag 已记为 failed（非 0），
-    # 非 critical 的 source_lag 与既有告警步仍是 warning，不改变 rc。
-    return 1 if any(item.critical and item.status == 'failed' for item in outcomes) else 0
 
 
 def _run_id() -> str:
@@ -6433,175 +6363,9 @@ def _trim_traceback(text: str) -> str:
     return out[-TRACEBACK_MAX_CHARS:]
 
 
-def _step_entry(item: _StepOutcome, *, verbose: bool = False) -> dict[str, Any]:
-    """状态卡里单步的一条记录：状态口径与 :class:`_StepOutcome` 完全同源。
-
-    ``detail`` 默认只留首行（≤300 字）；``verbose`` 且该步由异常终结时，在首行后追加
-    截断后的 traceback，排障不必重跑。字段本身不新增，仍写 ``detail``。
-    """
-    detail = (item.detail or '').strip().splitlines()
-    text = detail[0][:300] if detail else ''
-    if verbose and item.traceback:
-        text = f'{text}\n{_trim_traceback(item.traceback)}'
-    return {
-        'step': item.key,
-        'name': item.name,
-        'status': item.status,
-        'ok': item.ok,
-        'skipped': item.skipped,
-        'critical': item.critical,
-        'category': item.category or None,
-        'seconds': round(item.seconds, 2),
-        'detail': text,
-    }
-
-
-def _write_step_card(plan: _Plan, outcomes: Sequence[_StepOutcome],
-                     state: dict[str, Any], seconds: float,
-                     slowest: Sequence[dict[str, Any]], code: int,
-                     not_run: Sequence[str] = (), *,
-                     verbose: bool = False) -> Path | None:
-    """落一份「日更状态卡」：排查日更先读它，不必再翻 1MB+ console 日志。
-
-    每步只留 ``name`` / ``seconds`` / ``ok`` 与 detail 首行，另给 Top5 慢步、总计、
-    失败与告警清单、``daily_index`` 末日与行数、``run_id``；状态字段直接取
-    :attr:`_StepOutcome.status`（ok / skipped / warning / failed），不新造口径，
-    另单列 ``skipped``（本轮未执行）与 ``not_run``（本轮没排上的步骤）。
-    按**运行日**命名（不是目标交易日）：同一天多轮时顶层是最后一轮，前几轮压进
-    ``previous_runs``（最多 5 条）。落盘失败只告警，不影响退出码。
-    """
-    now = datetime.now()
-    path = WORK_LOG_DIR / f'daily_step_card_{now:%Y%m%d}.json'
-    failed = [item for item in outcomes if item.status == 'failed']
-    warnings = [item for item in outcomes if item.status == 'warning']
-    skipped = [item for item in outcomes if item.status == 'skipped']
-    report = state.get('report') or {}
-    # 测试里的 plan 是 duck-typed 替身，可能没有 root / range_label：取不到就留空，
-    # 诊断件不参与判定，不能反过来把收尾打断。
-    root = getattr(plan, 'root', None)
-    latest = getattr(plan, 'latest', None)
-    history: list[dict[str, Any]] = []
-    if path.is_file():
-        try:
-            previous = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            previous = {}
-        if isinstance(previous, dict):
-            history = [item for item in (previous.get('previous_runs') or [])
-                       if isinstance(item, dict)]
-            if previous.get('run_id'):
-                history.append({key: previous.get(key) for key in (
-                    'run_id', 'generated_at', 'target_date', 'range', 'exit',
-                    'seconds', 'counts')})
-    counts = {
-        'steps': len(outcomes),
-        'ok': sum(1 for item in outcomes if item.status == 'ok'),
-        'skipped': len(skipped),
-        'warning': len(warnings),
-        'failed': len(failed),
-        'failed_critical': sum(1 for item in failed if item.critical),
-        'dependency_missing': sum(1 for item in outcomes
-                                  if item.category == DEPENDENCY_MISSING_CATEGORY),
-        'not_run': len(not_run),
-    }
-    card = {
-        'schema': 1,
-        'run_id': _run_id(),
-        'generated_at': now.isoformat(timespec='seconds'),
-        'date': now.date().isoformat(),
-        'target_date': latest.isoformat() if latest is not None else None,
-        'range': getattr(plan, 'range_label', ''),
-        'argv': sys.argv[1:],
-        'exit': code,
-        'seconds': round(seconds, 2),
-        'counts': counts,
-        'steps': [_step_entry(item, verbose=verbose) for item in outcomes],
-        'slowest': [dict(item) for item in slowest],
-        'failed': [_step_entry(item, verbose=verbose) for item in failed],
-        'warnings': [_step_entry(item, verbose=verbose) for item in warnings],
-        'skipped': [_step_entry(item, verbose=verbose) for item in skipped],
-        'dependency_missing': [
-            _step_entry(item, verbose=verbose) for item in outcomes
-            if item.category == DEPENDENCY_MISSING_CATEGORY],
-        'not_run': list(not_run),
-        'changed_files': len(state.get('changed') or ()),
-        'rows': {'added': report.get('added', 0), 'deleted': report.get('deleted', 0)},
-        # 质量闸门与 L8 对账的关键数字显式入卡（缺省写 null，不参与判定）。
-        'quality_gate': state.get('quality_gate'),
-        'live_reconcile': state.get('live_reconcile'),
-        'daily_index': _daily_index_facts(root),
-        'previous_runs': history[-5:],
-    }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # 同目录临时文件 + os.replace 原子落盘：并发/中断不会留下半截状态卡，
-        # 读改写流程与字段语义不变（写入模块见 src.data.atomic_write）。
-        write_text_atomic(
-            json.dumps(card, ensure_ascii=False, indent=2), path, encoding='utf-8')
-    except OSError as exc:
-        logger.warning('[daily] 状态卡落盘失败（不影响判定）：{}', exc)
-        return None
-    _log_event({'event': 'step_card', 'pid': os.getpid(), 'path': str(path),
-                'run_id': card['run_id'], 'exit': code,
-                'seconds': card['seconds'], 'target': card['target_date'],
-                'failed': counts['failed'], 'warning': counts['warning']})
-    print(f'[日更] 状态卡 {path.as_posix()}（{counts["steps"]} 步 / '
-          f'失败 {counts["failed"]} / 告警 {counts["warning"]} / '
-          f'跳过 {counts["skipped"]} / 未运行 {counts["not_run"]}）')
-    return path
-
-
 def _step_history_path(day: date | None = None) -> Path:
     """分步历史文件：按运行日一切、逐轮追加（``work/logs``，不进 ``data/``）。"""
     return WORK_LOG_DIR / f'daily_steps_{(day or date.today()):%Y%m%d}.jsonl'
-
-
-def _write_step_history(plan: _Plan, outcomes: Sequence[_StepOutcome],
-                        seconds: float, code: int) -> Path | None:
-    """本轮分步历史：一步一行 JSONL，逐轮追加（不覆盖），供耗时长尾分析。
-
-    每行字段：``run_id`` / ``target_date`` / ``step`` / ``name`` / ``status`` /
-    ``skipped`` / ``critical`` / ``category`` / ``rc`` / ``started_at`` / ``ended_at`` /
-    ``seconds`` / ``calls`` / ``call_seconds`` / ``counts`` / ``detail``。
-    ``calls`` 与 ``call_seconds`` 是本步派生子进程的次数与耗时（外部请求与重任务
-    的代理指标），``counts`` 是从明细抽出的量化产出（件数 / 行数 / 覆盖数），
-    两者合起来即可判「慢是因为数据多」还是「卡在外部请求」。
-    与状态卡互不替代：状态卡是「一天一份、可读摘要」，本文件是「一轮一段、
-    逐轮追加的时间序列」。落盘失败只告警，不影响退出码。
-    """
-    now = datetime.now()
-    path = _step_history_path(now.date())
-    target = getattr(plan, 'latest', None)
-    run_id = _run_id()
-    common = {'schema': 1, 'run_id': run_id, 'pid': os.getpid(),
-              'date': now.date().isoformat(),
-              'target_date': target.isoformat() if target is not None else None,
-              'range': getattr(plan, 'range_label', ''),
-              'run_seconds': round(seconds, 2), 'run_exit': code}
-    lines = []
-    for item in outcomes:
-        record = dict(common)
-        record.update({
-            'step': item.key, 'name': item.name, 'critical': item.critical,
-            'status': item.status, 'category': item.category or None,
-            'skipped': item.status == 'skipped', 'rc': item.rc,
-            'started_at': item.started_at, 'ended_at': item.ended_at,
-            'seconds': round(item.seconds, 2),
-            'calls': item.calls, 'call_seconds': round(item.call_seconds, 2),
-            'counts': item.counts or None, 'detail': _detail_line(item.detail),
-        })
-        lines.append(json.dumps(record, ensure_ascii=False))
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8') as handle:
-            handle.write('\n'.join(lines) + '\n')
-    except OSError as exc:
-        logger.warning('[daily] 分步历史落盘失败（不影响判定）：{}', exc)
-        return None
-    _log_event({'event': 'step_history', 'pid': os.getpid(), 'path': str(path),
-                'run_id': run_id, 'steps': len(lines),
-                'seconds': round(seconds, 2)})
-    return path
 
 
 def _dividend_skip_note(args: argparse.Namespace) -> str:

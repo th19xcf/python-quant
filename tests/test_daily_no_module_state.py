@@ -30,6 +30,10 @@ ALLOWED: dict[str, dict[str, str]] = {
         '_STEP_METRICS': 'threading.local：执行体要求的线程本地指标（设计 §1.3-2）',
         '_LOG_LOCK': 'threading.Lock：并行段 JSONL 整行写入锁（设计 §1.3-2）',
     },
+    'report.py': {
+        'WORK_LOG_DIR': '主文件路径常量的延迟引用（__truediv__ 转发 du.WORK_LOG_DIR），只读；'
+                        '不搬一份 Path 是为了让测试替身 du.WORK_LOG_DIR 继续生效',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
