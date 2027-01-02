@@ -6,7 +6,7 @@
    已跟踪但未登记仍会失败；
 2. 每个正式入口 ``--help`` 可调用且退出码为 0；
 3. 每个 legacy 脚本头部有 ``[LEGACY]`` 标记；
-4. CI 对每个正式入口同时接了 ruff 与 ``--help`` 冒烟两步。
+4. CI 对 ``tools/`` 整目录接 ruff（正式入口为子集）与对每个正式入口接 ``--help`` 冒烟两步。
 """
 
 from __future__ import annotations
@@ -156,8 +156,10 @@ def test_entrypoint_help(entry: str):
 
 def test_ci_gates_official_entrypoints():
     text = CI.read_text(encoding='utf-8')
-    assert 'Ruff (tools official entrypoints)' in text
+    # 2027-01-02：ruff 口径由「逐个点名 59 个正式入口」改为整目录 `tools`，
+    # 正式入口是其子集，故这里改判目录级覆盖（比逐条点名更强），不再维护
+    # 第二份入口清单。
+    assert 'Ruff (src + tests + tools)' in text, 'CI 未接入 ruff 步骤'
+    assert 'ruff check src tests tools' in text, 'CI ruff 口径必须覆盖整个 tools/'
     assert 'Tools entrypoint registry coverage (new scripts must be registered)' in text
     assert 'Smoke --help (tools official entrypoints)' in text
-    for path in _official_paths():
-        assert path in text, f'CI 未对正式入口接 lint：{path}'

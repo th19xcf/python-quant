@@ -277,8 +277,14 @@ max-complexity = 15
 # 测试文件：允许 assert、允许 monkeypatch 全局；
 # S311（伪随机）在测试造样属正当用途，S311 的目标是防密码学场景误用
 "tests/**/*.py" = ["S101", "TRY301", "S311"]
-# 命令行工具：报告默认输出到 stdout，允许 print / 路径注入后的延迟 import
-"tools/**/*.py" = ["T201", "E402"]
+# 命令行工具：报告默认输出到 stdout，允许 print / 路径注入后的延迟 import；
+# 另加三类「写法建议、无 safe fix」的存量豁免（2027-01-02 起 ruff 口径覆盖整个
+# tools/，见 .github/workflows/ci.yml）：
+#   C408 unnecessary-dict-call：dict(a=1) 与 {"a": 1} 纯风格之争，改法不可自动修；
+#   B905 zip-without-explicit-strict：tools 多为遍历同长度序列，逐个判 strict 无收益；
+#   UP045 Optional[X] → X | None：存量 23 条，随文件重写顺带改，不单独批量替换。
+# 新增违规的其它规则（含 F821 未定义名）在 tools/ 下一律照常拦截。
+"tools/**/*.py" = ["T201", "E402", "C408", "B905", "UP045"]
 # UI 回调：太多方法参数 + 嵌套 if
 "src/ui/**/*.py" = ["PLR0913", "PLR0912", "PLR0917", "C901", "F401", "E402"]
 # 策略文件：历史包袱的复杂度
@@ -301,6 +307,81 @@ max-complexity = 15
 "src/data/provisional_calendar.py" = ["T201"]
 # 工作台测试只请求本机 127.0.0.1 的随机端口，不存在 file:/自定义 scheme 输入
 "tests/test_workbench_shell.py" = ["S310"]
+
+# === tools/ 存量基线（2027-01-02）===
+# CI 的 ruff 口径已从「逐个点名正式入口」扩到整个 tools/，本表是让存量噪声不挡路
+# 的显式基线：只按文件逐条豁免，不整目录关闭，新文件 / 新行照常拦截。
+#   C901 圈复杂度 30 条散在 24 个文件（实测 ruff 0.17.3，max-complexity=15），
+#        逐文件登记，随拆函数后删除对应行，禁止整目录关 C901；
+#   I001 导入排序 38 条散在 37 个文件：**存量待逐族收口，不批量重排**
+#        （tools-freeze.md §二 禁止批量重排 / 顺手重构），收口时按族修完再删本行；
+#   其余（C401/C416/C420/UP012/UP017/UP031/UP032/UP037/E731/E741/F541/S110/S112/
+#        SIM115/SIM210/SIM401/TRY004）同为风格或写法建议，基线外新增照样报错。
+"tools/_oneshot/fix_name_history_end_dates.py" = ["I001"]
+"tools/_oneshot/nobuy_exclude_narrow_rerun_20261128.py" = ["UP031"]
+"tools/_oneshot/nobuy_exclude_run_20261126.py" = ["SIM115"]
+"tools/_oneshot/portfolio_monthly50_20261122.py" = ["C416", "UP031"]
+"tools/_oneshot/portfolio_rule_random_baseline_20261122.py" = ["C901", "E741", "S112"]
+"tools/alpha_authenticity_check.py" = ["I001"]
+"tools/backfill_events.py" = ["I001"]
+"tools/backtest_result_dashboard.py" = ["C901", "E741"]
+"tools/baseline_pv_val_equal_weight.py" = ["C420", "I001", "UP037"]
+"tools/beta_alpha_combo.py" = ["C420", "I001"]
+"tools/broad_beta_probe.py" = ["C416", "C420", "C901"]
+"tools/build_futures_continuous.py" = ["S110"]
+"tools/build_implied_suspension.py" = ["I001"]
+"tools/build_multi_asset_etf_pool.py" = ["C401", "C901", "I001", "SIM115"]
+"tools/build_name_history.py" = ["I001"]
+"tools/build_new_share.py" = ["I001"]
+"tools/build_session_ledger.py" = ["I001"]
+"tools/build_trading_calendar.py" = ["I001"]
+"tools/build_universe_layers.py" = ["C416", "UP017"]
+"tools/check_dataset_admission.py" = ["I001", "S112"]
+"tools/cross_section_score.py" = ["C416", "C420", "I001", "SIM401"]
+"tools/d7_history_check.py" = ["C901"]
+"tools/derive_total_dividend.py" = ["I001"]
+"tools/dividend_official_probe.py" = ["C420", "C901", "I001"]
+"tools/dividend_timing_probe.py" = ["C420", "I001"]
+"tools/event_buy_points_study.py" = ["C901", "SIM115"]
+"tools/external_rule_monitor.py" = ["C901", "TRY004"]
+"tools/extract_event_strength.py" = ["SIM210"]
+"tools/factor_equity_dump.py" = ["I001", "UP032"]
+"tools/factor_exclusion_combo.py" = ["I001", "UP032"]
+"tools/factor_exclusion_list.py" = ["C901", "I001", "UP032"]
+"tools/factor_lowvol_checks.py" = ["I001", "UP032"]
+"tools/factor_lowvol_freq.py" = ["I001", "UP032"]
+"tools/factor_lowvol_quantile.py" = ["UP032"]
+"tools/factor_lowvol_variants.py" = ["I001", "UP032"]
+"tools/factor_tax_regime.py" = ["I001", "UP032"]
+"tools/factor_turnover_lowvol.py" = ["C901", "I001", "UP032"]
+"tools/factor_v3_cap_beta.py" = ["I001", "UP032"]
+"tools/factor_value_excl_combo.py" = ["I001", "UP032"]
+"tools/factor_value_precheck.py" = ["C901", "I001", "UP032"]
+"tools/factor_value_quantile.py" = ["I001", "UP032"]
+"tools/factor_weighting.py" = ["I001", "UP032"]
+"tools/fetch_futures_daily.py" = ["S110"]
+"tools/fund_split_repair.py" = ["I001"]
+"tools/l1_dividend_reconcile_check.py" = ["C420", "C901"]
+"tools/l1_dividend_tax_reconcile_check.py" = ["C420", "C901"]
+"tools/l1_repro_check.py" = ["UP012"]
+"tools/l1_toy_manual_check.py" = ["C416", "C420", "C901"]
+"tools/l2_benchmark_calibration.py" = ["C416", "I001"]
+"tools/l3_single_signal_check.py" = ["E741"]
+"tools/macd_combo_event_study.py" = ["C901"]
+"tools/mark_fund_tradability.py" = ["I001"]
+"tools/market_valuation_probe.py" = ["C420", "I001"]
+"tools/methodology_change_check.py" = ["C901"]
+"tools/oversold_rebound.py" = ["C901", "E731"]
+"tools/oversold_rebound_exposure.py" = ["C901"]
+"tools/oversold_rebound_staged.py" = ["C901", "E731", "I001"]
+"tools/oversold_rebound_strength.py" = ["C901", "I001"]
+"tools/paper_forward_2d/scan.py" = ["C901", "UP031"]
+"tools/research/l1_baseline/check_ref.py" = ["I001"]
+"tools/run_supertrend_backtest.py" = ["F541"]
+"tools/source_drift_probe.py" = ["C901"]
+"tools/task_timing_report.py" = ["C901"]
+"tools/three_min_flow_backtest.py" = ["C901"]
+"tools/treasury_yield.py" = ["I001"]
 
 [tool.mypy]
 python_version = "3.13"

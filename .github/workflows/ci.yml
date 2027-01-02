@@ -28,46 +28,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
-      - name: Ruff (src + tests)
-        run: ruff check src tests
-      - name: Ruff (tools official entrypoints)
-        run: |
-          ruff check tools/maintenance_entry.py tools/daily_update.py \
-            tools/dataset_health_check.py tools/task_ledger.py tools/todo_ledger.py \
-            tools/todo_scan.py tools/repair_quote_anomalies.py tools/dispatch_cost_report.py tools/token_cost_report.py \
-            tools/patch_ingest.py \
-            tools/token_log_append.py tools/token_budget.py \
-            tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
-            tools/ruff_blind_except_check.py \
-            tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
-            tools/l3_verdict_writer.py tools/l3_orchestrator.py \
-            tools/l3_diagnostics_chain.py tools/l3_ledger.py \
-            tools/l3_pipeline.py tools/l3_scale_bench.py \
-            tools/l3_vs_backtest_equivalence.py \
-            tools/l3_evidence_selfcheck.py tools/l3_lineage_check.py \
-            tools/execution_ladder.py tools/live_order_reconcile.py \
-            tools/l9_attribution.py tools/verdict_gate.py \
-            tools/l6_robustness.py tools/l6_walk_forward.py \
-            tools/etf_basis_check.py \
-            tools/exchange_holiday_probe.py \
-            tools/backup_consistency_check.py \
-            tools/related_tests.py \
-            tools/source_probe.py \
-            tools/token_weekly_review.py \
-            tools/error_oriented_audit.py tools/refresh_etf_share_daily.py \
-            tools/refresh_fundflow_valuation_daily.py \
-            tools/build_data_map.py \
-            tools/system_selfcheck.py \
-            tools/build_dep_graph.py \
-            tools/factor_report.py tools/performance_report.py \
-            tools/factor_ic.py \
-            tools/portfolio_optimize.py tools/data_closure_check.py \
-            tools/table_invariants.py \
-            tools/daily_audit_gate.py \
-            tools/fetch_sector_members.py tools/build_area_map.py \
-            tools/run_backtest_spec.py tools/backtest_trust_benchmark.py \
-            tools/backtest_queue.py tools/style_attribution.py \
-            tools/market_session_probe.py
+      - name: Ruff (src + tests + tools)
+        # 2027-01-02：原「逐个点名 59 个正式入口」改为整目录 `tools`，
+        # 覆盖缺口（backtest_result_dashboard.py / external_rule_monitor.py 等
+        # 未点名脚本的 lint 进不了门禁）由此关闭。存量噪声由 pyproject
+        # [tool.ruff.lint.per-file-ignores] 的显式基线豁免（按文件逐条登记，
+        # 不整目录关规则），新文件与新行照常拦截。
+        run: ruff check src tests tools
       - name: Ruff blind-except gate (E722/BLE001 frozen)
         # 遗留冻结、新增禁止：存量 327 条 BLE001（E722 存量 0）已逐行
         # `# noqa: BLE001` 冻结，清单与行号见

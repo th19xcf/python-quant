@@ -275,38 +275,28 @@ app_main  generate_config_docs  l3_formula_registry  l3_ivol_panel  rebuild_inde
 
 `.github/workflows/ci.yml` 现有三步：
 
-1. `Ruff (tools official entrypoints)`：对 59 个脚本（58 个正式入口 + legacy `l3_lineage_check`）跑 `ruff check`；
+1. `Ruff (src + tests + tools)`：`ruff check src tests tools`（2027-01-02 起由「逐个点名正式入口」改为整目录 `tools`，正式入口是其子集；存量噪声由 `pyproject.toml` 的 `[tool.ruff.lint.per-file-ignores]` 按文件逐条基线豁免）；
 2. `Tools entrypoint registry coverage (new scripts must be registered)`：只跑注册表覆盖用例，新建任何已跟踪 `tools/*.py` 未登记即失败；
-3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 264 个脚本、legacy 头部标记存在、CI 确实引用了每个正式入口。
+3. `Smoke --help (tools official entrypoints)`：`pytest tests/test_tools_entrypoints.py`，逐个调用 `--help` 要求退出码 0，并校验注册表覆盖全部 264 个脚本、legacy 头部标记存在、CI 的 ruff 口径覆盖整个 `tools/`。
 
-legacy 继续由原有 `python -m compileall -q tools scripts` 覆盖，不新增 ruff 负担。
+legacy 同样纳入 `ruff check tools`，残留违规以 `pyproject.toml` 的 per-file-ignores 逐文件冻结（新增文件不继承），另由 `python -m compileall -q tools scripts` 兜底可编译性。
 
 本地复跑：
 
 ```bash
-ruff check tools/maintenance_entry.py tools/daily_update.py tools/dataset_health_check.py \
-  tools/task_ledger.py tools/todo_ledger.py tools/todo_scan.py tools/repair_quote_anomalies.py \
-  tools/dispatch_cost_report.py tools/token_cost_report.py tools/token_log_append.py \
-  tools/token_budget.py \
-  tools/daily_advice.py tools/install_git_hooks.py tools/mypy_ratchet.py \
-  tools/ruff_blind_except_check.py \
-  tools/l3_frozen_sample.py tools/l3_windows.py tools/l3_crosscheck.py \
-  tools/l3_verdict_writer.py tools/l3_orchestrator.py tools/l3_diagnostics_chain.py \
-  tools/l3_ledger.py tools/backup_consistency_check.py \
-  tools/l3_vs_backtest_equivalence.py tools/l3_scale_bench.py \
-  tools/token_weekly_review.py
+ruff check src tests tools
 pytest tests/test_tools_entrypoints.py -q
 python -m compileall -q tools scripts
 ```
 
 ## 五、legacy 迁移规则
 
-1. **晋升**：某 legacy 需要持续加功能时，在 `config/tools_entrypoints.json` 把它移入 `official_entrypoints`，补职责与用法；同一次提交更新本文、CI 的 ruff 清单与测试参数。
+1. **晋升**：某 legacy 需要持续加功能时，在 `config/tools_entrypoints.json` 把它移入 `official_entrypoints`，补职责与用法；同一次提交更新本文与测试参数（ruff 已整目录覆盖，无需再改 CI 清单）。
 2. **合并**：优先把新能力做进对应正式入口；legacy 只保留原行为，供旧调用方引用。
 3. **降级**：正式入口若被取代，移入 `legacy_groups` 并写明替代入口，脚本头部同步加 `[LEGACY]`；禁止直接删除。
 4. **引用检查**：迁移或停用前全仓检索脚本名，覆盖 `tools/`、`src/`、`tests/`、`config/`、`.trae/`、`docs/` 与 `daily_update.py`；被日更或构建期引用的必须同一提交改完引用并跑对应 dry-run。
-5. **验收**：`pytest tests/test_tools_entrypoints.py -q` 与 CI 的 `Ruff (tools official entrypoints)` 同时通过，才算迁移完成。
-6. **新建即登记**：在 `tools/` 下新增脚本时，必须在同一提交完成登记（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），并同提交更新本文、CI 的 ruff 清单与 `tests/test_tools_entrypoints.py` 计数；未登记时 CI 的注册表覆盖步骤必然失败。
+5. **验收**：`pytest tests/test_tools_entrypoints.py -q` 与 CI 的 `Ruff (src + tests + tools)` 同时通过，才算迁移完成。
+6. **新建即登记**：在 `tools/` 下新增脚本时，必须在同一提交完成登记（对外可执行进 `official_entrypoints`，内部被调用进 `legacy_groups`），并同提交更新本文与 `tests/test_tools_entrypoints.py` 计数；未登记时 CI 的注册表覆盖步骤必然失败，新增脚本的 lint 由 `ruff check tools` 直接生效。
 
 ## 六、复查
 
