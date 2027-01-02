@@ -141,6 +141,31 @@ def test_merge_same_day_events_null_cell_is_recorded():
     assert any('cash_div' in text for text in messages)
 
 
+def test_normalize_event_columns_unparsable_value_raises():
+    """原值非空却转不成数值＝解析失败：必须抛错，不得按 0 计入。"""
+    from src.data.adj_factor_calculator import normalize_event_columns
+
+    divs = pl.DataFrame({
+        'ex_date': ['2024-01-02'], 'cash_div': ['未知'], 'share_div': [0.3],
+    })
+    with pytest.raises(ValueError, match='解析'):
+        normalize_event_columns(divs, context='单测')
+
+
+def test_normalize_event_columns_null_cell_is_legit_zero():
+    """原值为空＝该次事件确实无该项（如只送转不派现）：计 0.0，不抛错。"""
+    from src.data.adj_factor_calculator import normalize_event_columns
+
+    divs = pl.DataFrame({
+        'ex_date': ['2024-01-02'], 'cash_div': [None], 'share_div': [0.3],
+    })
+    normalized = normalize_event_columns(divs, context='单测')
+    assert normalized['cash_div'].to_list() == [0.0]
+    assert normalized['share_div'].to_list() == [0.3]
+    # 配股两列整列缺失＝该品种无配股，按 0 补齐且不报错
+    assert normalized['rights_issue_ratio'].to_list() == [0.0]
+
+
 def test_event_factor_rejects_zero_denominator():
     # share_div = -1 → 分母 prev_close × 0
     assert calc_dividend_event_factor(10.0, 0.0, -1.0) is None

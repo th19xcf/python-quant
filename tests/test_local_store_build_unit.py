@@ -224,6 +224,43 @@ def test_factor_arrays_derives_from_dividend_snapshot(tmp_path):
     assert hfq[0] == pytest.approx(1.0)
 
 
+def test_factor_arrays_missing_required_dividend_column_raises(tmp_path):
+    """分红快照缺 cash_div 列＝字段缺失，不得按 0 补齐后静默当无分红（TODO-0096）。"""
+    root = _store_root(tmp_path)
+    factor_store = LocalFactorStore(root)
+    _write_dividend_snapshot(root, [{
+        'ts_code': '600000.SH', 'ex_date': _DATES[1], 'share_div': 0.3,
+    }])
+
+    with pytest.raises(ValueError, match='cash_div'):
+        _factor_arrays(factor_store, '600000.SH', _DATES, [10.0] * 3)
+
+
+def test_factor_arrays_null_cash_div_equals_explicit_zero(tmp_path):
+    """cash_div 为空＝该次事件无现金分红：计 0 且与显式 0.0 逐值一致。"""
+    from src.data.adj_factor_calculator import AdjFactorCalculator
+
+    root = _store_root(tmp_path)
+    factor_store = LocalFactorStore(root)
+    _write_dividend_snapshot(root, [{
+        'ts_code': '600000.SH', 'ex_date': _DATES[1],
+        'cash_div': None, 'share_div': 0.5,
+        'rights_issue_ratio': 0.0, 'rights_issue_price': 0.0,
+    }])
+
+    qfq, hfq = _factor_arrays(
+        factor_store, '600000.SH', _DATES, [10.0] * 3)
+
+    expected = AdjFactorCalculator.calculate_factors(
+        pl.DataFrame({'trade_date': _DATES, 'close': [10.0] * 3}),
+        pl.DataFrame({
+            'ex_date': [_DATES[1]], 'cash_div': [0.0], 'share_div': [0.5],
+            'rights_issue_ratio': [0.0], 'rights_issue_price': [0.0],
+        }))
+    assert qfq.to_list() == pytest.approx(expected['qfq_factor'].to_list())
+    assert hfq.to_list() == pytest.approx(expected['hfq_factor'].to_list())
+
+
 def test_factor_arrays_ignores_dividends_without_ex_date(tmp_path):
     """分红快照全为「已公告未除权」（ex_date 空）时按无因子处理。"""
     root = _store_root(tmp_path)

@@ -31,7 +31,10 @@ import numpy as np
 import polars as pl
 from loguru import logger
 
-from src.data.adj_factor_calculator import AdjFactorCalculator
+from src.data.adj_factor_calculator import (
+    AdjFactorCalculator,
+    normalize_event_columns,
+)
 from src.data.dividend_effective import ensure_effective_columns
 from src.data.local_store.paths import (
     quote_kind_files,
@@ -153,7 +156,8 @@ def _max_rel(left: pl.Series, right: pl.Series) -> float:
     return float(np.max(np.abs(a - b) / denom))
 
 
-def _expected_frame(quote: pl.DataFrame, div: pl.DataFrame | None) -> pl.DataFrame:
+def _expected_frame(quote: pl.DataFrame, div: pl.DataFrame | None,
+                    ts_code: str = '') -> pl.DataFrame:
     """按生产实现重算单票因子（本地行情 + 分红）。"""
     prices = quote.select([
         pl.col('date').alias('trade_date'),
@@ -168,12 +172,8 @@ def _expected_frame(quote: pl.DataFrame, div: pl.DataFrame | None) -> pl.DataFra
     valid = div.filter(pl.col('ex_date').is_not_null())
     if valid.is_empty():
         return unit
-    valid = valid.with_columns([
-        pl.col('cash_div').cast(pl.Float64).fill_null(0.0),
-        pl.col('share_div').cast(pl.Float64).fill_null(0.0),
-        pl.col('rights_issue_ratio').cast(pl.Float64).fill_null(0.0),
-        pl.col('rights_issue_price').cast(pl.Float64).fill_null(0.0),
-    ])
+    valid = normalize_event_columns(
+        valid, context=f'quality.factors._expected_frame {ts_code}')
     return AdjFactorCalculator.calculate_factors(prices, valid)
 
 
@@ -403,7 +403,7 @@ def _scan_qfq_chain(ts_code: str, snap: pl.DataFrame, joined: pl.DataFrame,
 def _scan_symbol(ts_code: str, snap: pl.DataFrame, quote: pl.DataFrame,
                  div: pl.DataFrame | None, stats: _ScanStats) -> None:
     """单票：重算对比 + 跳变↔分红事件双向反查。"""
-    expected = _expected_frame(quote, div).select(
+    expected = _expected_frame(quote, div, ts_code).select(
         ['trade_date', 'qfq_factor', 'hfq_factor', 'close'])
     joined = snap.join(expected, on='trade_date', how='full',
                        suffix='_exp', coalesce=True)

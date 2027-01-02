@@ -46,7 +46,10 @@ import polars as pl
 from loguru import logger
 from polars.exceptions import PolarsError
 
-from src.data.adj_factor_calculator import AdjFactorCalculator
+from src.data.adj_factor_calculator import (
+    AdjFactorCalculator,
+    normalize_event_columns,
+)
 from src.data.atomic_write import (
     recent_write_facts,
     write_parquet_atomic,
@@ -165,12 +168,8 @@ def _factor_arrays(
     div = dividends.filter(pl.col('ex_date').is_not_null())
     if div.is_empty():
         return None, None
-    div = div.with_columns([
-        pl.col('cash_div').cast(pl.Float64).fill_null(0.0),
-        pl.col('share_div').cast(pl.Float64).fill_null(0.0),
-        pl.col('rights_issue_ratio').cast(pl.Float64).fill_null(0.0),
-        pl.col('rights_issue_price').cast(pl.Float64).fill_null(0.0),
-    ])
+    div = normalize_event_columns(
+        div, context=f'local_store.build._factor_arrays {ts_code}')
 
     prices = pl.DataFrame({
         'ts_code': [ts_code] * len(dates),

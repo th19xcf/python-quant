@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import polars as pl
+import pytest
 
 from src.data.adj_factor_calculator import AdjFactorCalculator
 from src.data.local_store.store import LocalFactorStore, LocalQuoteStore
@@ -64,6 +65,43 @@ def test_naive_factors_matches_expected_event_order():
     assert np.allclose(qfq[2:], 1.0)
     assert np.allclose(hfq[:2], 1.0)
     assert np.allclose(hfq[2:], 1 / 0.95)
+
+
+def test_expected_frame_missing_required_dividend_column_raises():
+    """核验侧重算同样不得把缺列当 0：缺 cash_div 列直接报错（TODO-0097）。"""
+    from src.data.quality.factors import _expected_frame
+
+    quote = _quotesframe()
+    div = pl.DataFrame({
+        'ts_code': ['600000.SH'],
+        'ex_date': [date(2024, 1, 4)],
+        'share_div': [0.5],
+    })
+    with pytest.raises(ValueError, match='cash_div'):
+        _expected_frame(quote, div, '600000.SH')
+
+
+def test_expected_frame_null_cash_div_equals_explicit_zero():
+    """cash_div 为空＝该次事件无现金分红：计 0，结果与显式 0.0 逐值一致。"""
+    from src.data.quality.factors import _expected_frame
+
+    quote = _quotesframe()
+    null_div = pl.DataFrame({
+        'ts_code': ['600000.SH'],
+        'ex_date': [date(2024, 1, 4)],
+        'cash_div': [None],
+        'share_div': [0.5],
+        'rights_issue_ratio': [0.0],
+        'rights_issue_price': [0.0],
+    })
+    zero_div = null_div.with_columns(pl.lit(0.0).alias('cash_div'))
+
+    got = _expected_frame(quote, null_div, '600000.SH')
+    expected = _expected_frame(quote, zero_div, '600000.SH')
+    assert got['qfq_factor'].to_list() == pytest.approx(
+        expected['qfq_factor'].to_list())
+    assert got['hfq_factor'].to_list() == pytest.approx(
+        expected['hfq_factor'].to_list())
 
 
 def test_audit_detects_coverage_sample_and_jumps(tmp_path):
