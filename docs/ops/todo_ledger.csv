@@ -97,7 +97,7 @@ TODO-0095,2026-12-29,work/records/静默失败扫描_2026-12-29.md,"src/data/adj
 TODO-0096,2026-12-29,work/records/静默失败扫描_2026-12-29.md,src/data/local_store/build.py:165-168 分红列 fill_null(0.0)，缺列/缺失无告警,高,待派,silent_scan_20261229,,2026-12-29,纳入 DG 校验，缺失告警
 TODO-0097,2026-12-29,work/records/静默失败扫描_2026-12-29.md,src/data/quality/factors.py:134-137 因子分红列 fill_null(0.0),中,待派,silent_scan_20261229,,2026-12-29,缺失告警，勿默认 0
 TODO-0098,2026-12-29,work/records/静默失败扫描_2026-12-29.md,src/data/local_store/turnover.py:393 frame None 静默返回空表（换手率入库）,中,待派,silent_scan_20261229,,2026-12-29,None 属异常，应抛错
-TODO-0099,2026-12-29,work/records/静默失败扫描_2026-12-29.md,"src/data/tdx_handler.py:669,675 空 K 线静默返回空 LazyFrame（价格）",高,待派,silent_scan_20261229,,2026-12-29,空数据加 warning 或抛错
+TODO-0099,2026-12-29,work/records/静默失败扫描_2026-12-29.md,"src/data/tdx_handler.py:669,675 空 K 线静默返回空 LazyFrame（价格）",高,关闭,silent_scan_20261229,commit_2ad5da3 链路失败改抛 TdxKlineFetchError、合法空留 warning,2027-01-02,空数据加 warning 或抛错
 TODO-0100,2026-12-29,work/records/静默失败扫描_2026-12-29.md,src/data/quality/_freshness_tables.py:356 日期解析 except ValueError:pass，新鲜度误判,中,待派,silent_scan_20261229,,2026-12-29,加 warning 记录跳过行
 TODO-0101,2026-12-29,work/records/静默失败扫描_2026-12-29.md,src/risk/style_exposure.py:147 风格暴露分量 fill_null(0.0),中,待派,silent_scan_20261229,,2026-12-29,缺失分量与真实 0 区分并告警
 TODO-0102,2026-12-29,work/records/静默失败扫描_2026-12-29.md,"src/risk/rules.py:184,345,562 风控规则解析失败 return None 静默跳过",高,待派,silent_scan_20261229,,2026-12-29,加 warning，返回带状态对象
