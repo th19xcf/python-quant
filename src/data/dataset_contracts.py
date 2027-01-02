@@ -35,8 +35,8 @@ import fnmatch
 import json
 import os
 import sys
-from dataclasses import dataclass, replace
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
 
@@ -47,6 +47,14 @@ from src.data.atomic_write import (
     interprocess_lock,
     write_parquet_atomic,
     write_text_atomic,
+)
+from src.data.contracts.model import ContractViolation, DatasetContract, SemanticRule
+from src.data.contracts.semantics import null_ratio_limit, year_segment  # noqa: F401 - 门面 re-export：旧 import 路径不变
+from src.data.contracts.write import (  # noqa: F401 - 门面 re-export：旧 import 路径不变
+    _iso,
+    _schema_map,
+    validate_frame,
+    validate_schema,
 )
 from src.data.local_store.paths import (
     default_store_root,
@@ -424,70 +432,6 @@ NON_CONTRACT_DIRS: dict[str, str] = {
     'meta/dividend_status': '无分红台账（tools/build_no_dividend_ledger.py 逐只取证产物，'
                             '供人工复核；无下游消费者、非研究数据表，不补契约与 manifest）',
 }
-
-
-class ContractViolation(ValueError):
-    """写入或体检发现数据不符合契约。"""
-
-
-@dataclass(frozen=True)
-class DatasetContract:
-    """一份数据集契约。"""
-
-    key: str
-    label: str
-    #: 展示用分类（行情 / ST / 涨跌停 / 两融 / 估值 / 财务）
-    category: str
-    #: 相对列存根的 glob（分片表用通配，单文件表用精确路径）
-    pattern: str
-    #: 权威日期列名（体检与新鲜度都用它，不再在各处硬编码 date/trade_date）
-    date_column: str
-    #: 必需列；``strict=True`` 时即完整列序
-    columns: tuple[str, ...]
-    #: 列名 -> polars dtype 字符串（只校验声明了的列）
-    dtypes: dict[str, str]
-    #: ``shard``（一标的一文件）/ ``monthly``（按月分区）/ ``single``（单文件）
-    partition: str
-    #: 必须非空的列（空值率门禁，>0 即异常）
-    non_nullable: tuple[str, ...]
-    #: 允许的日历日滞后上限；按 :data:`LAG_TIERS` 分档取值
-    #: （daily 5 / weekly 10 / monthly 35 / quarterly 200），None 表示不做新鲜度判定
-    max_lag_days: int | None
-    #: True 表示列集合/列序/dtype 全等（行情分片），False 表示只校验必需列
-    strict: bool = False
-    #: 目录级 manifest（相对根）；用于体检时对账「登记值 vs 磁盘实测」
-    manifest: str | None = None
-    #: manifest 内条目前缀（``files[].path`` 以它开头的条目计入本数据集）
-    manifest_prefix: str | None = None
-    #: 备注（写清口径，避免同名不同义）
-    note: str = ''
-    #: 允许的额外列（写入时显式放行）
-    allow_extra_columns: bool = False
-    #: 数据更新频率（daily / weekly / monthly / quarterly），决定 ``max_lag_days``
-    #: 取哪一档：daily=5、weekly=10、monthly=35、quarterly=200；未知频率按 daily
-    update_frequency: str = 'daily'
-    #: 列 -> 单位（元/千元/万元/亿元/手/股/倍/%）；None 表示**未声明**，不得当作已声明
-    units: dict[str, str] | None = None
-    #: 列 -> 允许空值比例上限；None 表示未声明
-    max_null_ratio: dict[str, float] | None = None
-    #: 列 -> 年份分段空值上限（优先于 max_null_ratio）；None 表示未声明
-    null_ratio_segments: dict[str, dict[str, float]] | None = None
-    #: 无法从数据判定单位的列（unit=unknown），不得猜；需人工确认
-    unit_unknown: tuple[str, ...] = ()
-    #: 列 -> 分段语义注记（同一列跨披露断点含义/单位变化时使用）；None 表示未声明
-    column_notes: dict[str, str] | None = None
-    #: 未结束区间使用的哨兵值；None 表示未声明（NULL 不自动等同哨兵）
-    open_ended_sentinel: str | None = None
-    #: 是否可用作回测输入（PIT 语义）；None 表示未声明
-    pit_usable: bool | None = None
-    #: 新鲜度判定基准：``max_date``（默认，取日期列最大值）或
-    #: ``manifest_generated_at``（取目录级 manifest 的生成时间）。后者用于只登记
-    #: 例外、日期最大值不随普通交易日前进的表（如 session_ledger）。
-    freshness_source: str = 'max_date'
-    #: 新鲜度判定规则：``lag_days``（默认，按 ``max_date`` 距观察日的自然日差）
-    #: 或 ``month_end``（按月生成，比较是否覆盖「应到月末」而非日历日差；
-    #: 月末未到不报，缺一整月才报）。
-    freshness_rule: str = 'lag_days'
 
 
 #: 行情契约键 -> 行情 kind（只有这几张的 pattern 深度随布局开关变化）。
@@ -1326,49 +1270,7 @@ _BY_KEY: dict[str, DatasetContract] = {c.key: c for c in CONTRACTS}
 # 显式列出「未声明」，不静默补空。
 
 
-@dataclass(frozen=True)
-class SemanticRule:
-    """一张表的语义契约（与 :class:`DatasetContract` 按 ``table_key`` 关联）。"""
-
-    key: str
-    label: str
-    pattern: str
-    date_column: str
-    units: dict[str, str]
-    max_null_ratio: dict[str, float]
-    update_frequency: str
-    pit_usable: bool
-    primary_key: tuple[str, ...]
-    #: 未结束区间的哨兵值；None 表示本表无区间语义或未声明
-    open_ended_sentinel: str | None = None
-    #: 关联的 DatasetContract.key；None 表示仅登记语义、表契约待补
-    table_key: str | None = None
-    declared: bool = True
-    #: 列 -> 年份分段空值上限（如 pb：<=2017 / 2018-2025 / >=2026），优先于 max_null_ratio
-    null_ratio_segments: dict[str, dict[str, float]] | None = None
-    #: 无法从数据判定单位的列（unit=unknown），需人工确认
-    unit_unknown: tuple[str, ...] = ()
-    #: 列 -> 分段语义注记（跨披露断点口径变化时使用，与 units 互补）；None 表示未声明
-    column_notes: dict[str, str] | None = None
-
-
 _SEGMENT_KEYS = ('<=2017', '2018-2025', '>=2026')
-
-
-def year_segment(year: int) -> str:
-    if year <= 2017:
-        return '<=2017'
-    if year <= 2025:
-        return '2018-2025'
-    return '>=2026'
-
-
-def null_ratio_limit(rule: SemanticRule, column: str, year: int) -> float | None:
-    """取某列在某年份的空值上限：分段优先，否则用统一上限。"""
-    segments = (rule.null_ratio_segments or {}).get(column)
-    if segments:
-        return segments.get(year_segment(year))
-    return rule.max_null_ratio.get(column)
 
 
 def _semantic_rules() -> tuple[SemanticRule, ...]:
@@ -1999,74 +1901,6 @@ def resolve_files(contract: DatasetContract, root: Path | str | None = None) -> 
     kind = QUOTE_CONTRACT_KINDS.get(contract.key)
     pattern = contract.pattern if kind is None else quote_contract_pattern(kind, base)
     return sorted(base.glob(pattern))
-
-
-def _schema_map(frame_or_schema: Any) -> dict[str, str]:
-    if isinstance(frame_or_schema, dict):
-        return {str(k): str(v) for k, v in frame_or_schema.items()}
-    if isinstance(frame_or_schema, (pl.DataFrame, pl.LazyFrame)):
-        schema = (frame_or_schema.collect_schema()
-                  if isinstance(frame_or_schema, pl.LazyFrame) else frame_or_schema.schema)
-        return {str(k): str(v) for k, v in schema.items()}
-    return {str(k): str(v) for k, v in frame_or_schema.items()}
-
-
-def validate_schema(contract: DatasetContract, schema: Any, *,
-                    allow_extra_columns: bool | None = None) -> None:
-    """校验列集合 / 列序 / dtype；不读数据。"""
-    actual = _schema_map(schema)
-    allow_extra = (contract.allow_extra_columns if allow_extra_columns is None
-                   else allow_extra_columns)
-    expected = contract.columns
-    missing = [c for c in expected if c not in actual]
-    extra = [c for c in actual if c not in expected]
-    problems: list[str] = []
-    if missing:
-        problems.append(f'缺列 {missing}')
-    if extra and contract.strict and not allow_extra:
-        problems.append(f'多列 {extra}（确需额外列的场合显式 allow_extra_columns=True）')
-    if contract.strict:
-        ordered = tuple(c for c in actual if c in expected)
-        if ordered != expected:
-            problems.append(f'列顺序不符：期望 {list(expected)}，实际 {list(ordered)}')
-    for column, want in contract.dtypes.items():
-        got = actual.get(column)
-        if got is not None and got != want:
-            problems.append(f'{column} dtype 期望 {want}，实际 {got}')
-    if problems:
-        raise ContractViolation(
-            f'{contract.key}（{contract.label}）schema 不符合契约：' + '；'.join(problems))
-
-
-def validate_frame(contract: DatasetContract, frame: pl.DataFrame, *,
-                   allow_extra_columns: bool | None = None) -> None:
-    """写入前完整校验：schema + 日期列类型 + 关键列空值。"""
-    if frame.is_empty():
-        raise ContractViolation(f'{contract.key} 拒绝写入空表（空表不产生登记项）')
-    validate_schema(contract, frame, allow_extra_columns=allow_extra_columns)
-    if contract.date_column not in frame.columns:
-        raise ContractViolation(f'{contract.key} 缺日期列 {contract.date_column!r}')
-    actual_dtype = str(frame.schema[contract.date_column])
-    # 期货沿用交易所原生列名，日期列声明为 String（见 quote_schema），此处放行
-    if actual_dtype != 'Date' and contract.dtypes.get(contract.date_column) != 'String':
-        raise ContractViolation(
-            f'{contract.key} 日期列 {contract.date_column!r} 必须为 Date，'
-            f'实际 {actual_dtype}')
-    nulls = frame.select(
-        [pl.col(c).null_count().alias(c) for c in contract.non_nullable]).row(0, named=True)
-    bad = {c: n for c, n in nulls.items() if n}
-    if bad:
-        raise ContractViolation(f'{contract.key} 关键列存在空值：{bad}')
-
-
-def _iso(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date().isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return str(value)[:10]
 
 
 def _read_json(path: Path) -> dict[str, Any]:
