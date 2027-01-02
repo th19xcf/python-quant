@@ -1,0 +1,151 @@
+"""AST 守卫：``tools/daily/`` 子包内禁止模块级可变状态与 ``global``。
+
+依据 ``work/records/结构债拆分设计_2027-01-02.md`` §4.2：``runners`` 派发表不拆，
+各步骤模块只导出 ``func(plan, args, state) -> (bool, str)`` 纯签名，禁止把跨步状态
+改成模块级全局——一旦改成全局，``--dry-run`` 全绿而真实日更可能崩或静默跳过某步。
+
+判定：模块级赋值只允许字面量常量（``str`` / ``int`` / ``float`` / ``bool`` / ``None``
+/ ``bytes`` 及其 ``tuple``、``frozenset({...})``）；``dict`` / ``list`` / ``set`` 字面量、
+推导式、以及任何计算式都必须显式登记进 ``ALLOWED`` 并写清理由。``global`` 一律禁止。
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+
+import pytest
+
+DAILY_DIR = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'daily'
+
+#: 显式白名单：文件名 → 模块级名字 → 允许的理由（新增条目必须写清为什么不是字面量）。
+ALLOWED: dict[str, dict[str, str]] = {
+    'stepspec.py': {
+        'STEP_PARALLEL_POOLS': '两个 frozenset 求并集，只读（M1 原样搬迁）',
+        'STEP_SHARED_MANIFEST_LOCKS': '只读查表：步骤 → 共享 manifest，建完即不再写入',
+        'STEP_REQUIRED_MODULES': '只读查表：步骤 → 必需 SDK，建完即不再写入',
+    },
+    'runtime.py': {
+        '_DETAIL_COUNT_PATTERNS': 'tuple 常量，元素是 re.compile 的不可变 Pattern',
+        '_STEP_METRICS': 'threading.local：执行体要求的线程本地指标（设计 §1.3-2）',
+        '_LOG_LOCK': 'threading.Lock：并行段 JSONL 整行写入锁（设计 §1.3-2）',
+    },
+}
+
+#: 一经出现即判违规的模块级字面量类型（均可原地写入）。
+MUTABLE_LITERALS = (ast.Dict, ast.List, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
+
+
+def _daily_sources() -> list[tuple[str, str]]:
+    """返回 ``tools/daily/*.py`` 的 ``(文件名, 源码)``，按文件名排序。"""
+    return [(path.name, path.read_text(encoding='utf-8'))
+            for path in sorted(DAILY_DIR.glob('*.py'))]
+
+
+def _module_assigns(tree: ast.Module) -> list[tuple[str, ast.expr]]:
+    """收集模块级简单名赋值 ``(名字, 右值)``。"""
+    found: list[tuple[str, ast.expr]] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            found.extend((target.id, node.value) for target in node.targets
+                         if isinstance(target, ast.Name))
+        elif (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+              and node.value is not None):
+            found.append((node.target.id, node.value))
+    return found
+
+
+def _is_literal_constant(value: ast.expr) -> bool:
+    """右值是否只由字面量常量组成（``tuple`` / ``frozenset({...})`` 只读容器放行）。"""
+    if isinstance(value, ast.Constant):
+        return isinstance(value.value, (str, int, float, bool, bytes)) or value.value is None
+    if isinstance(value, ast.Tuple):
+        return all(_is_literal_constant(item) for item in value.elts)
+    if isinstance(value, ast.UnaryOp) and isinstance(value.operand, ast.Constant):
+        return True
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == 'frozenset'):
+        return all(_is_literal_constant(item) for arg in value.args for item in _flatten(arg))
+    return False
+
+
+def _flatten(arg: ast.expr) -> list[ast.expr]:
+    """把 ``frozenset({...})`` 的容器参数摊平成元素列表。"""
+    if isinstance(arg, (ast.Set, ast.Tuple, ast.List)):
+        return list(arg.elts)
+    return [arg]
+
+
+def _violations(source: str, filename: str = '<source>') -> list[str]:
+    """返回该源码的违规描述：模块级非字面量状态（未白名单）与任何 ``global``。"""
+    tree = ast.parse(source, filename=filename)
+    allowed = ALLOWED.get(filename, {})
+    problems = [
+        f'{filename}:{node.lineno} 出现 global 声明（禁止用全局持有跨步状态）'
+        for node in ast.walk(tree) if isinstance(node, ast.Global)
+    ]
+    for name, value in _module_assigns(tree):
+        if name in allowed:
+            continue
+        if isinstance(value, MUTABLE_LITERALS):
+            problems.append(
+                f'{filename} 模块级可变字面量 {name}（dict/list/set），'
+                '应改为只读常量或登记进 ALLOWED')
+        elif not _is_literal_constant(value) and name not in allowed:
+            problems.append(
+                f'{filename} 模块级非字面量状态 {name}，'
+                '应改为只读常量或登记进 ALLOWED 并写明理由')
+    return problems
+
+
+def test_daily_subpackage_has_no_module_level_mutable_state() -> None:
+    """``tools/daily/**`` 不得出现模块级可变状态（白名单外零容忍）。"""
+    problems: list[str] = []
+    for filename, source in _daily_sources():
+        problems.extend(_violations(source, filename))
+    assert not problems, '\n'.join(problems)
+
+
+def test_allowlist_entries_all_used() -> None:
+    """白名单不得腐烂：登记的名字必须在对应文件里真实存在且确实非字面量。"""
+    stale: list[str] = []
+    for filename, allowed in ALLOWED.items():
+        source = dict(_daily_sources()).get(filename)
+        assert source is not None, f'白名单指向不存在的文件：{filename}'
+        assigns = dict(_module_assigns(ast.parse(source, filename=filename)))
+        for name in allowed:
+            value = assigns.get(name)
+            if value is None:
+                stale.append(f'{filename}: 白名单名字 {name} 不存在')
+            elif _is_literal_constant(value):
+                stale.append(f'{filename}: 白名单名字 {name} 已是字面量常量，可移出白名单')
+    assert not stale, '\n'.join(stale)
+
+
+@pytest.mark.parametrize('snippet', [
+    'STATE = {}\n',
+    'STEPS = []\n',
+    'SEEN = set()\n',
+    'PAIRS = {key: value for key, value in (("a", 1),)}\n',
+])
+def test_guard_rejects_module_level_mutable_literal(snippet: str) -> None:
+    """自测：``dict`` / ``list`` / ``set`` / 推导式宣言一律被判定为违规。"""
+    assert _violations(snippet)
+
+
+def test_guard_rejects_global_statement() -> None:
+    """自测：函数内 ``global`` 声明即违规（跨步状态只能显式传参）。"""
+    source = 'STATE = 0\n\n\ndef bump():\n    global STATE\n    STATE += 1\n'
+    assert any('global' in item for item in _violations(source))
+
+
+def test_guard_allows_literal_constants() -> None:
+    """自测：字面量常量与 ``frozenset`` 只读容器放行，不误报。"""
+    source = (
+        "NAME = 'daily'\n"
+        'COUNT = 3\n'
+        'RATIO = 0.5\n'
+        'KEYS = (\'a\', \'b\')\n'
+        "POOL = frozenset({'a', 'b'})\n"
+    )
+    assert not _violations(source)

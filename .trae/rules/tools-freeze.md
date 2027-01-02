@@ -24,5 +24,6 @@
 | 历史脚本 | 205 个 | 206 个 |
 
 - 口径：两目录下 `.py/.md/.json/.qss/.ui/.ps1/.txt/.csv/.html` 行数之和，排除 `__pycache__`；历史脚本数取 `config/tools_entrypoints.json` 的 `legacy_groups[].count` 之和。
+- **迁移记账（2027-01-02，结构债 ① M1~M2）**：`tools/daily/` 子包（`stepspec.py` / `runtime.py`）是 `tools/daily_update.py` 的**搬迁产物**，不是新增脚本——体量口径按「主文件减少 + 子包增加、合计不变或仅增说明行」处理，本表数字不因搬迁调低；不新增 `tools/*.py` 平铺脚本，`official_entrypoints` 零改动（唯一入口仍是 `tools/daily_update.py`）。
 - 只增不改：每轮增长须能对上具体任务；同口径复测出现下降而无删除 / 迁移记录即违规，须先解释再继续。
 - 复测方式：**不新增常驻脚本**，用一次性命令复测后把数字回填本表（或回填 `docs/架构整改待办_2026-12-05.md` §3）。
