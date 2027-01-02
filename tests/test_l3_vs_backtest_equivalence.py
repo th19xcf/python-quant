@@ -51,10 +51,12 @@ def test_l3_matches_existing_engine_on_same_strategy():
 
     returns = report['comparison']['returns']
     assert returns['ok'] is True
-    assert returns['net_max_abs_diff'] <= 1e-10
-
+    assert returns['windows'] > 0
+    assert returns['below_minus_100pct'] == []
+    # eb692043 收口唯一口径：净值逐点对拍已在 execute 内不变量断言（<1e-9），
+    # compare 不再重复实现，这里对拍链式复利与引擎净值的口径残差
     aggregate = report['comparison']['aggregate']
-    assert abs(aggregate['cumulative']['additive_diff_pp']) <= 1e-9
+    assert abs(aggregate['cumulative']['chain_vs_engine_pp']) <= 1e-9
     assert abs(aggregate['turnover']['diff']) <= 1e-12
 
     drawdown = aggregate['max_drawdown']
