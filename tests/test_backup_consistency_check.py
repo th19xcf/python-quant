@@ -962,7 +962,13 @@ def test_compaction_failure_is_not_masked(tmp_path: Path, monkeypatch, capsys) -
     assert payload['compaction_due'] is True
     assert payload['derived_behind_count'] == 1
     assert payload['watermark_written'] is False
-    assert not (tmp_path / 'watermark.json').exists()
+    # 2027-01-02 起失败留痕：compacted_at 不写（从未成功），last_failure 记录本次
+    # 失败依据并同步进报告——失败次日回到 not_due 后凭它持续显式告警（红线②）。
+    stamp = json.loads((tmp_path / 'watermark.json').read_text(encoding='utf-8'))
+    assert 'compacted_at' not in stamp
+    assert stamp['last_failure']['reason'] == 'no_watermark'
+    assert payload['compaction_last_failure']['reason'] == 'no_watermark'
+    assert payload['compaction_last_failure']['failed_at']
 
 
 def test_raw_behind_is_red_even_off_compaction(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -988,3 +994,64 @@ def test_raw_behind_is_red_even_off_compaction(tmp_path: Path, monkeypatch, caps
     assert payload['deferred'] == 1
     assert rc == 1
 
+
+
+def test_compaction_failure_visible_on_later_days(tmp_path: Path, monkeypatch,
+                                                  capsys) -> None:
+    """场景⑤ 压实失败次日：回到 not_due、rc=0，但报告带 last_failure 与压实龄。
+
+    这正是红线②的掩盖窗口：工具侧整体 ok，日更摘要必须凭
+    ``compaction_last_failure`` 把「失败后的等待」与「健康降档」区分开。
+    """
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / RAW_REL, 'raw-v1\n')
+    _mirror(src, dst, RAW_REL)
+    _write(src / DERIVED_REL, 'derived-v2\n')
+    _write(dst / DERIVED_REL, 'derived-v1\n')
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    # 压实到「本周最后交易日」的兜底改为远期，隔离真实日历（周末跑测试必触发）。
+    monkeypatch.setattr(bcc, 'last_trading_day_of_week',
+                        lambda *_a, **_k: datetime(2020, 1, 1))
+    watermark = _fresh_watermark(tmp_path, days_ago=1)
+    payload = json.loads(watermark.read_text(encoding='utf-8'))
+    payload['last_failure'] = {'failed_at': '2027-01-01T09:00:00',
+                               'reason': 'interval'}
+    watermark.write_text(json.dumps(payload), encoding='utf-8')
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json',
+                   '--watermark', str(watermark)])
+
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out['blocking'] is False
+    assert out['compaction_due'] is False
+    assert out['deferred'] == 1                      # 派生物整档跳过（健康降档路径）
+    assert out['compaction_stale_days'] >= 0         # 距上次压实 N 天
+    assert out['compaction_last_failure']['failed_at'] == '2027-01-01T09:00:00'
+    assert out['compaction_last_failure']['reason'] == 'interval'
+
+
+def test_compaction_success_clears_failure_marker(tmp_path: Path, monkeypatch,
+                                                  capsys) -> None:
+    """场景⑥ 压实成功：水位戳整体重写，last_failure 自然清除。"""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    _write(src / RAW_REL, 'raw-v1\n')
+    _mirror(src, dst, RAW_REL)
+    _write(src / DERIVED_REL, 'derived-v1\n')
+    _mirror(src, dst, DERIVED_REL)
+    monkeypatch.setattr(bcc, 'collect_scope', lambda *_a, **_k: [])
+    monkeypatch.setenv('QUANT_BACKUP_LOCK_PATH', str(tmp_path / 'backup.lock'))
+    watermark = _fresh_watermark(tmp_path)
+    payload = json.loads(watermark.read_text(encoding='utf-8'))
+    payload['last_failure'] = {'failed_at': '2027-01-01T09:00:00',
+                               'reason': 'interval'}
+    watermark.write_text(json.dumps(payload), encoding='utf-8')
+
+    rc = bcc.main([*_main_argv(src, dst, tmp_path), '--json',
+                   '--watermark', str(watermark), '--force-compaction'])
+
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out['watermark_written'] is True
+    assert out['compaction_last_failure'] == {}
+    stamp = json.loads(watermark.read_text(encoding='utf-8'))
+    assert 'last_failure' not in stamp and stamp['compacted_at']

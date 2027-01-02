@@ -3260,3 +3260,32 @@ def test_gate_resume_hint_reads_daily_gate_report(tmp_path, monkeypatch):
     assert du._gate_resume_hint(
         types.SimpleNamespace(latest=date(2026, 12, 30))) == ''
 
+
+def test_mirror_sync_warns_when_last_compaction_failed(monkeypatch):
+    """压实失败次日：工具 rc=0，但摘要凭 last_failure 显式告警，不得与健康降档混同。"""
+    payload = {'copied': 0, 'deferred': 9, 'compaction_interval_days': 7,
+               'compaction_stale_days': 3,
+               'compaction_last_failure': {'failed_at': '2027-01-01T09:00:00',
+                                           'reason': 'interval'}}
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(
+        returncode=0, stdout=json.dumps(payload), stderr=''))
+
+    ok, detail = du._step_mirror_sync(types.SimpleNamespace())
+
+    assert ok is False
+    assert '上次压实失败于 2027-01-01T09:00:00（interval）' in detail
+    assert '派生物 9 件仍未压实' in detail and '距上次压实 3 天' in detail
+
+
+def test_mirror_sync_deferred_ok_without_failure_marker(monkeypatch):
+    """健康降档：无失败标记时保持 ok，摘要带压实龄但不告警。"""
+    payload = {'copied': 2, 'deferred': 9, 'compaction_interval_days': 7,
+               'compaction_stale_days': 2}
+    monkeypatch.setattr(du.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(
+        returncode=0, stdout=json.dumps(payload), stderr=''))
+
+    ok, detail = du._step_mirror_sync(types.SimpleNamespace())
+
+    assert ok is True
+    assert '未到压实期' in detail and '距上次压实 2 天' in detail
+    assert '失败' not in detail

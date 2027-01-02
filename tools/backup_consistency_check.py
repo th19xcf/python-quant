@@ -460,6 +460,10 @@ class ConsistencyReport:
     derived_compacted_at: str = ''
     #: 本轮是否回写了水位戳（只有压实日 + ``--sync`` 且派生物零残留才写）。
     watermark_written: bool = False
+    #: 距上次成功压实的整天数（无戳为 -1）；非压实日的可观测性字段。
+    compaction_stale_days: int = -1
+    #: 水位戳里最近一次压实失败记录（``failed_at`` / ``reason``），压实成功后清除。
+    compaction_last_failure: dict = field(default_factory=dict)
 
     @property
     def reused(self) -> int:
@@ -559,6 +563,8 @@ class ConsistencyReport:
             'compaction_interval_days': self.compaction_interval_days,
             'derived_compacted_at': self.derived_compacted_at,
             'watermark_written': self.watermark_written,
+            'compaction_stale_days': self.compaction_stale_days,
+            'compaction_last_failure': dict(self.compaction_last_failure),
             'hashed': self.hashed,
             'skipped': self.skipped,
             'reused': self.reused,
@@ -1188,6 +1194,31 @@ def save_watermark(path: Path | str | None, *, reason: str, derived_files: int,
     os.replace(tmp, file)
 
 
+def mark_compaction_failure(path: Path | str | None, *, reason: str,
+                            now: datetime | None = None) -> None:
+    """压实尝试失败后在水位戳记 ``last_failure``（保留 ``compacted_at`` 不动）。
+
+    失败次日 ``compaction_due`` 回到 ``not_due``，镜像输出回到普通 ``deferred``——
+    若不在戳里留痕，「压实失败」与「健康降档」在输出里无法区分（红线②）。压实
+    成功走 :func:`save_watermark` 整体重写，本标记自然清除。
+    """
+    if path is None:
+        return
+    file = Path(path)
+    payload = load_watermark(file)
+    if not payload:
+        payload = {'version': WATERMARK_VERSION, 'reason': reason,
+                   'derived_files': 0, 'derived_bytes': 0}
+    payload['last_failure'] = {
+        'failed_at': (now or datetime.now()).isoformat(timespec='seconds'),
+        'reason': reason,
+    }
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_name(file.name + '.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding='utf-8')
+    os.replace(tmp, file)
+
+
 def compaction_due(watermark: dict, *, now: datetime | None = None,
                    interval_days: int = FULL_INTERVAL_DAYS,
                    force: bool = False) -> tuple[bool, str]:
@@ -1250,6 +1281,16 @@ def _apply_compaction(report: ConsistencyReport, manifest: VerifyManifest,
     report.compaction_reason = compact_reason
     report.compaction_interval_days = args.full_interval_days
     report.derived_compacted_at = str(watermark.get('compacted_at') or '')
+    last_failure = watermark.get('last_failure') or {}
+    report.compaction_last_failure = (dict(last_failure)
+                                      if isinstance(last_failure, dict) else {})
+    if report.derived_compacted_at:
+        try:
+            last = datetime.fromisoformat(report.derived_compacted_at)
+            report.compaction_stale_days = max(
+                0, (datetime.now() - last).days)
+        except ValueError:
+            report.compaction_stale_days = -1
     _apply_full_flags(report, manifest, periodic_full=periodic_full, full=full,
                       include_mirror=not args.no_mirror)
     if compact_due and not periodic_full:
@@ -1263,6 +1304,15 @@ def _apply_compaction(report: ConsistencyReport, manifest: VerifyManifest,
                        derived_files=report.tier_counts.get(backup_tiers.DERIVED, 0),
                        derived_bytes=report.tier_bytes.get(backup_tiers.DERIVED, 0))
         report.watermark_written = True
+        report.compaction_last_failure = {}   # 本轮压实成功，历史失败标记就地终结
+    elif compact_due and args.sync and (report.derived_missing
+                                        or report.derived_behind):
+        # 压实日同步后仍有派生物差异＝压实失败：水位戳留痕。次日回到 not_due 后，
+        # 报告与日更摘要凭这个标记持续显式告警，直到压实真正成功。
+        mark_compaction_failure(args.watermark, reason=compact_reason)
+        report.watermark_written = False
+        stamp = load_watermark(args.watermark)
+        report.compaction_last_failure = dict(stamp.get('last_failure') or {})
 
 
 def write_report(report: ConsistencyReport, out_dir: Path = REPORT_DIR) -> Path:
@@ -1280,7 +1330,15 @@ def _print_human(report: ConsistencyReport, args: argparse.Namespace, path: Path
           f'落后 {len(report.behind)} / 只在备份侧 {len(report.extra)}')
     raw_n = report.tier_counts.get(backup_tiers.RAW, 0)
     derived_n = report.tier_counts.get(backup_tiers.DERIVED, 0)
-    deferred = '' if report.compaction_due else f'，未到压实期跳过 {report.deferred} 件'
+    stale = (f'，距上次压实 {report.compaction_stale_days} 天'
+             if report.compaction_stale_days >= 0 else '')
+    failure = ''
+    if report.compaction_last_failure:
+        failure = (f'；上次压实失败于 '
+                   f'{report.compaction_last_failure.get("failed_at", "?")}'
+                   f'（{report.compaction_last_failure.get("reason", "?")}）')
+    deferred = '' if report.compaction_due else (
+        f'，未到压实期跳过 {report.deferred} 件{stale}{failure}')
     stamp = f'，已回写水位戳 {report.derived_compacted_at or "—"}' if report.watermark_written else ''
     print(f'分档：原始件 {raw_n} 件（缺失 {len(report.raw_missing)} / '
           f'落后 {len(report.raw_behind)}）；派生物 {derived_n} 件'

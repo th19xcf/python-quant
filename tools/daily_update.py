@@ -5464,8 +5464,23 @@ def _step_mirror_sync(plan: _Plan) -> tuple[bool, str]:
                           f'（{payload.get("compaction_reason", "?")}，水位戳已回写）')
         deferred = payload.get('deferred', 0)
         if deferred:
+            stale = payload.get('compaction_stale_days', -1)
+            age = (f'，距上次压实 {stale} 天'
+                   if isinstance(stale, int) and stale >= 0 else '')
+            failure = payload.get('compaction_last_failure') or {}
+            if failure.get('failed_at'):
+                # 压实失败次日 compaction_due 回到 not_due，输出若不做区分，
+                # 「失败后的等待」与健康降档长得一样（红线②）。持续显式告警，
+                # 直到压实真正成功清掉 last_failure。
+                detail = (f'镜像补齐 {copied} 个文件；上次压实失败于 '
+                          f'{failure.get("failed_at", "?")}'
+                          f'（{failure.get("reason", "?")}），'
+                          f'派生物 {deferred} 件仍未压实{age}；'
+                          '压实日（间隔或本周最后交易日）将重试')
+                logger.warning('[daily] 数据镜像同步告警：{}', detail)
+                return False, detail
             return True, (f'镜像补齐 {copied} 个文件；派生物 {deferred} 件未到压实期'
-                          f'（周期 {payload.get("compaction_interval_days", 0)} 天，'
+                          f'（周期 {payload.get("compaction_interval_days", 0)} 天{age}，'
                           '跳过、不判落后）')
         return True, f'镜像补齐 {copied} 个文件，两仓一致'
     residual = list(payload.get('mirror_residual') or [])[:5]
