@@ -501,7 +501,7 @@ def quote_contract_pattern(kind: str, root: Path | str | None = None) -> str:
     旧布局 ``quotes/<kind>/<market>/<ts_code>.parquet``（3 段），新布局
     ``quotes/<kind>/<market>/<ts_code>/<shard>.parquet``（4 段）。这里不写死深度：
     切换布局后写死 3 段的 glob 会静默返回空集，下游把「目录读不到」当成
-    「今天没有数据」（见 ``src/data/local_store/paths.py`` 的 ``quotes_glob``）。
+    「今天没有数据」（见列存 ``paths`` 模块的 ``quotes_glob``）。
     ``root`` 缺省取默认列存根，仅用于组装展示值；读取侧总按传入的 ``root`` 重算。
     """
     base = Path(root) if root is not None else default_store_root()

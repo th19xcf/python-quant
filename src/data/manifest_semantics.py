@@ -171,7 +171,7 @@ SEMANTICS: dict[str, dict[str, str]] = {
     "quotes/manifest.json": {
         "authority": "清单 L54（股票日线唯一层）、L55（场内基金日线）、L56（指数日线 1,335 文件与 index_basic 1,335 行逐一对应）；本文件只描述覆盖，不是数据本身。",
         "dataset": "quotes 目录覆盖声明：股票 / 场内基金 / 指数三类日线的文件数、行数与日期区间；声明 10,784 文件 / 25,912,277 行（清单 L54），逐目录明细见 files。",
-        "source": "股票日线由 src/data/local_store/build.py 构建（清单 L54 称其为股票日线唯一构建入口）；场内基金与指数分别见清单 L55 / L56。本文件无代码写点，人工维护；实测 25,912,281 行与声明差 4 行，属陈旧登记（清单 L54 原文）。"
+        "source": "股票日线由列存 ``build.py`` 构建（清单 L54 称其为股票日线唯一构建入口）；场内基金与指数分别见清单 L55 / L56。本文件无代码写点，人工维护；实测 25,912,281 行与声明差 4 行，属陈旧登记（清单 L54 原文）。"
     },
     "meta/concept_members.manifest.json": {
         "dataset": "概念板块成分单时点快照表 meta/concept_members.parquet：一行 = 一个 (概念板块, 标的) 的快照成分，列见 schema；与地域成分 meta/region_members.parquet 同列同型、sector_type 区分。",
@@ -179,7 +179,7 @@ SEMANTICS: dict[str, dict[str, str]] = {
         "authority": "第三方聚合的单时点快照，不是交易所原始披露：四个通道实测均「只有当前成分、接口无日期参数、返回无快照字段」，故 in_date / out_date 只能从首次运行日起前向累积、历史区间永久缺失，历史回测不得引用本表（src/data/industry_pit_probe.py 只把它当概念成分快照做核对）。"
     },
     "meta/factors/stock_shares.manifest.json": {
-        "source": "股本事实表由 src/data/local_store/share_capital.py 采集、tools/fetch_stock_shares.py 驱动：东财 stock_zh_a_gbjg_em（单位股）+ 巨潮 stock_share_change_cninfo（万股 ×10000 取整）交叉，自由流通股本取东财 F10 FREELIQCI_SHARES；本文件是 tools/daily_update.py::_step_stock_shares_weekly 写的心跳侧车，kind=freshness_heartbeat。",
+        "source": "股本事实表由列存 ``share_capital.py`` 采集、``tools/fetch_stock_shares.py`` 驱动：东财 stock_zh_a_gbjg_em（单位股）+ 巨潮 stock_share_change_cninfo（万股 ×10000 取整）交叉，自由流通股本取东财 F10 FREELIQCI_SHARES；本文件是 tools/daily_update.py::_step_stock_shares_weekly 写的心跳侧车，kind=freshness_heartbeat。",
         "authority": "数据本体是 meta/factors/stock_shares.parquet（唯一产物、单位股、按 effective_date 生效的区间事实，见 share_capital.py 模块结论）；本侧车不承载观测值，只表达「股本采集流程有没有跑过」——新鲜度按 max(parquet mtime, built_at) 判活，不代表稀疏事件的 effective_date 已前进。",
         "semantics": "本文件是采集心跳而不是数据登记：读它可以判采集是否停滞，不能据此判股本数据已更新到某日；股本数值、变更原因与自由流通填充一律查同目录 stock_shares.parquet 与其 .meta.json。"
     },

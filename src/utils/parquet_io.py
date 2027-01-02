@@ -1,12 +1,12 @@
 """带重试与优雅降级的本地 parquet 读取工具。
 
-背景：``data/local_store`` 下行情等数据按股票/分区切成大量小文件（如
+背景：本地列存（``paths.default_store_root()``）下行情等数据按股票/分区切成大量小文件（如
 ``quotes/stock/**/*.parquet``）。当读取调用与每日数据更新任务并发运行时，
 可能会撞上写入过程中的竞态，触发瞬时的 parquet 读取异常（并非真正的文件
 损坏）。这类错误通常在等待写入完成、短暂重试后即可恢复。
 
 本模块提供统一的重试+降级封装，避免每个调用点各自手写一份不一致的
-try/except。参考 ``src/data/local_store/build.py::_load_snapshot_columns``
+try/except。参考列存 ``build.py::_load_snapshot_columns``
 捕获的异常类型：``(OSError, ValueError, PolarsError)``。
 """
 from __future__ import annotations

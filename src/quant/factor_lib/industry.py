@@ -1,6 +1,6 @@
 """SW2021 行业 PIT 维表接入：为因子面板补 ``ind_code`` 列。
 
-数据源唯一：``data/local_store/meta/industry_pit/industry_pit_sw.parquet``
+数据源唯一：列存 ``meta/industry_pit/industry_pit_sw.parquet``
 （申万 SW2021 区间表，口径 ``in_date ≤ t ≤ out_date``，``out_date`` 为空视为
 仍在该区间内）。与 ``tools/l3_ep_panel.py`` 的行业中性同口径：按区间 as-of 取
 ``industry_l1``；行业缺失的行记空，不插值、不用 0 顶替，也不回退到全市场去均值。
@@ -12,9 +12,9 @@ from pathlib import Path
 
 import polars as pl
 
-ROOT = Path(__file__).resolve().parents[3]
-PIT_RELATIVE = (Path('data') / 'local_store' / 'meta' / 'industry_pit'
-                / 'industry_pit_sw.parquet')
+from src.data.local_store.paths import default_store_root
+
+PIT_RELATIVE = Path('meta') / 'industry_pit' / 'industry_pit_sw.parquet'
 INDUSTRY_COLUMN = 'ind_code'
 SOURCE_COLUMN = 'industry_l1'
 
@@ -25,7 +25,7 @@ class IndustryTableError(ValueError):
 
 def load_industry_pit(path: str | Path | None = None) -> pl.DataFrame:
     """读取 SW2021 行业 PIT 区间表并按 ``(ts_code, in_date)`` 升序。"""
-    target = Path(path) if path is not None else ROOT / PIT_RELATIVE
+    target = Path(path) if path is not None else default_store_root() / PIT_RELATIVE
     if not target.exists():
         raise IndustryTableError(f'行业 PIT 表不存在：{target}')
     frame = pl.read_parquet(

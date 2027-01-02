@@ -4,8 +4,8 @@ r"""技术信号历史宽表 builder（清单 T8）。
 
 产物（``--apply`` 后）
 =====================
-- ``data/local_store/signals/technical_wide/<year>.parquet``：一行 = (date, ts_code)
-- ``data/local_store/signals/technical_wide/manifest.json``：rows / bytes / sha256 /
+- ``<列存根>/signals/technical_wide/<year>.parquet``：一行 = (date, ts_code)
+- ``<列存根>/signals/technical_wide/manifest.json``：rows / bytes / sha256 /
   columns / coverage，顶层 ``role=auxiliary``（辅助派生表，不参与基础表合计）
 
 口径来源（只复用，不重写）
@@ -21,7 +21,7 @@ r"""技术信号历史宽表 builder（清单 T8）。
 1. 每只标的按自身全部历史 bar 计算指标，再按窗口裁剪输出行——保证窗口首日
    的 RSI / MACD / MA20 / 近 60 日高低点都已暖机，不会出现窗口内「人为缺暖机」。
 2. 信号为规则原值（T 日收盘可知），不做 T+1 位移；本表不接入回测与择时 overlay。
-3. 输入只读 ``data/local_store``，产物只写 ``signals/technical_wide/``。
+3. 输入只读列存根（``paths.default_store_root()``），产物只写 ``signals/technical_wide/``。
 
 用法::
 
@@ -42,11 +42,14 @@ from typing import Any, Callable, cast
 import polars as pl
 from loguru import logger
 
-from src.data.local_store.paths import quote_symbol_paths, quote_symbols
+from src.data.local_store.paths import (
+    default_store_root,
+    quote_symbol_paths,
+    quote_symbols,
+)
 from src.data.local_store.store import market_of
 
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_STORE = ROOT / 'data' / 'local_store'
+DEFAULT_STORE = default_store_root()
 DATASET_DIR = Path('signals') / 'technical_wide'
 METHOD_VERSION = 'technical_signal_wide_v1'
 

@@ -12,7 +12,7 @@ r"""行业 PIT 逐日覆盖率只读探针（P1 #14 / G-091）。
 用法::
 
     python -m src.data.industry_pit_probe
-    python -m src.data.industry_pit_probe --store-root data/local_store
+    python -m src.data.industry_pit_probe --store-root <列存根目录>
     python -m src.data.industry_pit_probe --json > /tmp/industry_pit_probe.json
     python -m src.data.industry_pit_probe --period-start 2010-01-04 --threshold 0.9
 
