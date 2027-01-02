@@ -25,8 +25,8 @@ r"""技术信号历史宽表 builder（清单 T8）。
 
 用法::
 
-    python -m src.data.signal_wide --start 2025-01-01 --apply
-    python -m src.data.signal_wide --start 2025-01-01 --end 2026-12-31 \\
+    python -m src.quant.signal_wide --start 2025-01-01 --apply
+    python -m src.quant.signal_wide --start 2025-01-01 --end 2026-12-31 \\
         --verify-samples 20
 """
 
@@ -268,7 +268,7 @@ def write_manifest(
         'signal_columns': dict(SIGNAL_COLUMNS),
         'factor_columns': list(TECH_FACTORS),
         'files': entries,
-        'rebuild': 'python -m src.data.signal_wide --start <start> --apply',
+        'rebuild': 'python -m src.quant.signal_wide --start <start> --apply',
         'notes': [
             '信号为 T 日收盘可知值，未做 T+1 位移；本表不接入回测与择时 overlay',
             '指标在标的全部历史上计算后再按窗口裁剪，窗口首日无暖机缺口',

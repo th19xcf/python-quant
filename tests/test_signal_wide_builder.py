@@ -1,4 +1,4 @@
-"""技术信号历史宽表 builder（src/data/signal_wide.py）的最小用例。
+"""技术信号历史宽表 builder（src/quant/signal_wide.py）的最小用例。
 
 覆盖三件事：
 1. 宽表列名 / 列序 / 信号布尔列 dtype 与「一码一动作」一致性；
@@ -16,7 +16,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
-from src.data import signal_wide as sw
+from src.quant import signal_wide as sw
 
 
 def _synthetic(n: int = 320) -> pl.DataFrame:

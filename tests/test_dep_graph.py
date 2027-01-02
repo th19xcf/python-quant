@@ -162,9 +162,16 @@ def test_no_new_package_cycle_edges():
 
 
 def test_baseline_guard_rejects_new_edge():
-    """人为去掉基线中的一条边，守卫必须报出「哪条边、哪个包到哪个包」。"""
-    current = set(dep_graph.cycle_edges(dep_graph.collect(REPO_ROOT)))
-    assert current, '当前源码没有环内边，基线与守卫都失去意义'
+    """人为去掉基线中的一条边，守卫必须报出「哪条边、哪个包到哪个包」。
+
+    ``data -> quant`` 拆除后仓库已无包级环内边（基线为空），真实 ``collect()`` 取不到
+    样本；这里照 ``test_cycle_edges_excludes_acyclic_edges`` 的写法用合成 ``Graph`` 造
+    一条环内边，守卫仍需被证伪过——既不靠「留一条真环」过关，也不允许删断言空过。
+    """
+    graph = dep_graph.Graph(nodes={'a': 1, 'b': 1})
+    graph.edges.update({('a', 'b'): 1, ('b', 'a'): 2})
+    current = set(dep_graph.cycle_edges(graph))
+    assert current, '合成图没有环内边，守卫本身失效'
     edge = sorted(current)[0]
     added, removed = dep_graph.baseline_drift(current, current - {edge})
     assert added == [edge] and removed == []
