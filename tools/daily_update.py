@@ -351,6 +351,13 @@ from tools.daily.steps_ops import (  # noqa: F401 - 再导出，保持 du.<符�
     _write_manifest_summary,
     _write_quote_ledgers,
 )  # E402
+from tools.daily.steps_periodic import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
+    _step_derived_builder,
+    _step_periodic_probe,
+    _step_periodic_run,
+    _step_weekly_run,
+    _weekly_gate,
+)
 from tools.daily.steps_quotes import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
     AUX_BASIC_OUTPUTS,
     AUX_DIVIDEND_OUTPUTS,
@@ -1602,53 +1609,6 @@ def _quote_sidecar_ledger_only() -> bool:
 CALENDAR_COVERAGE_GAPS_REL = ROOT / 'config' / 'calendar_coverage_gaps.json'
 
 
-def _step_derived_builder(plan: _Plan, dataset: str, script: str,
-                          label: str) -> tuple[bool, str]:
-    """本地派生表日更：跑 ``tools/<script> --apply``，末根未前进不算失败。
-
-    幂等键：按交易日重写整表，断点分块续算；落盘后由构建脚本自行补登 ledger。
-    """
-    import polars as pl  # noqa: PLC0415
-
-    from src.data.dataset_contracts import contract_for_key  # noqa: PLC0415
-
-    contract = contract_for_key(dataset)
-    target = plan.root / contract.pattern
-    try:
-        before = target.stat().st_mtime_ns
-    except OSError:
-        before = 0
-    code = _run_module([sys.executable, str(ROOT / 'tools' / script),
-                        '--store-root', str(plan.root), '--apply'], label)
-    if code != 0:
-        return False, f'{script} rc={code}'
-    try:
-        after = target.stat().st_mtime_ns
-    except OSError:
-        return False, '未落盘'
-    if after == before:
-        return True, '无新增未落盘'
-    frame = pl.read_parquet(target, columns=[contract.date_column])
-    last = str(frame[contract.date_column].max())[:10]
-    return True, f'末日 {last} | {frame.height:,} 行 | 已补齐'
-
-
-def _weekly_gate(plan: _Plan, key: str) -> tuple[bool, str]:
-    """通用周频门控：非交易日，或本 ISO 周已执行，则跳过。"""
-    if plan.latest.weekday() >= 5:
-        return True, f'非交易日（{plan.latest}）'
-    iso = plan.latest.isocalendar()
-    week = f'{iso[0]}-W{iso[1]:02d}'
-    path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
-    try:
-        payload = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        payload = {}
-    if payload.get(key) == week:
-        return True, f'本周已执行（{week}）'
-    return False, week
-
-
 def _weekly_mark(plan: _Plan, key: str, week: str) -> None:
     path = plan.root / 'meta' / 'registry' / 'weekly_steps.json'
     # 本函数自己写这个门控标记，必须登记，否则每周首次执行都会被判预期外改动。
@@ -1686,27 +1646,6 @@ def _register_periodic_outputs(plan: _Plan, key: str, complete: bool = False) ->
             missing.append(pattern)
 
 
-def _step_weekly_run(plan: _Plan, key: str, label: str,
-                     commands: list[list[str]], timeout: float = 7200) -> tuple[bool, str]:
-    """按周门控串行执行若干命令（非致命）。"""
-    skip, info = _weekly_gate(plan, key)
-    if skip:
-        return _skip(info)
-    ok = False
-    try:
-        for cmd in commands:
-            code = _run_module(cmd, label, timeout=timeout)
-            if code != 0:
-                return False, f'rc={code}'
-        ok = True
-    finally:
-        # 失败也要登记：子进程可能已写出部分文件，不登记会二次误判预期外改动；
-        # 只有成功时才判「期望写入缺失」，避免失败步再叠一层误判。
-        _register_periodic_outputs(plan, key, complete=ok)
-    _weekly_mark(plan, key, info)
-    return True, f'本周已重建（{info}）'
-
-
 def _period_gate(plan: _Plan, key: str, cadence: str) -> tuple[bool, str]:
     """周/月频门控：非交易日，或本周期已执行，则跳过。"""
     if plan.latest.weekday() >= 5:
@@ -1738,25 +1677,6 @@ def _step_stock_shares_weekly(plan: _Plan) -> tuple[bool, str]:
     if ok:
         _write_shares_heartbeat(plan, detail)
     return ok, detail
-
-
-def _step_periodic_run(plan: _Plan, key: str, label: str, commands: list[list[str]],
-                       cadence: str, timeout: float = 7200) -> tuple[bool, str]:
-    """按周/月门控串行执行若干命令（非致命）。"""
-    skip, period = _period_gate(plan, key, cadence)
-    if skip:
-        return _skip(period)
-    ok = False
-    try:
-        for cmd in commands:
-            code = _run_module(cmd, label, timeout=timeout)
-            if code != 0:
-                return False, f'rc={code}'
-        ok = True
-    finally:
-        _register_periodic_outputs(plan, key, complete=ok)
-    _weekly_mark(plan, key, period)
-    return True, f'本周期已重建（{period}）'
 
 
 def _tool(name: str) -> str:
@@ -1830,28 +1750,6 @@ def _entrypoint_issues() -> list[str]:
             elif probes.get(token):
                 lines.append(f'{key}: {probes[token]}')
     return lines
-
-
-def _step_periodic_probe(plan: _Plan, key: str, label: str, commands: list[list[str]],
-                         cadence: str, timeout: float = 3600) -> tuple[bool, str]:
-    """按周/月门控执行；rc=3（源端 EMPTY）视为正常并标记本周期。"""
-    skip, period = _period_gate(plan, key, cadence)
-    if skip:
-        return _skip(period)
-    ok = False
-    try:
-        for cmd in commands:
-            code = _run_module(cmd, label, timeout=timeout)
-            if code == 3:
-                _weekly_mark(plan, key, period)
-                return _skip('源端返回 EMPTY，本周期跳过')
-            if code != 0:
-                return False, f'rc={code}'
-        ok = True
-    finally:
-        _register_periodic_outputs(plan, key, complete=ok)
-    _weekly_mark(plan, key, period)
-    return True, f'本周期已重建（{period}）'
 
 
 def _due_not_automated(plan: _Plan) -> list[str]:

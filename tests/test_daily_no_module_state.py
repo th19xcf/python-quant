@@ -72,6 +72,9 @@ ALLOWED: dict[str, dict[str, str]] = {
         '_COVERAGE_CACHE': 'dict 进程内缓存（按 parquet stat 失效），模块级唯一可变状态，'
                            '与主文件搬迁前同一写法（M8 原样搬迁）',
     },
+    'steps_periodic.py': {
+        'ROOT': '主文件 ROOT 的延迟引用（M9 同一 _PathRef），只读；测试替身 du.ROOT 继续生效',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
