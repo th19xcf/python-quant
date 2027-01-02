@@ -58,7 +58,6 @@ import json
 import sys
 import threading
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Literal
@@ -75,6 +74,33 @@ from src.data.local_store.paths import (
     quote_symbol_paths,
 )
 from src.data.quality.anomalies import iter_anomalies
+from src.data.quality.clean_set_parts.eligibility import (
+    CodeInfo,
+    _code_type,
+    _pre_1993_break,
+    include_suspected_check,
+)
+from src.data.quality.clean_set_parts.fund_scope import (
+    _TRUTHY,
+    FUND_DIVIDEND_PENDING_ENV,  # noqa: F401 - 门面再导出，调用方经 clean_set 取
+    FUND_DIVIDEND_PENDING_SCOPE_ENV,  # noqa: F401 - 门面再导出
+    FUND_DIVIDEND_PENDING_SCOPES,
+    _apply_scope_with_etf_codes,
+    _normalize_scope,
+)
+from src.data.quality.clean_set_parts.reasons import (
+    LAYER_LABELS,  # noqa: F401 - 门面再导出
+    PENDING_REASONS,  # noqa: F401 - 门面再导出
+    REASON_CATEGORY,
+    ST_REASONS,  # noqa: F401 - 门面再导出
+    STRUCTURAL_REASONS,  # noqa: F401 - 门面再导出
+    TEMPORAL_REASONS,  # noqa: F401 - 门面再导出
+)
+from src.data.quality.clean_set_parts.staleness import (
+    MAX_SOURCE_LAG_TRADING_DAYS,
+    _source_lag_trading_days,  # noqa: F401 - 门面再导出
+    source_staleness,
+)
 from src.data.quality.code_migration import load_entity_index
 from src.data.quality.fund_price_basis import (
     PseudoRegistryError,
@@ -88,7 +114,6 @@ from src.data.quote_schema import (
     quote_symbol_floor,
 )
 from src.data.staging import staging_dir_for_store
-from src.utils.code_converter import is_fund_code, is_index_code
 from src.utils.env_settings import (
     fund_dividend_pending_legacy_raw,
     fund_dividend_pending_scope_raw,
@@ -110,38 +135,11 @@ MIN_CROSS_SECTION = 300
 #: 月末采样中连续满足下限的月数
 MIN_STREAK_MONTHS = 12
 
-#: 数据源陈旧度容忍上限（交易日）。判定时点 ``as_of`` 改为由数据决定后，仍要
-#: 能识别真实停摆：数据最新日落后于日历最新交易日不超过该值，属正常取数窗口
-#: （当日行情尚未落盘），超过才判 ``stopped``。
-MAX_SOURCE_LAG_TRADING_DAYS = 1
 
 #: strict 归零保护阈值：上一快照 strict 只数超过该值而本次算得 0 时拒绝落盘，
 #: 避免「判定时点超前导致全市场停更」被当成正常结果静默写出。
 STRICT_ZERO_GUARD_MIN_PREV = 1000
 
-#: 1991-1992 年拆细/送转比例未能外部确认的代码：1993-01-01 之前不参与
-#: standard/strict（full 视图仅做数据检查，不受影响）。
-PRE_1993_BREAK_CODES: frozenset[str] = frozenset({
-    '600601.SH', '600651.SH', '600653.SH', '600654.SH',
-    '600605.SH', '600606.SH', '600609.SH', '600616.SH', '600621.SH',
-})
-PRE_1993_BREAK_CUTOFF = date(1993, 1, 1)
-_PRE_1993_BREAK_ORD = PRE_1993_BREAK_CUTOFF.toordinal()
-
-
-def _pre_1993_break(info: CodeInfo, o: int) -> bool:
-    """该标的是否落在“1993 年前拆细比例未确认”的排除区间。"""
-    return info.ts_code in PRE_1993_BREAK_CODES and o < _PRE_1993_BREAK_ORD
-
-#: 基金分红复权 pending 的开关范围：``none`` 保持现状（strict 剔除全部基金）；
-#: ``etf`` 只放开 ``fund_basic.fund_type='ETF'`` 的基金；``all`` 放开全部基金。
-#: 默认 ``etf``。``etf`` 的名单优先读本地缓存，缓存缺失或过期才连远程库刷新，
-#: 刷新失败沿用旧缓存，两者都没有时降级为 ``none``（宁严不宽）。
-FUND_DIVIDEND_PENDING_SCOPES: tuple[str, ...] = ('all', 'etf', 'none')
-FUND_DIVIDEND_PENDING_SCOPE_ENV = 'QUANT_CLOSE_FUND_DIVIDEND_PENDING_SCOPE'
-#: 旧的布尔开关环境变量，保留兼容：真值映射 all，假值映射 none。
-FUND_DIVIDEND_PENDING_ENV = 'QUANT_CLOSE_FUND_DIVIDEND_PENDING'
-_TRUTHY = frozenset({'1', 'true', 'yes', 'on'})
 
 #: ETF 名单本地缓存（UTF-8、一行一个 ts_code）。回测只读该文件，避免每次
 #: 实例化都连远程 MySQL，也保证离线与联网跑出同一个 strict 池。
@@ -152,22 +150,6 @@ FUND_BASIC_SNAPSHOT = DEFAULT_ROOT / 'meta' / 'fund_basic.parquet'
 FUND_ETF_CODES_TTL_DAYS = 7
 #: 兜底连库的建连超时秒数：库不可达时快速失败并降级，不无限等待。
 _FALLBACK_DB_CONNECT_TIMEOUT = 5
-
-
-def _normalize_scope(value: str | None, *, strict: bool = True) -> str | None:
-    """校验范围取值；``strict=False`` 用于环境变量，非法值告警后忽略。"""
-    if value is None:
-        return None
-    text = str(value).strip().lower()
-    if text in FUND_DIVIDEND_PENDING_SCOPES:
-        return text
-    if strict:
-        raise ValueError(
-            f'未知基金 pending 开关范围: {value!r}，'
-            f'应为 {FUND_DIVIDEND_PENDING_SCOPES}')
-    logger.warning(
-        f'[clean_set] 忽略未知的 {FUND_DIVIDEND_PENDING_SCOPE_ENV} 取值: {value!r}')
-    return None
 
 
 def _resolve_fund_pending_scope(
@@ -306,69 +288,6 @@ def _load_fund_etf_codes(ttl_days: float | None = None) -> set[str] | None:
     return None
 
 
-def _apply_scope_with_etf_codes(
-    scope: str, etf_codes: set[str] | None
-) -> str:
-    """``etf`` 范围缺少 ETF 名单时降级为 ``none``（宁严不宽）。"""
-    if scope == 'etf' and not etf_codes:
-        logger.warning('[clean_set] etf 范围缺少 fund_basic ETF 名单，降级为 none')
-        return 'none'
-    return scope
-
-
-# ----------------------------------------------------------------------
-# 原因词表（结构化 / 时效性 / ST / pending）
-# ----------------------------------------------------------------------
-STRUCTURAL_REASONS: dict[str, str] = {
-    'structural_no_local_quote': '无本地行情文件',
-    'structural_content_inconsistent': '行情内容不一致（OHLC/重复日期/元数据不符）',
-    'structural_duplicate_exdiv_key': '除权键重复（同代码同 ex_date 多行）',
-    'structural_factor_bad': '复权因子缺失或非法值',
-    'structural_factor_irreversible': '复权因子不可逆（qfq/hfq 比例失配）',
-    'structural_event_jump_mismatch': '除权事件与因子跳变不一一对应',
-    'structural_rights_no_second_source': '配股事件无独立第二源（strict 口径）',
-    'structural_factor_base_shift': '后复权基期偏移台账标记（strict 口径）',
-    'structural_date_anomaly': '当日命中已知源端异常行',
-    'structural_pre_1993_break': '1991-1992 拆细比例未确认，1993 年前不参与回测',
-    'structural_placeholder_quote_full': '整只占位桩（全部行为 close=1.0/volume=0/amount=0），不计入 full',
-    'structural_pseudo_quote_row': '当日命中基金伪数据行（净值序列 / 占位桩 / 折算残留）',
-}
-
-TEMPORAL_REASONS: dict[str, str] = {
-    'temporal_not_listed': '当日尚未上市',
-    'temporal_no_quote_on_date': '当日无行情行（停牌/缺口）',
-    'temporal_source_stopped': '当日已超过本地行情末行（源端停更/退市）',
-    'temporal_gap_or_suspension': '当日处于上市区间但无行情行（停牌/缺口）',
-    'temporal_factor_tail': '当日超过复权因子末端',
-}
-
-ST_REASONS: dict[str, str] = {
-    'st_confirmed': '当日处于确证 ST/*ST 区间',
-    'st_suspected': '当日命中疑似 ST 标记（默认不参与 strict）',
-    'st_unknown_excluded': 'ST 历史未覆盖该日期且该标的曾有 ST 记录（fail-closed 剔除）',
-}
-
-PENDING_REASONS: dict[str, str] = {
-    'pending_fund_dividend': 'ETF/基金分红是否纳入复权尚未结论',
-    'pending_st_history': 'ST 区间表未覆盖该日期',
-}
-
-REASON_CATEGORY: dict[str, str] = {
-    **dict.fromkeys(STRUCTURAL_REASONS, 'structural'),
-    **dict.fromkeys(TEMPORAL_REASONS, 'temporal'),
-    **dict.fromkeys(ST_REASONS, 'st'),
-    **dict.fromkeys(PENDING_REASONS, 'pending'),
-}
-
-LAYER_LABELS = {
-    'data_defect': '数据缺陷层',
-    'st': 'ST 层',
-    'div_doubt': '除权事件存疑层',
-    'pending': '除权口径 pending（基金）',
-    'remaining': '剩余层',
-}
-
-
 def _as_date(value: Any) -> date:
     """把 str/date/datetime/ordinal 统一成 ``date``。"""
     if isinstance(value, datetime):
@@ -386,82 +305,6 @@ def _as_date(value: Any) -> date:
 
 def _ord(value: date | None) -> int | None:
     return value.toordinal() if value is not None else None
-
-
-def _source_lag_trading_days(
-    data_last: date | None,
-    calendar_latest: date | None,
-    trading_days: Iterable[date],
-) -> int:
-    """数据最新日到日历最新交易日之间的交易日数（半开区间 ``(data_last, latest]``）。"""
-    if data_last is None or calendar_latest is None or calendar_latest <= data_last:
-        return 0
-    return sum(1 for d in trading_days if data_last < d <= calendar_latest)
-
-
-def source_staleness(
-    data_last: date | None,
-    calendar_latest: date | None,
-    trading_days: Iterable[date],
-) -> dict[str, Any]:
-    """独立陈旧度检查：滞后超过容忍上限才判数据源停摆。
-
-    与 ``temporal_source_stopped``（逐标的、按评估日是否越过该标的最后一根
-    bar）相互独立：这里回答的是「全市场最新行情是否已经落后日历」。
-    """
-    lag = _source_lag_trading_days(data_last, calendar_latest, trading_days)
-    return {
-        'data_last': str(data_last) if data_last else None,
-        'calendar_latest': str(calendar_latest) if calendar_latest else None,
-        'lag_trading_days': lag,
-        'source_stopped': lag > MAX_SOURCE_LAG_TRADING_DAYS,
-    }
-
-
-def _code_type(ts_code: str) -> str:
-    """按代码段推断类型；仅用于台账里没有类型字段的补充清单。"""
-    if is_index_code(ts_code):
-        return 'index'
-    if is_fund_code(ts_code):
-        return 'fund'
-    return 'stock'
-
-
-@dataclass
-class CodeInfo:
-    ts_code: str
-    data_type: str
-    rows: int
-    start: date | None
-    end: date | None
-    market: str = ''
-    start_ord: int | None = None
-    end_ord: int | None = None
-    gaps: int = 0
-    invalid_ohlc: int = 0
-    null_close: int = 0
-    neg_values: int = 0
-    dup_dates: int = 0
-    meta_bad: bool = False
-    quote_dates: np.ndarray = field(default_factory=lambda: np.array([], dtype=np.int64))
-    factor_dates: np.ndarray = field(default_factory=lambda: np.array([], dtype=np.int64))
-    factor_rows: int = 0
-    factor_start: date | None = None
-    factor_end: date | None = None
-    factor_bad: int = 0
-    factor_ratio_dev: float = 0.0
-    structural: list[str] = field(default_factory=list)
-    strict_static: list[str] = field(default_factory=list)
-    stale_start: int | None = None
-    factor_tail_start: int | None = None
-    rights_start: int | None = None
-    mismatch_start: int | None = None
-    st_intervals: list[tuple[int, int]] = field(default_factory=list)
-    st_coverage: tuple[int, int] | None = None
-    suspected_st: bool = False
-    date_excl_standard: set[int] = field(default_factory=set)
-    date_excl_strict: set[int] = field(default_factory=set)
-    date_suspended: set[int] = field(default_factory=set)
 
 
 class EligibilitySummaryMixin:
@@ -1813,10 +1656,6 @@ class EligibilityEngine(EligibilitySummaryMixin):
             if name in hits:
                 return name
         return 'remaining'
-
-
-def include_suspected_check(engine: EligibilityEngine, info: CodeInfo) -> bool:
-    return bool(engine.include_suspected_st and info.ts_code in engine.suspected_st)
 
 
 # ----------------------------------------------------------------------
