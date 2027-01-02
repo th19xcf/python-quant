@@ -55,6 +55,12 @@ ALLOWED: dict[str, dict[str, str]] = {
         'LocalQuoteStore': '主文件 import 的行情存储类，按调用时转发 du.LocalQuoteStore（测试替身）',
         'daily_fill_workers': 'worker 数解析函数，按调用时转发 du.daily_fill_workers（测试替身）',
     },
+    'steps_derived.py': {
+        'ROOT': '主文件 ROOT 的延迟引用（M7 同一 _PathRef），只读；测试替身 du.ROOT 继续生效',
+        'logger': 'loguru logger 的延迟引用：按名转发 du.logger，测试用替身对象接管 .info/.warning',
+        'INDEX_VALUATION_CATCHUP_GRACE_DAYS': '`MONTH_END_PUBLISH_GRACE_DAYS` 的别名（src 里的'
+                                              '不可变 int 常量），M7 原样搬迁，只读',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
