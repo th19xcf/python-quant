@@ -61,6 +61,17 @@ ALLOWED: dict[str, dict[str, str]] = {
         'INDEX_VALUATION_CATCHUP_GRACE_DAYS': '`MONTH_END_PUBLISH_GRACE_DAYS` 的别名（src 里的'
                                               '不可变 int 常量），M7 原样搬迁，只读',
     },
+    'steps_ops.py': {
+        'ROOT': '主文件 ROOT 的延迟引用（M8 同一 _PathRef），只读；测试替身 du.ROOT 继续生效',
+        'WORK_LOG_DIR': '主文件路径常量的延迟引用（测试打桩目标 du.WORK_LOG_DIR），只读',
+        'TAIL_GAP_REGISTRY_REL': '字符串常量的延迟引用（仍由主文件单点定义）：按名转发后'
+                                 '替身 du.TAIL_GAP_REGISTRY_REL 依旧命中',
+        'logger': 'loguru logger 的延迟引用：按名转发 du.logger，测试用替身对象接管 .info/.warning',
+        'SKIP_DIRS': 'set 只读查表：增量清点跳过的目录名，建完即不再写入（M8 原样搬迁）',
+        'GATE_STALE_TABLE_TO_STEP': 'dict 只读查表：陈旧表 → 触发步骤，建完即不再写入（M8 原样搬迁）',
+        '_COVERAGE_CACHE': 'dict 进程内缓存（按 parquet stat 失效），模块级唯一可变状态，'
+                           '与主文件搬迁前同一写法（M8 原样搬迁）',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
