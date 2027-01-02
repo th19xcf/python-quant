@@ -187,7 +187,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
 from functools import cache
@@ -234,6 +233,10 @@ from src.utils.env_settings import (  # noqa: E402
     daily_lock_max_hours,
     manifest_hash_cache_override,
     manifest_parallel_workers,
+)
+from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑键
+    _Plan,
+    _resume_step_keys,
 )
 from tools.daily.report import (  # noqa: E402 - 纯搬迁：报告与状态卡输出
     _print_run_summary,
@@ -1038,18 +1041,6 @@ def _preflight_kinds(step_keys: Iterable[str]) -> tuple[str, ...]:
     if 'fund_quote' in keys:
         kinds.append('fund')
     return tuple(kinds)
-
-
-def _resume_step_keys(resume_from: str, only: Sequence[str] = ()) -> tuple[str, ...]:
-    """``--resume-from`` 的步骤集合：从该步起至 ``STEP_PLAN`` 末尾的顺序尾段。
-
-    只按顺序截断、不做依赖裁剪：失败前已成功的上游步骤（排在目标步之前）全部
-    跳过；排在目标步之后的步骤一律重跑——包括与目标步无数据依赖的分支，宁可
-    多跑也不漏跑。``--only`` 同时给出时取交集。未知键由 ``main`` 先行拦截。
-    """
-    keys = [spec[0] for spec in STEP_PLAN]
-    return tuple(key for key in keys[keys.index(resume_from):]
-                 if not only or key in only)
 
 
 def _quote_end_by_code(root: Path, kind: str) -> dict[str, date]:
@@ -3406,27 +3397,6 @@ def _source_lag_reason(key: str, detail: str) -> str | None:
             return f'基金行情末日 {match.group(1)} 落后目标 {match.group(2)}'
         return None
     return None
-
-
-@dataclass(frozen=True)
-class _Plan:
-    root: Path
-    config: Any
-    store: LocalQuoteStore
-    factor_store: LocalFactorStore
-    data_types: list[str]
-    codes: set[str] | None
-    latest: date
-    coverage: dict[tuple[str, str], dict[str, Any]]
-    gaps: list[dict[str, Any]]
-    skipped: list[dict[str, Any]]
-    inputs: dict[str, Any]
-    expected: set[str]
-    plan_quote: set[str]
-    range_label: str
-    marker_ts: float
-    #: 期望写入集合里「该有却没有」的登记件（由周期步登记时记入，manifest 步判失败）。
-    missing_expected: list[str] = field(default_factory=list)
 
 
 def _build_plan(args: argparse.Namespace) -> _Plan:

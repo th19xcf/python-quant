@@ -20,7 +20,6 @@ import re
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -390,7 +389,8 @@ def _run_pool_steps(group: Sequence[tuple[str, str, bool, Callable[[], tuple[boo
         return _serialized
 
     try:
-        with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(group))),
+        with _main_module().ThreadPoolExecutor(
+                max_workers=max(1, min(jobs, len(group))),
                                 thread_name_prefix='daily-step') as pool:
             futures = [
                 pool.submit(_execute_step, item[0], item[1], item[2], _throttled(item),
