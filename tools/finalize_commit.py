@@ -164,6 +164,11 @@ TOKEN_GATE_SKIP_ENV = 'QUANT_SKIP_TOKEN_GATE'  # noqa: S105 - 环境变量名，
 TOKEN_GATE_OWNER_ENV = 'QUANT_TOKEN_GATE_OWNER'  # noqa: S105 - 环境变量名，非密钥
 #: 视同「未填责任人」的占位值：显式写成这些一律拒提交。
 TOKEN_GATE_OWNER_PLACEHOLDERS = frozenset({'unassigned', 'unknown', 'none', '-'})
+#: 当日同主题流水行必须给出实测值的字段（字段名 → 中文标签）：缺任一项即硬阻断。
+TOKEN_GATE_REQUIRED_FIELDS = (
+    (token_log.COLUMNS['calls'], '工具调用数'),
+    (token_log.COLUMNS['duration'], '耗时'),
+)
 #: 会话模型名环境变量；``--model`` 缺省时取它，避免「无会话模型缓存」缺失项。
 MODEL_ENV = 'QUANT_SESSION_MODEL'
 #: 调用数 >40 时必须先存在的进度记录文件。
@@ -2011,6 +2016,42 @@ def _gate_check_calls(matches: list[dict[str, str]], day: str, topic: str,
             f'{gap:.0%}，超过 {TOKEN_GATE_TOLERANCE:.0%}，已拒绝提交。')
 
 
+def _gate_numbered_rows(rows: list[dict[str, str]], day: str,
+                        topic: str) -> list[tuple[int, dict[str, str]]]:
+    """当日且同会话主题的流水行，附带 CSV 行号（表头占第 1 行）。"""
+    return [
+        (index + 2, row) for index, row in enumerate(rows)
+        if row.get(token_log.COLUMNS['date'], '').strip() == day
+        and row.get(token_log.COLUMNS['topic'], '').strip() == topic
+    ]
+
+
+def _gate_check_required_fields(rows: list[dict[str, str]], day: str, topic: str,
+                               log_path: Path) -> None:
+    """校验四：当日同主题流水行的调用数与耗时必须有实测值，缺任一项即拒提交。
+
+    多行时按既有聚合口径判定（自后向前取最近一个可解析数字）；某字段在所有行都是
+    空 / ``unmeasured`` / ``unknown`` / 无法解析时报出字段名与待补行号。
+    """
+    numbered = _gate_numbered_rows(rows, day, topic)
+    missing: list[str] = []
+    for field, label in TOKEN_GATE_REQUIRED_FIELDS:
+        if any(_gate_number(row.get(field)) is not None for _, row in numbered):
+            continue
+        missing.append(f'「{label}」({field})')
+    if not missing:
+        return
+    lines = '、'.join(str(number) for number, _ in numbered)
+    raise FinalizeError(
+        f'token 门禁：{log_path} 里 {day} 的会话主题「{topic}」缺必需实测字段，'
+        f'已拒绝提交。'
+        f'\n缺：{"、".join(missing)}'
+        f'\n待补行：第 {lines} 行（须填实测数字，不得留空 / unmeasured / unknown）'
+        f'\n补录参考：python tools/token_log_append.py --date {day} --topic "{topic}" '
+        '--calls <实测调用数> --duration <实测耗时> --apply'
+        '（或直接改写上述行的对应列；逃生口仍是 --skip-token-gate + 理由 + 责任人）')
+
+
 def _gate_check_progress(progress: Path, topic: str, calls: float | None) -> None:
     """校验三：声明调用数 >40 时，进度文件必须存在且含该会话主题。"""
     if calls is None or calls <= TOKEN_GATE_PROGRESS_CALLS:
@@ -2032,13 +2073,15 @@ def check_token_gate(args: argparse.Namespace, message: str, *,
                      progress_path: Path | None = None) -> TokenGate:
     """提交前置 token 记账门禁；任一不过抛 :class:`FinalizeError` 并给出可操作提示。
 
-    三项校验（默认全开）：
+    四项校验（默认全开）：
 
     1. 本次声明的会话主题在当日 token 流水里必须有一行，缺失即拒提交并打印
        应追加的 CSV 行模板与 ``tools/token_log_append.py`` 补录命令；
-    2. 传了 ``--calls`` / ``--token-row`` 的调用数时，与流水行相差 >20% 拒提交并
+    2. 当日该主题流水行的「工具调用数」与「耗时」必须是实测数字（空 /
+       ``unmeasured`` / ``unknown`` / 无法解析一律拒提交，报出缺项与待补行号）；
+    3. 传了 ``--calls`` / ``--token-row`` 的调用数时，与流水行相差 >20% 拒提交并
        显示两个数字；
-    3. 传了 >40 的调用数时，``work/progress.md`` 必须存在且含该会话主题。
+    4. 传了 >40 的调用数时，``work/progress.md`` 必须存在且含该会话主题。
 
     逃生口只认 ``--skip-token-gate`` + 理由（或环境变量 ``QUANT_SKIP_TOKEN_GATE``
     的值为理由），默认关闭；跳过时由调用方写留痕日志。
@@ -2056,7 +2099,9 @@ def check_token_gate(args: argparse.Namespace, message: str, *,
     day, topic, calls, minutes = _gate_declared(args, message)
     log_path = token_log_path or TOKEN_GATE_LOG
     _gate_require_row(log_path, day, topic, calls, minutes, message)
-    matches = _gate_matching_rows(_gate_read_rows(log_path), day, topic)
+    rows = _gate_read_rows(log_path)
+    _gate_check_required_fields(rows, day, topic, log_path)
+    matches = _gate_matching_rows(rows, day, topic)
     _gate_check_calls(matches, day, topic, calls)
     _gate_check_progress(progress_path or PROGRESS_FILE, topic, calls)
     return TokenGate(skipped=False, note='')
