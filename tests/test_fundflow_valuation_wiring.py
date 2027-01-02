@@ -1,12 +1,11 @@
 """指数估值 / 个股资金流 / 北向日更接线测试（2026-12-18）。"""
 
+import tools.daily_update as du
 from src.data.dataset_contracts import (
     STEP_DATASETS,
     contract_for_key,
     step_declaration_gaps,
 )
-
-import tools.daily_update as du
 
 
 def test_step_registered_and_non_fatal():

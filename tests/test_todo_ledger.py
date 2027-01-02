@@ -3,8 +3,6 @@
 import csv
 from pathlib import Path
 
-import pytest
-
 import tools.todo_ledger as ledger
 
 

@@ -3,7 +3,6 @@
 from datetime import date, datetime
 
 from src.data.dataset_contracts import CONTRACTS
-from src.data.quality import freshness as fq
 from tools import data_asset_snapshot as snap
 
 STORE = snap.ROOT / 'data' / 'local_store'

@@ -20,7 +20,6 @@ from types import SimpleNamespace
 
 import pandas as pd
 import polars as pl
-import pytest
 
 from src.data.services import sync_fund, sync_index, sync_stock
 from src.data.services.sync_index import IndexSyncContext

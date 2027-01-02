@@ -8,7 +8,6 @@
 """
 
 import inspect
-import time
 from datetime import date
 
 import numpy as np
@@ -34,7 +33,7 @@ from src.backtest.strategies.base_strategy import BaseStrategy
 from src.backtest.strategies.ma_strategy import MAStrategy
 from src.risk import MaxPositionWeight, PriceLimitTradable, RiskEngine
 from src.risk.execution_rules import ExecutionRules
-from src.risk.rules import DrawdownTracker, MaxDrawdownCircuit, Portfolio
+from src.risk.rules import DrawdownTracker, Portfolio
 from src.usecases import run_backtest
 
 
@@ -1163,7 +1162,6 @@ def test_pending_no_overwrite_in_current_order():
     下一有数据日 _execute_pending pop 消费 → 信号生成设置新值。
     残留值在 pop 时已处理，不会覆写。
     """
-    from datetime import timedelta
 
     base = pd.date_range('2023-01-02', periods=4, freq='B')
     # 标的 A：day2 才上市（day0-1 无行）

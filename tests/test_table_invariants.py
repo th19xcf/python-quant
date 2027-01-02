@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import polars as pl
-import pytest
 
 from tools.table_invariants import CHECKS, evaluate
 

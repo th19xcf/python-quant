@@ -15,9 +15,7 @@ import pytest
 from src.data.local_store.paths import (
     QuoteGlobError,
     quote_kind_files,
-    quote_symbol_paths,
     quote_symbols,
-    quotes_glob,
     require_quote_rows,
     scan_quotes,
 )

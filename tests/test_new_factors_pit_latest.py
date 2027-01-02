@@ -20,7 +20,6 @@ import importlib.util
 from pathlib import Path
 
 import polars as pl
-import pytest
 
 from src.advice import fundamental_factors as ff
 

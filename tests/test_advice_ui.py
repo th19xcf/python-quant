@@ -12,10 +12,6 @@ from datetime import date, datetime
 import pytest
 from PySide6.QtCore import Qt
 
-from src.usecases.get_daily_recommendations import (
-    DailyRecommendationBundle,
-    DailyRecommendationDTO,
-)
 from src.ui.advice.table_model import (
     COL_CONFIDENCE,
     COL_FACTORS,
@@ -31,6 +27,10 @@ from src.ui.advice.table_model import (
     match_filters,
     sort_rows,
     sort_value,
+)
+from src.usecases.get_daily_recommendations import (
+    DailyRecommendationBundle,
+    DailyRecommendationDTO,
 )
 
 

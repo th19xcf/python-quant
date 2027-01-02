@@ -12,7 +12,6 @@ import polars as pl
 import pytest
 
 from src.data.events import (
-    RISK_EVENT_COOLDOWNS,
     STATUS_CLEAR,
     STATUS_COOLING,
     STATUS_UNKNOWN,

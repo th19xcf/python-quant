@@ -15,9 +15,9 @@ from types import SimpleNamespace
 import polars as pl
 import pytest
 
-from src.usecases.run_backtest import _register_builtin_sources
 from src.data.managers.data_fetcher import DataFetcher
 from src.data.tdx_handler import InvalidDateArgument, TdxHandler, _parse_optional_date
+from src.usecases.run_backtest import _register_builtin_sources
 
 CODE = '600601.SH'
 

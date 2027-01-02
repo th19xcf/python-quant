@@ -357,7 +357,7 @@ cp .env.example .env
 - 依赖管理：Poetry；运行时直接依赖固定为 `==` 版本，`poetry.lock` 锁定全部传递依赖（不要在未更新锁文件的情况下手工 `pip install` 升级依赖，否则回测结果不可复现）
 - 可选依赖组：`dev`（pytest / ruff / mypy / black，默认安装）、`gui`（PySide6 / pyqtgraph）、`gpu`（`cupy-cuda12x`，`poetry install --with gpu`）；`poetry install --without gui` 只装核心回测与因子引擎，缺 Qt 时 CLI 子命令照常运行，仅桌面窗口启动会提示安装 gui 组；GPU 缺失时 `gpu_acceleration.py` 自动降级为 NumPy
 - Python 版本声明（2026-12-13 按实测收窄）：`pyproject.toml` 为 `>=3.13,<3.15`，ruff / black 的 `target-version` 与 mypy 的 `python_version` 同步为 `py313` / `3.13`。实测矩阵：
-  - 3.13：跑过。CI（`.github/workflows/ci.yml`，ubuntu-latest，`python-version: '3.13'`）依次执行 `poetry install --with dev`、`ruff check src` 与 tools 正式入口、`python tools/mypy_ratchet.py --check`、定向 pytest（含覆盖率分块）与 `pytest -m slow -q`。
+  - 3.13：跑过。CI（`.github/workflows/ci.yml`，ubuntu-latest，`python-version: '3.13'`）依次执行 `poetry install --with dev`、`ruff check src tests` 与 tools 正式入口、`python tools/mypy_ratchet.py --check`、定向 pytest（含覆盖率分块）与 `pytest -m slow -q`。
   - 3.14（本机 `.venv` 3.14.11）：跑过。本机日常开发与 `python -m pytest tests -q`、`pip check`。
   - 3.12、3.15 及以上：未验证，已移出声明；此前的 `>=3.12,<3.16` 属纸面支持。
   - lock 已同轮同步：`poetry lock`（Poetry 2.x 默认不升级已锁定版本）后 `poetry check --lock` 通过，`poetry.lock` 仅更新 metadata 与 python 分支 marker，依赖版本未变；切到新解释器仍需重建 venv。
@@ -369,7 +369,7 @@ cp .env.example .env
   - **提交前**：pytest 全量回归（`.\.venv\Scripts\python.exe -m pytest tests -q`），或至少跑 CI 的 21 个定向测试文件（清单见 `.github/workflows/ci.yml` 的 `Targeted tests + coverage` 步骤）。
   - 默认 `addopts` 排除 `perf` 与 `slow`（`-m 'not perf and not slow'`）；3 个 `slow` 测试点（14 个用例：真实列存截断对拍 + 合成随机撮合门禁）由 CI 的 `pytest -m slow -q` 步骤跑回，本地提交前也可直接执行该命令。
 - 质量门禁（CI 与本地分工，基线见 [工程门禁_覆盖率、mypy 与裸捕获棘轮](docs/工程门禁_覆盖率与mypy棘轮_2026-12-06.md)）：
-  - `ruff check src` + tools 正式入口（含 `tools/mypy_ratchet.py`），CI 执行；
+  - `ruff check src tests` + tools 正式入口（含 `tools/mypy_ratchet.py`），CI 执行（tests 纳管自 2027-01-02 起，35 条存量清零）；
   - 裸捕获 / 盲捕获：`ruff check --select E722,BLE001 .`，CI 执行；存量 327 条 `BLE001`（`E722` 为 0）逐行 `# noqa: BLE001` 冻结，清单在 `config/ruff_blind_except_baseline.json`，新增行即失败，清理时删 noqa 并下调清单；
   - `mypy` 棘轮：`python tools/mypy_ratchet.py --check`，CI 执行；存量 0 条错误（2026-12-06 清零）冻结在 `config/mypy_baseline.json`，新增文件必须零错误，清零计划见上述文档；
   - 覆盖率：CI 定向子集用 `--cov-fail-under=0` 出 json，再由 `python tools/check_module_coverage.py --blocks` 判定「整体 73 + 四块分档」（核心计算与撮合 75、风控 88、数据口径 18、core 与 usecases 57；口径为语句 + 分支，含 `src/usecases`），四块实测值与目标 90 的提升计划见上述文档；

@@ -18,7 +18,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import pytest
 from scipy.special import ndtri
 from scipy.stats import rankdata
 

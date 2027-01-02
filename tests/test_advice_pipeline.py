@@ -27,7 +27,6 @@ from src.advice.models import (
 from src.advice.pipeline import AdviceEngine, merge_duplicate_rows
 from src.advice.portfolio import Allocation
 from src.advice.turnover import HoldingDecision
-from src.advice.universe import list_local_stock_codes
 
 
 def _codes() -> list[str]:

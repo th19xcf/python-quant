@@ -3,7 +3,13 @@
 from datetime import date
 
 from src.data.quality.dataset_cadence import (
-    CADENCE, STALE, SW_INDUSTRY_NOTE, cadence_of, due, is_stale, stale_of,
+    CADENCE,
+    STALE,
+    SW_INDUSTRY_NOTE,
+    cadence_of,
+    due,
+    is_stale,
+    stale_of,
 )
 
 EXPECTED_KEYS = {

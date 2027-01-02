@@ -10,9 +10,7 @@ import numpy as np
 from scipy.stats import kurtosis, skew
 
 from src.backtest.performance.benchmark_eval import (
-    L3_ANNUAL_BARS,
     L3_CALIBRATION_V,
-    L3_HOLDING_BARS,
     L3_N1_ZERO_BASELINE,
     deflated_sharpe_ratio,
     l3_calibration_gate,

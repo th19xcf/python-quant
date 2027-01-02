@@ -3214,53 +3214,6 @@ def test_gate_resume_hint_reads_daily_gate_report(tmp_path, monkeypatch):
         types.SimpleNamespace(latest=date(2026, 12, 30))) == ''
 
 
-def test_gate_resume_hint_maps_stale_tables_to_earliest_step():
-    """stale 派生表映射到重建步骤，并按 STEP_PLAN 顺序给出最早的 --resume-from。"""
-    payload = {'checks': {'version_audit': {
-        'stale': ['meta/universe/layers/l5_pool.parquet',
-                  'meta/breadth/breadth_daily.parquet'],
-        'stale_two_days': {'dates': ['2026-12-30', '2026-12-31'],
-                           'tables': ['meta/breadth/breadth_daily.parquet']},
-    }}}
-    hint = du._gate_resume_hint_from_report(payload)
-    assert '--resume-from breadth' in hint  # breadth 排在 universe_layers 之前
-    assert 'meta/breadth/breadth_daily.parquet→breadth' in hint
-    assert 'meta/universe/layers/l5_pool.parquet→universe_layers' in hint
-    assert '连续两日落后' in hint
-
-
-def test_gate_resume_hint_reports_outside_chain_tables():
-    """不在日更链内的 stale 表（研究面板）显式点名，不冒充可自动续跑。"""
-    payload = {'checks': {'version_audit': {
-        'stale': ['meta/research_inputs/analysis_monthly.parquet'],
-        'stale_two_days': {'tables': []}}}}
-    hint = du._gate_resume_hint_from_report(payload)
-    assert '不在日更链内' in hint
-    assert 'analysis_monthly' in hint
-    assert '--resume-from' not in hint
-
-
-def test_gate_resume_hint_empty_without_stale():
-    """无 stale 表时不给建议（gate 失败另有原因，不由本机制误导）。"""
-    assert du._gate_resume_hint_from_report(
-        {'checks': {'version_audit': {'stale': []}}}) == ''
-
-
-def test_gate_resume_hint_reads_daily_gate_report(tmp_path, monkeypatch):
-    """包装层按交易日读 artifacts/data_gate/gate_<日>.json；缺失返回空串。"""
-    out = tmp_path / 'artifacts' / 'data_gate'
-    out.mkdir(parents=True)
-    (out / 'gate_20261231.json').write_text(json.dumps({
-        'checks': {'version_audit': {
-            'stale': ['meta/breadth/breadth_daily.parquet']}}}),
-        encoding='utf-8')
-    monkeypatch.setattr(du, 'ROOT', tmp_path)
-    hint = du._gate_resume_hint(types.SimpleNamespace(latest=date(2026, 12, 31)))
-    assert '--resume-from breadth' in hint
-    assert du._gate_resume_hint(
-        types.SimpleNamespace(latest=date(2026, 12, 30))) == ''
-
-
 def test_mirror_sync_warns_when_last_compaction_failed(monkeypatch):
     """压实失败次日：工具 rc=0，但摘要凭 last_failure 显式告警，不得与健康降档混同。"""
     payload = {'copied': 0, 'deferred': 9, 'compaction_interval_days': 7,
