@@ -199,19 +199,14 @@ from src.data.atomic_write import (  # noqa: E402
 )
 from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.local_store.store import (  # noqa: E402
-    LocalFactorStore,
+    LocalFactorStore,  # noqa: F401 - 测试经 ``du.`` 取用（实现已随 _build_plan 进 plan.py）
     LocalQuoteStore,
     verify_quote_factor_consistency,  # noqa: F401 - 测试经 ``du.`` 取用
 )
 from src.data.manifest_refresh import (  # noqa: E402
     file_facts,  # noqa: F401 - 搬迁后模块表面保留，测试经 ``du.file_facts`` 取用
 )
-from src.utils.entry_lock import (  # noqa: E402
-    assess_lock,
-    holder_mismatch,
-    pid_alive,
-    read_lock_payload,
-)
+from src.utils.entry_lock import pid_alive  # noqa: E402 - 锁判定由 tools/daily/runtime 直接引用
 from src.utils.env_settings import (  # noqa: E402
     daily_fill_workers,  # noqa: F401 - 测试经 ``du.`` 取用
     daily_lock_max_hours,
@@ -237,6 +232,7 @@ from tools.daily.detach import (  # noqa: F401 - 再导出，保持 du.<符号> 
     _verify_detach,
 )
 from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑键
+    _build_plan,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
     _Plan,
     _resume_step_keys,  # noqa: F401 - 搬迁后模块表面（du.X）保留，供测试沿用
 )
@@ -271,10 +267,12 @@ from tools.daily.runtime import (  # noqa: E402 - 纯搬迁：执行体 / 池 / 
     SOURCE_LAG_RETRY_HINT,  # noqa: F401 - 同上
     WARNING_CATEGORY,  # noqa: F401 - 同上
     WARNING_TAG,  # noqa: F401 - 测试经 ``du.`` 取用
+    _acquire_lock,  # noqa: F401 - 搬迁后模块表面（du.X）保留，并是测试打桩目标
     _detail_counts,  # noqa: F401 - 测试经 ``du.`` 断言
     _detail_line,  # noqa: F401 - 同上
     _execute_step,  # noqa: F401 - 同上
     _parallel_segments,  # noqa: F401 - 测试经 ``du.`` 断言
+    _release_lock,  # noqa: F401 - 搬迁后模块表面（du.X）保留，并是测试打桩目标
     _run_pool_steps,  # noqa: F401 - 同上
     _run_steps,  # noqa: F401 - 搬迁后模块表面（du.X）保留，并是测试打桩目标
     _run_steps_parallel,  # noqa: F401 - 同上
@@ -1207,67 +1205,6 @@ def _dependency_gaps(key: str, root: Path | None) -> list[str]:
     return gaps
 
 
-def _build_plan(args: argparse.Namespace) -> _Plan:
-    root = Path(args.store_root) if args.store_root else Path(default_store_root())
-    if not root.is_dir():
-        raise SystemExit(f'local_store 根不存在：{root}')
-    data_types = [item.strip() for item in args.data_types.split(',') if item.strip()]
-    codes = _load_codes(args)
-
-    from src.utils.config import Config  # noqa: PLC0415
-
-    config = Config()
-    store = LocalQuoteStore(root)
-    factor_store = LocalFactorStore(root, enabled=True)
-    marker_ts = datetime.now().timestamp()
-
-    coverage = _coverage(root)
-    latest = args.end
-    if latest is None:
-        if args.allow_remote and args.apply:
-            from src.data.tencent.client import TencentClient  # noqa: PLC0415
-            from src.data.tencent.daily_fill import resolve_latest_trade_date  # noqa: PLC0415
-
-            latest = resolve_latest_trade_date(TencentClient())
-        else:
-            latest = _latest_local(coverage)
-    if latest is None:
-        raise SystemExit('无法确定目标交易日：请显式给 --end，或加 --allow-remote 在 apply 时自动探测')
-
-    gaps, skipped = _plan_gaps(coverage, latest, data_types, codes, args.max_gap_days)
-    inputs = _input_set(coverage, codes=codes, data_types=data_types,
-                        start=args.start, end=latest)
-    expected = {store.quote_path(item['data_type'], item['ts_code']).relative_to(root).as_posix()
-                for item in gaps}
-    plan_quote = set(expected)
-    for rel in list(expected):
-        if not _quote_sidecar_ledger_only():
-            expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
-    expected.update(SIDE_OUTPUTS)
-    expected.update(AUX_VALUATION_OUTPUTS)
-    expected.update(AUX_DIVIDEND_OUTPUTS)
-    expected.update(AUX_CODE_TABLE_OUTPUTS)
-    expected.update(AUX_ETF_SHARE_OUTPUTS)
-    expected |= _aux_expected(root, args.basic_refresh_days, args.pool_refresh_days)
-    if codes:
-        # --codes 模式下 build 会无条件重写这些标的，属显式声明的写目标。
-        known: dict[str, set[str]] = {}
-        for (kind, code) in coverage:
-            known.setdefault(code, set()).add(kind)
-        for code in sorted(codes):
-            for kind in sorted(known.get(code) or {'stock'}):
-                rel = store.quote_path(kind, code).relative_to(root).as_posix()
-                expected.add(rel)
-                if not _quote_sidecar_ledger_only():
-                    expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
-                plan_quote.add(rel)
-
-    return _Plan(root=root, config=config, store=store, factor_store=factor_store,
-                 data_types=data_types, codes=codes, latest=latest,
-                 coverage=coverage, gaps=gaps,
-                 skipped=skipped, inputs=inputs, expected=expected,
-                 plan_quote=plan_quote,
-                 range_label=f'{(args.start or "全部")}~{latest}', marker_ts=marker_ts)
 
 
 def _dividend_monthly_states() -> list[tuple[Path, dict[str, Any]]]:
@@ -1638,122 +1575,6 @@ def _lock_mtime() -> str:
         return datetime.fromtimestamp(LOCK_PATH.stat().st_mtime).isoformat(timespec='seconds')
     except OSError:
         return '?'
-
-
-def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
-                  force_takeover: bool = False) -> Path:
-    """入口锁 + run 令牌：同一时间只允许一个写数据进程。
-
-    持锁进程仍存活（``true``）时**一律不自动接管**，即使已超过
-    :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次日更同时
-    写 ``data/local_store/**``，故超龄只写进 ``lock_blocked`` 事件的
-    ``over_age`` 作告警。确需强夺时由调用方显式传 ``force_takeover``
-    （CLI ``--force-takeover``），并把原持有者 pid、持锁时长与原因写进
-    ``lock_force_takeover`` 事件。只有 pid 已不存在才按陈旧锁归档接管。
-
-    判定统一走 :func:`src.utils.entry_lock.assess_lock`（与
-    ``tools/maintenance_entry.py`` 同一口径）。
-
-    ``target`` 是本次想跑的目标交易日（拿不到时给 'auto（未探测）'）。被活跃锁挡下
-    时也要落一条 ``lock_blocked`` 事件——外界据此区分「没跑」与「被挡」。
-    """
-    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
-        try:
-            fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            state = assess_lock(LOCK_PATH, LOCK_MAX_AGE_HOURS,
-                                alive_check=_pid_alive)
-            pid = state.pid
-            age = state.age_hours
-            age_text = '未记录' if age is None else f'{age:.1f}'
-            if state.active:
-                if not force_takeover:
-                    lock_mtime = _lock_mtime()
-                    _log_event({'event': 'lock_blocked', 'pid': os.getpid(),
-                                'holder_pid': pid, 'lock_mtime': lock_mtime,
-                                'holder_started_at': state.started_at,
-                                'holder_age_hours': None if age is None else round(age, 2),
-                                'over_age': state.over_age,
-                                'target_date': target or 'auto（未探测）',
-                                'lock_path': str(LOCK_PATH),
-                                'ts': datetime.now().isoformat(timespec='seconds')})
-                    message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
-                               f'{state.started_at or "?"}，已 {age_text}h，锁 '
-                               f'{LOCK_PATH}）；超龄也不自动接管，确需强夺请加 '
-                               f'--force-takeover；本次退出（见 lock_blocked）')
-                    logger.error(message)
-                    raise SystemExit(message) from None
-                # 显式强夺：原持有者仍存活，必须留全「谁、多久、为什么」再归档。
-                reason = '--force-takeover（调用方确认原持有者已卡死）'
-                logger.error('[daily] 强制接管入口锁：原持有者 pid {} 仍存活（起始 {}，'
-                             '已 {}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
-                             pid, state.started_at or '?', age_text, _lock_mtime(), reason)
-                _log_event({'event': 'lock_force_takeover', 'pid': os.getpid(),
-                            'holder_pid': pid,
-                            'holder_started_at': state.started_at,
-                            'holder_age_hours': None if age is None else round(age, 2),
-                            'over_age': state.over_age,
-                            'lock_mtime': _lock_mtime(), 'reason': reason,
-                            'target_date': target or 'auto（未探测）',
-                            'lock_path': str(LOCK_PATH),
-                            'ts': datetime.now().isoformat(timespec='seconds')})
-            if not state.alive:
-                # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
-                # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
-                unfinished, last_event = _unfinished_run(pid)
-                if unfinished:
-                    lock_mtime = _lock_mtime()
-                    logger.error('[daily] 上一轮未收尾（pid {} 已不存在，锁 mtime {}，'
-                                 '最后事件 {}），按陈旧锁归档后继续；见 stale_lock_unfinished_run',
-                                 pid, lock_mtime, last_event)
-                    _log_event({'event': 'stale_lock_unfinished_run', 'pid': pid,
-                                'lock_mtime': lock_mtime, 'last_event': last_event,
-                                'started_at': state.started_at,
-                                'ts': datetime.now().isoformat(timespec='seconds')})
-            archived = LOCK_PATH.with_name(
-                f'{LOCK_PATH.name}.stale.{datetime.now():%Y%m%d%H%M%S}')
-            os.replace(LOCK_PATH, archived)
-            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{}h）已归档到 {}，继续执行',
-                           pid, state.alive, age_text, archived)
-            _log_event({'event': 'stale_lock', 'pid': pid, 'alive': state.alive,
-                        'hours': None if age is None else round(age, 2),
-                        'archived': archived.name})
-            continue
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(token, handle, ensure_ascii=False)
-        _log_event({'event': 'lock_acquired', **token})
-        return LOCK_PATH
-    raise SystemExit(f'[daily] 两次尝试仍未取得入口锁：{LOCK_PATH}')
-
-
-def _release_lock(path: Path, token: dict[str, Any] | None = None) -> None:
-    """释放入口锁：只删**自己持有**的锁，别人的锁只记录不删除。
-
-    ``--force-takeover`` 之后原持有者仍会在 ``finally`` 里释放锁，若不校验持有者
-    就会把新持锁者的锁删掉（锁消失后第三路进程可直接进来，两路并发写
-    ``data/local_store/**``）。校验项见 :func:`src.utils.entry_lock.holder_mismatch`：
-    ``pid`` + 传入 ``token`` 时的 ``run_id`` / ``started_at``。不符时落一条
-    ``lock_release_skipped`` 事件并保留文件，由真实持有者自行释放。
-    """
-    payload = read_lock_payload(path)
-    reason = holder_mismatch(payload, token=token)
-    if reason:
-        logger.warning('[daily] 跳过释放入口锁（{}）：{}；保留文件，等持有者自行释放',
-                       path, reason)
-        _log_event({'event': 'lock_release_skipped', 'pid': os.getpid(),
-                    'holder_pid': payload.get('pid'),
-                    'reason': reason, 'lock_path': str(path),
-                    'ts': datetime.now().isoformat(timespec='seconds')})
-        return
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        logger.warning('[daily] 锁释放失败（需人工清理 {}）：{}', path, exc)
-        return
-    _log_event({'event': 'lock_released', 'pid': os.getpid()})
 
 
 

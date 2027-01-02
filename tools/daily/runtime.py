@@ -8,6 +8,10 @@ M2 纯搬迁自 ``tools/daily_update.py``（2027-01-02）：``_execute_step`` /
 
 边界：``runners`` 派发表与 ``_with_shared_manifest_locks``（派发表外圈装饰器）
 仍留在 ``tools/daily_update.py``（拆它会出「dry-run 全绿、真实日更崩或静默跳过」）；
+M14（2027-01-02）再把入口锁的 ``_acquire_lock`` / ``_release_lock`` 逐字搬入本模块：
+锁路径 ``LOCK_PATH``、锁龄上限 ``LOCK_MAX_AGE_HOURS``、``_pid_alive`` / ``_log_event`` /
+``_unfinished_run`` / ``_lock_mtime`` 一律按调用时向主文件按名取，获取顺序与超时语义未改。
+
 ``_log_event`` / ``DAILY_LOG`` / ``_dependency_gaps`` / ``_source_lag_reason`` 仍归
 主文件（单点日志路径与依赖表要能被测试替身经 ``du.`` 替换），本模块在
 ``_execute_step`` 内按名引用它们。本模块不持有跨步业务状态，``state`` 由调用方传入。
@@ -15,6 +19,7 @@ M2 纯搬迁自 ``tools/daily_update.py``（2027-01-02）：``_execute_step`` /
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -27,6 +32,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 from loguru import logger
 
+from src.utils.entry_lock import assess_lock, holder_mismatch, read_lock_payload
 from tools.daily.stepspec import (
     HEAVY_IO_STEPS,
     SOURCE_LAG_STEP_KEYS,
@@ -473,3 +479,125 @@ def _dependency_gaps(key: str, root: Path | None) -> list[str]:
 def _source_lag_reason(key: str, detail: str) -> str | None:
     """失败是否属「源端未发布」；判据留在主文件，搬运后不复制一份。"""
     return _main_module()._source_lag_reason(key, detail)
+
+
+def _acquire_lock(token: dict[str, Any], target: str | None = None, *,
+                  force_takeover: bool = False) -> Path:
+    """入口锁 + run 令牌：同一时间只允许一个写数据进程。
+
+    持锁进程仍存活（``true``）时**一律不自动接管**，即使已超过
+    :data:`LOCK_MAX_AGE_HOURS`——超龄不等于卡死，自动接管会让两次日更同时
+    写 ``data/local_store/**``，故超龄只写进 ``lock_blocked`` 事件的
+    ``over_age`` 作告警。确需强夺时由调用方显式传 ``force_takeover``
+    （CLI ``--force-takeover``），并把原持有者 pid、持锁时长与原因写进
+    ``lock_force_takeover`` 事件。只有 pid 已不存在才按陈旧锁归档接管。
+
+    判定统一走 :func:`src.utils.entry_lock.assess_lock`（与
+    ``tools/maintenance_entry.py`` 同一口径）。
+
+    ``target`` 是本次想跑的目标交易日（拿不到时给 'auto（未探测）'）。被活跃锁挡下
+    时也要落一条 ``lock_blocked`` 事件——外界据此区分「没跑」与「被挡」。
+    """
+    main = _main_module()
+    lock_path = main.LOCK_PATH
+    max_age = main.LOCK_MAX_AGE_HOURS
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            state = assess_lock(lock_path, max_age,
+                                alive_check=main._pid_alive)
+            pid = state.pid
+            age = state.age_hours
+            age_text = '未记录' if age is None else f'{age:.1f}'
+            if state.active:
+                if not force_takeover:
+                    lock_mtime = main._lock_mtime()
+                    main._log_event({'event': 'lock_blocked', 'pid': os.getpid(),
+                                'holder_pid': pid, 'lock_mtime': lock_mtime,
+                                'holder_started_at': state.started_at,
+                                'holder_age_hours': None if age is None else round(age, 2),
+                                'over_age': state.over_age,
+                                'target_date': target or 'auto（未探测）',
+                                'lock_path': str(lock_path),
+                                'ts': datetime.now().isoformat(timespec='seconds')})
+                    message = (f'[daily] 已有数据更新进程在运行（pid {pid}，起始 '
+                               f'{state.started_at or "?"}，已 {age_text}h，锁 '
+                               f'{lock_path}）；超龄也不自动接管，确需强夺请加 '
+                               f'--force-takeover；本次退出（见 lock_blocked）')
+                    logger.error(message)
+                    raise SystemExit(message) from None
+                # 显式强夺：原持有者仍存活，必须留全「谁、多久、为什么」再归档。
+                reason = '--force-takeover（调用方确认原持有者已卡死）'
+                logger.error('[daily] 强制接管入口锁：原持有者 pid {} 仍存活（起始 {}，'
+                             '已 {}h，锁 mtime {}），原因 {}；见 lock_force_takeover',
+                             pid, state.started_at or '?', age_text, main._lock_mtime(), reason)
+                main._log_event({'event': 'lock_force_takeover', 'pid': os.getpid(),
+                            'holder_pid': pid,
+                            'holder_started_at': state.started_at,
+                            'holder_age_hours': None if age is None else round(age, 2),
+                            'over_age': state.over_age,
+                            'lock_mtime': main._lock_mtime(), 'reason': reason,
+                            'target_date': target or 'auto（未探测）',
+                            'lock_path': str(lock_path),
+                            'ts': datetime.now().isoformat(timespec='seconds')})
+            if not state.alive:
+                # 「锁在、pid 已不存在、日志无对应 run_end」= 上一轮被硬杀且没收尾：
+                # 不能静默接管，先落一条可检索的告警事件（含 pid、锁 mtime、最后事件）。
+                unfinished, last_event = main._unfinished_run(pid)
+                if unfinished:
+                    lock_mtime = main._lock_mtime()
+                    logger.error('[daily] 上一轮未收尾（pid {} 已不存在，锁 mtime {}，'
+                                 '最后事件 {}），按陈旧锁归档后继续；见 stale_lock_unfinished_run',
+                                 pid, lock_mtime, last_event)
+                    main._log_event({'event': 'stale_lock_unfinished_run', 'pid': pid,
+                                'lock_mtime': lock_mtime, 'last_event': last_event,
+                                'started_at': state.started_at,
+                                'ts': datetime.now().isoformat(timespec='seconds')})
+            archived = lock_path.with_name(
+                f'{lock_path.name}.stale.{datetime.now():%Y%m%d%H%M%S}')
+            os.replace(lock_path, archived)
+            logger.warning('[daily] 陈旧锁（pid {}，存活 {}，{}h）已归档到 {}，继续执行',
+                           pid, state.alive, age_text, archived)
+            main._log_event({'event': 'stale_lock', 'pid': pid, 'alive': state.alive,
+                        'hours': None if age is None else round(age, 2),
+                        'archived': archived.name})
+            continue
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(token, handle, ensure_ascii=False)
+        main._log_event({'event': 'lock_acquired', **token})
+        return lock_path
+    raise SystemExit(f'[daily] 两次尝试仍未取得入口锁：{lock_path}')
+
+
+def _release_lock(path: Path, token: dict[str, Any] | None = None) -> None:
+    """释放入口锁：只删**自己持有**的锁，别人的锁只记录不删除。
+
+    ``--force-takeover`` 之后原持有者仍会在 ``finally`` 里释放锁，若不校验持有者
+    就会把新持锁者的锁删掉（锁消失后第三路进程可直接进来，两路并发写
+    ``data/local_store/**``）。校验项见 :func:`src.utils.entry_lock.holder_mismatch`：
+    ``pid`` + 传入 ``token`` 时的 ``run_id`` / ``started_at``。不符时落一条
+    ``lock_release_skipped`` 事件并保留文件，由真实持有者自行释放。
+    """
+    main = _main_module()
+    payload = read_lock_payload(path)
+    reason = holder_mismatch(payload, token=token)
+    if reason:
+        logger.warning('[daily] 跳过释放入口锁（{}）：{}；保留文件，等持有者自行释放',
+                       path, reason)
+        main._log_event({'event': 'lock_release_skipped', 'pid': os.getpid(),
+                    'holder_pid': payload.get('pid'),
+                    'reason': reason, 'lock_path': str(path),
+                    'ts': datetime.now().isoformat(timespec='seconds')})
+        return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning('[daily] 锁释放失败（需人工清理 {}）：{}', path, exc)
+        return
+    main._log_event({'event': 'lock_released', 'pid': os.getpid()})
+
+
