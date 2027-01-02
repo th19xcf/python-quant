@@ -299,8 +299,13 @@ class _Merger:
                     (_amount_key(row), idx))
 
     def _plan_hit(self, code: str, year: str, amt: tuple[float, float]) -> int | None:
+        # 占位认领容差用 QUOTE_CASH_TOL(1e-3)，与「同一事件」判据口径一致：
+        # AMOUNT_TOL(1e-4) 过窄——601800.SH 2026-09-30 两阶段披露每股现金差 4e-4
+        # （决议 0.08976 → 实施 0.09016），认领失败致实施行当新事件追加，占位行
+        # 残留成冗余（同键双行）。每股差 ≤1e-3 元的两个方案不构成独立事件。
         for cand_amt, cand_idx in self.by_placeholder.get((code, year), []):
-            if cand_idx not in self.claimed and _amount_match(cand_amt, amt):
+            if cand_idx not in self.claimed and _amount_match(cand_amt, amt,
+                                                              tol=QUOTE_CASH_TOL):
                 return cand_idx
         return None
 

@@ -157,6 +157,41 @@ def test_duplicate_source_rows_deduped():
     assert stats['duplicate_source_rows'] == 1
 
 
+def test_plan_placeholder_claimed_within_quote_cash_tol():
+    """两阶段披露每股现金差 ≤ QUOTE_CASH_TOL(1e-3) 时占位行应被认领而非双行。
+
+    601800.SH 2026-09-30 实例：决议 0.08976 → 实施 0.09016（差 4e-4），
+    旧认领容差 AMOUNT_TOL(1e-4) 匹配失败，实施行当新事件追加，占位行残留
+    成「实施行已存在」的冗余空 ex_date 占位（快照守卫测试实测命中）。
+    """
+    report = date(2026, 9, 30)
+    ex = date(2026, 12, 25)
+    existing = _frame([_plan_row('601800.SH', report, 0.08976, 0.0,
+                                 progress='董事会决议通过')])
+    new = _frame([_row('601800.SH', ex, 0.09016, 0.0)])
+    final, stats, conflicts = merge_frames(existing, new)
+    assert final.height == 1
+    assert stats['claimed_placeholder'] == 1
+    assert stats['appended_same_day'] == 0
+    assert conflicts == []
+    row = final.row(0, named=True)
+    assert row['ex_date'] == ex
+    assert row['progress'] == '实施'
+
+
+def test_plan_placeholder_not_claimed_across_quote_cash_tol():
+    """金额差超 1e-3 属不同事件：占位行保留，实施行追加（不误并真不同方案）。"""
+    report = date(2026, 9, 30)
+    ex = date(2026, 12, 25)
+    existing = _frame([_plan_row('601800.SH', report, 0.08976, 0.0,
+                                 progress='董事会决议通过')])
+    new = _frame([_row('601800.SH', ex, 0.0950, 0.0)])
+    final, stats, _ = merge_frames(existing, new)
+    assert final.height == 2
+    assert stats['claimed_placeholder'] == 0
+    assert stats['appended_same_day'] == 1
+
+
 def _cninfo(cache_dir: Path, code: str, rows: list[tuple[date, float, float]]) -> None:
     (cache_dir / 'cninfo').mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
