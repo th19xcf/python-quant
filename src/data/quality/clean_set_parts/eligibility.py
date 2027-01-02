@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -18,6 +18,13 @@ from src.utils.code_converter import is_fund_code, is_index_code
 
 if TYPE_CHECKING:
     from src.data.quality.clean_set import EligibilityEngine
+
+#: 三档视图：``full`` 只要求当日有行情；``standard`` 再剔结构性缺陷与 ST；
+#: ``strict`` 再要求当日因子可用并剔除权事件存疑。值被 ``clean_set`` 门面再导出。
+ViewTier = Literal['full', 'standard', 'strict']
+VIEWS: tuple[ViewTier, ...] = ('full', 'standard', 'strict')
+VS_FULL_VIEWS: tuple[ViewTier, ...] = ('standard', 'strict')
+DATA_TYPES: tuple[str, ...] = ('stock', 'index', 'fund')
 
 #: 1991-1992 年拆细/送转比例未能外部确认的代码：1993-01-01 之前不参与
 #: standard/strict（full 视图仅做数据检查，不受影响）。
