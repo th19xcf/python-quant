@@ -32,7 +32,7 @@ from src.data.atomic_write import write_text_atomic
 from src.data.local_store.store import LocalFactorStore, verify_quote_factor_consistency
 from src.utils.dates import as_date
 from tools.daily.plan import _Plan
-from tools.daily.runtime import SKIP_TAG, WARNING_TAG
+from tools.daily.runtime import SKIP_TAG, SOURCE_LAG_RETRY_HINT, WARNING_TAG
 from tools.daily.steps_gates import _dividend_monthly_lag, _PathRef
 
 
@@ -535,6 +535,99 @@ def _register_quote_paths(plan: _Plan, kind: str, codes: Iterable[str]) -> None:
         if not _quote_sidecar_ledger_only():
             plan.expected.add(Path(rel).with_suffix('.manifest.json').as_posix())
         plan.plan_quote.add(rel)
+
+def _tdx_download_once(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """执行一次盘后日线下载；失败返回原因（不重试、不写数据）。
+
+    M12 搬迁：``TDX_EOD_TOOL`` / ``TDX_EOD_TIMEOUT_SECONDS`` 等常量仍是主文件单点
+    定义，按调用时向主文件取；本函数本身不是打桩目标（替身的目标是
+    :func:`_run_tdx_download` 与 ``du._tdx_download_once``）。
+    """
+    main = _main_module()
+    if not main.TDX_EOD_TOOL.is_file():
+        return False, f'找不到通达信下载工具：{main.TDX_EOD_TOOL}'
+    expect = plan.latest.strftime('%Y%m%d')
+    cmd = [sys.executable, str(main.TDX_EOD_TOOL), '--expect-date', expect]
+    config = getattr(plan, 'config', None)
+    raw = str(getattr(getattr(config, 'data', None), 'tdx_data_path', '') or '').strip()
+    if raw:
+        cmd += ['--home', _tdx_install_root(raw)]
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace',
+                              timeout=main.TDX_EOD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False, f'盘后日线下载超时（>{main.TDX_EOD_TIMEOUT_SECONDS}s）；不写任何数据'
+    elapsed = time.perf_counter() - started
+    _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': 'tdx_download',
+                'name': '盘后日线下载 + 校验', 'critical': True,
+                'ok': proc.returncode == 0, 'seconds': round(elapsed, 2),
+                'ts': datetime.now().isoformat(timespec='seconds')})
+    if proc.returncode != 0:
+        reason = _tdx_download_failure(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
+        if not reason:
+            tail = [line for line in (proc.stderr or proc.stdout or '').splitlines()
+                    if line.strip()]
+            reason = f'退出码 {proc.returncode}：' + ' | '.join(tail[-3:] or ['无输出'])
+        return False, reason
+    updated, total = _tdx_download_counts(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
+    if updated is not None and total is not None:
+        if updated == 0:
+            return True, f'通达信日线已是最新（本次未改写文件），末根 {plan.latest}'
+        return True, (f'通达信日线下载并校验通过：{updated}/{total} 件更新，'
+                      f'末根 {plan.latest}')
+    return True, f'通达信日线下载并校验通过（末根 {plan.latest}）'
+
+
+def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
+    """日更第 0 步：盘后日线下载 + 落盘校验，失败自动重试 1 次。
+
+    两次都失败时返回失败原因，由 :func:`_run_apply` 进入降级路径并留告警记录；
+    本函数自身不写任何行情数据。``_tdx_download_once`` 经主文件按名转发：测试用
+    ``monkeypatch.setattr(du, '_tdx_download_once', ...)`` 打桩后仍生效。
+    """
+    main = _main_module()
+    reasons: list[str] = []
+    for attempt in range(1, main.TDX_DOWNLOAD_ATTEMPTS + 1):
+        ok, detail = main._tdx_download_once(plan, args)
+        if ok:
+            return True, detail
+        reasons.append(f'第 {attempt} 次：{detail}')
+        if attempt < main.TDX_DOWNLOAD_ATTEMPTS:
+            _log_event({'event': 'tdx_download_retry', 'pid': os.getpid(),
+                        'attempt': attempt, 'reason': detail,
+                        'ts': datetime.now().isoformat(timespec='seconds')})
+            logger.warning('[daily] 盘后日线下载失败（第 {}/{} 次）：{}；{}s 后重试',
+                           attempt, main.TDX_DOWNLOAD_ATTEMPTS, detail,
+                           main.TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
+            time.sleep(main.TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
+    return False, '；'.join(reasons)
+
+
+def _tdx_preflight(plan: _Plan,
+                   kinds: Sequence[str]) -> tuple[bool, str, dict[str, date | None]]:
+    """开跑前只读预检：股票/指数/基金三类的通达信 lday 是否都已到目标交易日。
+
+    只读文件首尾各 32 字节，不写盘、不 sleep、不重试。通达信路径缺失/不可用时
+    返回「就绪」（与 :func:`_await_tdx_landing` 同口径：无法判定就不阻塞，交由
+    ``build`` / ``fund_quote`` 按各自判据处理）。返回 (是否就绪, 说明, 各类末根)。
+    """
+    raw = str(getattr(getattr(getattr(plan, 'config', None), 'data', None),
+                      'tdx_data_path', '') or '').strip()
+    if not raw or not Path(raw).is_dir():
+        return True, '', {}
+    tdx_path = Path(raw)
+    ends = {kind: _tdx_class_end(tdx_path, kind, target=plan.latest) for kind in kinds}
+    lagging = [kind for kind, end in ends.items()
+               if end is None or end < plan.latest]
+    if not lagging:
+        return True, '', ends
+    detail = ' / '.join(f'{TDX_KIND_LABELS.get(kind, kind)}末根 {ends[kind] or "缺失"}'
+                        for kind in lagging)
+    note = f'通达信未就绪（目标 {plan.latest}）：{detail}，{SOURCE_LAG_RETRY_HINT}'
+    return False, note, ends
+
 
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
     """终止子进程及其全部后代（含孙进程）。

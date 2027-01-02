@@ -177,7 +177,6 @@ import argparse
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -206,7 +205,7 @@ from src.data.local_store.store import (  # noqa: E402
 )
 from src.data.manifest_refresh import (  # noqa: E402
     file_facts,  # noqa: F401 - 搬迁后模块表面保留，测试经 ``du.file_facts`` 取用
-    )
+)
 from src.utils.entry_lock import (  # noqa: E402
     assess_lock,
     holder_mismatch,
@@ -226,6 +225,16 @@ from tools.daily.common import (  # noqa: F401 - 再导出，保持 du.<符号> 
     _register_periodic_outputs,
     _skip,
     _tool,
+)
+from tools.daily.detach import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
+    _child_env,
+    _ConsoleTee,
+    _detach_started,
+    _install_console_tee,
+    _popen_detached,
+    _relay,
+    _spawn_detached,
+    _verify_detach,
 )
 from tools.daily.plan import (  # noqa: E402 - 纯搬迁：计划模型与续跑键
     _Plan,
@@ -426,6 +435,7 @@ from tools.daily.steps_quotes import (  # noqa: F401 - 再导出，保持 du.<�
     _registered_rels,
     _repair_quote_factor_copies,
     _run_target_holdings,
+    _run_tdx_download,
     _save_tail_gap_registry,
     _scan_build_targets,
     _source_lag_reason,
@@ -456,9 +466,11 @@ from tools.daily.steps_quotes import (  # noqa: F401 - 再导出，保持 du.<�
     _tdx_download_counts,
     _tdx_download_enabled,
     _tdx_download_failure,
+    _tdx_download_once,
     _tdx_download_skipped,
     _tdx_install_root,
     _tdx_lday_end,
+    _tdx_preflight,
     _tdx_preflight_enabled,
     _to_date,
     _track_tail_gap,
@@ -740,91 +752,6 @@ def _recent_completed_trade_day(root: Path, now: datetime | None = None) -> date
     return previous
 
 
-def _tdx_download_once(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """执行一次盘后日线下载；失败返回原因（不重试、不写数据）。"""
-    if not TDX_EOD_TOOL.is_file():
-        return False, f'找不到通达信下载工具：{TDX_EOD_TOOL}'
-    expect = plan.latest.strftime('%Y%m%d')
-    cmd = [sys.executable, str(TDX_EOD_TOOL), '--expect-date', expect]
-    config = getattr(plan, 'config', None)
-    raw = str(getattr(getattr(config, 'data', None), 'tdx_data_path', '') or '').strip()
-    if raw:
-        cmd += ['--home', _tdx_install_root(raw)]
-    started = time.perf_counter()
-    try:
-        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
-                              encoding='utf-8', errors='replace',
-                              timeout=TDX_EOD_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return False, f'盘后日线下载超时（>{TDX_EOD_TIMEOUT_SECONDS}s）；不写任何数据'
-    elapsed = time.perf_counter() - started
-    _log_event({'event': 'step_end', 'pid': os.getpid(), 'step': 'tdx_download',
-                'name': '盘后日线下载 + 校验', 'critical': True,
-                'ok': proc.returncode == 0, 'seconds': round(elapsed, 2),
-                'ts': datetime.now().isoformat(timespec='seconds')})
-    if proc.returncode != 0:
-        reason = _tdx_download_failure(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
-        if not reason:
-            tail = [line for line in (proc.stderr or proc.stdout or '').splitlines()
-                    if line.strip()]
-            reason = f'退出码 {proc.returncode}：' + ' | '.join(tail[-3:] or ['无输出'])
-        return False, reason
-    updated, total = _tdx_download_counts(TDX_DOWNLOAD_STATUS_DIR, plan.latest)
-    if updated is not None and total is not None:
-        if updated == 0:
-            return True, f'通达信日线已是最新（本次未改写文件），末根 {plan.latest}'
-        return True, (f'通达信日线下载并校验通过：{updated}/{total} 件更新，'
-                      f'末根 {plan.latest}')
-    return True, f'通达信日线下载并校验通过（末根 {plan.latest}）'
-
-
-def _run_tdx_download(plan: _Plan, args: argparse.Namespace) -> tuple[bool, str]:
-    """日更第 0 步：盘后日线下载 + 落盘校验，失败自动重试 1 次。
-
-    两次都失败时返回失败原因，由 :func:`_run_apply` 进入降级路径并留告警记录；
-    本函数自身不写任何行情数据。
-    """
-    reasons: list[str] = []
-    for attempt in range(1, TDX_DOWNLOAD_ATTEMPTS + 1):
-        ok, detail = _tdx_download_once(plan, args)
-        if ok:
-            return True, detail
-        reasons.append(f'第 {attempt} 次：{detail}')
-        if attempt < TDX_DOWNLOAD_ATTEMPTS:
-            _log_event({'event': 'tdx_download_retry', 'pid': os.getpid(),
-                        'attempt': attempt, 'reason': detail,
-                        'ts': datetime.now().isoformat(timespec='seconds')})
-            logger.warning('[daily] 盘后日线下载失败（第 {}/{} 次）：{}；{}s 后重试',
-                           attempt, TDX_DOWNLOAD_ATTEMPTS, detail,
-                           TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
-            time.sleep(TDX_DOWNLOAD_RETRY_SLEEP_SECONDS)
-    return False, '；'.join(reasons)
-
-
-def _tdx_preflight(plan: _Plan,
-                   kinds: Sequence[str]) -> tuple[bool, str, dict[str, date | None]]:
-    """开跑前只读预检：股票/指数/基金三类的通达信 lday 是否都已到目标交易日。
-
-    只读文件首尾各 32 字节，不写盘、不 sleep、不重试。通达信路径缺失/不可用时
-    返回「就绪」（与 :func:`_await_tdx_landing` 同口径：无法判定就不阻塞，交由
-    ``build`` / ``fund_quote`` 按各自判据处理）。返回 (是否就绪, 说明, 各类末根)。
-    """
-    raw = str(getattr(getattr(getattr(plan, 'config', None), 'data', None),
-                      'tdx_data_path', '') or '').strip()
-    if not raw or not Path(raw).is_dir():
-        return True, '', {}
-    tdx_path = Path(raw)
-    ends = {kind: _tdx_class_end(tdx_path, kind, target=plan.latest) for kind in kinds}
-    lagging = [kind for kind, end in ends.items()
-               if end is None or end < plan.latest]
-    if not lagging:
-        return True, '', ends
-    detail = ' / '.join(f'{TDX_KIND_LABELS.get(kind, kind)}末根 {ends[kind] or "缺失"}'
-                        for kind in lagging)
-    note = f'通达信未就绪（目标 {plan.latest}）：{detail}，{SOURCE_LAG_RETRY_HINT}'
-    return False, note, ends
-
-
 def _load_codes(args: argparse.Namespace) -> set[str] | None:
     codes: set[str] = set()
     if args.codes:
@@ -985,146 +912,8 @@ def _console_log_path(day: date | None = None) -> Path:
     return CONSOLE_LOG_DIR / f'daily_{(day or date.today()):%Y%m%d}_console.log'
 
 
-class _ConsoleTee:
-    """stdout/stderr 双写：原样转发终端，同时追加到控制台日志。"""
-
-    def __init__(self, stream: Any, handle: Any) -> None:
-        self._stream = stream
-        self._handle = handle
-
-    def write(self, text: str) -> int:
-        try:
-            self._handle.write(text)
-            self._handle.flush()
-        except (OSError, ValueError):
-            pass
-        return self._stream.write(text)
-
-    def flush(self) -> None:
-        try:
-            self._handle.flush()
-        except (OSError, ValueError):
-            pass
-        self._stream.flush()
-
-    def isatty(self) -> bool:
-        return False
-
-    def fileno(self) -> int:
-        return self._stream.fileno()
-
-
 #: 持有控制台日志句柄，避免被 GC 提前关闭（进程存续期间常开）。
 _CONSOLE_HANDLES: list[Any] = []
-
-
-def _install_console_tee() -> None:
-    """启动时把本进程 stdout/stderr 落盘到 logs/daily_YYYYMMDD_console.log。"""
-    try:
-        path = _console_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle = path.open('a', encoding='utf-8', errors='replace')
-    except OSError as exc:
-        logger.warning('[daily] 无法打开控制台日志（{}），仅保留终端输出', exc)
-        return
-    _CONSOLE_HANDLES.append(handle)
-    sys.stdout = _ConsoleTee(sys.stdout, handle)  # type: ignore[assignment]
-    sys.stderr = _ConsoleTee(sys.stderr, handle)  # type: ignore[assignment]
-
-
-def _child_env() -> dict[str, str]:
-    """子进程环境：注入仓库根、标记脱离模式、关掉 Python 输出缓冲。"""
-    env = dict(os.environ)
-    existing = env.get('PYTHONPATH')
-    env['PYTHONPATH'] = str(ROOT) if not existing else str(ROOT) + os.pathsep + existing
-    env[DETACH_ENV] = '1'
-    env['PYTHONUNBUFFERED'] = '1'
-    return env
-
-
-def _popen_detached(cmd: list[str], *, stdout: Any,
-                    env: dict[str, str]) -> subprocess.Popen[Any]:
-    """起一个不共享父控制台的进程（Windows 用 DETACHED_PROCESS + 新进程组）。
-
-    ``CREATE_BREAKAWAY_FROM_JOB`` 在禁止 breakaway 的作业对象里会被拒（Access
-    denied），此时退回不带 breakaway 的拉起；这两条都不需要管理员权限。
-    """
-    kwargs: dict[str, Any] = {'stdin': subprocess.DEVNULL, 'stdout': stdout,
-                              'stderr': subprocess.STDOUT, 'cwd': str(ROOT),
-                              'env': env, 'close_fds': True}
-    if os.name == 'nt':
-        flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
-        try:
-            return subprocess.Popen(cmd, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB,
-                                    **kwargs)
-        except OSError:
-            return subprocess.Popen(cmd, creationflags=flags, **kwargs)
-    return subprocess.Popen(cmd, start_new_session=True, **kwargs)
-
-
-def _relay(argv: list[str]) -> int:
-    """中继：拉起真正的日更进程后立刻退出，让目标进程成为孤儿。
-
-    目标进程的父进程（本中继）消失后，父终端按进程树硬杀时枚举不到它；
-    本中继自己只打印一行 ``pid=<n>`` 到拉起方的管道，不等待目标进程。
-    """
-    payload = json.loads(argv[argv.index(DETACH_RELAY_FLAG) + 1])
-    log_path = Path(payload['log'])
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open('a', encoding='utf-8', errors='replace') as handle:
-        proc = _popen_detached(list(payload['cmd']), stdout=handle, env=_child_env())
-    print(f'pid={proc.pid}', flush=True)
-    return 0
-
-
-def _spawn_detached(cmd: list[str], log_path: Path) -> int:
-    """把 ``cmd`` 以脱离当前终端的方式拉起，返回最终进程 pid（0=没取到）。
-
-    Windows 走两跳：本进程 → 中继（拉起目标后立即退出）→ 目标。非 Windows 直接
-    用 ``start_new_session``。``cmd`` 的 stdout/stderr 在 OS 层追加到 ``log_path``。
-    2026-11-25 16:11 那轮日更就是被拉起它的终端连带硬杀（pid 31604 无 run_end）。
-    """
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    env = _child_env()
-    if os.name != 'nt':
-        with log_path.open('a', encoding='utf-8', errors='replace') as handle:
-            return _popen_detached(cmd, stdout=handle, env=env).pid
-    payload = json.dumps({'cmd': cmd, 'log': str(log_path)}, ensure_ascii=False)
-    relay = [sys.executable, str(_SELF), DETACH_RELAY_FLAG, payload]
-    proc = _popen_detached(relay, stdout=subprocess.PIPE, env=env)
-    try:
-        out, _ = proc.communicate(timeout=20)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        return 0
-    if isinstance(out, bytes):
-        out = out.decode('utf-8', 'replace')
-    match = re.search(r'pid=(\d+)', out or '')
-    return int(match.group(1)) if match else 0
-
-
-def _detach_started(pid: int) -> bool:
-    """统一日志里是否已有该 pid 的 run_start（子进程已进入主流程）。"""
-    return any(item.get('event') == 'run_start' and item.get('pid') == pid
-               for item in _read_log_tail())
-
-
-def _verify_detach(pid: int, wait: float | None = None) -> str | None:
-    """脱离启动自检：``wait`` 秒内须「子进程存活 + 日志已出现 run_start」。
-
-    通过返回 None，否则返回失败原因。子进程若在这段窗口内正常跑完（``--only``
-    单步等小任务），run_start 已经出现，按成功处理，不误判为启动失败。
-    """
-    limit = DETACH_START_CHECK_SECONDS if wait is None else wait
-    deadline = time.monotonic() + limit
-    while True:
-        if _detach_started(pid):
-            return None
-        if not _pid_alive(pid):
-            return '子进程已退出且日志无 run_start'
-        if time.monotonic() >= deadline:
-            return f'{limit:.0f}s 内日志未出现 run_start'
-        time.sleep(0.5)
 
 
 def _run_module(cmd: list[str], label: str, *, verbose: bool = False,
