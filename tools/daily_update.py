@@ -199,7 +199,11 @@ from src.data.atomic_write import (  # noqa: E402
 )
 from src.data.local_store.paths import default_store_root  # noqa: E402
 from src.data.local_store.store import (  # noqa: E402
-    LocalFactorStore,  # noqa: F401 - 测试经 ``du.`` 取用（实现已随 _build_plan 进 plan.py）
+    # 显式同名再导出（PEP 484 写法）：F401 不判无用导入，``ruff --fix`` 不会再删掉它；
+    # 测试经 ``du.`` 取用（实现本身已随 _build_plan 进 plan.py）。
+    LocalFactorStore as LocalFactorStore,
+)
+from src.data.local_store.store import (  # noqa: E402
     LocalQuoteStore,
     verify_quote_factor_consistency,  # noqa: F401 - 测试经 ``du.`` 取用
 )
@@ -211,6 +215,9 @@ from src.utils.env_settings import (  # noqa: E402
     daily_fill_workers,  # noqa: F401 - 测试经 ``du.`` 取用
     daily_lock_max_hours,
     manifest_hash_cache_override,
+)
+from src.utils.env_settings import (  # noqa: E402
+    manifest_parallel_workers as _env_manifest_parallel_workers,
 )
 from tools.daily.common import (  # noqa: F401 - 再导出，保持 du.<符号> 可见性
     _append_console,
@@ -770,6 +777,16 @@ def _manifest_facts_cache_path() -> Path:
     if raw:
         return Path(raw)
     return Path(__file__).resolve().parents[1] / MANIFEST_FACTS_CACHE
+
+
+def manifest_parallel_workers() -> int:
+    """manifest 并行度（``QUANT_MANIFEST_PARALLEL_WORKERS``），测试打桩目标 ``du.``。
+
+    取值点已随 ``_step_manifest`` 搬进 :mod:`tools.daily.steps_ops`，那里按调用时
+    经 ``_main_module()`` 取本函数；本处只保留主文件命名空间这一层壳，否则
+    ``monkeypatch.setattr(du, 'manifest_parallel_workers', ...)`` 打不到真正取值处。
+    """
+    return _env_manifest_parallel_workers()
 
 
 

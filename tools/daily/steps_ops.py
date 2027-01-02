@@ -24,7 +24,6 @@ from src.data.manifest_refresh import (
     refresh_manifest_files,
     register_manifest_files,
 )
-from src.utils.env_settings import manifest_parallel_workers
 from tools.daily.plan import _Plan
 from tools.daily.runtime import _step_metrics
 from tools.daily.steps_derived import _SymbolRef
@@ -77,6 +76,15 @@ def _manifest_facts_cache_path(*args: Any, **kwargs: Any) -> Any:
 def _path_key(*args: Any, **kwargs: Any) -> Any:
     """按调用时转发主文件的 ``_path_key``（留主文件的打桩目标）。"""
     return _main_module()._path_key(*args, **kwargs)
+
+
+def manifest_parallel_workers() -> int:
+    """按调用时转发主文件的 ``manifest_parallel_workers``（``du.`` 打桩目标）。
+
+    本模块不再直接绑 ``env_settings`` 里的实现：那样 ``monkeypatch.setattr(du, ...)``
+    的替身够不着 ``_step_manifest`` 的取值点，并行度会一直读到环境默认值。
+    """
+    return _main_module().manifest_parallel_workers()
 
 
 def _quote_sidecar_ledger_only(*args: Any, **kwargs: Any) -> Any:
