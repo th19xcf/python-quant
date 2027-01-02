@@ -34,6 +34,12 @@ ALLOWED: dict[str, dict[str, str]] = {
         'WORK_LOG_DIR': '主文件路径常量的延迟引用（__truediv__ 转发 du.WORK_LOG_DIR），只读；'
                         '不搬一份 Path 是为了让测试替身 du.WORK_LOG_DIR 继续生效',
     },
+    'steps_gates.py': {
+        'ROOT': '主文件 ROOT 的延迟引用（__fspath__/__truediv__/属性转发 du.ROOT），只读；'
+                '不搬一份 Path 是因为 __file__ 深度会变、且测试替身 du.ROOT 会失效',
+        'QUALITY_GATE_REPORTS': 'ROOT 派生的主文件路径常量，同样按名转发 du.QUALITY_GATE_REPORTS',
+        'CALENDAR_COVERAGE_GAPS_REL': 'ROOT 派生的主文件路径常量，同样按名转发',
+    },
 }
 
 #: 一经出现即判违规的模块级字面量类型（均可原地写入）。
