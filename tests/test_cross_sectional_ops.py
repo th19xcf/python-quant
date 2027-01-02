@@ -11,6 +11,7 @@
 import numpy as np
 import polars as pl
 import pytest
+from loguru import logger
 
 from src.alpha.cross_section.cross_sectional import (
     cross_sectional_ic,
@@ -119,6 +120,36 @@ class TestNeutralize:
             corr = float(np.corrcoef(day['factor_neu_neu'].to_numpy(),
                                      day['mktcap'].to_numpy())[0, 1])
             assert abs(corr) < 1e-9
+
+    def test_beta_zero_when_exposure_has_no_variation(self, panel):
+        """合法退化：某截面暴露无变异 → beta=0，该期残差照常输出（不置 null）。"""
+        flat = panel.with_columns(
+            pl.when(pl.col('date') == DATES[0]).then(pl.lit(1.0))
+              .otherwise(pl.col('mktcap')).alias('mktcap'))
+        out = neutralize(flat, ['factor'], exposure_col='mktcap')
+        day = out.filter(pl.col('date') == DATES[0])
+        assert day['factor_neu'].is_null().sum() == 0
+        # beta=0 等价于只做截面去均值：与只减均值的实现逐值一致
+        expected = (flat.filter(pl.col('date') == DATES[0])['factor']
+                    - flat.filter(pl.col('date') == DATES[0])['factor'].mean())
+        assert np.allclose(day['factor_neu'].to_numpy(), expected.to_numpy(),
+                           atol=1e-12)
+
+    def test_beta_null_when_exposure_all_missing(self, panel):
+        """计算失败：某截面暴露全空 → beta 不可估，残差置 null 并告警。"""
+        missing = panel.with_columns(
+            pl.when(pl.col('date') == DATES[1]).then(None)
+              .otherwise(pl.col('mktcap')).alias('mktcap'))
+        messages: list[str] = []
+        sink_id = logger.add(messages.append, level='WARNING', format='{message}')
+        try:
+            out = neutralize(missing, ['factor'], exposure_col='mktcap')
+        finally:
+            logger.remove(sink_id)
+        assert out.filter(pl.col('date') == DATES[1])['factor_neu'].is_null().all()
+        for other in (DATES[0], DATES[2]):
+            assert out.filter(pl.col('date') == other)['factor_neu'].is_null().sum() == 0
+        assert any('beta 不可估' in m for m in messages), messages
 
 
 class TestCrossSectionalIC:

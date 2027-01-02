@@ -6,6 +6,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from loguru import logger
 
 from src.risk.style_exposure import (
     STYLE_COLUMNS,
@@ -107,6 +108,48 @@ def test_momentum_and_volatility_with_history():
     last = result.frame.filter(pl.col('date') == dates[-1]).sort('ts_code')
     momentum = last['local_style_momentum'].to_list()
     assert momentum[0] is not None and momentum[0] > momentum[1]
+
+
+def test_value_partial_component_is_counted_not_zero():
+    """合法退化：个别行缺分量 → 按有效分量取均值，只在 diagnostics 计数。"""
+    frame = _panel().with_columns(
+        pl.when((pl.col('ts_code') == '000000.SZ') & (pl.col('date') == DATES[0]))
+          .then(None).otherwise(pl.col('bp')).alias('bp'))
+    messages: list[str] = []
+    sink_id = logger.add(messages.append, level='DEBUG', format='{message}')
+    try:
+        result = build_style_exposure(frame, min_obs=4, min_group_size=2)
+    finally:
+        logger.remove(sink_id)
+    entry = result.diagnostics['local_style_value']
+    assert entry['used'] == ['ep', 'bp']
+    assert entry['missing_column'] == [] and entry['all_null_column'] == []
+    assert entry['n_partial'] == 1 and entry['n_no_component'] == 0
+    assert result.status['local_style_value'] == 'ok'
+    # 该行仍用 ep 单独算出暴露（不是 0、也不是空）
+    value = result.frame.filter(
+        (pl.col('ts_code') == '000000.SZ') & (pl.col('date') == DATES[0])
+    )['local_style_value'][0]
+    assert value is not None and abs(value) > 1e-8
+    assert any('仅用部分分量' in m for m in messages), messages
+
+
+def test_component_all_missing_warns_and_stays_unavailable():
+    """计算失败：分量列全缺 → 风格 unavailable，整列 null 并告警。"""
+    frame = _panel().drop(['ep', 'bp'])
+    messages: list[str] = []
+    sink_id = logger.add(messages.append, level='WARNING', format='{message}')
+    try:
+        result = build_style_exposure(frame, min_obs=4, min_group_size=2)
+    finally:
+        logger.remove(sink_id)
+    assert result.status['local_style_value'] == 'unavailable'
+    assert result.frame['local_style_value'].is_not_null().sum() == 0
+    entry = result.diagnostics['local_style_value']
+    assert entry['used'] == []
+    assert entry['missing_column'] == ['ep', 'bp']
+    assert entry['n_no_component'] == frame.height
+    assert any('分量全缺' in m for m in messages), messages
 
 
 def test_required_columns_raise():

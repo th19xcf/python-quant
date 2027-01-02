@@ -29,12 +29,13 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Final, Mapping, Sequence
 
 import polars as pl
+from loguru import logger
 
 from src.alpha.cross_section.preprocess import (
     MIN_STD,
@@ -52,6 +53,12 @@ STYLES: Final[tuple[str, ...]] = (
 )
 STYLE_COLUMNS: Final[dict[str, str]] = {
     name: f'{STYLE_PREFIX}{name}' for name in STYLES}
+# 由多个同向分量聚合的风格：分量各自按日 z-score 后取「有效分量」均值，
+# 逐分量缺失口径见 :func:`_mean_cross_z`。单分量风格不在此表内。
+STYLE_COMPONENTS: Final[dict[str, tuple[str, ...]]] = {
+    'value': ('ep', 'bp'),
+    'growth': ('revenue_yoy', 'net_profit_yoy'),
+}
 NEUTRALIZE_CONTROLS: Final[tuple[str, str]] = ('industry_l1', 'ln_mv')
 STANDARDIZE_METHOD: Final = 'zscore'
 
@@ -88,6 +95,12 @@ class StyleExposureResult:
         neutralize: 中性化控制变量，固定 ``industry_l1`` + ``ln_mv``
             （``size`` 只做行业哑变量）。
         standardize: 标准化方式，固定 z-score。
+        diagnostics: 多分量风格（``value`` / ``growth``，见
+            :data:`STYLE_COMPONENTS`）的逐分量诊断：``components / used /
+            missing_column / all_null_column / n_partial / n_no_component``。
+            用于区分「合法退化（个别行缺分量 → 按有效分量取均值；该行无任何
+            有效分量 → 暴露留空）」与「计算失败（分量列全缺或整列无非空值 →
+            风格 unavailable）」，二者都不再静默填 0。
     """
 
     frame: pl.DataFrame
@@ -95,6 +108,7 @@ class StyleExposureResult:
     coverage: pl.DataFrame
     neutralize: tuple[str, ...] = NEUTRALIZE_CONTROLS
     standardize: str = STANDARDIZE_METHOD
+    diagnostics: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def unavailable(self) -> tuple[str, ...]:
         return tuple(name for name, state in self.status.items()
@@ -133,7 +147,17 @@ def _normalize(features: pl.DataFrame, date_col: str, code_col: str,
 
 def _mean_cross_z(frame: pl.DataFrame, columns: Sequence[str],
                   by: str = 'date') -> pl.Expr | None:
-    """多个同向原始指标先按日 z-score，再取有效项均值（不填 0）。"""
+    """多个同向原始指标先按日 z-score，再取有效项均值（不填 0）。
+
+    两态判据（都不写 0 占位，只在 :func:`build_style_exposure` 的
+    ``diagnostics`` 里逐项计数）：
+
+    1. **合法退化**：分量列整体有非空值，但某行该分量为空 —— 该行按剩余有效
+       分量取均值（分母只计非空分量个数）；某行所有分量都为空 —— 该行暴露留
+       空（该期该股无该风格），不是 0。
+    2. **计算失败 / 字段缺失**：参与该风格的分量列全部缺失或整列无非空值 ——
+       本函数返回 ``None``，由调用方标 ``unavailable``（整列 null）并告警。
+    """
     present = [c for c in columns if _has_values(frame, (c,))]
     if not present:
         return None
@@ -143,9 +167,36 @@ def _mean_cross_z(frame: pl.DataFrame, columns: Sequence[str],
         mean = x.mean().over(by)
         std = x.std(ddof=1).over(by)
         parts.append(pl.when(std > MIN_STD).then((x - mean) / std).otherwise(None))
+    # 求和侧的 fill_null(0.0) 只是加法单位元（缺分量不参与分子），分母用的是
+    # 「非空分量个数」，因此缺失分量不会被当成 0 值拉低均值；分子分母同源，
+    # 该分量全缺时该行结果为 null（合法留空），整列全缺时函数在上文返回 None。
     total = pl.sum_horizontal([part.fill_null(0.0) for part in parts])
     count = pl.sum_horizontal([part.is_not_null().cast(pl.Float64) for part in parts])
     return pl.when(count > 0).then(total / count).otherwise(None)
+
+
+def _component_diagnostics(frame: pl.DataFrame, components: Sequence[str],
+                           ) -> dict[str, Any]:
+    """多分量风格的逐分量诊断（只统计，不改任何暴露数值）。"""
+    used = [c for c in components if _has_values(frame, (c,))]
+    entry: dict[str, Any] = {
+        'components': list(components),
+        'used': used,
+        'missing_column': [c for c in components if c not in frame.columns],
+        'all_null_column': [c for c in components
+                            if c in frame.columns and c not in used],
+        'n_partial': 0,
+        'n_no_component': frame.height,
+    }
+    if used:
+        counts = pl.sum_horizontal(
+            [pl.col(c).is_not_null().cast(pl.Int32) for c in used])
+        series = frame.select(counts.alias('__n_component')).get_column(
+            '__n_component')
+        entry['n_partial'] = int(((series > 0) & (series < len(used))).sum())
+        entry['n_no_component'] = int((series == 0).sum())
+    return entry
+
 
 
 def _liquidity_expr(frame: pl.DataFrame, window: int) -> pl.Expr | None:
@@ -238,6 +289,37 @@ def _coverage(out: pl.DataFrame, status: Mapping[str, str]) -> pl.DataFrame:
     return pl.DataFrame(rows)
 
 
+def _log_style_states(status: Mapping[str, str],
+                      diagnostics: Mapping[str, Mapping[str, Any]]) -> None:
+    """把各风格的可算状态与分量退化情形落成日志（只告警，不改任何暴露数值）。
+
+    两类情形分开报：① 分量全缺 / 输入列缺失 → 风格 ``unavailable``（整列 null，
+    这条是“计算失败”）；② 分量部分缺失或该行无任何有效分量 → 合法退化，只在
+    计数里体现（按有效分量取均值 / 该行留空），不写 0。
+    """
+    for name in STYLES:
+        column = STYLE_COLUMNS[name]
+        entry = diagnostics.get(column)
+        if status[column] == 'unavailable':
+            if entry is None:
+                logger.warning(f'风格 {column} 不可算（输入列缺失或整列无非空值），'
+                               f'整列置 null 不填 0')
+            else:
+                logger.warning(f'风格 {column} 分量全缺（缺失列 '
+                               f'{entry["missing_column"]}，整列为空 '
+                               f'{entry["all_null_column"]}），整列置 null 不填 0')
+            continue
+        if entry is None or not entry['used']:
+            continue
+        if entry['n_no_component']:
+            logger.warning(f'风格 {column} 有 {entry["n_no_component"]} 行无任何有效'
+                           f'分量（暴露留空）、{entry["n_partial"]} 行仅用部分分量'
+                           f'{entry["used"]}（分母只计有效分量，缺分量不按 0 参与）')
+        elif entry['n_partial']:
+            logger.debug(f'风格 {column} 有 {entry["n_partial"]} 行仅用部分分量'
+                         f'{entry["used"]}，按有效分量取均值')
+
+
 def build_style_exposure(
     features: pl.DataFrame,
     *,
@@ -266,6 +348,9 @@ def build_style_exposure(
         z-score」；``size`` 只做行业中性化（对 lnMV 中性化会恒为 0）。
     """
     frame = _normalize(features, date_col, code_col, industry_col)
+    diagnostics = {
+        STYLE_COLUMNS[name]: _component_diagnostics(frame, components)
+        for name, components in STYLE_COMPONENTS.items()}
     if 'ret' not in frame.columns:
         price = pl.col('close').cast(pl.Float64)
         frame = frame.with_columns(
@@ -289,6 +374,8 @@ def build_style_exposure(
         status[column] = 'ok'
         raw_columns[name] = f'__raw_{name}'
         work = work.with_columns(expr.alias(raw_columns[name]))
+
+    _log_style_states(status, diagnostics)
 
     work = work.with_columns(
         pl.when(pl.col('total_mv').cast(pl.Float64) > 0)
@@ -325,7 +412,8 @@ def build_style_exposure(
             select.append(pl.lit(None, dtype=pl.Float64).alias(column))
     out = work.select(select)
     return StyleExposureResult(frame=out, status=status,
-                              coverage=_coverage(out, status))
+                              coverage=_coverage(out, status),
+                              diagnostics=diagnostics)
 
 
 # ---------------------------------------------------------------------------

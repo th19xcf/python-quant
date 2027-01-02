@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Literal, Union, cast
 
 import pandas as pd
 import polars as pl
+from loguru import logger
 
 from src.utils.frame_adapter import to_polars
 
@@ -121,6 +122,10 @@ def neutralize(data,
 
     仅支持单个连续暴露的一元回归；多因子回归不在本函数范围内。
 
+    beta 两态口径：截面暴露无变异（``var == 0``）属合法退化，beta 取 0、该期
+    不做暴露回归；暴露列在该截面全空（``var`` 为 null）属计算失败，beta 置
+    null 使该期残差为 null 并告警，不静默按 0 继续。
+
     .. deprecated::
         请改用 ``src.alpha.cross_section.preprocess.neutralize_industry_mv``。
         本函数是「行业内去均值 + 日期中心化暴露回归」的两步投影，**不等于**
@@ -151,6 +156,7 @@ def neutralize(data,
         _check_cols(df, [exposure_col], '暴露')
 
     exprs = []
+    var_columns: Dict[str, str] = {}
     for c in cols:
         resid = pl.col(c)
         if industry_col is not None:
@@ -162,10 +168,34 @@ def neutralize(data,
             centered_e = e - mean_e
             cov = ((resid - mean_x) * centered_e).mean().over(by)
             var = (centered_e ** 2).mean().over(by)
-            beta = (cov / var)
-            resid = (resid - mean_x) - beta.fill_nan(0.0).fill_null(0.0) * centered_e
+            # 两态判据（beta 不再一律 fill_null(0.0)）：
+            # ① 合法退化：var == 0（该截面暴露无变异，如全期同值）或 cov/var 为
+            #    NaN → beta 取 0，等价于该期不做暴露回归，残差保留原值；
+            # ② 计算失败 / 字段缺失：var 为 null（该期暴露列全空、无有效暴露）
+            #    → beta 显式置 null，该期残差随之整期 null，不再静默当作「不做
+            #    中性化」的正常结果；同时在本函数末尾告警并给出计数。
+            beta = (pl.when(var.is_null()).then(None)
+                    .when(var > 0).then(cov / var)
+                    .otherwise(0.0))
+            var_alias = f'__beta_var_{c}'
+            var_columns[c] = var_alias
+            exprs.append(var.alias(var_alias))
+            resid = (resid - mean_x) - beta * centered_e
         exprs.append(resid.alias(f'{c}{suffix}'))
-    return df.with_columns(exprs)
+    out = df.with_columns(exprs)
+    if var_columns:
+        degraded = {c: int((out[a] == 0.0).sum()) for c, a in var_columns.items()}
+        failed = {c: int(out[a].is_null().sum()) for c, a in var_columns.items()}
+        out = out.drop(list(var_columns.values()))
+        if any(degraded.values()):
+            logger.debug(f'neutralize 合法退化（截面暴露无变异，beta=0）行数: '
+                         f'{ {c: n for c, n in degraded.items() if n} }，'
+                         f'by={by}, exposure={exposure_col}')
+        if any(failed.values()):
+            logger.warning(f'neutralize 暴露 beta 不可估（{exposure_col} 在该截面'
+                           f'全空或无有效值），相关行残差置 null 未静默置 0，行数: '
+                           f'{ {c: n for c, n in failed.items() if n} }，by={by}')
+    return out
 
 
 def cross_sectional_ic(data,
