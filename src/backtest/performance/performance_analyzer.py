@@ -14,6 +14,7 @@
    唯一实现是 :func:`sample_std`，与 ``benchmark_eval`` 的 IR / DSR 同口径。
 """
 
+import math
 from collections import defaultdict, deque
 from datetime import date
 from typing import Any, Dict, Iterable, List
@@ -36,6 +37,16 @@ _FREQUENCY_ALIASES = {
     '周': 'weekly', '周线': 'weekly', 'w': 'weekly', '1w': 'weekly',
     '月': 'monthly', '月线': 'monthly', 'm': 'monthly', '1m': 'monthly',
 }
+
+class TradeRecordInvalid(ValueError):
+    """交易记录字段不可解析（``shares`` / ``cost`` 缺失、``None`` 或非实数）。
+
+    与「合法无值」的唯一判据：``cost`` 明确记为 ``0`` 属合法（本笔无费用），
+    ``shares`` 必须为正；字段缺失或 ``None`` 属解析失败。原实现用
+    ``trade.get('shares') or 0`` / ``trade.get('cost', 0) or 0`` 把解析失败
+    静默当 0——盈亏比、胜率与成本统计都会随之算错，故改为显式抛错。
+    """
+
 
 # 年化收益的唯一折算基数：日历天数 / 365.25。runner 口径与内核口径共用，
 # 避免 365 与 365.25 两个基数在两条链路里各算一遍。
@@ -341,15 +352,36 @@ class PerformanceAnalyzer:
         return pairs
 
     @staticmethod
+    def _trade_shares(trade: Dict[str, Any], side: str) -> float:
+        """读取成交量股数：缺失/None/非实数/负数一律抛 ``TradeRecordInvalid``。"""
+        if 'shares' not in trade or trade['shares'] is None:
+            raise TradeRecordInvalid(f'{side} 交易缺少 shares，无法计量盈亏: {trade!r}')
+        try:
+            shares = float(trade['shares'])
+        except (TypeError, ValueError) as exc:
+            raise TradeRecordInvalid(
+                f'{side} 交易 shares 不可解析: {trade["shares"]!r}') from exc
+        if not math.isfinite(shares) or shares < 0:
+            raise TradeRecordInvalid(f'{side} 交易 shares 非有限非负数: {shares!r}')
+        return shares
+
+    @staticmethod
     def _pair_profit(buy_trade: Dict[str, Any], sell_trade: Dict[str, Any]) -> float:
-        """计算单笔配对交易的净盈亏（按实际成交股数计量，成本按比例分摊）。"""
-        buy_shares = buy_trade.get('shares') or 0
-        sell_shares = sell_trade.get('shares') or 0
+        """计算单笔配对交易的净盈亏（按实际成交股数计量，成本按比例分摊）。
+
+        ``shares`` 缺失或配对量算得 0 时抛 ``TradeRecordInvalid``：按 0 股计量会
+        产生「盈亏恒为 0」的配对，直接污染胜率与盈亏比。
+        """
+        buy_shares = PerformanceAnalyzer._trade_shares(buy_trade, 'buy')
+        sell_shares = PerformanceAnalyzer._trade_shares(sell_trade, 'sell')
         # 配对数量取买卖重叠部分，避免用买入股数计量部分卖出时高估盈亏
         if buy_shares and sell_shares:
             matched = min(buy_shares, sell_shares)
         else:
             matched = buy_shares or sell_shares
+        if matched <= 0:
+            raise TradeRecordInvalid(
+                f'买卖双方成交股数均为 0，无法计量盈亏: buy={buy_trade!r} sell={sell_trade!r}')
 
         profit = (sell_trade['price'] - buy_trade['price']) * matched
         profit -= PerformanceAnalyzer._prorated_cost(buy_trade, matched, buy_shares)
@@ -358,8 +390,16 @@ class PerformanceAnalyzer:
 
     @staticmethod
     def _prorated_cost(trade: Dict[str, Any], matched: float, total_shares: float) -> float:
-        """按配对股数占比分摊单笔交易成本；股数缺失时不分摊。"""
-        cost = trade.get('cost', 0) or 0
+        """按配对股数占比分摊单笔交易成本；``cost`` 缺失/None 抛错而非按 0 计。"""
+        if 'cost' not in trade or trade['cost'] is None:
+            raise TradeRecordInvalid(f'交易缺少 cost 字段，无法统计成本: {trade!r}')
+        try:
+            cost = float(trade['cost'])
+        except (TypeError, ValueError) as exc:
+            raise TradeRecordInvalid(
+                f'交易 cost 不可解析: {trade["cost"]!r}') from exc
+        if not math.isfinite(cost):
+            raise TradeRecordInvalid(f'交易 cost 非有限值: {cost!r}')
         if matched and total_shares:
             return cost * matched / total_shares
         return cost

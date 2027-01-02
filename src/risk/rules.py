@@ -142,6 +142,21 @@ class Order:
 
 
 # ---------------------------------------------------------------------------
+# 权益曲线数据错误
+# ---------------------------------------------------------------------------
+
+class EquityCurveInvalid(ValueError):
+    """权益曲线出现不可解析的数值（缺失 / 非实数 / 非有限 / 非正）。
+
+    与「合法无值」的唯一判据：曲线为空、``window<=0``、样本不足预热这三种情况
+    返回 ``None``；只要某一根 bar 的 ``equity`` 字段存在却无法解析成有限正数，
+    就抛本异常。否则回撤会被当成 0、波动率会被当成未知而静默放行，净值数字随之
+    失真。调用方必须分别处理：``None`` → 缺输入（fail-closed 拒买），
+    本异常 → 数据错误（须先修权益曲线）。
+    """
+
+
+# ---------------------------------------------------------------------------
 # DrawdownTracker —— 增量回撤跟踪
 # ---------------------------------------------------------------------------
 
@@ -156,12 +171,14 @@ class DrawdownTracker:
     """
 
     def __init__(self) -> None:
-        self._values: List[float | None] = []
+        self._values: List[float] = []
         self._maxima: Dict[int, deque] = {}
-        self._invalid: Dict[int, deque] = {}
 
     def sync(self, equity_curve: List[Dict[str, Any]]) -> None:
-        """把 equity_curve 的新增尾部增量并入跟踪器（O(新增 bar)）。"""
+        """把 equity_curve 的新增尾部增量并入跟踪器（O(新增 bar)）。
+
+        权益值不可解析时抛 :class:`EquityCurveInvalid`，不在同步阶段静默留空。
+        """
         start = len(self._values)
         total = len(equity_curve)
         if total <= start:
@@ -175,43 +192,43 @@ class DrawdownTracker:
                 self._push(window, index, value)
 
     @staticmethod
-    def _to_value(raw: Any) -> float | None:
-        """把权益值归一为有限正浮点数；非法值返回 None。"""
+    def _to_value(raw: Any) -> float:
+        """把权益值归一为有限正浮点数；不可解析一律抛 ``EquityCurveInvalid``。
+
+        缺字段 / ``None`` / 非实数 / 非有限 / 非正都属于数据错误，不返回 ``None``：
+        返回 ``None`` 会把「这一根 bar 没法算」和「还没有值」混为一谈，最终把回撤
+        静默算成缺失或 0。
+        """
         if raw is None or isinstance(raw, bool):
-            return None
+            raise EquityCurveInvalid(f'权益值不可解析（缺失/布尔）: {raw!r}')
         try:
             value = float(raw)
-        except (TypeError, ValueError):
-            return None
+        except (TypeError, ValueError) as exc:
+            raise EquityCurveInvalid(f'权益值不可解析: {raw!r}') from exc
         if not math.isfinite(value) or value <= 0:
-            return None
+            raise EquityCurveInvalid(f'权益值非有限正数: {raw!r}')
         return value
 
-    def _push(self, window: int, index: int, value: float | None) -> None:
+    def _push(self, window: int, index: int, value: float) -> None:
         maxima = self._maxima[window]
-        invalid = self._invalid[window]
-        if value is None:
-            invalid.append(index)
-        else:
-            while maxima and maxima[-1][1] <= value:
-                maxima.pop()
-            maxima.append((index, value))
+        while maxima and maxima[-1][1] <= value:
+            maxima.pop()
+        maxima.append((index, value))
         # 窗口为 [index - window + 1, index]：更早的元素移出
         while maxima and maxima[0][0] <= index - window:
             maxima.popleft()
-        while invalid and invalid[0] <= index - window:
-            invalid.popleft()
 
     def _register(self, window: int) -> None:
         """首次查询某窗口时，用已有权益构建窗口内单调队列。"""
         self._maxima[window] = deque()
-        self._invalid[window] = deque()
         for index in range(max(0, len(self._values) - window), len(self._values)):
             self._push(window, index, self._values[index])
 
     def current_drawdown(self, window: int) -> float | None:
-        """当前回撤 = (当前权益 - 窗口内峰值) / 窗口内峰值；非法时返回 None。
+        """当前回撤 = (当前权益 - 窗口内峰值) / 窗口内峰值。
 
+        返回 ``None`` 仅表示合法无值（``window<=0`` 或尚未同步任何权益）；
+        权益值不可解析在 ``sync`` 阶段即抛 :class:`EquityCurveInvalid`。
         统一为负值表达（与 ``portfolio_risk_state.drawdown_from_peak`` 同号），
         避免同一组合在两个入口给出正负相反的回撤。
         """
@@ -220,8 +237,6 @@ class DrawdownTracker:
         if window not in self._maxima:
             self._register(window)
         current = self._values[-1]
-        if current is None or self._invalid[window]:
-            return None
         peak = self._maxima[window][0][1]
         if peak <= 0:
             return None
@@ -316,8 +331,9 @@ class Portfolio:
         当前回撤 = (当前权益 - window 内峰值) / window 内峰值，负值表达。
 
         equity_curve 乱序时先按日期排序再截尾，避免把早期峰值误当近期峰值。
-        无法计算（曲线为空、window 非法、权益缺失/非有限/非正）时返回 None，
-        由调用方 fail-closed，不再伪造 0 回撤。
+        返回 ``None`` 仅表示合法无值（曲线为空、window 非法）；权益缺失/非
+        有限/非正属数据错误，抛 :class:`EquityCurveInvalid`，不返回 ``None``
+        让调用方误当「暂无值」放行。
 
         传入 drawdown_tracker（回测账本注入）时走增量 O(1) 路径；未注入时
         保留原曲线切片实现，供单元测试与外部直接构造 Portfolio 的调用方使用。
@@ -339,13 +355,13 @@ class Portfolio:
         for entry in tail:
             equity = entry.get('equity')
             if equity is None or isinstance(equity, bool):
-                return None
+                raise EquityCurveInvalid(f'权益值不可解析（缺失/布尔）: {equity!r}')
             try:
                 equity = float(equity)
-            except (TypeError, ValueError):
-                return None
+            except (TypeError, ValueError) as exc:
+                raise EquityCurveInvalid(f'权益值不可解析: {equity!r}') from exc
             if not math.isfinite(equity) or equity <= 0:
-                return None
+                raise EquityCurveInvalid(f'权益值非有限正数: {equity!r}')
             equities.append(equity)
 
         peak = max(equities)
@@ -509,11 +525,14 @@ class MaxDrawdownCircuit(Rule):
         if order.side != 'buy':
             return RuleResult(True)
 
-        dd = portfolio.current_drawdown(self.window)
+        try:
+            dd = portfolio.current_drawdown(self.window)
+        except EquityCurveInvalid as exc:
+            return RuleResult(False, f'权益曲线数据错误（非「暂无值」），禁止开新仓: {exc}')
         if dd is None:
             return RuleResult(
                 False,
-                '权益曲线缺失或数据非法，无法评估回撤，停止开新仓'
+                '权益曲线缺失（空表或样本不足），无法评估回撤，停止开新仓'
             )
         if dd < -self.limit:
             return RuleResult(
@@ -546,6 +565,7 @@ class MaxPortfolioVolatility(Rule):
     @staticmethod
     def _annualized_vol(equity_curve: List[Dict[str, Any]],
                         window: int) -> float | None:
+        """返回 ``None`` 仅表示样本不足（预热期）；权益值不可解析抛异常。"""
         curve = equity_curve
         keys = [str(entry.get('date') if isinstance(entry, dict) else '')
                 for entry in curve]
@@ -556,13 +576,13 @@ class MaxPortfolioVolatility(Rule):
         for entry in curve[-(window + 1):]:
             raw = entry.get('equity') if isinstance(entry, dict) else None
             if raw is None or isinstance(raw, bool):
-                return None
+                raise EquityCurveInvalid(f'权益值不可解析（缺失/布尔）: {raw!r}')
             try:
                 value = float(raw)
-            except (TypeError, ValueError):
-                return None
+            except (TypeError, ValueError) as exc:
+                raise EquityCurveInvalid(f'权益值不可解析: {raw!r}') from exc
             if not math.isfinite(value) or value <= 0:
-                return None
+                raise EquityCurveInvalid(f'权益值非有限正数: {raw!r}')
             values.append(value)
         if len(values) < window + 1:
             return None
@@ -578,7 +598,11 @@ class MaxPortfolioVolatility(Rule):
         if order.side != 'buy':
             return RuleResult(True)
 
-        vol = self._annualized_vol(portfolio.equity_curve, self.window)
+        try:
+            vol = self._annualized_vol(portfolio.equity_curve, self.window)
+        except EquityCurveInvalid as exc:
+            return RuleResult(
+                False, f'权益曲线数据错误（非「暂无值」），无法评估波动率，停止开新仓: {exc}')
         if vol is None:
             # 预热期样本不足：本环节不调整，避免把「刚开始回测」当成零波动放行
             # 之外的错误信号（与 portfolio_risk_state 的缺输入处置同向）。

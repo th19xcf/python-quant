@@ -33,6 +33,42 @@ from src.quant.learning.walk_forward import build_learning_report, prepare_panel
 from src.quant.learning.weights import ICWeightLearner, RidgeWeightLearner
 
 
+def _regime_panel(close_a: list[float | None],
+                  close_b: list[float | None]) -> pl.DataFrame:
+    days = [date(2026, 1, index) for index in range(1, len(close_a) + 1)]
+    return pl.concat([
+        pl.DataFrame({'ts_code': ['A'] * len(days), 'date': days,
+                      'close_hfq': [None if v is None else float(v) for v in close_a]},
+                     schema={'ts_code': pl.Utf8, 'date': pl.Date, 'close_hfq': pl.Float64}),
+        pl.DataFrame({'ts_code': ['B'] * len(days), 'date': days,
+                      'close_hfq': [None if v is None else float(v) for v in close_b]},
+                     schema={'ts_code': pl.Utf8, 'date': pl.Date, 'close_hfq': pl.Float64}),
+    ])
+
+
+def test_classify_regimes_fills_only_start_null():
+    """合法无值：每只票首个交易日无前值，按 0 收益处理，全样本仍可出标签。"""
+    from src.quant.learning.regimes import classify_regimes
+
+    panel = _regime_panel([10.0, 10.5, 10.2, 10.8, 11.0],
+                          [20.0, 19.5, 19.8, 20.4, 20.9])
+    out = classify_regimes(panel)
+    assert out.height == 5
+    assert out.columns == ['date', 'vol_pct', 'trend_strength',
+                           'regime_vol', 'regime_trend', 'regime']
+
+
+def test_classify_regimes_raises_on_interior_return_gap():
+    """解析失败：首个有效值之后再出现缺失收益，按 0 填充会算错波动，必须抛错。"""
+    from src.quant.learning.regimes import classify_regimes
+
+    panel = _regime_panel([10.0, 10.5, None, 10.8, 11.0],
+                          [20.0, 19.5, None, 20.4, 20.9])
+    with pytest.raises(ValueError, match='缺失'):
+        classify_regimes(panel)
+
+
+
 def _dates(count: int, start: date = date(2023, 1, 2)) -> list[date]:
     return [start + timedelta(days=index) for index in range(count)]
 

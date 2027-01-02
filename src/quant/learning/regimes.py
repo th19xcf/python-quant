@@ -57,6 +57,30 @@ def _trailing_percentile(values: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
+def _market_returns(market: pl.DataFrame) -> np.ndarray:
+    """取市场收益序列并区分「合法无值」与「数据缺口」。
+
+    合法无值只有样本起点：每只票首个交易日的 ``mkt_ret`` 因没有前值而缺失，
+    统一按 0 收益处理（等价于原 ``fill_null(0.0)``）。
+    首个有效值之后再出现缺失/非有限值属数据缺口——按 0 收益填充会把波动率与
+    等权净值同时算错（分母与累计收益都被稀释），一律抛 ``ValueError``。
+    """
+    ret = market['mkt_ret'].to_numpy().astype(float)
+    finite = np.isfinite(ret)
+    first = int(np.argmax(finite)) if finite.any() else len(ret)
+    if first == len(ret):
+        raise ValueError('市场收益序列全为缺失/非有限值，无法计算 regime')
+    if not finite[first:].all():
+        bad = first + int(np.flatnonzero(~finite[first:])[0])
+        raise ValueError(
+            f'市场收益序列第 {bad} 条（date={market["date"][bad]!r}）缺失或非有限，'
+            '按 0 收益填充会让 regime 波动率与等权净值算错，须先修行情'
+        )
+    if first:
+        ret[:first] = 0.0
+    return ret
+
+
 def classify_regimes(panel: pl.DataFrame) -> pl.DataFrame:
     """输出每个交易日的 regime 标签。
 
@@ -72,7 +96,7 @@ def classify_regimes(panel: pl.DataFrame) -> pl.DataFrame:
             'regime_vol': [], 'regime_trend': [], 'regime': [],
         })
 
-    ret = market['mkt_ret'].fill_null(0.0).to_numpy().astype(float)
+    ret = _market_returns(market)
     # 20 日滚动波动率（年化）
     vol = np.zeros(len(ret), dtype=float)
     for i in range(len(ret)):

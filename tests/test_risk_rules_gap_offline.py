@@ -14,6 +14,7 @@ import pytest
 
 from src.risk.rules import (
     DrawdownTracker,
+    EquityCurveInvalid,
     GateResult,
     MaxAdvParticipation,
     MaxGrossExposure,
@@ -68,17 +69,32 @@ def test_order_rejects_negative_adv_volume():
 # ----------------------------------------------------------------------
 
 def test_drawdown_tracker_returns_none_for_invalid_window_or_empty_curve():
+    """合法无值：曲线为空、window 非法 → None。"""
     tracker = DrawdownTracker()
     assert tracker.current_drawdown(20) is None
     tracker.sync([{'date': '2026-01-01', 'equity': 100.0}])
     assert tracker.current_drawdown(0) is None
 
 
-def test_drawdown_tracker_returns_none_on_invalid_tail_value():
+@pytest.mark.parametrize('bad', [None, 'abc', 0.0, -1.0, float('nan')])
+def test_drawdown_tracker_raises_on_unparsable_equity(bad):
+    """解析失败：bar 上的 equity 不可解析 → EquityCurveInvalid（不返回 None）。"""
     tracker = DrawdownTracker()
-    tracker.sync([{'date': '2026-01-01', 'equity': 100.0},
-                  {'date': '2026-01-02', 'equity': None}])
-    assert tracker.current_drawdown(20) is None
+    with pytest.raises(EquityCurveInvalid):
+        tracker.sync([{'date': '2026-01-01', 'equity': 100.0},
+                      {'date': '2026-01-02', 'equity': bad}])
+
+
+def test_portfolio_drawdown_distinguishes_no_value_from_bad_value():
+    """Portfolio 切片路径：空曲线 → None（合法无值）；坏权益 → 异常（解析失败）。"""
+    assert Portfolio(equity_curve=[]).current_drawdown(20) is None
+    assert Portfolio(equity_curve=[{'date': '2026-01-01', 'equity': 100.0},
+                                   {'date': '2026-01-02', 'equity': 80.0}]
+                     ).current_drawdown(20) == pytest.approx(-0.2)
+    with pytest.raises(EquityCurveInvalid):
+        Portfolio(equity_curve=[{'date': '2026-01-01', 'equity': 100.0},
+                                {'date': '2026-01-02', 'equity': None}]
+                  ).current_drawdown(20)
 
 
 def test_drawdown_tracker_sync_is_incremental_and_idempotent():
@@ -204,27 +220,35 @@ def test_volatility_rule_sorts_unsorted_curve_and_blocks_high_vol():
     assert '组合年化波动率' in result.reason
 
 
-def test_volatility_rule_rejects_invalid_equity_entries():
+def test_volatility_rule_warmup_is_no_value_but_bad_equity_fails_closed():
+    """样本不足 → 放行（合法无值）；权益不可解析 → 明确拒单（解析失败）。"""
     rule = MaxPortfolioVolatility(0.2, window=2)
+    warmup = Portfolio(cash=1_000.0,
+                       equity_curve=[{'date': '2026-01-01', 'equity': 100.0}])
+    assert rule.check(_buy(), warmup).passed is True
+
     bad = [{'date': '2026-01-01', 'equity': 100.0},
            {'date': '2026-01-02', 'equity': None},
            {'date': '2026-01-03', 'equity': 100.0}]
-    assert rule.check(_buy(), Portfolio(cash=1_000.0,
-                                        equity_curve=bad)).passed is True
+    rejected = rule.check(_buy(), Portfolio(cash=1_000.0,
+                                            equity_curve=bad))
+    assert rejected.passed is False
+    assert '数据错误' in rejected.reason
     non_positive = [{'date': '2026-01-01', 'equity': 0.0},
                     {'date': '2026-01-02', 'equity': 100.0},
                     {'date': '2026-01-03', 'equity': 100.0}]
     assert rule.check(_buy(), Portfolio(cash=1_000.0,
-                                        equity_curve=non_positive)).passed is True
+                                        equity_curve=non_positive)).passed is False
 
 
-def test_volatility_rule_treats_non_dict_entries_as_missing():
+def test_volatility_rule_treats_non_dict_entries_as_error():
     rule = MaxPortfolioVolatility(0.2, window=2)
     curve = [{'date': '2026-01-01', 'equity': 100.0},
              {'date': '2026-01-02', 'equity': 100.0},
              'not-a-dict']
-    assert rule.check(_buy(), Portfolio(cash=1_000.0,
-                                        equity_curve=curve)).passed is True
+    rejected = rule.check(_buy(), Portfolio(cash=1_000.0, equity_curve=curve))
+    assert rejected.passed is False
+    assert '数据错误' in rejected.reason
 
 
 # ----------------------------------------------------------------------

@@ -1430,9 +1430,12 @@ def _long_history(n: int = 5000) -> pl.DataFrame:
 def test_drawdown_tracker_matches_curve_slice_implementation():
     """P1-1 等价性：增量跟踪器与 Portfolio 原曲线切片实现逐步、逐窗口一致。
 
-    覆盖随机游走、乱序无、以及 None/NaN/inf/≤0/非数值等非法权益值；任一窗口
-    内出现非法值时必须同样返回 None（fail-closed 语义不能因增量实现而改变）。
+    合法权益值上两条实现必须逐值相同；非法权益值（None/NaN/inf/≤0/非数值）
+    在两条实现里都必须抛 ``EquityCurveInvalid``——旧用例让两者一起返回 None，
+    等于把数据错误吞成「暂无值」，与「会让数值算错的一律显式失败」冲突。
     """
+    from src.risk.rules import EquityCurveInvalid
+
     rng = np.random.default_rng(20260305)
     bad_values = [None, float('nan'), float('inf'), 0.0, -3.0, 'oops', True]
 
@@ -1443,24 +1446,26 @@ def test_drawdown_tracker_matches_curve_slice_implementation():
     windows = (1, 3, 20, 252)
 
     for day in dates:
-        if rng.random() < 0.06:
-            value = bad_values[int(rng.integers(len(bad_values)))]
-        else:
-            equity *= 1.0 + float(rng.normal(0.0, 0.02))
-            value = equity
-        curve.append({'date': day, 'equity': value})
+        equity *= 1.0 + float(rng.normal(0.0, 0.02))
+        curve.append({'date': day, 'equity': equity})
         tracker.sync(curve)
 
         for window in windows:
             expected = Portfolio(equity_curve=curve).current_drawdown(window)
             actual = tracker.current_drawdown(window)
-            if expected is None:
-                assert actual is None, f'day={day} window={window}: 非法窗口应返回 None'
-            else:
-                assert actual is not None, f'day={day} window={window}: 不应返回 None'
-                assert abs(actual - expected) < 1e-12, (
-                    f'day={day} window={window}: {actual} != {expected}'
-                )
+            assert expected is not None
+            assert actual is not None, f'day={day} window={window}: 不应返回 None'
+            assert abs(actual - expected) < 1e-12, (
+                f'day={day} window={window}: {actual} != {expected}'
+            )
+
+    for bad in bad_values:
+        bad_curve = [{'date': dates[0], 'equity': 100_000.0},
+                     {'date': dates[1], 'equity': bad}]
+        with pytest.raises(EquityCurveInvalid):
+            DrawdownTracker().sync(bad_curve)
+        with pytest.raises(EquityCurveInvalid):
+            Portfolio(equity_curve=bad_curve).current_drawdown(20)
 
 
 @pytest.mark.perf

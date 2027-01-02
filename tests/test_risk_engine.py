@@ -207,7 +207,7 @@ class TestMaxDrawdownCircuit:
         order = Order('000001.SZ', 'buy', 100, 100.0)
         result = rule.check(order, portfolio)
         assert not result.passed
-        assert '数据非法' in result.reason
+        assert '数据错误' in result.reason
 
     def test_unordered_equity_curve_sorted(self):
         """乱序权益曲线按日期排序后再计算回撤（D3）"""

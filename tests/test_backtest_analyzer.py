@@ -108,6 +108,36 @@ def test_pair_profit_uses_matched_sell_shares():
     assert PerformanceAnalyzer._pair_profit(buy, sell) == 200.0
 
 
+def test_pair_profit_raises_when_shares_unparsable():
+    """解析失败：shares 缺失或双方均为 0 股时抛 TradeRecordInvalid，不按 0 计。"""
+    import pytest
+
+    from src.backtest.performance.performance_analyzer import TradeRecordInvalid
+
+    sell = {'price': 11.0, 'shares': 100, 'cost': 0}
+    with pytest.raises(TradeRecordInvalid, match='shares'):
+        PerformanceAnalyzer._pair_profit({'price': 10.0, 'cost': 0}, sell)
+    with pytest.raises(TradeRecordInvalid):
+        PerformanceAnalyzer._pair_profit({'price': 10.0, 'shares': None, 'cost': 0},
+                                         sell)
+    with pytest.raises(TradeRecordInvalid):
+        PerformanceAnalyzer._pair_profit({'price': 10.0, 'shares': 0, 'cost': 0},
+                                         {'price': 11.0, 'shares': 0, 'cost': 0})
+
+
+def test_legal_zero_cost_kept_and_missing_cost_raises():
+    """合法无值：cost 明确为 0 照常计盈亏；cost 字段缺失属解析失败。"""
+    import pytest
+
+    from src.backtest.performance.performance_analyzer import TradeRecordInvalid
+
+    buy = {'price': 10.0, 'shares': 100, 'cost': 0}
+    sell = {'price': 11.0, 'shares': 100, 'cost': 0}
+    assert PerformanceAnalyzer._pair_profit(buy, sell) == pytest.approx(100.0)
+    with pytest.raises(TradeRecordInvalid, match='cost'):
+        PerformanceAnalyzer._pair_profit({'price': 10.0, 'shares': 100}, sell)
+
+
 def test_pair_trades_fifo_per_stock():
     """买卖按标的分组并 FIFO 配对，不跨标的串配。"""
     trades = [

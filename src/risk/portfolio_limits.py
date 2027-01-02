@@ -50,6 +50,7 @@ from typing import Any, Dict, List, Mapping
 
 from src.risk.rules import (
     DEFAULT_RISK_LIMITS,
+    EquityCurveInvalid,
     MaxAdvParticipation,
     MaxDrawdownCircuit,
     MaxGrossExposure,
@@ -142,11 +143,14 @@ class DrawdownCircuitWithRecovery(MaxDrawdownCircuit):
         if order.side != 'buy':
             return RuleResult(True)
 
-        dd = portfolio.current_drawdown(self.window)
+        try:
+            dd = portfolio.current_drawdown(self.window)
+        except EquityCurveInvalid as exc:
+            return RuleResult(False, f'权益曲线数据错误（非「暂无值」），禁止开新仓: {exc}')
         if dd is None:
             return RuleResult(
                 False,
-                '权益曲线缺失或数据非法，无法评估回撤，停止开新仓'
+                '权益曲线缺失（空表或样本不足），无法评估回撤，停止开新仓'
             )
         today = self._day_index(portfolio)
         if dd < -self.limit:
