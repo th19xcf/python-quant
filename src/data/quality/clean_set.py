@@ -100,6 +100,12 @@ from src.data.quality.clean_set_parts.reasons import (
     STRUCTURAL_REASONS,  # noqa: F401 - 门面再导出
     TEMPORAL_REASONS,  # noqa: F401 - 门面再导出
 )
+from src.data.quality.clean_set_parts.snapshot import (
+    MIN_CROSS_SECTION,  # noqa: F401 - 门面再导出，调用方经 clean_set 取
+    MIN_STREAK_MONTHS,  # noqa: F401 - 门面再导出，调用方经 clean_set 取
+    snapshot_frame,
+    timeline_block,
+)
 from src.data.quality.clean_set_parts.staleness import (
     MAX_SOURCE_LAG_TRADING_DAYS,
     _source_lag_trading_days,  # noqa: F401 - 门面再导出
@@ -127,14 +133,6 @@ from src.utils.env_settings import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ROOT = default_store_root()
-
-#: 横截面打分的可用下限：10 分组每组约 30 只；低于 300 只时分组内样本过少，
-#: 因子 IC / 分层收益的置信区间会显著变宽。该值可按研究口径调整。
-MIN_CROSS_SECTION = 300
-
-#: 月末采样中连续满足下限的月数
-MIN_STREAK_MONTHS = 12
-
 
 #: strict 归零保护阈值：上一快照 strict 只数超过该值而本次算得 0 时拒绝落盘，
 #: 避免「判定时点超前导致全市场停更」被当成正常结果静默写出。
@@ -1474,57 +1472,14 @@ def build_snapshot(
            staging_dir_for_store(engine.root, 'clean_snapshots_20261112'))
     out.mkdir(parents=True, exist_ok=True)
 
-    rows = []
-    for code, info in engine.codes.items():
-        layer = engine.layer_at(code, as_of_date)
-        for view in VIEWS:
-            ok, reasons = engine.eligible(code, as_of_date, view)
-            rows.append({
-                'as_of': as_of_date,
-                'view': view,
-                'data_type': info.data_type,
-                'ts_code': code,
-                'eligible': ok,
-                'reasons': reasons,
-                'layer': layer,
-                'rows': info.rows,
-                'start': info.start,
-                'end': info.end,
-            })
-    snapshot = pl.DataFrame(rows)
+    snapshot = snapshot_frame(engine, as_of_date)
 
     timeline_rows = engine.timeline(start=timeline_start)
     timeline = pl.DataFrame(timeline_rows)
 
     summary = engine.summary_at(as_of_date)
     # 样本量下限：strict 股票池连续 12 个月 >= 300 的首个月
-    stock_series = [(r['date'], r['strict_stock']) for r in timeline_rows]
-    adequate = None
-    for idx, (d, count) in enumerate(stock_series):
-        if count < MIN_CROSS_SECTION:
-            continue
-        window = stock_series[idx:idx + MIN_STREAK_MONTHS]
-        if len(window) < MIN_STREAK_MONTHS:
-            break
-        if all(c >= MIN_CROSS_SECTION for _, c in window):
-            adequate = d
-            break
-    summary['timeline'] = {
-        'empty': False,
-        'months': len(timeline_rows),
-        'first_date': timeline_rows[0]['date'] if timeline_rows else None,
-        'last_date': timeline_rows[-1]['date'] if timeline_rows else None,
-        'min_cross_section': MIN_CROSS_SECTION,
-        'min_streak_months': MIN_STREAK_MONTHS,
-        'strict_stock_adequate_from': adequate,
-        'strict_stock_first_300': next(
-            (d for d, c in stock_series if c >= MIN_CROSS_SECTION), None
-        ),
-        'standard_stock_first_300': next(
-            (r['date'] for r in timeline_rows if r['standard_stock'] >= MIN_CROSS_SECTION),
-            None
-        ),
-    }
+    summary['timeline'] = timeline_block(timeline_rows)
 
     snap_path = out / f'eligibility_{as_of_date}.parquet'
     time_path = out / f'timeline_{as_of_date}.csv'
